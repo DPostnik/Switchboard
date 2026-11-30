@@ -37,6 +37,7 @@ public struct AgentRole: Codable, Hashable, Identifiable, Sendable {
             // Commands of a role with a shell are confined to the project, its folders and its presets.
             if result.shell == .on { result.commandSandbox = project.commandSandbox(extraRoots: roots) }
         }
+        if project.developmentEnvFiles == false { result.developmentEnvFiles = nil }
         if case .sites = result.cookieImport {
             result.cookieImport = .sites((project.cookieSites ?? []).map { $0.lowercased() })
         }
@@ -112,13 +113,13 @@ public struct AgentRoleCatalog: Codable, Hashable, Sendable {
                   summaryEN: "Edits project files without prompts. No commands (Claude), no network.",
                   profile: .workspace(), acceptsExtraRoots: false),
         AgentRole(id: AgentRoleID.developer, titleRU: "Разработчик", titleEN: "Developer",
-                  summaryRU: "Проект и объявленные папки, команды, сборка и сеть. Системные команды запрещены, опасные спрашивают.",
-                  summaryEN: "The project and declared folders, commands, builds and network. System commands are denied, destructive ones ask.",
+                  summaryRU: "Проект и объявленные папки, команды, сборка и сеть. Читает dev-файлы .env проекта, если это не выключено в его настройках. Системные команды запрещены, опасные спрашивают.",
+                  summaryEN: "The project and declared folders, commands, builds and network. Reads the project's development .env files unless its settings turn this off. System commands are denied, destructive ones ask.",
                   profile: .init(filesystem: .project(extraRoots: []), network: true, webSearch: true, shell: .on, projectWrites: .silent, browser: .app,
                                  connectors: .off, cookieImport: .any, approvals: .ask,
                                  commandInspection: .init(deny: ["sudo ", "launchctl ", "defaults write", "security ", "diskutil ", "git push --force", "git push -f", "osascript"],
                                                           ask: ["rm -rf", "rm -fr", "rm -r ", "git reset --hard", "git clean"]),
-                                 subagentRole: AgentRoleID.developer)),
+                                 subagentRole: AgentRoleID.developer, developmentEnvFiles: true)),
         AgentRole(id: AgentRoleID.routineOperator, titleRU: "Оператор рутин", titleEN: "Routine operator",
                   summaryRU: "Для заданий по расписанию: браузер приложения, коннекторы только на чтение, команды без системных. Действия вне роли откладываются, запуск не ждёт.",
                   summaryEN: "For scheduled jobs: app browser, read-only connectors, commands without system changes. Actions outside the role are deferred; a run never waits.",

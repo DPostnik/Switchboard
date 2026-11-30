@@ -13,6 +13,8 @@ import AgentContract
 /// Project secret env files (invariant 12; user decision 2026-11-21): `.env` and `.env.<suffix>` at any depth of every granted
 /// folder stay closed to the whole provider process tree under the external boundary, both providers. Templates hold no
 /// secrets and agents edit them, so they stay readable (and writable where the folder is).
+/// Exception (user decision 2026-11-30): the Developer session reads, never writes, the `development` files of its own project,
+/// because an app the agent starts runs inside the same boundary. Mediated commands and the other granted folders stay closed.
 ///
 /// nono 0.81.0 (`crates/nono-cli/src/policy.rs` `add_glob_deny_rules`): a `filesystem.deny` glob is expanded at start and also
 /// emitted as a Seatbelt regex deny, so files created later and nested folders are covered; it wins over the folder grant.
@@ -26,6 +28,14 @@ public enum ProjectSecretFiles {
     public static let deniedGlobs = ["**/.env", "**/.env.*"]
     /// File names that stay open although `.env.*` matches them.
     public static let templates = [".env.example", ".env.sample", ".env.template"]
+
+    /// Env files local development loads; other suffixes (`.env.production`, `.env.staging`, ...) stay closed.
+    public static let development = [".env", ".env.local", ".env.development*", ".env.test*"]
+
+    /// Raw Seatbelt rules that let the session read the project's development env files; they follow the deny they override.
+    public static func developmentRules(project: String) -> [String] {
+        development.compactMap { regex(project, "**/" + $0) }.map { "(allow file-read-data (regex #\"\($0)\"))" }
+    }
 
     /// Whether a file name is a secret env file under this rule (templates are not).
     public static func isSecret(_ name: String) -> Bool {
@@ -318,6 +328,8 @@ public struct ExternalSandboxPlan: Hashable, Sendable {
     /// Granted folders (the project, its folders and shared roots, folder grants inside them) whose secret env files stay
     /// closed (`ProjectSecretFiles`); a folder granted read+write keeps its templates writable.
     public var secretFileRoots: [String] = []
+    /// The session reads the project's own development env files (`ProjectSecretFiles.development`); mediated commands never do.
+    public var readsDevelopmentEnv = false
     var secretFileWritableRoots: [String] { secretFileRoots.filter { grants.contains(.init(.allow, $0)) } }
     public let commands: [ExternalSandboxCommand]
     public let executableDirectories: [String]
@@ -373,7 +385,8 @@ public struct ExternalSandboxPlan: Hashable, Sendable {
         }
         let secrets = secretFileRoots.isEmpty ? [] : ["secret files " + ProjectSecretFiles.deniedGlobs.joined(separator: ",")
             + " except " + ProjectSecretFiles.templates.joined(separator: ",") + " in " + secretFileRoots.joined(separator: ",")]
-        return ["project " + project] + paths + mediated + executableDirectories.map { "exec " + $0 } + secrets
+        let development = readsDevelopmentEnv ? ["session reads " + ProjectSecretFiles.development.joined(separator: ",") + " in " + project] : []
+        return ["project " + project] + paths + mediated + executableDirectories.map { "exec " + $0 } + secrets + development
     }
 
     /// Environment the wrapped process receives on top of the provider's: a private temp folder inside the grants and
@@ -460,6 +473,7 @@ public struct ExternalSandboxPlan: Hashable, Sendable {
         if !secretFileRoots.isEmpty {
             document["filesystem"] = ["deny": ProjectSecretFiles.denyEntries(roots: secretFileRoots)]
             document["unsafe_macos_seatbelt_rules"] = ProjectSecretFiles.templateRules(roots: secretFileRoots, writable: secretFileWritableRoots)
+                + (readsDevelopmentEnv ? ProjectSecretFiles.developmentRules(project: project) : [])
         }
         // nono 0.81.0 refuses `command_policies` fields when no command is mediated (`inactive_non_empty`, B1 probe).
         if !commands.isEmpty { document["command_policies"] = ["executable_dirs": executableDirectories, "commands": commands] }
@@ -730,6 +744,7 @@ public enum ExternalSandboxPlanner {
             (grant.mode == .allow || grant.mode == .read) && !grant.path.contains("*")
                 && userRoots.contains { grant.path == $0 || grant.path.hasPrefix($0 + "/") }
         }.map(\.path)
+        result.readsDevelopmentEnv = effective.developmentEnvFiles == true && effective.shell == .on && result.secretFileRoots.contains(project)
         result.protectedFolders = effective.extraRoots.map { canonical(expand($0.path, home: input.home)) }
             .filter { root in denied.contains { root == $0 || root.hasPrefix($0 + "/") } }
         return .success(result)

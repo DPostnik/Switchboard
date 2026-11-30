@@ -84,13 +84,18 @@ public struct AgentPermissionProfile: Codable, Hashable, Sendable {
     public var mcpServers: [String: String]?
     /// The project's command sandbox; nil runs commands unconfined (and engines without one ignore it).
     public var commandSandbox: CommandSandbox?
+    /// Under the external boundary the session reads the project's development env files (`ProjectSecretFiles.development`),
+    /// so its apps can start. Never write access; nil or false keeps them closed.
+    public var developmentEnvFiles: Bool?
 
     public init(filesystem: Filesystem, network: Bool, webSearch: Bool, shell: Shell, projectWrites: ProjectWrites = .ask,
                 browser: Browser, connectors: Connectors, cookieImport: CookieImport = .none, approvals: Approvals,
-                commandInspection: CommandInspection = .init(), subagentRole: String? = nil, scratch: String? = nil, audit: Bool = false) {
+                commandInspection: CommandInspection = .init(), subagentRole: String? = nil, scratch: String? = nil, audit: Bool = false,
+                developmentEnvFiles: Bool? = nil) {
         self.filesystem = filesystem; self.network = network; self.webSearch = webSearch; self.shell = shell; self.projectWrites = projectWrites
         self.browser = browser; self.connectors = connectors; self.cookieImport = cookieImport; self.approvals = approvals
         self.commandInspection = commandInspection; self.subagentRole = subagentRole; self.scratch = scratch; self.audit = audit
+        self.developmentEnvFiles = developmentEnvFiles
     }
 
     /// Codex `workspace-write` with no network and on-request approvals; Claude project-file tools only.

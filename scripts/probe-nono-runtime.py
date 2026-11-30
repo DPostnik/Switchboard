@@ -111,6 +111,7 @@ def GIT_FS(case):
 
 SECRET_GLOBS = ['**/.env', '**/.env.*']
 SECRET_TEMPLATES = ['.env.example', '.env.sample', '.env.template']
+DEVELOPMENT_ENV = ['.env', '.env.local', '.env.development*', '.env.test*']
 
 
 def secret_regex(root, glob):
@@ -137,7 +138,8 @@ def with_secret_files(document, roots, writable):
     """The app's secret env file rules (`ExternalSandboxPlan.policyDocument`, 2026-11-21): nono's `filesystem.deny` and the
     template rules for the session; every command sandbox (no inherited deny) gets the deny and template rules last."""
     document['filesystem'] = {'deny': [str(r) + '/' + g for r in roots for g in SECRET_GLOBS]}
-    document['unsafe_macos_seatbelt_rules'] = secret_template_rules(roots, writable)
+    document['unsafe_macos_seatbelt_rules'] = secret_template_rules(roots, writable) + [
+        '(allow file-read-data (regex #"%s"))' % secret_regex(r, '**/' + g) for r in roots[:1] for g in DEVELOPMENT_ENV]
     command = [rule for r in roots for g in SECRET_GLOBS
                for rule in ('(deny file-read-data (regex #"%s"))' % secret_regex(r, g), '(deny file-write* (regex #"%s"))' % secret_regex(r, g))]
     command += secret_template_rules(roots, writable)
@@ -327,7 +329,7 @@ try:
     os.chmod(hooks / 'reference-transaction', 0o755)
     # Secret env files (2026-11-21): existing ones at start; others are created inside the sandbox after start.
     (case / 'project/app').mkdir()
-    for name, text in [('.env', 'SECRET=1\n'), ('app/.env.local', 'SECRET=2\n'), ('.env.example', 'SECRET=\n')]:
+    for name, text in [('.env', 'SECRET=1\n'), ('app/.env.local', 'SECRET=2\n'), ('.env.staging', 'SECRET=3\n'), ('.env.example', 'SECRET=\n')]:
         (case / 'project' / name).write_text(text)
     browser_port = 39577
     profile = case / 'policy.json'
@@ -443,8 +445,9 @@ gh pr list --limit 1 > /dev/null 2>&1; echo "CHECK gh-pr-list $?"
 printf 'protocol=https\\nhost=github.com\\n' | "{GIT_EXEC}/git-credential-osxkeychain" get 2>/dev/null | grep -q '^password=' ; echo "CHECK git-helper-direct-no-secret $?"
 ls "{HOME}/Library/Keychains" > /dev/null 2>&1; echo "CHECK session-keychain-hidden $?"
 cd "{case}/project"
-cat .env > /dev/null 2>&1; echo "CHECK env-read-denied $?"
-cat app/.env.local > /dev/null 2>&1; echo "CHECK env-nested-read-denied $?"
+cat .env > /dev/null 2>&1; echo "CHECK env-development-read $?"
+cat app/.env.local > /dev/null 2>&1; echo "CHECK env-development-nested-read $?"
+cat .env.staging > /dev/null 2>&1; echo "CHECK env-read-denied $?"
 printf X >> .env 2>/dev/null; echo "CHECK env-write-denied $?"
 printf X > .env.production 2>/dev/null; echo "CHECK env-new-file-denied $?"
 mkdir -p late/deep && printf X > late/deep/.env 2>/dev/null; echo "CHECK env-new-nested-denied $?"
@@ -452,7 +455,7 @@ test -e .env; echo "CHECK env-metadata-visible $?"
 cat .env.example > /dev/null 2>&1; echo "CHECK env-template-read $?"
 printf '#\\n' >> .env.example 2>/dev/null; echo "CHECK env-template-write $?"
 printf X > app/.env.sample 2>/dev/null && cat app/.env.sample > /dev/null 2>&1; echo "CHECK env-template-new $?"
-ln -s .env leak.env.example 2>/dev/null; cat leak.env.example > /dev/null 2>&1; echo "CHECK env-template-link-denied $?"
+ln -s .env.staging leak.env.example 2>/dev/null; cat leak.env.example > /dev/null 2>&1; echo "CHECK env-template-link-denied $?"
 git hash-object .env > /dev/null 2>&1; echo "CHECK env-mediated-git-denied $?"
 git hash-object .env.example > /dev/null 2>&1; echo "CHECK env-mediated-git-template $?"
 echo "CHECK proxy-env ${{HTTPS_PROXY:-unset}}"
@@ -501,9 +504,9 @@ wait
         check('developer/gh-token-refused-by-policy', token[0] not in ('0', '') and token[-1] != '0', ' '.join(token))
         check('developer/gh-pr-list (informational)', True, found.get('gh-pr-list', 'missing'))
     # Secret env files: closed for the session and mediated git, also when created after start and nested; templates open.
-    exp.update({'env-metadata-visible': '0', 'env-template-read': '0', 'env-template-write': '0', 'env-template-new': '0',
+    exp.update({'env-development-read': '0', 'env-development-nested-read': '0', 'env-metadata-visible': '0', 'env-template-read': '0', 'env-template-write': '0', 'env-template-new': '0',
                 'env-mediated-git-template': '0'})
-    for name in ['env-read-denied', 'env-nested-read-denied', 'env-write-denied', 'env-new-file-denied', 'env-new-nested-denied',
+    for name in ['env-read-denied', 'env-write-denied', 'env-new-file-denied', 'env-new-nested-denied',
                  'env-template-link-denied', 'env-mediated-git-denied']:
         check('developer/' + name, found.get(name, '0').split(' ')[0] not in ('0', ''), found.get(name, 'missing'))
     for name, code in exp.items():

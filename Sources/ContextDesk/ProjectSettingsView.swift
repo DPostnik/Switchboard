@@ -39,6 +39,7 @@ struct ProjectSettingsView: View {
     @FocusState private var sandboxCommandsFocused: Bool
     /// Named Keychain items the project's scripts may read under the external boundary (`KeychainItemRule`).
     @State private var keychainItems: [AgentPermissionProfile.KeychainItem]
+    @State private var developmentEnvFiles: Bool
     @State private var newKeychainService = ""
     @State private var newKeychainAccount = ""
     @State private var keychainIssue: String?
@@ -68,6 +69,7 @@ struct ProjectSettingsView: View {
         _accessPresets = State(initialValue: Set(project.accessPresets ?? []))
         _sandboxCommands = State(initialValue: (project.sandboxCommands ?? []).joined(separator: "\n"))
         _keychainItems = State(initialValue: KeychainItemRule.usable(project.keychainItems ?? []))
+        _developmentEnvFiles = State(initialValue: project.developmentEnvFiles != false)
         suggestedPresets = Set(AccessPresetCatalog.detect(projectPath: project.path))
         _cookieSites = State(initialValue: (project.cookieSites ?? []).joined(separator: "\n"))
         _mcpServers = State(initialValue: project.mcpServers ?? [:])
@@ -290,6 +292,15 @@ struct ProjectSettingsView: View {
                 }
             }
             .toggleStyle(.switch)
+            Toggle(isOn: $developmentEnvFiles) {
+                VStack(alignment: .leading, spacing: .ui(1)) {
+                    Text(L10n.text("«Разработчик» читает dev-файлы .env", "Developer reads development .env files")).font(.ui(.body)).foregroundStyle(DeskPalette.ink)
+                    Text(L10n.text("Чтобы приложения проекта запускались: .env, .env.local, .env.development* и .env.test* в папке проекта, только чтение. Агент может увидеть эти ключи, а у роли есть сеть, поэтому храни в этих файлах только dev-ключи. Остальные .env.*, например .env.production, закрыты. Работает в чатах под внешней границей.",
+                                   "Lets the project's apps start: .env, .env.local, .env.development* and .env.test* in the project folder, read-only. The agent can see these keys and the role has network access, so keep only development keys in these files. Other .env.* files, such as .env.production, stay closed. Works in chats under the external boundary."))
+                        .font(.ui(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .toggleStyle(.switch).disabled(!sandboxEnabled)
             Divider()
             Text(L10n.text("Общие наборы доступа", "Shared access sets")).font(.ui(.callout).weight(.semibold))
             VStack(alignment: .leading, spacing: .ui(8)) {
@@ -497,7 +508,7 @@ struct ProjectSettingsView: View {
                                  cookieSites: cookieSites.split(whereSeparator: \.isNewline).map(String.init), mcpServers: mcpServers,
                                  chatAddOns: chatAddOns,
                                  sandbox: (sandboxEnabled, Array(accessPresets), sandboxCommands.split(whereSeparator: \.isNewline).map(String.init)),
-                                 keychainItems: keychainItems)
+                                 keychainItems: keychainItems, developmentEnvFiles: developmentEnvFiles)
         model.updateProjectChatModels(project.id, chatModels)
         if shownOnPhone != initiallyShownOnPhone { phone.setProject(project.id, shown: shownOnPhone) }
         dismiss()

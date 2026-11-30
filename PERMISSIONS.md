@@ -164,7 +164,10 @@ Secrets
     `.env.<suffix>` at any depth of every granted folder, provider credential files) stay denied
     inside every restricted role. The env file templates `.env.example`, `.env.sample`,
     `.env.template` hold no secrets and stay open (`ProjectSecretFiles`, 2026-11-21; under the
-    boundary for the whole process tree, see section 5). One deliberate exception (user decision
+    boundary for the whole process tree, see section 5). Development env files exception (user
+    decision 2026-11-30): the Developer session may read, never write, `.env`, `.env.local`,
+    `.env.development*` and `.env.test*` in its own project folder unless the project turns it off.
+    One deliberate exception (user decision
     2026-11-13): mediated gh's own sandbox reads `~/.config/gh` (read-only), only while its
     `hosts.yml` holds no plain-text `oauth_token` (the token stays in the Keychain). The session and
     every other command never get it. Second exception (user decision 2026-11-20): the `docker` access
@@ -228,6 +231,12 @@ Do not reopen these without the user.
   providers, for the session and every mediated command, read and write, files created later and
   nested folders included; only the three templates stay open. Agents reach a project secret through
   a named Keychain item (`addKeychainItems`), never through the file. No mediated command regains it.
+  Changed for development files only (2026-11-30, next entry).
+- Development env files (2026-11-30): Developer reads `.env`, `.env.local`, `.env.development*` and
+  `.env.test*` of its own project by default, because an app the agent starts runs inside the same
+  boundary. The user accepted that the agent can therefore read these keys and has network access;
+  they must be development keys. Read-only, per-project off switch that only the user changes, no
+  settings proposal. Other suffixes, other granted folders, other roles and mediated commands stay closed.
 - Grants are reviewed about twice a week (section 7). Accumulated grants are not trusted forever.
 - Sub-agents inherit the parent's rights. The role cap limits their tool names only; there is no
   read-only promise for them.
@@ -442,6 +451,17 @@ Known gaps. Check this list before you treat a failure as a new defect.
     with `sandboxPolicy` on turn start. The native path sets those legacy fields explicitly. Protecting env files there requires
     migrating the native path's role-derived profiles across thread creation, resumption and turns, and verifying protocol
     compatibility across supported versions. That migration remains pending.
+
+- Development env files (2026-11-30, `AgentPermissionProfile.developmentEnvFiles`, `ExternalSandboxPlan.readsDevelopmentEnv`).
+  Channel 1, both providers through the shared planner. Only the Developer preset sets the right; `AgentRole.profile(for:)`
+  clears it when `Project.developmentEnvFiles` is false (nil means on). Custom roles do not have it. The deny above stays; the
+  session gets `(allow file-read-data (regex ...))` rules after the template rules, for the project folder only, so a project's
+  switch is not bypassed through another project's folder grant (a project nested inside it is still covered). Command
+  sandboxes do not get these rules. An authority line replaces the process when the switch changes. Not covered: tools that
+  write env files, env files in other granted folders, a link whose target is outside the rule (Seatbelt checks the target).
+  Claude's `Read(**/.env)` rules are unchanged: its Read tool, and Bash commands the CLI recognizes as reading these files,
+  stay refused. The Claude CLI-sandbox fallback still closes env files to Bash, so apps that need them do not start there; the
+  Codex native path is unchanged. Verification: `docs/improvements.md`.
 
 - Mediated `security` (2026-11-12): before, apple-signing mediated `/usr/bin/security` with Keychain read and no
   argument filter, so agents of such a project could read the whole login Keychain. It now carries an argument

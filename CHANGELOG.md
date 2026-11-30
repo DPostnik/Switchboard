@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Under the external boundary, the Developer role can read its project's `.env`, `.env.local`, `.env.development*` and `.env.test*` files, so apps that need them can start. Access is read-only and can be turned off per project in Command sandbox settings; other `.env.*` files, such as `.env.production`, stay closed.
+
 - Folder lists in project settings and Folders for every project show the full path instead of cutting its middle, and mark folders that no longer exist.
 
 - Saved folder grants the external boundary skips (missing or credential folders) appear as an amber warning instead of an error; the notice names the project and says how to remove a stale path.

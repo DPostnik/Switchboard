@@ -23,6 +23,9 @@ public struct Project: Identifiable, Codable, Hashable, Sendable {
     public var sandboxCommands: [String]?
     /// Named Keychain items this project's agents may read under the external boundary (`KeychainItemRule`); set only by the user.
     public var keychainItems: [AgentPermissionProfile.KeychainItem]?
+    /// Whether the Developer role reads this project's development env files under the external boundary; nil means on.
+    /// Set only by the user in the project settings.
+    public var developmentEnvFiles: Bool?
     /// Sites a `routine-operator` job may import Chrome cookies for.
     public var cookieSites: [String]?
     /// Approved servers from the project's `.mcp.json`: name -> fingerprint of the approved entry (`ProjectMCPServers`).

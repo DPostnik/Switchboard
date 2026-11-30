@@ -1095,6 +1095,7 @@ private extension ExternalSandboxCommand.ArgumentRule {
     for folder in [shared, reference] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
     var project = Project(path: root.appendingPathComponent("project").path)
     project.accessPresets = ["apple-signing"]
+    project.developmentEnvFiles = false
     var profile = AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: project)
     profile.filesystem = .project(extraRoots: [.init(path: shared.path, writable: true), .init(path: reference.path, writable: false)])
     var input = claudeInput(root, project: project, workerID: "se1"); input.profile = profile
@@ -1152,6 +1153,53 @@ private extension ExternalSandboxCommand.ArgumentRule {
     #expect(codexPlan.secretFileRoots == plan.secretFileRoots)
     #expect(codexPlan.policyDocument()["filesystem"] as? [String: [String]] == document["filesystem"] as? [String: [String]])
     #expect(codexPlan.policyDocument()["unsafe_macos_seatbelt_rules"] as? [String] == session)
+}
+
+/// User decision 2026-11-30: the Developer session reads its own project's development env files. Nothing else opens: no
+/// write, no other suffix, no other granted folder, no mediated command, no other role, and nothing when the project is off.
+@Test func developerSessionReadsOnlyTheProjectsDevelopmentEnvFiles() throws {
+    let root = try fixtureProject()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let helper = try helperFromFixture()
+    let shared = root.appendingPathComponent("shared")
+    try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true)
+    var project = Project(path: root.appendingPathComponent("project").path)
+    project.accessPresets = ["apple-signing"]
+    project.extraRoots = [.init(path: shared.path, writable: true)]
+    func plan(_ project: Project, role: String = AgentRoleID.developer) throws -> ExternalSandboxPlan {
+        var input = claudeInput(root, project: project, workerID: "se4")
+        input.profile = AgentRoleCatalog.preset(role).profile(for: project)
+        return try ExternalSandboxPlanner.plan(input, helper: .success(helper)).get()
+    }
+    var off = project; off.developmentEnvFiles = false
+    let open = try plan(project), closed = try plan(off)
+    #expect(open.readsDevelopmentEnv && !closed.readsDevelopmentEnv)
+    #expect(open.authority != closed.authority)
+    let opened = open.policyDocument(), kept = closed.policyDocument()
+    let rules = opened["unsafe_macos_seatbelt_rules"] as! [String], base = kept["unsafe_macos_seatbelt_rules"] as! [String]
+    let added = Array(rules.dropFirst(base.count))
+    #expect(Array(rules.prefix(base.count)) == base && added == ProjectSecretFiles.developmentRules(project: open.project))
+    #expect(added.count == 4 && added.allSatisfy { $0.hasPrefix("(allow file-read-data (regex #\"^") })
+    // The deny and every mediated command's policy are the same with the files open and closed.
+    #expect(opened["filesystem"] as? [String: [String]] == kept["filesystem"] as? [String: [String]])
+    #expect((opened["command_policies"] as! NSDictionary).isEqual(to: kept["command_policies"] as! [String: Any]))
+    let patterns = try ProjectSecretFiles.development.map { try NSRegularExpression(pattern: #require(ProjectSecretFiles.regex(open.project, "**/" + $0))) }
+    func opens(_ path: String) -> Bool { patterns.contains { $0.firstMatch(in: path, range: NSRange(path.startIndex..., in: path)) != nil } }
+    for name in [".env", ".env.local", "app/.env", "apps/web/.env.development", ".env.development.local", ".env.test", ".env.test.local"] {
+        #expect(opens(open.project + "/" + name), "\(name)")
+    }
+    for name in [".env.production", ".env.production.local", ".env.staging", ".env.prod", ".env.local.bak", ".env.vault", ".env/inner"] {
+        #expect(!opens(open.project + "/" + name), "\(name)")
+    }
+    #expect(!opens(shared.resolvingSymlinksInPath().path + "/.env") && !opens(open.project + "x/.env"))
+    var codex = CodexIntegration.boundaryInput(project: project.path, profile: AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: project),
+                                               root: root, inbox: root.appendingPathComponent("inbox"))
+    codex.home = root.appendingPathComponent("home")
+    #expect(try ExternalSandboxPlanner.plan(codex, helper: .success(helper)).get().policyDocument()["unsafe_macos_seatbelt_rules"] as? [String] == rules)
+    #expect(try !plan(project, role: AgentRoleID.reader).readsDevelopmentEnv)
+    for role in AgentRoleCatalog.presets where role.id != AgentRoleID.developer {
+        #expect(role.profile(for: project).effective.developmentEnvFiles == nil, "\(role.id)")
+    }
 }
 
 @Test func secretEnvFilesKeepTemplatesReadOnlyInAReadOnlyProject() throws {
