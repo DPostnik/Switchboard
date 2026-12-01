@@ -258,6 +258,7 @@ Do not reopen these without the user.
   no `x-app: cli`); a refusal by the service is shown as it is and is not worked around, and nothing is
   retried (invariant 13). Dictation is app UI, not an agent tool: no channel, no grant, no ledger reason.
   The user accepted the account risk: Anthropic's rules have no exception for personal apps.
+- Mobile dictation (2026-12-01): a signed-in iPhone may relay microphone frames and draft transcripts through a private Supabase Broadcast topic scoped to the owner. The Mac accepts dictation for shared writable chats while mobile access is enabled. The Claude token stays on the Mac. Voice packets are ephemeral and are never queued as commands.
 - Grants are reviewed about twice a week (section 7). Accumulated grants are not trusted forever.
 - Sub-agents inherit the parent's rights. The role cap limits their tool names only; there is no
   read-only promise for them.

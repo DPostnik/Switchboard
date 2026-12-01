@@ -621,3 +621,7 @@ buttons, encrypted notification extensions and production APNs setup are deferre
 Before calling delivery verified, check test delivery on a locked phone, approval
 holding/release, tap navigation, withdrawal, foreground suppression and both languages.
 Build/signature, installation and actual delivery are separate checks.
+
+## Voice input
+
+Apply supabase/migrations/202612010001_remote_dictation.sql to enable the private owner-scoped voice channel. With mobile access enabled on the Mac, tap the microphone beside the iPhone message field, dictate, then tap Stop. Final phrases are appended to the draft.

@@ -188,6 +188,14 @@ public struct RemotePresence: Equatable, Sendable {
     public var onPresence: (RemotePresence) -> Void = { _ in }
     public var onChange: (RemoteInvalidation) -> Void = { _ in }
     public var onError: (Error) -> Void = { _ in }
+    public var onVoice: (([String: String]) -> Void)?
+    private var voiceChannel: (topic: String, join: String)?
+    public func sendVoice(_ packet: [String: String]) async throws {
+        guard state == .connected, let socket, let voiceChannel else { throw RemoteFailure.realtimeSetup }
+        _ = try await send(socket, topic: voiceChannel.topic, event: "broadcast", payload: [
+            "type": "broadcast", "event": "voice", "payload": packet
+        ], join: voiceChannel.join)
+    }
     private let credentials: @MainActor () async throws -> RemoteRealtimeCredentials
     private let ready: @MainActor () async throws -> Void
     private let factory: @MainActor (URL) -> any RemoteSocket
@@ -336,6 +344,15 @@ public struct RemotePresence: Equatable, Sendable {
                        "presence": ["enabled": true, "key": role + ":" + device]],
             "access_token": auth.token
         ], join: join, reference: join)
+        let voiceTopic = "realtime:dictation:" + auth.owner.lowercased()
+        let voiceJoin = UUID().uuidString
+        defer { if voiceChannel?.join == voiceJoin { voiceChannel = nil } }
+        if onVoice != nil {
+            _ = try await send(connection, topic: voiceTopic, event: "phx_join", payload: [
+                "config": ["private": true, "broadcast": ["ack": false, "self": false]],
+                "access_token": auth.token
+            ], join: voiceJoin, reference: voiceJoin)
+        }
         var token = auth.token
         while generation == ticket, !Task.isCancelled {
             let text = try await connection.receive()
@@ -350,6 +367,15 @@ public struct RemotePresence: Equatable, Sendable {
             let reference = message["ref"] as? String
             if messageTopic == "phoenix", event == "phx_reply", reference == heartbeatRef,
                payload["status"] as? String == "ok" { heartbeatRef = nil; continue }
+            if messageTopic == voiceTopic {
+                if event == "phx_reply", reference == voiceJoin, payload["status"] as? String == "ok" {
+                    voiceChannel = (voiceTopic, voiceJoin)
+                } else if event == "broadcast", voiceChannel?.join == voiceJoin, payload["event"] as? String == "voice",
+                          let packet = payload["payload"] as? [String: String] {
+                    onVoice?(packet)
+                } else if event == "phx_error" || event == "phx_close" { voiceChannel = nil }
+                continue
+            }
             guard messageTopic == topic else { continue }
             if let incomingJoin = message["join_ref"] as? String, incomingJoin != join { continue }
             switch event {
@@ -368,6 +394,10 @@ public struct RemotePresence: Equatable, Sendable {
                             if current.token != token {
                                 _ = try await send(connection, topic: topic, event: "access_token",
                                                    payload: ["access_token": current.token], join: join)
+                                if voiceChannel?.join == voiceJoin {
+                                    _ = try await send(connection, topic: voiceTopic, event: "access_token",
+                                                       payload: ["access_token": current.token], join: voiceJoin)
+                                }
                                 token = current.token
                             }
                             let beat = UUID().uuidString

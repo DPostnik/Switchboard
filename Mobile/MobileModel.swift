@@ -1,5 +1,6 @@
 import SwiftUI
 import Foundation
+import AVFoundation
 
 /// Identifies one chat on one Mac: the scope of drafts, sends in flight, errors and delivery receipts.
 struct MobileChatKey: Hashable, Sendable {
@@ -38,6 +39,106 @@ struct MobileChatKey: Hashable, Sendable {
     @Published var connectionState: RemoteConnectionState = .stopped
     @Published var onlineMacs: Set<String> = []
     private var realtime: RemoteRealtime?
+    @Published private(set) var voiceKey: MobileChatKey?
+    @Published private(set) var voicePartial = ""
+    private let voiceCapture = DictationCapture()
+    private var voicePacket: [String: String] = [:]
+    private var voiceFrames: AsyncStream<Data>.Continuation?
+    private var voiceSender: Task<Void, Never>?
+    private var voiceTimer: Task<Void, Never>?
+    private var voiceRecording = false
+    private var voiceActivated = false
+
+    private func voiceDeadline(_ seconds: Int) {
+        voiceTimer?.cancel()
+        voiceTimer = Task {
+            if (try? await Task.sleep(for: .seconds(seconds))) != nil {
+                cancelVoice(L10n.text("Диктовка завершена по тайм-ауту.", "Dictation timed out."))
+            }
+        }
+    }
+
+    func cancelVoice(_ reason: String? = nil, notify: Bool = true) {
+        guard let key = voiceKey else { return }
+        var packet = voicePacket
+        packet["kind"] = "cancel"
+        if notify, let realtime { Task { try? await realtime.sendVoice(packet) } }
+        if let reason { chatErrors[key] = reason }
+        voiceCapture.stop(); voiceFrames?.finish(); voiceSender?.cancel(); voiceTimer?.cancel()
+        if voiceActivated { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
+        voiceActivated = false; voiceRecording = false; voiceFrames = nil
+        voicePacket = [:]; voicePartial = ""; voiceKey = nil
+    }
+
+    func toggleVoice(device: RemoteDevice, chat: RemoteChat) async {
+        let key = MobileChatKey(device: device.id, chat: chat.id)
+        if voiceKey == key {
+            if voiceRecording {
+                voiceCapture.stop(); voiceRecording = false; voiceFrames?.finish(); voiceDeadline(12)
+            } else { cancelVoice() }
+            return
+        }
+        guard voiceKey == nil, let realtime, onlineMacs.contains(key.device) else { return }
+        let id = UUID().uuidString
+        voiceKey = key; chatErrors[key] = nil
+        voicePacket = ["device": key.device, "chat": key.chat, "id": id, "kind": "start"]
+        let allowed = await AVAudioApplication.requestRecordPermission()
+        guard voicePacket["id"] == id else { return }
+        guard allowed else {
+            cancelVoice(L10n.text("Разреши доступ к микрофону в настройках iPhone.", "Allow microphone access in iPhone Settings."), notify: false)
+            return
+        }
+        voiceDeadline(15)
+        do { try await realtime.sendVoice(voicePacket) }
+        catch { if voicePacket["id"] == id { cancelVoice(error.localizedDescription, notify: false) } }
+    }
+
+    private func receiveVoice(_ packet: [String: String]) {
+        guard let key = voiceKey, let id = voicePacket["id"], packet["id"] == id,
+              packet["chat"] == key.chat, packet["device"] == key.device, let realtime else { return }
+        switch packet["kind"] {
+        case "ready" where voiceFrames == nil:
+            do {
+                let audio = AVAudioSession.sharedInstance()
+                try audio.setCategory(.record, mode: .measurement)
+                try audio.setActive(true); voiceActivated = true
+                let (stream, frames) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingOldest(24))
+                voiceFrames = frames
+                try voiceCapture.start(onFrame: { data in
+                    if case .dropped = frames.yield(data) {
+                        Task { @MainActor in
+                            if self.voicePacket["id"] == id { self.cancelVoice(L10n.text("Сеть не успевает передавать звук.", "The connection is too slow for audio.")) }
+                        }
+                    }
+                }, onInterruption: { self.cancelVoice() })
+                voiceRecording = true; voiceDeadline(600)
+                voiceSender = Task {
+                    var outgoing = voicePacket, seq = 0
+                    do {
+                        for await frame in stream {
+                            try Task.checkCancellation()
+                            outgoing["kind"] = "audio"; outgoing["audio"] = frame.base64EncodedString()
+                            outgoing["seq"] = String(seq); seq += 1
+                            try await realtime.sendVoice(outgoing)
+                        }
+                        try Task.checkCancellation()
+                        outgoing["audio"] = nil; outgoing["kind"] = "finish"; outgoing["seq"] = String(seq)
+                        try await realtime.sendVoice(outgoing)
+                    } catch { if voicePacket["id"] == id { cancelVoice(error.localizedDescription) } }
+                }
+            } catch { cancelVoice(error.localizedDescription) }
+        case "partial": voicePartial = packet["words"] ?? ""
+        case "final":
+            voicePartial = ""
+            if let words = packet["words"], !words.isEmpty {
+                let draft = key.device + ":" + key.chat
+                let previous = drafts[draft] ?? ""
+                drafts[draft] = previous + (previous.isEmpty || previous.last?.isWhitespace == true ? "" : " ") + words
+            }
+        case "ended": cancelVoice(packet["error"], notify: false)
+        default: break
+        }
+    }
     private let updates = RemoteEventWork()
     private var dirtyDevices: Set<String> = []
     private var dirtyCommands: Set<String> = []
@@ -147,8 +248,10 @@ struct MobileChatKey: Hashable, Sendable {
                     try await self?.synchronize()
                 })
             realtime = channel
+            channel.onVoice = { [weak self] in self?.receiveVoice($0) }
             channel.onState = { [weak self] value in
                 guard let self else { return }
+                if value != .connected { cancelVoice(notify: false) }
                 connectionState = value
                 if value == .connecting { lifecycle = UUID(); updates.cancel(); dirtyDevices = []; dirtyCommands = []; needsFullSync = false }
                 if value == .connected { status = ""; requestUpdates(); requestFull(immediate: true) }

@@ -36,6 +36,68 @@ import UniformTypeIdentifiers
     @Published private(set) var statusFailed = false
     @Published private(set) var connectionState: RemoteConnectionState = .stopped
     private var realtime: RemoteRealtime?
+    private var voiceID: String?
+    private var voiceSession: (any DictationSession)?
+    private var voiceTask: Task<Void, Never>?
+    private var voiceTimeout: Task<Void, Never>?
+    private var voiceSequence = 0
+
+    private func endVoice() {
+        voiceID = nil
+        voiceTimeout?.cancel(); voiceTask?.cancel(); voiceSession?.cancel()
+        voiceSession = nil; voiceTask = nil; voiceTimeout = nil
+    }
+
+    private func receiveVoice(_ packet: [String: String]) {
+        guard enabled, !sleeping, packet["device"] == device, let id = packet["id"], UUID(uuidString: id) != nil,
+              let channel = realtime, let chatID = packet["chat"],
+              let chat = model?.state.chats.first(where: { $0.id == chatID }), !chat.isArchived,
+              projects.contains(chat.projectID.uuidString), let published = lastPublished?.chats.first(where: { $0.id == chatID }), published.readOnly != true else { return }
+        var reply = ["device": device, "chat": chatID, "id": id]
+        switch packet["kind"] {
+        case "start" where voiceID == nil:
+            voiceID = id; voiceSequence = 0
+            voiceTimeout = Task { [weak self] in
+                if (try? await Task.sleep(for: .seconds(610))) != nil { self?.endVoice() }
+            }
+            voiceTask = Task {
+                let result = await AgentIntegrationFactory.dictationSession(project: nil, branch: nil)
+                switch result {
+                case .failure(let failure):
+                    guard voiceID == id, !Task.isCancelled else { return }
+                    reply["kind"] = "ended"; reply["error"] = failure.message
+                    try? await channel.sendVoice(reply)
+                case .success(let session):
+                    guard voiceID == id, !Task.isCancelled else { session.cancel(); return }
+                    voiceSession = session
+                    do {
+                        reply["kind"] = "ready"
+                        try await channel.sendVoice(reply)
+                        for await event in session.events {
+                            guard voiceID == id, !Task.isCancelled else { break }
+                            switch event {
+                            case .transcript(let words, let final):
+                                reply["kind"] = final ? "final" : "partial"; reply["words"] = words
+                            case .ended(let reason):
+                                reply["kind"] = "ended"; reply["words"] = nil; reply["error"] = reason
+                            }
+                            try await channel.sendVoice(reply)
+                        }
+                    } catch { }
+                }
+                if voiceID == id { endVoice() }
+            }
+        case "audio" where voiceID == id:
+            guard let session = voiceSession, Int(packet["seq"] ?? "") == voiceSequence, voiceSequence < 30000,
+                  let encoded = packet["audio"], encoded.count <= 32768,
+                  let bytes = Data(base64Encoded: encoded), !bytes.isEmpty, bytes.count.isMultiple(of: 2) else { endVoice(); return }
+            voiceSequence += 1; session.send(audio: bytes)
+        case "finish" where voiceID == id:
+            if Int(packet["seq"] ?? "") == voiceSequence { voiceSession?.finish() } else { endVoice() }
+        case "cancel" where voiceID == id: endVoice()
+        default: break
+        }
+    }
     private let publication = RemoteEventWork()
     private let commandWork = RemoteEventWork()
     private var modelChanges: AnyCancellable?
@@ -183,8 +245,10 @@ import UniformTypeIdentifiers
                 try await self.publishCurrent()
             }
             realtime = channel
+            channel.onVoice = { [weak self] in self?.receiveVoice($0) }
             channel.onState = { [weak self] value in
                 guard let self else { return }
+                if value != .connected { endVoice() }
                 connectionState = value; status = value.text
                 if value == .failed || value == .authenticationRequired { statusFailed = true }
                 AppLog.remote.notice("Remote connection: \(String(describing: value), privacy: .public)")

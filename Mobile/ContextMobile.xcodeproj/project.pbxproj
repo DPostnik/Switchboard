@@ -23,6 +23,8 @@ AAAAB0000000000000000008 = {isa = XCConfigurationList; buildConfigurations = (AA
 AAAAB0000000000000000009 = {isa = PBXNativeTarget; name = ContextMobileUITests; productName = ContextMobileUITests; productType = "com.apple.product-type.bundle.ui-testing"; productReference = AAAAB0000000000000000004; buildConfigurationList = AAAAB0000000000000000008; buildPhases = (AAAAB0000000000000000003); buildRules = (); dependencies = (AAAAB0000000000000000006); };
 
 
+AAACD0000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../Sources/ContextCore/DictationCapture.swift; sourceTree = SOURCE_ROOT; };
+AAACD0000000000000000002 = {isa = PBXBuildFile; fileRef = AAACD0000000000000000001; };
 AAAAD0000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../Sources/ContextCore/MobileRealtime.swift; sourceTree = SOURCE_ROOT; };
 AAAAD0000000000000000002 = {isa = PBXBuildFile; fileRef = AAAAD0000000000000000001; };
 AAAAE0000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../Sources/ContextCore/MarkdownBlocks.swift; sourceTree = SOURCE_ROOT; };
@@ -147,7 +149,7 @@ AAAAB0000000000000000009,
 			buildActionMask = 2147483647;
 			files = (
 				C352761DDED09FAEFEAD3580 /* ../Mobile/ContextMobileApp.swift in Sources */,
-AAAAD0000000000000000002,
+AAACD0000000000000000002,AAAAD0000000000000000002,
 AAAAC0000000000000000002,
 AAAAE0000000000000000002,
 AAAAE0000000000000000004,

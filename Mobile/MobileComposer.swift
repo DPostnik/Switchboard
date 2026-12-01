@@ -69,6 +69,9 @@ struct MobileComposer: View {
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         .accessibilityHidden(true)
                 }
+                if model.voiceKey == key, !model.voicePartial.isEmpty {
+                    Text(model.voicePartial).foregroundStyle(.secondary)
+                }
                 HStack(alignment: .bottom, spacing: 8) {
                     PhotosPicker(selection: $photoSelection, maxSelectionCount: max(1, RemotePhoto.maximumCount - photos.count), matching: .images) {
                         Image(systemName: "plus").font(.body.weight(.semibold))
@@ -85,11 +88,21 @@ struct MobileComposer: View {
                         .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Color(.separator).opacity(0.5), lineWidth: 0.5))
                         .accessibilityIdentifier("message-input")
-                    MobileComposerAction(model: model, device: device, chat: chat, canSend: !loadingPhotos && hasContent, send: submit(kind:))
+                    Button {
+                        Task { await model.toggleVoice(device: device, chat: chat) }
+                    } label: {
+                        Image(systemName: model.voiceKey == key ? "stop.circle.fill" : "mic.circle")
+                            .font(.title2)
+                    }
+                    .accessibilityLabel(model.voiceKey == key ? L10n.text("Остановить диктовку", "Stop dictation") : L10n.text("Диктовать", "Dictate"))
+                    .disabled(!model.onlineMacs.contains(key.device))
+                    MobileComposerAction(model: model, device: device, chat: chat, canSend: model.voiceKey == nil && !loadingPhotos && hasContent, send: submit(kind:))
                 }
                 .disabled(model.isBlocked(key))
             }
         }
+        .onDisappear { if model.voiceKey == key { model.cancelVoice() } }
+        .onChange(of: key) { old, _ in if model.voiceKey == old { model.cancelVoice() } }
         .task(id: photoSelection) { await preparePhotos() }
         // Images dropped on the chat screen (`MobileChatView`) are prepared here like picked photos.
         .onChange(of: model.photoDrops[draftKey]?.count ?? 0, initial: true) { _, count in

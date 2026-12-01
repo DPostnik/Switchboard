@@ -294,3 +294,21 @@ private let remoteTestDevice = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
     delta.device.revision = 1
     #expect(delta.applying(to: applied).revision == 3)
 }
+
+@Test @MainActor func voiceBroadcastUsesSeparatePrivateOwnerTopic() async throws {
+    let socket = ScriptedRemoteSocket()
+    let client = RemoteRealtime(role: "phone", device: "phone", credentials: { credentials() },
+                                ready: {}, factory: { _ in socket }, monitorNetwork: false)
+    var received: [String] = []
+    client.onVoice = { received.append($0["kind"] ?? "") }
+    client.start(); defer { client.stop() }
+    let voice = "realtime:dictation:" + remoteTestOwner
+    try await eventually { client.state == .connected && socket.sent.count >= 3 }
+    try socket.push(event: "broadcast", payload: ["event": "voice", "payload": ["kind": "ready"]], topic: voice)
+    try await eventually { received == ["ready"] }
+    try await client.sendVoice(["kind": "finish"])
+    #expect(socket.sent.last?["topic"] as? String == voice)
+    let request = try #require(socket.sent.first { $0["topic"] as? String == voice })
+    let payload = request["payload"] as? [String: Any]
+    #expect((payload?["config"] as? [String: Any])?["private"] as? Bool == true)
+}
