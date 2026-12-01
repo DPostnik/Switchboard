@@ -19,6 +19,20 @@ import SwiftUI
 
     var isActive: Bool { phase != .idle }
 
+    init() { text.onEscape = { [weak self] in self?.escape() ?? false } }
+
+    /// Esc: the first one stops the dictation and keeps its text, the next one removes that text.
+    private func escape() -> Bool {
+        switch phase {
+        case .starting: cancel()
+        case .recording: stop()
+        case .finishing, .idle:
+            cancel()
+            guard text.removeLast() else { return false }
+        }
+        return true
+    }
+
     func toggle(project: String?, branch: String?) {
         switch phase {
         case .idle: start(project: project, branch: branch)
@@ -117,7 +131,7 @@ struct DictationControl: View {
         }.buttonStyle(RoundControlStyle())
             .background(DictationShortcut { controller.toggle(project: project, branch: branch) })
             .disabled(waiting)
-            .help(recording ? L10n.text("Остановить диктовку · Fn + пробел", "Stop dictation · Fn + Space") : L10n.text("Диктовать · Fn + пробел", "Dictate · Fn + Space"))
+            .help(recording ? L10n.text("Остановить диктовку · Fn + пробел или Esc", "Stop dictation · Fn + Space or Esc") : L10n.text("Диктовать · Fn + пробел", "Dictate · Fn + Space"))
             .accessibilityLabel(recording ? L10n.text("Остановить диктовку", "Stop dictation") : L10n.text("Диктовать", "Dictate"))
             .onChange(of: composer.revision) { _, _ in controller.cancel() }
     }

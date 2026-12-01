@@ -403,6 +403,7 @@ public final class ComposerTextView: NSTextView {
         }
     }
     public override func cancelOperation(_ sender: Any?) {
+        if !hasMarkedText(), dictation?.onEscape?() == true { return }
         if let onCancel, !hasMarkedText() { onCancel() } else { super.cancelOperation(sender) }
     }
 }

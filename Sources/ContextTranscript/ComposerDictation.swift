@@ -10,11 +10,17 @@ import AppKit
     private var active = false, writing = false
     /// The user edited the dimmed phrase: the rest of that phrase is not written.
     private var detached = false
+    /// Where this dictation's text starts, and after it ends the text it left: the second Esc removes it.
+    private var start = 0
+    private var last: (range: NSRange, text: String)?
+    /// Esc in the editor; returns whether the dictation used the key.
+    public var onEscape: (() -> Bool)?
     public init() {}
 
     public func begin() {
         guard let editor else { return }
         anchor = NSMaxRange(editor.selectedRange()); pendingLength = 0; detached = false; active = true
+        start = anchor; last = nil
     }
 
     public func update(_ text: String, final: Bool) {
@@ -49,8 +55,27 @@ import AppKit
 
     public func end() {
         guard active else { return }
+        if let editor {
+            let length = (editor.string as NSString).length
+            let range = NSRange(location: min(start, length), length: max(0, min(anchor + pendingLength, length) - min(start, length)))
+            last = range.length > 0 ? (range, (editor.string as NSString).substring(with: range)) : nil
+        }
         active = false; pendingLength = 0; detached = false
         if let editor { undim(editor) }
+    }
+
+    public var canRemoveLast: Bool { last != nil }
+
+    /// Removes the text the ended dictation left, unless the user changed it since. One undo step.
+    @discardableResult public func removeLast() -> Bool {
+        guard let last, let editor, let storage = editor.textStorage else { return false }
+        self.last = nil
+        guard NSMaxRange(last.range) <= storage.length, (storage.string as NSString).substring(with: last.range) == last.text,
+              editor.shouldChangeText(in: last.range, replacementString: "") else { return false }
+        storage.replaceCharacters(in: last.range, with: "")
+        editor.setSelectedRange(NSRange(location: last.range.location, length: 0))
+        editor.didChangeText()
+        return true
     }
 
     private func undim(_ editor: ComposerTextView) {
@@ -59,8 +84,14 @@ import AppKit
 
     /// The editor is about to replace `range` with `replacement` for the user (typing, paste, delete, a dropped file).
     func editorWillChange(_ range: NSRange, replacement: String) {
-        guard active, !writing else { return }
         let length = (replacement as NSString).length, delta = length - range.length
+        guard active else {
+            // An edit before the dictated text moves it; any other edit makes it the user's text.
+            if let kept = last { last = NSMaxRange(range) <= kept.range.location ? (NSRange(location: kept.range.location + delta, length: kept.range.length), kept.text) : nil }
+            return
+        }
+        guard !writing else { return }
+        if NSMaxRange(range) <= start { start += delta } else if range.location < start { start = range.location + length }
         if NSMaxRange(range) <= anchor {
             anchor += delta
         } else if range.location < anchor + pendingLength {

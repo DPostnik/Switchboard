@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Esc stops voice dictation and keeps the dictated text; a second Esc removes that text.
+
 - Place the Mac dictation button between context usage and Send.
 
 - Align the iPhone composer controls and show a single stop button during dictation.

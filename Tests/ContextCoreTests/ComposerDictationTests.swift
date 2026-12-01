@@ -59,3 +59,42 @@ import Testing
     dictation.update("после отправки", final: true)
     #expect(editor.string == "после отправки")
 }
+
+@Test @MainActor func composerDictationRemovesItsTextOnceUnlessTheUserChangedIt() {
+    let (editor, dictation) = dictationEditor("Начало")
+    #expect(!dictation.removeLast())
+    dictation.begin()
+    dictation.update("Привет.", final: true)
+    dictation.update("ещё", final: false)
+    // Typed before the dictated text while it runs and after it ended: the text still goes as a whole.
+    editor.insertText("X", replacementRange: NSRange(location: 0, length: 0))
+    #expect(!dictation.canRemoveLast)
+    dictation.end()
+    editor.insertText("Y", replacementRange: NSRange(location: 0, length: 0))
+    #expect(editor.string == "YXНачало Привет. ещё" && dictation.canRemoveLast)
+    #expect(dictation.removeLast() && editor.string == "YXНачало")
+    #expect(!dictation.removeLast() && editor.string == "YXНачало")
+    // An edit inside or after the dictated text makes it the user's.
+    dictation.begin()
+    dictation.update("слова", final: true)
+    dictation.end()
+    editor.insertText("!", replacementRange: NSRange(location: (editor.string as NSString).length, length: 0))
+    #expect(!dictation.removeLast() && editor.string == "YXНачало слова!")
+    // The composer's text was replaced without an edit notice: nothing else is removed.
+    dictation.begin()
+    dictation.update("хвост", final: true)
+    dictation.end()
+    editor.string = "совсем другой текст здесь"
+    #expect(!dictation.removeLast() && editor.string == "совсем другой текст здесь")
+}
+
+@Test @MainActor func composerEscapeGoesToTheDictationFirst() {
+    let (editor, dictation) = dictationEditor("")
+    var cancelled = 0, used = true
+    editor.onCancel = { cancelled += 1 }
+    dictation.onEscape = { used }
+    editor.cancelOperation(nil)
+    used = false
+    editor.cancelOperation(nil)
+    #expect(cancelled == 1)
+}
