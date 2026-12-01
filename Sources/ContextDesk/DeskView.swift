@@ -1136,6 +1136,7 @@ struct ChatView: View {
     @State private var chatFiles = ChatFilesModel()
     /// The composer's `/` skill list, held without observing it like `chatFiles`: only its menu redraws as it changes.
     @State private var skillSuggestions = SkillSuggestionController()
+    @State private var dictation = DictationController()
     /// Composer column: the transcript's readable text width (magnified with the interface zoom) plus the composer's side insets.
     private var columnWidth: CGFloat { InterfaceZoom.shared.scaled(TranscriptScrollView.readableWidth) + 48 }
     /// The composer grows and shrinks smoothly; past its cap the height no longer changes, so nothing animates.
@@ -1252,7 +1253,12 @@ struct ChatView: View {
                                placeholder: model.selectedChat?.isScheduledRecord == true ? L10n.text("Ответить в новом чате…", "Reply in a new chat…") : L10n.text("Напиши сообщение…", "Write a message…"),
                                focused: $composerFocused, focusRequest: model.composerFocusRequest,
                                height: min(max(composerHeight, 40), 220), onContentHeight: resizeComposer,
-                               completion: skillSuggestions) { Task { await model.send() } }
+                               completion: skillSuggestions, dictation: dictation, dictationProject: model.selectedProject?.name,
+                               dictationBranch: model.gitStatus.status(for: model.composerGitFolder)?.branch) {
+                    // While dictating, Return only stops it: the last words are still arriving.
+                    if dictation.isActive { dictation.stop() } else { Task { await model.send() } }
+                }
+                DictationNotice(controller: dictation)
                 if !model.roleApproximations.isEmpty {
                     // No vertical fixedSize here: during the window's minimum-size pass it wrapped the notice one
                     // character per line, so both columns got a ~1500 pt minimum height and overflowed the window.
@@ -1435,7 +1441,7 @@ struct ChatView: View {
         // The column appears by itself once the chat has files, so its lists follow the transcript; the update is
         // throttled and parses only changed messages.
         .onChange(of: model.chatID, initial: true) { _, _ in refreshChatFiles(immediately: true) }
-        .onChange(of: model.chatID) { _, _ in skillSuggestions.reset() }
+        .onChange(of: model.chatID) { _, _ in skillSuggestions.reset(); dictation.cancel() }
         .onChange(of: model.currentAgent, initial: true) { _, agent in
             skillSuggestions.setEngine(SkillSuggestions.syntax(for: agent.agent))
         }
@@ -1563,7 +1569,11 @@ private struct ComposerEditor: View {
     let height: CGFloat
     let onContentHeight: (CGFloat) -> Void
     let completion: SkillSuggestionController
+    let dictation: DictationController
+    let dictationProject: String?
+    let dictationBranch: String?
     let onSubmit: () -> Void
+    @AppStorage(DictationController.enabledKey) private var dictationEnabled = true
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             // Images named in the draft, numbered like their chips in the text.
@@ -1573,8 +1583,15 @@ private struct ComposerEditor: View {
                     Text(placeholder).font(.ui(size: 14)).foregroundStyle(.secondary).padding(.horizontal, 21).padding(.top, 16).allowsHitTesting(false)
                 }
                 MessageComposer(state: composer, focused: $focused, focusRequest: focusRequest, onContentHeight: onContentHeight,
-                                completion: completion, onSubmit: onSubmit)
-                    .frame(height: height).padding(.horizontal, 16).padding(.top, 14).accessibilityLabel(L10n.text("Сообщение", "Message"))
+                                completion: completion, dictation: dictation.text, onSubmit: onSubmit)
+                    .frame(height: height).padding(.leading, 16).padding(.trailing, dictationEnabled ? CGFloat.ui(40) + 6 : 16).padding(.top, 14)
+                    .accessibilityLabel(L10n.text("Сообщение", "Message"))
+            }
+            // Above the send button: the bar of fixed-size chips below has no room for one more control in a narrow window.
+            .overlay(alignment: .bottomTrailing) {
+                if dictationEnabled {
+                    DictationControl(controller: dictation, composer: composer, project: dictationProject, branch: dictationBranch).padding(.trailing, .ui(8))
+                }
             }
         }
         .animation(.easeOut(duration: 0.15), value: composer.images)

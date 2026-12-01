@@ -87,13 +87,15 @@ public struct MessageComposer: NSViewRepresentable {
     let onContentHeight: ((CGFloat) -> Void)?
     /// Held weakly by the editor; nil leaves every key to the editor.
     let completion: (any ComposerCompletion)?
+    /// Writes dictated words into the editor; nil for a composer without dictation.
+    let dictation: ComposerDictation?
     /// Read while the parent renders, so a zoom change updates the editor font.
     let fontSize = InterfaceZoom.shared.scaled(14)
     public init(state: ComposerState, focused: Binding<Bool>, focusRequest: UUID? = nil,
                 onContentHeight: ((CGFloat) -> Void)? = nil, onCancel: (() -> Void)? = nil,
-                completion: (any ComposerCompletion)? = nil, onSubmit: @escaping () -> Void) {
+                completion: (any ComposerCompletion)? = nil, dictation: ComposerDictation? = nil, onSubmit: @escaping () -> Void) {
         self.state = state; revision = state.revision; _focused = focused; self.focusRequest = focusRequest; self.onSubmit = onSubmit
-        self.onContentHeight = onContentHeight; self.onCancel = onCancel; self.completion = completion
+        self.onContentHeight = onContentHeight; self.onCancel = onCancel; self.completion = completion; self.dictation = dictation
     }
     public func makeCoordinator() -> Coordinator { Coordinator(self) }
     public func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
@@ -117,6 +119,7 @@ public struct MessageComposer: NSViewRepresentable {
         editor.delegate = context.coordinator
         editor.layoutManager?.delegate = editor.images
         editor.onSubmit = onSubmit; editor.onCancel = onCancel; editor.completion = completion
+        dictation?.editor = editor
         editor.setAccessibilityLabel(L10n.text("Сообщение", "Message"))
         scroll.drawsBackground = false; scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = false
         scroll.autohidesScrollers = true
@@ -247,7 +250,15 @@ public final class ComposerTextView: NSTextView {
     public var onContentHeight: ((CGFloat) -> Void)?
     /// While it is active, its navigation keys (arrows, Return, Tab, Esc without modifiers) go to it first.
     public weak var completion: (any ComposerCompletion)?
+    /// While a dictation runs, it follows the user's edits to keep its place in the text.
+    weak var dictation: ComposerDictation?
     private var reportedHeight: CGFloat = 0
+    public override func shouldChangeText(in affectedCharRange: NSRange, replacementString: String?) -> Bool {
+        guard super.shouldChangeText(in: affectedCharRange, replacementString: replacementString) else { return false }
+        // A nil string is an attribute change.
+        if let replacementString { dictation?.editorWillChange(affectedCharRange, replacement: replacementString) }
+        return true
+    }
     public override func setFrameSize(_ newSize: NSSize) {
         let widthChanged = abs(newSize.width - frame.width) > 0.5
         super.setFrameSize(newSize)

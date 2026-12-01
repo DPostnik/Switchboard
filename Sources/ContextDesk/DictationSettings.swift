@@ -5,10 +5,18 @@ import SwiftUI
 struct DictationSettings: View {
     @State private var checking = false
     @State private var result: String?
+    @AppStorage(DictationController.enabledKey) private var enabled = true
+    @AppStorage(DictationController.languageKey) private var language = "ru"
     var body: some View {
         Section(L10n.text("Голосовой ввод", "Voice input")) {
-            Text(L10n.text("Диктовка использует сервис распознавания речи Anthropic, тот же, что у команды /voice в Claude Code. Switchboard подключается к нему напрямую со входом в Claude из профиля приложения. Правила Anthropic не описывают такое использование сторонними приложениями, поэтому риск для аккаунта остаётся.",
-                           "Dictation uses Anthropic's speech recognition service, the one behind /voice in Claude Code. Switchboard connects to it directly with the Claude sign-in of the app profile. Anthropic's rules do not cover this use by third-party apps, so a risk to the account remains."))
+            Toggle(L10n.text("Кнопка диктовки в поле сообщения", "Dictation button in the message field"), isOn: $enabled)
+            Picker(L10n.text("Язык диктовки", "Dictation language"), selection: $language) {
+                ForEach(AgentIntegrationFactory.dictationLanguages, id: \.self) { code in
+                    Text((L10n.language.locale.localizedString(forLanguageCode: code) ?? code).capitalized(with: L10n.language.locale)).tag(code)
+                }
+            }.pointingHandCursor()
+            Text(L10n.text("Кнопка с микрофоном или ⇧⌘D начинает диктовку, повторное нажатие или Enter останавливает её. Слова появляются в поле сообщения; сообщение не отправляется само. Диктовка использует сервис распознавания речи Anthropic, тот же, что у команды /voice в Claude Code. Switchboard подключается к нему напрямую со входом в Claude из профиля приложения. Правила Anthropic не описывают такое использование сторонними приложениями, поэтому риск для аккаунта остаётся.",
+                           "The microphone button or ⇧⌘D starts dictation; pressing it again or Return stops it. The words appear in the message field; the message is not sent by itself. Dictation uses Anthropic's speech recognition service, the one behind /voice in Claude Code. Switchboard connects to it directly with the Claude sign-in of the app profile. Anthropic's rules do not cover this use by third-party apps, so a risk to the account remains."))
                 .font(.ui(.caption)).foregroundStyle(.secondary)
             Button(checking ? L10n.text("Проверка…", "Checking…") : L10n.text("Проверить соединение", "Check connection")) {
                 checking = true; result = nil

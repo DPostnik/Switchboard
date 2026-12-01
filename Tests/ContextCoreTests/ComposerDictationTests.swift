@@ -1,0 +1,61 @@
+import AppKit
+import Testing
+@testable import ContextTranscript
+
+@MainActor private func dictationEditor(_ text: String) -> (ComposerTextView, ComposerDictation) {
+    let editor = ComposerTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 22))
+    editor.isRichText = false; editor.font = .systemFont(ofSize: 14)
+    editor.string = text
+    editor.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
+    let dictation = ComposerDictation()
+    dictation.editor = editor
+    return (editor, dictation)
+}
+
+@MainActor private func dimmed(_ editor: ComposerTextView, at index: Int) -> Bool {
+    editor.layoutManager?.temporaryAttribute(.foregroundColor, atCharacterIndex: index, effectiveRange: nil) != nil
+}
+
+@Test @MainActor func composerDictationReplacesThePhraseAndKeepsFinishedOnes() {
+    let (editor, dictation) = dictationEditor("Начало")
+    dictation.begin()
+    dictation.update("при", final: false)
+    #expect(editor.string == "Начало при")
+    dictation.update("привет мир", final: false)
+    #expect(editor.string == "Начало привет мир" && dimmed(editor, at: 8) && !dimmed(editor, at: 2))
+    dictation.update("Привет, мир.", final: true)
+    #expect(editor.string == "Начало Привет, мир." && !dimmed(editor, at: 8))
+    dictation.update(" вторая фраза ", final: false)
+    #expect(editor.string == "Начало Привет, мир. вторая фраза")
+    // The caret was at the end of the text, so it follows the words.
+    #expect(editor.selectedRange() == NSRange(location: (editor.string as NSString).length, length: 0))
+    dictation.end()
+    #expect(!dimmed(editor, at: 22))
+    dictation.update("после конца", final: true)
+    #expect(editor.string == "Начало Привет, мир. вторая фраза")
+}
+
+@Test @MainActor func composerDictationKeepsItsPlaceWhenTheUserEdits() {
+    let (editor, dictation) = dictationEditor("ab")
+    dictation.begin()
+    dictation.update("слова", final: false)
+    // Typed before the insertion point: the phrase moves with the text.
+    editor.insertText("X", replacementRange: NSRange(location: 0, length: 0))
+    editor.setSelectedRange(NSRange(location: 1, length: 0))
+    dictation.update("слова дальше", final: true)
+    #expect(editor.string == "Xab слова дальше")
+    // The user's caret stays where the user put it.
+    #expect(editor.selectedRange() == NSRange(location: 1, length: 0))
+    dictation.update("фраза", final: false)
+    // Typed inside the dimmed phrase: it is the user's now, and the rest of that phrase is not written over it.
+    editor.insertText("!", replacementRange: NSRange(location: (editor.string as NSString).length - 1, length: 0))
+    dictation.update("фраза целиком", final: false)
+    dictation.update("фраза целиком", final: true)
+    #expect(editor.string == "Xab слова дальше фраз!а")
+    dictation.update("новая", final: true)
+    #expect(editor.string == "Xab слова дальше фраз!а новая")
+    // The composer's text was replaced without the dictation ending: the next words still land inside the text.
+    editor.string = ""
+    dictation.update("после отправки", final: true)
+    #expect(editor.string == "после отправки")
+}

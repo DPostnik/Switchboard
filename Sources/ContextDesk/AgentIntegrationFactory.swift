@@ -24,9 +24,14 @@ enum AgentIntegrationFactory {
     static let claudeBoundaryOffKey = "ClaudeExternalBoundaryOff"
     /// Voice dictation runs on the Claude profile's sign-in (PERMISSIONS.md, section 4). One connection without audio;
     /// returns the service's answer as text for the user.
-    static func checkDictationConnection(language: AppLanguage = L10n.language) async -> String {
-        await ClaudeDictation.checkConnection(home: Locations.claudeHome, language: language.rawValue, version: AppVersion.current.version)
-            .description(language: language)
+    static func checkDictationConnection() async -> String {
+        await ClaudeDictation.checkConnection(home: Locations.claudeHome, language: dictationLanguage, version: AppVersion.current.version).description()
+    }
+    static let dictationLanguages = ClaudeDictation.languages
+    /// The user's choice in Settings; Russian until one is made (user decision 2026-12-01).
+    static var dictationLanguage: String { UserDefaults.standard.string(forKey: DictationController.languageKey) ?? "ru" }
+    static func dictationSession(project: String?, branch: String?) async -> Result<any DictationSession, DictationFailure> {
+        await ClaudeDictation.session(home: Locations.claudeHome, language: dictationLanguage, project: project, branch: branch, version: AppVersion.current.version)
     }
     /// One provider's chats for the settings proposal review (`SettingsProposalBoundary`): the adapter's own planner input
     /// and the checks it makes before planning (Claude: the rollback switch and the user's Chrome). Nil for a provider

@@ -70,6 +70,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>CFBundleLocalizations</key><array><string>ru</string><string>en</string></array>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSMicrophoneUsageDescription</key><string>Switchboard записывает голос только во время диктовки в поле сообщения. / Switchboard records your voice only while you dictate into the message field.</string>
 $accent_key
 <key>UTExportedTypeDeclarations</key><array><dict>
 <key>UTTypeIdentifier</key><string>local.daniil.switchboard.project-order</string>
