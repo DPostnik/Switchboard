@@ -1136,6 +1136,7 @@ struct ChatView: View {
     @State private var chatFiles = ChatFilesModel()
     /// The composer's `/` skill list, held without observing it like `chatFiles`: only its menu redraws as it changes.
     @State private var skillSuggestions = SkillSuggestionController()
+    @AppStorage(DictationController.enabledKey) private var dictationEnabled = true
     @State private var dictation = DictationController()
     /// Composer column: the transcript's readable text width (magnified with the interface zoom) plus the composer's side insets.
     private var columnWidth: CGFloat { InterfaceZoom.shared.scaled(TranscriptScrollView.readableWidth) + 48 }
@@ -1253,8 +1254,7 @@ struct ChatView: View {
                                placeholder: model.selectedChat?.isScheduledRecord == true ? L10n.text("Ответить в новом чате…", "Reply in a new chat…") : L10n.text("Напиши сообщение…", "Write a message…"),
                                focused: $composerFocused, focusRequest: model.composerFocusRequest,
                                height: min(max(composerHeight, 40), 220), onContentHeight: resizeComposer,
-                               completion: skillSuggestions, dictation: dictation, dictationProject: model.selectedProject?.name,
-                               dictationBranch: model.gitStatus.status(for: model.composerGitFolder)?.branch) {
+                               completion: skillSuggestions, dictation: dictation) {
                     // While dictating, Return only stops it: the last words are still arriving.
                     if dictation.isActive { dictation.stop() } else { Task { await model.send() } }
                 }
@@ -1268,30 +1268,38 @@ struct ChatView: View {
                         .accessibilityLabel(model.roleApproximationNotice)
                 }
                 HStack(spacing: 2) {
-                    ChipMenu(title: model.roleSelection.flatMap { model.roleCatalog.role($0)?.title } ?? model.projectRoleTitle,
-                             systemImage: model.accessMode == .fullAccess ? "lock.open" : "lock",
-                             badges: RoleAddOn.allCases.filter(model.currentAddOns.contains).map(\.symbol)) {
-                        Picker(L10n.text("Роль", "Role"), selection: Binding(get: { model.roleSelection }, set: { model.selectRole($0) })) {
-                            Text(model.projectRoleTitle).tag(Optional<String>.none)
-                            ForEach(model.roleCatalog.interactive) { role in Text(role.title).tag(Optional(role.id)) }
-                        }.pickerStyle(.inline).labelsHidden()
-                        Section(L10n.text("Добавить к роли", "Add to the role")) {
-                            ForEach(RoleAddOn.allCases) { addOn in
-                                Toggle(isOn: Binding(get: { model.currentAddOns.contains(addOn) }, set: { _ in model.toggleAddOn(addOn) })) {
-                                    Label(addOn.title, systemImage: addOn.symbol)
-                                }.help(addOn.summary)
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 2) {
+                            ChipMenu(title: model.roleSelection.flatMap { model.roleCatalog.role($0)?.title } ?? model.projectRoleTitle,
+                                     systemImage: model.accessMode == .fullAccess ? "lock.open" : "lock",
+                                     badges: RoleAddOn.allCases.filter(model.currentAddOns.contains).map(\.symbol)) {
+                                Picker(L10n.text("Роль", "Role"), selection: Binding(get: { model.roleSelection }, set: { model.selectRole($0) })) {
+                                    Text(model.projectRoleTitle).tag(Optional<String>.none)
+                                    ForEach(model.roleCatalog.interactive) { role in Text(role.title).tag(Optional(role.id)) }
+                                }.pickerStyle(.inline).labelsHidden()
+                                Section(L10n.text("Добавить к роли", "Add to the role")) {
+                                    ForEach(RoleAddOn.allCases) { addOn in
+                                        Toggle(isOn: Binding(get: { model.currentAddOns.contains(addOn) }, set: { _ in model.toggleAddOn(addOn) })) {
+                                            Label(addOn.title, systemImage: addOn.symbol)
+                                        }.help(addOn.summary)
+                                    }
+                                }
+                            }.disabled(model.busy || model.sending)
+                                .help(model.currentRole.summary + " " + L10n.text("Роль этого чата; применяется со следующего сообщения. Роль по умолчанию задаётся в настройках проекта.", "This chat’s role; applies from the next message. The default role is set in the project settings."))
+                            ModelChip(model: model)
+                            GitActionsChip(model: model, folder: model.composerGitFolder, worktree: model.selectedChat?.worktree)
+                            if model.chatID == nil, let project = model.selectedProject, model.gitStatus.status(for: project.path) != nil {
+                                NewChatWorkspaceChip(model: model, project: project)
                             }
+                            ComposerPullRequestChip(model: model)
                         }
-                    }.disabled(model.busy || model.sending)
-                        .help(model.currentRole.summary + " " + L10n.text("Роль этого чата; применяется со следующего сообщения. Роль по умолчанию задаётся в настройках проекта.", "This chat’s role; applies from the next message. The default role is set in the project settings."))
-                    ModelChip(model: model)
-                    GitActionsChip(model: model, folder: model.composerGitFolder, worktree: model.selectedChat?.worktree)
-                    if model.chatID == nil, let project = model.selectedProject, model.gitStatus.status(for: project.path) != nil {
-                        NewChatWorkspaceChip(model: model, project: project)
                     }
-                    ComposerPullRequestChip(model: model)
-                    Spacer()
+                    .scrollIndicators(.hidden)
                     ChatContextRing(activity: model.activity, chatID: model.chatID, agentName: model.currentAgentName)
+                    if dictationEnabled {
+                        DictationControl(controller: dictation, composer: model.composer, project: model.selectedProject?.name,
+                                         branch: model.gitStatus.status(for: model.composerGitFolder)?.branch)
+                    }
                     SendControl(model: model, composer: model.composer, reduceMotion: reduceMotion)
                 }.padding(.horizontal, .ui(8)).padding(.bottom, .ui(8))
             }.background(RoundedRectangle(cornerRadius: 20).fill(DeskPalette.canvas).shadow(color: DeskPalette.shadow, radius: 14, y: 4))
@@ -1570,10 +1578,7 @@ private struct ComposerEditor: View {
     let onContentHeight: (CGFloat) -> Void
     let completion: SkillSuggestionController
     let dictation: DictationController
-    let dictationProject: String?
-    let dictationBranch: String?
     let onSubmit: () -> Void
-    @AppStorage(DictationController.enabledKey) private var dictationEnabled = true
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             // Images named in the draft, numbered like their chips in the text.
@@ -1584,14 +1589,8 @@ private struct ComposerEditor: View {
                 }
                 MessageComposer(state: composer, focused: $focused, focusRequest: focusRequest, onContentHeight: onContentHeight,
                                 completion: completion, dictation: dictation.text, onSubmit: onSubmit)
-                    .frame(height: height).padding(.leading, 16).padding(.trailing, dictationEnabled ? CGFloat.ui(40) + 6 : 16).padding(.top, 14)
+                    .frame(height: height).padding(.horizontal, 16).padding(.top, 14)
                     .accessibilityLabel(L10n.text("Сообщение", "Message"))
-            }
-            // Above the send button: the bar of fixed-size chips below has no room for one more control in a narrow window.
-            .overlay(alignment: .bottomTrailing) {
-                if dictationEnabled {
-                    DictationControl(controller: dictation, composer: composer, project: dictationProject, branch: dictationBranch).padding(.trailing, .ui(8))
-                }
             }
         }
         .animation(.easeOut(duration: 0.15), value: composer.images)

@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Place the Mac dictation button between context usage and Send.
+
 - Align the iPhone composer controls and show a single stop button during dictation.
 
 - Dictate into the iPhone composer through your online Mac using a private Supabase voice channel.
