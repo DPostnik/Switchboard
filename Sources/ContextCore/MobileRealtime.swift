@@ -59,6 +59,8 @@ public struct RemoteInvalidation: Sendable, Equatable {
     public let device: String
     public let command: String?
     public let status: String?
+    /// The chat whose full messages changed, for entity `web`.
+    public var chat: String? = nil
 }
 
 /// Only identifiers and role are retained; Presence is advisory, never command authorization.
@@ -388,9 +390,10 @@ public struct RemotePresence: Equatable, Sendable {
                 if payload["extension"] as? String == "system", payload["status"] as? String == "ok" { replicationReady = true }
             case "broadcast" where subscribed:
                 guard payload["event"] as? String == "changed", let data = payload["payload"] as? [String: Any],
-                      let entity = data["entity"] as? String, ["device", "command"].contains(entity),
+                      let entity = data["entity"] as? String, ["device", "command", "web"].contains(entity),
                       let id = data["device"] as? String, UUID(uuidString: id) != nil else { continue }
-                onChange(RemoteInvalidation(entity: entity, device: id, command: data["id"] as? String, status: data["status"] as? String))
+                onChange(RemoteInvalidation(entity: entity, device: id, command: data["id"] as? String, status: data["status"] as? String,
+                                            chat: data["chat"] as? String))
             case "presence_state" where subscribed:
                 peers = payload.compactMapValues { ($0 as? [String: Any])?["metas"] as? [[String: String]] }
                 updatePresence()

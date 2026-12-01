@@ -55,12 +55,15 @@ import UniformTypeIdentifiers
     private var webReady = false
     private var webImagesReady = false
     private let imagePreviews = RemoteGeneratedImagePreviews()
-    /// Web chat ID -> full text of messages streamed while the chat is not open on the desktop.
+    /// Chat ID -> full text of messages streamed while the chat is not open on the desktop.
     private var webLive: [String: [(id: String, role: String, text: String)]] = [:]
-    /// Web chat ID -> what this subscription uploaded: message ID -> order number and content hash, and the last activity.
+    /// Chat ID -> what this subscription uploaded: message ID -> order number and content hash, and the last activity.
     private var webPublished: [String: (messages: [String: (seq: Int, hash: Int)], active: Date)] = [:]
     /// Web chats the cloud held when this subscription started; the ones no longer shown are removed once.
     private var webCloud: Set<String> = []
+    /// Chats whose full text the cloud refused in this subscription. They keep their clipped snapshot text, and the
+    /// refusal never holds back the snapshot, which carries approvals and questions.
+    private var webRejected: Set<String> = []
     private var api: RemoteAPI?
     private var apiURL = ""
     private var apiKey = ""
@@ -175,7 +178,7 @@ import UniformTypeIdentifiers
                 self.webReady = (try? await client.supportsWeb()) ?? false
                 self.webImagesReady = (try? await client.supportsWebImages()) ?? false
                 // A new subscription uploads web chats in full again and removes what the cloud should no longer hold.
-                self.webPublished = [:]
+                self.webPublished = [:]; self.webRejected = []
                 self.webCloud = self.webReady ? Set(try await client.webChats(device: self.device)) : []
                 try await self.publishCurrent()
             }
@@ -298,25 +301,30 @@ import UniformTypeIdentifiers
         try Task.checkCancellation()
         lastPublished = snapshot
     }
-    /// Uploads the full text of the web chats the snapshot lists: only changed messages, in bounded chunks, with the
-    /// complete ID list when messages left the chat's window. Chats that stopped being web chats leave the cloud.
+    /// Uploads the full text of the chats the snapshot lists (web chats: the latest `WebChats.messageLimit` messages,
+    /// the phone's other chats: `phoneMessageLimit`): only changed messages, in bounded chunks, with the complete ID
+    /// list when messages left the chat's window. Chats that left the snapshot leave the cloud.
     private func publishWeb(_ snapshot: inout RemoteSnapshot, model: DeskModel, api: RemoteAPI) async throws {
         guard webReady else { return }
         var shown: Set<String> = []
-        for index in snapshot.chats.indices where snapshot.chats[index].web == true {
+        for index in snapshot.chats.indices {
             let id = snapshot.chats[index].id
+            let limit = snapshot.chats[index].web == true ? WebChats.messageLimit : WebChats.phoneMessageLimit
             guard let chat = model.state.chats.first(where: { $0.id == id }),
-                  let active = WebChats.lastActive(updated: chat.updated, webSince: chat.webSince),
-                  let stored = await model.webMessages(id) else { continue }
+                  let stored = await model.webMessages(id, limit: limit) else { continue }
+            // The cloud drops a chat 15 days after this date; a phone chat idle that long shows its clipped text until
+            // the next subscription uploads it again.
+            let active = WebChats.lastActive(updated: chat.updated, webSince: chat.webSince) ?? chat.updated
             try Task.checkCancellation()
             shown.insert(id)
+            guard !webRejected.contains(id) else { continue }
             var list = stored.map { (id: $0.id, role: $0.kind, text: $0.text) }
             if id != model.chatID, let live = webLive[id] {
                 for item in live {
                     if let i = list.firstIndex(where: { $0.id == item.id }) { list[i] = item } else { list.append(item) }
                 }
             }
-            list = Array(list.suffix(WebChats.messageLimit))
+            list = Array(list.suffix(limit))
             let previous = webPublished[id]
             let seqs = WebChats.sequence(list.map(\.id), previous: previous?.messages.mapValues(\.seq) ?? [:])
             var messages = zip(list, seqs).map { RemoteWebMessage(id: $0.id, seq: $1, role: $0.role, fullText: $0.text) }
@@ -338,13 +346,20 @@ import UniformTypeIdentifiers
             let replace = previous == nil || previous!.messages.keys.contains { current[$0] == nil }
             guard !changed.isEmpty || replace || previous?.active != active else { continue }
             let chunks = changed.isEmpty ? [[]] : WebChats.chunks(changed)
-            for (number, chunk) in chunks.enumerated() {
-                try await api.putWebChat(device: device, chat: id, active: active, messages: chunk,
-                                         keep: replace && number == chunks.count - 1 ? messages.map(\.id) : nil)
-                try Task.checkCancellation()
+            do {
+                for (number, chunk) in chunks.enumerated() {
+                    try await api.putWebChat(device: device, chat: id, active: active, messages: chunk,
+                                             keep: replace && number == chunks.count - 1 ? messages.map(\.id) : nil)
+                    try Task.checkCancellation()
+                }
+            } catch let failure as RemoteFailure where failure.refusedRows {
+                AppLog.remote.error("Full text of chat \(id, privacy: .public) refused by the cloud (\(failure.localizedDescription, privacy: .public)); its clipped text stays")
+                webRejected.insert(id); snapshot.chats[index].webMessages = nil
+                continue
             }
             webPublished[id] = (current, active)
         }
+        model.keepWebHistory(shown)
         webLive = webLive.filter { shown.contains($0.key) }
         for id in Set(webPublished.keys).union(webCloud).subtracting(shown) {
             try await api.dropWebChat(device: device, chat: id)
@@ -397,7 +412,7 @@ import UniformTypeIdentifiers
     func observe(_ event: AgentEvent, thread: String?) {
         guard enabled, let thread, let model,
               let chat = model.state.chats.first(where: { $0.id == thread }), projects.contains(chat.projectID.uuidString) else { return }
-        if webReady, chat.isWebVisible { observeWeb(event, thread: thread) }
+        if webReady { observeWeb(event, thread: thread) }
         switch event.payload {
         case .item(let item) where item.kind == "activity":
             // Same one-line headline as the desktop working row.
@@ -425,7 +440,7 @@ import UniformTypeIdentifiers
         }
         requestPublication()
     }
-    /// Full streamed text of a web chat's messages; the stored transcript replaces it once the chat saves.
+    /// Full streamed text of a published chat's messages; the stored transcript replaces it once the chat saves.
     private func observeWeb(_ event: AgentEvent, thread: String) {
         var entries = webLive[thread] ?? []
         switch event.payload {
@@ -499,7 +514,7 @@ import UniformTypeIdentifiers
         workspaceObservers = []
         if let powerSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), powerSource, .commonModes) }
         powerSource = nil; liveMessages = [:]; liveActivity = [:]; lastPublished = nil
-        webLive = [:]; webPublished = [:]; webCloud = []
+        webLive = [:]; webPublished = [:]; webCloud = []; webRejected = []
         phonePresent = false; phoneActiveUntil = nil
         releaseSleepAssertion()
         status = L10n.text("Удалённый доступ выключен. Очередь в облаке сохранена.", "Remote access disabled. Cloud queue retained.")
@@ -566,8 +581,8 @@ struct MobileRemoteSettings: View {
                 .font(.ui(.caption)).foregroundStyle(.secondary)
             Text(L10n.text("Выбранные проекты: названия, последние сообщения и запросы подтверждения передаются в Supabase. Фото с телефона удаляются из облака примерно через час после обработки команды, а с Mac — через час после окончания работы чата. Очистка на Mac выполняется, пока приложение открыто. Созданные агентом изображения из опубликованных чатов передаются как уменьшенные копии. Другие вложения из истории Mac и учётные данные агентов не передаются. Облачная копия хранится до удаления ниже.", "Selected projects: names, recent messages and approval requests are sent to Supabase. Phone photos are removed from the cloud about an hour after the command is processed, and from your Mac an hour after the chat becomes idle. Mac cleanup runs while the app is open. Agent-generated images in published chats are shared as reduced previews. Other attachments from Mac history and agent credentials are excluded. The cloud copy remains until deleted below."))
                 .font(.ui(.caption)).foregroundStyle(.secondary)
-            Text(L10n.text("Чаты, начатые из веб-клиента или возвращённые в него, передаются целиком: до 100 000 символов на сообщение, последние 500 сообщений. Из облака они удаляются через 15 дней без активности, на Mac остаются.",
-                           "Chats started from the web client or brought back to it are sent in full: up to 100,000 characters per message, the latest 500 messages. They leave the cloud after 15 days without activity and stay on your Mac."))
+            Text(L10n.text("Чаты из списка телефона передаются с полным текстом последних \(WebChats.phoneMessageLimit) сообщений, до 100 000 символов на сообщение. Когда чат уходит из списка, этот текст удаляется из облака. Чаты, начатые из веб-клиента или возвращённые в него, передаются целиком: последние 500 сообщений. Из облака они удаляются через 15 дней без активности, на Mac остаются.",
+                           "Chats in the phone's list are sent with the full text of their latest \(WebChats.phoneMessageLimit) messages, up to 100,000 characters per message. When a chat leaves the list, this text is removed from the cloud. Chats started from the web client or brought back to it are sent in full: the latest 500 messages. They leave the cloud after 15 days without activity and stay on your Mac."))
                 .font(.ui(.caption)).foregroundStyle(.secondary)
             // Projects are chosen in each project's settings; the stored selection is unchanged.
             LabeledContent(L10n.text("Проектов на телефоне", "Projects on the phone"),

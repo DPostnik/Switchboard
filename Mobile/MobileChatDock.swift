@@ -132,12 +132,29 @@ struct MobileApprovalCard: View {
         } label: { Text(L10n.text("Отклонить", "Decline")).padding(.horizontal, 6).frame(maxWidth: .infinity) }
             .buttonStyle(.bordered).accessibilityIdentifier("deny-approval")
         if approval.canAllow {
+            // The wider scopes of the desktop card, where the Mac offers them for this request.
+            if approval.canAllowTurn == true {
+                scopeButton(L10n.text("Разрешить до конца хода", "Allow for this turn"), scope: RemoteCommand.allowTurnDecision, identifier: "allow-turn-approval")
+            }
+            if approval.canAllowChat == true {
+                scopeButton(L10n.text("Разрешить в этом чате", "Allow in this chat"), scope: RemoteCommand.allowChatDecision, identifier: "allow-chat-approval")
+            }
             Button {
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                 Task { _ = await model.send(device: device, chat: chat, kind: "allow", text: approval.projectSettings == true ? RemoteCommand.projectSettingsDecision : "", approval: approval.id) }
             } label: { Text(approval.projectSettings == true ? L10n.text("Применить настройки", "Apply settings") : L10n.text("Разрешить один раз", "Allow once")).multilineTextAlignment(.center).frame(maxWidth: .infinity) }
                 .buttonStyle(.borderedProminent).tint(.orange).accessibilityIdentifier("allow-approval")
         }
+    }
+}
+
+extension MobileApprovalCard {
+    func scopeButton(_ title: String, scope: String, identifier: String) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            Task { _ = await model.send(device: device, chat: chat, kind: "allow", text: scope, approval: approval.id) }
+        } label: { Text(title).multilineTextAlignment(.center).padding(.horizontal, 6).frame(maxWidth: .infinity) }
+            .buttonStyle(.bordered).tint(.orange).accessibilityIdentifier(identifier)
     }
 }
 

@@ -107,8 +107,64 @@ import ContextCore
     #expect(!snapshot.chats.contains { $0.id == "web:old" })
     #expect(snapshot.chats.filter { $0.web == true }.map(\.id) == ["web:one"])
     // The web reads the full text.
-    let full = try #require(await model.webMessages("web:one"))
+    let full = try #require(await model.webMessages("web:one", limit: WebChats.messageLimit))
     #expect(full.count == 8 && full[0].text.count == 6_000)
+    // A phone chat keeps a shorter window of full messages.
+    #expect(try #require(await model.webMessages("web:one", limit: 3)).map(\.id) == ["m5", "m6", "m7"])
+}
+
+@Test func phoneTranscriptShowsFullTextAndKeepsLiveSnapshotMessages() {
+    let long = String(repeating: "слово ", count: 1_000)
+    var chat = RemoteChat(id: "c", project: "p", title: "Chat", running: true, messages: [
+        RemoteMessage(id: "a1", role: "assistant", fullText: long),
+        RemoteMessage(id: "a2", role: "assistant", text: "streamed further"),
+        RemoteMessage(id: "u3", role: "user", text: "not in the table yet"),
+    ], approvals: [])
+    #expect(chat.messages[0].truncated == true)
+    // Without rows (an older Mac, a refused upload) the snapshot's clipped messages stay.
+    #expect(chat.transcript(full: nil) == chat.messages && chat.transcript(full: []) == chat.messages)
+
+    var cut = RemoteWebMessage(id: "u0", seq: 0, role: "user", fullText: "earlier")
+    cut.truncated = true
+    let rows = [RemoteWebMessage(id: "a2", seq: 5, role: "assistant", fullText: "streamed"),
+                RemoteWebMessage(id: "a1", seq: 2, role: "assistant", fullText: long), cut]
+    let merged = chat.transcript(full: rows)
+    #expect(merged.map(\.id) == ["u0", "a1", "a2", "u3"])
+    #expect(merged[0].truncated == true)
+    #expect(merged[1].text == long && merged[1].truncated == nil)
+    // Streaming runs ahead of the table: the complete, longer snapshot text wins.
+    #expect(merged[2].text == "streamed further")
+    // A clipped snapshot copy never replaces the table's text, even when the table lags.
+    chat.messages[1] = RemoteMessage(id: "a2", role: "assistant", fullText: long)
+    #expect(chat.transcript(full: rows)[2].text == "streamed")
+}
+
+@Test func phoneReadsFullMessagesAndThenOnlyChangedRows() async throws {
+    let recorder = PushRecorder(); let host = UUID().uuidString.lowercased() + ".invalid"
+    let api = try pushAPI(recorder, host: host)
+    defer { PushURLProtocol.registry.set(host, nil) }
+    let device = UUID().uuidString
+    recorder.lock.withLock { recorder.response = Data(#"[{"device":"d","chat":"web:1","owner":"o","id":"m1","seq":0,"role":"assistant","text":"Полный текст","truncated":null,"updated":"2026-12-01T08:00:00.5+00:00"}]"#.utf8) }
+    let rows = try await api.webMessages(device: device, chat: "web:1")
+    #expect(rows.map(\.text) == ["Полный текст"] && rows[0].updated == "2026-12-01T08:00:00.5+00:00")
+    _ = try await api.webMessages(device: device, chat: "web:1", after: rows[0].updated)
+    recorder.lock.withLock { recorder.response = Data(#"[{"id":"m1"},{"id":"m2"}]"#.utf8) }
+    #expect(try await api.webMessageIDs(device: device, chat: "web:1") == ["m1", "m2"])
+    let base = "https://\(host)/rest/v1/remote_web_messages?select="
+    let filter = "&device=eq.\(device.lowercased())&chat=eq.web%3A1"
+    #expect(recorder.lock.withLock { recorder.requests.map(\.url) } == [
+        base + "*" + filter + "&order=seq.asc&limit=500",
+        base + "*" + filter + "&order=seq.asc&limit=500&updated=gt.2026-12-01T08%3A00%3A00.5%2B00%3A00",
+        base + "id" + filter + "&order=seq.asc&limit=500"])
+    await #expect(throws: RemoteFailure.self) { _ = try await api.webMessages(device: "not-a-device", chat: "c") }
+}
+
+@Test func aRefusedFullTextUploadIsNotAConnectionFailure() {
+    // The cloud rejected the rows: the chat keeps its clipped text and the snapshot is still published.
+    #expect([400, 409, 413, 422].allSatisfy { RemoteFailure.request($0).refusedRows })
+    // Sign-in, rate and server failures go to the usual recovery.
+    #expect(![401, 403, 408, 429, 500, 503, 0].contains { RemoteFailure.request($0).refusedRows })
+    #expect(!RemoteFailure.signedOut.refusedRows && !RemoteFailure.uncertain.refusedRows)
 }
 
 @Test @MainActor func restoreBringsAChatOfItsProjectBackToTheWeb() async throws {

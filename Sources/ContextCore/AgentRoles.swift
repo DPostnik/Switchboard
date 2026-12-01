@@ -23,7 +23,7 @@ public struct AgentRole: Codable, Hashable, Identifiable, Sendable {
     public var summary: String { summary() }
     /// The permission vocabulary the rest of the app and the phone still understand.
     public var legacyAccessMode: AccessMode { profile.effective.isUnrestricted ? .fullAccess : .standard }
-    /// Roles ordered by reach; a phone or a scheduled job can never select one above the project default.
+    /// Roles ordered by reach; a scheduled job can never select one above the project default.
     public var rank: Int { AgentRoleID.order.firstIndex(of: id) ?? AgentRoleID.order.count }
 
     /// The profile for one project: extra roots, cookie sites and approved MCP servers come from the project, never from the agent.

@@ -33,11 +33,11 @@ struct MobileSettings: View {
                     Text(L10n.text("Mac отправляет уведомления, пока Switchboard запущен и подключён к сети. Настройки текста и отправки находятся на Mac.", "Your Mac sends notifications while Switchboard is running and online. Configure text and delivery on the Mac."))
                 }
                 Section {
-                    Label(L10n.text("Последние 20 сообщений", "The latest 20 messages"), systemImage: "clock.arrow.circlepath")
+                    Label(L10n.text("Последние \(WebChats.phoneMessageLimit) сообщений целиком", "The latest \(WebChats.phoneMessageLimit) messages in full"), systemImage: "clock.arrow.circlepath")
                 } header: {
                     Text(L10n.text("История", "History"))
                 } footer: {
-                    Text(L10n.text("Здесь — последние 20 сообщений недавних чатов. Длинные сообщения сокращены до 2000 символов. Полная история остаётся на Mac. Файл проекта из ответа открывается нажатием на его путь.", "The latest 20 messages in recent chats are shown here. Long messages are limited to 2,000 characters. Full history stays on your Mac. Tap a project file path in an answer to open the file."))
+                    Text(L10n.text("Чат открывается на последних 20 сообщениях; кнопка над ними показывает более ранние. Сообщения показаны целиком. Вся история остаётся на Mac. Файл проекта из ответа открывается нажатием на его путь.", "A chat opens at its latest 20 messages; the button above them shows earlier ones. Messages are shown in full. The whole history stays on your Mac. Tap a project file path in an answer to open the file."))
                 }
                 if model.signedIn {
                     Section {
@@ -94,8 +94,8 @@ struct MobileOptionsSection: View {
     }
 }
 
-/// Role and add-ons, for hosts that publish them. Roles never go above the project default (the host lists only
-/// those); add-ons follow `RemoteChatSettings.addOnChoices`: on only within the project default, off always.
+/// Role and add-ons, for hosts that publish them. The host lists the roles the phone may choose, in order of reach;
+/// add-ons follow `RemoteChatSettings.addOnChoices`: on only within the project default, off always.
 struct MobileRoleSection: View {
     @Binding var options: RemoteChatOptions
     /// The settings the choice starts from: a chat's published settings, or the project's for a new chat.
@@ -120,6 +120,11 @@ struct MobileRoleSection: View {
                     Text(projectName.map { $0 + " · " + L10n.text("по умолчанию", "default") } ?? L10n.text("По умолчанию проекта", "Project default")).tag("")
                     ForEach(roles) { Text($0.name).tag($0.id) }
                 }.accessibilityIdentifier("chat-role")
+                if let chosen = roles.firstIndex(where: { $0.id == options.role }),
+                   let project = roles.firstIndex(where: { $0.id == settings.projectRole }), chosen > project {
+                    Text(L10n.text("Эта роль шире роли проекта. Она действует только для этого чата.", "This role is wider than the project's role. It applies to this chat only."))
+                        .font(.footnote).foregroundStyle(.orange).accessibilityIdentifier("chat-role-wider")
+                }
             }
             ForEach(choices) { choice in
                 Toggle(isOn: Binding(get: { choice.isOn }, set: { on in
@@ -150,8 +155,8 @@ struct MobileRoleSection: View {
         } header: {
             Text(L10n.text("Роль и дополнения", "Role and add-ons"))
         } footer: {
-            Text(L10n.text("Роль не выше роли проекта по умолчанию. С телефона включаются только дополнения из настроек проекта по умолчанию; выключить можно любое.",
-                           "Roles go up to the project default. From the phone you can turn on only add-ons the project default includes; any add-on can be turned off."))
+            Text(L10n.text("Роль действует только для этого чата. С телефона включаются только дополнения из настроек проекта по умолчанию; выключить можно любое.",
+                           "The role applies to this chat only. From the phone you can turn on only add-ons the project default includes; any add-on can be turned off."))
         }
     }
 }

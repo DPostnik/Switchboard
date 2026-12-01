@@ -72,7 +72,12 @@ private let remoteTestDevice = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
     try await eventually { client.state == .connected }
     try socket.push(event: "broadcast", payload: ["event": "changed", "payload": ["entity":"command","device":remoteTestDevice,"id":"cmd"]])
     try await eventually { events.count == 1 }
+    try socket.push(event: "broadcast", payload: ["event": "changed", "payload": ["entity":"web","device":remoteTestDevice,"chat":"web:1"]])
+    try socket.push(event: "broadcast", payload: ["event": "changed", "payload": ["entity":"unknown","device":remoteTestDevice]])
+    try await eventually { events.count == 2 }
+    #expect(events.last?.entity == "web" && events.last?.chat == "web:1" && events.first?.chat == nil)
     try await Task.sleep(for: .milliseconds(100))
+    #expect(events.count == 2)
     #expect(reads == 1)
     #expect(socket.sent.filter { $0["event"] as? String == "phx_join" }.count == 1)
     #expect(socket.sent.contains { $0["event"] as? String == "heartbeat" })

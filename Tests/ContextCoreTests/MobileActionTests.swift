@@ -76,15 +76,6 @@ import Testing
         #expect(command.kind == "create")
         let decoded = try JSONDecoder().decode(RemoteCommand.self, from: JSONEncoder().encode(command))
         #expect(decoded.settings?.options == options)
-        if access == .fullAccess {
-            // The phone never raises a chat above the project's default role (audit M3).
-            await #expect(throws: RemoteFailure.self) { try await model.executeRemote(decoded) }
-            #expect(try await store.load().chats.isEmpty)
-            let snapshot = await model.remoteSnapshot(projects: [project.id.uuidString])
-            #expect(snapshot.projects.first?.settings?.projectRole == AgentRoleID.editor)
-            #expect(snapshot.projects.first?.settings?.roles?.map(\.id) == [AgentRoleID.reader, AgentRoleID.editor])
-            return
-        }
         #expect(try await model.executeRemote(decoded) == "submitted")
         let saved = try #require(await store.load().chats.first)
         #expect(saved.model == options.model && saved.effort == "low")
@@ -99,15 +90,40 @@ import Testing
     }
 }
 
+// User decision 2026-12-01 (PERMISSIONS.md section 4): the phone offers the desktop composer's roles, above the project's role too.
+@Test @MainActor func mobileSettingsRaiseAChatAboveTheProjectRole() async throws {
+    try await withMobileActionFixture { model, _, store, project in
+        model.state.chats = [Chat(id: "existing", projectID: project.id, title: "Existing", model: "fixture-model")]
+        let snapshot = await model.remoteSnapshot(projects: [project.id.uuidString])
+        #expect(snapshot.projects.first?.settings?.projectRole == AgentRoleID.editor)
+        #expect(snapshot.projects.first?.settings?.roles?.map(\.id) == AgentRoleID.order)
+        let expected = try #require(snapshot.chats.first?.settings)
+        #expect(expected.roles?.map(\.id) == AgentRoleID.order)
+        func configure(_ role: String, expected: RemoteChatSettings) -> RemoteCommand {
+            .configure(owner: UUID().uuidString, device: UUID().uuidString, project: project.id.uuidString, chat: "existing",
+                       options: RemoteChatOptions(model: "fixture-model", role: role), expected: expected)
+        }
+        // An unknown role fails closed and changes nothing.
+        await #expect(throws: RemoteFailure.self) { try await model.executeRemote(configure("no-such-role", expected: expected)) }
+        #expect(model.state.chats.first?.roleID == nil)
+        #expect(try await model.executeRemote(configure(AgentRoleID.fullOperator, expected: expected)) == "submitted")
+        let saved = try #require(await store.load().chats.first)
+        #expect(saved.roleID == AgentRoleID.fullOperator && saved.accessMode == .fullAccess && saved.inheritsProjectAccess == false)
+        #expect(model.state.projects.first?.chatRole(model.roleCatalog).id == AgentRoleID.editor)
+        // The raised chat stays editable from the phone: it can come back down.
+        let raised = try #require(await model.remoteSnapshot(projects: [project.id.uuidString]).chats.first?.settings)
+        #expect(raised.canEdit && raised.options.role == AgentRoleID.fullOperator)
+        #expect(try await model.executeRemote(configure(AgentRoleID.reader, expected: raised)) == "submitted")
+        #expect(model.state.chats.first?.roleID == AgentRoleID.reader)
+    }
+}
+
 @Test @MainActor func mobileSettingsPersistWithoutDispatchAndRejectStaleBusyOrUnknownChoices() async throws {
     try await withMobileActionFixture { model, wire, store, project in
         model.state.chats = [Chat(id: "existing", projectID: project.id, title: "Existing", model: "fixture-model")]
         let initial = await model.remoteSnapshot(projects: [project.id.uuidString])
         #expect(initial.projects.first?.models?.map(\.id) == ["fixture-model", "fixture-alternate"])
         let expected = try #require(initial.chats.first?.settings)
-        let raised = RemoteCommand.configure(owner: UUID().uuidString, device: UUID().uuidString, project: project.id.uuidString,
-                                             chat: "existing", options: RemoteChatOptions(model: "fixture-alternate", access: .fullAccess), expected: expected)
-        await #expect(throws: RemoteFailure.self) { try await model.executeRemote(raised) } // never above the project default
         let options = RemoteChatOptions(model: "fixture-alternate", role: AgentRoleID.reader)
         var command = RemoteCommand.configure(owner: UUID().uuidString, device: UUID().uuidString, project: project.id.uuidString,
                                               chat: "existing", options: options, expected: expected)
@@ -208,11 +224,50 @@ import Testing
     }
 }
 
+@Test @MainActor func phoneApprovalCarriesOnlyTheScopeTheMacOffered() async throws {
+    try await withMobileActionFixture { model, wire, _, project in
+        model.state.chats = [Chat(id: "existing", projectID: project.id, title: "Existing", model: "")]
+        _ = try await wire.request("test/emit", params: .object([
+            "id": .string("scope-fixture"), "method": .string("item/commandExecution/requestApproval"),
+            "params": .object(["threadId": .string("existing"), "turnId": .string("turn"), "command": .string("echo fixture")])
+        ]))
+        for _ in 0..<200 { if !model.pending.isEmpty { break }; try await Task.sleep(for: .milliseconds(10)) }
+        let action = try #require(model.pending.first)
+        let approval = try #require(await model.remoteSnapshot(projects: [project.id.uuidString]).chats.first?.approvals.first)
+        // Codex offers its session scope for a command; it has no turn scope.
+        #expect(approval.canAllow && approval.canAllowChat == true && approval.canAllowTurn == nil)
+        func allow(_ scope: String) -> RemoteCommand {
+            RemoteCommand(owner: UUID().uuidString, device: UUID().uuidString, project: project.id.uuidString,
+                          chat: "existing", kind: "allow", text: scope, approval: action.id.lowercased())
+        }
+        // A scope that was not offered, or an unknown one, is never read as "allow once".
+        for scope in [RemoteCommand.allowTurnDecision, "allow-everything"] {
+            await #expect(throws: RemoteFailure.self) { try await model.executeRemote(allow(scope)) }
+        }
+        #expect(model.pending.count == 1)
+        #expect(try await model.executeRemote(allow(RemoteCommand.allowChatDecision)) == "submitted")
+        let replies = try await wire.request("test/received").array.filter { $0["id"].string == "scope-fixture" }
+        #expect(replies.count == 1 && replies.first?["result"]["decision"].string == "acceptForSession")
+    }
+}
+
+@Test func phoneApprovalOffersWiderScopesOnlyForAWholeRequest() throws {
+    let whole = RemoteApproval(id: "a", fullDetails: String(repeating: "x", count: RemoteApproval.detailsLimit), canAllow: true, canAllowTurn: true, canAllowChat: false)
+    #expect(whole.canAllow && whole.canAllowTurn == true && whole.canAllowChat == nil)
+    let cut = RemoteApproval(id: "a", fullDetails: String(repeating: "x", count: RemoteApproval.detailsLimit + 1), canAllow: true, canAllowTurn: true, canAllowChat: true)
+    #expect(!cut.canAllow && cut.canAllowTurn == nil && cut.canAllowChat == nil && cut.details.count == RemoteApproval.detailsLimit)
+    let denyOnly = RemoteApproval(id: "a", fullDetails: "rm", canAllow: false, canAllowTurn: true, canAllowChat: true)
+    #expect(!denyOnly.canAllow && denyOnly.canAllowTurn == nil && denyOnly.canAllowChat == nil)
+    // Older Macs publish no scopes.
+    let old = try JSONDecoder().decode(RemoteApproval.self, from: Data(#"{"id":"a","details":"ls","canAllow":true}"#.utf8))
+    #expect(old.canAllow && old.canAllowTurn == nil && old.canAllowChat == nil)
+}
+
 @Test @MainActor func phonePrioritizesPendingChatsAndRejectsTruncatedOrUnsupportedApprovals() async throws {
     try await withMobileActionFixture { model, _, _, project in
         model.state.chats = (0..<25).map { Chat(id: "chat-\($0)", projectID: project.id, title: "Chat", model: "") }
         model.state.chats[0].updated = .distantPast
-        for (canAllow, details) in [(true, String(repeating: "x", count: 8001)), (false, "Unsupported") ] {
+        for (canAllow, details) in [(true, String(repeating: "x", count: RemoteApproval.detailsLimit + 1)), (false, "Unsupported") ] {
             let action = PendingAction(interaction: AgentInteraction(id: UUID(), session: .init(connection: .originalCodex, nativeID: "chat-0"),
                 turn: "turn", kind: .approval(canAllow: canAllow), reason: nil, details: details), threadID: "chat-0")
             model.pending = [action]

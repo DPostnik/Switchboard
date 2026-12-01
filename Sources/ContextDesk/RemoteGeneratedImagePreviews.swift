@@ -17,7 +17,8 @@ actor RemoteGeneratedImagePreviews {
     }
     private var cache: [String: Entry] = [:]
     func previews(text: String, session: String?) -> Result {
-        guard let session, UUID(uuidString: session) != nil else { return Result() }
+        // Every published message passes here on every publication; only a Markdown image line is worth parsing.
+        guard let session, UUID(uuidString: session) != nil, text.contains("![") else { return Result() }
         let root = Locations.codexHome.appendingPathComponent("generated_images").appendingPathComponent(session)
             .standardizedFileURL
         var result = Result()

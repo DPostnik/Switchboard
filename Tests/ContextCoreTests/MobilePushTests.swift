@@ -90,19 +90,21 @@ private func pushDevice(token: String = String(repeating: "ab", count: 32), envi
 
 // MARK: - RemoteAPI push calls
 
-private final class PushRecorder: @unchecked Sendable {
+// The recorder also serves the other RemoteAPI call tests (WebChatTests).
+
+final class PushRecorder: @unchecked Sendable {
     let lock = NSLock()
     var requests: [(method: String, url: String, body: Data?)] = []
     var status = 200
     var response = Data("[]".utf8)
 }
-private final class PushRecorderRegistry: @unchecked Sendable {
+final class PushRecorderRegistry: @unchecked Sendable {
     let lock = NSLock()
     var entries: [String: PushRecorder] = [:]
     func get(_ host: String) -> PushRecorder? { lock.withLock { entries[host] } }
     func set(_ host: String, _ value: PushRecorder?) { lock.withLock { entries[host] = value } }
 }
-private final class PushURLProtocol: URLProtocol, @unchecked Sendable {
+final class PushURLProtocol: URLProtocol, @unchecked Sendable {
     static let registry = PushRecorderRegistry()
     override class func canInit(with request: URLRequest) -> Bool { registry.get(request.url!.host!) != nil }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -127,7 +129,7 @@ private final class PushURLProtocol: URLProtocol, @unchecked Sendable {
     }
     override func stopLoading() {}
 }
-private func pushAPI(_ recorder: PushRecorder, host: String) throws -> RemoteAPI {
+func pushAPI(_ recorder: PushRecorder, host: String) throws -> RemoteAPI {
     PushURLProtocol.registry.set(host, recorder)
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [PushURLProtocol.self]

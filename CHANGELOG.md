@@ -6,6 +6,12 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 - Under the external boundary, the Developer role can read its project's `.env`, `.env.local`, `.env.development*` and `.env.test*` files, so apps that need them can start. Access is read-only and can be turned off per project in Command sandbox settings; other `.env.*` files, such as `.env.production`, stay closed.
 
+- The iPhone app shows messages in full instead of cutting them at 2,000 characters, and "Show earlier messages" opens up to the latest 60 messages of a chat. For this, the Mac sends the full text of the chats in the phone's list to the cloud; it is removed when a chat leaves the list.
+
+- On the iPhone, an approval can be allowed for the rest of the turn or for the chat where the Mac's own card offers that, and requests of up to 32,000 characters can be approved (8,000 before).
+
+- From the iPhone, a chat can take any role the Mac's composer offers, including a role above the project's default such as Operator. Add-ons stay within the project default.
+
 - Folder lists in project settings and Folders for every project show the full path instead of cutting its middle, and mark folders that no longer exist.
 
 - Saved folder grants the external boundary skips (missing or credential folders) appear as an amber warning instead of an error; the notice names the project and says how to remove a stale path.

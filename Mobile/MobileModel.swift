@@ -42,6 +42,11 @@ struct MobileChatKey: Hashable, Sendable {
     private var dirtyDevices: Set<String> = []
     private var dirtyCommands: Set<String> = []
     private var needsFullSync = false
+    /// Full messages of the chats opened in this session (`remote_web_messages`); a chat view merges them into its snapshot.
+    @Published private(set) var fullMessages: [MobileChatKey: [RemoteWebMessage]] = [:]
+    /// The chat on screen: only it follows the cloud's changes. Another chat catches up when it opens.
+    private var fullChat: MobileChatKey?
+    private let fullWork = RemoteEventWork()
     private var active = false
     private var lifecycle = UUID()
     private let phoneID = UUID().uuidString.lowercased()
@@ -126,7 +131,7 @@ struct MobileChatKey: Hashable, Sendable {
         if value { startConnection(); Task { await preparePush(); await updatePushBadge() } }
         else {
             Task { await updatePushBadge() }
-            lifecycle = UUID(); realtime?.stop(); updates.cancel()
+            lifecycle = UUID(); realtime?.stop(); updates.cancel(); fullWork.cancel()
             dirtyDevices = []; dirtyCommands = []; onlineMacs = []
         }
     }
@@ -146,12 +151,16 @@ struct MobileChatKey: Hashable, Sendable {
                 guard let self else { return }
                 connectionState = value
                 if value == .connecting { lifecycle = UUID(); updates.cancel(); dirtyDevices = []; dirtyCommands = []; needsFullSync = false }
-                if value == .connected { status = ""; requestUpdates() }
+                if value == .connected { status = ""; requestUpdates(); requestFull(immediate: true) }
             }
             channel.onError = { [weak self] error in self?.status = error.localizedDescription }
             channel.onPresence = { [weak self] value in self?.onlineMacs = value.macs }
             channel.onChange = { [weak self] event in
                 guard let self, active else { return }
+                if event.entity == "web" {
+                    if let chat = event.chat, MobileChatKey(device: event.device, chat: chat) == fullChat { requestFull() }
+                    return
+                }
                 if event.entity == "device" { dirtyDevices.insert(event.device) }
                 else if let id = event.command, UUID(uuidString: id) != nil { dirtyCommands.insert(id) }
                 requestUpdates()
@@ -219,6 +228,46 @@ struct MobileChatKey: Hashable, Sendable {
         try resolveDelivery()
         reconcilePushNotifications()
         commands = Array(commands.prefix(600))
+    }
+
+    // MARK: Full messages
+
+    /// The chat on screen: reads its full messages now and follows their changes until `closeFull`.
+    func openFull(_ key: MobileChatKey) {
+        fullChat = key
+        requestFull(immediate: true)
+    }
+    func closeFull(_ key: MobileChatKey) {
+        if fullChat == key { fullChat = nil }
+    }
+    /// A streaming answer changes its row every second; one read per interval keeps mobile traffic low.
+    private func requestFull(immediate: Bool = false) {
+        guard active, connectionState == .connected, fullChat != nil else { return }
+        // A failed read keeps the snapshot's clipped text; the next change or reopening reads again.
+        fullWork.enqueue(delay: immediate ? .zero : .milliseconds(1500), operation: { [weak self] in try await self?.loadFull() }, failure: { _ in })
+    }
+    private func loadFull() async throws {
+        guard active, let api, let key = fullChat else { return }
+        let listed = Set(devices.flatMap { device in
+            device.snapshot.chats.filter { $0.webMessages != nil }.map { MobileChatKey(device: device.id, chat: $0.id) }
+        })
+        fullMessages = fullMessages.filter { listed.contains($0.key) }
+        guard listed.contains(key) else { return }
+        let ticket = lifecycle
+        var messages = fullMessages[key] ?? []
+        // Only rows changed since the latest one read; a first read takes them all.
+        for row in try await api.webMessages(device: key.device, chat: key.chat, after: messages.compactMap(\.updated).max()) {
+            if let index = messages.firstIndex(where: { $0.id == row.id }) { messages[index] = row } else { messages.append(row) }
+        }
+        if fullMessages[key] != nil {
+            // A changed-rows read cannot show a message that left the cloud's window.
+            let current = try await api.webMessageIDs(device: key.device, chat: key.chat)
+            messages.removeAll { !current.contains($0.id) }
+            if messages.count != current.count { messages = try await api.webMessages(device: key.device, chat: key.chat) }
+        }
+        try Task.checkCancellation()
+        guard active, ticket == lifecycle, self.api === api else { throw CancellationError() }
+        fullMessages[key] = messages.sorted { $0.seq < $1.seq }
     }
 
     // MARK: Delivery receipts
@@ -407,9 +456,9 @@ struct MobileChatKey: Hashable, Sendable {
         pushToken = nil; pushState = .signedOut; hasPushSnapshot = false
         pendingPushRoute = nil; pushRoute = nil; openPushChat = nil
         await MobilePushNotifications.remove { _ in true }
-        lifecycle = UUID(); realtime?.stop(); realtime = nil; updates.cancel()
+        lifecycle = UUID(); realtime?.stop(); realtime = nil; updates.cancel(); fullWork.cancel()
         dirtyDevices = []; dirtyCommands = []; onlineMacs = []
-        do { try await api?.signOut(); api = nil; signedIn = false; devices = []; commands = []; drafts = [:]; photoDrafts = [:]; chatErrors = [:] }
+        do { try await api?.signOut(); api = nil; signedIn = false; devices = []; commands = []; drafts = [:]; photoDrafts = [:]; chatErrors = [:]; fullMessages = [:] }
         catch { status = error.localizedDescription }
     }
 

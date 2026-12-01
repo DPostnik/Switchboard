@@ -43,7 +43,7 @@ public struct RemoteChatOptions: Codable, Sendable, Equatable {
     public var model: String
     /// nil inherits the project's interactive default without changing it.
     public var access: RemoteAccessMode?
-    /// Role id (v2 phones); wins over `access`. Never above the project's default: the Mac rejects anything higher.
+    /// Role id (v2 phones); wins over `access`. One of the roles the Mac lists in `RemoteChatSettings.roles`.
     /// Sending it needs the interactions schema (`RemoteAPI.checkInteractionSchema`).
     public var role: String?
     /// Role add-on ids (`RemoteAddOnOption.id`). In a chat's published settings: the add-ons the chat runs with now.
@@ -202,7 +202,8 @@ public struct RemoteChat: Codable, Identifiable, Sendable, Equatable {
     public var canInterrupt: Bool?
     /// A web chat (`WebChats`): the web client lists only these and reads their full text from `remote_web_messages`.
     public var web: Bool?
-    /// Messages of a web chat in `remote_web_messages`.
+    /// Messages of this chat whose full text is in `remote_web_messages`: every web chat and the phone's listed chats.
+    /// Nil on older hosts and when the cloud holds none; the phone then shows the clipped `messages`.
     public var webMessages: Int?
     /// An archive-search chat; its answers carry `switchboard-chat:<id>` links the web can restore.
     public var chatSearch: Bool?
@@ -223,6 +224,25 @@ extension RemoteChat {
             if next < messages.endIndex ? messages[next].role == "user" : !running { ends.insert(message.id) }
         }
         return ends
+    }
+
+    /// The chat's messages with the full text the cloud holds (`full`, rows of `remote_web_messages`). Streaming runs
+    /// ahead of the table: a complete, longer snapshot text wins, and snapshot messages the table lacks come last.
+    public func transcript(full: [RemoteWebMessage]?) -> [RemoteMessage] {
+        guard let full, !full.isEmpty else { return messages }
+        let latest = Dictionary(messages.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        var result = full.sorted { $0.seq < $1.seq }.map { row -> RemoteMessage in
+            let live = latest[row.id]
+            if let live, live.truncated != true, live.text.count > row.text.count { return live }
+            var message = RemoteMessage(id: row.id, role: row.role, text: row.text)
+            message.truncated = row.truncated
+            message.images = live?.images ?? row.images
+            message.imageError = live?.imageError ?? row.imageError
+            return message
+        }
+        let known = Set(result.map(\.id))
+        result += messages.filter { !known.contains($0.id) }
+        return result
     }
 
     /// Compact elapsed time of the running turn, matching the desktop working row.
@@ -315,13 +335,27 @@ public struct RemoteMessage: Codable, Identifiable, Sendable, Equatable {
     }
 }
 public struct RemoteApproval: Codable, Identifiable, Sendable, Equatable {
+    /// Longer details are cut, and a request the phone cannot show whole cannot be approved from it.
+    public static let detailsLimit = 32_000
     public var id: String
     public var details: String
     public var canAllow: Bool
     /// A persistent project settings request rather than a one-time tool approval. Absent on older hosts.
     public var projectSettings: Bool?
+    /// The Mac accepts `RemoteCommand.allowTurnDecision` for this request: this and later requests of the same tool
+    /// until the turn ends, as the desktop's "Allow for this turn". Absent on older hosts.
+    public var canAllowTurn: Bool?
+    /// The Mac accepts `RemoteCommand.allowChatDecision`: the desktop's "Allow in this chat". Absent on older hosts.
+    public var canAllowChat: Bool?
     public init(id: String, details: String, canAllow: Bool, projectSettings: Bool? = nil) {
         self.id = id; self.details = details; self.canAllow = canAllow; self.projectSettings = projectSettings
+    }
+    /// A tool approval whose details are cut at `detailsLimit`; the wider scopes are offered only with a whole request.
+    public init(id: String, fullDetails: String, canAllow: Bool, canAllowTurn: Bool, canAllowChat: Bool) {
+        let whole = fullDetails.count <= Self.detailsLimit
+        self.init(id: id, details: String(fullDetails.prefix(Self.detailsLimit)), canAllow: canAllow && whole)
+        if self.canAllow && canAllowTurn { self.canAllowTurn = true }
+        if self.canAllow && canAllowChat { self.canAllowChat = true }
     }
 }
 /// A pending structured question or tool form, as the desktop's request card shows it. Approvals stay in `RemoteApproval`.
@@ -461,8 +495,11 @@ public struct RemoteQueuedMessage: Codable, Identifiable, Sendable, Equatable {
 public enum WebChats {
     public static let prefix = "web:"
     public static let retention: TimeInterval = 15 * 24 * 60 * 60
-    /// The cloud keeps this many latest messages of a chat.
+    /// The cloud keeps this many latest messages of a web chat.
     public static let messageLimit = 500
+    /// Latest messages of a phone chat (not a web chat) that the cloud keeps in full. Every new subscription uploads
+    /// them again for up to 20 chats before the snapshot, so the window stays small.
+    public static let phoneMessageLimit = 60
     public static let searchLimit = 2000
     /// Web chats listed in the snapshot beside the phone's chats.
     public static let snapshotLimit = 40
@@ -514,6 +551,9 @@ public struct RemoteWebMessage: Codable, Sendable, Hashable {
     public var truncated: Bool?
     public var images: [RemoteMessageImage]?
     public var imageError: Bool?
+    /// The row's last change, set by the cloud; the Mac never sends it. A reader passes the latest one it saw
+    /// to `RemoteAPI.webMessages(device:chat:after:)` and gets only later changes.
+    public var updated: String?
     public init(id: String, seq: Int, role: String, fullText: String) {
         self.id = id; self.seq = seq; self.role = role
         if fullText.count > Self.textLimit { text = RemoteMessage.clip(fullText, limit: Self.textLimit); truncated = true }
@@ -626,6 +666,8 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
     public static let webKinds: Set<String> = ["restore", "search"]
     /// Existing text column: a client explicitly confirms persistent settings, never an old "Allow once" button.
     public static let projectSettingsDecision = "project-settings"
+    /// Existing text column of an `allow`: the scope the phone chose where `RemoteApproval` offers it. Empty text allows once.
+    public static let allowTurnDecision = "allow-turn", allowChatDecision = "allow-chat"
     public static let kinds = Set(["send", "stop", "allow", "deny", "create", "configure", "file"]).union(interactionKinds).union(webKinds)
     /// Uses the existing immutable send envelope and queue; no database migration required.
     /// The first send owns the new app ID. Later sends cannot recreate a missing conversation.
@@ -797,6 +839,14 @@ public enum RemoteFailure: Error, LocalizedError {
     }
     static func keychainDescription(_ code: OSStatus, language: AppLanguage) -> String {
         L10n.text("Не удалось получить доступ к сессии в Связке ключей (код \(code)). Проверь, что Связка ключей разблокирована и доступ для Switchboard разрешён.", "Could not access the session in Keychain (code \(code)). Check that Keychain is unlocked and Switchboard is allowed access.", language: language)
+    }
+}
+extension RemoteFailure {
+    /// The cloud answered and refused the rows themselves (a constraint, a size limit): the same upload would fail again.
+    /// Sign-in failures, timeouts and server errors are connection problems and go to the usual recovery.
+    public var refusedRows: Bool {
+        guard case .request(let code) = self else { return false }
+        return (400..<500).contains(code) && ![401, 403, 408, 429].contains(code)
     }
 }
 /// A command submit failed in a way that proves the queue does not hold it.
@@ -1061,6 +1111,25 @@ public actor RemoteAPI {
         struct Row: Decodable { let chat: String }
         guard UUID(uuidString: device) != nil else { throw RemoteFailure.invalidCommand }
         return try JSONDecoder().decode([Row].self, from: await request("rest/v1/remote_web_chats?select=chat&device=eq.\(device.lowercased())&limit=1000")).map(\.chat)
+    }
+    /// Phone side: the chat's full messages in order; with `after` (the latest `updated` read before) only rows changed since.
+    public func webMessages(device: String, chat: String, after: String? = nil) async throws -> [RemoteWebMessage] {
+        try JSONDecoder().decode([RemoteWebMessage].self, from: await request(
+            try Self.webRows(device: device, chat: chat, select: "*") + (try after.map { "&updated=gt." + (try Self.queryValue($0)) } ?? "")))
+    }
+    /// Phone side: IDs of the messages the cloud holds for the chat now. A message that left the chat's window shows only here.
+    public func webMessageIDs(device: String, chat: String) async throws -> Set<String> {
+        struct Row: Decodable { let id: String }
+        return Set(try JSONDecoder().decode([Row].self, from: await request(try Self.webRows(device: device, chat: chat, select: "id"))).map(\.id))
+    }
+    private static func webRows(device: String, chat: String, select: String) throws -> String {
+        guard UUID(uuidString: device) != nil, !chat.isEmpty else { throw RemoteFailure.invalidCommand }
+        return "rest/v1/remote_web_messages?select=\(select)&device=eq.\(device.lowercased())&chat=eq.\(try queryValue(chat))&order=seq.asc&limit=\(WebChats.messageLimit)"
+    }
+    /// Chat IDs and timestamps carry `:` and `+`, which a query string would read as syntax.
+    private static func queryValue(_ value: String) throws -> String {
+        guard let encoded = value.addingPercentEncoding(withAllowedCharacters: CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")) else { throw RemoteFailure.invalidCommand }
+        return encoded
     }
     /// Every schema check the command needs, before a delivery receipt is saved: photos, chat settings, interactions.
     public func preflight(_ command: RemoteCommand) async throws {

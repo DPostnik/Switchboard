@@ -36,8 +36,8 @@ public struct RemoteSettingsProposals {
             let review = entries[index].review
             let details = review.remoteDetails(boundaryNotes: entries[index].notes)
             entries[index].published = true
-            result.append(RemoteApproval(id: entries[index].handle, details: String(details.prefix(8000)),
-                canAllow: !review.projects.isEmpty && review.skipped.isEmpty && details.count <= 8000,
+            result.append(RemoteApproval(id: entries[index].handle, details: String(details.prefix(RemoteApproval.detailsLimit)),
+                canAllow: !review.projects.isEmpty && review.skipped.isEmpty && details.count <= RemoteApproval.detailsLimit,
                 projectSettings: true))
         }
         return result
@@ -48,7 +48,7 @@ public struct RemoteSettingsProposals {
         guard let identifier = UUID(uuidString: handle),
               let index = entries.firstIndex(where: { UUID(uuidString: $0.handle) == identifier && $0.chat == chat && $0.published }),
               entries[index].projects.allSatisfy({ sharedProjects.contains($0.id.uuidString) }),
-              !allow || (entries[index].review.skipped.isEmpty && entries[index].review.remoteDetails(boundaryNotes: entries[index].notes).count <= 8000) else { return nil }
+              !allow || (entries[index].review.skipped.isEmpty && entries[index].review.remoteDetails(boundaryNotes: entries[index].notes).count <= RemoteApproval.detailsLimit) else { return nil }
         return entries.remove(at: index).review
     }
 }

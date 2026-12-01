@@ -71,10 +71,10 @@ private func remoteProposalFixture() -> (SavedState, SettingsProposal) {
     #expect(requests.take(handle: partial.id, chat: "origin", allow: true, sharedProjects: shared) == nil)
     #expect(requests.take(handle: partial.id, chat: "origin", allow: false, sharedProjects: shared) != nil)
     proposal.changes[0].addPresets = ["swift"]
-    proposal.changes[0].addCommands = (0..<60).map { "echo \($0) " + String(repeating: "x", count: 180) }
+    proposal.changes[0].addCommands = (0..<200).map { "echo \($0) " + String(repeating: "x", count: 180) }
     requests.refresh([.init(id: "long.json", proposal: proposal, state: state)], state: state)
     let long = try #require(requests.approvals(chat: "origin", sharedProjects: shared).first)
-    #expect(!long.canAllow && long.details.count == 8000)
+    #expect(!long.canAllow && long.details.count == RemoteApproval.detailsLimit)
     #expect(requests.take(handle: long.id, chat: "origin", allow: true, sharedProjects: shared) == nil)
 }
 

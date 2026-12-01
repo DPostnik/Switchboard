@@ -15,6 +15,9 @@ struct MobileChatView: View {
     /// Height of the whole chat screen above the keyboard; bounds the cards pinned in the dock.
     @State private var screenHeight: CGFloat = 700
     @State private var dropTargeted = false
+    /// Messages on screen; "Show earlier messages" adds a page from the chat's full messages.
+    @State private var shown = MobileChatView.page
+    private static let page = 20
     @StateObject private var scrollController = TranscriptScrollController()
     private var draftKey: String { deviceID + ":" + chatID }
 
@@ -33,7 +36,12 @@ struct MobileChatView: View {
                 transcript(device: device, chat: chat, project: project)
             }
             .onAppear { model.setOpenPushChat(MobileChatKey(device: deviceID, chat: chatID)) }
-            .onDisappear { if model.openPushChat == MobileChatKey(device: deviceID, chat: chatID) { model.setOpenPushChat(nil) } }
+            // Also when the Mac starts to publish this chat's full text while it is open.
+            .task(id: chat.webMessages != nil) { model.openFull(MobileChatKey(device: deviceID, chat: chatID)) }
+            .onDisappear {
+                model.closeFull(MobileChatKey(device: deviceID, chat: chatID))
+                if model.openPushChat == MobileChatKey(device: deviceID, chat: chatID) { model.setOpenPushChat(nil) }
+            }
             .background(Color(.systemBackground))
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 MobileChatDock(model: model, device: device, chat: chat, project: project, writing: $writing,
@@ -101,15 +109,27 @@ struct MobileChatView: View {
         }
     }
 
-    private func transcript(device: RemoteDevice, chat: RemoteChat, project: RemoteProject?) -> some View {
+    private func transcript(device: RemoteDevice, chat snapshot: RemoteChat, project: RemoteProject?) -> some View {
+        let all = snapshot.transcript(full: model.fullMessages[MobileChatKey(device: deviceID, chat: chatID)])
+        let chat = { var value = snapshot; value.messages = Array(all.suffix(shown)); return value }()
         let lastCommand = model.commands.first { $0.chat == chatID && $0.device == deviceID && $0.kind != "file" }
         let draft = Binding(get: { model.drafts[draftKey] ?? "" }, set: { model.drafts[draftKey] = $0 })
         return GeometryReader { viewport in
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
-                        Text(L10n.text("Последние сообщения · полная история на Mac", "Recent messages · full history on Mac"))
-                            .font(.caption).foregroundStyle(.tertiary).frame(maxWidth: .infinity).padding(.top, 8)
+                        if all.count > shown {
+                            Button(L10n.text("Показать более ранние сообщения", "Show earlier messages")) {
+                                let first = chat.messages.first?.id
+                                following = false; shown += Self.page
+                                // The added messages push the content down: stay at the message that was first.
+                                DispatchQueue.main.async { if let first { proxy.scrollTo(first, anchor: .top) } }
+                            }
+                            .font(.footnote).frame(maxWidth: .infinity).padding(.top, 8).accessibilityIdentifier("show-earlier")
+                        } else {
+                            Text(L10n.text("Последние сообщения · полная история на Mac", "Recent messages · full history on Mac"))
+                                .font(.caption).foregroundStyle(.tertiary).frame(maxWidth: .infinity).padding(.top, 8)
+                        }
                         if chat.messages.isEmpty {
                             ContentUnavailableView(L10n.text("Пока нет сообщений", "No messages yet"), systemImage: "bubble.left.and.bubble.right",
                                 description: Text(L10n.text("Напиши первое сообщение — агент ответит здесь.", "Write the first message; the agent answers here.")))
@@ -120,6 +140,7 @@ struct MobileChatView: View {
                         ForEach(chat.messages) { message in
                             MessageBubble(message: message, showsActions: answerEnds.contains(message.id),
                                           openFile: project?.canReadFiles == true ? { openedFile = OpenedFile(path: $0) } : nil)
+                                .id(message.id)
                                 .environment(\.quoteSelection, QuoteSelectionAction { selection in
                                     draft.wrappedValue = QuoteSelectionAction.appending(selection, to: draft.wrappedValue)
                                     writing = true

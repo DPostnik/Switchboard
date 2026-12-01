@@ -113,7 +113,7 @@ private struct ChatRunState: Equatable {
     /// Chat ID -> last stored messages sent to the phone, keyed by store revision and native session.
     private var remoteHistoryCache: [String: (revision: Int, session: AgentSessionReference?, messages: [TranscriptItem])] = [:]
     /// Chat ID -> the latest stored messages of a web chat in full (`WebChats.messageLimit`), keyed the same way.
-    private var webHistoryCache: [String: (revision: Int, session: AgentSessionReference?, messages: [TranscriptItem])] = [:]
+    private var webHistoryCache: [String: (revision: Int, session: AgentSessionReference?, limit: Int, messages: [TranscriptItem])] = [:]
     @Published var configuringBrowserChats: Set<String> = []
     @Published var newChatBrowserProfiles: [UUID: UUID] = [:]
     /// Project ID -> role picked in the composer for the project's next new chat; absent follows the project default.
@@ -2934,7 +2934,8 @@ private struct ChatRunState: Equatable {
             }
             let approvals = pending.filter { $0.threadID == chat.id }.compactMap { action -> RemoteApproval? in
                 guard case .approval(let canAllow) = action.interaction.kind else { return nil }
-                return RemoteApproval(id: action.id, details: String(action.interaction.details.prefix(8000)), canAllow: canAllow && action.interaction.details.count <= 8000)
+                return RemoteApproval(id: action.id, fullDetails: action.interaction.details, canAllow: canAllow,
+                                      canAllowTurn: action.interaction.canAllowTurn, canAllowChat: action.interaction.canAllowChat)
             }
             let allApprovals = (projectApprovals[chat.id] ?? []) + approvals
             let shown = phoneIDs.contains(chat.id) ? 20 : WebChats.snapshotMessages
@@ -2980,23 +2981,26 @@ private struct ChatRunState: Equatable {
             let projectRole = $0.chatRole(roleCatalog)
             project.settings = RemoteChatSettings(options: RemoteChatOptions(model: defaultModel),
                 projectAccess: RemoteAccessMode(rawValue: projectRole.legacyAccessMode.rawValue)!, canEdit: !newChatModels.isEmpty,
-                projectRole: projectRole.id, roles: remoteRoles(project: $0),
+                projectRole: projectRole.id, roles: remoteRoles(),
                 addOns: Self.remoteAddOnOptions(remoteAllowedAddOns(project: $0)), projectAddOns: Self.remoteAddOnIDs(Self.projectAddOns($0)))
             return project
         }, chats: chats)
     }
-    /// Full user and assistant messages of a web chat, the latest `WebChats.messageLimit`: the open chat from memory,
+    /// Full user and assistant messages of a published chat, the latest `limit`: the open chat from memory,
     /// others from the store, decoded again only when the stored transcript changed. Nil for an unknown chat.
-    func webMessages(_ id: String) async -> [TranscriptItem]? {
+    func webMessages(_ id: String, limit: Int) async -> [TranscriptItem]? {
         guard let chat = state.chats.first(where: { $0.id == id }) else { return nil }
-        webHistoryCache = webHistoryCache.filter { key, _ in state.chats.contains { $0.id == key && $0.isWebVisible } }
-        if id == chatID { return Array(items.filter { ["user", "assistant"].contains($0.kind) }.suffix(WebChats.messageLimit)) }
+        if id == chatID { return Array(items.filter { ["user", "assistant"].contains($0.kind) }.suffix(limit)) }
         let revision = await store.transcriptRevision(conversationID: id)
-        if let cached = webHistoryCache[id], cached.revision == revision, cached.session == chat.nativeSession { return cached.messages }
+        if let cached = webHistoryCache[id], cached.revision == revision, cached.session == chat.nativeSession, cached.limit == limit { return cached.messages }
         // A failed read publishes nothing rather than an empty chat.
-        guard let messages = try? await store.recentMessages(conversationID: id, limit: WebChats.messageLimit) else { return nil }
-        webHistoryCache[id] = (revision, chat.nativeSession, messages)
+        guard let messages = try? await store.recentMessages(conversationID: id, limit: limit) else { return nil }
+        webHistoryCache[id] = (revision, chat.nativeSession, limit, messages)
         return messages
+    }
+    /// Drops the cached full messages of chats the cloud no longer shows.
+    func keepWebHistory(_ shown: Set<String>) {
+        webHistoryCache = webHistoryCache.filter { shown.contains($0.key) }
     }
     /// Desktop queue identity of a message a phone queued; the suffix is its command ID.
     static let phoneQueuePrefix = "local-user:phone:"
@@ -3029,7 +3033,8 @@ private struct ChatRunState: Equatable {
         RoleAddOn.allCases.filter(addOns.contains).map { RemoteAddOnOption(id: $0.rawValue, name: $0.title, summary: $0.summary, symbol: $0.symbol) }
     }
     /// Add-ons the phone may turn on: only those the project's chat default (role and project add-ons) already grants,
-    /// so a phone never widens a chat beyond the project default, as with roles (audit M3).
+    /// so a phone's add-on never widens a chat beyond the project default (audit M3). The chat's role is the phone's own
+    /// choice (`remoteRoles`).
     private func remoteAllowedAddOns(project: Project) -> Set<RoleAddOn> {
         let base = project.chatRole(roleCatalog).profile(for: project, addOns: Self.projectAddOns(project), sharedRoots: sharedRoots)
         return Set(RoleAddOn.allCases.filter { addOn in
@@ -3048,22 +3053,18 @@ private struct ChatRunState: Equatable {
         }
         return result
     }
-    /// Roles the phone may select for a project: never above the project's chat default (audit M3).
-    private func remoteRoles(project: Project) -> [RemoteRoleOption] {
-        let cap = project.chatRole(roleCatalog).rank
-        return roleCatalog.interactive.filter { $0.rank <= cap }.map { RemoteRoleOption(id: $0.id, name: $0.title) }
+    /// The phone offers the desktop composer's roles, Operator included, whatever the project's role is (user decision
+    /// 2026-12-01, PERMISSIONS.md section 4): the phone signs in as the same owner who picks roles on the Mac.
+    private func remoteRoles() -> [RemoteRoleOption] {
+        roleCatalog.interactive.map { RemoteRoleOption(id: $0.id, name: $0.title) }
     }
-    /// The role a phone command asks for, or nil to inherit. `role` wins over the legacy `access`; both are capped.
-    private func remoteRole(_ options: RemoteChatOptions?, project: Project) throws -> AgentRole? {
-        let cap = project.chatRole(roleCatalog)
+    /// The role a phone command asks for, or nil to inherit. `role` wins over the legacy `access`; an unknown role fails closed.
+    private func remoteRole(_ options: RemoteChatOptions?) throws -> AgentRole? {
         if let id = options?.role {
-            guard let role = roleCatalog.role(id), role.rank <= cap.rank else { throw RemoteFailure.invalidCommand }
+            guard let role = roleCatalog.interactive.first(where: { $0.id == id }) else { throw RemoteFailure.invalidCommand }
             return role
         }
-        guard let access = options?.access else { return nil }
-        let role = AgentRoleCatalog.preset(AccessMode(rawValue: access.rawValue)!.legacyRoleID)
-        guard role.rank <= cap.rank else { throw RemoteFailure.invalidCommand }
-        return role
+        return options?.access.map { AgentRoleCatalog.preset(AccessMode(rawValue: $0.rawValue)!.legacyRoleID) }
     }
     private func remoteSettings(_ chat: Chat, project: Project) -> RemoteChatSettings {
         let projectRole = project.chatRole(roleCatalog), role = chat.resolvedRole(in: project, catalog: roleCatalog)
@@ -3074,9 +3075,8 @@ private struct ChatRunState: Equatable {
             projectAccess: RemoteAccessMode(rawValue: projectRole.legacyAccessMode.rawValue)!,
             canEdit: agentState(chat.nativeSession?.connection).connected && agentState(chat.nativeSession?.connection).authenticated
                 && !agentState(chat.nativeSession?.connection).models.isEmpty && !isChangingChat(chat.id) && !isBusy(threadID: chat.id)
-                && !pending.contains(where: { $0.threadID == chat.id }) && !queuedMessages.contains(where: { $0.threadID == chat.id })
-                && role.rank <= projectRole.rank,
-            projectRole: projectRole.id, roles: remoteRoles(project: project),
+                && !pending.contains(where: { $0.threadID == chat.id }) && !queuedMessages.contains(where: { $0.threadID == chat.id }),
+            projectRole: projectRole.id, roles: remoteRoles(),
             // Turning off is always allowed; turning on only within the project default.
             addOns: Self.remoteAddOnOptions(remoteAllowedAddOns(project: project).union(addOns)), projectAddOns: Self.remoteAddOnIDs(Self.projectAddOns(project)))
     }
@@ -3115,7 +3115,7 @@ private struct ChatRunState: Equatable {
             model = chosen?.id ?? resolvedDefaultModel(agent, project: project.id)
             effort = chosen?.defaultEffort ?? resolvedDefaultEffort(agent, project: project.id)
         }
-        let explicitRole = try remoteRole(options, project: project)
+        let explicitRole = try remoteRole(options)
         let role = explicitRole ?? project.chatRole(roleCatalog)
         let explicitAddOns = try remoteAddOns(options, allowed: remoteAllowedAddOns(project: project))
         // Persist the stable app ID before sending. Native identity never comes from the phone.
@@ -3200,7 +3200,7 @@ private struct ChatRunState: Equatable {
             guard current.canEdit, let expected = change.expected, expected.matches(current: current.options),
                   change.expectedProjectAccess == current.projectAccess else { throw RemoteFailure.invalidCommand }
             let selectedModel = try remoteModel(change.options, agent: chat.nativeSession?.connection)
-            let role = try remoteRole(change.options, project: project)
+            let role = try remoteRole(change.options)
             let currentAddOns = chat.resolvedAddOns(in: project)
             let addOns = try remoteAddOns(change.options, allowed: remoteAllowedAddOns(project: project).union(currentAddOns))
             configuringRemoteChats.insert(chat.id)
@@ -3309,10 +3309,19 @@ private struct ChatRunState: Equatable {
         case "allow", "deny":
             guard let approvalID = command.approval.flatMap(UUID.init(uuidString:)),
                   let action = pending.first(where: { $0.threadID == chat.id && $0.interaction.id == approvalID }),
-                  case .approval(let canAllow) = action.interaction.kind,
-                  command.kind != "allow" || (canAllow && action.interaction.details.count <= 8000) else { throw RemoteFailure.invalidCommand }
-            try await clientForChat(chat.id).answer(action.interaction.id, session: action.interaction.session,
-                                                   response: command.kind == "allow" ? .allowOnce : .deny)
+                  case .approval(let canAllow) = action.interaction.kind else { throw RemoteFailure.invalidCommand }
+            // The published approval says what the phone could see and choose; anything else fails closed.
+            let offered = RemoteApproval(id: action.id, fullDetails: action.interaction.details, canAllow: canAllow,
+                                         canAllowTurn: action.interaction.canAllowTurn, canAllowChat: action.interaction.canAllowChat)
+            let response: AgentInteractionResponse
+            switch (command.kind, command.text) {
+            case ("deny", _): response = .deny
+            case ("allow", "") where offered.canAllow: response = .allowOnce
+            case ("allow", RemoteCommand.allowTurnDecision) where offered.canAllowTurn == true: response = .allowTurn
+            case ("allow", RemoteCommand.allowChatDecision) where offered.canAllowChat == true: response = .allowChat
+            default: throw RemoteFailure.invalidCommand
+            }
+            try await clientForChat(chat.id).answer(action.interaction.id, session: action.interaction.session, response: response)
             pending.removeAll { $0.id == action.id }; removeActionNotices([action])
             refreshDockBadge()
             return "submitted"

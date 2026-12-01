@@ -87,8 +87,9 @@ A macOS Swift typecheck of shared views is useful but is **not** an iOS build.
   chats with monotonic database revisions and an authoritative chat order (which
   also removes deleted chats). Unchanged snapshots produce no notification.
   Streaming changes are coalesced at 350 ms; phone invalidations at 40 ms.
-- History remains bounded: up to 20 recent chats, 20 user/assistant messages per
-  chat and 2,000 characters per message. Full history pagination is not implemented.
+- History remains bounded: up to 20 recent chats. The snapshot carries 20 user/assistant
+  messages per chat, clipped to 2,000 characters; the full text of a chat's latest 60 messages
+  is read from `remote_web_messages` (see "Full messages on the phone" below).
   Snapshot JSON above 1 MiB is rejected by the database. The v1 full snapshot stays
   readable for older installed clients until both devices have been updated.
 - Snapshots and commands remain until the explicit Delete cloud copy and queue
@@ -375,11 +376,55 @@ images arrive as JPEG (up to 12 pages). Older Macs or schemas without the table 
 copying the path. Apply `202610180001_remote_files.sql` and
 `202610180002_remote_files_cleanup_cron.sql`, then restart the Mac app.
 
-Phone history still keeps 2,000 characters per message, but the cut now ends at the
+The snapshot keeps 2,000 characters per message; the cut ends at the
 last whole Markdown block and never inside a code block or table. Agents in every
 chat are asked to put the conclusion first and keep answers near 1,800 characters.
 The simulator-only `-preview-file <path>` argument opens the viewer with synthetic
 content for visual checks.
+
+## Full messages on the phone (2026-12-01)
+
+The Mac writes the full text of every listed chat to `remote_web_messages`, the table of the web
+client: web chats keep their latest 500 messages, the phone's other chats their latest 60
+(`WebChats.phoneMessageLimit`), each up to 100,000 characters. No migration beyond
+`202611060001_remote_web.sql`. `RemoteChat.webMessages` is set when the cloud holds the rows.
+A chat that leaves the phone's list leaves the table; a row set the cloud refuses (4xx) is skipped
+for that subscription, the chat keeps its clipped text and the snapshot is still published.
+
+The phone reads the rows when a chat opens (`MobileModel.openFull`) and follows the `web` change
+event of the open chat only, at most one read per 1.5 seconds: rows changed since the latest
+`updated` it has seen, plus the ID list, which shows messages that left the window.
+`RemoteChat.transcript(full:)` merges them into the snapshot: a complete, longer snapshot text
+wins (streaming runs ahead of the table). The chat shows its latest 20 messages; "Show earlier
+messages" adds 20 at a time. Older Macs publish no `webMessages`, so the phone keeps the clipped text.
+
+Approvals (same date): `RemoteApproval.canAllowTurn` and `canAllowChat` publish the wider scopes
+of the desktop card; the phone answers with `allow` and `RemoteCommand.allowTurnDecision` or
+`allowChatDecision` in the text column (no migration). Empty text still allows once; an unknown
+or unpublished scope is rejected. A request is approvable up to `RemoteApproval.detailsLimit`
+(32,000 characters; 8,000 before).
+
+Since the same date the role picker lists every role the desktop composer offers, also above the
+project's role (user decision, `PERMISSIONS.md` section 4). Add-ons stay within the project default.
+
+## Days away from the Mac (2026-12-01)
+
+The phone works from any network; the Mac must stay logged in, awake and online.
+
+- Power and lid: leave the Mac on its charger with the lid open. On external power the app prevents
+  idle sleep; a closed lid without an external display still puts the Mac to sleep.
+- Keep-alive: `zsh scripts/install-keepalive.sh` (run it in Terminal yourself; it uses `launchctl`)
+  installs the launchd job `local.daniil.switchboard.keepalive`. Every 3 minutes it opens
+  `build/Switchboard.app` when its process is gone: after a crash, or after a self-restart whose
+  helper gave up (it waits 120 seconds for the old process). Remote access then returns by itself
+  (`autoEnable`). The log `~/Library/Logs/Switchboard/keepalive.log` gets a line only when the job
+  opens the app. While the job is installed, Cmd+Q is undone within 3 minutes;
+  `zsh scripts/install-keepalive.sh --uninstall` removes it.
+- Not covered: a reboot with FileVault (the Mac waits at the password screen), a macOS dialog that
+  needs a click (Keychain consent after an app update, privacy prompts), an expired iPhone
+  provisioning profile. Avoid loading a new app build while away: the bundle is signed with the team
+  identity, so Keychain consent normally survives an update, but a new build that fails to start
+  cannot be fixed from the phone.
 
 ## Interface refresh (2026-11-05)
 
@@ -450,7 +495,7 @@ saving a delivery receipt; older Macs reject the new kinds as unknown commands.
   (`addOns`) and the project's default (`projectAddOns`); a chat's `options.addOns` holds
   the add-ons it runs with. A phone may turn on only add-ons the project's default role and
   add-ons already grant (an Operator project grants both), and may always turn off the ones
-  that are on. `configure` without `addOns` leaves them unchanged, so older phones keep
+  that are on. Roles: any role the Mac lists (since 2026-12-01 all composer roles). `configure` without `addOns` leaves them unchanged, so older phones keep
   working; with `addOns` the expected settings must carry them too.
   `RemoteCommand.configure` sends add-ons only when they change and the host lists
   `settings.addOns`, so a model-only change needs no interactions schema.

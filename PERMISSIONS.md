@@ -237,6 +237,19 @@ Do not reopen these without the user.
   boundary. The user accepted that the agent can therefore read these keys and has network access;
   they must be development keys. Read-only, per-project off switch that only the user changes, no
   settings proposal. Other suffixes, other granted folders, other roles and mediated commands stay closed.
+- Phone role choice (2026-12-01): from the phone the user may give a chat any role the desktop composer
+  offers, Operator included, also above the project's role (`DeskModel.remoteRoles`). This replaces
+  audit finding M3 for roles. The phone signs in as the single owner, and the choice has the effect
+  it has on the Mac: one chat, from its next message, and an Operator chat runs without the
+  boundary. Accepted consequence: the Supabase owner account can start unrestricted work on the Mac.
+  Add-ons from the phone stay within the project default; scheduled jobs stay within the project's
+  job role. An unknown role id fails closed.
+- Phone approval scopes (2026-12-01): the phone card offers the scopes of the desktop card, "Allow for
+  this turn" and "Allow in this chat", only when the provider offered them for that request
+  (`AgentInteraction.canAllowTurn`, `canAllowChat`) and the phone shows the whole request (up to
+  `RemoteApproval.detailsLimit`, 32,000 characters). The reply names its scope in the command text;
+  the Mac rebuilds the offer and rejects a scope it did not publish. Still the user's click, never
+  an automatic answer (invariant 5); no new grant kind and no project setting.
 - Grants are reviewed about twice a week (section 7). Accumulated grants are not trusted forever.
 - Sub-agents inherit the parent's rights. The role cap limits their tool names only; there is no
   read-only promise for them.
