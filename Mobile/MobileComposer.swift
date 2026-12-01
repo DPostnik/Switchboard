@@ -22,7 +22,7 @@ struct MobileComposer: View {
     @State private var photoSelection: [PhotosPickerItem] = []
     @State private var loadingPhotos = false
     @State private var photoError: String?
-    @ScaledMetric(relativeTo: .body) private var plusSize: CGFloat = 36
+    @ScaledMetric(relativeTo: .body) private var iconDiameter: CGFloat = 34
     /// The clipboard holds an image the user has not pasted here yet (a screenshot after "Copy and Delete").
     @State private var clipboardHasImage = false
     @State private var pastedChangeCount = -1
@@ -72,14 +72,14 @@ struct MobileComposer: View {
                 if model.voiceKey == key, !model.voicePartial.isEmpty {
                     Text(model.voicePartial).foregroundStyle(.secondary)
                 }
-                HStack(alignment: .bottom, spacing: 8) {
+                HStack(alignment: .bottom, spacing: 2) {
                     PhotosPicker(selection: $photoSelection, maxSelectionCount: max(1, RemotePhoto.maximumCount - photos.count), matching: .images) {
                         Image(systemName: "plus").font(.body.weight(.semibold))
-                            .frame(width: plusSize, height: plusSize)
+                            .frame(width: iconDiameter, height: iconDiameter)
                             .background(Color(.tertiarySystemFill), in: Circle())
+                            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain).foregroundStyle(.secondary)
-                    .padding(.bottom, 4)
                     .accessibilityLabel(L10n.text("Добавить фото", "Add photos")).accessibilityIdentifier("add-photos")
                     .disabled(loadingPhotos || photos.count >= RemotePhoto.maximumCount || chat.supportsPhotos != true)
                     TextField(L10n.text("Сообщение…", "Message…"), text: draft, axis: .vertical)
@@ -87,16 +87,24 @@ struct MobileComposer: View {
                         .padding(.horizontal, 14).padding(.vertical, 9)
                         .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Color(.separator).opacity(0.5), lineWidth: 0.5))
+                        .frame(minHeight: 44)
                         .accessibilityIdentifier("message-input")
                     Button {
                         Task { await model.toggleVoice(device: device, chat: chat) }
                     } label: {
-                        Image(systemName: model.voiceKey == key ? "stop.circle.fill" : "mic.circle")
-                            .font(.title2)
+                        Image(systemName: model.voiceKey == key ? "stop.fill" : "mic.fill")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(model.voiceKey == key ? Color.white : Color.secondary)
+                            .frame(width: iconDiameter, height: iconDiameter)
+                            .background(model.voiceKey == key ? Color.red : Color(.tertiarySystemFill), in: Circle())
+                            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
                     .accessibilityLabel(model.voiceKey == key ? L10n.text("Остановить диктовку", "Stop dictation") : L10n.text("Диктовать", "Dictate"))
                     .disabled(!model.onlineMacs.contains(key.device))
-                    MobileComposerAction(model: model, device: device, chat: chat, canSend: model.voiceKey == nil && !loadingPhotos && hasContent, send: submit(kind:))
+                    if model.voiceKey != key {
+                        MobileComposerAction(model: model, device: device, chat: chat, canSend: model.voiceKey == nil && !loadingPhotos && hasContent, send: submit(kind:))
+                    }
                 }
                 .disabled(model.isBlocked(key))
             }
