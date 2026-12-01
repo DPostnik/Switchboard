@@ -128,7 +128,7 @@ DIAGNOSTICS_TOOL = {
 
 # The app's unified-log categories under its subsystem. `appLogCategoriesMatchTheSources` (ChatDirectoryTests)
 # fails when this list and the Swift `Logger(subsystem:category:)` declarations drift.
-LOG_CATEGORIES = ["app-store", "approvalProtocol", "browser", "chat-title", "checkpoints", "compatibility", "delivery", "editor",
+LOG_CATEGORIES = ["app-store", "approvalProtocol", "browser", "chat-title", "checkpoints", "compatibility", "delivery", "dictation", "editor",
                   "externalSandbox", "fringe", "lifecycle", "perf", "processes", "pull-requests", "remote", "transcript", "ui", "worktrees"]
 APP_LOG_TOOL = {
     "name": "app_log",

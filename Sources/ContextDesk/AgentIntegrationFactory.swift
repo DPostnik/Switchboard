@@ -22,6 +22,12 @@ enum AgentIntegrationFactory {
                           boundary: UserDefaults.standard.bool(forKey: claudeBoundaryOffKey) ? nil : .live)
     }
     static let claudeBoundaryOffKey = "ClaudeExternalBoundaryOff"
+    /// Voice dictation runs on the Claude profile's sign-in (PERMISSIONS.md, section 4). One connection without audio;
+    /// returns the service's answer as text for the user.
+    static func checkDictationConnection(language: AppLanguage = L10n.language) async -> String {
+        await ClaudeDictation.checkConnection(home: Locations.claudeHome, language: language.rawValue, version: AppVersion.current.version)
+            .description(language: language)
+    }
     /// One provider's chats for the settings proposal review (`SettingsProposalBoundary`): the adapter's own planner input
     /// and the checks it makes before planning (Claude: the rollback switch and the user's Chrome). Nil for a provider
     /// without the external boundary. `userChromeReady` is an approximation here: the app's Chrome extension is installed

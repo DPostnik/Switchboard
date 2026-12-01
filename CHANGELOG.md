@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Settings has a Voice input section (General tab) that checks the connection to the speech service of Claude Code. It is the first step of dictation in the message field.
+
 - Under the external boundary, the Developer role can read its project's `.env`, `.env.local`, `.env.development*` and `.env.test*` files, so apps that need them can start. Access is read-only and can be turned off per project in Command sandbox settings; other `.env.*` files, such as `.env.production`, stay closed.
 
 - The iPhone app shows messages in full instead of cutting them at 2,000 characters, and "Show earlier messages" opens up to the latest 60 messages of a chat. For this, the Mac sends the full text of the chats in the phone's list to the cloud; it is removed when a chat leaves the list.

@@ -1862,6 +1862,7 @@ struct SettingsView: View {
             }
             InterfaceZoomSettings()
             EditorPreferenceSettings()
+            DictationSettings()
             MainWindowScreenSettings()
             NotchIslandSettings()
             KeepAwakeSettings(controller: keepAwake)

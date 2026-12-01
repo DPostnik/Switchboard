@@ -38,7 +38,7 @@ enum ClaudeBoundaryToken {
     /// authentication error (user decision 2026-11-14, was 30 minutes).
     static let minimumLifetime: TimeInterval = 10 * 60
     /// The OAuth document's `claudeAiOauth.accessToken` and `expiresAt` (milliseconds since 1970).
-    static func parse(_ data: Data, now: Date = Date()) -> Result<ClaudeAccessToken, ClaudeTokenFailure> {
+    static func parse(_ data: Data, now: Date = Date(), minimumLifetime: TimeInterval = ClaudeBoundaryToken.minimumLifetime) -> Result<ClaudeAccessToken, ClaudeTokenFailure> {
         guard let document = try? JSONDecoder().decode(JSONValue.self, from: data),
               let value = document["claudeAiOauth"]["accessToken"].string, !value.isEmpty, !value.contains(where: \.isNewline),
               case .number(let milliseconds) = document["claudeAiOauth"]["expiresAt"] else { return .failure(.missing) }
@@ -59,7 +59,8 @@ struct ClaudeKeychainTokenSource: ClaudeTokenSource {
     static func item(home: URL) -> String {
         "Claude Code-credentials-" + SHA256.hash(data: Data(home.path.utf8)).map { String(format: "%02x", $0) }.joined().prefix(8)
     }
-    func token(home: URL) -> Result<ClaudeAccessToken, ClaudeTokenFailure> {
+    func token(home: URL) -> Result<ClaudeAccessToken, ClaudeTokenFailure> { token(home: home, minimumLifetime: ClaudeBoundaryToken.minimumLifetime) }
+    func token(home: URL, minimumLifetime: TimeInterval) -> Result<ClaudeAccessToken, ClaudeTokenFailure> {
         let process = Process(), output = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/security")
         process.arguments = ["find-generic-password", "-a", NSUserName(), "-w", "-s", Self.item(home: home)]
@@ -68,7 +69,7 @@ struct ClaudeKeychainTokenSource: ClaudeTokenSource {
         let data = output.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         guard process.terminationStatus == 0 else { return .failure(.missing) }
-        return ClaudeBoundaryToken.parse(data)
+        return ClaudeBoundaryToken.parse(data, minimumLifetime: minimumLifetime)
     }
 }
 
