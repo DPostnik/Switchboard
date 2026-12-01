@@ -115,12 +115,39 @@ struct DictationControl: View {
                 .background(recording ? DeskPalette.problem : Color.clear, in: Circle())
                 .opacity(waiting ? 0.5 : 1)
         }.buttonStyle(RoundControlStyle())
-            .keyboardShortcut("d", modifiers: [.command, .shift])
+            .background(DictationShortcut { controller.toggle(project: project, branch: branch) })
             .disabled(waiting)
-            .help(recording ? L10n.text("Остановить диктовку · ⇧⌘D", "Stop dictation · ⇧⌘D") : L10n.text("Диктовать · ⇧⌘D", "Dictate · ⇧⌘D"))
+            .help(recording ? L10n.text("Остановить диктовку · Fn + пробел", "Stop dictation · Fn + Space") : L10n.text("Диктовать · Fn + пробел", "Dictate · Fn + Space"))
             .accessibilityLabel(recording ? L10n.text("Остановить диктовку", "Stop dictation") : L10n.text("Диктовать", "Dictate"))
             .onChange(of: composer.revision) { _, _ in controller.cancel() }
     }
+}
+
+/// Observe the active composer window because SwiftUI reserves the Fn shortcut modifier for system apps.
+private struct DictationShortcut: NSViewRepresentable {
+    let toggle: () -> Void
+
+    final class ShortcutView: NSView {
+        var toggle: (() -> Void)?
+        private var monitor: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, let window, window.isKeyWindow, event.window === window,
+                      event.keyCode == 49,
+                      event.modifierFlags.intersection([.function, .shift, .command, .control, .option]) == .function
+                else { return event }
+                if !event.isARepeat { toggle?() }
+                return nil
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> ShortcutView { ShortcutView() }
+    func updateNSView(_ view: ShortcutView, context: Context) { view.toggle = toggle }
 }
 
 /// What ended a dictation early, below the composer's text.
