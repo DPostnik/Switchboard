@@ -4,7 +4,7 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
-- Settings has a Voice input section (General tab) that checks the connection to the speech service of Claude Code. It is the first step of dictation in the message field.
+- Voice dictation in the message field: the microphone button or ⇧⌘D starts it, pressing again or Return stops it, and the words appear at the caret, dimmed until a phrase ends. It uses the speech service of Claude Code with the app profile's Claude sign-in. Settings → General → Voice input has the language, a switch for the button and a connection check. macOS asks for microphone access on first use.
 
 - Under the external boundary, the Developer role can read its project's `.env`, `.env.local`, `.env.development*` and `.env.test*` files, so apps that need them can start. Access is read-only and can be turned off per project in Command sandbox settings; other `.env.*` files, such as `.env.production`, stay closed.
 
