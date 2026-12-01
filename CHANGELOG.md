@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- When a plugin built into the Claude CLI refuses a tool call (for example the privacy plugin), the chat shows a notice that names the plugin and says the role and project settings do not affect it; the notice is also saved in the chat's events.
+
 - Esc stops voice dictation and keeps the dictated text; a second Esc removes that text.
 
 - Place the Mac dictation button between context usage and Send.

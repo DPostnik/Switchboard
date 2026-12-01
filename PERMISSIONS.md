@@ -418,6 +418,12 @@ same Info.plist EPERM as above.
 
 Known gaps. Check this list before you treat a failure as a new defect.
 
+- Claude CLI built-in plugins (2026-12-01). The CLI's own plugins refuse tool calls before the app is asked: the result reads
+  `Permission to use <tool> denied by plugin <name>: …` (seen: `cc-plugin-privacy` in CLI 2.1.330, 18 Bash refusals in job-search;
+  it refuses a call or a named script that holds the account's email beside `identity=`, `User-Agent`, `mailto=` or `headers`
+  with `'From'`). This is none of the four channels and no role, grant or project setting changes it, Operator included; it is
+  not in the ledger. The adapter only shows a RU/EN notice (`ClaudeIntegration.pluginDenialNotice`, `AgentEvent` warning, chat
+  event `warning`). The app does not disable the plugin. Codex has no such plugin. The agent must not work around it.
 - Project env files at the boundary (2026-11-21, user decision; `ProjectSecretFiles`, `ExternalSandboxPlan.secretFileRoots`).
   Before, only Claude's settings rules `Read(**/.env)`, `Read(**/.env.*)` existed: they stop Claude's Read tool and Bash
   commands the CLI parses. Seen live in isostudio: Claude's `grep … .env` inside a `for` loop read the file, Codex ran

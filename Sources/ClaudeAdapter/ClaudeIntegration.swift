@@ -894,6 +894,9 @@ public actor ClaudeIntegration: AgentIntegration {
                                                                                 result: result.text, isError: part["is_error"].bool == true)
                 emit(result, session: id)
                 updateCall(key, session: id, status: part["is_error"].bool == true ? .failed : .completed)
+                if part["is_error"].bool == true, let notice = Self.pluginDenialNotice(result.text) {
+                    sink.yield(.init(session: reference(id), payload: .warning(notice)))
+                }
                 if let call = sessions[id]?.current.first(where: { $0.id == key }) {
                     let background = ActivityRetention.parsedCall(call.text)?.input["run_in_background"] as? Bool == true
                     let outcome: AgentCapabilityRecord.Outcome = background ? .unknown
@@ -1412,6 +1415,15 @@ public actor ClaudeIntegration: AgentIntegration {
         let key = "refusal:" + message
         if let known = sessions[id]?.current.first(where: { $0.id == key }), category == nil || known.phase != nil { return }
         emit(.init(id: key, kind: "refusal", text: Self.refusalText(category: category), phase: category), session: id)
+    }
+    /// A plugin built into the Claude CLI refused a tool call ("Permission to use Bash denied by plugin cc-plugin-privacy: …",
+    /// the reason is optional; CLI 2.1.330). The app did not decide it and no role or project setting changes it; users took it for a role limit.
+    static func pluginDenialNotice(_ result: String) -> String? {
+        guard let match = result.firstMatch(of: /^Permission to use (\S+) denied by plugin ([\w.@-]+)(?::|$)/) else { return nil }
+        let (tool, plugin) = (String(match.1), String(match.2))
+        return L10n.text(
+            "Встроенный плагин Claude CLI «\(plugin)» отклонил вызов \(tool). Это не отказ Switchboard: роль и настройки проекта на него не влияют. Причина, если плагин её назвал, указана в результате вызова.",
+            "The Claude CLI's built-in plugin “\(plugin)” refused a \(tool) call. Switchboard did not refuse it: the role and project settings do not affect it. The reason, when the plugin gives one, is in the call's result.")
     }
     static func refusalText(category: String?) -> String {
         let text = L10n.text("Фильтр безопасности остановил ответ. Остаток не получен, незавершённые действия не выполнены.",

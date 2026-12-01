@@ -2020,6 +2020,14 @@ private func completedClaudeSession(_ adapter: ClaudeIntegration, binary: URL, h
     await adapter.disconnect()
 }
 
+@Test func claudePluginDenialIsNamedAsTheCLIsOwnRefusal() {
+    let notice = ClaudeIntegration.pluginDenialNotice("Permission to use Bash denied by plugin cc-plugin-privacy: This call was refused: it holds the address.")
+    #expect(notice?.contains("cc-plugin-privacy") == true && notice?.contains("Bash") == true)
+    #expect(ClaudeIntegration.pluginDenialNotice("Permission to use Write denied by plugin cc-plugin-sec-default")?.contains("Write") == true)
+    #expect(ClaudeIntegration.pluginDenialNotice("Exit code 1\nPermission to use Bash denied by plugin x: y") == nil)
+    #expect(ClaudeIntegration.pluginDenialNotice("Permission to use Bash has been denied.") == nil)
+}
+
 @Test(arguments: ["compact", "compact-unsized"])
 func claudeCompactBoundaryBecomesADividerWithItsSizes(prompt: String) async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
