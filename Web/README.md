@@ -51,3 +51,27 @@ Mac's and the iPhone's sessions, because all clients share the owner account.
 - `src/preview/` – dev-only sample data: `npm run dev`, then open `/?preview=1` (add `&lang=ru|en`, `&theme=dark`,
   `&screen=signin`, `&mac=offline`, `&server=offline`). It uses an in-memory engine, never creates a Supabase client and sends nothing; the dev server
   swaps the entry (`vite.config.ts`, `apply: 'serve'`), so production builds do not contain it.
+
+### Original files and PsyWiki
+
+Apply the five `20261206` migrations in timestamp order to the same Supabase
+project used by the Mac and iPhone. Use an unversioned private Storage bucket.
+Before the cleanup migration, provision the project HTTPS origin as
+`project_url` and a server-only service-role JWT as
+`attachment_cleanup_service_jwt` in Supabase Vault. The cleanup job uses the
+Storage API every minute. Check the cron run status and Storage usage in that
+project. Keep these Vault values out of the web and iOS configuration.
+
+The Mac's Mobile access settings include **Accept original files**, initially
+off. Set it before enabling mobile access. Both clients accept AAC, M4A, MP3,
+PNG, JPEG and WebP files up to 128 MiB. A transfer uses 4 MiB objects and
+expires after 24 hours. An interrupted upload requires selecting the same file
+in the same chat and client. After the server confirms the command, processing
+can continue with the client closed. The Mac must be running to process it.
+
+For PsyWiki, use synthetic recordings for acceptance. The project needs its
+existing Deepgram and transcript encryption permissions. Mac job receipts track
+the journal under the user's default local state directory. A project that
+overrides XDG_STATE_HOME needs the same journal location for both the job and
+the host. Only chat-scoped image IDs resolve through the original download
+command. The Mac retains immutable slide copies for later revisions.
