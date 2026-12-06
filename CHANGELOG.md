@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Mac chats show clickable previews for image originals received from iPhone and web clients.
+
 - The iPhone attachment picker now labels the Files button explicitly in new and existing chats.
 
 - Starting a web chat highlights the project selected in its composer.

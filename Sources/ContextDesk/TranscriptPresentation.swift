@@ -5,6 +5,28 @@ import ContextCore
 /// High-frequency text changes are observed only by the transcript and remote publisher.
 @MainActor final class TranscriptPresentation: ObservableObject {
     @Published private(set) var items: [TranscriptItem] = []
+    private var hasRemoteReceipts = false
+    private var displayInbox: URL?
+    private var receiptText: [String: String] = [:]
+
+    func displayItems(project: UUID?, chat: String?) -> [TranscriptItem] {
+        guard hasRemoteReceipts, let project, let chat else { return items }
+        let inbox = RemoteAttachmentInbox.folder(project: project, chat: chat)
+        if displayInbox != inbox {
+            displayInbox = inbox
+            receiptText.removeAll()
+        }
+        var result = items
+        for index in items.indices where items[index].kind == "user" {
+            let text = items[index].text
+            guard text.contains(inbox.path) else { continue }
+            let displayed = receiptText[text] ?? RemoteAttachmentInbox.displayText(text, inbox: inbox)
+            receiptText[text] = displayed
+            if displayed != text { result[index].text = displayed }
+        }
+        return result
+    }
+
     private struct Delta {
         var text: String
         var turn: String?
@@ -20,6 +42,7 @@ import ContextCore
 
     func replace(_ value: [TranscriptItem]) {
         guard items != value else { return }
+        hasRemoteReceipts = value.contains { $0.kind == "user" && $0.text.contains("/remote-inbox/") }
         items = value
     }
 

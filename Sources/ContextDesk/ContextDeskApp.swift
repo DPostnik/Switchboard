@@ -210,7 +210,7 @@ private struct MainWindowContent: View {
                 }
                 TurnChangesWindow.showMainWindow = { [weak delegate] in delegate?.showMainWindow() }
                 TranscriptImagePaths.openImage = { [weak model] url in
-                    ImageViewerState.shared.show(url, gallery: model.map { ImageViewerState.gallery($0.transcript.items) } ?? [])
+                    ImageViewerState.shared.show(url, gallery: model.map { ImageViewerState.gallery($0.transcript.displayItems(project: $0.projectID, chat: $0.chatID)) } ?? [])
                 }
                 EditorLauncher.projectFolders = { [weak model] in
                     guard let model else { return [] }

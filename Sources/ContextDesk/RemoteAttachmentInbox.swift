@@ -11,6 +11,35 @@ enum RemoteAttachmentInbox {
         return root.appendingPathComponent(digest.map { String(format: "%02x", $0) }.joined(), isDirectory: true)
     }
 
+    private static let noticeRU = "Вложения для этого сообщения находятся в папке "
+    private static let noticeEN = "The attachments for this message are in "
+
+    /// Resolve the host's receipt only inside this chat's inbox. Published messages keep the directory-only notice.
+    static func displayText(_ text: String, inbox: URL) -> String {
+        let fm = FileManager.default
+        var previews: [URL] = []
+        for line in text.components(separatedBy: "\n") {
+            guard let notice = [noticeRU, noticeEN].first(where: { line.hasPrefix($0) }) else { continue }
+            let path = String(line.dropFirst(notice.count))
+            let folder = URL(fileURLWithPath: path, isDirectory: true)
+            guard UUID(uuidString: folder.lastPathComponent) != nil,
+                  path == inbox.appendingPathComponent(folder.lastPathComponent).path,
+                  path == folder.resolvingSymlinksInPath().path,
+                  let attachments = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) else { continue }
+            for attachment in attachments.sorted(by: { $0.path < $1.path }) {
+                guard UUID(uuidString: attachment.lastPathComponent) != nil,
+                      attachment.path == attachment.resolvingSymlinksInPath().path,
+                      let files = try? fm.contentsOfDirectory(at: attachment, includingPropertiesForKeys: [.isRegularFileKey]),
+                      files.count == 1, let file = files.first,
+                      DroppedFiles.imageExtensions.contains(file.pathExtension.lowercased()),
+                      file.path == file.resolvingSymlinksInPath().path,
+                      (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
+                previews.append(file)
+            }
+        }
+        return DroppedFiles.appending(previews, to: text)
+    }
+
     static func access(_ profile: AgentPermissionProfile, project: UUID, projectPath: String, chat: String?) -> AgentPermissionProfile {
         guard let chat, case .project(let roots) = profile.filesystem else { return profile }
         let path = folder(project: project, chat: chat)
@@ -59,7 +88,7 @@ enum RemoteAttachmentInbox {
         }
         var local = command
         local.attachment_ids = nil
-        local.text += "\n\n" + L10n.text("Вложения для этого сообщения находятся в папке ", "The attachments for this message are in ") + destination.path
+        local.text += "\n\n" + L10n.text(noticeRU, noticeEN) + destination.path
         if !jobs.isEmpty {
             local.text += "\n" + L10n.text("Используй client-transcript. ID заданий: ", "Use client-transcript. Job IDs: ") + jobs.joined(separator: ", ")
             local.text += L10n.text(". Запрашивай недостающие данные в чате. Сообщай только статус, ID и путь к зашифрованному файлу.", ". Ask for missing details in chat. Report only status, job ID and encrypted path.")

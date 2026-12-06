@@ -1474,7 +1474,7 @@ struct ChatView: View {
     /// Images go to the viewer over the window (with the chat's other images), other files to the side preview.
     private func openPreview(_ url: URL, line: Int?) {
         if TranscriptImagePaths.isImage(url) {
-            ImageViewerState.shared.show(url, gallery: ImageViewerState.gallery(model.transcript.items))
+            ImageViewerState.shared.show(url, gallery: ImageViewerState.gallery(model.transcript.displayItems(project: model.projectID, chat: model.chatID)))
         } else {
             preview.open(url, line: line)
         }
@@ -1528,7 +1528,8 @@ struct ChatHistoryView: View {
     var body: some View {
         // The transcript view stays while a chat loads or a new chat is empty: it keeps recently shown chats rendered,
         // so switching back to one swaps its text in instead of rendering it again.
-        let renderedItems = transcript.items
+        let sourceItems = transcript.items
+        let renderedItems = transcript.displayItems(project: model.projectID, chat: model.chatID)
         let covered = model.loadingChat || renderedItems.isEmpty
         ZStack {
             // Always following: the transcript itself stops while the reader is scrolled up and resumes at the end.
@@ -1536,7 +1537,7 @@ struct ChatHistoryView: View {
                              isWorking: model.busy, workingStatus: model.workingStatus, workingSince: model.workingSince, unreadCompletionID: model.selectedChat?.unreadCompletionID,
                              unreadResponseItemID: model.chatID.flatMap { model.unreadResponseItems[$0] },
                              projectPath: model.selectedWorkingDirectory, isLoading: model.loadingChat, onOpenFile: onOpenFile) { threadID, completionID in
-                guard transcript.items == renderedItems else { return }
+                guard transcript.items == sourceItems else { return }
                 model.markResponseRead(threadID: threadID, completionID: completionID)
             }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
