@@ -15,8 +15,10 @@ function imageURL(image: RemoteImage): string | null {
   } catch { return null }
 }
 
-function ImagePreview({ image, onLoad }: { image: RemoteImage; onLoad?: () => void }) {
+function ImagePreview({ image, onLoad, original }: { original?: (id: string) => Promise<Blob>; image: RemoteImage; onLoad?: () => void }) {
   const [url, setURL] = useState<string | null>(null)
+  const [loadingOriginal, setLoadingOriginal] = useState(false)
+  const [originalError, setOriginalError] = useState(false)
   const [loaded, setLoaded] = useState(false)
   const [failed, setFailed] = useState(false)
   useEffect(() => {
@@ -33,14 +35,24 @@ function ImagePreview({ image, onLoad }: { image: RemoteImage; onLoad?: () => vo
       <a href={url} target="_blank" rel="noopener noreferrer" aria-label={s('openImage')}>
         <img src={url} alt={image.name || s('attachedPhoto')} onLoad={() => { setLoaded(true); onLoad?.() }} onError={() => setFailed(true)} />
       </a>
+      {original && /^[a-f0-9]{64}\.(png|jpe?g|webp)$/.test(image.id) && <button type="button" disabled={loadingOriginal} onClick={async () => {
+        setLoadingOriginal(true); setOriginalError(false)
+        try {
+          const object = URL.createObjectURL(await original(image.id))
+          const link = document.createElement('a')
+          link.href = object; link.download = image.name; link.click()
+          setTimeout(() => URL.revokeObjectURL(object), 60_000)
+        } catch { setOriginalError(true) } finally { setLoadingOriginal(false) }
+      }}>{s(loadingOriginal ? 'loadingImage' : 'downloadOriginal')}</button>}
+      {originalError && <p role="alert">{s('imageUnavailable')}</p>}
       {loaded && <figcaption><a href={url} download={'preview.' + (extensions[image.mimeType] ?? 'jpg')}>{s('downloadPreview')}</a></figcaption>}
     </>}
   </figure>
 }
 
-export function MessageImages({ images, imageError, onLoad }: { images?: RemoteImage[] | null; imageError?: boolean | null; onLoad?: () => void }) {
+export function MessageImages({ images, imageError, onLoad, original }: { original?: (id: string) => Promise<Blob>; images?: RemoteImage[] | null; imageError?: boolean | null; onLoad?: () => void }) {
   return <>
-    {Array.isArray(images) && images.slice(0, 4).filter(image => image && typeof image.data === 'string').map((image, index) => <ImagePreview key={image.id || index} image={image} onLoad={onLoad} />)}
+    {Array.isArray(images) && images.slice(0, 16).filter(image => image && typeof image.data === 'string').map((image, index) => <ImagePreview key={image.id || index} image={image} original={original} onLoad={onLoad} />)}
     {imageError && <p className="message-note error" role="status">{s('imageUnavailable')}</p>}
   </>
 }

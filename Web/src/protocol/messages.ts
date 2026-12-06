@@ -33,8 +33,8 @@ export function mergeTranscript(full: WebMessage[] | null | undefined, snapshot:
     const live = latest.get(row.id)
     // Streaming may run ahead of the table: a complete, longer snapshot text wins.
     if (live && live.truncated !== true && live.text.length > row.text.length) return fromSnapshot({ ...row, ...live,
-      images: live.images ?? row.images, imageError: live.imageError ?? row.imageError })
-    const images = live?.images ?? row.images
+      images: row.images ?? live.images, imageError: live.imageError ?? row.imageError })
+    const images = row.images ?? live?.images
     const imageError = live?.imageError ?? row.imageError
     return { id: row.id, role: row.role, text: row.text, truncated: row.truncated === true, full: true,
       ...(images ? { images } : {}), ...(imageError ? { imageError: true } : {}) }

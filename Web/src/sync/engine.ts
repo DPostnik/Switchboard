@@ -2,9 +2,9 @@
 // Order on every (re)connect: subscribe first, then read, so no change between the two is lost.
 import type { RealtimeChannel, SupabaseClient } from '@supabase/supabase-js'
 import type { Bilingual } from '../i18n'
-import { uploadAttachment, type AttachmentUpload } from '../protocol/attachment'
+import { fetchOriginal, uploadAttachment, type AttachmentUpload } from '../protocol/attachment'
 import { RemoteAPI, RemoteError } from '../protocol/api'
-import { newCommandID, validateCommand } from '../protocol/commands'
+import { commands, newCommandID, validateCommand } from '../protocol/commands'
 import { Receipts, chatKey, receiptKey } from '../protocol/receipts'
 import { channelName, parseInvalidation, presenceRole, presentMacs } from '../protocol/realtime'
 import { changedChats, mergeFetched, replaceDevice } from '../protocol/snapshot'
@@ -542,6 +542,26 @@ export class Engine {
   }
 
   /** Builds, validates and submits one command; `key` is its chat or creation key (see `receiptKey`). */
+  async latestUpload(device: string, chat: string): Promise<string | null> {
+    const row = await this.api.client.from('remote_attachments').select('command_id,state,expires_at')
+      .eq('device', device).eq('chat', chat).eq('direction', 'upload').order('expires_at', { ascending: false }).limit(1).maybeSingle()
+    if (row.error) throw row.error
+    if (!row.data) return null
+    if (row.data.state !== 'received' && Date.parse(row.data.expires_at) <= Date.now()) return 'expired'
+    if (row.data.state === 'ready') {
+      const queued = await this.api.command(row.data.command_id)
+      if (!queued) return 'uploading'
+      if (['rejected', 'uncertain'].includes(queued.status)) return 'failed'
+    }
+    return row.data.state
+  }
+
+  async downloadOriginal(device: string, project: string, chat: string, id: string): Promise<Blob> {
+    const command = await this.perform(owner => commands.original({ owner, device, project }, chat, id))
+    if (!command) throw Error()
+    return fetchOriginal(this.api.client, command, id)
+  }
+
   async perform(make: (owner: string) => RemoteCommand, upload?: AttachmentUpload): Promise<RemoteCommand | null> {
     let key: string | null = null
     try {

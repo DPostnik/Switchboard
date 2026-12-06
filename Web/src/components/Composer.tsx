@@ -35,6 +35,17 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
     drafts.set(key, value)
     setDraftState(value)
   }
+  const capable = findProject(device, chat.project)?.attachmentVersion === 1
+  const [delivery, setDelivery] = useState<string | null>(null)
+  useEffect(() => {
+    let active = true
+    setDelivery(null)
+    if (!capable || !engine.latestUpload) return
+    const refresh = () => { void engine.latestUpload!(device.id, chat.id).then(result => { if (active) setDelivery(result) }, () => {}) }
+    refresh()
+    const timer = setInterval(refresh, 10000)
+    return () => { active = false; clearInterval(timer) }
+  }, [capable, chat.id, device.id, engine])
   const original = useOriginalAttachment(key)
   const { photos, setPhotos, loadingPhotos, photoError, draggingPhotos, picker, addPhotos, onPaste, clearSent } =
     usePhotoAttachments(key, chat.supportsPhotos === true && !chat.readOnly, () => engine.isBlocked(key))
@@ -73,7 +84,7 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
       const value = build()
       if (sentPhotos.length) value.photos = sentPhotos
       return value
-    }, original.upload)
+    }, capable ? original.upload : undefined)
     if (command) { clearSent(sentPhotos); original.choose(null) }
     // The draft clears only after the queue holds the command, and only if unchanged meanwhile.
     if (command && (drafts.get(key) ?? '') === text) setDraft('')
@@ -92,6 +103,7 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
     <div className={"composer-area" + (draggingPhotos ? " dragging-photos" : "")}>
       {draggingPhotos && <div className="photo-drop-hint" role="status">{s('dropPhotos')}</div>}
       {findProject(device, chat.project)?.attachmentVersion === 1 && <OriginalAttachment value={original} disabled={blocked} />}
+      {capable && delivery && ['ready','expired','failed'].includes(delivery) && <p role="status">{s(delivery === 'ready' ? 'uploadStored' : delivery === 'expired' ? 'uploadExpired' : 'uploadFailed')}</p>}
       <CommandLine state={state} device={device} chat={chat} />
       {chat.running && !primary && hasText && <div className="composer-note">{s('busyNoQueue')}</div>}
       {tooLong && <div className="composer-note bad" role="alert">{s('textTooLong')}</div>}

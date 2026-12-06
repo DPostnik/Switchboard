@@ -113,6 +113,9 @@ export const commands = {
     const id = newCommandID()
     return make(base, webChatID(id), 'search', { text }, id)
   },
+  original(base: Base, chat: string, id: string): RemoteCommand {
+    return make(base, chat, 'file', { text: 'original:' + id })
+  },
   /** Brings an existing app chat back to the web. */
   restore(base: Base, chat: string): RemoteCommand {
     return make(base, chat, 'restore')

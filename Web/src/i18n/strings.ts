@@ -2,6 +2,10 @@ import { t } from './index'
 
 /** Static UI strings: [Russian, English]. Parameterized strings use `t(ru, en)` at the call site. */
 export const strings = {
+  downloadOriginal: ['Скачать оригинал', 'Download original'],
+  uploadStored: ['Файл сохранён на сервере. Можно закрыть вкладку.', 'File stored on the server. You can close the tab.'],
+  uploadExpired: ['Срок загрузки истёк.', 'Upload expired.'],
+  uploadFailed: ['Передача не удалась.', 'Transfer failed.'],
   attachOriginal: ['Аудио или исходное изображение', 'Audio or original image'],
   removeOriginal: ['Убрать файл', 'Remove file'],
   uploadProgress: ['Загрузка файла', 'File upload'],

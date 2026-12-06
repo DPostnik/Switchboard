@@ -20,7 +20,8 @@ export async function uploadAttachment(client: SupabaseClient, command: RemoteCo
   if (!type || !file.size || file.size > 128 * 1024 * 1024 || new TextEncoder().encode(file.name).length > 255) throw Error('Invalid attachment')
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()))
   const digest = Array.from(hash, byte => byte.toString(16).padStart(2, '0')).join('')
-  const scope = [command.owner, command.device, command.project, command.kind, command.kind === 'create' ? 'new' : command.chat, digest]
+  const nameHash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(file.name))
+  const scope = [Array.from(new Uint8Array(nameHash)).join('.'), command.owner, command.device, command.project, command.kind, command.kind === 'create' ? 'new' : command.chat, digest]
   const key = 'switchboard.upload.' + JSON.stringify(scope)
   let id = crypto.randomUUID() as string
   const saved = localStorage.getItem(key)
@@ -33,7 +34,7 @@ export async function uploadAttachment(client: SupabaseClient, command: RemoteCo
     }
   }
   command.attachment_ids = [id]
-  let query = await client.from('remote_attachments').select('state,expires_at').eq('id', id).maybeSingle()
+  const query = await client.from('remote_attachments').select('state,expires_at').eq('id', id).maybeSingle()
   if (query.error) throw query.error
   if (query.data && Date.parse(query.data.expires_at) <= Date.now()) {
     localStorage.removeItem(key)
@@ -69,4 +70,33 @@ export async function uploadAttachment(client: SupabaseClient, command: RemoteCo
     if (result.error) throw result.error
   }
   return () => localStorage.removeItem(key)
+}
+
+export async function fetchOriginal(client: SupabaseClient, command: RemoteCommand, image: string): Promise<Blob> {
+  const end = Date.now() + 120_000
+  while (Date.now() < end) {
+    const result = await client.from('remote_attachments').select('id,media_type,byte_count,sha256,expires_at')
+      .eq('device', command.device).eq('project', command.project).eq('chat', command.chat)
+      .eq('command_id', command.id).eq('direction', 'download').eq('state', 'ready').maybeSingle()
+    if (result.error) throw result.error
+    const row = result.data
+    if (row) {
+      if (Date.parse(row.expires_at) <= Date.now() || row.sha256 !== image.split('.')[0] || row.byte_count < 1 || row.byte_count > 40 * 1024 * 1024) throw Error()
+      const parts: Blob[] = []
+      const store = client.storage.from('remote-attachments')
+      for (let start = 0; start < row.byte_count; start += chunkSize) {
+        const part = await store.download(row.id + '/' + start / chunkSize)
+        if (part.error || part.data.size !== Math.min(chunkSize, row.byte_count - start)) throw Error()
+        parts.push(part.data)
+      }
+      const blob = new Blob(parts, { type: row.media_type })
+      const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer()))
+      if (Array.from(hash, byte => byte.toString(16).padStart(2, '0')).join('') !== row.sha256) throw Error()
+      return blob
+    }
+    const status = await client.from('remote_commands').select('status').eq('id', command.id).single()
+    if (status.error || ['rejected','uncertain'].includes(status.data.status)) throw Error()
+    await new Promise(resolve => setTimeout(resolve, 1500))
+  }
+  throw Error()
 }

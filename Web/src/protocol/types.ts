@@ -116,6 +116,7 @@ export interface RemoteQueuedMessage {
 }
 
 export interface RemoteChat {
+  audioJobs?: { id: string; stage: string; path?: string }[]
   id: string
   project: string
   title: string

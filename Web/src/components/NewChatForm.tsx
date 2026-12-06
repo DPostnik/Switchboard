@@ -56,7 +56,7 @@ export function NewChatForm({ engine, state, device, initialProject, onOpen, onC
       const value = commands.create({ owner, device: device.id, project: project.id }, text, { model, role: role || null })
       if (sentPhotos.length) value.photos = sentPhotos
       return value
-    }, original.upload)
+    }, project.attachmentVersion === 1 ? original.upload : undefined)
     if (command) {
       original.choose(null)
       clearSent(sentPhotos)
