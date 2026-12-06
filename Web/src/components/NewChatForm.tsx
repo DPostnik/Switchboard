@@ -4,7 +4,7 @@ import { s } from '../i18n/strings'
 import { commands, limits, utf8Length } from '../protocol/commands'
 import { creationKey } from '../protocol/receipts'
 import { agentTitle, newChatModels, newChatRoles } from '../protocol/snapshot'
-import type { RemoteDevice } from '../protocol/types'
+import type { RemoteDevice, RemoteProject } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
 import { OriginalAttachment, useOriginalAttachment } from './OriginalAttachment'
 import { usePhotoAttachments } from './usePhotoAttachments'
@@ -20,16 +20,15 @@ interface Props {
   engine: EngineLike
   state: EngineState
   device: RemoteDevice
-  initialProject: string
+  projects: RemoteProject[]
+  project: RemoteProject | undefined
+  onSelectProject: (id: string) => void
   onOpen: (chat: string) => void
   onCancel: () => void
 }
 
 /** A new chat as the Mac app starts one: an empty transcript with a greeting, and the composer with its chips. */
-export function NewChatForm({ engine, state, device, initialProject, onOpen, onCancel }: Props) {
-  const projects = device.snapshot.projects.filter((project) => project.canUseWeb === true && project.canCreateChat !== false)
-  const [projectID, setProjectID] = useState(() => (projects.some((project) => project.id === initialProject) ? initialProject : projects[0]?.id ?? ''))
-  const project = projects.find((value) => value.id === projectID)
+export function NewChatForm({ engine, state, device, projects, project, onSelectProject, onOpen, onCancel }: Props) {
   const models = newChatModels(project)
   const { roles, defaultRole } = newChatRoles(project)
   const [modelChoice, setModel] = useState('')
@@ -92,7 +91,7 @@ export function NewChatForm({ engine, state, device, initialProject, onOpen, onC
           <div className="composer-bar">
             <input ref={picker} type="file" accept="image/*" multiple hidden onChange={event => { void addPhotos(Array.from(event.target.files ?? [])); event.target.value = '' }} />
             <button type="button" className="chip-button" disabled={blocked || loadingPhotos || photos.length >= 4 || !model} onClick={() => picker.current?.click()}>{s(loadingPhotos ? 'preparingPhotos' : 'attachPhotos')}</button>
-            <ChipSelect icon="folder" label={s('project')} value={projectID} onChange={(value) => { setProjectID(value); setModel(''); setRole('') }}>
+            <ChipSelect icon="folder" label={s('project')} value={project?.id ?? ''} onChange={(value) => { onSelectProject(value); setModel(''); setRole('') }}>
               {projects.map((value) => <option key={value.id} value={value.id}>{value.name}</option>)}
             </ChipSelect>
             {roles.length > 0 && (

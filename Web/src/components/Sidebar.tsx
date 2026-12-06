@@ -89,7 +89,7 @@ export function Sidebar({ state, device, selectedProject, onSelectProject, view,
           return (
             <ProjectGroup key={project.id} project={project} chats={chats} creations={creations} open={open}
               selected={selectedProject === project.id} selectedChat={selectedChat} lastActive={lastActive} now={now}
-              onToggle={() => toggle(project, open)} onView={onView} />
+              onToggle={() => toggle(project, open)} onNewChat={() => { onSelectProject(project.id); onView({ kind: 'new' }) }} onView={onView} />
           )
         })}
       </div>
@@ -145,11 +145,12 @@ interface GroupProps {
   selectedChat: string | null
   lastActive: Readonly<Record<string, string>>
   now: number
+  onNewChat: () => void
   onToggle: () => void
   onView: (view: View) => void
 }
 
-function ProjectGroup({ project, chats, creations, open, selected, selectedChat, lastActive, now, onToggle, onView }: GroupProps) {
+function ProjectGroup({ project, chats, creations, open, selected, selectedChat, lastActive, now, onToggle, onNewChat, onView }: GroupProps) {
   const waiting = chats.some(needsYou)
   const canCreate = project.canUseWeb === true && project.canCreateChat !== false
   const listID = 'project-chats-' + project.id
@@ -163,7 +164,7 @@ function ProjectGroup({ project, chats, creations, open, selected, selectedChat,
           {waiting && <span className="dot attention" role="img" aria-label={s('actionRequired')} title={s('actionRequired')} />}
         </button>
         {canCreate && (
-          <button type="button" className="row-tool" onClick={() => onView({ kind: 'new', project: project.id })}
+          <button type="button" className="row-tool" onClick={onNewChat}
             title={t(`Новый чат в проекте ${project.name}`, `New chat in ${project.name}`)} aria-label={t(`Новый чат в проекте ${project.name}`, `New chat in ${project.name}`)}>
             <Icon name="compose" />
           </button>

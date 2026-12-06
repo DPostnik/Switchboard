@@ -17,7 +17,7 @@ import { useMediaQuery } from './useMediaQuery'
 import { useNow } from './useNow'
 import { useReachability } from './useReachability'
 
-export type View = { kind: 'none' } | { kind: 'chat'; id: string } | { kind: 'new'; project?: string } | { kind: 'search' }
+export type View = { kind: 'none' } | { kind: 'chat'; id: string } | { kind: 'new' } | { kind: 'search' }
 
 function parseHash(hash: string): View {
   if (hash === '#/new') return { kind: 'new' }
@@ -135,7 +135,13 @@ export function WorkspaceShell({ engine, lang, onToggleLanguage, onSignOut }: Sh
   }
   // The selected project preselects the project of a new chat or search.
   const selectedProject = device?.snapshot.projects.some((project) => project.id === projectChoice) ? projectChoice : ''
-  const initialProject = (view.kind === 'new' && view.project) || selectedProject
+  const newChatProjects = device?.snapshot.projects.filter(project => project.canUseWeb && project.canCreateChat !== false) ?? []
+  const draftProject = newChatProjects.find(project => project.id === selectedProject) ?? newChatProjects[0]
+  const [draftStart, setDraftStart] = useState(0)
+  const selectSidebarProject = (id: string) => {
+    if (view.kind === 'new' && id !== draftProject?.id) setDraftStart(value => value + 1)
+    chooseProject(id)
+  }
   const reach = useReachability(state, device)
   const now = useNow(30_000, reach === 'mac')
   const seen = reach === 'mac' ? formatRelative(device?.seen, now) : null
@@ -143,8 +149,8 @@ export function WorkspaceShell({ engine, lang, onToggleLanguage, onSignOut }: Sh
   let main
   if (!state.synced) main = <Page title={s('appName')}><EmptyState icon="desktop" title={state.error ? tx(state.error) : s('waitingForData')} busy={!state.error} /></Page>
   else if (!device) main = <Page title={s('appName')}><EmptyState icon="desktop" title={s('noMacs')} /></Page>
-  else if (view.kind === 'new') main = <NewChatForm key={'new|' + initialProject} engine={engine} state={state} device={device} initialProject={initialProject} onOpen={(id) => setView({ kind: 'chat', id })} onCancel={() => setView({ kind: 'none' })} />
-  else if (view.kind === 'search') main = <SearchForm engine={engine} state={state} device={device} initialProject={initialProject} onOpen={(id) => setView({ kind: 'chat', id })} onCancel={() => setView({ kind: 'none' })} />
+  else if (view.kind === 'new') main = <NewChatForm key={device.id + '|' + draftStart} engine={engine} state={state} device={device} projects={newChatProjects} project={draftProject} onSelectProject={chooseProject} onOpen={(id) => setView({ kind: 'chat', id })} onCancel={() => setView({ kind: 'none' })} />
+  else if (view.kind === 'search') main = <SearchForm engine={engine} state={state} device={device} initialProject={selectedProject} onOpen={(id) => setView({ kind: 'chat', id })} onCancel={() => setView({ kind: 'none' })} />
   else if (view.kind === 'chat') main = <ChatView key={device.id + '|' + view.id} engine={engine} state={state} device={device} chatID={view.id} onOpen={(id) => setView({ kind: 'chat', id })} />
   else {
     const canCreate = device.snapshot.projects.some((project) => project.canUseWeb === true && project.canCreateChat !== false)
@@ -164,7 +170,7 @@ export function WorkspaceShell({ engine, lang, onToggleLanguage, onSignOut }: Sh
   return (
     <ShellContext.Provider value={shell}>
       <div className={className} data-lang={lang}>
-        <Sidebar state={state} device={device} selectedProject={selectedProject} onSelectProject={chooseProject} view={view} onView={setView}
+        <Sidebar state={state} device={device} selectedProject={view.kind === 'new' ? draftProject?.id ?? '' : selectedProject} onSelectProject={selectSidebarProject} view={view} onView={setView}
           onChooseDevice={chooseDevice} onSignOut={onSignOut} onToggleLanguage={onToggleLanguage} hidden={!sidebarVisible} />
         {narrow && drawerOpen && <div className="scrim" onClick={() => setDrawerOpen(false)} aria-hidden="true" />}
         <main className="main">
