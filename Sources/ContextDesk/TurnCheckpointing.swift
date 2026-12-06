@@ -147,22 +147,38 @@ private let checkpointLog = Logger(subsystem: AppLog.subsystem, category: "check
 
     /// Called right before a message goes to the engine; waits briefly for the start checkpoint.
     func prepareTurnCheckpoint(chatID: String, projectPath: String) async {
+        if mobileRemote.attachmentsEnabled, let chat = chat(chatID), mobileRemote.projects.contains(chat.projectID.uuidString) {
+            await RemoteSlideArchive.shared.begin(chat: chatID, path: projectPath)
+        }
         await turnCheckpoints.prepareStart(chatID: chatID, projectPath: projectPath)
     }
 
     func noteTurnStarted(chatID: String, turnID: String) {
         guard let path = workingDirectory(forChat: chatID) else { return }
+        Task { await RemoteSlideArchive.shared.started(chat: chatID, path: path) }
         turnCheckpoints.turnStarted(chatID: chatID, turnID: turnID, projectPath: path, running: runningChatIDs)
     }
 
     /// Takes the end checkpoint in the background, stores the turn's changes and shows them on its answer.
     func recordTurnChanges(chatID: String, turnID: String) {
+        if let chat = chat(chatID) {
+            let scope = chat.projectID.uuidString + "/" + chatID
+            Task {
+                await RemoteSlideArchive.shared.finish(chat: chatID, scope: scope, turn: turnID)
+                mobileRemote.requestPublication(immediate: true)
+            }
+        }
         guard let measuring = turnCheckpoints.turnCompleted(chatID: chatID, turnID: turnID, running: runningChatIDs) else { return }
         Task { [weak self] in
             guard let changes = await measuring.value, let self else { return }
             guard state.chats.contains(where: { $0.id == chatID }) else { return }
             do { try await store.saveTurnChanges(threadID: chatID, turnID: turnID, changes: changes) }
             catch { checkpointLog.error("Could not save turn changes: \(error.localizedDescription, privacy: .public)"); return }
+            if mobileRemote.attachmentsEnabled, let record = chat(chatID), mobileRemote.projects.contains(record.projectID.uuidString),
+               let path = workingDirectory(forChat: chatID), URL(fileURLWithPath: path).standardizedFileURL.path == changes.repository {
+                await RemoteSlideArchive.shared.captureCheckpoint(changes, scope: record.projectID.uuidString + "/" + chatID, turn: turnID, engine: turnCheckpoints.engine)
+                mobileRemote.requestPublication(immediate: true)
+            }
             if self.chatID == chatID, let index = items.lastIndex(where: { $0.kind == "assistant" && $0.turnID == turnID }),
                items[index].timing != nil, items[index].timing?.changes != changes {
                 items[index].timing?.changes = changes

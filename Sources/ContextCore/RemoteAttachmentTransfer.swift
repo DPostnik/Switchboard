@@ -48,7 +48,7 @@ extension RemoteAPI {
     }
 
     /// Caller verifies the local chat and project, and owns the private destination.
-    public func receiveAttachment(_ id: UUID, ordinal: Int, command: RemoteCommand, directory: URL) async throws {
+    public func receiveAttachment(_ id: UUID, ordinal: Int, command: RemoteCommand, directory: URL) async throws -> RemoteAttachmentManifest {
         let key = id.uuidString.lowercased()
         let rows = try JSONDecoder().decode([RemoteAttachmentManifest].self,
             from: await request("rest/v1/remote_attachments?id=eq." + key))
@@ -84,6 +84,7 @@ extension RemoteAPI {
         let receipt = try await request("rest/v1/remote_attachments?id=eq." + key + "&state=eq.ready&select=id",
             method: "PATCH", body: Data(#"{"state":"received"}"#.utf8), prefer: "return=representation")
         guard try JSONDecoder().decode([[String: UUID]].self, from: receipt).first?["id"] == id else { throw RemoteFailure.invalidCommand }
+        return row
     }
 }
 
@@ -100,24 +101,128 @@ extension RemoteAPI {
         let bytes = try Data(contentsOf: file, options: .mappedIfSafe)
         guard bytes.count == size, RemoteAttachmentManifest.matches(bytes, type: type) else { throw RemoteFailure.invalidCommand }
         let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
-        let id = UUID()
+        var bound = command
+        let scope = [command.owner, command.device, command.project, command.createsChat ? "new" : command.chat, command.kind, hash, name]
+        let storageKey = "remote.upload." + SHA256.hash(data: try JSONEncoder().encode(scope)).map { String(format: "%02x", $0) }.joined()
+        let defaults = UserDefaults.standard
+        let id: UUID
+        let saved = defaults.dictionary(forKey: storageKey)
+        if let saved, let until = saved["until"] as? Date, until > Date(),
+           let existing = saved["attachment"] as? String, let value = UUID(uuidString: existing),
+           let commandID = saved["command"] as? String, UUID(uuidString: commandID) != nil {
+            if command.createsChat { bound.chat = "mobile:" + commandID }
+            bound.id = commandID
+            id = value
+        } else {
+            id = UUID()
+            defaults.set(["until": Date().addingTimeInterval(86400), "attachment": id.uuidString, "command": command.id], forKey: storageKey)
+        }
+        let key = id.uuidString.lowercased()
+        let rows = try JSONDecoder().decode([RemoteAttachmentManifest].self, from: await request("rest/v1/remote_attachments?id=eq." + key))
+        var parts = Set<String>()
+        if let row = rows.first {
+            guard row.command_id == UUID(uuidString: bound.id), row.device == UUID(uuidString: command.device),
+                  row.chat == bound.chat, row.sha256 == hash, row.project == bound.project,
+                  ["uploading","ready"].contains(row.state) else { throw RemoteFailure.invalidCommand }
+            if row.state == "uploading" {
+                struct Part: Decodable { let name: String }
+                let body = try JSONSerialization.data(withJSONObject: ["prefix": key, "limit": 300])
+                let data = try await request("storage/v1/object/list/remote-attachments", method: "POST", body: body)
+                parts = Set(try JSONDecoder().decode([Part].self, from: data).map(\.name))
+            }
+        }
+        if rows.first?.state != "ready" {
+            _ = try await stage(bytes, name: name, type: type, hash: hash, direction: "upload", command: bound,
+                                id: id, existing: !rows.isEmpty, parts: parts)
+        }
+        bound.attachment_ids = [id]
+        defaults.removeObject(forKey: storageKey)
+        return bound
+    }
+}
+#endif
+
+extension RemoteAPI {
+    public func publishOriginal(_ file: URL, command: RemoteCommand) async throws {
+        guard let type = RemoteAttachmentManifest.types[file.pathExtension.lowercased()] else { throw RemoteFailure.invalidCommand }
+        let bytes = try Data(contentsOf: file)
+        let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        guard bytes.count <= 40 * 1024 * 1024, RemoteAttachmentManifest.matches(bytes, type: type),
+              file.deletingPathExtension().lastPathComponent == hash else { throw RemoteFailure.invalidCommand }
+        _ = try await stage(bytes, name: file.lastPathComponent, type: type, hash: hash, direction: "download", command: command)
+    }
+
+    private func stage(_ bytes: Data, name: String, type: String, hash: String, direction: String, command: RemoteCommand, id: UUID = UUID(), existing: Bool = false, parts: Set<String> = []) async throws -> UUID {
+        let size = bytes.count
         let key = id.uuidString.lowercased()
         let record: [String: Any] = ["id": key, "device": command.device, "project": command.project, "chat": command.chat,
-                                      "command_id": command.id, "ordinal": 0, "direction": "upload", "media_type": type,
+                                      "command_id": command.id, "ordinal": 0, "direction": direction, "media_type": type,
                                       "byte_count": size, "sha256": hash]
-        _ = try await request("rest/v1/remote_attachments", method: "POST", body: JSONSerialization.data(withJSONObject: record))
+        if !existing { _ = try await request("rest/v1/remote_attachments", method: "POST", body: JSONSerialization.data(withJSONObject: record)) }
         let prefix = "storage/v1/object/remote-attachments/" + key + "/"
-        _ = try await request(prefix + "name", method: "POST", body: Data(name.utf8), contentType: "application/octet-stream")
+        if !parts.contains("name") { _ = try await request(prefix + "name", method: "POST", body: Data(name.utf8), contentType: "application/octet-stream") }
         for start in stride(from: 0, to: size, by: RemoteAttachmentManifest.chunkSize) {
+            if parts.contains(String(start / RemoteAttachmentManifest.chunkSize)) { continue }
             _ = try await request(prefix + String(start / RemoteAttachmentManifest.chunkSize), method: "POST",
                 body: bytes.subdata(in: start..<min(size, start + RemoteAttachmentManifest.chunkSize)), contentType: "application/octet-stream")
         }
         let result = try await request("rest/v1/remote_attachments?id=eq." + key + "&select=id", method: "PATCH",
             body: Data(#"{"state":"ready"}"#.utf8), prefer: "return=representation")
         guard try JSONDecoder().decode([[String: UUID]].self, from: result).first?["id"] == id else { throw RemoteFailure.invalidCommand }
-        var bound = command
-        bound.attachment_ids = [id]
-        return bound
+        return id
+    }
+}
+
+#if os(iOS)
+extension RemoteAPI {
+    public func downloadOriginal(command: String, device: String, project: String, chat: String, image: String) async throws -> Data {
+        guard UUID(uuidString: command) != nil else { throw RemoteFailure.invalidCommand }
+        for _ in 0..<80 {
+            let path = "rest/v1/remote_attachments?command_id=eq." + command + "&direction=eq.download&state=eq.ready"
+            let rows = try JSONDecoder().decode([RemoteAttachmentManifest].self, from: await request(path))
+            if let row = rows.first {
+                guard row.device == UUID(uuidString: device), row.chat == chat, row.project == project,
+                      row.sha256 == image.split(separator: ".").first.map(String.init), (1...40 * 1024 * 1024).contains(row.byte_count) else { throw RemoteFailure.invalidCommand }
+                var bytes = Data()
+                let prefix = "storage/v1/object/authenticated/remote-attachments/" + row.id.uuidString.lowercased() + "/"
+                for start in stride(from: 0, to: row.byte_count, by: RemoteAttachmentManifest.chunkSize) {
+                    let part = try await request(prefix + String(start / RemoteAttachmentManifest.chunkSize))
+                    guard part.count == min(RemoteAttachmentManifest.chunkSize, row.byte_count - start) else { throw RemoteFailure.invalidCommand }
+                    bytes.append(part)
+                }
+                guard SHA256.hash(data: bytes).map({ String(format: "%02x", $0) }).joined() == row.sha256 else { throw RemoteFailure.invalidCommand }
+                return bytes
+            }
+            try await Task.sleep(for: .milliseconds(1500))
+        }
+        throw RemoteFailure.realtimeTimeout
     }
 }
 #endif
+
+public struct RemoteTransferState: Decodable, Identifiable, Sendable {
+    public let id: UUID
+    let command_id: UUID
+    public var state: String
+    public let expires_at: String
+    public var expired: Bool {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let date = formatter.date(from: expires_at) ?? ISO8601DateFormatter().date(from: expires_at)
+        return date.map { $0 <= Date() } ?? true
+    }
+}
+extension RemoteAPI {
+    public func uploadStates(device: String, chat: String) async throws -> [RemoteTransferState] {
+        guard UUID(uuidString: device) != nil,
+              let value = chat.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else { throw RemoteFailure.invalidCommand }
+        var rows = try JSONDecoder().decode([RemoteTransferState].self, from: await request(
+            "rest/v1/remote_attachments?select=id,command_id,state,expires_at&direction=eq.upload&order=expires_at.desc&limit=1&device=eq." + device + "&chat=eq." + value))
+        if let row = rows.first, row.state == "ready", !row.expired {
+            let queued = try await command(id: row.command_id.uuidString.lowercased())
+            if queued == nil { rows[0].state = "uploading" }
+            else if ["rejected", "uncertain"].contains(queued?.status ?? "") { rows[0].state = "failed" }
+        }
+        return rows
+    }
+}

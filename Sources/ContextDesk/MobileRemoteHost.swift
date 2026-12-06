@@ -324,6 +324,11 @@ import UniformTypeIdentifiers
         try Task.checkCancellation()
         for index in snapshot.chats.indices {
             let chat = snapshot.chats[index].id
+            if attachmentsEnabled, let record = model.state.chats.first(where: { $0.id == chat }),
+               let project = model.state.projects.first(where: { $0.id == record.projectID }) {
+                let jobs = RemoteAttachmentInbox.statuses(project: project.id, root: record.workingDirectory(in: project), chat: chat)
+                snapshot.chats[index].audioJobs = jobs.isEmpty ? nil : jobs
+            }
             // Off-screen streaming events are not in the selected desktop transcript.
             if chat != model.chatID, let live = liveMessages[chat] {
                 var messages = snapshot.chats[index].messages
@@ -398,8 +403,12 @@ import UniformTypeIdentifiers
             let previous = webPublished[id]
             let seqs = WebChats.sequence(list.map(\.id), previous: previous?.messages.mapValues(\.seq) ?? [:])
             var messages = zip(list, seqs).map { RemoteWebMessage(id: $0.id, seq: $1, role: $0.role, fullText: $0.text) }
+            var lastID: [String: String] = [:]
+            for item in stored where item.kind == "assistant" { if let turn = item.turnID { lastID[turn] = item.id } }
+            let turnByMessage = Dictionary(uniqueKeysWithValues: lastID.map { ($0.value, $0.key) })
+            let scope = attachmentsEnabled && attachmentsReady ? chat.projectID.uuidString + "/" + id : nil
             for messageIndex in messages.indices where messages[messageIndex].role == "assistant" {
-                let previews = await imagePreviews.previews(text: messages[messageIndex].text, session: chat.nativeSession?.nativeID)
+                let previews = await imagePreviews.previews(text: messages[messageIndex].text, session: chat.nativeSession?.nativeID, scope: scope, turn: turnByMessage[messages[messageIndex].id])
                 if webImagesReady {
                     messages[messageIndex].images = previews.images.isEmpty ? nil : previews.images
                     messages[messageIndex].imageError = previews.failed ? true : nil
@@ -575,6 +584,12 @@ import UniformTypeIdentifiers
               let project = model.state.projects.first(where: { $0.id.uuidString == command.project }),
               let chat = model.state.chats.first(where: { $0.id == command.chat && $0.projectID == project.id }) else { throw RemoteFailure.invalidCommand }
         let path = command.text, root = chat.workingDirectory(in: project)
+        if path.hasPrefix("original:") {
+            guard attachmentsEnabled, attachmentsReady,
+                  let file = await RemoteSlideArchive.shared.original(scope: project.id.uuidString + "/" + chat.id, id: String(path.dropFirst(9))) else { throw RemoteFailure.invalidCommand }
+            try await api.publishOriginal(file, command: command)
+            return "submitted"
+        }
         let file = await Task.detached(priority: .userInitiated) { RemoteFileReader.read(path, root: root) }.value
         try await api.publishFile(file, command: command.id)
         return "submitted"

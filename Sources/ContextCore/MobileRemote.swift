@@ -170,9 +170,16 @@ public struct RemoteProject: Codable, Identifiable, Sendable, Equatable {
         self.id = id; self.name = name; self.canCreateChat = canCreateChat
     }
 }
+public struct RemoteAudioJob: Codable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let stage: String
+    public let path: String?
+    public init(id: String, stage: String, path: String?) { self.id = id; self.stage = stage; self.path = path }
+}
 public struct RemoteChat: Codable, Identifiable, Sendable, Equatable {
     public var id: String
     public var project: String
+    public var audioJobs: [RemoteAudioJob]?
     public var title: String
     public var running: Bool
     public var turn: String?
@@ -237,7 +244,7 @@ extension RemoteChat {
             if let live, live.truncated != true, live.text.count > row.text.count { return live }
             var message = RemoteMessage(id: row.id, role: row.role, text: row.text)
             message.truncated = row.truncated
-            message.images = live?.images ?? row.images
+            message.images = row.images ?? live?.images
             message.imageError = live?.imageError ?? row.imageError
             return message
         }

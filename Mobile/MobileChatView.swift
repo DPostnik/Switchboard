@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// One chat: the scrolling transcript, with `MobileChatDock` (notices, approvals, composer) pinned below.
 struct MobileChatView: View {
@@ -7,6 +8,7 @@ struct MobileChatView: View {
     let deviceID: String
     let chatID: String
     @FocusState private var writing: Bool
+    @State private var transfer: RemoteTransferState?
     @State private var following = true
     @State private var atBottom = true
     @State private var jumpRequest = 0
@@ -33,7 +35,20 @@ struct MobileChatView: View {
                         .padding(.horizontal, 16).padding(.vertical, 8)
                         .frame(maxWidth: .infinity).background(.bar)
                 }
+                if project?.attachmentVersion == 1, let transfer {
+                    if transfer.state == "failed" { Text(L10n.text("Передача не удалась.", "Transfer failed.")) }
+                    else if transfer.state != "received" && transfer.expired { Text(L10n.text("Срок загрузки истёк.", "Upload expired.")) }
+                    else if transfer.state == "ready" { Text(L10n.text("Файл сохранён на сервере. Можно закрыть приложение.", "File stored on the server. You can close the app.")) }
+                }
                 transcript(device: device, chat: chat, project: project)
+            }
+            .task(id: deviceID + chatID + String(project?.attachmentVersion ?? 0)) {
+                transfer = nil
+                guard project?.attachmentVersion == 1, let api = model.api else { return }
+                while !Task.isCancelled {
+                    if let rows = try? await api.uploadStates(device: deviceID, chat: chatID) { transfer = rows.first }
+                    do { try await Task.sleep(for: .seconds(10)) } catch { return }
+                }
             }
             .onAppear { model.setOpenPushChat(MobileChatKey(device: deviceID, chat: chatID)) }
             // Also when the Mac starts to publish this chat's full text while it is open.
@@ -145,11 +160,21 @@ struct MobileChatView: View {
                                     draft.wrappedValue = QuoteSelectionAction.appending(selection, to: draft.wrappedValue)
                                     writing = true
                                 })
+                            ForEach(message.images ?? []) { image in
+                                MobileOriginalSlide(image: image) {
+                                    guard let api = model.api else { throw RemoteFailure.signedOut }
+                                    let id = try await model.requestFile(device: device, chat: chat, path: "original:" + image.id)
+                                    return try await api.downloadOriginal(command: id, device: device.id, project: chat.project, chat: chat.id, image: image.id)
+                                }
+                            }
                             if message.id == lastUser, let status = sendStatus(lastCommand, chat: chat) {
                                 Text(status).font(.caption).foregroundStyle(.secondary)
                                     .frame(maxWidth: .infinity, alignment: .trailing).padding(.top, -14)
                                     .accessibilityIdentifier("send-status")
                             }
+                        }
+                        ForEach(chat.audioJobs ?? []) { job in
+                            Text(job.label + " · " + (job.path ?? String(job.id.prefix(12)))).font(.caption).textSelection(.enabled)
                         }
                         if lastUser == nil, let status = sendStatus(lastCommand, chat: chat) {
                             Text(status).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .trailing)
@@ -355,5 +380,59 @@ struct MessageBubble: View {
             if result.count == 8 { break }
         }
         return result
+    }
+}
+
+private struct SlideDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.data] }
+    let bytes: Data
+    init(_ bytes: Data) { self.bytes = bytes }
+    init(configuration: ReadConfiguration) throws { bytes = configuration.file.regularFileContents ?? Data() }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: bytes) }
+}
+
+private struct MobileOriginalSlide: View {
+    let image: RemoteMessageImage
+    let download: () async throws -> Data
+    @State private var document: SlideDocument?
+    @State private var saving = false
+    @State private var waiting = false
+    @State private var failed = false
+    var body: some View {
+        VStack(alignment: .leading) {
+            if let data = Data(base64Encoded: image.data), let photo = UIImage(data: data) {
+                Image(uiImage: photo).resizable().scaledToFit().accessibilityLabel(image.name)
+            }
+            if image.id.range(of: #"^[0-9a-f]{64}\.(png|jpe?g|webp)$"#, options: .regularExpression) != nil {
+                Button {
+                    Task {
+                        waiting = true; failed = false
+                        defer { waiting = false }
+                        do { document = SlideDocument(try await download()); saving = true }
+                        catch { failed = true }
+                    }
+                } label: { Label(image.name, systemImage: "square.and.arrow.down") }.disabled(waiting)
+                if waiting { ProgressView() }
+                if failed { Text(L10n.text("Не удалось скачать оригинал.", "Could not download the original.")) }
+            }
+        }.fileExporter(isPresented: $saving, document: document, contentType: UTType(filenameExtension: (image.name as NSString).pathExtension) ?? .data,
+                       defaultFilename: image.name) { _ in document = nil }
+    }
+}
+
+private extension RemoteAudioJob {
+    var label: String {
+        switch stage {
+        case "received": L10n.text("Принято на Mac", "Received on Mac")
+        case "prepared": L10n.text("Подготовлено", "Prepared")
+        case "request-started": L10n.text("Запрос расшифровки начат", "Transcription requested")
+        case "response-saved": L10n.text("Ответ сохранён", "Response saved")
+        case "markdown-written": L10n.text("Текст сохранён", "Markdown written")
+        case "encrypted": L10n.text("Зашифровано", "Encrypted")
+        case "committed": L10n.text("Коммит создан", "Committed")
+        case "pushed": L10n.text("Отправлено в репозиторий", "Pushed")
+        case "rename-started": L10n.text("Исправление даты", "Correcting date")
+        default: L10n.text("Обработка", "Processing")
+        }
     }
 }

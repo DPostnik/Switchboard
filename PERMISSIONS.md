@@ -1047,3 +1047,8 @@ Incoming originals live outside the shared photo stores. An interactive project
 role receives a read-only grant for its own inbox, derived from project and chat
 identity. Scheduled jobs receive no inbox grant. The existing remote file viewer
 also excludes the canonical project-relative clients/ subtree.
+For a project with the transcript-job entry point, an interactive project role
+gets one writable journal directory per recording delivered to its chat. The
+host derives the directory from the local project path and verified audio digest.
+The grant excludes the journal parent and other recordings. The host publishes
+only fixed stage values, the digest and a validated encrypted receipt path.

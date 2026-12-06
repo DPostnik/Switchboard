@@ -16,17 +16,26 @@ actor RemoteGeneratedImagePreviews {
         var image: RemoteMessageImage
     }
     private var cache: [String: Entry] = [:]
-    func previews(text: String, session: String?) -> Result {
+    func previews(text: String, session: String?, scope: String? = nil, turn: String? = nil) async -> Result {
         // Every published message passes here on every publication; only a Markdown image line is worth parsing.
-        guard let session, UUID(uuidString: session) != nil, text.contains("![") else { return Result() }
-        let root = Locations.codexHome.appendingPathComponent("generated_images").appendingPathComponent(session)
-            .standardizedFileURL
         var result = Result()
+        if let scope, let turn {
+            for slide in await RemoteSlideArchive.shared.slides(scope: scope, turn: turn) {
+                guard let url = await RemoteSlideArchive.shared.original(scope: scope, id: slide.id), var image = preview(url) else { continue }
+                image.id = slide.id; image.name = slide.name
+                result.images.append(image)
+            }
+        }
+        guard let session, UUID(uuidString: session) != nil, text.contains("![") else { return result }
+        let root = Locations.codexHome.appendingPathComponent("generated_images").appendingPathComponent(session).standardizedFileURL
         for block in MarkdownBlocks.parse(text) {
             guard case .image(_, let source) = block else { continue }
             guard let resolved = Self.allowedFile(source: source, root: root) else { continue }
-            guard result.images.count < 4 else { result.failed = true; break }
-            guard let image = preview(resolved) else { result.failed = true; continue }
+            guard result.images.count < (scope == nil ? 4 : 16) else { result.failed = true; break }
+            guard var image = preview(resolved) else { result.failed = true; continue }
+            if let scope, let bytes = try? Data(contentsOf: resolved), let slide = try? await RemoteSlideArchive.shared.remember(bytes, name: resolved.lastPathComponent, scope: scope) {
+                image.id = slide.id; image.name = slide.name
+            }
             if !result.images.contains(where: { $0.id == image.id }) { result.images.append(image) }
         }
         return result
@@ -54,13 +63,13 @@ actor RemoteGeneratedImagePreviews {
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: 1280
+                kCGImageSourceThumbnailMaxPixelSize: 768
               ] as CFDictionary) else { return nil }
         for quality in [0.8, 0.6, 0.4, 0.2, 0.1] {
             let data = NSMutableData()
             guard let destination = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
             CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
-            guard CGImageDestinationFinalize(destination), data.length <= 96 * 1024 else { continue }
+            guard CGImageDestinationFinalize(destination), data.length <= 22 * 1024 else { continue }
             let attachment = RemoteMessageImage(id: url.lastPathComponent, name: url.deletingPathExtension().lastPathComponent + ".jpg",
                                                 mimeType: "image/jpeg", data: (data as Data).base64EncodedString())
             if cache.count >= 128 { cache.removeAll(keepingCapacity: true) }

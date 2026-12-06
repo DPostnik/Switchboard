@@ -179,9 +179,10 @@ struct MobileComposer: View {
     /// `send`, or for a working chat `queue` / `interrupt`; the draft clears only after the command is stored.
     private func submit(kind: String) {
         let text = draft.wrappedValue
+        let attachment = project?.attachmentVersion == 1 ? original : nil
         let submittedPhotos = photos
         Task {
-            if await model.send(device: device, chat: chat, kind: kind, text: text, photos: submittedPhotos, original: original) {
+            if await model.send(device: device, chat: chat, kind: kind, text: text, photos: submittedPhotos, original: attachment) {
                 original = nil
                 if draft.wrappedValue == text { draft.wrappedValue = ""; writing.wrappedValue = false }
                 model.photoDrafts[draftKey]?.removeAll { photo in submittedPhotos.contains { $0.id == photo.id } }

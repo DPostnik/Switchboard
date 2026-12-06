@@ -141,6 +141,24 @@ public struct GitCheckpoints: Sendable {
         return Self.parse(nameStatus: names.output, numstat: counts.output)
     }
 
+    /// Read the immutable bytes captured by this checkpoint. Tree mode excludes symlinks.
+    public func imageData(_ path: String, at changes: TurnChanges) async throws -> Data? {
+        guard changes.otherChats != true, changes.list?.contains(where: { $0.path == path && ["added", "modified"].contains($0.status) }) == true,
+              changes.end.range(of: "^[a-f0-9]{40,64}$", options: .regularExpression) != nil,
+              !path.hasPrefix("/"), !path.split(separator: "/").contains(where: { $0.hasPrefix(".") || $0.lowercased() == "clients" }),
+              !RemoteFileReader.isProtected(path) else { return nil }
+        let root = URL(fileURLWithPath: changes.repository)
+        let file = root.appendingPathComponent(path)
+        guard file.standardizedFileURL.path == file.resolvingSymlinksInPath().path,
+              try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { return nil }
+        let entry = try await checked(["--literal-pathspecs","ls-tree","-l","-z",changes.end,"--",path], in: changes.repository)
+        let fields = entry.text.split(separator: "\t", maxSplits: 1).first?.split(separator: " ") ?? []
+        guard fields.count == 4, ["100644","100755"].contains(String(fields[0])), fields[1] == "blob",
+              let size = Int(fields[3]), (1...40 * 1024 * 1024).contains(size) else { return nil }
+        let bytes = try await checked(["cat-file","blob",String(fields[2])], in: changes.repository).output
+        return bytes.count == size ? bytes : nil
+    }
+
     static func parse(nameStatus: Data, numstat: Data) -> [FileChange] {
         var lines: [String: (Int?, Int?)] = [:]
         var fields = Self.fields(numstat)[...]

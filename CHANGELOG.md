@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Mac and iPhone chats can share original slide files and show transcription progress by recording ID.
+
 - iPhone chats can attach original files for a sharing Mac to receive into a chat-specific folder.
 
 - Web chats can download versioned slide originals and display Mac transcription receipts.

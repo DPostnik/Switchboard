@@ -494,27 +494,27 @@ public actor AppStore {
     /// neither keeps their transcripts nor evicts the open chat's.
     public func recentMessages(conversationID id: String, limit: Int) throws -> [TranscriptItem] {
         try withDatabase { db in
-            let messages: [(id: String, kind: String, text: String)]
+            let messages: [(id: String, kind: String, text: String, turn: String?)]
             if let entry = transcripts[id] {
                 try checkIdentity(db, conversationID: id, source: entry.snapshot.source)
-                messages = entry.items?.map { ($0.id, $0.kind, $0.text) } ?? entry.snapshot.items.map { ($0.id, $0.presentation?.kind ?? $0.kind.rawValue, $0.text) }
+                messages = entry.items?.map { ($0.id, $0.kind, $0.text, $0.turnID) } ?? entry.snapshot.items.map { ($0.id, $0.presentation?.kind ?? $0.kind.rawValue, $0.text, $0.presentation?.turnID) }
             } else {
                 guard let data = try bytes(db: db, key: "transcript:" + id) else { return [] }
                 let light = try JSONDecoder().decode(MessagesOnly.self, from: data)
                 guard light.version == AgentTranscriptSnapshot.schemaVersion, light.conversation.value == id else { throw ConversationIdentity.invalidStorage }
                 try checkIdentity(db, conversationID: id, source: light.source)
-                messages = light.items.map { ($0.id, $0.presentation?.kind ?? $0.kind, $0.text) }
+                messages = light.items.map { ($0.id, $0.presentation?.kind ?? $0.kind, $0.text, $0.presentation?.turnID) }
             }
             return messages.filter { $0.kind == "user" || $0.kind == "assistant" }.suffix(limit).map { message in
                 // Stored text as it is (the initializer would strip an interrupted-turn note from user text).
-                var item = TranscriptItem(id: message.id, kind: message.kind, text: ""); item.text = message.text
+                var item = TranscriptItem(id: message.id, kind: message.kind, text: ""); item.text = message.text; item.turnID = message.turn
                 return item
             }
         }
     }
     private struct MessagesOnly: Decodable {
         struct Item: Decodable {
-            struct Presentation: Decodable { let kind: String }
+            struct Presentation: Decodable { let kind: String; let turnID: String? }
             let id: String
             let kind: String
             let text: String

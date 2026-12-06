@@ -2433,7 +2433,7 @@ private struct ChatRunState: Equatable {
             ?? newChatAddOns[project.id] ?? Set((project.chatRoleAddOns ?? []).compactMap(RoleAddOn.init(rawValue:)))
         let explicitNewChatAddOns = scheduledRun == nil && threadID == nil ? newChatAddOns[project.id] : nil
         let baseAccess = role.profile(for: project, addOns: addOns, sharedRoots: sharedRoots)
-        let access = RemoteAttachmentInbox.access(baseAccess, project: project.id, chat: scheduledRun == nil ? threadID : nil)
+        let access = RemoteAttachmentInbox.access(baseAccess, project: project.id, projectPath: threadID.flatMap { workingDirectory(forChat: $0) } ?? project.path, chat: scheduledRun == nil ? threadID : nil)
         let useSubagents: Bool?
         if scheduledRun != nil { useSubagents = nil }
         else if let threadID { useSubagents = chat(threadID)?.useSubagents }

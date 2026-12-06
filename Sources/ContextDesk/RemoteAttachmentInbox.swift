@@ -11,14 +11,32 @@ enum RemoteAttachmentInbox {
         return root.appendingPathComponent(digest.map { String(format: "%02x", $0) }.joined(), isDirectory: true)
     }
 
-    static func access(_ profile: AgentPermissionProfile, project: UUID, chat: String?) -> AgentPermissionProfile {
+    static func access(_ profile: AgentPermissionProfile, project: UUID, projectPath: String, chat: String?) -> AgentPermissionProfile {
         guard let chat, case .project(let roots) = profile.filesystem else { return profile }
         let path = folder(project: project, chat: chat)
         guard FileManager.default.fileExists(atPath: path.path),
               path.standardizedFileURL.path == path.resolvingSymlinksInPath().standardizedFileURL.path else { return profile }
         var result = profile
-        result.filesystem = .project(extraRoots: roots + [.init(path: path.path, writable: false)])
+        var granted = roots + [AgentPermissionProfile.Root(path: path.path, writable: false)]
         result.commandSandbox?.read.append(path.path)
+        let receipts = receiptFolder(project: project, chat: chat)
+        let fm = FileManager.default
+        if fm.fileExists(atPath: URL(fileURLWithPath: projectPath).appendingPathComponent("scripts/transcript-job").path),
+           let files = try? fm.contentsOfDirectory(at: receipts, includingPropertiesForKeys: nil) {
+            for file in files {
+                guard let data = try? Data(contentsOf: file), let receipt = try? JSONDecoder().decode(Receipt.self, from: data),
+                      receipt.digest.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil else { continue }
+                let job = journalRoot(projectPath).appendingPathComponent(receipt.digest)
+                guard job.path == job.resolvingSymlinksInPath().path else { continue }
+                do { try fm.createDirectory(at: job, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]) }
+                catch { continue }
+                if !granted.contains(where: { $0.path == job.path }) {
+                    granted.append(.init(path: job.path, writable: true))
+                    result.commandSandbox?.write.append(job.path)
+                }
+            }
+        }
+        result.filesystem = .project(extraRoots: granted)
         return result
     }
 
@@ -28,13 +46,66 @@ enum RemoteAttachmentInbox {
         let destination = folder.appendingPathComponent(command.id.lowercased(), isDirectory: true)
         guard destination.standardizedFileURL.path == destination.resolvingSymlinksInPath().standardizedFileURL.path else { throw RemoteFailure.invalidCommand }
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        var jobs: [String] = []
         for (index, id) in ids.enumerated() {
-            try await api.receiveAttachment(id, ordinal: index, command: command, directory: destination)
+            let row = try await api.receiveAttachment(id, ordinal: index, command: command, directory: destination)
+            if row.media_type.hasPrefix("audio/") {
+                jobs.append(row.sha256)
+                let receipt = Receipt(digest: row.sha256, command: command.id.lowercased(), attachment: id.uuidString.lowercased())
+                let receipts = receiptFolder(project: project, chat: command.chat)
+                try FileManager.default.createDirectory(at: receipts, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                try JSONEncoder().encode(receipt).write(to: receipts.appendingPathComponent(id.uuidString), options: .atomic)
+            }
         }
         var local = command
         local.attachment_ids = nil
         local.text += "\n\n" + L10n.text("Вложения для этого сообщения находятся в папке ", "The attachments for this message are in ") + destination.path
+        if !jobs.isEmpty {
+            local.text += "\n" + L10n.text("Используй client-transcript. ID заданий: ", "Use client-transcript. Job IDs: ") + jobs.joined(separator: ", ")
+            local.text += L10n.text(". Запрашивай недостающие данные в чате. Сообщай только статус, ID и путь к зашифрованному файлу.", ". Ask for missing details in chat. Report only status, job ID and encrypted path.")
+        }
         return local
+    }
+
+    private struct Receipt: Codable { let digest: String; let command: String; let attachment: String }
+    private static func receiptFolder(project: UUID, chat: String) -> URL {
+        Locations.root.appendingPathComponent("remote-audio-jobs").appendingPathComponent(folder(project: project, chat: chat).lastPathComponent)
+    }
+    private static func journalRoot(_ projectPath: String) -> URL {
+        let repo = URL(fileURLWithPath: projectPath).resolvingSymlinksInPath().standardizedFileURL.path
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/state/psy-wiki/" + RemoteSlideArchive.key(repo).prefix(16))
+    }
+    static func statuses(project: UUID, root: String, chat: String) -> [RemoteAudioJob] {
+        let fm = FileManager.default
+        let receipts = receiptFolder(project: project, chat: chat)
+        guard let files = try? fm.contentsOfDirectory(at: receipts, includingPropertiesForKeys: [.contentModificationDateKey]) else { return [] }
+        let journal = journalRoot(root)
+        let allowed = Set(["prepared","response-saved","markdown-written","encrypted","committed","pushed","rename-started"])
+        var jobs: [RemoteAudioJob] = []
+        for url in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            guard let data = try? Data(contentsOf: url), let receipt = try? JSONDecoder().decode(Receipt.self, from: data),
+                  receipt.digest.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil else { continue }
+            let job = journal.appendingPathComponent(receipt.digest)
+            var stage = "received"
+            var path: String?
+            let state = job.appendingPathComponent("state.json")
+            if state.path == state.resolvingSymlinksInPath().path,
+               let size = try? state.resourceValues(forKeys: [.fileSizeKey]).fileSize, size < 8192,
+               let bytes = try? Data(contentsOf: state), let record = try? JSONSerialization.jsonObject(with: bytes) as? [String: String],
+               let name = record["stage"], allowed.contains(name) {
+                stage = name
+                if stage == "prepared", fm.fileExists(atPath: job.appendingPathComponent("request-started").path) { stage = "request-started" }
+                if stage == "pushed", record["rename_from"] == nil, let saved = record["path"],
+                   saved.range(of: #"^clients/[a-z0-9-]+/[0-9]{2}\.[0-9]{2}\.[0-9]{4}(-[a-z0-9-]+)?\.md\.age$"#, options: .regularExpression) != nil {
+                    path = saved
+                    let incoming = folder(project: project, chat: chat).appendingPathComponent(receipt.command).appendingPathComponent(receipt.attachment)
+                    if UUID(uuidString: receipt.command) != nil, UUID(uuidString: receipt.attachment) != nil,
+                       incoming.path == incoming.resolvingSymlinksInPath().path { try? fm.removeItem(at: incoming) }
+                }
+            }
+            if !jobs.contains(where: { $0.id == receipt.digest }) { jobs.append(RemoteAudioJob(id: receipt.digest, stage: stage, path: path)) }
+        }
+        return Array(jobs.suffix(16))
     }
 
     /// Keep a one-hour grace period after the last active turn. Sweep at start
