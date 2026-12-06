@@ -1029,3 +1029,14 @@ leased HTTP(S) tab's top-level document. The extension supplies the fixed overla
 and draws the pointer from its own mouse dispatch coordinates. The overlay runs
 in an isolated world, ignores page input and follows the tab lease lifecycle.
 This uses the existing extension permissions and requires an active lease.
+
+### PsyWiki remote attachments (owner decision, 2026-12-06)
+
+Native iOS and web clients may stage readable recordings over HTTPS in private
+owner-scoped Supabase Storage for up to 24 hours. An owner may include a client
+name and meeting date in chat. Transcript contents stay on the Mac. The original
+basename travels as a private object and expires with the bytes. A remote command
+does not grant access to another chat or project. The app-owned Mac delivery path
+must validate the command binding before writing into chat-scoped storage.
+The owner authorizes a separate PsyWiki commit and push for a requested date
+correction. Keep audio disabled until physical cleanup and host delivery work.
