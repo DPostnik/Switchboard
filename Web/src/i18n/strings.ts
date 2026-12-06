@@ -2,6 +2,9 @@ import { t } from './index'
 
 /** Static UI strings: [Russian, English]. Parameterized strings use `t(ru, en)` at the call site. */
 export const strings = {
+  attachOriginal: ['Аудио или исходное изображение', 'Audio or original image'],
+  removeOriginal: ['Убрать файл', 'Remove file'],
+  uploadProgress: ['Загрузка файла', 'File upload'],
   dropPhotos: ['Отпусти фото, чтобы прикрепить к сообщению', 'Drop photos to attach them to the message'],
   attachPhotos: ['Прикрепить фото', 'Attach photos'],
   preparingPhotos: ['Подготовка фото…', 'Preparing photos…'],

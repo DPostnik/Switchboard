@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
+import { OriginalAttachment, useOriginalAttachment } from './OriginalAttachment'
 import { usePhotoAttachments } from './usePhotoAttachments'
 import { s } from '../i18n/strings'
 import { commands, limits, utf8Length } from '../protocol/commands'
@@ -34,6 +35,7 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
     drafts.set(key, value)
     setDraftState(value)
   }
+  const original = useOriginalAttachment(key)
   const { photos, setPhotos, loadingPhotos, photoError, draggingPhotos, picker, addPhotos, onPaste, clearSent } =
     usePhotoAttachments(key, chat.supportsPhotos === true && !chat.readOnly, () => engine.isBlocked(key))
   const input = useRef<HTMLTextAreaElement>(null)
@@ -47,7 +49,7 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
 
   const blocked = engine.isBlocked(key)
   const sending = state.inFlight.has(key)
-  const hasText = draft.trim() !== '' || photos.length > 0
+  const hasText = draft.trim() !== '' || photos.length > 0 || Boolean(original.file)
   const tooLong = utf8Length(draft) > limits.textBytes
   const canQueue = chat.running && chat.canQueue === true
   const canInterrupt = chat.running && chat.canInterrupt === true && Boolean(chat.turn)
@@ -71,8 +73,8 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
       const value = build()
       if (sentPhotos.length) value.photos = sentPhotos
       return value
-    })
-    if (command) clearSent(sentPhotos)
+    }, original.upload)
+    if (command) { clearSent(sentPhotos); original.choose(null) }
     // The draft clears only after the queue holds the command, and only if unchanged meanwhile.
     if (command && (drafts.get(key) ?? '') === text) setDraft('')
   }
@@ -89,6 +91,7 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
   return (
     <div className={"composer-area" + (draggingPhotos ? " dragging-photos" : "")}>
       {draggingPhotos && <div className="photo-drop-hint" role="status">{s('dropPhotos')}</div>}
+      {findProject(device, chat.project)?.attachmentVersion === 1 && <OriginalAttachment value={original} disabled={blocked} />}
       <CommandLine state={state} device={device} chat={chat} />
       {chat.running && !primary && hasText && <div className="composer-note">{s('busyNoQueue')}</div>}
       {tooLong && <div className="composer-note bad" role="alert">{s('textTooLong')}</div>}

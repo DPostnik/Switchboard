@@ -143,7 +143,7 @@ export function validateCommand(command: RemoteCommand): void {
   if (utf8Length(text) > limits.textBytes) fail('text too long')
   if (!kinds.has(kind)) fail('kind')
   if (command.status !== 'pending') fail('status')
-  if (messageKinds.has(kind) && text.trim() === '' && !command.photos?.length) fail('empty message')
+  if (messageKinds.has(kind) && text.trim() === '' && !command.photos?.length && !command.attachment_ids?.length) fail('empty message')
   if (['allow', 'deny', 'answer'].includes(kind) && !isUUID(approval)) fail('approval')
   if (turn != null && utf8Length(turn) > limits.turnBytes) fail('turn')
   const photos = command.photos ?? []
@@ -194,7 +194,7 @@ export function validateCommand(command: RemoteCommand): void {
 /** The row inserted into `remote_commands`: null and absent fields are omitted. */
 export function commandRow(command: RemoteCommand): Record<string, unknown> {
   const row: Record<string, unknown> = {}
-  for (const key of ['id', 'owner', 'device', 'project', 'chat', 'kind', 'text', 'approval', 'turn', 'status', 'settings', 'answers', 'photos'] as const) {
+  for (const key of ['id', 'owner', 'device', 'project', 'chat', 'kind', 'text', 'approval', 'turn', 'status', 'settings', 'answers', 'photos', 'attachment_ids'] as const) {
     const value = command[key]
     if (value !== null && value !== undefined) row[key] = value
   }

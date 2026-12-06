@@ -6,6 +6,7 @@ import { creationKey } from '../protocol/receipts'
 import { agentTitle, newChatModels, newChatRoles } from '../protocol/snapshot'
 import type { RemoteDevice } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
+import { OriginalAttachment, useOriginalAttachment } from './OriginalAttachment'
 import { usePhotoAttachments } from './usePhotoAttachments'
 import { useAutosize } from './Composer'
 import { DeliveryNotice } from './Dock'
@@ -41,9 +42,10 @@ export function NewChatForm({ engine, state, device, initialProject, onOpen, onC
   const role = roles.some((value) => value.id === roleChoice) ? roleChoice : defaultRole ?? ''
   const key = project ? creationKey(device.id, project.id) : ''
   const blocked = key ? engine.isBlocked(key) : true
+  const original = useOriginalAttachment(key)
   const { photos, setPhotos, loadingPhotos, photoError, draggingPhotos, picker, addPhotos, onPaste, clearSent } =
     usePhotoAttachments(key, Boolean(project && model), () => !key || engine.isBlocked(key))
-  const hasContent = text.trim() !== '' || photos.length > 0
+  const hasContent = text.trim() !== '' || photos.length > 0 || Boolean(original.file)
   const tooLong = utf8Length(text) > limits.textBytes
 
   const submit = async (event: FormEvent) => {
@@ -54,8 +56,9 @@ export function NewChatForm({ engine, state, device, initialProject, onOpen, onC
       const value = commands.create({ owner, device: device.id, project: project.id }, text, { model, role: role || null })
       if (sentPhotos.length) value.photos = sentPhotos
       return value
-    })
+    }, original.upload)
     if (command) {
+      original.choose(null)
       clearSent(sentPhotos)
       setText('')
       onOpen(command.chat)
@@ -77,6 +80,7 @@ export function NewChatForm({ engine, state, device, initialProject, onOpen, onC
       <form className={'dock' + (draggingPhotos ? ' dragging-photos' : '')} onSubmit={submit} onKeyDown={cancelOnEscape(onCancel)}>
         {draggingPhotos && <div className="photo-drop-hint" role="status">{s('dropPhotos')}</div>}
         {photoError && <div role="alert" className="composer-note bad">{s(photoError)}</div>}
+        {project?.attachmentVersion === 1 && <OriginalAttachment value={original} disabled={blocked} />}
         {photos.length > 0 && <div className="photo-strip">{photos.map(photo => <button type="button" key={photo.id} disabled={blocked || loadingPhotos} aria-label={s('removePhoto')} onClick={() => setPhotos(photos.filter(p => p.id !== photo.id))}><img src={'data:image/jpeg;base64,' + photo.data} alt={s('attachedPhoto')} /></button>)}</div>}
         {models.length === 0 && <div className="composer-note bad">{s('noModels')}</div>}
         {tooLong && <div className="composer-note bad" role="alert">{s('textTooLong')}</div>}

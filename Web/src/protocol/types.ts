@@ -47,6 +47,7 @@ export interface RemoteProject {
   models?: RemoteModelOption[] | null
   newChatModels?: RemoteModelOption[] | null
   settings?: RemoteChatSettings | null
+  attachmentVersion?: number | null
   canReadFiles?: boolean | null
   /** Web additions. */
   canSearchChats?: boolean | null
@@ -178,6 +179,7 @@ export interface RemoteSettingsChange {
 export interface RemotePhoto { id: string; data: string }
 
 export interface RemoteCommand {
+  attachment_ids?: string[]
   photos?: RemotePhoto[] | null
   id: string
   owner: string

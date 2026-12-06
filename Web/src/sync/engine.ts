@@ -2,6 +2,7 @@
 // Order on every (re)connect: subscribe first, then read, so no change between the two is lost.
 import type { RealtimeChannel, SupabaseClient } from '@supabase/supabase-js'
 import type { Bilingual } from '../i18n'
+import { uploadAttachment, type AttachmentUpload } from '../protocol/attachment'
 import { RemoteAPI, RemoteError } from '../protocol/api'
 import { newCommandID, validateCommand } from '../protocol/commands'
 import { Receipts, chatKey, receiptKey } from '../protocol/receipts'
@@ -541,15 +542,16 @@ export class Engine {
   }
 
   /** Builds, validates and submits one command; `key` is its chat or creation key (see `receiptKey`). */
-  async perform(make: (owner: string) => RemoteCommand): Promise<RemoteCommand | null> {
+  async perform(make: (owner: string) => RemoteCommand, upload?: AttachmentUpload): Promise<RemoteCommand | null> {
     let key: string | null = null
     try {
       const command = make(this.owner)
       if (this.isBlocked(receiptKey(command))) return null
       key = receiptKey(command)
       this.setInFlight(key, true)
+      const uploaded = upload ? await uploadAttachment(this.api.client, command, upload) : undefined
       validateCommand(command)
-      await this.submit(command)
+      await this.submit(command, uploaded)
       this.setChatError(key, null)
       return command
     } catch (error) {
@@ -560,9 +562,10 @@ export class Engine {
     }
   }
 
-  private async submit(command: RemoteCommand): Promise<void> {
+  private async submit(command: RemoteCommand, uploaded?: () => void): Promise<void> {
     // Save the stable ID before networking. Never resubmit after a transport failure.
     this.saveReceipts(this.state.receipts.record(command))
+    uploaded?.()
     const undelivered = new Set(this.state.undelivered)
     undelivered.delete(command.id)
     this.set({ undelivered, own: new Set([...this.state.own, command.id]) })
