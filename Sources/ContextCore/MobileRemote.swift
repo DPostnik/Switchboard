@@ -160,6 +160,7 @@ public struct RemoteProject: Codable, Identifiable, Sendable, Equatable {
     public var newChatModels: [RemoteModelOption]?
     public var settings: RemoteChatSettings?
     /// Absent on older hosts and when the cloud schema has no file table: path chips only copy.
+    public var attachmentVersion: Int?
     public var canReadFiles: Bool?
     /// The Mac can start an archive search (`RemoteCommand.search`). Web client only; absent on older hosts.
     public var canSearchChats: Bool?
@@ -654,6 +655,7 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
     public var approval: String?
     public var turn: String?
     public var status: String
+    public var attachment_ids: [UUID]?
     public var photos: [RemotePhoto]?
     public var settings: RemoteSettingsChange?
     /// `answer` only: question id -> answer (an option's label or free text). Needs the interactions schema.
@@ -750,10 +752,13 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
         guard UUID(uuidString: id) != nil, UUID(uuidString: project) != nil,
               !chat.isEmpty, text.utf8.count <= 32_000,
               Self.kinds.contains(kind),
-              !Self.messageKinds.contains(kind) || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !(photos ?? []).isEmpty,
+              !Self.messageKinds.contains(kind) || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !(photos ?? []).isEmpty || !(attachment_ids ?? []).isEmpty,
               !["allow", "deny", "answer"].contains(kind) || approval.flatMap(UUID.init(uuidString:)) != nil,
               (turn?.utf8.count ?? 0) <= 500
         else { throw RemoteFailure.invalidCommand }
+        if let ids = attachment_ids {
+            guard Self.messageKinds.contains(kind), (1...4).contains(ids.count), Set(ids).count == ids.count else { throw RemoteFailure.invalidCommand }
+        }
         if kind == "answer" {
             guard let answers, answers.count <= RemoteInteraction.questionLimit, text.isEmpty, turn == nil, (photos ?? []).isEmpty, settings == nil,
                   answers.allSatisfy({ !$0.key.isEmpty && $0.key.utf8.count <= RemoteInteraction.textLimit * 4 && $0.value.utf8.count <= RemoteInteraction.answerBytes }),
@@ -996,14 +1001,14 @@ public actor RemoteAPI {
         return RemoteRealtimeCredentials(url: components.url!, owner: value.user.id, token: value.access_token)
     }
     /// Internal so feature extensions in other files (push devices) share authentication and error mapping.
-    func request(_ path: String, method: String = "GET", body: Data? = nil, auth: Bool = true, prefer: String? = nil) async throws -> Data {
+    func request(_ path: String, method: String = "GET", body: Data? = nil, auth: Bool = true, prefer: String? = nil, contentType: String = "application/json") async throws -> Data {
         let credentials = auth ? try await validSession() : nil
         try Task.checkCancellation()
         guard let url = URL(string: base.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/" + path) else { throw RemoteFailure.configuration }
         var req = URLRequest(url: url); req.httpMethod = method; req.httpBody = body; req.timeoutInterval = 20
         req.setValue(key, forHTTPHeaderField: "apikey")
         if let credentials { req.setValue("Bearer " + credentials.access_token, forHTTPHeaderField: "Authorization") }
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(contentType, forHTTPHeaderField: "Content-Type")
         if let prefer { req.setValue(prefer, forHTTPHeaderField: "Prefer") }
         let (data, response) = try await transport.data(for: req)
         guard let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode) else {

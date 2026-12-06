@@ -1040,3 +1040,10 @@ does not grant access to another chat or project. The app-owned Mac delivery pat
 must validate the command binding before writing into chat-scoped storage.
 The owner authorizes a separate PsyWiki commit and push for a requested date
 correction. Keep audio disabled until physical cleanup and host delivery work.
+
+The host checks attachment IDs against owner, device, project, chat and immutable
+command, verifies size, file signature and SHA-256, then acknowledges the bytes.
+Incoming originals live outside the shared photo stores. An interactive project
+role receives a read-only grant for its own inbox, derived from project and chat
+identity. Scheduled jobs receive no inbox grant. The existing remote file viewer
+also excludes the canonical project-relative clients/ subtree.

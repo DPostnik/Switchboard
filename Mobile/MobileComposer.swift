@@ -20,6 +20,7 @@ struct MobileComposer: View {
     /// Called after a successful send, e.g. to follow the transcript to the bottom.
     let sent: () -> Void
     @State private var photoSelection: [PhotosPickerItem] = []
+    @State private var original: URL?
     @State private var loadingPhotos = false
     @State private var photoError: String?
     @ScaledMetric(relativeTo: .body) private var iconDiameter: CGFloat = 34
@@ -33,7 +34,7 @@ struct MobileComposer: View {
         Binding(get: { model.drafts[draftKey] ?? "" }, set: { model.drafts[draftKey] = $0 })
     }
     private var photos: [RemotePhoto] { model.photoDrafts[draftKey] ?? [] }
-    private var hasContent: Bool { !draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !photos.isEmpty }
+    private var hasContent: Bool { !draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !photos.isEmpty || original != nil }
     private var canAddPhotos: Bool {
         !loadingPhotos && photos.count < RemotePhoto.maximumCount && chat.supportsPhotos == true && chat.readOnly != true && !model.isBlocked(key)
     }
@@ -48,6 +49,7 @@ struct MobileComposer: View {
                     .font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 6).accessibilityIdentifier("read-only-notice")
             } else {
+                if project?.attachmentVersion == 1 { MobileOriginalPicker(file: $original).disabled(model.isBlocked(key)) }
                 MobileComposerChips(model: model, deviceID: device.id, chat: chat, project: project, openSettings: openSettings)
                 if clipboardHasImage && canAddPhotos {
                     // The system Paste button reads the clipboard without the "Allow Paste" prompt.
@@ -179,7 +181,8 @@ struct MobileComposer: View {
         let text = draft.wrappedValue
         let submittedPhotos = photos
         Task {
-            if await model.send(device: device, chat: chat, kind: kind, text: text, photos: submittedPhotos) {
+            if await model.send(device: device, chat: chat, kind: kind, text: text, photos: submittedPhotos, original: original) {
+                original = nil
                 if draft.wrappedValue == text { draft.wrappedValue = ""; writing.wrappedValue = false }
                 model.photoDrafts[draftKey]?.removeAll { photo in submittedPhotos.contains { $0.id == photo.id } }
                 sent()
@@ -350,5 +353,23 @@ struct MobileComposerAction: View {
         Button(role: .destructive) { Task { _ = await model.send(device: device, chat: chat, kind: "stop") } } label: {
             Label(L10n.text("Остановить агента", "Stop the agent"), systemImage: "stop.circle")
         }.accessibilityIdentifier("stop-agent-menu")
+    }
+}
+
+struct MobileOriginalPicker: View {
+    @Binding var file: URL?
+    @State private var choosing = false
+    @State private var error: String?
+    var body: some View {
+        VStack(alignment: .leading) {
+            Button(L10n.text("Прикрепить аудио или изображение", "Attach audio or original image")) { choosing = true }
+            if let file {
+                Button { self.file = nil } label: { Label(file.lastPathComponent, systemImage: "xmark.circle") }
+            }
+            if let error { Text(error).font(.caption).foregroundStyle(.red) }
+        }.fileImporter(isPresented: $choosing, allowedContentTypes: ["aac","m4a","mp3","jpg","png","webp"].compactMap { UTType(filenameExtension: $0) }) { result in
+            do { file = try result.get(); error = nil }
+            catch { self.error = L10n.text("Не удалось открыть файл.", "Could not open the file.") }
+        }
     }
 }

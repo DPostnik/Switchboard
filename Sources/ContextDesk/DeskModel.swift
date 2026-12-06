@@ -539,6 +539,9 @@ private struct ChatRunState: Equatable {
         // Queued messages (a phone's among them) may still point at their photos.
         let active = Set(runs.filter { $0.value.running || $0.value.sending }.map(\.key))
             .union(pending.map(\.threadID)).union(queuedMessages.map(\.threadID))
+        let inboxes = Set(state.chats.filter { active.contains($0.id) }.map { RemoteAttachmentInbox.folder(project: $0.projectID, chat: $0.id).path })
+        do { try RemoteAttachmentInbox.sweep(active: inboxes) }
+        catch { AppLog.remote.error("Remote inbox cleanup failed") }
         do { try MobilePhotoRetention.sweep(root: Locations.root.appendingPathComponent("mobile-photos"), activeChats: active) }
         catch { self.error = L10n.text("Не удалось очистить временные фотографии: ", "Could not clean up temporary photos: ") + error.localizedDescription }
     }
@@ -2429,7 +2432,8 @@ private struct ChatRunState: Equatable {
         let addOns: Set<RoleAddOn> = scheduledRun != nil ? [] : threadID.flatMap { id in state.chats.first { $0.id == id }?.resolvedAddOns(in: project) }
             ?? newChatAddOns[project.id] ?? Set((project.chatRoleAddOns ?? []).compactMap(RoleAddOn.init(rawValue:)))
         let explicitNewChatAddOns = scheduledRun == nil && threadID == nil ? newChatAddOns[project.id] : nil
-        let access = role.profile(for: project, addOns: addOns, sharedRoots: sharedRoots)
+        let baseAccess = role.profile(for: project, addOns: addOns, sharedRoots: sharedRoots)
+        let access = RemoteAttachmentInbox.access(baseAccess, project: project.id, chat: scheduledRun == nil ? threadID : nil)
         let useSubagents: Bool?
         if scheduledRun != nil { useSubagents = nil }
         else if let threadID { useSubagents = chat(threadID)?.useSubagents }
@@ -2564,7 +2568,7 @@ private struct ChatRunState: Equatable {
                       dispatchModel(chat) == selectedModel, dispatchEffort(chat) == selectedEffort,
                       chat.resolvedRole(in: project, catalog: roleCatalog).profile(for: project,
                         addOns: chat.resolvedAddOns(in: project), sharedRoots: sharedRoots) == handoffPermissions,
-                      access == handoffPermissions else { throw ConversationIdentity.unavailable }
+                      baseAccess == handoffPermissions else { throw ConversationIdentity.unavailable }
             }
             let submittedTurn = try await client.send(outgoing, to: sessionForChat(id), projectPath: workingDirectory,
                                                           permissions: access, model: selectedModel, effort: selectedEffort,

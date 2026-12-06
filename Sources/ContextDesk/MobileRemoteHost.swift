@@ -20,6 +20,8 @@ import UniformTypeIdentifiers
     @Published var key = ""
     @Published var email = ""
     @Published var password = ""
+    @Published var attachmentsEnabled = false { didSet { saveConfig(); requestPublication(immediate: true) } }
+    private var attachmentsReady = false
     @Published var projects: Set<String> = []
     @Published var autoEnable = true { didSet { if autoEnable != oldValue { saveConfig() } } }
     /// Without a phone around, model changes reach the cloud at most once per `quietIntervalMinutes`; a phone that
@@ -143,6 +145,7 @@ import UniformTypeIdentifiers
     private(set) var phoneActiveUntil: Date?
     private struct Config: Codable {
         var url: String; var key: String; var device: String; var projects: Set<String>
+        var attachmentsEnabled: Bool?
         var autoEnable: Bool?; var active: Bool?
         var quietPublishing: Bool?; var quietIntervalMinutes: Int?
         var pushEnabled: Bool?; var pushDetail: Bool?; var pushOnlyAway: Bool?; var pushKeyID: String?; var pushTeamID: String?
@@ -155,6 +158,7 @@ import UniformTypeIdentifiers
         self.makeClient = makeClient
         if let data = try? Data(contentsOf: configFile), let config = try? JSONDecoder().decode(Config.self, from: data) {
             url = config.url; key = config.key; device = config.device; projects = config.projects
+            attachmentsEnabled = config.attachmentsEnabled ?? false
             autoEnable = config.autoEnable ?? true; active = config.active ?? true
             pushEnabled = config.pushEnabled ?? false; pushDetail = config.pushDetail ?? false
             pushOnlyAway = config.pushOnlyAway ?? true; pushKeyID = config.pushKeyID ?? ""
@@ -172,7 +176,7 @@ import UniformTypeIdentifiers
         } catch { fail(error.localizedDescription) }
     }
     private func currentConfig() -> Config {
-        Config(url: url, key: key, device: device, projects: projects, autoEnable: autoEnable, active: active,
+        Config(url: url, key: key, device: device, projects: projects, attachmentsEnabled: attachmentsEnabled, autoEnable: autoEnable, active: active,
                quietPublishing: quietPublishing, quietIntervalMinutes: quietIntervalMinutes,
                pushEnabled: pushEnabled, pushDetail: pushDetail, pushOnlyAway: pushOnlyAway,
                pushKeyID: pushKeyID, pushTeamID: pushTeamID)
@@ -235,6 +239,7 @@ import UniformTypeIdentifiers
                 try await client.checkRealtimeSchema()
                 guard let self, self.enabled, !self.sleeping else { throw CancellationError() }
                 self.lastPublished = nil // A new subscription always reconciles current local state.
+                self.attachmentsReady = await client.attachmentSchemaReady()
                 self.filesReady = (try? await client.supportsFiles()) ?? false
                 self.interactionsReady = (try? await client.supportsInteractions()) ?? false
                 self.webReady = (try? await client.supportsWeb()) ?? false
@@ -348,6 +353,7 @@ import UniformTypeIdentifiers
             }
         }
         for index in snapshot.projects.indices {
+            snapshot.projects[index].attachmentVersion = attachmentsReady && attachmentsEnabled ? 1 : nil
             snapshot.projects[index].canReadFiles = filesReady ? true : nil
             snapshot.projects[index].canUseWeb = webReady ? true : nil
             if !webReady { snapshot.projects[index].canSearchChats = nil }
@@ -536,7 +542,16 @@ import UniformTypeIdentifiers
                               interactionsReady || !RemoteCommand.interactionKinds.contains(command.kind),
                               webReady || !(RemoteCommand.webKinds.contains(command.kind) || command.createsWebChat) else { throw RemoteFailure.invalidCommand }
                         try await journal.begin(command)
-                        if command.kind == "file" { result = try await answerFile(command, model: model, api: api) }
+                        if command.attachment_ids != nil {
+                            guard attachmentsEnabled, attachmentsReady,
+                                  command.createsChat || model.state.chats.contains(where: {
+                                      $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived
+                                  }) else { throw RemoteFailure.invalidCommand }
+                            let local: RemoteCommand
+                            do { local = try await RemoteAttachmentInbox.receive(command, api: api) }
+                            catch { throw RemoteFailure.invalidCommand }
+                            result = try await model.executeRemote(local)
+                        } else if command.kind == "file" { result = try await answerFile(command, model: model, api: api) }
                         else { result = try await model.executeRemote(command) }
                     } catch RemoteFailure.invalidCommand { result = "rejected" }
                     catch {
@@ -636,6 +651,7 @@ struct MobileRemoteSettings: View {
     var body: some View {
         Section(L10n.text("Мобильный доступ · Supabase", "Mobile access · Supabase")) {
             Group {
+            Toggle(L10n.text("Принимать оригиналы файлов", "Accept original files"), isOn: $host.attachmentsEnabled)
             TextField("Supabase URL", text: $host.url)
             SecureField(L10n.text("Публичный ключ", "Public key"), text: $host.key)
             TextField(L10n.text("Почта Supabase", "Supabase email"), text: $host.email)

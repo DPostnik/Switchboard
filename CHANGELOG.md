@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- iPhone chats can attach original files for a sharing Mac to receive into a chat-specific folder.
+
 - Web chats can download versioned slide originals and display Mac transcription receipts.
 
 - Web chats can stage an audio recording or original image when the Mac advertises attachment protocol v1.

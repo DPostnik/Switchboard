@@ -231,6 +231,7 @@ struct MobileNewChatView: View {
     let created: (RemoteCommand) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var selection = ""
+    @State private var original: URL?
     @State private var message = ""
     @State private var options = RemoteChatOptions(model: "")
     private var choices: [(id: String, device: RemoteDevice, project: RemoteProject)] {
@@ -261,6 +262,7 @@ struct MobileNewChatView: View {
                             .disabled(sending || !settings.canEdit)
                     }
                 }
+                if choice?.project.attachmentVersion == 1 { MobileOriginalPicker(file: $original).disabled(sending) }
                 Section(L10n.text("Первое сообщение", "First message")) {
                     TextField(L10n.text("Что нужно сделать?", "What would you like to do?"), text: $message, axis: .vertical)
                         .lineLimit(4...10).accessibilityIdentifier("new-chat-message")
@@ -272,12 +274,12 @@ struct MobileNewChatView: View {
                         Button {
                             Task {
                                 if let command = await model.createChat(device: choice.device, project: choice.project, text: message,
-                                    options: choice.project.settings == nil ? nil : options) { created(command) }
+                                    options: choice.project.settings == nil ? nil : options, original: original) { created(command) }
                             }
                         } label: {
                             HStack { Text(L10n.text("Создать и отправить", "Create and send")); Spacer(); if sending { ProgressView() } }
                         }.accessibilityIdentifier("create-chat")
-                            .disabled(choice.project.canCreateChat != true || (choice.project.settings != nil && (choice.project.settings?.canEdit != true || options.model.isEmpty)) || sending || pending != nil || message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .disabled(choice.project.canCreateChat != true || (choice.project.settings != nil && (choice.project.settings?.canEdit != true || options.model.isEmpty)) || sending || pending != nil || (original == nil && message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                     } footer: {
                         if choice.project.canCreateChat != true {
                             Text(L10n.text("Обнови и открой Switchboard на Mac, подключи Codex или Claude и включи мобильный доступ.", "Update and open Switchboard on your Mac, connect Codex or Claude and enable mobile access."))
@@ -300,7 +302,7 @@ struct MobileNewChatView: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L10n.text("Отмена", "Cancel")) { dismiss() }.disabled(sending) } }
             .interactiveDismissDisabled(sending)
             .onAppear { if selection.isEmpty { selection = choices.first(where: { $0.project.canCreateChat == true })?.id ?? choices.first?.id ?? "" } }
-            .onChange(of: selection) { _, _ in options = choice?.project.settings?.options ?? RemoteChatOptions(model: "") }
+            .onChange(of: selection) { _, _ in original = nil; options = choice?.project.settings?.options ?? RemoteChatOptions(model: "") }
         }
     }
 }

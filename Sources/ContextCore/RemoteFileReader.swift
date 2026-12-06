@@ -56,6 +56,7 @@ public enum RemoteFileReader {
     /// Credentials and repository internals never leave the Mac, even inside the project.
     static func isProtected(_ path: String) -> Bool {
         let parts = path.lowercased().split(separator: "/").map(String.init)
+        if parts.first == "clients" { return true }
         if parts.dropLast().contains(where: { [".git", ".ssh", ".gnupg", ".aws", ".netrc"].contains($0) }) { return true }
         guard let name = parts.last else { return true }
         if name == ".env" || name.hasPrefix(".env.") || [".netrc", ".npmrc", ".pypirc", "credentials", "id_rsa", "id_ed25519", "id_ecdsa"].contains(name) { return true }

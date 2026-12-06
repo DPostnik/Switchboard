@@ -424,11 +424,11 @@ struct MobileChatKey: Hashable, Sendable {
         needsFullSync = true; requestUpdates()
     }
     /// Sends a chat command: `send`, `stop`, `allow`/`deny` of an approval, `queue`, or `interrupt` of the observed turn.
-    func send(device: RemoteDevice, chat: RemoteChat, kind: String, text: String = "", approval: String? = nil, photos: [RemotePhoto] = []) async -> Bool {
+    func send(device: RemoteDevice, chat: RemoteChat, kind: String, text: String = "", approval: String? = nil, photos: [RemotePhoto] = [], original: URL? = nil) async -> Bool {
         if !photos.isEmpty, chat.supportsPhotos != true {
             chatErrors[MobileChatKey(device: device.id, chat: chat.id)] = RemoteFailure.photoSetup.localizedDescription; return false
         }
-        return await perform(device: device, chat: chat) { owner in
+        return await perform(device: device, chat: chat, original: original) { owner in
             switch kind {
             case "queue": .queue(owner: owner, device: device.id, project: chat.project, chat: chat.id, text: text, photos: photos)
             case "interrupt": .interruptAndSend(owner: owner, device: device.id, project: chat.project, chat: chat.id, turn: chat.turn ?? "", text: text, photos: photos)
@@ -452,24 +452,26 @@ struct MobileChatKey: Hashable, Sendable {
         }
     }
     /// Builds, checks (`RemoteAPI.preflight`) and submits one command of a chat; its receipt blocks the chat until resolved.
-    private func perform(device: RemoteDevice, chat: RemoteChat, make: (String) -> RemoteCommand) async -> Bool {
+    private func perform(device: RemoteDevice, chat: RemoteChat, original: URL? = nil, make: (String) -> RemoteCommand) async -> Bool {
         let key = MobileChatKey(device: device.id, chat: chat.id)
         guard let api, !isBlocked(key) else { return false }
         inFlight.insert(key); defer { inFlight.remove(key) }
         do {
-            let command = make(try await api.owner())
+            var command = make(try await api.owner())
+            if let original { command = try await api.uploadOriginal(original, command: command) }
             try await api.preflight(command)
             try await submit(command, using: api)
             chatErrors[key] = nil
             return true
         } catch { chatErrors[key] = error.localizedDescription; return false }
     }
-    func createChat(device: RemoteDevice, project: RemoteProject, text: String, options: RemoteChatOptions? = nil) async -> RemoteCommand? {
+    func createChat(device: RemoteDevice, project: RemoteProject, text: String, options: RemoteChatOptions? = nil, original: URL? = nil) async -> RemoteCommand? {
         let key = Self.creationKey(device: device.id, project: project.id)
         guard let api, !inFlight.contains(key), creationReceipt(device: device.id, project: project.id) == nil, project.canCreateChat == true else { return nil }
         inFlight.insert(key); defer { inFlight.remove(key) }
         do {
-            let command = RemoteCommand.newChat(owner: try await api.owner(), device: device.id, project: project.id, text: text, options: options)
+            var command = RemoteCommand.newChat(owner: try await api.owner(), device: device.id, project: project.id, text: text, options: options)
+            if let original { command = try await api.uploadOriginal(original, command: command) }
             try await api.preflight(command)
             try await submit(command, using: api)
             chatErrors[key] = nil
