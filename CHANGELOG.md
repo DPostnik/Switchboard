@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- The iPhone attachment picker now labels the Files button explicitly in new and existing chats.
+
 - Starting a web chat highlights the project selected in its composer.
 
 - Mac and iPhone chats can share original slide files and show transcription progress by recording ID.

@@ -363,7 +363,11 @@ struct MobileOriginalPicker: View {
     @State private var error: String?
     var body: some View {
         VStack(alignment: .leading) {
-            Button(L10n.text("Прикрепить аудио или изображение", "Attach audio or original image")) { choosing = true }
+            Button { choosing = true } label: {
+                Label(L10n.text("Выбрать из Файлов", "Choose from Files"), systemImage: "folder")
+            }
+            .buttonStyle(.bordered)
+            .accessibilityHint(L10n.text("Прикрепить оригинал изображения или аудиозапись", "Attach an original image or audio recording"))
             if let file {
                 Button { self.file = nil } label: { Label(file.lastPathComponent, systemImage: "xmark.circle") }
             }
