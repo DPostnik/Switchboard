@@ -1660,7 +1660,10 @@ private struct ChatRunState: Equatable {
         ChatReferences.remove(chat: id); ChatEventLog.remove(chat: id)
         if let native = removed?.nativeSession?.nativeID { ChatEventLog.remove(chat: native) }
         state.chats.removeAll { $0.id == id }
-        if let removed { offerWorktreeRemoval(removed) }
+        if let removed {
+            try? FileManager.default.removeItem(at: RemoteGeneratedImagePreviews.historyFolder(project: removed.projectID, chat: id))
+            offerWorktreeRemoval(removed)
+        }
         state.queuedMessages = queuedMessages.filter { $0.threadID != id }
         usage.removeValue(forKey: id)
         archiveSummaries.removeValue(forKey: id)

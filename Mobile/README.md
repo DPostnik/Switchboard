@@ -331,7 +331,7 @@ when needed. Only app-owned UUID/JPEG folders are removed; unknown files, corrup
 metadata and symbolic links are skipped. Cleanup is independent of mobile access;
 existing project permissions still apply to agent file access. No engine credentials
 or source photo filenames are transferred. This is file-based image-tool input,
-not a native multimodal input block. Photo contents are not included in snapshots.
+not a native multimodal input block. Shared messages can include a bounded JPEG preview. The Mac retains that preview with the chat after transfer cleanup. Recent iPhone-created chats are also listed in the web client.
 
 
 ### Photo retention maintenance

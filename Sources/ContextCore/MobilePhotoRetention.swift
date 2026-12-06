@@ -11,6 +11,12 @@ public enum MobilePhotoRetention {
     public static func register(folder: URL, chat: String) throws {
         try save(Record(chat: chat, expires: nil), folder: folder)
     }
+    public static func belongsToChat(_ chat: String, folder: URL) -> Bool {
+        let file = folder.appendingPathComponent(metadataName)
+        guard file.path == file.resolvingSymlinksInPath().path,
+              let data = try? Data(contentsOf: file) else { return false }
+        return (try? JSONDecoder().decode(Record.self, from: data))?.chat == chat
+    }
     private static func save(_ record: Record, folder: URL) throws {
         let file = folder.appendingPathComponent(metadataName)
         try JSONEncoder().encode(record).write(to: file, options: .atomic)

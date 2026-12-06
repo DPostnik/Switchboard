@@ -345,8 +345,13 @@ import UniformTypeIdentifiers
             let session = model.state.chats.first { $0.id == snapshot.chats[index].id }?.nativeSession?.nativeID
             for messageIndex in snapshot.chats[index].messages.indices.reversed() {
                 let message = snapshot.chats[index].messages[messageIndex]
-                guard message.role == "assistant" else { continue }
-                let previews = await imagePreviews.previews(text: message.text, session: session)
+                let previews: RemoteGeneratedImagePreviews.Result
+                if message.role == "user", let project = UUID(uuidString: snapshot.chats[index].project) {
+                    previews = await imagePreviews.received(text: message.text, project: project, chat: snapshot.chats[index].id,
+                                                            originals: attachmentsEnabled)
+                } else if message.role == "assistant" {
+                    previews = await imagePreviews.previews(text: message.text, session: session)
+                } else { continue }
                 let bytes = previews.images.reduce(0) { $0 + $1.data.utf8.count }
                 if !previews.images.isEmpty, bytes <= imageBudget {
                     snapshot.chats[index].messages[messageIndex].images = previews.images
@@ -407,8 +412,16 @@ import UniformTypeIdentifiers
             for item in stored where item.kind == "assistant" { if let turn = item.turnID { lastID[turn] = item.id } }
             let turnByMessage = Dictionary(uniqueKeysWithValues: lastID.map { ($0.value, $0.key) })
             let scope = attachmentsEnabled && attachmentsReady ? chat.projectID.uuidString + "/" + id : nil
-            for messageIndex in messages.indices where messages[messageIndex].role == "assistant" {
-                let previews = await imagePreviews.previews(text: messages[messageIndex].text, session: chat.nativeSession?.nativeID, scope: scope, turn: turnByMessage[messages[messageIndex].id])
+            for messageIndex in messages.indices {
+                let message = messages[messageIndex]
+                let previews: RemoteGeneratedImagePreviews.Result
+                if message.role == "user" {
+                    previews = await imagePreviews.received(text: list[messageIndex].text, project: chat.projectID, chat: id,
+                                                            originals: attachmentsEnabled)
+                } else if message.role == "assistant" {
+                    previews = await imagePreviews.previews(text: message.text, session: chat.nativeSession?.nativeID,
+                                                          scope: scope, turn: turnByMessage[message.id])
+                } else { continue }
                 if webImagesReady {
                     messages[messageIndex].images = previews.images.isEmpty ? nil : previews.images
                     messages[messageIndex].imageError = previews.failed ? true : nil
@@ -559,6 +572,9 @@ import UniformTypeIdentifiers
                             let local: RemoteCommand
                             do { local = try await RemoteAttachmentInbox.receive(command, api: api) }
                             catch { throw RemoteFailure.invalidCommand }
+                            if let project = UUID(uuidString: command.project) {
+                                _ = await imagePreviews.received(text: local.text, project: project, chat: command.chat, originals: true)
+                            }
                             result = try await model.executeRemote(local)
                         } else if command.kind == "file" { result = try await answerFile(command, model: model, api: api) }
                         else { result = try await model.executeRemote(command) }

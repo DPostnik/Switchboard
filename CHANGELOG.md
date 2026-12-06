@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- iPhone and web chat histories show previews of received photos, including in recent iPhone-created chats opened in the browser.
+
 - Mac chats show clickable previews for image originals received from iPhone and web clients.
 
 - The iPhone attachment picker now labels the Files button explicitly in new and existing chats.

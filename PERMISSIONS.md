@@ -1052,3 +1052,8 @@ gets one writable journal directory per recording delivered to its chat. The
 host derives the directory from the local project path and verified audio digest.
 The grant excludes the journal parent and other recordings. The host publishes
 only fixed stage values, the digest and a validated encrypted receipt path.
+
+The host may publish bounded photo previews to the same owner’s shared chat history.
+It resolves received originals under that project and chat inbox, and legacy JPEGs
+only in the command folder registered to that chat. Preview copies omit the original
+basename and remain local to the chat after the temporary transfer files expire.

@@ -1,9 +1,10 @@
 import Foundation
+import os
 import ImageIO
 import UniformTypeIdentifiers
 import ContextCore
 
-/// Only generated images in this chat's dedicated agent session may leave the Mac.
+/// Previews for generated images and host-received photos belonging to the published chat.
 /// Image decoding runs on the actor executor, not on the main application thread.
 actor RemoteGeneratedImagePreviews {
     struct Result: Sendable {
@@ -40,6 +41,64 @@ actor RemoteGeneratedImagePreviews {
         }
         return result
     }
+    nonisolated static func historyFolder(project: UUID, chat: String) -> URL {
+        Locations.root.appendingPathComponent("remote-photo-previews")
+            .appendingPathComponent(RemoteSlideArchive.key(project.uuidString + "/" + chat))
+    }
+
+    /// The history copy contains bounded JPEGs only. Transfer files expire independently.
+    func received(text: String, project: UUID, chat: String, originals: Bool) -> Result {
+        guard text.contains("/remote-inbox/") || text.contains("/mobile-photos/") else { return Result() }
+        let history = Self.historyFolder(project: project, chat: chat)
+        let inbox = RemoteAttachmentInbox.folder(project: project, chat: chat)
+        var images: [RemoteMessageImage] = []
+        func append(key: String, sources: () -> [URL]) {
+            guard images.count < RemotePhoto.maximumCount else { return }
+            let record = history.appendingPathComponent(RemoteSlideArchive.key(key) + ".json")
+            let batch: [RemoteMessageImage]
+            if let data = try? Data(contentsOf: record),
+               let saved = try? JSONDecoder().decode([RemoteMessageImage].self, from: data) {
+                batch = saved
+            } else {
+                batch = sources().prefix(RemotePhoto.maximumCount).compactMap { url in
+                    guard var photo = preview(url) else { return nil }
+                    let opaque = RemoteSlideArchive.key(url.path)
+                    photo.id = "preview-" + opaque
+                    photo.name = "preview.jpg"
+                    return photo
+                }
+                guard !batch.isEmpty else { return }
+                do {
+                    try FileManager.default.createDirectory(at: history, withIntermediateDirectories: true,
+                                                           attributes: [.posixPermissions: 0o700])
+                    try JSONEncoder().encode(batch).write(to: record, options: .atomic)
+                } catch { AppLog.remote.error("Could not save received photo preview") }
+            }
+            for photo in batch where images.count < RemotePhoto.maximumCount && !images.contains(where: { $0.id == photo.id }) {
+                images.append(photo)
+            }
+        }
+        if originals {
+            for folder in RemoteAttachmentInbox.receiptFolders(text, inbox: inbox) {
+                append(key: folder.path) { RemoteAttachmentInbox.imageFiles(in: folder) }
+            }
+        }
+        let root = Locations.root.appendingPathComponent("mobile-photos")
+        for line in text.components(separatedBy: "\n") where line.hasPrefix(root.path + "/") {
+            let file = URL(fileURLWithPath: line)
+            let folder = file.deletingLastPathComponent()
+            guard file.pathExtension == "jpg", UUID(uuidString: file.deletingPathExtension().lastPathComponent) != nil,
+                  UUID(uuidString: folder.lastPathComponent) != nil,
+                  line == root.appendingPathComponent(folder.lastPathComponent).appendingPathComponent(file.lastPathComponent).path else { continue }
+            append(key: line) {
+                guard file.path == file.resolvingSymlinksInPath().path,
+                      MobilePhotoRetention.belongsToChat(chat, folder: folder) else { return [] }
+                return [file]
+            }
+        }
+        return Result(images: images)
+    }
+
     nonisolated static func allowedFile(source: String, root: URL) -> URL? {
         let lexicalRoot = root.standardizedFileURL
         guard lexicalRoot.path == lexicalRoot.resolvingSymlinksInPath().path else { return nil }

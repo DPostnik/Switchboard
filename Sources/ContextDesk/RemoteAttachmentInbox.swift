@@ -16,28 +16,37 @@ enum RemoteAttachmentInbox {
 
     /// Resolve the host's receipt only inside this chat's inbox. Published messages keep the directory-only notice.
     static func displayText(_ text: String, inbox: URL) -> String {
-        let fm = FileManager.default
-        var previews: [URL] = []
-        for line in text.components(separatedBy: "\n") {
-            guard let notice = [noticeRU, noticeEN].first(where: { line.hasPrefix($0) }) else { continue }
+        let previews = receiptFolders(text, inbox: inbox).flatMap { imageFiles(in: $0) }
+        return DroppedFiles.appending(previews, to: text)
+    }
+
+    static func receiptFolders(_ text: String, inbox: URL) -> [URL] {
+        text.components(separatedBy: "\n").compactMap { line in
+            guard let notice = [noticeRU, noticeEN].first(where: { line.hasPrefix($0) }) else { return nil }
             let path = String(line.dropFirst(notice.count))
             let folder = URL(fileURLWithPath: path, isDirectory: true)
             guard UUID(uuidString: folder.lastPathComponent) != nil,
-                  path == inbox.appendingPathComponent(folder.lastPathComponent).path,
-                  path == folder.resolvingSymlinksInPath().path,
-                  let attachments = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) else { continue }
-            for attachment in attachments.sorted(by: { $0.path < $1.path }) {
-                guard UUID(uuidString: attachment.lastPathComponent) != nil,
-                      attachment.path == attachment.resolvingSymlinksInPath().path,
-                      let files = try? fm.contentsOfDirectory(at: attachment, includingPropertiesForKeys: [.isRegularFileKey]),
-                      files.count == 1, let file = files.first,
-                      DroppedFiles.imageExtensions.contains(file.pathExtension.lowercased()),
-                      file.path == file.resolvingSymlinksInPath().path,
-                      (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
-                previews.append(file)
-            }
+                  path == inbox.appendingPathComponent(folder.lastPathComponent).path else { return nil }
+            return folder
         }
-        return DroppedFiles.appending(previews, to: text)
+    }
+
+    static func imageFiles(in folder: URL) -> [URL] {
+        let fm = FileManager.default
+        guard folder.path == folder.resolvingSymlinksInPath().path,
+              let attachments = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) else { return [] }
+        var previews: [URL] = []
+        for attachment in attachments.sorted(by: { $0.path < $1.path }) {
+            guard UUID(uuidString: attachment.lastPathComponent) != nil,
+                  attachment.path == attachment.resolvingSymlinksInPath().path,
+                  let files = try? fm.contentsOfDirectory(at: attachment, includingPropertiesForKeys: [.isRegularFileKey]),
+                  files.count == 1, let file = files.first,
+                  DroppedFiles.imageExtensions.contains(file.pathExtension.lowercased()),
+                  file.path == file.resolvingSymlinksInPath().path,
+                  (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
+            previews.append(file)
+        }
+        return previews
     }
 
     static func access(_ profile: AgentPermissionProfile, project: UUID, projectPath: String, chat: String?) -> AgentPermissionProfile {
