@@ -625,3 +625,7 @@ Build/signature, installation and actual delivery are separate checks.
 ## Voice input
 
 Apply supabase/migrations/202612010001_remote_dictation.sql to enable the private owner-scoped voice channel. With mobile access enabled on the Mac, tap the microphone beside the iPhone message field, dictate, then tap Stop. Final phrases are appended to the draft.
+
+## Long messages
+
+Apply `supabase/migrations/202612070001_remote_command_text.sql` once after the existing migrations. It raises the cloud cap on a message from the web client or the phone from 32,000 to 1,000,000 UTF-8 bytes (`RemoteCommand.textBytes`, web `limits.textBytes`), enough for a long meeting transcript and below Codex's 1,048,576-character input cap. Until it is applied, a message over 32,000 bytes is refused by the cloud with a send error; nothing reaches the Mac.

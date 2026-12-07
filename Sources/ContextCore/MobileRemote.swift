@@ -669,6 +669,9 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
     public var answers: [String: String]?
     /// Kinds that bring a message to the agent; the cloud queue runs them one at a time per chat.
     public static let messageKinds: Set<String> = ["send", "create", "queue", "interrupt"]
+    /// Message text cap, equal to the cloud's `remote_commands_text_check` (migration `202612070001`): fits a long meeting
+    /// transcript and stays under Codex's 1,048,576-character input cap.
+    public static let textBytes = 1_000_000
     /// Kinds that only the interactions schema (`remote_interactions_version`) accepts.
     public static let interactionKinds: Set<String> = ["answer", "queue", "interrupt"]
     /// Kinds that only the web schema (`remote_web_version`) accepts: bring a chat back to the web, start an archive search.
@@ -757,7 +760,7 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
     }
     public func validate() throws {
         guard UUID(uuidString: id) != nil, UUID(uuidString: project) != nil,
-              !chat.isEmpty, text.utf8.count <= 32_000,
+              !chat.isEmpty, text.utf8.count <= Self.textBytes,
               Self.kinds.contains(kind),
               !Self.messageKinds.contains(kind) || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !(photos ?? []).isEmpty || !(attachment_ids ?? []).isEmpty,
               !["allow", "deny", "answer"].contains(kind) || approval.flatMap(UUID.init(uuidString:)) != nil,

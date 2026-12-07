@@ -19,6 +19,14 @@ import Testing
     #expect(throws: RemoteFailure.self) { try empty.validate() }
 }
 
+@Test func remoteMessageTextCapFitsLongTranscripts() throws {
+    func send(_ text: String) -> RemoteCommand {
+        RemoteCommand(owner: UUID().uuidString, device: UUID().uuidString, project: UUID().uuidString, chat: "chat", kind: "send", text: text)
+    }
+    try send(String(repeating: "я", count: RemoteCommand.textBytes / 2)).validate() // two bytes each: exactly at the cap
+    #expect(throws: RemoteFailure.self) { try send(String(repeating: "x", count: RemoteCommand.textBytes + 1)).validate() }
+}
+
 @MainActor private func withMobileActionFixture(_ body: (DeskModel, CodexConnection, AppStore, Project) async throws -> Void) async throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

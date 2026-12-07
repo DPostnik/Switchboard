@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Web and iPhone messages can be up to 1,000,000 bytes instead of 32,000, so long transcripts fit (needs the `202612070001_remote_command_text.sql` migration).
+
 - iPhone and web chat histories show previews of received photos, including in recent iPhone-created chats opened in the browser.
 
 - Mac chats show clickable previews for image originals received from iPhone and web clients.

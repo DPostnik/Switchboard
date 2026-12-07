@@ -13,7 +13,8 @@ export function newCommandID(): string {
 }
 
 export const limits = {
-  textBytes: 32_000,
+  // Matches RemoteCommand.textBytes and the remote_commands_text_check constraint.
+  textBytes: 1_000_000,
   turnBytes: 500,
   chatLength: 500,
   modelBytes: 200,

@@ -123,7 +123,7 @@ const chats: RemoteChat[] = [
     queue: [
       { id: 'queue-1', text: 'После тестов обнови CHANGELOG и опиши поведение очереди при перезапуске.', claimed: true },
       { id: 'queue-2', text: 'Добавь тест: сообщение с телефона во время паузы очереди.', command: 'cmd-phone-1' },
-      { id: 'queue-3', text: 'И проверь длинные сообщения: больше 32 000 байт должны отклоняться ещё в браузере, до отправки в облако.' },
+      { id: 'queue-3', text: 'И проверь длинные сообщения: больше 1 000 000 байт должны отклоняться ещё в браузере, до отправки в облако.' },
     ],
     queueCount: 4, canQueue: true, canInterrupt: true, settings: settings(), web: true, webMessages: 2,
   },

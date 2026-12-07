@@ -141,7 +141,7 @@ export const strings = {
   stop: ['Остановить', 'Stop'],
   sending: ['Отправляем…', 'Sending…'],
   busyNoQueue: ['Агент работает. Дождись конца хода или останови его.', 'The agent is working. Wait for the turn to end or stop it.'],
-  textTooLong: ['Сообщение длиннее 32 000 байт. Сократи его.', 'The message is longer than 32,000 bytes. Shorten it.'],
+  textTooLong: ['Сообщение длиннее 1 000 000 байт. Сократи его.', 'The message is longer than 1,000,000 bytes. Shorten it.'],
 
   // Delivery
   deliveryUnknown: ['Результат отправки неизвестен. Повторной отправки не будет, пока ты не проверишь.', 'The send outcome is unknown. Nothing is resent until you check.'],

@@ -56,6 +56,11 @@ with tempfile.TemporaryDirectory(prefix='context-remote-db-', dir='/tmp') as dir
         sql((root/'supabase/migrations/202611060001_remote_web.sql').read_text())
         sql((root/'supabase/migrations/202611100001_remote_web_images.sql').read_text())
         sql((root/'supabase/migrations/202611130001_remote_push.sql').read_text())
+        assert sql("select pg_get_constraintdef(oid) from pg_constraint where conname = 'remote_commands_text_check';") \
+            == 'CHECK ((octet_length(text) <= 32000))'
+        sql((root/'supabase/migrations/202612070001_remote_command_text.sql').read_text())
+        assert sql("select pg_get_constraintdef(oid) from pg_constraint where conname = 'remote_commands_text_check';") \
+            == 'CHECK ((octet_length(text) <= 1000000))'
         assert sql("""select public.valid_remote_options('{"model":"m","role":"reader","addOns":["mail","userChrome"]}'),
             public.valid_remote_options('{"model":"m","access":null,"role":null,"addOns":null}'),
             public.valid_remote_options('{"model":"m","role":""}'), public.valid_remote_options('{"model":"m","role":5}'),
