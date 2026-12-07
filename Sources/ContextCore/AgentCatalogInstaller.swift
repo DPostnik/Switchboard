@@ -49,8 +49,8 @@ public enum AgentInstallFailure: LocalizedError, Equatable, Sendable {
     public var errorDescription: String? {
         switch self {
         case .nodeNotFound:
-            L10n.text("Node.js не найден: нужен npm (/opt/homebrew/bin/npm или в PATH). Установи Node, например brew install node, и повтори.",
-                      "Node.js was not found: npm is needed (/opt/homebrew/bin/npm or on PATH). Install Node, for example brew install node, and try again.")
+            L10n.text("Node.js не найден: нужен npm (/opt/homebrew/bin/npm или в PATH). Установи LTS-версию Node, например brew install node@24 && brew link --overwrite --force node@24, и повтори.",
+                      "Node.js was not found: npm is needed (/opt/homebrew/bin/npm or on PATH). Install an LTS version of Node, for example brew install node@24 && brew link --overwrite --force node@24, and try again.")
         case .notInstallable(let name):
             L10n.text("\(name) нельзя установить на этот Mac из каталога.", "\(name) cannot be installed on this Mac from the catalog.")
         case .versionUnavailable(let version):
