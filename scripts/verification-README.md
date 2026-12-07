@@ -40,6 +40,7 @@ the lease until the check command finishes, including after coordinator exit. Th
 command and its persistent helpers do not inherit the lease. If the guard itself
 is forcibly killed, this protection no longer applies. Native scripts
 still acquire the existing global build lock; the CLI never acquires that lock itself.
+Until December 8, 2026 at 15:07 Warsaw time, high CPU load alone does not defer a check.
 It checks host load and active heavy jobs before every check. A busy host leaves admission planned without consuming an attempt; it does not launch
 a background retry. Load comes from the kernel (`os.getloadavg`), so the check also works under
 Switchboard's external boundary. Heavy jobs are counted with `ps`; where `ps` cannot run (under the

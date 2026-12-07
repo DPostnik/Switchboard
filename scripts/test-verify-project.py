@@ -152,9 +152,10 @@ class BoundaryTests(unittest.TestCase):
         from verification_queue import VerificationDeferred
         self.deferred = VerificationDeferred
 
-    def preflight(self, load, ps):
+    def preflight(self, load, ps, seconds_from_deadline=0):
         with patch.object(module.platform, 'system', return_value='Darwin'), \
              patch.object(module.os, 'getloadavg', return_value=(load, 0.0, 0.0)), \
+             patch.object(module.time, 'time', return_value=module.LOAD_PAUSE_END + seconds_from_deadline), \
              patch.object(module.os, 'cpu_count', return_value=8), \
              patch.object(module.subprocess, 'check_output', side_effect=ps) as check, \
              patch('sys.stderr') as stderr:
@@ -174,6 +175,10 @@ class BoundaryTests(unittest.TestCase):
 
     def test_busy_host_defers_with_or_without_ps(self):
         two = lambda argv, **kwargs: '1 python3 scripts/swift-task.py build\n2 /usr/bin/xcodebuild -scheme x\n'
+        self.preflight(9.5, lambda *args, **kwargs: '', seconds_from_deadline=-1)
+        self.preflight(9.5, PermissionError('ps'), seconds_from_deadline=-1)
+        with self.assertRaisesRegex(self.deferred, 'heavy jobs 2'):
+            self.preflight(9.5, two, seconds_from_deadline=-1)
         with self.assertRaisesRegex(self.deferred, 'heavy jobs 2'):
             self.preflight(1.0, two)
         with self.assertRaisesRegex(self.deferred, 'load 9.50, cores 8, heavy jobs not counted'):
