@@ -233,10 +233,11 @@ private struct ACPFixture {
 
     func request(_ descriptor: AgentDescriptor, prompt: String = "hello", session: AgentSessionReference? = nil,
                  permissions: AgentPermissionIntent? = nil, model: String = "",
-                 userChromeGrant: AgentUserChromeGrant? = nil) -> AgentExecutionRequest {
+                 userChromeGrant: AgentUserChromeGrant? = nil, chatDirectory: [String]? = nil) -> AgentExecutionRequest {
         .init(conversation: ConversationID(), session: session, kind: .interactive, prompt: prompt, projectPath: project.path,
               permissions: permissions ?? .workspaceWrite(root: project.path, network: false, approval: .ask),
-              model: .init(context: descriptor.context, model: model), route: .direct, userChromeGrant: userChromeGrant)
+              model: .init(context: descriptor.context, model: model), route: .direct,
+              chatDirectory: chatDirectory, userChromeGrant: userChromeGrant)
     }
 
     func driftNames() -> Set<String> { Set(drift.snapshot().map { "\($0.key.category.rawValue) \($0.key.name)" }) }
@@ -948,16 +949,18 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
 
     #expect(descriptor.capabilities.contains(.browserProfiles))
 
-    // 1. Developer under external boundary with My Chrome add-on: relayed commands in session/new, real commands in servers.json.
+    // 1. Developer under external boundary with My Chrome add-on and chat directory: relayed commands in session/new, real commands in servers.json.
     let project = Project(path: fixture.project.path)
     var developer = AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: project)
     RoleAddOn.userChrome.apply(to: &developer)
+    let chatDirArgs = ["/app/ChatDirectoryRuntime/server.py", "--chat", "chat-1", "--host-bundle", "/app/Switchboard.app"]
 
     let devSession = try await adapter.prepare(fixture.request(
-        descriptor, permissions: .profile(developer, root: fixture.project.path), userChromeGrant: validGrant)).value()
+        descriptor, permissions: .profile(developer, root: fixture.project.path),
+        userChromeGrant: validGrant, chatDirectory: chatDirArgs)).value()
     let devNew = try #require(fixture.received().first { $0["method"].string == "session/new" })
     let devServers = devNew["params"]["mcpServers"].array
-    #expect(devServers.map { $0["name"].string } == ["switchboard_browser", "switchboard_user_chrome"])
+    #expect(devServers.map { $0["name"].string } == ["switchboard_browser", "switchboard_chats", "switchboard_user_chrome"])
     for server in devServers {
         #expect(server["command"].string == "/usr/bin/python3")
         #expect(server["args"].array.contains { $0.string?.hasSuffix("SandboxRuntime/mcp_relay.py") == true })
@@ -966,6 +969,8 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     let specDoc = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: URL(fileURLWithPath: specPath)))
     #expect(specDoc["servers"]["switchboard_browser"]["command"].string == "/usr/bin/python3")
     #expect(specDoc["servers"]["switchboard_browser"]["args"].array.contains { $0.string?.hasSuffix("BrowserRuntime/server.py") == true })
+    #expect(specDoc["servers"]["switchboard_chats"]["command"].string == "/usr/bin/python3")
+    #expect(specDoc["servers"]["switchboard_chats"]["args"].array.map(\.string) == ["-I"] + chatDirArgs)
     #expect(specDoc["servers"]["switchboard_user_chrome"]["command"].string == "/usr/bin/python3")
     #expect(specDoc["servers"]["switchboard_user_chrome"]["args"].array.contains { $0.string?.hasSuffix("UserChromeRuntime/server.py") == true })
 
@@ -991,12 +996,13 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
 
     _ = try await adapter.submit(fixture.request(
         descriptor, prompt: "hello", session: opSession, permissions: .profile(operatorProfile, root: fixture.project.path),
-        userChromeGrant: validGrant)).value()
+        userChromeGrant: validGrant, chatDirectory: chatDirArgs)).value()
     try await waitFor { await events.completions().count == 2 }
     let opResume = try #require(fixture.received().last { $0["method"].string == "session/resume" })
     let opResumeServers = opResume["params"]["mcpServers"].array
-    #expect(opResumeServers.map { $0["name"].string } == ["switchboard_browser", "switchboard_user_chrome"])
-    #expect(opResumeServers[1]["args"].array.contains { $0.string?.hasSuffix("UserChromeRuntime/server.py") == true })
+    #expect(opResumeServers.map { $0["name"].string } == ["switchboard_browser", "switchboard_chats", "switchboard_user_chrome"])
+    #expect(opResumeServers[1]["args"].array.map(\.string) == ["-I"] + chatDirArgs)
+    #expect(opResumeServers[2]["args"].array.contains { $0.string?.hasSuffix("UserChromeRuntime/server.py") == true })
 
     // 4. Ledger classifies browser MCP tool calls as .browser.
     let browserCall = ACPTurn.ACPToolState(title: "switchboard_user_chrome_list", kind: "other", status: "in_progress", started: Date())

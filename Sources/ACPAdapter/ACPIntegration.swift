@@ -62,6 +62,7 @@ public actor ACPIntegration: AgentIntegration {
         let inboxFolder: String
         let browserAttached: Bool
         let userChromeGrant: AgentUserChromeGrant?
+        let chatDirectory: [String]?
     }
     private struct BoundaryWorker {
         let connection: ACPConnection
@@ -603,6 +604,11 @@ public actor ACPIntegration: AgentIntegration {
         return ExternalSandboxServer(command: "/usr/bin/python3", arguments: args)
     }
 
+    static func chatDirectoryServer(arguments: [String]?) -> ExternalSandboxServer? {
+        guard let arguments, !arguments.isEmpty else { return nil }
+        return ExternalSandboxServer(command: "/usr/bin/python3", arguments: ["-I"] + arguments)
+    }
+
     /// Encodes app-owned MCP servers for ACP `session/new`, `session/resume`, and `session/load`.
     /// Under the external boundary (`plan != nil`), writes the real commands to `servers.json` for `ExternalSandboxHost`
     /// and passes the `mcp_relay.py` commands into the sandboxed process.
@@ -623,16 +629,21 @@ public actor ACPIntegration: AgentIntegration {
     }
 
     private func sessionServers(permissions: AgentPermissionIntent, scheduled: Bool,
-                                browserGrant: BrowserProfileGrant?, userChromeGrant: AgentUserChromeGrant?) -> [String: ExternalSandboxServer] {
-        guard case .profile(let roleProfile, _) = permissions else { return [:] }
+                                browserGrant: BrowserProfileGrant?, userChromeGrant: AgentUserChromeGrant?,
+                                chatDirectory: [String]?) -> [String: ExternalSandboxServer] {
         var servers: [String: ExternalSandboxServer] = [:]
-        if let browser = Self.browserServer(resources: browserResources, root: browserRoot, permissions: roleProfile,
-                                            scheduled: scheduled, grant: browserGrant) {
-            servers[Self.browserServerName] = browser
+        if case .profile(let roleProfile, _) = permissions {
+            if let browser = Self.browserServer(resources: browserResources, root: browserRoot, permissions: roleProfile,
+                                                scheduled: scheduled, grant: browserGrant) {
+                servers[Self.browserServerName] = browser
+            }
+            if let chrome = Self.userChromeServer(enabled: userChromeEnabled, permissions: roleProfile, scheduled: scheduled,
+                                                  resources: resources, grant: userChromeGrant) {
+                servers[Self.userChromeServerName] = chrome
+            }
         }
-        if let chrome = Self.userChromeServer(enabled: userChromeEnabled, permissions: roleProfile, scheduled: scheduled,
-                                              resources: resources, grant: userChromeGrant) {
-            servers[Self.userChromeServerName] = chrome
+        if let chats = Self.chatDirectoryServer(arguments: chatDirectory) {
+            servers[ChatDirectory.serverName] = chats
         }
         return servers
     }
@@ -758,7 +769,7 @@ public actor ACPIntegration: AgentIntegration {
     /// Selects or replaces the connection serving `session` for `permissions`: keeps a warm worker when its compiled
     /// authority matches, replaces it on any settings or role change (invariant 10), and falls back to primary when ineligible.
     private func ensureTransport(for session: String, cwd: String, permissions: AgentPermissionIntent,
-                                 userChromeGrant: AgentUserChromeGrant?) async throws -> ACPConnection {
+                                 userChromeGrant: AgentUserChromeGrant?, chatDirectory: [String]?) async throws -> ACPConnection {
         guard let primary = transport else { throw ACPTransportError.notConnected }
         guard profile.supportsExternalBoundary, boundaryHelper != nil else { return primary }
         let existingFolder = workers[session]?.scope.inboxFolder
@@ -767,7 +778,8 @@ public actor ACPIntegration: AgentIntegration {
         if let launch = decision.launch, case .profile(let roleProfile, _) = permissions {
             let scope = BoundaryScope(project: cwd, permissions: roleProfile, authority: launch.plan.authority, inboxFolder: folder,
                                       browserAttached: browserResources != nil && roleProfile.effective.browser != .off,
-                                      userChromeGrant: userChromeEnabled && roleProfile.effective.browser == .appAndUserChrome ? userChromeGrant : nil)
+                                      userChromeGrant: userChromeEnabled && roleProfile.effective.browser == .appAndUserChrome ? userChromeGrant : nil,
+                                      chatDirectory: chatDirectory)
             if let current = workers[session], current.scope == scope, await current.connection.isRunning {
                 return current.connection
             }
@@ -807,7 +819,7 @@ public actor ACPIntegration: AgentIntegration {
                 let record = try load(session.nativeID)
                 guard record.cwd == request.projectPath else { return .rejected(.invalidInput) }
                 _ = try await ensureTransport(for: session.nativeID, cwd: record.cwd, permissions: request.permissions,
-                                              userChromeGrant: request.userChromeGrant)
+                                              userChromeGrant: request.userChromeGrant, chatDirectory: request.chatDirectory)
                 return .success(session)
             } catch { return .failed(.init(delivery: .notSent, diagnostic: error.localizedDescription)) }
         }
@@ -828,7 +840,8 @@ public actor ACPIntegration: AgentIntegration {
                 browserGrant = nil
             }
             let servers = sessionServers(permissions: request.permissions, scheduled: request.kind == .scheduled,
-                                         browserGrant: browserGrant, userChromeGrant: request.userChromeGrant)
+                                         browserGrant: browserGrant, userChromeGrant: request.userChromeGrant,
+                                         chatDirectory: request.chatDirectory)
             let target: ACPConnection
             if let launch = decision.launch {
                 let started = try await startBoundaryWorker(launch)
@@ -853,7 +866,8 @@ public actor ACPIntegration: AgentIntegration {
             if let startedWorker, let launch = decision.launch, let roleProfile {
                 let scope = BoundaryScope(project: request.projectPath, permissions: roleProfile, authority: launch.plan.authority, inboxFolder: folder,
                                           browserAttached: browserResources != nil && roleProfile.effective.browser != .off,
-                                          userChromeGrant: userChromeEnabled && roleProfile.effective.browser == .appAndUserChrome ? request.userChromeGrant : nil)
+                                          userChromeGrant: userChromeEnabled && roleProfile.effective.browser == .appAndUserChrome ? request.userChromeGrant : nil,
+                                          chatDirectory: request.chatDirectory)
                 bindWorker(startedWorker, session: record.id, scope: scope, plan: launch.plan, inbox: launch.settingsInbox)
                 if launch.settingsInbox != nil { SettingsProposalInbox.recordAuthor(folder: folder, session: record.id) }
                 noteFallback(nil, session: record.id)
@@ -904,14 +918,15 @@ public actor ACPIntegration: AgentIntegration {
                 records[id] = record; try store.save(record)
             }
             let active = try await ensureTransport(for: id, cwd: record.cwd, permissions: request.permissions,
-                                                   userChromeGrant: request.userChromeGrant)
+                                                   userChromeGrant: request.userChromeGrant, chatDirectory: request.chatDirectory)
             let roleProfile: AgentPermissionProfile? = if case .profile(let p, _) = request.permissions { p } else { nil }
             let profiles = BrowserProfileStore(root: browserRoot)
             let browserGrant: BrowserProfileGrant? = if browserResources != nil, roleProfile?.effective.browser != .off {
                 try profiles.prepare(session: reference(id), project: record.cwd)
             } else { nil }
             let servers = sessionServers(permissions: request.permissions, scheduled: request.kind == .scheduled,
-                                         browserGrant: browserGrant, userChromeGrant: request.userChromeGrant)
+                                         browserGrant: browserGrant, userChromeGrant: request.userChromeGrant,
+                                         chatDirectory: request.chatDirectory)
             if live.contains(id), sessionMCP[id] != servers { live.remove(id) }
             try await attach(id, cwd: record.cwd, transport: active, servers: servers, plan: workers[id]?.plan)
             if let browserGrant { try profiles.acknowledge(browserGrant, session: reference(id)) }

@@ -201,7 +201,7 @@ enum AgentIntegrationFactory {
     /// stay untouched. Listed in pickers only when the app's own install exists (Settings → Accounts → Install Antigravity).
     static let antigravityProfile = AgentProfile(
         connection: AntigravityProfile.connection, engine: JobEngine(rawValue: "antigravity"), name: "Antigravity", productName: "Antigravity",
-        traits: [.sharedEngine, .sessionModels],
+        traits: [.sharedEngine, .sessionModels, .chatDirectory],
         accountLine: { state in
             if !state.installed { return L10n.text("Antigravity · не установлен", "Antigravity · not installed") }
             if state.connecting { return L10n.text("Antigravity · подключение…", "Antigravity · connecting…") }

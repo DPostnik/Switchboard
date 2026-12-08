@@ -250,7 +250,7 @@ private let thirdProfile = AgentProfile(
     #expect(model.agentIDs == [.originalCodex, .appClaude, antigravity, gemini])
     #expect(model.agentIDs == AgentIntegrationFactory.profiles.map(\.connection))
     #expect(model.agentName(.originalCodex) == "Codex" && model.agentName(.appClaude) == "Claude" && model.agentName(gemini) == "Gemini")
-    #expect(model.agentName(antigravity) == "Antigravity" && model.traits(antigravity) == [.sharedEngine, .sessionModels])
+    #expect(model.agentName(antigravity) == "Antigravity" && model.traits(antigravity) == [.sharedEngine, .sessionModels, .chatDirectory])
     #expect(model.traits(gemini) == [.sharedEngine, .sessionModels] && model.profile(gemini)?.productName == "Gemini CLI")
     #expect(model.profile(gemini)?.systemImage != nil && model.profile(gemini)?.remoteAgent == nil && model.profile(gemini)?.restartRequester == nil)
     #expect(model.connection(for: .codex) == .originalCodex && model.connection(for: .claude) == .appClaude)
