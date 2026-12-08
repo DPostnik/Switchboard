@@ -2,7 +2,7 @@
 """Nightly upstream compatibility check for the agent CLIs; called at the end of scripts/nightly-tests.sh.
 
 Cheap by design (user requirement): nothing runs on battery; installed versions cost one `--version` each;
-the latest published version is one `npm view <package> version` per agent, at most once per 24 h; the live
+the latest published version is one `npm view <package> version` (or one release manifest request) per agent, at most once per 24 h; the live
 no-inference tests run only for an installed version that is neither verified nor checked before. No model
 inference. New stable Codex packages are staged separately and promoted only after all candidate scenarios pass.
 
@@ -22,6 +22,7 @@ import runpy
 import subprocess
 import sys
 import tempfile
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -51,7 +52,13 @@ def gemini_candidates():
             '/opt/homebrew/bin/gemini', '/usr/local/bin/gemini'] + path
 
 
-# One entry per agent.
+def antigravity_candidates():
+    # AntigravityProfile.candidates: only the app's own install (one version folder at a time).
+    return sorted(str(p) for p in (HOME / 'Library/Application Support/Switchboard/agents/antigravity-cli').glob('*/antigravity'))
+
+
+# One entry per agent. `npm` names the package whose published version is compared; `manifest` is a release manifest
+# URL instead. An agent without `live` has no live test: its unverified versions are reported as "live tests not run".
 AGENTS = {
     'codex': {'candidates': codex_candidates, 'version': re.compile(r'^codex-cli (\S+)$'), 'npm': '@openai/codex',
               'live': ('SWITCHBOARD_CODEX_COMPATIBILITY_LIVE', 'CodexCompatibilityTests')},
@@ -61,6 +68,10 @@ AGENTS = {
     # auth-required session/new, no sign-in and no prompt.
     'gemini': {'candidates': gemini_candidates, 'version': re.compile(r'^(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)$'), 'npm': '@google/gemini-cli',
                'live': ('SWITCHBOARD_GEMINI_COMPATIBILITY_LIVE', 'ACPIntegrationTests')},
+    # The app installs one pinned build and turns self-update off, so this entry mostly reports a newer release. The
+    # manifest is the one Google's install script reads (antigravity.google/cli/install.sh).
+    'antigravity': {'candidates': antigravity_candidates, 'version': re.compile(r'^(\d+\.\d+\.\d+)$'),
+                    'manifest': 'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/darwin_arm64.json'},
 }
 
 
@@ -71,8 +82,10 @@ def verified_versions(root):
     listed = re.search(r'static let supportedVersions = \[([^\]]*)\]', codex)[1]
     versions = re.findall(r'"([^"]+)"', listed) + ([current] if 'currentVersion' in listed else [])
     claude = re.search(r'static let pinnedVersion = "([^"]+)"', (root / 'Sources/ClaudeAdapter/ClaudeModels.swift').read_text())[1]
-    gemini = re.search(r'static let verifiedVersions = \[([^\]]*)\]', (root / 'Sources/ACPAdapter/GeminiProfile.swift').read_text())[1]
-    return {'codex': sorted(set(versions)), 'claude': [claude], 'gemini': sorted(set(re.findall(r'"([^"]+)"', gemini)))}
+    def acp(name):
+        listed = re.search(r'static let verifiedVersions = \[([^\]]*)\]', (root / f'Sources/ACPAdapter/{name}Profile.swift').read_text())[1]
+        return sorted(set(re.findall(r'"([^"]+)"', listed)))
+    return {'codex': sorted(set(versions)), 'claude': [claude], 'gemini': acp('Gemini'), 'antigravity': acp('Antigravity')}
 
 
 def branch(version):
@@ -102,7 +115,8 @@ def installed(agent, timeout=20):
     with tempfile.TemporaryDirectory(prefix='compat-') as temp:
         # A throwaway profile: `--version` must not touch the user's or the app's CLI state.
         env = {k: v for k, v in os.environ.items() if k in ('PATH', 'HOME', 'USER', 'LANG', 'TMPDIR')}
-        env.update(CODEX_HOME=temp, CLAUDE_CONFIG_DIR=temp, DISABLE_AUTOUPDATER='1', GEMINI_CLI_HOME=temp, GEMINI_CLI_NO_RELAUNCH='true')
+        env.update(CODEX_HOME=temp, CLAUDE_CONFIG_DIR=temp, DISABLE_AUTOUPDATER='1', GEMINI_CLI_HOME=temp, GEMINI_CLI_NO_RELAUNCH='true',
+                   AGY_CLI_DISABLE_AUTO_UPDATE='true')
         try:
             out = subprocess.run([binary, '--version'], capture_output=True, text=True, timeout=timeout, env=env, cwd=temp).stdout.strip()
         except (OSError, subprocess.SubprocessError):
@@ -111,7 +125,15 @@ def installed(agent, timeout=20):
     return match[1] if match else None
 
 
-def published(package, timeout=20):
+def published(spec, timeout=20):
+    if 'manifest' in spec:
+        try:
+            with urllib.request.urlopen(spec['manifest'], timeout=timeout) as response:
+                out = json.loads(response.read(65536)).get('version')
+        except (OSError, ValueError, AttributeError):
+            return None
+        return out if isinstance(out, str) and VERSION.match(out) else None
+    package = spec['npm']
     with tempfile.TemporaryDirectory(prefix='compat-npm-') as temp:
         try:
             out = subprocess.run(['npm', 'view', package, 'version'], capture_output=True, text=True, timeout=timeout, cwd=temp).stdout.strip()
@@ -129,6 +151,8 @@ def on_ac_power():
 
 
 def run_live(agent, worktree, timeout=900):
+    if 'live' not in AGENTS[agent]:
+        return None
     variable, test = AGENTS[agent]['live']
     env = dict(os.environ, **{variable: '1'})
     if agent in ('gemini', 'codex') and executable(agent):
@@ -149,8 +173,9 @@ def evaluate(state, verified, versions, latest, live, now):
         part = f'{agent} {version or "not installed"} {policy if version else ""}'.strip()
         if version and policy != 'verified':
             record = checked.setdefault(agent, {}).get(version)
-            if record is None and live is not None:
-                record = {'result': live(agent, version), 'policy': policy, 'at': now.isoformat(timespec='seconds')}
+            result = live(agent, version) if record is None and live is not None else None
+            if result:
+                record = {'result': result, 'policy': policy, 'at': now.isoformat(timespec='seconds')}
                 checked[agent][version] = record
             if record:
                 part += f', live tests {record["result"]}'
@@ -220,7 +245,7 @@ def main():
         state = {}
     last = state.get('npmCheckedAt')
     if args.force_npm or not last or now - dt.datetime.fromisoformat(last) >= NPM_INTERVAL:
-        state['latest'] = {agent: published(spec['npm']) for agent, spec in AGENTS.items()}
+        state['latest'] = {agent: published(spec) for agent, spec in AGENTS.items()}
         state['npmCheckedAt'] = now.isoformat(timespec='seconds')
     versions = {agent: installed(agent) for agent in AGENTS}
     live = None if args.no_live else (lambda agent, version: run_live(agent, args.worktree))

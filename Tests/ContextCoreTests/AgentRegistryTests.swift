@@ -390,7 +390,7 @@ private actor CountingAgent: AgentIntegration {
 
 private final class Flag: @unchecked Sendable { var value = false }
 
-@Test @MainActor func geminiIsListedInSettingsButStartsNothingWithoutItsCLI() async throws {
+@Test @MainActor func geminiStaysRegisteredButStartsNothingWithoutItsCLI() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("registry-" + UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -406,8 +406,15 @@ private final class Flag: @unchecked Sendable { var value = false }
                           capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
                           pluginDirectory: root.appendingPathComponent("plugins"), summaryResources: nil,
                           summaryHome: root.appendingPathComponent("codex"), jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
-    // Registered (Settings lists it and stored chats keep routing to it) but not selectable, and nothing starts.
+    // Registered (stored chats keep routing to it) but not selectable, and nothing starts.
     #expect(model.agentIDs.contains(gemini) && !model.selectableAgentIDs.contains(gemini) && !model.agentState(gemini).installed)
+    // A legacy agent nobody uses has no Settings section; a stored chat of it brings the section (and its install row) back.
+    #expect(profile.legacy && !model.accountAgentIDs.contains(gemini))
+    #expect(model.accountAgentIDs == model.agentIDs.filter { $0 != gemini })
+    let stored = Chat(session: AgentSessionReference(connection: gemini, nativeID: "legacy-session"), projectID: UUID(), title: "Old", model: "")
+    model.state.chats = [stored]
+    #expect(model.accountAgentIDs.contains(gemini))
+    model.state.chats = []
     #expect(copy.missing() == L10n.text("Gemini CLI не установлен", "Gemini CLI not installed"))
     #expect(copy.hint().contains("gemini-cli") && profile.accountLine(model.agentState(gemini)).contains("Gemini"))
     model.state.defaultConnection = gemini
@@ -421,7 +428,7 @@ private final class Flag: @unchecked Sendable { var value = false }
     // Once the CLI appears, a check lists it and a connect starts it.
     installed.value = true
     model.refreshInstallations()
-    #expect(model.selectableAgentIDs.contains(gemini) && model.currentAgent == gemini)
+    #expect(model.selectableAgentIDs.contains(gemini) && model.currentAgent == gemini && model.accountAgentIDs.contains(gemini))
     await model.connect(gemini)
     #expect(await counting.connects == 1)
     await model.shutdown()

@@ -176,8 +176,9 @@ enum AgentIntegrationFactory {
                                             description: "Google's official CLI for Gemini",
                                             distribution: .init(npx: .init(package: "@google/gemini-cli", version: GeminiProfile.verifiedVersions.last, args: ["--acp"]))),
                 checkEnvironment: GeminiProfile.installCheckEnvironment)),
-        // Scheduled runs on Gemini are not verified yet: every unattended prompt would be refused.
-        systemImage: "sparkles", scheduledJobs: false)
+        // Scheduled runs on Gemini are not verified yet: every unattended prompt would be refused. Legacy: Google
+        // replaces Gemini CLI with Antigravity (geminicli.com, 2026-12-08).
+        systemImage: "sparkles", scheduledJobs: false, legacy: true)
 
     /// Google Antigravity CLI over ACP: one `antigravity acp` process serves every Antigravity chat on the Google AI
     /// subscription of the signed-in account. Listed in the pickers only when the app's own install exists (Settings →
@@ -193,9 +194,7 @@ enum AgentIntegrationFactory {
         },
         accountLabel: { $0.authenticated ? L10n.text("Google · вход выполнен", "Google · signed in") : L10n.text("Вход не выполнен", "Not signed in") },
         signInPrompt: { L10n.text("Войди в Antigravity через аккаунт Google в настройках.", "Sign in to Antigravity with your Google account in settings.") },
-        noLimitsNotice: {
-            L10n.text("Antigravity не сообщает лимиты через ACP.", "Antigravity reports no usage limits over ACP.")
-        },
+        noLimitsNotice: nil,
         browserImportTool: "browser_import_session", remoteAgent: nil, restartRequester: nil, routineCapabilities: nil,
         accountCopy: AgentAccountCopy(section: { L10n.text("Google Antigravity", "Google Antigravity") },
                                       signIn: { L10n.text("Войти через Google", "Sign in with Google") },
@@ -204,8 +203,8 @@ enum AgentIntegrationFactory {
             L10n.text("Модели Gemini по подписке Google AI Pro или Ultra. Вход выполняет сам Antigravity: он открывает страницу Google в браузере и ждёт до 10 минут. Вход хранится в общем профиле Antigravity на этом Mac (~/.gemini и Связка ключей), тот же профиль использует agy в терминале. Чаты работают только с ролью «Разработчик»: Antigravity запускается вне внешней границы Switchboard и сам спрашивает о правках и командах.",
                       "Gemini models on a Google AI Pro or Ultra subscription. Antigravity runs the sign-in itself: it opens a Google page in your browser and waits up to 10 minutes. The sign-in is kept in this Mac's shared Antigravity profile (~/.gemini and the Keychain), the one agy in a terminal uses. Chats run only with the Developer role: Antigravity starts outside Switchboard's external boundary and asks about edits and commands itself.")
         }, limitsScope: {
-            L10n.text("Лимиты Antigravity принадлежат подписке Google AI и через ACP не сообщаются.",
-                      "Antigravity limits belong to your Google AI subscription and are not reported over ACP.")
+            L10n.text("Лимиты подписки Google AI: у каждой группы моделей окно 5 часов и неделя. В Switchboard доступны модели Gemini; группу Claude и GPT Antigravity показывает, но сторонним клиентам эти модели не выдаёт.",
+                      "Google AI subscription limits: each model group has a 5-hour and a weekly window. Switchboard gets the Gemini models; Antigravity lists the Claude and GPT group but does not offer those models to third-party clients.")
         }, limitsSignIn: {
             L10n.text("Войди в Antigravity в настройках приложения.", "Sign in to Antigravity in the app’s settings.")
         }, handoffSignIn: {

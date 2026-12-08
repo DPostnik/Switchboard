@@ -157,7 +157,8 @@ private struct ACPFixture {
     let profile: ACPLaunchProfile
 
     init(_ config: [String: Any] = [:], cancelGrace: Duration = .seconds(30), connection: AgentConnectionID? = nil,
-         supportsPermissions: @escaping @Sendable (AgentPermissionProfile) -> Bool = { _ in true }) throws {
+         supportsPermissions: @escaping @Sendable (AgentPermissionProfile) -> Bool = { _ in true },
+         limits: (@Sendable (URL, [String: String], URL) async throws -> AccountLimits)? = nil) throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("acp-" + UUID().uuidString)
         home = root.appendingPathComponent("home"); project = root.appendingPathComponent("project")
         executable = root.appendingPathComponent("fake-acp")
@@ -173,7 +174,7 @@ private struct ACPFixture {
             environment: { home, _, inherited in
                 var result = inherited.filter { !$0.key.hasPrefix("ACP_") }; result["ACP_FIXTURE_HOME"] = home.path; return result
             },
-            verifiedVersions: ["1.0.0"], signInMethod: "login", supportsPermissions: supportsPermissions,
+            verifiedVersions: ["1.0.0"], signInMethod: "login", supportsPermissions: supportsPermissions, limits: limits,
             replaySettle: .milliseconds(100), cancelGrace: cancelGrace,
             startupTimeout: .seconds(20), sessionTimeout: .seconds(20), signInTimeout: .seconds(20))
     }
@@ -581,6 +582,51 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
         #expect(!FileManager.default.fileExists(atPath: cache.path))
     }
     await adapter.disconnect()
+}
+
+@Test func acpLimitsComeFromTheProfilesOwnCommandOrAreUnsupported() async throws {
+    let plain = try ACPFixture()
+    defer { try? FileManager.default.removeItem(at: plain.root) }
+    let (first, _, firstReader, firstDescriptor) = try await plain.start()
+    defer { firstReader.cancel() }
+    guard case .rejected(.unsupported(.accountLimits)) = await first.limits() else { Issue.record("limits without a reader"); return }
+    #expect(!firstDescriptor.capabilities.contains(.accountLimits))
+    await first.disconnect()
+
+    // The reader gets the running executable, the agent's own environment and its home.
+    let fixture = try ACPFixture(limits: { executable, environment, home in
+        guard environment["ACP_FIXTURE_HOME"] == home.path, executable.lastPathComponent == "fake-acp" else { throw ClientFailure("wrong launch") }
+        return AccountLimits(buckets: [.init(id: "group", name: "Group", windows: [.init(id: "5h", remainingPercent: 40, durationMinutes: 300, resetsAt: nil)])],
+                             ordinaryUsageAllowed: nil, fetchedAt: Date())
+    })
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let (adapter, _, reader, descriptor) = try await fixture.start()
+    defer { reader.cancel() }
+    #expect(descriptor.capabilities.contains(.accountLimits))
+    #expect(try await adapter.limits().value().buckets.first?.windows.first?.remainingPercent == 40)
+    await adapter.disconnect()
+    guard case .unavailable = await adapter.limits() else { Issue.record("limits after disconnect"); return }
+}
+
+@Test func antigravityLimitsAreReadFromTheUsageCommandOutput() throws {
+    // `antigravity usage --json` of a signed-in 1.5.26 (2026-12-08), descriptions shortened; a warning line may precede it.
+    let output = #"""
+    warning: something on standard error
+    {"conversation_id":"","status":"SUCCESS","response":"Gemini Models\tWeekly Limit Remaining\t100%","command":{"name":"usage","data":{"description":"Within each group, models share a weekly limit and a 5-hour limit.","groups":[{"name":"Gemini Models","description":"Models within this group: Gemini 4 Neon","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.9990991950035095,"reset_time":"2026-12-15T08:19:31Z"},{"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.4263967204093933,"reset_time":"2026-12-08T13:19:31Z"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"},{"id":"3p-5h","name":"Five Hour Limit Remaining","window":"later","remaining_fraction":0,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}
+    """#
+    let now = try #require(ISO8601DateFormatter().date(from: "2026-12-08T08:25:00Z"))
+    let limits = try AntigravityProfile.limits(from: output, now: now)
+    #expect(limits.buckets.map(\.name) == ["Gemini Models", "Claude and GPT models"] && limits.fetchedAt == now)
+    let gemini = limits.buckets[0].windows, other = limits.buckets[1].windows
+    #expect(gemini.map(\.id) == ["gemini-weekly", "gemini-5h"] && gemini.map(\.remainingPercent) == [100, 43])
+    #expect(gemini.map(\.durationMinutes) == [10080, 300])
+    #expect(gemini[1].resetsAt == ISO8601DateFormatter().date(from: "2026-12-08T13:19:31Z"))
+    // A group never used reports the epoch as its reset time: no reset is shown. An unknown window keeps no duration.
+    #expect(other.map(\.resetsAt) == [nil, nil] && other.map(\.remainingPercent) == [100, 0] && other.map(\.durationMinutes) == [10080, nil])
+    // Signed out, an error or anything that is not the expected line: no limits, never an empty success.
+    for bad in ["", "Authentication required", #"{"status":"ERROR","response":"sign in"}"#, #"{"status":"SUCCESS","command":{"name":"usage"}}"#] {
+        #expect(throws: ClientFailure.self) { try AntigravityProfile.limits(from: bad, now: now) }
+    }
 }
 
 @Test func acpLineBufferCapsOneMessage() throws {

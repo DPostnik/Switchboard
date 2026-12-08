@@ -103,6 +103,8 @@ struct AgentProfile: Sendable {
     var brandMark: AgentBrandMark? = nil
     /// The agent runs scheduled jobs (as chats of its connection). Off keeps it out of the job editor and the scheduler.
     var scheduledJobs = true
+    /// A superseded agent: Settings lists it only while its CLI is installed or a chat of it exists.
+    var legacy = false
     /// Discovered models to show first in the composer, with remaining models in a submenu.
     var featuredComposerModels: [String] = []
     /// Composer labels keyed by the provider's model ID.

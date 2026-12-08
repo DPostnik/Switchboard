@@ -375,6 +375,12 @@ private struct ChatRunState: Equatable {
     var anyAgentConnecting: Bool { agentStates.values.contains { $0.connecting } }
     /// Agents new chats, jobs and limits may pick: every registered one whose CLI is present.
     var selectableAgentIDs: [AgentConnectionID] { agentIDs.filter { agentState($0).installed } }
+    /// Agents with a section in Settings → Accounts: all but a legacy one nobody uses (no CLI and no chat of it).
+    var accountAgentIDs: [AgentConnectionID] {
+        agentIDs.filter { id in
+            profile(id)?.legacy != true || agentState(id).installed || state.chats.contains { $0.nativeSession?.connection == id }
+        }
+    }
     /// Looks for the CLIs the user installs (file checks only); a found or removed CLI updates its agent.
     func refreshInstallations() {
         for id in agentIDs {

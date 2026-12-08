@@ -444,19 +444,20 @@ public actor AgentCatalogInstaller {
 }
 
 /// Runs a short-lived tool with a deadline, its output in a file (no pipe a surviving child could hold open).
-enum AgentCatalogProcess {
-    enum Failure: Error { case launch(String), timedOut }
-    struct Result {
-        let status: Int32
-        let output: String
+public enum AgentCatalogProcess {
+    public enum Failure: Error { case launch(String), timedOut }
+    public struct Result: Sendable {
+        public let status: Int32
+        /// Standard output and standard error together, the last 256 KiB.
+        public let output: String
         /// The last lines, for error messages.
         var tail: String {
             output.split(whereSeparator: \.isNewline).suffix(4).joined(separator: " ").trimmingCharacters(in: .whitespaces).prefix(400).description
         }
     }
 
-    static func run(_ executable: URL, _ arguments: [String], environment: [String: String], directory: URL,
-                    timeout: TimeInterval, scratch: URL) async throws -> Result {
+    public static func run(_ executable: URL, _ arguments: [String], environment: [String: String], directory: URL,
+                           timeout: TimeInterval, scratch: URL) async throws -> Result {
         let log = scratch.appendingPathComponent(".log-\(UUID().uuidString)")
         guard FileManager.default.createFile(atPath: log.path, contents: nil), let handle = try? FileHandle(forWritingTo: log) else {
             throw Failure.launch(log.path)

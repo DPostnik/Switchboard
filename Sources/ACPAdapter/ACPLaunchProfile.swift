@@ -24,6 +24,9 @@ public struct ACPLaunchProfile: Sendable {
     /// Whether the agent can run a turn under this role profile. A restriction the adapter can only hope the agent
     /// honours (no network, a confined shell) is refused here instead of being promised.
     public let supportsPermissions: @Sendable (AgentPermissionProfile) -> Bool
+    /// Reads the account's usage limits outside ACP (the protocol has none), with the agent's own executable, environment
+    /// and home; nil for an agent that reports no limits. One run per request, never a model call.
+    public let limits: (@Sendable (_ executable: URL, _ environment: [String: String], _ home: URL) async throws -> AccountLimits)?
     /// After `session/load`, updates for the session are dropped until it stays quiet this long (history replay).
     public let replaySettle: Duration
     /// How long a cancelled turn may take to answer before the process is stopped and the turn reported as uncertain.
@@ -38,11 +41,13 @@ public struct ACPLaunchProfile: Sendable {
                 prepareHome: @escaping @Sendable (URL) throws -> Void = ACPLaunchProfile.createHome,
                 verifiedVersions: [String], signInMethod: String? = nil,
                 supportsPermissions: @escaping @Sendable (AgentPermissionProfile) -> Bool = { _ in true },
+                limits: (@Sendable (URL, [String: String], URL) async throws -> AccountLimits)? = nil,
                 replaySettle: Duration = .milliseconds(300), cancelGrace: Duration = .seconds(30),
                 startupTimeout: Duration = .seconds(60), sessionTimeout: Duration = .seconds(120), signInTimeout: Duration = .seconds(600)) {
         self.agent = agent; self.connection = connection; self.productName = productName; self.arguments = arguments
         self.candidates = candidates; self.environment = environment; self.prepareHome = prepareHome
         self.verifiedVersions = verifiedVersions; self.signInMethod = signInMethod; self.supportsPermissions = supportsPermissions
+        self.limits = limits
         self.replaySettle = replaySettle; self.cancelGrace = cancelGrace
         self.startupTimeout = startupTimeout; self.sessionTimeout = sessionTimeout; self.signInTimeout = signInTimeout
     }

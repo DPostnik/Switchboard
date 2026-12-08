@@ -1959,7 +1959,7 @@ struct SettingsView: View {
 
     private var accountsSettings: some View {
         Form {
-            ForEach(model.agentIDs, id: \.self) { id in accountSection(id) }
+            ForEach(model.accountAgentIDs, id: \.self) { id in accountSection(id) }
             AgentCatalogSection(catalog: model.agentCatalog,
                                 linkedIDs: Set(model.agentIDs.compactMap { model.profile($0)?.installation?.catalog?.id }))
             if let catalog = model.modelCatalog(model.firstAgent(with: .catalogModels)) {

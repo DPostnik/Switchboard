@@ -12,7 +12,7 @@ compat = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(compat)
 
 NOW = datetime.datetime(2026, 11, 2, 3, 40, tzinfo=datetime.timezone.utc)
-VERIFIED = {'codex': ['0.158.0-alpha.2.1', '0.159.0', '0.160.0'], 'claude': ['2.1.292'], 'gemini': ['0.66.0']}
+VERIFIED = {'codex': ['0.158.0-alpha.2.1', '0.159.0', '0.160.0'], 'claude': ['2.1.292'], 'gemini': ['0.66.0'], 'antigravity': ['1.5.26']}
 
 
 class CompatCheckTests(unittest.TestCase):
@@ -65,6 +65,16 @@ class CompatCheckTests(unittest.TestCase):
         self.assertIn('0.160.0', verified['codex'])
         self.assertEqual(len(verified['claude']), 1)
         self.assertEqual(verified['gemini'], ['0.66.0'])
+        self.assertEqual(verified['antigravity'], ['1.5.26'])
+
+    def test_an_agent_without_a_live_test_is_reported_as_not_run_never_as_passed(self):
+        self.assertEqual(compat.AGENTS['antigravity']['version'].match('1.5.26')[1], '1.5.26')
+        self.assertIsNone(compat.run_live('antigravity', compat.ROOT))
+        versions, latest = {'antigravity': '1.5.27'}, {'antigravity': '1.6.0'}
+        line, findings, state = compat.evaluate({}, VERIFIED, versions, latest, lambda a, v: compat.run_live(a, compat.ROOT), NOW)
+        self.assertIn('antigravity 1.5.27 same-minor, live tests not run, latest 1.6.0 (unsupported)', line)
+        self.assertEqual(state['checked'].get('antigravity', {}), {})
+        self.assertEqual([k for k, _ in findings], ['antigravity:published:1.6'])
 
     def test_gemini_versions_follow_the_same_policy(self):
         self.assertEqual(compat.classify('0.66.3', VERIFIED['gemini']), 'same-minor')

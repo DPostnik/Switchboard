@@ -66,6 +66,35 @@ public enum AntigravityProfile {
         return role.shell == .on && role.network
     }
 
+    /// `antigravity usage --json`, checked signed in on 1.5.26 (2026-12-08): one JSON line with `status` and
+    /// `command.data.groups[]` (`name`, `buckets[]` with `id`, `window` "weekly" or "5h", `remaining_fraction` 0...1 and
+    /// `reset_time` in ISO 8601, the epoch for a group never used). The command makes no model call.
+    static func readLimits(executable: URL, environment: [String: String], home: URL) async throws -> AccountLimits {
+        let result = try await AgentCatalogProcess.run(executable, ["usage", "--json"], environment: environment, directory: home,
+                                                       timeout: 30, scratch: home)
+        return try limits(from: result.output, now: Date())
+    }
+
+    static func limits(from output: String, now: Date) throws -> AccountLimits {
+        guard let line = output.split(whereSeparator: \.isNewline).first(where: { $0.hasPrefix("{") }),
+              let root = try? JSONDecoder().decode(JSONValue.self, from: Data(line.utf8)),
+              root["status"].string == "SUCCESS", case .array(let groups) = root["command"]["data"]["groups"] else {
+            throw ClientFailure(L10n.text("Antigravity не сообщил лимиты.", "Antigravity reported no limits."))
+        }
+        let dates = ISO8601DateFormatter()
+        let buckets = groups.compactMap { group -> LimitBucket? in
+            guard let name = group["name"].string, case .array(let entries) = group["buckets"] else { return nil }
+            let windows = entries.compactMap { entry -> LimitWindow? in
+                guard let id = entry["id"].string, case .number(let fraction) = entry["remaining_fraction"], fraction.isFinite else { return nil }
+                let minutes: Int? = switch entry["window"].string { case "5h": 5 * 60; case "weekly": 7 * 24 * 60; default: nil }
+                let reset = entry["reset_time"].string.flatMap { dates.date(from: $0) }.flatMap { $0 > now ? $0 : nil }
+                return LimitWindow(id: id, remainingPercent: min(100, max(0, Int((fraction * 100).rounded()))), durationMinutes: minutes, resetsAt: reset)
+            }
+            return LimitBucket(id: name, name: name, windows: windows)
+        }
+        return AccountLimits(buckets: buckets, ordinaryUsageAllowed: nil, fetchedAt: now)
+    }
+
     /// The app's own install only: a failed or missing install never falls back to another `agy` on this Mac.
     static func candidates(home: URL) -> [String] {
         [AgentCatalogInstaller.installedCommand(id: catalogID, directory: GeminiProfile.catalogDirectory(home: home))?.path].compactMap { $0 }
@@ -75,5 +104,6 @@ public enum AntigravityProfile {
         agent: agent, connection: connection, productName: "Antigravity", arguments: arguments,
         candidates: { home, _ in candidates(home: home) },
         environment: { _, executable, inherited in environment(executable: executable, inherited: inherited) },
-        verifiedVersions: verifiedVersions, signInMethod: signInMethod, supportsPermissions: supports)
+        verifiedVersions: verifiedVersions, signInMethod: signInMethod, supportsPermissions: supports,
+        limits: { try await readLimits(executable: $0, environment: $1, home: $2) })
 }

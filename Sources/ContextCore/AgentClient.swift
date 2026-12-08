@@ -12,7 +12,7 @@ public struct AgentOperationFailure: LocalizedError, Sendable {
         case .incompatibleContract: return L10n.text("Версия движка не поддерживается этим адаптером. Подключение остановлено.", "This adapter does not support the engine version. Connection stopped.")
         case .staleContext: return L10n.text("Аккаунт или подключение изменились. Действие не повторено.", "The account or connection changed. The action was not retried.")
         case .routeUnavailable: return L10n.text("Выбранный маршрут недоступен", "The selected route is unavailable")
-        case .unsupportedPermissions: return L10n.text("Движок не поддерживает запрошенные ограничения", "The engine does not support the requested restrictions")
+        case .unsupportedPermissions: return L10n.text("Агент не работает с ролью этого чата. Выбери другую роль; запрос не отправлен.", "This agent does not run with this chat's role. Choose another role; nothing was sent.")
         case .unsupported: return L10n.text("Движок не поддерживает это действие", "The engine does not support this operation")
         case .wrongConnection: return L10n.text("Этот разговор принадлежит другому подключению", "This conversation belongs to a different connection")
         case .unknownRequest, .invalidResponse, .invalidInput: return L10n.text("Запрос устарел или недопустим. Действие не повторено.", "The request is stale or invalid. The action was not retried.")

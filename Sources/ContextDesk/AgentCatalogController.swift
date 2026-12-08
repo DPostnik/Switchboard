@@ -149,7 +149,7 @@ struct AgentCatalogInstallRows: View {
                 .disabled(operation != nil || model.anyBusy)
         }
         if let record {
-            LabeledContent(L10n.text("Из каталога агентов", "From the agent catalog"), value: record.version)
+            LabeledContent(L10n.text("Установлено приложением", "Installed by Switchboard"), value: record.version)
             if record.checksum == .unverified {
                 Text(L10n.text("Контрольная сумма архива не указана в каталоге.", "The catalog gives no checksum for this archive."))
                     .font(.ui(.caption)).foregroundStyle(.secondary)
@@ -171,7 +171,7 @@ struct AgentCatalogInstallRows: View {
         if let operation {
             HStack(spacing: 6) {
                 ProgressView().controlSize(.small)
-                Text(operation == .installing ? L10n.text("Установка… (npm может работать несколько минут)", "Installing… (npm may take a few minutes)")
+                Text(operation == .installing ? L10n.text("Установка… (может занять несколько минут)", "Installing… (may take a few minutes)")
                      : L10n.text("Удаление…", "Removing…")).font(.ui(.caption)).foregroundStyle(.secondary)
             }
         } else if let message = catalog.messages[link.id] {

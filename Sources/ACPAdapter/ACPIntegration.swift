@@ -27,6 +27,8 @@ public actor ACPIntegration: AgentIntegration {
     private var reader: Task<Void, Never>?
     private var context: AgentContext
     private var home: URL?
+    /// The running agent's executable, for the profile's own commands beside ACP (usage limits).
+    private var executable: URL?
     private var engine: AgentEngineVersion?
     private var capabilities = ACPAgentCapabilities()
     private var authMethods: [ACPAuthMethod] = []
@@ -82,9 +84,10 @@ public actor ACPIntegration: AgentIntegration {
         await disconnect()
         let home = configuration.home
         let connection = ACPConnection()
+        let executable: URL
         do {
             try profile.prepareHome(home)
-            let executable = try configuration.executable ?? profile.executable(home: home)
+            executable = try configuration.executable ?? profile.executable(home: home)
             let environment = profile.environment(home, executable, ProcessInfo.processInfo.environment)
             try await connection.start(executable: executable, arguments: profile.arguments, environment: environment, directory: home)
         } catch { await connection.stop(); return .failed(.init(delivery: .notSent, diagnostic: error.localizedDescription)) }
@@ -110,7 +113,7 @@ public actor ACPIntegration: AgentIntegration {
             await stop(connection); return .rejected(.incompatibleContract)
         }
         if !engine.verified { drift.noteUnverified(profile.agent, version: engine.version) }
-        self.home = home; self.engine = engine
+        self.home = home; self.engine = engine; self.executable = executable
         capabilities = response.agentCapabilities; authMethods = response.authMethods
         authenticated = ACPAccountState.load(home: home)?.authenticated ?? false
         context = AgentContext(connection: profile.connection, accountRevision: UUID())
@@ -130,6 +133,7 @@ public actor ACPIntegration: AgentIntegration {
     public func descriptor() -> AgentResult<AgentDescriptor> {
         guard transport != nil, home != nil, let engine else { return .unavailable }
         var capabilities: Set<AgentCapability> = [.interactiveSessions, .history, .archive, .streaming, .approvals, .interruption, .usage]
+        if profile.limits != nil { capabilities.insert(.accountLimits) }
         if signInMethod() != nil || self.capabilities.auth.logout != nil { capabilities.insert(.authenticationManagement) }
         return .success(AgentDescriptor(context: context, identityMode: .appOwnedHome, capabilities: capabilities,
                                         permissions: .acpPromptPolicy, routes: [.direct], engine: engine))
@@ -138,7 +142,7 @@ public actor ACPIntegration: AgentIntegration {
     public func disconnect() async {
         if let transport { await stop(transport) }
         reader?.cancel(); reader = nil
-        home = nil; engine = nil; capabilities = ACPAgentCapabilities(); authMethods = []; authenticated = false
+        home = nil; engine = nil; executable = nil; capabilities = ACPAgentCapabilities(); authMethods = []; authenticated = false
         records.removeAll(); replaying.removeAll(); lastUpdate.removeAll(); sessionProfiles.removeAll(); commands.removeAll()
         context = AgentContext(connection: profile.connection, accountRevision: UUID())
     }
@@ -375,7 +379,17 @@ public actor ACPIntegration: AgentIntegration {
         })
     }
 
-    public func limits() -> AgentResult<AccountLimits> { .rejected(.unsupported(.accountLimits)) }
+    public func limits() async -> AgentResult<AccountLimits> {
+        guard let read = profile.limits else { return .rejected(.unsupported(.accountLimits)) }
+        guard transport != nil, let home, let executable else { return .unavailable }
+        let epoch = context
+        do {
+            let value = try await read(executable, profile.environment(home, executable, ProcessInfo.processInfo.environment), home)
+            // An account that changed meanwhile owns other limits.
+            guard context == epoch else { return .rejected(.staleContext) }
+            return .success(value)
+        } catch { return failure(error) }
+    }
     public func configure(_ tools: AgentToolConfiguration, context: AgentContext) -> AgentResult<Void> { .rejected(.unsupported(.toolRegistration)) }
 
     // MARK: execution
