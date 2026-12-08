@@ -10,7 +10,8 @@ public struct ACPLaunchProfile: Sendable {
     public let connection: AgentConnectionID
     /// Product name in diagnostics ("Gemini CLI").
     public let productName: String
-    public let arguments: [String]
+    /// Arguments passed to the agent executable, given the app's home folder for this agent.
+    public let launchArguments: @Sendable (_ home: URL) -> [String]
     /// Executable candidates for an app-owned home, in order; the first existing executable file wins.
     public let candidates: @Sendable (_ home: URL, _ environment: [String: String]) -> [String]
     /// The agent's environment: the inherited one with credentials and redirections removed, plus the isolated home.
@@ -25,6 +26,10 @@ public struct ACPLaunchProfile: Sendable {
     /// (no network, a confined shell) is refused instead of being promised; the descriptor carries it, so the app
     /// refuses the role before sending.
     public let roleRequirements: Set<AgentRoleRequirement>
+    /// Role rules this adapter enforces itself (`AgentPermissionSupport.enforced`).
+    public let enforcedRules: Set<AgentPermissionRule>
+    /// Eligible restricted chats run in dedicated per-chat worker processes under the external boundary (`nono`).
+    public let supportsExternalBoundary: Bool
     /// Reads the account's usage limits outside ACP (the protocol has none), with the agent's own executable, environment
     /// and home; nil for an agent that reports no limits. One run per request, never a model call.
     public let limits: (@Sendable (_ executable: URL, _ environment: [String: String], _ home: URL) async throws -> AccountLimits)?
@@ -36,21 +41,46 @@ public struct ACPLaunchProfile: Sendable {
     public let sessionTimeout: Duration
     public let signInTimeout: Duration
 
+    /// Static arguments form (ignores `home`).
+    public var arguments: [String] { launchArguments(URL(fileURLWithPath: "/")) }
+
+    public init(agent: AgentID, connection: AgentConnectionID, productName: String,
+                launchArguments: @escaping @Sendable (URL) -> [String],
+                candidates: @escaping @Sendable (URL, [String: String]) -> [String],
+                environment: @escaping @Sendable (URL, URL, [String: String]) -> [String: String],
+                prepareHome: @escaping @Sendable (URL) throws -> Void = ACPLaunchProfile.createHome,
+                verifiedVersions: [String], signInMethod: String? = nil,
+                roleRequirements: Set<AgentRoleRequirement> = [],
+                enforcedRules: Set<AgentPermissionRule> = [],
+                supportsExternalBoundary: Bool = false,
+                limits: (@Sendable (URL, [String: String], URL) async throws -> AccountLimits)? = nil,
+                replaySettle: Duration = .milliseconds(300), cancelGrace: Duration = .seconds(30),
+                startupTimeout: Duration = .seconds(60), sessionTimeout: Duration = .seconds(120), signInTimeout: Duration = .seconds(600)) {
+        self.agent = agent; self.connection = connection; self.productName = productName; self.launchArguments = launchArguments
+        self.candidates = candidates; self.environment = environment; self.prepareHome = prepareHome
+        self.verifiedVersions = verifiedVersions; self.signInMethod = signInMethod; self.roleRequirements = roleRequirements
+        self.enforcedRules = enforcedRules; self.supportsExternalBoundary = supportsExternalBoundary
+        self.limits = limits
+        self.replaySettle = replaySettle; self.cancelGrace = cancelGrace
+        self.startupTimeout = startupTimeout; self.sessionTimeout = sessionTimeout; self.signInTimeout = signInTimeout
+    }
+
     public init(agent: AgentID, connection: AgentConnectionID, productName: String, arguments: [String],
                 candidates: @escaping @Sendable (URL, [String: String]) -> [String],
                 environment: @escaping @Sendable (URL, URL, [String: String]) -> [String: String],
                 prepareHome: @escaping @Sendable (URL) throws -> Void = ACPLaunchProfile.createHome,
                 verifiedVersions: [String], signInMethod: String? = nil,
                 roleRequirements: Set<AgentRoleRequirement> = [],
+                enforcedRules: Set<AgentPermissionRule> = [],
+                supportsExternalBoundary: Bool = false,
                 limits: (@Sendable (URL, [String: String], URL) async throws -> AccountLimits)? = nil,
                 replaySettle: Duration = .milliseconds(300), cancelGrace: Duration = .seconds(30),
                 startupTimeout: Duration = .seconds(60), sessionTimeout: Duration = .seconds(120), signInTimeout: Duration = .seconds(600)) {
-        self.agent = agent; self.connection = connection; self.productName = productName; self.arguments = arguments
-        self.candidates = candidates; self.environment = environment; self.prepareHome = prepareHome
-        self.verifiedVersions = verifiedVersions; self.signInMethod = signInMethod; self.roleRequirements = roleRequirements
-        self.limits = limits
-        self.replaySettle = replaySettle; self.cancelGrace = cancelGrace
-        self.startupTimeout = startupTimeout; self.sessionTimeout = sessionTimeout; self.signInTimeout = signInTimeout
+        self.init(agent: agent, connection: connection, productName: productName, launchArguments: { _ in arguments },
+                  candidates: candidates, environment: environment, prepareHome: prepareHome, verifiedVersions: verifiedVersions,
+                  signInMethod: signInMethod, roleRequirements: roleRequirements, enforcedRules: enforcedRules,
+                  supportsExternalBoundary: supportsExternalBoundary, limits: limits, replaySettle: replaySettle,
+                  cancelGrace: cancelGrace, startupTimeout: startupTimeout, sessionTimeout: sessionTimeout, signInTimeout: signInTimeout)
     }
 
     public static let createHome: @Sendable (URL) throws -> Void = { home in

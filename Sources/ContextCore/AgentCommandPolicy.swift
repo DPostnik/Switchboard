@@ -510,4 +510,61 @@ public struct AgentCommandPolicy: Sendable {
         return segments.map { (written: head($0), resolved: resolvedHead($0)) }
     }
 
+    /// Commands that reach the network; denied when the role has shell on but network off.
+    public static let networkCommands = ["curl ", "wget ", "ssh ", "scp ", "sftp ", "nc ", "git push", "git fetch", "git pull", "git clone",
+                                         "npm install", "npm i ", "npx ", "pip install", "pip3 install", "brew install", "brew upgrade"]
+
+    /// Shared shell command inspection against the role's deny, network and ask lists (used by Claude and ACP).
+    /// Deny-list first (with the mediated Keychain-item exemption under the external boundary), then network, then ask-list
+    /// (with safe removal inside the project, writable extra roots or temporary folders).
+    public enum CommandRestriction: Equatable, Sendable {
+        case allow
+        case ask
+        case deny(String)
+        case network(String)
+    }
+
+    public static func inspectRestriction(command: String, profile: AgentPermissionProfile, cwd: String?, boundary: Bool) -> CommandRestriction {
+        let effective = profile.effective
+        let text = command.trimmingCharacters(in: .whitespacesAndNewlines) + " "
+        let keychainItems = boundary && effective.shell == .on ? KeychainItemRule.usable(effective.commandSandbox?.keychainItems ?? []) : []
+        let heads = inspectedHeads(text)
+        if let hit = effective.commandInspection.deny.first(where: { pattern in
+            heads.contains { head in
+                (head.resolved + " ").hasPrefix(pattern) && !(pattern == "security " && KeychainItemRule.isItemRead(head.written, items: keychainItems))
+            }
+        }) {
+            return .deny(hit.trimmingCharacters(in: .whitespaces))
+        }
+        if !effective.network, let hit = networkCommands.first(where: { pattern in heads.contains { ($0.resolved + " ").hasPrefix(pattern) } }) {
+            return .network(hit.trimmingCharacters(in: .whitespaces))
+        }
+        let writableRoots = effective.extraRoots.filter(\.writable).map(\.path)
+        for head in heads {
+            guard let pattern = effective.commandInspection.ask.first(where: { (head.resolved + " ").hasPrefix($0) }) else { continue }
+            if pattern.hasPrefix("rm "), head.written.hasPrefix("rm "), let cwd, safeRemoval(head.written, cwd: cwd, writableRoots: writableRoots) { continue }
+            return .ask
+        }
+        return .allow
+    }
+
+    /// `rm` targets that are plain paths inside the project, a writable extra root or a temporary folder.
+    /// Variables, `~`, globs at the root and `..` are never considered safe.
+    public static func safeRemoval(_ head: String, cwd: String, writableRoots: [String]) -> Bool {
+        let targets = head.split(separator: " ").dropFirst().map(String.init).filter { !$0.hasPrefix("-") }
+        guard !targets.isEmpty else { return false }
+        let temporary = ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"] + [ProcessInfo.processInfo.environment["TMPDIR"]].compactMap { $0 }
+        let roots = [cwd] + writableRoots + temporary
+        return targets.allSatisfy { raw in
+            let path = raw.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+            guard !path.isEmpty, !path.contains("$"), !path.hasPrefix("~"), !path.split(separator: "/").contains(".."),
+                  path != "/", path != ".", path != "*", !path.hasPrefix("/*") else { return false }
+            let absolute = path.hasPrefix("/") ? path : cwd + "/" + path
+            return roots.contains { root in
+                let base = root.hasSuffix("/") ? String(root.dropLast()) : root
+                return absolute.hasPrefix(base + "/") && absolute.count > base.count + 1
+            }
+        }
+    }
+
 }

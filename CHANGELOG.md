@@ -4,6 +4,10 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Antigravity Developer chats now run in Switchboard's `nono` external boundary with a dedicated Switchboard profile (separate from `~/.gemini` and the login Keychain), removing routine command prompts while enforcing project roots, `.env` protection, mediated commands, and Developer's command deny/ask lists.
+
+- Antigravity and Gemini CLI chats accept the Operator role: Switchboard allows each action the agent asks about by itself, once per request, and records it in the access ledger. Reader, Editor and Routine operator stay refused.
+
 - When the selected agent cannot run with the chat's role (for example Antigravity with Operator), the composer says so in red and blocks sending instead of showing an approximation notice and failing after Send.
 
 - New Antigravity chats start on Gemini 4 Neon with Medium thinking unless you save another default.

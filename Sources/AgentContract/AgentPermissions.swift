@@ -208,19 +208,22 @@ public enum AgentPermissionRule: String, Codable, CaseIterable, Sendable {
 /// A role property an engine cannot run without. A role that lacks one is refused, never approximated: the engine could
 /// neither keep the restriction nor approve its actions silently.
 public enum AgentRoleRequirement: String, Codable, CaseIterable, Sendable {
-    /// Actions outside the role are asked or refused (`approvals != .never`); a role without prompts would need auto-approval.
+    /// A role that restricts anything asks or refuses actions outside it (`approvals != .never`). Only the role without
+    /// restrictions needs no prompts: nothing is outside it, so the engine may allow whatever it is asked. An audit role
+    /// is not that role: its denials could not be recorded.
     case prompts
-    /// The project folder with optional extra roots, neither read-only nor unrestricted.
-    case projectFilesystem
+    /// Files can be written: not a read-only role.
+    case fileWrites
     case shell
     case network
 
     public func holds(for profile: AgentPermissionProfile) -> Bool {
-        switch self {
-        case .prompts: profile.approvals != .never
-        case .projectFilesystem: if case .project = profile.filesystem { true } else { false }
-        case .shell: profile.shell == .on
-        case .network: profile.network
+        let run = profile.effective
+        return switch self {
+        case .prompts: profile.isUnrestricted || run.approvals != .never
+        case .fileWrites: run.filesystem != .readOnly
+        case .shell: run.shell == .on
+        case .network: run.network
         }
     }
 }
@@ -255,7 +258,7 @@ public struct AgentPermissionSupport: Codable, Hashable, Sendable {
 
     /// Requirements the profile, as the engine would run it, does not meet.
     public func unmet(_ profile: AgentPermissionProfile) -> [AgentRoleRequirement] {
-        AgentRoleRequirement.allCases.filter { requires.contains($0) && !$0.holds(for: profile.effective) }
+        AgentRoleRequirement.allCases.filter { requires.contains($0) && !$0.holds(for: profile) }
     }
 
     /// Dimensions this engine cannot enforce as requested; the app shows them instead of downgrading silently.

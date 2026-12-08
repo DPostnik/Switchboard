@@ -10,10 +10,12 @@ import ContextCore
 /// `gemini-api-key` and `agent-platform`, `auth.logout`, `loadSession` and session resume; `session/new` answers
 /// -32000 "Authentication required".
 ///
-/// Shared profile (user decision 2026-12-08, PERMISSIONS.md): the CLI keeps its state in `~/.gemini/` and its sign-in in
-/// the login Keychain, and documents no other location, so Switchboard uses that profile as it is and writes nothing
-/// into it. A sign-in or sign-out here is the one `agy` in a terminal sees. The app's own records (sessions, the model
-/// cache) stay in `home`.
+/// Dedicated Switchboard profile (updated 2026-12-08, PERMISSIONS.md): `--gemini-dir <home>/.gemini` keeps all
+/// Antigravity settings, sessions and state under `Switchboard/antigravity/.gemini/`, and
+/// `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true` stores OAuth tokens in `<home>/.gemini/antigravity-cli/antigravity-oauth-token`
+/// instead of the shared macOS login Keychain (verified live on 1.5.26, 2026-12-08). That lets eligible restricted chats
+/// run inside Switchboard's `nono` external boundary with the Keychain and `~/.gemini` closed, matching Codex's file-based
+/// home isolation. Sign-in and sign-out stay local to Switchboard and never touch the user's `~/.gemini` or Keychain.
 public enum AntigravityProfile {
     public static let agent = AgentID(rawValue: "antigravity")
     public static let connection = AgentConnectionID(agent: agent, id: UUID(uuidString: "F0362513-6DDA-4E2A-9F74-807F29BCE004")!)
@@ -22,8 +24,10 @@ public enum AntigravityProfile {
     /// Sign-in with a personal Google account in the browser, the account a Google AI subscription belongs to.
     public static let signInMethod = "oauth-personal"
 
-    /// `~/Library/Application Support/Switchboard/antigravity/`: the app's session records only.
+    /// `~/Library/Application Support/Switchboard/antigravity/`: the app's session records and isolated `.gemini` state.
     public static var home: URL { Locations.root.appendingPathComponent("antigravity", isDirectory: true) }
+    /// Isolated `.gemini` directory passed via `--gemini-dir` (1.5.26 requires an absolute path).
+    public static func geminiDirectory(home: URL) -> URL { home.appendingPathComponent(".gemini", isDirectory: true) }
     /// The app's install id. Not a registry id: the registry's `antigravity-acp` is another product (the IDE extensions'
     /// server), so the install always comes from `pinnedArchive`.
     public static let catalogID = "antigravity-cli"
@@ -34,7 +38,7 @@ public enum AntigravityProfile {
         #if arch(arm64)
         return AgentCatalogBinary(
             archive: URL(string: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.26-5842117080252416/darwin-arm/cli_mac_arm64.tar.gz")!,
-            sha256: "20149228cba6b4a08fd78251c64ab60db17265495a2fb3d03d1596bc29ac5ab5", cmd: "./antigravity", args: arguments)
+            sha256: "20149228cba6b4a08fd78251c64ab60db17265495a2fb3d03d1596bc29ac5ab5", cmd: "./antigravity", args: baseArguments)
         #else
         return nil
         #endif
@@ -46,7 +50,10 @@ public enum AntigravityProfile {
     public static let defaultModel = "gemini-4-neon"
     public static let defaultEffort = "medium"
 
-    static let arguments = ["acp", "--disable-telemetry"]
+    static let baseArguments = ["acp", "--disable-telemetry"]
+    static func arguments(home: URL) -> [String] {
+        baseArguments + ["--gemini-dir", geminiDirectory(home: home).path]
+    }
     /// The CLI replaces its own binary otherwise; the adapter is verified on exact builds.
     public static let installCheckEnvironment = ["AGY_CLI_DISABLE_AUTO_UPDATE": "true"]
 
@@ -58,22 +65,34 @@ public enum AntigravityProfile {
         "NO_BROWSER", "CI"
     ]
 
+    static func prepare(home: URL) throws {
+        try ACPLaunchProfile.createHome(home)
+        try FileManager.default.createDirectory(at: geminiDirectory(home: home), withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+    }
+
     static func environment(executable: URL, inherited: [String: String]) -> [String: String] {
         var result = ACPLaunchProfile.environment(inherited: inherited, executable: executable, removedPrefixes: removedPrefixes, removedKeys: removedKeys)
         result.merge(installCheckEnvironment) { _, new in new }
+        // Keeps OAuth tokens in `<gemini-dir>/antigravity-cli/antigravity-oauth-token` instead of the shared login Keychain,
+        // so nono workers can run with the Keychain closed and without touching the user's own `agy` login.
+        result["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "true"
         return result
     }
 
-    /// Only the Developer shape: project files, shell and network on, prompts answered by the user. The agent runs
-    /// outside the external boundary, so "no network" or a confined shell (Editor) could not be kept; roles without
-    /// prompts are refused by the integration itself.
-    static let roleRequirements: Set<AgentRoleRequirement> = [.projectFilesystem, .shell, .network]
+    /// The Developer shape (file writes, shell and network on, prompts answered by the user or by the external boundary)
+    /// and Operator. Roles without network (Editor) or read-only roles (Reader) stay refused while fallback paths remain
+    /// outside the boundary; the integration itself adds the prompts requirement.
+    static let roleRequirements: Set<AgentRoleRequirement> = [.fileWrites, .shell, .network]
 
     /// `antigravity usage --json`, checked signed in on 1.5.26 (2026-12-08): one JSON line with `status` and
     /// `command.data.groups[]` (`name`, `buckets[]` with `id`, `window` "weekly" or "5h", `remaining_fraction` 0...1 and
     /// `reset_time` in ISO 8601, the epoch for a group never used). The command makes no model call.
+    /// `usage` has no `--gemini-dir` flag; setting `HOME` to `home` makes it read `<home>/.gemini/antigravity-cli/antigravity-oauth-token`.
     static func readLimits(executable: URL, environment: [String: String], home: URL) async throws -> AccountLimits {
-        let result = try await AgentCatalogProcess.run(executable, ["usage", "--json"], environment: environment, directory: home,
+        var usageEnvironment = environment
+        usageEnvironment["HOME"] = home.path
+        let result = try await AgentCatalogProcess.run(executable, ["usage", "--json"], environment: usageEnvironment, directory: home,
                                                        timeout: 30, scratch: home)
         return try limits(from: result.output, now: Date())
     }
@@ -104,9 +123,12 @@ public enum AntigravityProfile {
     }
 
     public static let profile = ACPLaunchProfile(
-        agent: agent, connection: connection, productName: "Antigravity", arguments: arguments,
+        agent: agent, connection: connection, productName: "Antigravity",
+        launchArguments: { arguments(home: $0) },
         candidates: { home, _ in candidates(home: home) },
         environment: { _, executable, inherited in environment(executable: executable, inherited: inherited) },
+        prepareHome: { try prepare(home: $0) },
         verifiedVersions: verifiedVersions, signInMethod: signInMethod, roleRequirements: roleRequirements,
+        enforcedRules: [.commandInspection], supportsExternalBoundary: true,
         limits: { try await readLimits(executable: $0, environment: $1, home: $2) })
 }

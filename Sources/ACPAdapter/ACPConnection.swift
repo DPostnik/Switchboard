@@ -81,6 +81,8 @@ actor ACPConnection {
     nonisolated let events: AsyncStream<Event>
     private let sink: AsyncStream<Event>.Continuation
     private var process: Process?
+    private var boundaryGroup: Int32?
+    private var boundaryPlan: ExternalSandboxPlan?
     private var input: FileHandle?
     private var outputPipe: Pipe?
     private var errorPipe: Pipe?
@@ -108,13 +110,26 @@ actor ACPConnection {
     var isRunning: Bool { process?.isRunning == true && !finished }
     var startupError: String? { lastErrorLine }
 
-    func start(executable: URL, arguments: [String], environment: [String: String], directory: URL) throws {
+    func start(executable: URL, arguments: [String], environment: [String: String], directory: URL,
+               boundary: ExternalSandboxLaunch? = nil) throws {
         guard process == nil, !finished else { return }
         let child = Process(), stdin = Pipe(), stdout = Pipe(), stderr = Pipe()
         let token = generation
-        child.executableURL = executable
-        child.arguments = arguments
-        child.environment = environment
+        var launchEnvironment = environment
+        if let boundary {
+            try boundary.plan.materialize()
+            let launch = boundary.command(provider: executable, arguments: arguments)
+            child.executableURL = launch.executable
+            child.arguments = launch.arguments
+            launchEnvironment.merge(boundary.plan.environment) { _, new in new }
+            if let inbox = boundary.settingsInbox {
+                launchEnvironment[SettingsProposalInbox.environmentKey] = inbox.path
+            }
+        } else {
+            child.executableURL = executable
+            child.arguments = arguments
+        }
+        child.environment = launchEnvironment
         child.currentDirectoryURL = directory
         child.standardInput = stdin; child.standardOutput = stdout; child.standardError = stderr
         let chunks = AsyncStream<Data>.makeStream()
@@ -135,9 +150,14 @@ actor ACPConnection {
         do { try child.run() } catch {
             stdout.fileHandleForReading.readabilityHandler = nil
             stderr.fileHandleForReading.readabilityHandler = nil
+            boundary?.plan.removeWorkerFolder()
             throw error
         }
         process = child; input = stdin.fileHandleForWriting; outputPipe = stdout; errorPipe = stderr
+        if let boundary {
+            boundaryGroup = child.processIdentifier
+            boundaryPlan = boundary.plan
+        }
         reader = Task { [weak self] in
             for await data in chunks.stream { await self?.ingest(data, token: token) }
         }
@@ -256,9 +276,14 @@ actor ACPConnection {
 
     private func close(reason: String?) {
         guard !finished else { return }
-        let child = process
+        let child = process, group = boundaryGroup
         finish(status: nil, reason: reason)
-        if child?.isRunning == true { child?.terminate() }
+        if let group {
+            // Revocation ends the launcher, nono, the agent and every child command it started (invariant 10).
+            ProcessGroupTerminator.terminate(group: group)
+        } else if child?.isRunning == true {
+            child?.terminate()
+        }
     }
 
     private func finish(status: Int32?, reason: String?) {
@@ -275,7 +300,9 @@ actor ACPConnection {
         for id in dispatchedIDs where waiting[id] == nil && early[id] == nil { early[id] = .failure(.closed) }
         for (id, continuation) in waiting { dispatchedIDs.remove(id); continuation.resume(throwing: ACPTransportError.closed) }
         orderedIDs.removeAll()
-        process = nil; outputPipe = nil; errorPipe = nil
+        let plan = boundaryPlan
+        process = nil; boundaryGroup = nil; boundaryPlan = nil; outputPipe = nil; errorPipe = nil
+        plan?.removeWorkerFolder()
         sink.yield(.closed(status: status, reason: reason))
         sink.finish()
     }

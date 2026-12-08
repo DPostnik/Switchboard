@@ -4,18 +4,20 @@ import ContextCore
 
 /// A generic Agent Client Protocol v1 client behind the common contract; Gemini CLI (`GeminiProfile`) is the first agent.
 ///
-/// Process model: one agent process per connection serves every chat of that connection (ACP sessions are multiplexed
-/// over one stdio stream by `sessionId`). Losing the process ends its running turns as uncertain and reports
-/// `.disconnected`; the app reconnects, and a chat continues in the new process through `session/resume` or
-/// `session/load`, only when the agent advertises them.
+/// Process model: one primary agent process per connection handles authentication, models, limits, Operator and fallback
+/// chats. When `profile.supportsExternalBoundary` is true, eligible restricted chats (such as Developer) run in dedicated
+/// per-chat worker processes wrapped in Switchboard's `nono` external boundary (`ExternalSandboxLaunch`). Losing a worker
+/// ends only that chat's running turn as uncertain; losing the primary process ends primary turns and stops workers.
 /// History: the app keeps its own record per session (`ACPSessionStore`) in the agent's app home, because v1 agents need
 /// not list or replay sessions. Turn content outside a running turn (for example a `session/load` replay) is not surfaced;
 /// session state is: commands (`AgentCommand`) and config options (`AgentConfigOption`, also from the older `models` list
 /// Gemini CLI 0.66.0 reports, changed through `session/set_model`) whenever the agent reports them, repeated when a turn starts
 /// (commands also when it ends).
-/// Permissions: role profiles whose prompts the app can answer (`ask`, or `blocked`, which refuses every prompt) and the
-/// external policy with prompts denied. The agent applies its own rules first; the app never selects `allow_always` or
-/// `reject_always`, which would persist decisions inside the agent beyond the role.
+/// Permissions: under the external boundary (`nono`), the OS enforces the project roots, extra folders, access sets,
+/// secret `.env` denial, Keychain denial and mediated commands; the adapter applies the role's command inspection
+/// (`deny`/`ask` lists) and allows ordinary inside-boundary requests with `allow_once` (ledger reason `boundary`). On the
+/// native fallback path every prompt goes to the user; in Operator (`isUnrestricted`) every prompt is allowed with
+/// `allow_once` (`unrestrictedRole`). The app never selects `allow_always` or `reject_always`.
 /// Never retries a request after uncertain delivery and never answers a request it does not recognize except with -32601.
 public actor ACPIntegration: AgentIntegration {
     public nonisolated let events: AsyncStream<AgentEvent>
@@ -23,18 +25,20 @@ public actor ACPIntegration: AgentIntegration {
     private let profile: ACPLaunchProfile
     private let drift: CompatibilityDrift
     private let clientInfo: ACPImplementation
+    private let boundaryHelper: (@Sendable () -> Result<ExternalSandboxHelper, ExternalSandboxHelper.Failure>)?
     private var transport: ACPConnection?
     private var reader: Task<Void, Never>?
     private var context: AgentContext
     private var home: URL?
-    /// The running agent's executable, for the profile's own commands beside ACP (usage limits).
+    private var resources: URL?
+    /// The running agent's executable, for boundary workers and the profile's own commands beside ACP (usage limits).
     private var executable: URL?
     private var engine: AgentEngineVersion?
     private var capabilities = ACPAgentCapabilities()
     private var authMethods: [ACPAuthMethod] = []
     private var authenticated = false
     private var records: [String: ACPSessionRecord] = [:]
-    /// Sessions attached to the running process (created, resumed or loaded in it).
+    /// Sessions attached to their current process (created, resumed or loaded in it).
     private var live = Set<String>()
     private var turns: [String: ACPTurn] = [:]
     private var handles: [String: AgentExecutionHandle] = [:]
@@ -46,7 +50,28 @@ public actor ACPIntegration: AgentIntegration {
     /// The commands each session last offered (`available_commands_update`); repeated when a turn starts, because the
     /// first list arrives right after `session/new`, before the app knows the chat.
     private var commands: [String: [AgentCommand]] = [:]
+    struct BoundaryScope: Equatable {
+        let project: String
+        let permissions: AgentPermissionProfile
+        let authority: [String]
+        let inboxFolder: String
+    }
+    private struct BoundaryWorker {
+        let connection: ACPConnection
+        let reader: Task<Void, Never>
+        let scope: BoundaryScope
+        let inbox: URL?
+    }
+    private var workers: [String: BoundaryWorker] = [:]
+    private var workerSessions: [ObjectIdentifier: String] = [:]
+    private var loggedBoundaryReasons = Set<String>()
+    private var boundaryNotices: [String: String] = [:]
+    private struct RequestKey: Hashable {
+        let connection: ObjectIdentifier
+        let id: JSONValue
+    }
     private struct Permission {
+        let connection: ACPConnection
         let request: JSONValue
         let session: String
         let turn: String
@@ -58,21 +83,23 @@ public actor ACPIntegration: AgentIntegration {
     /// The role of each session's running turn, for prompts the role refuses without asking.
     private var sessionProfiles: [String: AgentPermissionProfile] = [:]
     private var finishedTurns = Set<String>()
-    /// Running `session/prompt` requests by JSON-RPC id: session and turn. Their responses arrive in stream order.
-    private var prompts: [JSONValue: (session: String, turn: String)] = [:]
+    /// Running `session/prompt` requests by connection + JSON-RPC id: session and turn. Their responses arrive in stream order.
+    private var prompts: [RequestKey: (session: String, turn: String)] = [:]
     /// A prompt response processed while `submit` was still between dispatch and registering it (actor reentrancy).
-    private var unclaimed: [JSONValue: Result<JSONValue, ACPTransportError>] = [:]
+    private var unclaimed: [RequestKey: Result<JSONValue, ACPTransportError>] = [:]
     /// Known updates and requests that the current contract cannot carry yet, by `update:<kind>` or `request:<method>`.
     private(set) var unsurfaced: [String: Int] = [:]
 
-    public init(profile: ACPLaunchProfile, drift: CompatibilityDrift = .shared, clientVersion: String? = nil) {
+    public init(profile: ACPLaunchProfile, drift: CompatibilityDrift = .shared, clientVersion: String? = nil,
+                boundaryHelper: (@Sendable () -> Result<ExternalSandboxHelper, ExternalSandboxHelper.Failure>)? = { ExternalSandboxHelper.bundled() }) {
         self.profile = profile; self.drift = drift
+        self.boundaryHelper = profile.supportsExternalBoundary ? boundaryHelper : nil
         let version = clientVersion ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "dev"
         clientInfo = ACPImplementation(name: "switchboard", title: "Switchboard", version: version)
         context = AgentContext(connection: profile.connection, accountRevision: UUID())
         let pair = AsyncStream<AgentEvent>.makeStream(); events = pair.stream; sink = pair.continuation
     }
-    deinit { reader?.cancel(); sink.finish() }
+    deinit { reader?.cancel(); for worker in workers.values { worker.reader.cancel() }; sink.finish() }
 
     // MARK: connection
 
@@ -89,7 +116,7 @@ public actor ACPIntegration: AgentIntegration {
             try profile.prepareHome(home)
             executable = try configuration.executable ?? profile.executable(home: home)
             let environment = profile.environment(home, executable, ProcessInfo.processInfo.environment)
-            try await connection.start(executable: executable, arguments: profile.arguments, environment: environment, directory: home)
+            try await connection.start(executable: executable, arguments: profile.launchArguments(home), environment: environment, directory: home)
         } catch { await connection.stop(); return .failed(.init(delivery: .notSent, diagnostic: error.localizedDescription)) }
         transport = connection
         reader = Task { [weak self] in
@@ -113,7 +140,7 @@ public actor ACPIntegration: AgentIntegration {
             await stop(connection); return .rejected(.incompatibleContract)
         }
         if !engine.verified { drift.noteUnverified(profile.agent, version: engine.version) }
-        self.home = home; self.engine = engine; self.executable = executable
+        self.home = home; self.resources = configuration.resources; self.engine = engine; self.executable = executable
         capabilities = response.agentCapabilities; authMethods = response.authMethods
         authenticated = ACPAccountState.load(home: home)?.authenticated ?? false
         context = AgentContext(connection: profile.connection, accountRevision: UUID())
@@ -136,14 +163,17 @@ public actor ACPIntegration: AgentIntegration {
         if profile.limits != nil { capabilities.insert(.accountLimits) }
         if signInMethod() != nil || self.capabilities.auth.logout != nil { capabilities.insert(.authenticationManagement) }
         return .success(AgentDescriptor(context: context, identityMode: .appOwnedHome, capabilities: capabilities,
-                                        permissions: .acpPromptPolicy(profile.roleRequirements), routes: [.direct], engine: engine))
+                                        permissions: .acpPromptPolicy(profile.roleRequirements, enforced: profile.enforcedRules),
+                                        routes: [.direct], engine: engine))
     }
 
     public func disconnect() async {
+        await stopAllWorkers()
         if let transport { await stop(transport) }
         reader?.cancel(); reader = nil
-        home = nil; engine = nil; executable = nil; capabilities = ACPAgentCapabilities(); authMethods = []; authenticated = false
+        home = nil; resources = nil; engine = nil; executable = nil; capabilities = ACPAgentCapabilities(); authMethods = []; authenticated = false
         records.removeAll(); replaying.removeAll(); lastUpdate.removeAll(); sessionProfiles.removeAll(); commands.removeAll()
+        loggedBoundaryReasons.removeAll(); boundaryNotices.removeAll()
         context = AgentContext(connection: profile.connection, accountRevision: UUID())
     }
 
@@ -152,7 +182,33 @@ public actor ACPIntegration: AgentIntegration {
         guard transport === connection else { await connection.stop(); return }
         transport = nil
         await connection.stop()
+        await stopAllWorkers()
         lost(reason: nil)
+    }
+
+    private func stopAllWorkers() async {
+        let running = Array(workers.values)
+        workers.removeAll(); workerSessions.removeAll()
+        for worker in running {
+            worker.reader.cancel()
+            await worker.connection.stop()
+        }
+    }
+
+    private func stopWorker(_ session: String) async {
+        guard let worker = workers.removeValue(forKey: session) else { return }
+        workerSessions.removeValue(forKey: ObjectIdentifier(worker.connection))
+        worker.reader.cancel()
+        live.remove(session)
+        resolvePermissions(session: session)
+        await worker.connection.stop()
+    }
+
+    private func resolvePermissions(session: String) {
+        for (token, value) in permissions where value.session == session {
+            permissions[token] = nil
+            sink.yield(.init(session: reference(session), payload: .resolved(token)))
+        }
     }
 
     private func lost(reason: String?) {
@@ -164,25 +220,50 @@ public actor ACPIntegration: AgentIntegration {
         live.removeAll(); busy.removeAll()
     }
 
+    private func lostWorker(session: String, connection: ACPConnection, reason: String?) {
+        let key = ObjectIdentifier(connection)
+        workerSessions.removeValue(forKey: key)
+        if let worker = workers[session], worker.connection === connection {
+            worker.reader.cancel()
+            workers.removeValue(forKey: session)
+        }
+        live.remove(session)
+        prompts = prompts.filter { $0.key.connection != key }
+        unclaimed = unclaimed.filter { $0.key.connection != key }
+        let message = reason ?? L10n.text("Процесс этого чата отключился. Результат действия неизвестен; повторной отправки не было.",
+                                          "This chat's process disconnected. The action outcome is unknown; nothing was resent.")
+        if turns[session] != nil { finish(session, outcome: .uncertain, error: message) }
+        resolvePermissions(session: session)
+        sink.yield(.init(session: reference(session), payload: .diagnostic(message)))
+    }
+
     // MARK: inbound
 
     private func receive(_ event: ACPConnection.Event, from connection: ACPConnection) async {
-        guard transport === connection else { return }
+        let isPrimary = transport === connection
+        let workerSession = isPrimary ? nil : workerSessions[ObjectIdentifier(connection)]
+        guard isPrimary || (workerSession.flatMap { workers[$0]?.connection === connection } == true) else { return }
         switch event {
         case .closed(_, let reason):
-            transport = nil
-            lost(reason: reason)
-            sink.yield(.init(session: nil, payload: .disconnected))
+            if isPrimary {
+                transport = nil
+                await stopAllWorkers()
+                lost(reason: reason)
+                sink.yield(.init(session: nil, payload: .disconnected))
+            } else if let session = workerSession {
+                lostWorker(session: session, connection: connection, reason: reason)
+            }
         case .malformed(let name):
             drift.record(profile.agent, version: engine?.version, .frameType, name)
         case .response(let id, let result):
-            guard let prompt = prompts.removeValue(forKey: id) else { unclaimed[id] = result; return }
-            completed(prompt.session, turn: prompt.turn, result: result.mapError { $0 as any Error })
+            let key = RequestKey(connection: ObjectIdentifier(connection), id: id)
+            guard let prompt = prompts.removeValue(forKey: key) else { unclaimed[key] = result; return }
+            await completed(prompt.session, turn: prompt.turn, result: result.mapError { $0 as any Error })
         case .message(let message):
             ACPProtocolSurface.record(message, agent: profile.agent, version: engine?.version, into: drift)
             let method = message["method"].string ?? ""
             if message["id"] != .null { await request(message, method: method, connection: connection) }
-            else { notification(message["params"], method: method) }
+            else { notification(message["params"], method: method, connection: connection) }
         }
     }
 
@@ -197,13 +278,13 @@ public actor ACPIntegration: AgentIntegration {
         }
     }
 
-    private func notification(_ params: JSONValue, method: String) {
+    private func notification(_ params: JSONValue, method: String, connection: ACPConnection) {
         switch method {
         case "session/update": update(params)
         case "$/cancel_request":
             // The agent withdrew one of its own requests: a permission prompt the user has not answered yet.
             let request = params["requestId"]
-            for (token, value) in permissions where value.request == request {
+            for (token, value) in permissions where value.connection === connection && value.request == request {
                 permissions[token] = nil; sink.yield(.init(session: reference(value.session), payload: .resolved(token)))
                 mark(value.call, nil, session: value.session)
             }
@@ -247,38 +328,119 @@ public actor ACPIntegration: AgentIntegration {
         for payload in turn.observe(permission: request.toolCall) { sink.yield(.init(session: reference(session), payload: payload)) }
         let tool = turn.tool(call)
         let state = tool ?? ACPTurn.ACPToolState(title: request.toolCall.title ?? call, started: Date())
-        if Self.refusal(state, turn: turn, profile: sessionProfiles[session]) != nil {
+        let underBoundary = workers[session]?.connection === connection
+        let settingsInbox = workers[session]?.inbox
+        let decision = Self.decide(state, turn: turn, profile: sessionProfiles[session], underBoundary: underBoundary, settingsInbox: settingsInbox)
+        switch decision {
+        case .allow(let reason):
+            if let option = request.options.first(where: { $0.kind == "allow_once" }) {
+                turns[session] = turn
+                var allowed = ACPTurn.capability(state, cwd: turn.cwd, decision: .allowed, turn: turn.id)
+                allowed.reason = reason
+                record(allowed, session: session)
+                try? await connection.respond(id: id, result: ACPPermissionOutcome.selected(option.optionId))
+                return
+            }
+            // No `allow_once` option offered: never select `allow_always`; refuse when unattended, else ask.
+            if !turn.attended {
+                turns[session] = turn
+                mark(call, .rejected, session: session)
+                var denied = ACPTurn.capability(state, cwd: turn.cwd, decision: .denied, turn: turn.id)
+                denied.reason = "unattended"
+                record(denied, session: session)
+                try? await connection.respond(id: id, result: Self.reject(request.options))
+                return
+            }
+            askUser(id: id, session: session, call: call, tool: tool, state: state, turn: &turn, options: request.options, connection: connection, reason: nil)
+        case .deny(let reason):
             turns[session] = turn
             mark(call, .rejected, session: session)
-            record(ACPTurn.capability(state, cwd: turn.cwd, decision: .denied, turn: turn.id), session: session)
+            var denied = ACPTurn.capability(state, cwd: turn.cwd, decision: .denied, turn: turn.id)
+            denied.reason = reason
+            record(denied, session: session)
             try? await connection.respond(id: id, result: Self.reject(request.options))
-            return
+        case .ask(let reason):
+            askUser(id: id, session: session, call: call, tool: tool, state: state, turn: &turn, options: request.options, connection: connection, reason: reason)
         }
+    }
+
+    private func askUser(id: JSONValue, session: String, call: String, tool: ACPTurn.ACPToolState?, state: ACPTurn.ACPToolState,
+                         turn: inout ACPTurn, options: [ACPPermissionOption], connection: ACPConnection, reason: String?) {
         turns[session] = turn
         mark(call, .awaitingApproval, session: session)
         let token = UUID()
-        permissions[token] = Permission(request: id, session: session, turn: turn.id, options: request.options, tool: tool, call: call)
-        record(ACPTurn.capability(state, cwd: turn.cwd, decision: .asked, turn: turn.id), session: session)
-        let canAllow = request.options.contains { $0.kind == "allow_once" }
+        permissions[token] = Permission(connection: connection, request: id, session: session, turn: turn.id, options: options, tool: tool, call: call)
+        var asked = ACPTurn.capability(state, cwd: turn.cwd, decision: .asked, turn: turn.id)
+        asked.reason = reason
+        record(asked, session: session)
+        let canAllow = options.contains { $0.kind == "allow_once" }
         sink.yield(.init(session: reference(session), payload: .interaction(.init(
             id: token, session: reference(session), turn: turn.id, kind: .approval(canAllow: canAllow),
             reason: state.title, details: ACPTurn.callText(state), canAllowTurn: false))))
     }
 
+    enum PermissionDecision: Equatable {
+        case allow(reason: String)
+        case ask(reason: String?)
+        case deny(reason: String)
+    }
+
+    /// Shell command text carried in an ACP `execute` tool call, for role command inspection (`deny` and `ask` lists).
+    static func commandText(_ state: ACPTurn.ACPToolState) -> String {
+        if let input = state.rawInput {
+            if let text = input["CommandLine"].string ?? input["command"].string ?? input["cmd"].string ?? input.string, !text.isEmpty {
+                return text
+            }
+        }
+        return state.title
+    }
+
+    /// Role and boundary decision for one `session/request_permission` prompt.
+    /// Under the external boundary (`nono`), the OS holds the project roots, secrets, Keychain and mediated commands, so
+    /// ordinary inside-boundary requests are allowed with `allow_once` (reason `boundary`), while role command inspection
+    /// still enforces the deny list (`denyList`) and prompts for the ask list (`askList`).
+    static func decide(_ state: ACPTurn.ACPToolState, turn: ACPTurn, profile: AgentPermissionProfile?,
+                       underBoundary: Bool = false, settingsInbox: URL? = nil) -> PermissionDecision {
+        if profile?.isUnrestricted == true { return .allow(reason: "unrestrictedRole") }
+        guard turn.attended else { return .deny(reason: "unattended") }
+        if let profile {
+            let outsideReason = underBoundary ? "outsideBoundary" : "outsideRoots"
+            switch state.kind {
+            case "edit", "delete", "move":
+                let inboxPath = underBoundary ? settingsInbox?.path : nil
+                func insideInbox(_ path: String) -> Bool { inboxPath.map { ACPTurn.isInside(path, $0) } == true }
+                if profile.filesystem == .readOnly {
+                    let scratchRoot = profile.scratch.map { URL(fileURLWithPath: turn.cwd).appendingPathComponent($0).path }
+                    let allowed = !state.locations.isEmpty && state.locations.allSatisfy { location in
+                        (scratchRoot.map { ACPTurn.isInside(location.path, $0) } == true) || insideInbox(location.path)
+                    }
+                    if !allowed { return .deny(reason: outsideReason) }
+                } else if case .project = profile.filesystem, !state.locations.allSatisfy({ location in
+                    ACPTurn.isInside(location.path, turn.cwd)
+                        || profile.extraRoots.contains { $0.writable && ACPTurn.isInside(location.path, $0.path) }
+                        || insideInbox(location.path)
+                }) {
+                    return .deny(reason: outsideReason)
+                }
+            case "execute":
+                if profile.shell == .off { return .deny(reason: "shellOff") }
+                switch AgentCommandPolicy.inspectRestriction(command: commandText(state), profile: profile, cwd: turn.cwd, boundary: underBoundary) {
+                case .deny: return .deny(reason: "denyList")
+                case .network: return .deny(reason: "network")
+                case .ask: return .ask(reason: "askList")
+                case .allow: break
+                }
+            case "fetch":
+                if !profile.network { return .deny(reason: "network") }
+            default: break
+            }
+        }
+        return underBoundary ? .allow(reason: "boundary") : .ask(reason: nil)
+    }
+
     /// Why the turn's role refuses a prompt without asking, or nil to ask the user.
     static func refusal(_ state: ACPTurn.ACPToolState, turn: ACPTurn, profile: AgentPermissionProfile?) -> String? {
-        guard turn.attended else { return "unattended" }
-        guard let profile else { return nil }
-        switch state.kind {
-        case "edit", "delete", "move":
-            if profile.filesystem == .readOnly { return "read-only" }
-            if case .project = profile.filesystem, !state.locations.allSatisfy({ location in
-                ACPTurn.isInside(location.path, turn.cwd) || profile.extraRoots.contains { $0.writable && ACPTurn.isInside(location.path, $0.path) }
-            }) { return "outside" }
-        case "execute": if profile.shell == .off { return "shell" }
-        case "fetch": if !profile.network { return "network" }
-        default: break
-        }
+        if case .deny(let reason) = decide(state, turn: turn, profile: profile, underBoundary: false) { return reason }
         return nil
     }
 
@@ -322,11 +484,12 @@ public actor ACPIntegration: AgentIntegration {
 
     /// Records the sign-in state. An explicit sign-in or a lost sign-in starts a new account revision; a session that simply
     /// works (the CLI found its stored credentials) only updates the remembered state.
-    private func setAuthenticated(_ value: Bool, error: String? = nil, rotate: Bool = true) {
+    private func setAuthenticated(_ value: Bool, error: String? = nil, rotate: Bool = true) async {
         let changed = value != authenticated
         authenticated = value
         if let home { try? ACPAccountState(authenticated: value).save(home: home) }
         guard rotate, changed || value else { return }
+        await stopAllWorkers()
         // Another account may offer other models: every session attaches again and reports its own before any is offered.
         if let home { try? FileManager.default.removeItem(at: ACPOptionCache.file(home: home)) }
         for id in records.keys { records[id]?.configOptions = nil }
@@ -350,15 +513,16 @@ public actor ACPIntegration: AgentIntegration {
             guard let method = signInMethod() else { return .rejected(.unsupported(.authenticationManagement)) }
             do {
                 _ = try await transport.request("authenticate", params: .object(["methodId": .string(method.id)]), timeout: profile.signInTimeout)
-                setAuthenticated(true)
+                await setAuthenticated(true)
                 return .success(.complete)
             } catch { return failure(error) }
         case .signOut:
             guard capabilities.auth.logout != nil else { return .rejected(.unsupported(.authenticationManagement)) }
             do {
+                await stopAllWorkers()
                 _ = try await transport.request("logout", params: .object([:]), timeout: profile.sessionTimeout)
                 live.removeAll()
-                setAuthenticated(false)
+                await setAuthenticated(false)
                 return .success(.complete)
             } catch { return failure(error) }
         }
@@ -392,6 +556,153 @@ public actor ACPIntegration: AgentIntegration {
     }
     public func configure(_ tools: AgentToolConfiguration, context: AgentContext) -> AgentResult<Void> { .rejected(.unsupported(.toolRegistration)) }
 
+    // MARK: external boundary
+
+    /// The planner input for an ACP worker under the external boundary (`nono`), shared with settings proposal review.
+    public static func boundaryInput(project: String, permissions: AgentPermissionProfile, home: URL, executable: URL, resources: URL?,
+                                     inbox: URL?, userHome: URL = FileManager.default.homeDirectoryForCurrentUser) -> ExternalSandboxPlanner.Input {
+        var workflows: [URL] = []
+        let userSkills = userHome.appendingPathComponent(".agents/skills", isDirectory: true)
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: userSkills.path, isDirectory: &isDir), isDir.boolValue {
+            workflows.append(userSkills)
+        }
+        var input = ExternalSandboxPlanner.Input(project: project, profile: permissions, providerHome: home, providerExecutable: executable,
+                                                 resources: resources, workflowDirectories: workflows, home: userHome)
+        if let inbox {
+            try? FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+            input.extraWrites = [inbox.path]
+        }
+        input.mediateProcessList = true
+        input.commandInventory = true
+        return input
+    }
+
+    static func boundaryDecision(_ input: ExternalSandboxPlanner.Input, inbox: URL? = nil,
+                                 helper: () -> Result<ExternalSandboxHelper, ExternalSandboxHelper.Failure>)
+        -> Result<ExternalSandboxLaunch, ExternalSandboxPlanner.Ineligible> {
+        if let reason = ExternalSandboxPlanner.eligibility(input.profile) { return .failure(reason) }
+        let helper = helper()
+        switch ExternalSandboxPlanner.plan(input, helper: helper) {
+        case .success(let plan):
+            guard case .success(let verified) = helper else { return .failure(.helper(.missing(""))) }
+            return .success(ExternalSandboxLaunch(plan: plan, helper: verified, settingsInbox: inbox))
+        case .failure(let reason): return .failure(reason)
+        }
+    }
+
+    static func inboxFolderName(for session: String?, agent: String) -> String {
+        session.flatMap { SettingsProposalInbox.isFolderName($0) ? $0 : nil } ?? "\(agent)-\(UUID().uuidString.lowercased())"
+    }
+
+    static func showsFallbackNotice(_ reason: ExternalSandboxPlanner.Ineligible) -> Bool {
+        switch reason {
+        case .unrestricted, .networkOff: false
+        case .commandSandboxOff, .helper, .resourcesMissing, .trustedCommandOutside: true
+        }
+    }
+
+    static func fallbackNoticeText(_ reason: ExternalSandboxPlanner.Ineligible, productName: String, language: AppLanguage = L10n.language) -> String {
+        ExternalSandboxPlanner.fallbackNotice(reason.description(language: language),
+                                              sandbox: ("политикой \(productName)", "\(productName)'s policy"), language: language)
+    }
+
+    private func planBoundary(project: String, permissions: AgentPermissionIntent, inboxFolder: String)
+        -> (launch: ExternalSandboxLaunch?, fallback: ExternalSandboxPlanner.Ineligible?) {
+        guard profile.supportsExternalBoundary, let boundaryHelper, let home, let executable,
+              case .profile(let roleProfile, _) = permissions else { return (nil, nil) }
+        let inbox = SettingsProposalInbox.chatFolder(inboxFolder)
+        let input = Self.boundaryInput(project: project, permissions: roleProfile, home: home, executable: executable,
+                                       resources: resources, inbox: inbox)
+        switch Self.boundaryDecision(input, inbox: inbox, helper: boundaryHelper) {
+        case .success(let launch): return (launch, nil)
+        case .failure(let reason):
+            if let inbox { SettingsProposalInbox.removeEmptyFolder(inbox) }
+            let text = reason.description(language: .english)
+            if loggedBoundaryReasons.insert(project + "\n" + text).inserted {
+                ExternalSandboxLog.logger.notice("Native \(self.profile.productName, privacy: .public) path for \(project, privacy: .public): \(text, privacy: .public)")
+            }
+            return (nil, reason)
+        }
+    }
+
+    private func noteFallback(_ reason: ExternalSandboxPlanner.Ineligible?, session: String) {
+        guard let reason else { boundaryNotices[session] = nil; return }
+        guard Self.showsFallbackNotice(reason) else { return }
+        let key = reason.description(language: .english)
+        guard boundaryNotices[session] != key else { return }
+        boundaryNotices[session] = key
+        sink.yield(.init(session: reference(session), payload: .diagnostic(Self.fallbackNoticeText(reason, productName: profile.productName))))
+    }
+
+    private func startBoundaryWorker(_ launch: ExternalSandboxLaunch) async throws -> (connection: ACPConnection, reader: Task<Void, Never>) {
+        guard let home, let executable else { throw ACPTransportError.notConnected }
+        let worker = ACPConnection()
+        do {
+            let environment = profile.environment(home, executable, ProcessInfo.processInfo.environment)
+            try await worker.start(executable: executable, arguments: profile.launchArguments(home), environment: environment,
+                                   directory: home, boundary: launch)
+        } catch {
+            await worker.stop()
+            throw error
+        }
+        let task = Task { [weak self] in
+            for await event in worker.events { await self?.receive(event, from: worker) }
+        }
+        do {
+            let request = ACPInitializeRequest(protocolVersion: ACPProtocolSurface.protocolVersion, clientCapabilities: .honest, clientInfo: clientInfo)
+            let raw = try await worker.request("initialize", params: ACPCodec.encode(request), timeout: profile.startupTimeout, closeOnTimeout: true)
+            let response = try ACPCodec.decode(ACPInitializeResponse.self, from: raw)
+            guard response.protocolVersion == ACPProtocolSurface.protocolVersion,
+                  let version = response.agentInfo?.version, Self.engine(version, verified: profile.verifiedVersions) != nil else {
+                task.cancel(); await worker.stop()
+                throw ClientFailure(L10n.text("Несовместимая версия \(profile.productName) под внешней границей.",
+                                              "Incompatible \(profile.productName) version under the external boundary."))
+            }
+            return (worker, task)
+        } catch {
+            let startup = await worker.startupError
+            task.cancel(); await worker.stop()
+            if let startup, !startup.isEmpty { throw ClientFailure("\(error.localizedDescription): \(startup)") }
+            throw error
+        }
+    }
+
+    private func bindWorker(_ started: (connection: ACPConnection, reader: Task<Void, Never>), session: String,
+                            scope: BoundaryScope, inbox: URL?) {
+        workers[session] = BoundaryWorker(connection: started.connection, reader: started.reader, scope: scope, inbox: inbox)
+        workerSessions[ObjectIdentifier(started.connection)] = session
+    }
+
+    /// Selects or replaces the connection serving `session` for `permissions`: keeps a warm worker when its compiled
+    /// authority matches, replaces it on any settings or role change (invariant 10), and falls back to primary when ineligible.
+    private func ensureTransport(for session: String, cwd: String, permissions: AgentPermissionIntent) async throws -> ACPConnection {
+        guard let primary = transport else { throw ACPTransportError.notConnected }
+        guard profile.supportsExternalBoundary, boundaryHelper != nil else { return primary }
+        let existingFolder = workers[session]?.scope.inboxFolder
+        let folder = existingFolder ?? Self.inboxFolderName(for: session, agent: profile.agent.rawValue)
+        let decision = planBoundary(project: cwd, permissions: permissions, inboxFolder: folder)
+        if let launch = decision.launch, case .profile(let roleProfile, _) = permissions {
+            let scope = BoundaryScope(project: cwd, permissions: roleProfile, authority: launch.plan.authority, inboxFolder: folder)
+            if let current = workers[session], current.scope == scope, await current.connection.isRunning {
+                return current.connection
+            }
+            await stopWorker(session)
+            live.remove(session)
+            let started = try await startBoundaryWorker(launch)
+            bindWorker(started, session: session, scope: scope, inbox: launch.settingsInbox)
+            noteFallback(nil, session: session)
+            if let text = launch.plan.foldersNotice() { sink.yield(.init(session: reference(session), payload: .warning(text))) }
+            return started.connection
+        }
+        if workers[session] != nil {
+            await stopWorker(session)
+            live.remove(session)
+        }
+        noteFallback(decision.fallback, session: session)
+        return primary
+    }
+
     // MARK: execution
 
     private func validate(_ request: AgentExecutionRequest) -> AgentRejection? {
@@ -406,31 +717,61 @@ public actor ACPIntegration: AgentIntegration {
 
     public func prepare(_ request: AgentExecutionRequest) async -> AgentResult<AgentSessionReference> {
         if let rejection = validate(request) { return .rejected(rejection) }
-        guard let transport, let home else { return .unavailable }
+        guard let primary = transport, let home else { return .unavailable }
         if let session = request.session {
             do {
                 let record = try load(session.nativeID)
                 guard record.cwd == request.projectPath else { return .rejected(.invalidInput) }
+                _ = try await ensureTransport(for: session.nativeID, cwd: record.cwd, permissions: request.permissions)
                 return .success(session)
             } catch { return .failed(.init(delivery: .notSent, diagnostic: error.localizedDescription)) }
         }
         let epoch = context
+        let folder = Self.inboxFolderName(for: nil, agent: profile.agent.rawValue)
+        let decision = planBoundary(project: request.projectPath, permissions: request.permissions, inboxFolder: folder)
+        var startedWorker: (connection: ACPConnection, reader: Task<Void, Never>)?
         do {
-            let raw = try await transport.request("session/new", params: ACPCodec.encode(ACPSessionRequest(cwd: request.projectPath)),
-                                                  timeout: profile.sessionTimeout)
+            let target: ACPConnection
+            if let launch = decision.launch {
+                let started = try await startBoundaryWorker(launch)
+                startedWorker = started
+                target = started.connection
+            } else {
+                target = primary
+            }
+            let raw = try await target.request("session/new", params: ACPCodec.encode(ACPSessionRequest(cwd: request.projectPath)),
+                                               timeout: profile.sessionTimeout)
             let response = try ACPCodec.decode(ACPNewSessionResponse.self, from: raw)
-            guard self.transport === transport, context == epoch else { return .rejected(.staleContext) }
+            guard self.transport === primary, context == epoch else {
+                if let startedWorker { startedWorker.reader.cancel(); await startedWorker.connection.stop() }
+                return .rejected(.staleContext)
+            }
             let record = ACPSessionRecord(id: response.sessionId, cwd: request.projectPath)
             records[record.id] = record
             if let options = ACPConfigOption.session(raw) { setOptions(options, session: record.id) }
             try ACPSessionStore(home: home).save(records[record.id] ?? record)
+            if let startedWorker, let launch = decision.launch, case .profile(let roleProfile, _) = request.permissions {
+                let scope = BoundaryScope(project: request.projectPath, permissions: roleProfile, authority: launch.plan.authority, inboxFolder: folder)
+                bindWorker(startedWorker, session: record.id, scope: scope, inbox: launch.settingsInbox)
+                if launch.settingsInbox != nil { SettingsProposalInbox.recordAuthor(folder: folder, session: record.id) }
+                noteFallback(nil, session: record.id)
+                if let text = launch.plan.foldersNotice() { sink.yield(.init(session: reference(record.id), payload: .warning(text))) }
+            } else {
+                noteFallback(decision.fallback, session: record.id)
+            }
             live.insert(record.id)
-            if !authenticated { setAuthenticated(true, rotate: false) }
+            if !authenticated { await setAuthenticated(true, rotate: false) }
             return .success(reference(record.id))
         } catch let error as ACPTransportError {
-            if case .remote(-32000, _) = error { setAuthenticated(false, error: signInRequired) }
+            if let startedWorker { startedWorker.reader.cancel(); await startedWorker.connection.stop() }
+            if let inbox = decision.launch?.settingsInbox { SettingsProposalInbox.removeEmptyFolder(inbox) }
+            if case .remote(-32000, _) = error { await setAuthenticated(false, error: signInRequired) }
             return failure(error)
-        } catch { return failure(error) }
+        } catch {
+            if let startedWorker { startedWorker.reader.cancel(); await startedWorker.connection.stop() }
+            if let inbox = decision.launch?.settingsInbox { SettingsProposalInbox.removeEmptyFolder(inbox) }
+            return failure(error)
+        }
     }
 
     public func submit(_ request: AgentExecutionRequest) async -> AgentResult<AgentExecutionHandle> {
@@ -448,7 +789,7 @@ public actor ACPIntegration: AgentIntegration {
         let id = session.nativeID
         guard session.connection == profile.connection, turns[id] == nil, busy.insert(id).inserted else { return .rejected(.invalidInput) }
         defer { busy.remove(id) }
-        guard let transport, let home else { return .unavailable }
+        guard let primary = transport, let home else { return .unavailable }
         let store = ACPSessionStore(home: home)
         var delivered = false
         do {
@@ -460,9 +801,11 @@ public actor ACPIntegration: AgentIntegration {
                 record.active = nil; record.current = []
                 records[id] = record; try store.save(record)
             }
-            try await attach(id, cwd: record.cwd, transport: transport)
-            try await configure(id, model: request.model, transport: transport)
-            guard self.transport === transport, context == request.model.context, turns[id] == nil else { return .rejected(.staleContext) }
+            let active = try await ensureTransport(for: id, cwd: record.cwd, permissions: request.permissions)
+            try await attach(id, cwd: record.cwd, transport: active)
+            try await configure(id, model: request.model, transport: active)
+            guard self.transport === primary, (workers[id]?.connection ?? primary) === active,
+                  context == request.model.context, turns[id] == nil else { return .rejected(.staleContext) }
             let turn = request.id.uuidString
             let prompt = ACPTurn.userItem(turn: turn, text: request.prompt)
             record = records[id] ?? record
@@ -482,10 +825,11 @@ public actor ACPIntegration: AgentIntegration {
             let params = try ACPCodec.encode(ACPPromptRequest(sessionId: id, prompt: [.text(request.prompt)]))
             // A turn has no deadline; a cancelled one that does not answer is closed by `cancel`. The response comes as an
             // ordered event, so every update the agent sent for the turn is applied before it completes.
-            let requestID = try await transport.dispatch("session/prompt", params: params, timeout: nil, ordered: true)
-            if let early = unclaimed.removeValue(forKey: requestID), transport === self.transport {
-                completed(id, turn: turn, result: early.mapError { $0 as any Error })
-            } else { prompts[requestID] = (id, turn) }
+            let requestID = try await active.dispatch("session/prompt", params: params, timeout: nil, ordered: true)
+            let key = RequestKey(connection: ObjectIdentifier(active), id: requestID)
+            if let early = unclaimed.removeValue(forKey: key), (workers[id]?.connection ?? self.transport) === active {
+                await completed(id, turn: turn, result: early.mapError { $0 as any Error })
+            } else { prompts[key] = (id, turn) }
             return .success(handle)
         } catch {
             guard delivered else { return failure(error) }
@@ -520,7 +864,7 @@ public actor ACPIntegration: AgentIntegration {
             throw ClientFailure(L10n.text("\(profile.productName) не умеет продолжать сохранённые сессии. Начни новый чат.",
                                           "\(profile.productName) cannot continue saved sessions. Start a new chat."))
         }
-        guard self.transport === transport else { throw ACPTransportError.closed }
+        guard (workers[id]?.connection ?? self.transport) === transport else { throw ACPTransportError.closed }
         live.insert(id)
     }
 
@@ -548,7 +892,7 @@ public actor ACPIntegration: AgentIntegration {
     }
     private struct RejectedInput: Error {}
 
-    private func completed(_ id: String, turn: String, result: Result<JSONValue, any Error>) {
+    private func completed(_ id: String, turn: String, result: Result<JSONValue, any Error>) async {
         guard turns[id]?.id == turn else { return }
         switch result {
         case .success(let value):
@@ -571,7 +915,7 @@ public actor ACPIntegration: AgentIntegration {
             }
         case .failure(let error as ACPTransportError):
             if case .remote(let code, let message) = error {
-                if code == -32000 { setAuthenticated(false, error: signInRequired) }
+                if code == -32000 { await setAuthenticated(false, error: signInRequired) }
                 finish(id, outcome: .failed, error: code == -32000 ? signInRequired : message)
             } else {
                 finish(id, outcome: .uncertain, error: error.localizedDescription)
@@ -613,35 +957,42 @@ public actor ACPIntegration: AgentIntegration {
             return execution.turnID.map(finishedTurns.contains) == true ? .success(.alreadyFinished) : .rejected(.unknownRequest)
         }
         guard handles[id] == execution else { return .rejected(.unknownRequest) }
-        guard let transport else { return .success(.uncertain) }
+        guard let active = workers[id]?.connection ?? transport else { return .success(.uncertain) }
         if turn.cancelRequested { return .success(.requested) }
         turns[id]?.cancelRequested = true
         // Pending prompts of the turn are answered `cancelled`, as the protocol requires.
         for (token, value) in permissions where value.session == id {
             permissions[token] = nil
-            try? await transport.respond(id: value.request, result: ACPPermissionOutcome.cancelled)
+            try? await value.connection.respond(id: value.request, result: ACPPermissionOutcome.cancelled)
             sink.yield(.init(session: session, payload: .resolved(token)))
         }
-        do { try await transport.notify("session/cancel", params: .object(["sessionId": .string(id)])) }
+        do { try await active.notify("session/cancel", params: .object(["sessionId": .string(id)])) }
         catch { return .success(.uncertain) }
         let grace = profile.cancelGrace, turnID = turn.id
         Task { [weak self] in
             try? await Task.sleep(for: grace)
-            await self?.cancelExpired(id, turn: turnID, transport: transport)
+            await self?.cancelExpired(id, turn: turnID, transport: active)
         }
         return .success(.requested)
     }
 
-    /// The agent did not end a cancelled turn in time: its state is ambiguous, so the process is stopped.
+    /// The agent did not end a cancelled turn in time: its state is ambiguous, so its process is stopped.
     private func cancelExpired(_ id: String, turn: String, transport: ACPConnection) async {
-        guard turns[id]?.id == turn, self.transport === transport else { return }
+        guard turns[id]?.id == turn else { return }
+        if workers[id]?.connection === transport {
+            await stopWorker(id)
+            finish(id, outcome: .uncertain, error: L10n.text("Процесс чата не остановил ход вовремя и был завершён. Проверь историю; повторов не было.",
+                                                             "The chat process did not end the cancelled turn in time and was stopped. Review history; nothing was retried."))
+            return
+        }
+        guard self.transport === transport else { return }
         await stop(transport)
         sink.yield(.init(session: nil, payload: .disconnected))
     }
 
     public func answer(_ id: UUID, session: AgentSessionReference, context: AgentContext, response: AgentInteractionResponse) async -> AgentResult<Void> {
         guard let pending = permissions[id], reference(pending.session) == session, context == self.context else { return .rejected(.unknownRequest) }
-        guard let transport else { return .unavailable }
+        guard await pending.connection.isRunning else { return .unavailable }
         let result: JSONValue, decision: AgentCapabilityRecord.Decision
         switch response {
         case .allowOnce:
@@ -657,7 +1008,7 @@ public actor ACPIntegration: AgentIntegration {
         if let tool = pending.tool, let cwd = records[pending.session]?.cwd {
             record(ACPTurn.capability(tool, cwd: cwd, decision: decision, turn: pending.turn), session: pending.session)
         }
-        do { try await transport.respond(id: pending.request, result: result); return .success(()) }
+        do { try await pending.connection.respond(id: pending.request, result: result); return .success(()) }
         catch { return .failed(.init(delivery: .uncertain, diagnostic: error.localizedDescription)) }
     }
 
@@ -744,8 +1095,9 @@ public actor ACPIntegration: AgentIntegration {
         checked(session, context: context) ? .success(()) : .rejected(.wrongConnection)
     }
     /// Hides the chat only: the app's record and the agent's own files stay.
-    public func delete(_ session: AgentSessionReference, context: AgentContext) -> AgentResult<Void> {
+    public func delete(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> {
         guard checked(session, context: context), turns[session.nativeID] == nil else { return .rejected(.wrongConnection) }
+        await stopWorker(session.nativeID)
         records[session.nativeID] = nil
         return .success(())
     }
@@ -767,9 +1119,10 @@ extension AgentPermissionSupport {
     /// ACP agents apply their own tool policy; the app answers their permission prompts. Role profiles are accepted when every
     /// prompt can be asked or refused, and the external policy runs with every prompt refused. Prompts outside a read-only,
     /// shell-off or network-off role are refused, but tools the agent runs without asking are not limited, so no rule is
-    /// enforced exactly and every one a role asks for is shown as an approximation. Prompts can be answered or refused,
-    /// never approved silently, so a role without prompts is refused, with the agent's own `requirements`.
-    public static func acpPromptPolicy(_ requirements: Set<AgentRoleRequirement>) -> Self {
-        Self(roleProfiles: true, externalPolicy: true, enforced: [], requires: requirements.union([.prompts]))
+    /// enforced exactly and every one a role asks for is shown as an approximation. A restricted role without prompts is
+    /// refused, with the agent's own `requirements`: its prompts could only be approved silently. The unrestricted role
+    /// is accepted and every prompt of it allowed, because nothing is outside it.
+    public static func acpPromptPolicy(_ requirements: Set<AgentRoleRequirement>, enforced: Set<AgentPermissionRule> = []) -> Self {
+        Self(roleProfiles: true, externalPolicy: true, enforced: enforced, requires: requirements.union([.prompts]))
     }
 }

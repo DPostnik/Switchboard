@@ -61,6 +61,13 @@ enum AgentIntegrationFactory {
                                                resources: resources, workflowDirectories: [], inbox: nil)
             }
         }
+        if profile.engine == antigravityProfile.engine {
+            guard !UserDefaults.standard.bool(forKey: antigravityBoundaryOffKey) else { return nil }
+            return .init(provider: profile.name) { project in
+                ACPIntegration.boundaryInput(project: project.path, permissions: permissions(project), home: home, executable: executable,
+                                             resources: resources, inbox: nil)
+            }
+        }
         guard profile.engine == .claude, !UserDefaults.standard.bool(forKey: claudeBoundaryOffKey) else { return nil }
         return .init(provider: profile.name) { project in
             let permissions = permissions(project)
@@ -72,7 +79,15 @@ enum AgentIntegrationFactory {
         }
     }
     static func gemini() -> any AgentIntegration { ACPIntegration(profile: GeminiProfile.profile) }
-    static func antigravity() -> any AgentIntegration { ACPIntegration(profile: AntigravityProfile.profile) }
+    /// Eligible Antigravity chats run under the same external boundary (`nono`) as Codex and Claude (PERMISSIONS.md, channel 1).
+    /// `defaults write local.daniil.switchboard AntigravityExternalBoundaryOff -bool YES` keeps Antigravity on the primary process with prompts.
+    static let antigravityBoundaryOffKey = "AntigravityExternalBoundaryOff"
+    static func antigravity() -> any AgentIntegration {
+        if UserDefaults.standard.bool(forKey: antigravityBoundaryOffKey) {
+            return ACPIntegration(profile: AntigravityProfile.profile, boundaryHelper: nil)
+        }
+        return ACPIntegration(profile: AntigravityProfile.profile)
+    }
 
     /// The presentation table: every agent this build supports, in the order the app lists them.
     static let profiles: [AgentProfile] = [codexProfile, claudeProfile, antigravityProfile, geminiProfile]
@@ -180,9 +195,10 @@ enum AgentIntegrationFactory {
         // replaces Gemini CLI with Antigravity (geminicli.com, 2026-12-08).
         systemImage: "sparkles", scheduledJobs: false, legacy: true)
 
-    /// Google Antigravity CLI over ACP: one `antigravity acp` process serves every Antigravity chat on the Google AI
-    /// subscription of the signed-in account. Listed in the pickers only when the app's own install exists (Settings →
-    /// Accounts → Install Antigravity). It uses the Mac's shared Antigravity profile (user decision 2026-12-08).
+    /// Google Antigravity CLI over ACP: a primary `antigravity acp` process handles auth, models, limits, Operator and
+    /// fallback chats; eligible restricted chats (Developer) run in per-chat `nono` external boundary workers. Uses an
+    /// isolated Switchboard profile (`Switchboard/antigravity/.gemini` + file token storage) so Keychain and `~/.gemini`
+    /// stay untouched. Listed in pickers only when the app's own install exists (Settings → Accounts → Install Antigravity).
     static let antigravityProfile = AgentProfile(
         connection: AntigravityProfile.connection, engine: JobEngine(rawValue: "antigravity"), name: "Antigravity", productName: "Antigravity",
         traits: [.sharedEngine, .sessionModels],
@@ -198,10 +214,10 @@ enum AgentIntegrationFactory {
         browserImportTool: "browser_import_session", remoteAgent: nil, restartRequester: nil, routineCapabilities: nil,
         accountCopy: AgentAccountCopy(section: { L10n.text("Google Antigravity", "Google Antigravity") },
                                       signIn: { L10n.text("Войти через Google", "Sign in with Google") },
-                                      signOut: { L10n.text("Выйти из Antigravity на этом Mac", "Sign out of Antigravity on this Mac") },
+                                      signOut: { L10n.text("Выйти из Antigravity в этом приложении", "Sign out of Antigravity in this app") },
                                       note: {
-            L10n.text("Модели Gemini по подписке Google AI Pro или Ultra. Вход выполняет сам Antigravity: он открывает страницу Google в браузере и ждёт до 10 минут. Вход хранится в общем профиле Antigravity на этом Mac (~/.gemini и Связка ключей), тот же профиль использует agy в терминале. Чаты работают только с ролью «Разработчик»: Antigravity запускается вне внешней границы Switchboard и сам спрашивает о правках и командах.",
-                      "Gemini models on a Google AI Pro or Ultra subscription. Antigravity runs the sign-in itself: it opens a Google page in your browser and waits up to 10 minutes. The sign-in is kept in this Mac's shared Antigravity profile (~/.gemini and the Keychain), the one agy in a terminal uses. Chats run only with the Developer role: Antigravity starts outside Switchboard's external boundary and asks about edits and commands itself.")
+            L10n.text("Модели Gemini (и модели подписки) по подписке Google AI Pro или Ultra. Вход выполняет сам Antigravity в отдельном профиле Switchboard (твой ~/.gemini и Связка ключей не меняются). Чаты с ролью «Разработчик» работают под внешней границей Switchboard (nono) без лишних подтверждений; «Оператор» работает без границы.",
+                      "Gemini (and subscription) models on a Google AI Pro or Ultra subscription. Antigravity runs sign-in itself in a separate Switchboard profile (your ~/.gemini and Keychain stay unchanged). Developer chats run inside Switchboard's external boundary (nono) without routine prompts; Operator runs without the boundary.")
         }, limitsScope: {
             L10n.text("Лимиты подписки Google AI. У каждой группы моделей (Gemini; Claude и GPT) своё окно 5 часов и своя неделя.",
                       "Google AI subscription limits. Each model group (Gemini; Claude and GPT) has its own 5-hour and weekly window.")

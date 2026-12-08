@@ -114,6 +114,29 @@ for line in sys.stdin:
                  'options': [{'value': 'ask', 'name': 'Ask'}, {'value': 'code', 'name': 'Code'}]},
                 {'id': 'brief', 'name': 'Brief', 'type': 'boolean', 'currentValue': True}]})
             pending[session] = i
+        elif text.startswith('exec:'):
+            cmd = text[5:]
+            update(session, {'sessionUpdate': 'tool_call', 'toolCallId': 'x1', 'title': 'Run command', 'kind': 'execute', 'status': 'pending',
+                             'rawInput': {'CommandLine': cmd}})
+            asked['p1'] = (session, i, 'x1'); pending[session] = i
+            send({'jsonrpc': '2.0', 'id': 'p1', 'method': 'session/request_permission', 'params': {
+                'sessionId': session, 'toolCall': {'toolCallId': 'x1'},
+                'options': [{'optionId': 'yes', 'name': 'Allow', 'kind': 'allow_once'}, {'optionId': 'always', 'name': 'Always', 'kind': 'allow_always'},
+                            {'optionId': 'no', 'name': 'Reject', 'kind': 'reject_once'}]}})
+        elif text == 'edit-inbox':
+            inbox = os.environ.get('SWITCHBOARD_SETTINGS_PROPOSALS', '/etc')
+            path = os.path.join(inbox, 'req.json')
+            update(session, {'sessionUpdate': 'tool_call', 'toolCallId': 'w2', 'title': 'Write proposal', 'kind': 'edit', 'status': 'pending',
+                             'locations': [{'path': path}]})
+            asked['p1'] = (session, i, 'w2'); pending[session] = i
+            send({'jsonrpc': '2.0', 'id': 'p1', 'method': 'session/request_permission', 'params': {
+                'sessionId': session, 'toolCall': {'toolCallId': 'w2'},
+                'options': [{'optionId': 'yes', 'name': 'Allow', 'kind': 'allow_once'}, {'optionId': 'no', 'name': 'Reject', 'kind': 'reject_once'}]}})
+        elif text == 'boundary-env':
+            marker = os.environ.get('SWITCHBOARD_EXTERNAL_SANDBOX', '0')
+            inbox = 'yes' if os.environ.get('SWITCHBOARD_SETTINGS_PROPOSALS') else 'no'
+            update(session, {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': f'boundary={marker} inbox={inbox}'}})
+            reply(i, {'stopReason': 'end_turn'})
         elif text == 'long': reply(i, {'stopReason': 'max_tokens'})
         elif text == 'hang': pending[session] = i
         elif text == 'exit': sys.exit(3)
@@ -135,6 +158,7 @@ private actor ACPEvents {
     func usage() -> [UsageSnapshot] { values.compactMap { if case .usage(_, _, let snapshot) = $0.payload { return snapshot }; return nil } }
     func capabilities() -> [AgentCapabilityRecord] { values.compactMap { if case .capability(let value) = $0.payload { return value }; return nil } }
     func resolved() -> [UUID] { values.compactMap { if case .resolved(let id) = $0.payload { return id }; return nil } }
+    func diagnostics() -> [String] { values.compactMap { if case .diagnostic(let text) = $0.payload { return text }; return nil } }
     func disconnected() -> Bool { values.contains { if case .disconnected = $0.payload { return true }; return false } }
     func plans() -> [AgentPlan] { values.compactMap { if case .plan(_, let plan) = $0.payload { return plan }; return nil } }
     func commands() -> [[AgentCommand]] { values.compactMap { if case .commands(let list) = $0.payload { return list }; return nil } }
@@ -158,6 +182,8 @@ private struct ACPFixture {
 
     init(_ config: [String: Any] = [:], cancelGrace: Duration = .seconds(30), connection: AgentConnectionID? = nil,
          roleRequirements: Set<AgentRoleRequirement> = [],
+         enforcedRules: Set<AgentPermissionRule> = [],
+         supportsExternalBoundary: Bool = false,
          limits: (@Sendable (URL, [String: String], URL) async throws -> AccountLimits)? = nil) throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("acp-" + UUID().uuidString)
         home = root.appendingPathComponent("home"); project = root.appendingPathComponent("project")
@@ -174,7 +200,8 @@ private struct ACPFixture {
             environment: { home, _, inherited in
                 var result = inherited.filter { !$0.key.hasPrefix("ACP_") }; result["ACP_FIXTURE_HOME"] = home.path; return result
             },
-            verifiedVersions: ["1.0.0"], signInMethod: "login", roleRequirements: roleRequirements, limits: limits,
+            verifiedVersions: ["1.0.0"], signInMethod: "login", roleRequirements: roleRequirements,
+            enforcedRules: enforcedRules, supportsExternalBoundary: supportsExternalBoundary, limits: limits,
             replaySettle: .milliseconds(100), cancelGrace: cancelGrace,
             startupTimeout: .seconds(20), sessionTimeout: .seconds(20), signInTimeout: .seconds(20))
     }
@@ -190,11 +217,13 @@ private struct ACPFixture {
     }
     func methods() -> [String] { received().compactMap { $0["method"].string } }
 
-    func start() async throws -> (ACPIntegration, ACPEvents, Task<Void, Never>, AgentDescriptor) {
-        let adapter = ACPIntegration(profile: profile, drift: drift, clientVersion: "test")
+    func start(resources: URL? = nil,
+               boundaryHelper: (@Sendable () -> Result<ExternalSandboxHelper, ExternalSandboxHelper.Failure>)? = { ExternalSandboxHelper.bundled() })
+        async throws -> (ACPIntegration, ACPEvents, Task<Void, Never>, AgentDescriptor) {
+        let adapter = ACPIntegration(profile: profile, drift: drift, clientVersion: "test", boundaryHelper: boundaryHelper)
         let events = ACPEvents()
         let reader = Task { for await event in adapter.events { await events.append(event) } }
-        let descriptor = try await adapter.connect(.init(executable: executable, home: home)).value()
+        let descriptor = try await adapter.connect(.init(executable: executable, home: home, resources: resources)).value()
         return (adapter, events, reader, descriptor)
     }
 
@@ -425,12 +454,20 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     try await waitFor { await events.completions().count == 3 }
     #expect(await events.interactions().count == 2)
     #expect(fixture.received().filter { $0["id"].string == "p1" && $0["method"] == .null }.last?["result"]["outcome"]["optionId"].string == "no")
-    // A role that never prompts would need silent approval, which this adapter does not do.
+    // A restricted role that never prompts would need silent approval, which this adapter does not do.
     var never = AgentPermissionProfile.workspace(); never.approvals = .never
     guard case .rejected(.unsupportedPermissions) = await adapter.submit(fixture.request(descriptor, session: session,
                                                                                          permissions: .profile(never, root: fixture.project.path))) else {
         Issue.record("approvals never accepted"); return
     }
+    // Operator has nothing outside the role: the profile answers the prompt, once, and the user is not asked.
+    _ = try await adapter.submit(fixture.request(descriptor, prompt: "permission", session: session,
+                                                 permissions: .profile(.unrestricted, root: fixture.project.path))).value()
+    try await waitFor { await events.completions().count == 4 }
+    #expect(await events.interactions().count == 2)
+    #expect(fixture.received().filter { $0["id"].string == "p1" && $0["method"] == .null }.last?["result"]["outcome"]["optionId"].string == "yes")
+    let operatorRecords = await events.capabilities().suffix(2)
+    #expect(operatorRecords.map(\.decision) == [.allowed, .used] && operatorRecords.first?.reason == "unrestrictedRole")
     await adapter.disconnect()
 }
 
@@ -654,36 +691,159 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     #expect(GeminiProfile.profile.arguments == ["--acp"] && GeminiProfile.profile.verifiedVersions == ["0.66.0"])
 }
 
-@Test func antigravityProfileUsesOnlyTheAppInstallTheSharedHomeAndTheDeveloperRole() throws {
+@Test func antigravityProfileUsesDedicatedHomeFileTokensExternalBoundaryAndDeveloperOrOperatorRoles() throws {
     let executable = URL(fileURLWithPath: "/nonexistent/agents/antigravity-cli/1.5.26/antigravity")
     let environment = AntigravityProfile.environment(executable: executable, inherited: [
         "AGY_ADC_AUTH": "true", "AGY_CLI_DISABLE_AUTO_UPDATE": "false", "GEMINI_API_KEY": "k", "GOOGLE_GEMINI_BASE_URL": "https://example.test",
         "GOOGLE_CLOUD_PROJECT": "p", "CI": "1", "HOME": "/Users/me", "PATH": "/usr/bin:relative", "LANG": "en_US.UTF-8"])
     #expect(environment["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true")
-    #expect(environment.keys.filter { ($0.hasPrefix("AGY_") && $0 != "AGY_CLI_DISABLE_AUTO_UPDATE") || $0.hasPrefix("GEMINI_") || $0.hasPrefix("GOOGLE_") || $0 == "CI" }.isEmpty)
-    // The shared Antigravity profile: the user's own home is passed on unchanged.
+    #expect(environment["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] == "true")
+    #expect(environment.keys.filter {
+        ($0.hasPrefix("AGY_") && $0 != "AGY_CLI_DISABLE_AUTO_UPDATE" && $0 != "AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
+            || $0.hasPrefix("GEMINI_") || $0.hasPrefix("GOOGLE_") || $0 == "CI"
+    }.isEmpty)
+    // ACP keeps the real HOME for toolchains while `--gemini-dir` redirects all Antigravity state into the app's home.
     #expect(environment["HOME"] == "/Users/me" && environment["LANG"] == "en_US.UTF-8")
     #expect(environment["PATH"]?.split(separator: ":").first == "/nonexistent/agents/antigravity-cli/1.5.26")
     // No install, no executable: another `agy` on PATH or in Homebrew is never a candidate.
     let home = FileManager.default.temporaryDirectory.appendingPathComponent("antigravity-" + UUID().uuidString + "/antigravity")
+    defer { try? FileManager.default.removeItem(at: home.deletingLastPathComponent()) }
     #expect(AntigravityProfile.profile.candidates(home, ["PATH": "/opt/homebrew/bin:/usr/local/bin"]).isEmpty)
     #expect(throws: ClientFailure.self) { try AntigravityProfile.profile.executable(home: home, environment: ["PATH": "/opt/homebrew/bin"]) }
-    #expect(AntigravityProfile.profile.arguments.first == "acp" && AntigravityProfile.profile.signInMethod == "oauth-personal")
+    let launchArgs = AntigravityProfile.profile.launchArguments(home)
+    #expect(launchArgs == ["acp", "--disable-telemetry", "--gemini-dir", home.appendingPathComponent(".gemini").path])
+    #expect(AntigravityProfile.profile.signInMethod == "oauth-personal")
+    #expect(AntigravityProfile.profile.supportsExternalBoundary)
+    #expect(AntigravityProfile.profile.enforcedRules == [.commandInspection])
+    try AntigravityProfile.prepare(home: home)
+    #expect(FileManager.default.fileExists(atPath: AntigravityProfile.geminiDirectory(home: home).path))
 
-    let support = AgentPermissionSupport.acpPromptPolicy(AntigravityProfile.profile.roleRequirements)
+    let support = AgentPermissionSupport.acpPromptPolicy(AntigravityProfile.profile.roleRequirements, enforced: AntigravityProfile.profile.enforcedRules)
     let supports = { (role: AgentPermissionProfile) in support.accepts(.profile(role, root: "/p")) }
     #expect(supports(AgentRoleCatalog.preset(AgentRoleID.developer).profile))
-    // Operator needs no prompts, so it would need auto-approval; the descriptor refuses it before the composer sends.
-    #expect(!supports(AgentRoleCatalog.preset(AgentRoleID.fullOperator).profile))
-    #expect(support.unmet(AgentRoleCatalog.preset(AgentRoleID.fullOperator).profile).contains(.prompts))
-    // Editor promises no network and a confined shell; nothing outside the agent could keep that here.
-    #expect(!supports(AgentRoleCatalog.preset(AgentRoleID.editor).profile) && !supports(AgentRoleCatalog.preset(AgentRoleID.reader).profile))
-    #expect(!supports(.unrestricted))
+    #expect(supports(AgentRoleCatalog.preset(AgentRoleID.fullOperator).profile))
+    #expect(support.unmet(AgentRoleCatalog.preset(AgentRoleID.routineOperator).profile) == [.prompts])
+    #expect(support.unmet(AgentRoleCatalog.preset(AgentRoleID.editor).profile) == [.shell, .network])
+    #expect(support.unmet(AgentRoleCatalog.preset(AgentRoleID.reader).profile) == [.prompts, .fileWrites, .shell])
     #if arch(arm64)
     let archive = try #require(AntigravityProfile.pinnedArchive)
     #expect(archive.archive.scheme == "https" && archive.archive.path.contains("/" + AntigravityProfile.verifiedVersions[0] + "-"))
     #expect(archive.sha256?.count == 64 && archive.cmd == "./antigravity")
     #endif
+}
+
+@Test func acpExternalBoundaryAutoAllowsInsideEnforcesCommandInspectionReplacesOnScopeChangeAndFallsBack() async throws {
+    let fixture = try ACPFixture(["capabilities": ["loadSession": true, "sessionCapabilities": ["resume": [:]]]],
+                                 roleRequirements: AntigravityProfile.roleRequirements,
+                                 enforcedRules: [.commandInspection],
+                                 supportsExternalBoundary: true)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+
+    // Fake nono helper: logs every launch and execs the wrapped command after `--`.
+    let launchesFile = fixture.root.appendingPathComponent("nono-launches.jsonl")
+    let fakeNono = fixture.root.appendingPathComponent("fake-nono")
+    let fakeNonoScript = """
+    #!\(fixturePython)
+    import json, os, sys
+    args = sys.argv[1:]
+    with open(\(launchesFile.path.debugDescription), 'a') as f:
+        f.write(json.dumps({'args': args, 'sandbox': os.environ.get('SWITCHBOARD_EXTERNAL_SANDBOX'), 'inbox': os.environ.get('SWITCHBOARD_SETTINGS_PROPOSALS')}) + '\\n')
+    idx = args.index('--')
+    cmd = args[idx + 1:]
+    os.execv(cmd[0], cmd)
+    """
+    try fakeNonoScript.write(to: fakeNono, atomically: true, encoding: .utf8)
+    try installFixtureExecutable(at: fakeNono)
+
+    let resources = fixture.root.appendingPathComponent("Resources", isDirectory: true)
+    let relayDir = resources.appendingPathComponent("SandboxRuntime", isDirectory: true)
+    try FileManager.default.createDirectory(at: relayDir, withIntermediateDirectories: true)
+    try Data("# relay\n".utf8).write(to: relayDir.appendingPathComponent("mcp_relay.py"))
+
+    let helper = ExternalSandboxHelper(executable: fakeNono, version: "0.81.0-test")
+    let (adapter, events, reader, descriptor) = try await fixture.start(resources: resources, boundaryHelper: { .success(helper) })
+    defer { reader.cancel() }
+
+    let project = Project(path: fixture.project.path)
+    var developer = AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: project)
+    developer.commandSandbox?.keychainItems = [.init(service: "my-api", account: "key")]
+
+    // 1. New Developer chat starts a boundary worker: marker=1, inbox set, ordinary command runs with zero prompts.
+    let session = try await adapter.prepare(fixture.request(descriptor, permissions: .profile(developer, root: fixture.project.path))).value()
+    _ = try await adapter.submit(fixture.request(descriptor, prompt: "boundary-env", session: session, permissions: .profile(developer, root: fixture.project.path))).value()
+    try await waitFor { await events.completions().count == 1 }
+    #expect(await events.deltas().joined().contains("boundary=1 inbox=yes"))
+
+    _ = try await adapter.submit(fixture.request(descriptor, prompt: "exec:git status", session: session, permissions: .profile(developer, root: fixture.project.path))).value()
+    try await waitFor { await events.completions().count == 2 }
+    #expect(await events.interactions().isEmpty)
+    #expect(await events.capabilities().contains { $0.decision == .allowed && $0.reason == "boundary" })
+
+    // 2. Deny list refuses `sudo` and unlisted `security` without prompting; listed Keychain item passes.
+    _ = try await adapter.submit(fixture.request(descriptor, prompt: "exec:sudo ls", session: session, permissions: .profile(developer, root: fixture.project.path))).value()
+    try await waitFor { await events.completions().count == 3 }
+    #expect(await events.interactions().isEmpty)
+    #expect(await events.capabilities().contains { $0.decision == .denied && $0.reason == "denyList" })
+
+    _ = try await adapter.submit(fixture.request(descriptor, prompt: "exec:security find-generic-password -s my-api -a key -w", session: session, permissions: .profile(developer, root: fixture.project.path))).value()
+    try await waitFor { await events.completions().count == 4 }
+    #expect(await events.interactions().isEmpty)
+    #expect(await events.capabilities().filter { $0.decision == .allowed && $0.reason == "boundary" }.count == 2)
+
+    _ = try await adapter.submit(fixture.request(descriptor, prompt: "exec:/usr/bin/security dump-keychain", session: session, permissions: .profile(developer, root: fixture.project.path))).value()
+    try await waitFor { await events.completions().count == 5 }
+    #expect(await events.interactions().isEmpty)
+    #expect(await events.capabilities().filter { $0.decision == .denied && $0.reason == "denyList" }.count == 2)
+
+    // 3. Settings proposal write into `$SWITCHBOARD_SETTINGS_PROPOSALS` is allowed inside the boundary.
+    _ = try await adapter.submit(fixture.request(descriptor, prompt: "edit-inbox", session: session, permissions: .profile(developer, root: fixture.project.path))).value()
+    try await waitFor { await events.completions().count == 6 }
+    #expect(await events.interactions().isEmpty)
+
+    // 4. Ask list (`git reset --hard`) STILL prompts the user even under nono.
+    _ = try await adapter.submit(fixture.request(descriptor, prompt: "exec:git reset --hard", session: session, permissions: .profile(developer, root: fixture.project.path))).value()
+    try await waitFor { await events.interactions().count == 1 }
+    let askInteraction = try #require(await events.interactions().first)
+    #expect(await events.capabilities().contains { $0.decision == .asked && $0.reason == "askList" })
+    _ = try await adapter.answer(askInteraction.id, session: session, context: descriptor.context, response: .deny).value()
+    try await waitFor { await events.completions().count == 7 }
+
+    // Same scope reused the single boundary worker across all 7 turns.
+    func launchCount() -> Int {
+        guard let text = try? String(contentsOf: launchesFile, encoding: .utf8) else { return 0 }
+        return text.split(separator: "\n").count
+    }
+    #expect(launchCount() == 1)
+
+    // 5. Adding an extra folder changes plan.authority -> replaces the boundary worker (invariant 10).
+    let extra = fixture.root.appendingPathComponent("extra", isDirectory: true)
+    try FileManager.default.createDirectory(at: extra, withIntermediateDirectories: true)
+    var widened = developer
+    widened.filesystem = .project(extraRoots: [.init(path: extra.path, writable: true)])
+    _ = try await adapter.submit(fixture.request(descriptor, prompt: "boundary-env", session: session, permissions: .profile(widened, root: fixture.project.path))).value()
+    try await waitFor { await events.completions().count == 8 }
+    #expect(launchCount() == 2)
+
+    // 6. Ineligible (command sandbox off) falls back to primary process, emits visible notice once, and prompts the user.
+    var noSandbox = developer
+    noSandbox.commandSandbox = nil
+    _ = try await adapter.submit(fixture.request(descriptor, prompt: "exec:git status", session: session, permissions: .profile(noSandbox, root: fixture.project.path))).value()
+    try await waitFor { await events.interactions().count == 2 }
+    #expect(await events.diagnostics().contains { $0.contains("External boundary unavailable") || $0.contains("Внешняя граница недоступна") })
+    let fallbackAsk = try #require(await events.interactions().last)
+    _ = try await adapter.answer(fallbackAsk.id, session: session, context: descriptor.context, response: .allowOnce).value()
+    try await waitFor { await events.completions().count == 9 }
+    #expect(launchCount() == 2)
+
+    // 7. Operator runs on primary process without boundary and auto-allows with `unrestrictedRole`.
+    let operatorProfile = AgentRoleCatalog.preset(AgentRoleID.fullOperator).profile
+    _ = try await adapter.submit(fixture.request(descriptor, prompt: "exec:git status", session: session, permissions: .profile(operatorProfile, root: fixture.project.path))).value()
+    try await waitFor { await events.completions().count == 10 }
+    #expect(await events.interactions().count == 2)
+    #expect(await events.capabilities().contains { $0.decision == .allowed && $0.reason == "unrestrictedRole" })
+    #expect(launchCount() == 2)
+
+    await adapter.disconnect()
 }
 
 @Test func geminiHomeDefaultsAreWrittenOnceAndOwnerOnly() throws {

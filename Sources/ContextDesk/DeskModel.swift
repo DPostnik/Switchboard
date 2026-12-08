@@ -1745,7 +1745,7 @@ private struct ChatRunState: Equatable {
     static func requirementTitle(_ requirement: AgentRoleRequirement) -> String {
         switch requirement {
         case .prompts: L10n.text("подтверждения действий", "action prompts")
-        case .projectFilesystem: L10n.text("файлы проекта", "project files")
+        case .fileWrites: L10n.text("запись файлов", "file writes")
         case .shell: L10n.text("команды", "shell")
         case .network: L10n.text("сеть", "network")
         }

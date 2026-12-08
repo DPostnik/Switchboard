@@ -23,8 +23,7 @@ struct ClaudeLaunchPolicy: Equatable {
     static let secretDenyRules = ["Read(~/.ssh/**)", "Read(~/.aws/**)", "Read(~/.gnupg/**)", "Read(~/.config/gh/**)",
                                   "Read(**/.env)", "Read(**/.env.*)", "Read(~/.codex/auth.json)", "Read(~/.claude/.credentials.json)"]
     /// Commands that reach the network; denied by the hook when the role has shell but no network.
-    static let networkCommands = ["curl ", "wget ", "ssh ", "scp ", "sftp ", "nc ", "git push", "git fetch", "git pull", "git clone",
-                                  "npm install", "npm i ", "npx ", "pip install", "pip3 install", "brew install", "brew upgrade"]
+    static let networkCommands = AgentCommandPolicy.networkCommands
 
     let profile: AgentPermissionProfile
     let scheduled: Bool
@@ -182,48 +181,16 @@ struct ClaudeLaunchPolicy: Equatable {
     /// `inspect` with the ledger reason of a non-allow answer: `denyList`, `network` or `askList`
     /// (an ask-list hit refused in an unattended run keeps `askList`).
     func inspection(command: String, cwd: String? = nil) -> (decision: CommandDecision, reason: String?) {
-        let text = command.trimmingCharacters(in: .whitespacesAndNewlines) + " "
-        // Under the external boundary nono mediates `security` with the exact reads of the project's named Keychain items
-        // (channel 2, `ExternalSandboxPlanner`), as Codex runs them; only those heads pass the `security ` deny entry.
-        let keychainItems = boundary && profile.shell == .on ? KeychainItemRule.usable(profile.commandSandbox?.keychainItems ?? []) : []
-        // The lists name commands, so each head is matched as the shell resolves it (`AgentCommandPolicy.resolvedHead`):
-        // `/usr/bin/security`, `'security'`, `\sudo`, `/usr/bin/env -i osascript` hit the same entries as the bare names.
-        // The Keychain exemption reads the head as written: only `security` by name is what nono mediates.
-        let heads = AgentCommandPolicy.inspectedHeads(text)
-        if let hit = profile.commandInspection.deny.first(where: { pattern in
-            heads.contains { head in
-                (head.resolved + " ").hasPrefix(pattern) && !(pattern == "security " && KeychainItemRule.isItemRead(head.written, items: keychainItems))
-            }
-        }) {
-            return (.deny(ClaudeIntegration.roleDenyRefusal(hit.trimmingCharacters(in: .whitespaces))), "denyList")
+        switch AgentCommandPolicy.inspectRestriction(command: command, profile: profile, cwd: cwd, boundary: boundary) {
+        case .allow: return (.allow, nil)
+        case .deny(let hit): return (.deny(ClaudeIntegration.roleDenyRefusal(hit)), "denyList")
+        case .network(let hit): return (.deny(L10n.text("Роль без сети: \(hit)", "The role has no network: \(hit)")), "network")
+        case .ask: return (profile.approvals == .ask && !scheduled ? .ask : .deny(ClaudeIntegration.unattendedRefusal()), "askList")
         }
-        if !profile.network, let hit = Self.networkCommands.first(where: { pattern in heads.contains { ($0.resolved + " ").hasPrefix(pattern) } }) {
-            return (.deny(L10n.text("Роль без сети: \(hit.trimmingCharacters(in: .whitespaces))", "The role has no network: \(hit.trimmingCharacters(in: .whitespaces))")), "network")
-        }
-        for head in heads {
-            guard let pattern = profile.commandInspection.ask.first(where: { (head.resolved + " ").hasPrefix($0) }) else { continue }
-            if pattern.hasPrefix("rm "), head.written.hasPrefix("rm "), let cwd, safeRemoval(head.written, cwd: cwd) { continue }
-            return (profile.approvals == .ask && !scheduled ? .ask : .deny(ClaudeIntegration.unattendedRefusal()), "askList")
-        }
-        return (.allow, nil)
     }
     /// `rm` targets that are plain paths inside the project, a writable extra root or a temporary folder.
-    /// Variables, `~`, globs at the root and `..` are never considered safe.
     func safeRemoval(_ head: String, cwd: String) -> Bool {
-        let targets = head.split(separator: " ").dropFirst().map(String.init).filter { !$0.hasPrefix("-") }
-        guard !targets.isEmpty else { return false }
-        let temporary = ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"] + [ProcessInfo.processInfo.environment["TMPDIR"]].compactMap { $0 }
-        let roots = [cwd] + writableRoots + temporary
-        return targets.allSatisfy { raw in
-            let path = raw.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
-            guard !path.isEmpty, !path.contains("$"), !path.hasPrefix("~"), !path.split(separator: "/").contains(".."),
-                  path != "/", path != ".", path != "*", !path.hasPrefix("/*") else { return false }
-            let absolute = path.hasPrefix("/") ? path : cwd + "/" + path
-            return roots.contains { root in
-                let base = root.hasSuffix("/") ? String(root.dropLast()) : root
-                return absolute.hasPrefix(base + "/") && absolute.count > base.count + 1
-            }
-        }
+        AgentCommandPolicy.safeRemoval(head, cwd: cwd, writableRoots: writableRoots)
     }
     static func heads(_ text: String) -> [String] { AgentCommandPolicy.heads(text) }
 

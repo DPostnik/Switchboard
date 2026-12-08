@@ -1080,27 +1080,58 @@ ACP agents (`Sources/ACPAdapter`) run **outside the external boundary**: the age
 tools, and Switchboard sees an action only when the agent sends `session/request_permission`. The app answers such a
 request from the profile (refusal for a read-only role, a write outside the roots, shell off, network off, an
 unattended turn) or with the user's click, always `allow_once` or `reject_once`. A request outside a running turn is
-answered `cancelled`. Roles without prompts (Reader, Operator, Routine operator) are refused for every ACP agent,
-because they would need automatic approval. The refusal is part of the descriptor (`AgentPermissionSupport.requires`,
-`AgentRoleRequirement`), so the composer shows it in red and does not send; the adapter checks it again on every turn.
+answered `cancelled`. Restricted roles without prompts (Reader, Routine operator) are refused for every ACP agent,
+because they would need automatic approval of actions the role does not cover. The refusal is part of the descriptor
+(`AgentPermissionSupport.requires`, `AgentRoleRequirement`), so the composer shows it in red and does not send; the
+adapter checks it again on every turn.
+
+Operator (user decision 2026-12-08, replaces the same day's refusal): accepted for every ACP agent. The role restricts
+nothing, so the app answers each `session/request_permission` of an Operator turn with `allow_once` itself, from the
+profile (`isUnrestricted`, invariant 5), per chat and per turn; a role change applies from the next turn. Never
+`allow_always`; a request that offers no `allow_once` is refused. Each answer is a ledger row `allowed` with reason
+`unrestrictedRole`. The agent is not started with `--dangerously-skip-permissions` and the app writes no rule into the
+agent's settings: one process serves every chat, so either would reach chats with other roles. Accepted consequence:
+an Operator ACP chat acts on the whole Mac with the user's `HOME`, as Operator does for the other providers.
 
 Known gap, accepted for this state: an action the agent does not ask about is not seen and not refused. The agent's
 own mode and permission rules (its settings, project rules) decide what it asks. Not checked live with negative tests
 yet (write outside the project, a pre-authorised rule, a sub-agent action).
 
-Antigravity (`AntigravityProfile`, user decisions 2026-12-08):
+Antigravity (`AntigravityProfile`, updated 2026-12-08, user decision: external boundary option 1):
 
-- Shared profile, a deliberate exception to "agent state lives in the app's dedicated homes": Antigravity CLI keeps
-  its state in `~/.gemini/` and its Google sign-in in the login Keychain and documents no other location. Switchboard
-  starts it with the user's own `HOME`, writes nothing into that profile and never reads or copies its credentials
-  (invariant 11 holds: the app holds no token). Sign-in and sign-out in Settings are the ones `agy` in a terminal sees.
-  The Mac had no Antigravity profile when this was decided. The app's own records stay in
-  `~/Library/Application Support/Switchboard/antigravity/`.
-- Roles: only the Developer shape is accepted (`ACPLaunchProfile.roleRequirements`: project filesystem, shell on,
-  network on, prompts asked). Editor is refused with `unsupportedPermissions` on every turn, also for a restored chat
-  and after a role change, because "no network" and a confined shell cannot be kept outside the boundary. The role's
-  command deny and ask lists are not applied; the user sees the agent's own prompt for each command it asks about.
+- Dedicated Switchboard profile (`~/Library/Application Support/Switchboard/antigravity/`): replaces the earlier
+  same-day shared-profile exception. Verified on installed CLI `1.5.26`: `--gemini-dir <home>/.gemini` redirects all
+  Antigravity config, conversations, brain and state into Switchboard's own folder, and
+  `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true` stores OAuth tokens in
+  `<home>/.gemini/antigravity-cli/antigravity-oauth-token` instead of the shared macOS login Keychain. `antigravity
+  usage --json` has no `--gemini-dir` flag and receives `HOME=<home>` for that command only so it reads the same token
+  file. Sign-in and sign-out stay local to Switchboard; the user's `~/.gemini/` and login Keychain are never read,
+  copied or mutated (invariant 11).
+- External boundary (`nono`, channel 1 + channel 2): eligible restricted Antigravity chats (Developer) run in dedicated
+  per-chat worker processes wrapped in `nono` (`ExternalSandboxPlanner`, same policy as Codex and Claude: project roots,
+  extra folders, shared roots, access sets, `.env` protection + dev `.env` read-only, Keychain closed, mediated `git`,
+  `gh`, `codesign`, `security` for named Keychain items, `pgrep`, Docker socket, per-chat `$SWITCHBOARD_SETTINGS_PROPOSALS`,
+  read-only `~/.agents/skills` when present). Antigravity's own `--sandbox` is not passed inside `nono` (invariant 8).
+  A settings or role change that changes `plan.authority` stops the old worker process group (`ProcessGroupTerminator`)
+  and cleans its worker folder before starting a new worker and resuming the session (invariant 10).
+- Prompts under the boundary: `ACPIntegration.decide` applies the role's `commandInspection` (`deny` list with the
+  mediated Keychain-item exemption → `reject_once`, reason `denyList`; `ask` list → user prompt, reason `askList`;
+  writes outside roots/inbox → `reject_once`, reason `outsideBoundary`) and allows ordinary inside-boundary requests
+  with `allow_once` (reason `boundary`). Ineligible chats (command sandbox off, unrunnable trusted command, missing
+  helper, rollback switch) fall back to the primary ACP process with a visible RU/EN notice and user prompts
+  (invariant 9); Operator runs on the primary process without `nono` (`unrestrictedRole`).
+- Rollback switch: `defaults write local.daniil.switchboard AntigravityExternalBoundaryOff -bool YES`, then restart the
+  app; Antigravity chats return to the primary process with prompts.
+- Accepted residual (same as Codex `CODEX_HOME/auth.json` under `nono`): because `antigravity` itself runs inside the
+  `nono` boundary and reads/refreshes its own file token under `providerHome` (`Switchboard/antigravity/`), shell
+  commands inside the sandbox can technically read that token file, while the macOS login Keychain, `~/.gemini`,
+  `~/.ssh`, `~/.aws`, `.env.production` and every ungranted folder stay closed by the OS.
+- Roles: Developer and Operator are accepted (`roleRequirements = [.fileWrites, .shell, .network]`,
+  `enforcedRules = [.commandInspection]`). Editor, Reader and Routine operator stay refused with `unsupportedPermissions`
+  while fallback paths remain outside the boundary.
 - Executable: only the app's install of the pinned build (`AntigravityProfile.pinnedArchive`, SHA-256 checked by
   `AgentCatalogInstaller`); never an `agy` from PATH or Homebrew. Inherited `AGY_*`, `GEMINI_*`, `GOOGLE_*` and cloud
   credentials are removed from its environment; self-update is off.
-- No scheduled runs, no phone start, no app-owned tools (browser, chats) for ACP chats.
+- No scheduled runs, no phone start, no app-owned tools (browser, chats) for ACP chats yet. Live check with a fresh
+  Switchboard Google sign-in under `nono` (including checking whether Antigravity's shell keeps `nono`'s shims first in
+  `PATH` for mediated `git`/`gh`) remains pending.
