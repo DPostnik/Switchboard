@@ -1081,7 +1081,8 @@ tools, and Switchboard sees an action only when the agent sends `session/request
 request from the profile (refusal for a read-only role, a write outside the roots, shell off, network off, an
 unattended turn) or with the user's click, always `allow_once` or `reject_once`. A request outside a running turn is
 answered `cancelled`. Roles without prompts (Reader, Operator, Routine operator) are refused for every ACP agent,
-because they would need automatic approval.
+because they would need automatic approval. The refusal is part of the descriptor (`AgentPermissionSupport.requires`,
+`AgentRoleRequirement`), so the composer shows it in red and does not send; the adapter checks it again on every turn.
 
 Known gap, accepted for this state: an action the agent does not ask about is not seen and not refused. The agent's
 own mode and permission rules (its settings, project rules) decide what it asks. Not checked live with negative tests
@@ -1095,7 +1096,7 @@ Antigravity (`AntigravityProfile`, user decisions 2026-12-08):
   (invariant 11 holds: the app holds no token). Sign-in and sign-out in Settings are the ones `agy` in a terminal sees.
   The Mac had no Antigravity profile when this was decided. The app's own records stay in
   `~/Library/Application Support/Switchboard/antigravity/`.
-- Roles: only the Developer shape is accepted (`ACPLaunchProfile.supportsPermissions`: project filesystem, shell on,
+- Roles: only the Developer shape is accepted (`ACPLaunchProfile.roleRequirements`: project filesystem, shell on,
   network on, prompts asked). Editor is refused with `unsupportedPermissions` on every turn, also for a restored chat
   and after a role change, because "no network" and a confined shell cannot be kept outside the boundary. The role's
   command deny and ask lists are not applied; the user sees the agent's own prompt for each command it asks about.

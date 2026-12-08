@@ -67,10 +67,7 @@ public enum AntigravityProfile {
     /// Only the Developer shape: project files, shell and network on, prompts answered by the user. The agent runs
     /// outside the external boundary, so "no network" or a confined shell (Editor) could not be kept; roles without
     /// prompts are refused by the integration itself.
-    static func supports(_ role: AgentPermissionProfile) -> Bool {
-        guard case .project = role.filesystem else { return false }
-        return role.shell == .on && role.network
-    }
+    static let roleRequirements: Set<AgentRoleRequirement> = [.projectFilesystem, .shell, .network]
 
     /// `antigravity usage --json`, checked signed in on 1.5.26 (2026-12-08): one JSON line with `status` and
     /// `command.data.groups[]` (`name`, `buckets[]` with `id`, `window` "weekly" or "5h", `remaining_fraction` 0...1 and
@@ -110,6 +107,6 @@ public enum AntigravityProfile {
         agent: agent, connection: connection, productName: "Antigravity", arguments: arguments,
         candidates: { home, _ in candidates(home: home) },
         environment: { _, executable, inherited in environment(executable: executable, inherited: inherited) },
-        verifiedVersions: verifiedVersions, signInMethod: signInMethod, supportsPermissions: supports,
+        verifiedVersions: verifiedVersions, signInMethod: signInMethod, roleRequirements: roleRequirements,
         limits: { try await readLimits(executable: $0, environment: $1, home: $2) })
 }

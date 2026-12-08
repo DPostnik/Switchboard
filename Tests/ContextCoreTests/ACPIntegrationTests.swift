@@ -157,7 +157,7 @@ private struct ACPFixture {
     let profile: ACPLaunchProfile
 
     init(_ config: [String: Any] = [:], cancelGrace: Duration = .seconds(30), connection: AgentConnectionID? = nil,
-         supportsPermissions: @escaping @Sendable (AgentPermissionProfile) -> Bool = { _ in true },
+         roleRequirements: Set<AgentRoleRequirement> = [],
          limits: (@Sendable (URL, [String: String], URL) async throws -> AccountLimits)? = nil) throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("acp-" + UUID().uuidString)
         home = root.appendingPathComponent("home"); project = root.appendingPathComponent("project")
@@ -174,7 +174,7 @@ private struct ACPFixture {
             environment: { home, _, inherited in
                 var result = inherited.filter { !$0.key.hasPrefix("ACP_") }; result["ACP_FIXTURE_HOME"] = home.path; return result
             },
-            verifiedVersions: ["1.0.0"], signInMethod: "login", supportsPermissions: supportsPermissions, limits: limits,
+            verifiedVersions: ["1.0.0"], signInMethod: "login", roleRequirements: roleRequirements, limits: limits,
             replaySettle: .milliseconds(100), cancelGrace: cancelGrace,
             startupTimeout: .seconds(20), sessionTimeout: .seconds(20), signInTimeout: .seconds(20))
     }
@@ -545,7 +545,7 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
 }
 
 @Test func acpProfileRefusesARoleItCannotKeepOnEveryTurn() async throws {
-    let fixture = try ACPFixture(supportsPermissions: { $0.network })
+    let fixture = try ACPFixture(roleRequirements: [.network])
     defer { try? FileManager.default.removeItem(at: fixture.root) }
     let (adapter, _, reader, descriptor) = try await fixture.start()
     defer { reader.cancel() }
@@ -670,8 +670,12 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     #expect(throws: ClientFailure.self) { try AntigravityProfile.profile.executable(home: home, environment: ["PATH": "/opt/homebrew/bin"]) }
     #expect(AntigravityProfile.profile.arguments.first == "acp" && AntigravityProfile.profile.signInMethod == "oauth-personal")
 
-    let supports = AntigravityProfile.profile.supportsPermissions
+    let support = AgentPermissionSupport.acpPromptPolicy(AntigravityProfile.profile.roleRequirements)
+    let supports = { (role: AgentPermissionProfile) in support.accepts(.profile(role, root: "/p")) }
     #expect(supports(AgentRoleCatalog.preset(AgentRoleID.developer).profile))
+    // Operator needs no prompts, so it would need auto-approval; the descriptor refuses it before the composer sends.
+    #expect(!supports(AgentRoleCatalog.preset(AgentRoleID.fullOperator).profile))
+    #expect(support.unmet(AgentRoleCatalog.preset(AgentRoleID.fullOperator).profile).contains(.prompts))
     // Editor promises no network and a confined shell; nothing outside the agent could keep that here.
     #expect(!supports(AgentRoleCatalog.preset(AgentRoleID.editor).profile) && !supports(AgentRoleCatalog.preset(AgentRoleID.reader).profile))
     #expect(!supports(.unrestricted))

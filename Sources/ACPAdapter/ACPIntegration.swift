@@ -136,7 +136,7 @@ public actor ACPIntegration: AgentIntegration {
         if profile.limits != nil { capabilities.insert(.accountLimits) }
         if signInMethod() != nil || self.capabilities.auth.logout != nil { capabilities.insert(.authenticationManagement) }
         return .success(AgentDescriptor(context: context, identityMode: .appOwnedHome, capabilities: capabilities,
-                                        permissions: .acpPromptPolicy, routes: [.direct], engine: engine))
+                                        permissions: .acpPromptPolicy(profile.roleRequirements), routes: [.direct], engine: engine))
     }
 
     public func disconnect() async {
@@ -396,12 +396,7 @@ public actor ACPIntegration: AgentIntegration {
 
     private func validate(_ request: AgentExecutionRequest) -> AgentRejection? {
         guard case .success(let descriptor) = descriptor() else { return .staleContext }
-        if let rejection = descriptor.validate(request) { return rejection }
-        // Prompts can be answered or refused, never approved silently: a role without prompts would need auto-approval.
-        if let role = request.permissions.profile?.effective, role.approvals == .never || !profile.supportsPermissions(role) {
-            return .unsupportedPermissions
-        }
-        return nil
+        return descriptor.validate(request)
     }
 
     private func attended(_ intent: AgentPermissionIntent) -> Bool {
@@ -772,6 +767,9 @@ extension AgentPermissionSupport {
     /// ACP agents apply their own tool policy; the app answers their permission prompts. Role profiles are accepted when every
     /// prompt can be asked or refused, and the external policy runs with every prompt refused. Prompts outside a read-only,
     /// shell-off or network-off role are refused, but tools the agent runs without asking are not limited, so no rule is
-    /// enforced exactly and every one a role asks for is shown as an approximation.
-    public static let acpPromptPolicy = Self(roleProfiles: true, externalPolicy: true, enforced: [])
+    /// enforced exactly and every one a role asks for is shown as an approximation. Prompts can be answered or refused,
+    /// never approved silently, so a role without prompts is refused, with the agent's own `requirements`.
+    public static func acpPromptPolicy(_ requirements: Set<AgentRoleRequirement>) -> Self {
+        Self(roleProfiles: true, externalPolicy: true, enforced: [], requires: requirements.union([.prompts]))
+    }
 }

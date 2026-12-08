@@ -205,6 +205,26 @@ public enum AgentPermissionRule: String, Codable, CaseIterable, Sendable {
     }
 }
 
+/// A role property an engine cannot run without. A role that lacks one is refused, never approximated: the engine could
+/// neither keep the restriction nor approve its actions silently.
+public enum AgentRoleRequirement: String, Codable, CaseIterable, Sendable {
+    /// Actions outside the role are asked or refused (`approvals != .never`); a role without prompts would need auto-approval.
+    case prompts
+    /// The project folder with optional extra roots, neither read-only nor unrestricted.
+    case projectFilesystem
+    case shell
+    case network
+
+    public func holds(for profile: AgentPermissionProfile) -> Bool {
+        switch self {
+        case .prompts: profile.approvals != .never
+        case .projectFilesystem: if case .project = profile.filesystem { true } else { false }
+        case .shell: profile.shell == .on
+        case .network: profile.network
+        }
+    }
+}
+
 /// Which permission requests an engine takes and which role requirements it enforces. Described by capabilities, not by
 /// engine name: each adapter declares its own value (the Codex and Claude presets live in their adapters).
 public struct AgentPermissionSupport: Codable, Hashable, Sendable {
@@ -214,9 +234,11 @@ public struct AgentPermissionSupport: Codable, Hashable, Sendable {
     public let externalPolicy: Bool
     /// Rules enforced exactly; every other rule a profile asks for is reported as an approximation.
     public let enforced: Set<AgentPermissionRule>
+    /// Properties every accepted role profile must have; others are refused before anything is sent.
+    public let requires: Set<AgentRoleRequirement>
 
-    public init(roleProfiles: Bool, externalPolicy: Bool = false, enforced: Set<AgentPermissionRule> = []) {
-        self.roleProfiles = roleProfiles; self.externalPolicy = externalPolicy; self.enforced = enforced
+    public init(roleProfiles: Bool, externalPolicy: Bool = false, enforced: Set<AgentPermissionRule> = [], requires: Set<AgentRoleRequirement> = []) {
+        self.roleProfiles = roleProfiles; self.externalPolicy = externalPolicy; self.enforced = enforced; self.requires = requires
     }
 
     /// Runs only under the external CLI's policy; the app enforces no role dimension.
@@ -227,8 +249,13 @@ public struct AgentPermissionSupport: Codable, Hashable, Sendable {
         case .externalPolicyDenyPrompts: return externalPolicy
         case .profile(let profile, _):
             // Unrestricted execution with prompts is not a role any engine runs; it would silently become "never".
-            return roleProfiles && !(profile.filesystem == .unrestricted && profile.approvals != .never)
+            return roleProfiles && !(profile.filesystem == .unrestricted && profile.approvals != .never) && unmet(profile).isEmpty
         }
+    }
+
+    /// Requirements the profile, as the engine would run it, does not meet.
+    public func unmet(_ profile: AgentPermissionProfile) -> [AgentRoleRequirement] {
+        AgentRoleRequirement.allCases.filter { requires.contains($0) && !$0.holds(for: profile.effective) }
     }
 
     /// Dimensions this engine cannot enforce as requested; the app shows them instead of downgrading silently.

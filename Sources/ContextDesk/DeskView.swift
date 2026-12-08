@@ -1259,7 +1259,12 @@ struct ChatView: View {
                     if dictation.isActive { dictation.stop() } else { Task { await model.send() } }
                 }
                 DictationNotice(controller: dictation)
-                if !model.roleApproximations.isEmpty {
+                if !model.roleRefusal.isEmpty {
+                    Label(model.roleRefusalNotice, systemImage: "exclamationmark.triangle.fill")
+                        .font(.ui(.caption)).foregroundStyle(.red)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16).padding(.top, 6)
+                } else if !model.roleApproximations.isEmpty {
                     // No vertical fixedSize here: during the window's minimum-size pass it wrapped the notice one
                     // character per line, so both columns got a ~1500 pt minimum height and overflowed the window.
                     Text(model.roleApproximationNotice).font(.ui(.caption)).foregroundStyle(.secondary)

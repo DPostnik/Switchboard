@@ -550,7 +550,7 @@ private struct ChatRunState: Equatable {
     var chats: [Chat] { projectID.map { state.orderedChats(projectID: $0, archived: false) } ?? [] }
     var currentAction: PendingAction? { pending.first { $0.threadID == chatID } }
     var currentUsage: UsageSnapshot? { chatID.flatMap { usage[$0] } }
-    var canSend: Bool { (selectedChat?.isScheduledRecord != true || !busy) && !creatingHandoff && (chatID.map { chatIsAvailable($0) } ?? isRegistered(currentAgent)) && !selectedChatIsArchived && !isChangingChat(currentRunKey) && routeIsAvailable(currentRoute) && currentAgentConnected && currentAgentAuthenticated && selectedProject != nil && !sending && !creatingWorktree && !loadingChat && composer.hasMessage }
+    var canSend: Bool { (selectedChat?.isScheduledRecord != true || !busy) && !creatingHandoff && (chatID.map { chatIsAvailable($0) } ?? isRegistered(currentAgent)) && !selectedChatIsArchived && !isChangingChat(currentRunKey) && routeIsAvailable(currentRoute) && currentAgentConnected && currentAgentAuthenticated && roleRefusal.isEmpty && selectedProject != nil && !sending && !creatingWorktree && !loadingChat && composer.hasMessage }
     var supportedEfforts: [String] {
         models.first { $0.id == currentModel }?.efforts ?? []
     }
@@ -1727,8 +1727,28 @@ private struct ChatRunState: Equatable {
     var projectAccessTitle: String { projectRoleTitle }
     /// Dimensions the current agent can only approximate for the current role; shown, never silently downgraded.
     var roleApproximations: [AgentPermissionDimension] {
-        guard let project = state.projects.first(where: { $0.id == projectID }) else { return [] }
+        guard roleRefusal.isEmpty, let project = state.projects.first(where: { $0.id == projectID }) else { return [] }
         return agentState(currentAgent).descriptor?.permissions.approximations(currentRole.profile(for: project, addOns: currentAddOns, sharedRoots: sharedRoots)) ?? []
+    }
+    /// Role properties the current agent needs and the current role lacks; the agent would refuse the turn, so the
+    /// composer says so and does not send.
+    var roleRefusal: [AgentRoleRequirement] {
+        guard let project = state.projects.first(where: { $0.id == projectID }) else { return [] }
+        return agentState(currentAgent).descriptor?.permissions.unmet(currentRole.profile(for: project, addOns: currentAddOns, sharedRoots: sharedRoots)) ?? []
+    }
+    var roleRefusalNotice: String {
+        let names = roleRefusal.map(Self.requirementTitle).joined(separator: ", ")
+        let agent = currentAgentName
+        return L10n.text("\(agent) не работает с ролью «\(currentRole.title)»: роли нужны \(names). Выбери другую роль, например «\(AgentRoleCatalog.preset(AgentRoleID.developer).title)».",
+                         "\(agent) does not run with the \(currentRole.title) role: the role needs \(names). Choose another role, for example \(AgentRoleCatalog.preset(AgentRoleID.developer).title).")
+    }
+    static func requirementTitle(_ requirement: AgentRoleRequirement) -> String {
+        switch requirement {
+        case .prompts: L10n.text("подтверждения действий", "action prompts")
+        case .projectFilesystem: L10n.text("файлы проекта", "project files")
+        case .shell: L10n.text("команды", "shell")
+        case .network: L10n.text("сеть", "network")
+        }
     }
     /// Add-ons of the selected chat, or the ones picked for the new chat; both fall back to the project's.
     var currentAddOns: Set<RoleAddOn> {
