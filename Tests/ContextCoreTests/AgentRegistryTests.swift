@@ -113,7 +113,8 @@ private let thirdProfile = AgentProfile(
 
 @MainActor private func model(root: URL, third: ThirdAgent) -> DeskModel {
     let agents = AgentIntegrationFactory.registrations(summaryHome: root.appendingPathComponent("codex"), claudeHome: root.appendingPathComponent("claude"),
-                                                       geminiHome: root.appendingPathComponent("gemini"))
+                                                       geminiHome: root.appendingPathComponent("gemini"),
+                                                       antigravityHome: root.appendingPathComponent("antigravity"))
         + [AgentRegistration(profile: thirdProfile, integration: third, home: root.appendingPathComponent("third"),
                              generationHome: root.appendingPathComponent("third"), generationExecutable: nil)]
     return DeskModel(agents: agents, store: AppStore(file: root.appendingPathComponent("state.sqlite")),
@@ -245,10 +246,11 @@ private let thirdProfile = AgentProfile(
 
 @Test @MainActor func registryKeepsTheFactoryOrderAndProfiles() {
     let model = DeskModel(summaryResources: nil)
-    let gemini = AgentIntegrationFactory.geminiProfile.connection
-    #expect(model.agentIDs == [.originalCodex, .appClaude, gemini])
+    let gemini = AgentIntegrationFactory.geminiProfile.connection, antigravity = AgentIntegrationFactory.antigravityProfile.connection
+    #expect(model.agentIDs == [.originalCodex, .appClaude, antigravity, gemini])
     #expect(model.agentIDs == AgentIntegrationFactory.profiles.map(\.connection))
     #expect(model.agentName(.originalCodex) == "Codex" && model.agentName(.appClaude) == "Claude" && model.agentName(gemini) == "Gemini")
+    #expect(model.agentName(antigravity) == "Antigravity" && model.traits(antigravity) == [.sharedEngine, .sessionModels])
     #expect(model.traits(gemini) == [.sharedEngine, .sessionModels] && model.profile(gemini)?.productName == "Gemini CLI")
     #expect(model.profile(gemini)?.systemImage != nil && model.profile(gemini)?.remoteAgent == nil && model.profile(gemini)?.restartRequester == nil)
     #expect(model.connection(for: .codex) == .originalCodex && model.connection(for: .claude) == .appClaude)
@@ -283,7 +285,8 @@ private let thirdProfile = AgentProfile(
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     let third = ThirdAgent()
     let model = model(root: root, third: third)
-    #expect(model.agentIDs == [.originalCodex, .appClaude, AgentIntegrationFactory.geminiProfile.connection, thirdConnection])
+    #expect(model.agentIDs == [.originalCodex, .appClaude, AgentIntegrationFactory.antigravityProfile.connection,
+                               AgentIntegrationFactory.geminiProfile.connection, thirdConnection])
     model.state.model = "codex-default"
 
     await model.connect(thirdConnection)
@@ -397,7 +400,8 @@ private final class Flag: @unchecked Sendable { var value = false }
     profile.installation = AgentInstallation(isInstalled: { installed.value }, missing: copy.missing, hint: copy.hint)
     let gemini = profile.connection
     let agents = AgentIntegrationFactory.registrations(gemini: counting, geminiProfile: profile, summaryHome: root.appendingPathComponent("codex"),
-                                                       claudeHome: root.appendingPathComponent("claude"), geminiHome: root.appendingPathComponent("gemini"))
+                                                       claudeHome: root.appendingPathComponent("claude"), geminiHome: root.appendingPathComponent("gemini"),
+                                                       antigravityHome: root.appendingPathComponent("antigravity"))
     let model = DeskModel(agents: agents, store: AppStore(file: root.appendingPathComponent("state.sqlite")),
                           capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
                           pluginDirectory: root.appendingPathComponent("plugins"), summaryResources: nil,
@@ -421,6 +425,21 @@ private final class Flag: @unchecked Sendable { var value = false }
     await model.connect(gemini)
     #expect(await counting.connects == 1)
     await model.shutdown()
+}
+
+@Test @MainActor func antigravityInstallsOnlyItsPinnedVerifiedBuild() throws {
+    let profile = AgentIntegrationFactory.antigravityProfile
+    let installation = try #require(profile.installation)
+    #expect(!profile.scheduledJobs && profile.remoteAgent == nil && AgentIntegrationFactory.scheduled[profile.engine] == nil)
+    #expect(installation.missing() == L10n.text("Antigravity не установлен", "Antigravity not installed"))
+    #if arch(arm64)
+    let link = try #require(installation.catalog)
+    // Not a registry id, so the registry's own `antigravity-acp` (another product) is never installed in its place.
+    #expect(link.id == "antigravity-cli" && link.fallback.id == link.id)
+    guard case .binary(let binary) = link.fallback.installable else { Issue.record("no binary for this Mac"); return }
+    #expect(binary.sha256 != nil && binary.archive.host == "storage.googleapis.com")
+    #expect(AgentCatalogVersionChoice.choose(for: link.fallback, verified: link.verifiedVersions) == .init(version: "1.5.26", reason: .verified))
+    #endif
 }
 
 @Test @MainActor func permissionPresentationIsProviderNeutralAndDeduplicated() async throws {

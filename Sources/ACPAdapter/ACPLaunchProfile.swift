@@ -21,6 +21,9 @@ public struct ACPLaunchProfile: Sendable {
     public let verifiedVersions: [String]
     /// The agent-type auth method used for sign-in when the agent advertises several.
     public let signInMethod: String?
+    /// Whether the agent can run a turn under this role profile. A restriction the adapter can only hope the agent
+    /// honours (no network, a confined shell) is refused here instead of being promised.
+    public let supportsPermissions: @Sendable (AgentPermissionProfile) -> Bool
     /// After `session/load`, updates for the session are dropped until it stays quiet this long (history replay).
     public let replaySettle: Duration
     /// How long a cancelled turn may take to answer before the process is stopped and the turn reported as uncertain.
@@ -34,11 +37,12 @@ public struct ACPLaunchProfile: Sendable {
                 environment: @escaping @Sendable (URL, URL, [String: String]) -> [String: String],
                 prepareHome: @escaping @Sendable (URL) throws -> Void = ACPLaunchProfile.createHome,
                 verifiedVersions: [String], signInMethod: String? = nil,
+                supportsPermissions: @escaping @Sendable (AgentPermissionProfile) -> Bool = { _ in true },
                 replaySettle: Duration = .milliseconds(300), cancelGrace: Duration = .seconds(30),
                 startupTimeout: Duration = .seconds(60), sessionTimeout: Duration = .seconds(120), signInTimeout: Duration = .seconds(600)) {
         self.agent = agent; self.connection = connection; self.productName = productName; self.arguments = arguments
         self.candidates = candidates; self.environment = environment; self.prepareHome = prepareHome
-        self.verifiedVersions = verifiedVersions; self.signInMethod = signInMethod
+        self.verifiedVersions = verifiedVersions; self.signInMethod = signInMethod; self.supportsPermissions = supportsPermissions
         self.replaySettle = replaySettle; self.cancelGrace = cancelGrace
         self.startupTimeout = startupTimeout; self.sessionTimeout = sessionTimeout; self.signInTimeout = signInTimeout
     }
@@ -59,6 +63,21 @@ public struct ACPLaunchProfile: Sendable {
                                           "\(productName) was not found. Install it, then connect again."))
         }
         return URL(fileURLWithPath: found)
+    }
+
+    /// The inherited environment without the variables that select another account, key, endpoint or state folder, with
+    /// a PATH an app started from Finder lacks (the executable's folder and Homebrew first) and the instance label.
+    static func environment(inherited: [String: String], executable: URL, removedPrefixes: [String], removedKeys: Set<String>) -> [String: String] {
+        var result = inherited.filter { key, _ in
+            !removedKeys.contains(key) && !removedPrefixes.contains { key.hasPrefix($0) }
+        }
+        let paths = [executable.resolvingSymlinksInPath().deletingLastPathComponent().path, executable.deletingLastPathComponent().path,
+                     "/opt/homebrew/bin", "/usr/local/bin"] + (inherited["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin").split(separator: ":").map(String.init)
+        var seen = Set<String>()
+        result["PATH"] = paths.filter { $0.hasPrefix("/") && seen.insert($0).inserted }.joined(separator: ":")
+        // One engine serves every chat of the agent, so only the instance label applies (swept at quit and next launch).
+        result.merge(ProcessLabels.environment()) { _, new in new }
+        return result
     }
 
     /// PATH entries of an environment that are absolute, as executable candidates named `name`.

@@ -72,9 +72,10 @@ enum AgentIntegrationFactory {
         }
     }
     static func gemini() -> any AgentIntegration { ACPIntegration(profile: GeminiProfile.profile) }
+    static func antigravity() -> any AgentIntegration { ACPIntegration(profile: AntigravityProfile.profile) }
 
     /// The presentation table: every agent this build supports, in the order the app lists them.
-    static let profiles: [AgentProfile] = [codexProfile, claudeProfile, geminiProfile]
+    static let profiles: [AgentProfile] = [codexProfile, claudeProfile, antigravityProfile, geminiProfile]
 
     static let codexProfile = AgentProfile(
         connection: .originalCodex, engine: .codex, name: "Codex", productName: "Codex",
@@ -178,6 +179,61 @@ enum AgentIntegrationFactory {
         // Scheduled runs on Gemini are not verified yet: every unattended prompt would be refused.
         systemImage: "sparkles", scheduledJobs: false)
 
+    /// Google Antigravity CLI over ACP: one `antigravity acp` process serves every Antigravity chat on the Google AI
+    /// subscription of the signed-in account. Listed in the pickers only when the app's own install exists (Settings →
+    /// Accounts → Install Antigravity). It uses the Mac's shared Antigravity profile (user decision 2026-12-08).
+    static let antigravityProfile = AgentProfile(
+        connection: AntigravityProfile.connection, engine: JobEngine(rawValue: "antigravity"), name: "Antigravity", productName: "Antigravity",
+        traits: [.sharedEngine, .sessionModels],
+        accountLine: { state in
+            if !state.installed { return L10n.text("Antigravity · не установлен", "Antigravity · not installed") }
+            if state.connecting { return L10n.text("Antigravity · подключение…", "Antigravity · connecting…") }
+            return state.authenticated ? L10n.text("Antigravity · подключён", "Antigravity · connected")
+                : L10n.text("Antigravity · вход не выполнен", "Antigravity · not signed in")
+        },
+        accountLabel: { $0.authenticated ? L10n.text("Google · вход выполнен", "Google · signed in") : L10n.text("Вход не выполнен", "Not signed in") },
+        signInPrompt: { L10n.text("Войди в Antigravity через аккаунт Google в настройках.", "Sign in to Antigravity with your Google account in settings.") },
+        noLimitsNotice: {
+            L10n.text("Antigravity не сообщает лимиты через ACP.", "Antigravity reports no usage limits over ACP.")
+        },
+        browserImportTool: "browser_import_session", remoteAgent: nil, restartRequester: nil, routineCapabilities: nil,
+        accountCopy: AgentAccountCopy(section: { L10n.text("Google Antigravity", "Google Antigravity") },
+                                      signIn: { L10n.text("Войти через Google", "Sign in with Google") },
+                                      signOut: { L10n.text("Выйти из Antigravity на этом Mac", "Sign out of Antigravity on this Mac") },
+                                      note: {
+            L10n.text("Модели Gemini по подписке Google AI Pro или Ultra. Вход выполняет сам Antigravity: он открывает страницу Google в браузере и ждёт до 10 минут. Вход хранится в общем профиле Antigravity на этом Mac (~/.gemini и Связка ключей), тот же профиль использует agy в терминале. Чаты работают только с ролью «Разработчик»: Antigravity запускается вне внешней границы Switchboard и сам спрашивает о правках и командах.",
+                      "Gemini models on a Google AI Pro or Ultra subscription. Antigravity runs the sign-in itself: it opens a Google page in your browser and waits up to 10 minutes. The sign-in is kept in this Mac's shared Antigravity profile (~/.gemini and the Keychain), the one agy in a terminal uses. Chats run only with the Developer role: Antigravity starts outside Switchboard's external boundary and asks about edits and commands itself.")
+        }, limitsScope: {
+            L10n.text("Лимиты Antigravity принадлежат подписке Google AI и через ACP не сообщаются.",
+                      "Antigravity limits belong to your Google AI subscription and are not reported over ACP.")
+        }, limitsSignIn: {
+            L10n.text("Войди в Antigravity в настройках приложения.", "Sign in to Antigravity in the app’s settings.")
+        }, handoffSignIn: {
+            L10n.text("Сначала войди в Antigravity в настройках.", "First sign in to Antigravity in settings.")
+        }), modelCatalog: nil,
+        installation: AgentInstallation(
+            isInstalled: { (try? AntigravityProfile.profile.executable(home: AntigravityProfile.home)) != nil },
+            missing: { L10n.text("Antigravity не установлен", "Antigravity not installed") },
+            hint: {
+                let version = AntigravityProfile.verifiedVersions.joined(separator: ", ")
+                guard AntigravityProfile.pinnedArchive != nil else {
+                    return L10n.text("Для этого Mac нет проверенной сборки Antigravity (нужен Apple silicon).",
+                                     "There is no verified Antigravity build for this Mac (Apple silicon is required).")
+                }
+                return L10n.text("«Установить Antigravity» скачивает официальный CLI Google версии \(version) в папку Switchboard и сверяет контрольную сумму. Другой agy на этом Mac не используется.",
+                                 "Install Antigravity downloads Google's official CLI \(version) into Switchboard's own folder and checks its checksum. Another agy on this Mac is never used.")
+            },
+            catalog: AntigravityProfile.pinnedArchive.map { archive in
+                AgentCatalogLink(
+                    id: AntigravityProfile.catalogID, verifiedVersions: AntigravityProfile.verifiedVersions,
+                    fallback: AgentCatalogEntry(id: AntigravityProfile.catalogID, name: "Antigravity", version: AntigravityProfile.verifiedVersions[0],
+                                                description: "Google's agentic coding CLI", website: "https://antigravity.google",
+                                                distribution: .init(binary: [AgentCatalog.currentPlatform: archive])),
+                    checkEnvironment: AntigravityProfile.installCheckEnvironment)
+            }),
+        // Unattended prompts are refused by the ACP adapter, so a scheduled run could do nothing.
+        systemImage: "sparkle", scheduledJobs: false)
+
     /// The Claude adapter's model, effort and advisor catalog in the app's neutral form.
     static var claudeCatalog: AgentModelCatalog {
         AgentModelCatalog(
@@ -198,13 +254,17 @@ enum AgentIntegrationFactory {
     /// The registered connections with their integrations and homes. Tests replace integrations and homes here.
     static func registrations(codex: any AgentIntegration = codex(), claude: any AgentIntegration = claude(),
                               gemini: any AgentIntegration = gemini(), geminiProfile: AgentProfile = AgentIntegrationFactory.geminiProfile,
+                              antigravity: any AgentIntegration = antigravity(),
                               summaryExecutable: URL? = nil, summaryHome: URL = Locations.codexHome,
-                              claudeHome: URL = Locations.claudeHome, geminiHome: URL = GeminiProfile.home) -> [AgentRegistration] {
+                              claudeHome: URL = Locations.claudeHome, geminiHome: URL = GeminiProfile.home,
+                              antigravityHome: URL = AntigravityProfile.home) -> [AgentRegistration] {
         [AgentRegistration(profile: codexProfile, integration: codex, home: Locations.codexHome,
                            generationHome: summaryHome, generationExecutable: summaryExecutable),
          AgentRegistration(profile: claudeProfile, integration: claude, home: claudeHome,
                            generationHome: claudeHome, generationExecutable: nil),
-         // Gemini runs no isolated generation (titles and summaries stay on the agents that offer it).
+         // The ACP agents run no isolated generation (titles and summaries stay on the agents that offer it).
+         AgentRegistration(profile: antigravityProfile, integration: antigravity, home: antigravityHome,
+                           generationHome: antigravityHome, generationExecutable: nil),
          AgentRegistration(profile: geminiProfile, integration: gemini, home: geminiHome,
                            generationHome: geminiHome, generationExecutable: nil)]
     }

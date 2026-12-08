@@ -1073,3 +1073,33 @@ recipe with tools disabled. The app supplies only the author's submitted materia
 without automatically accessing any chat history, files or credentials. A stopped
 or finished author turn revokes the tool. A worker retained for background tasks can keep its existing MCP configuration, but the revoked server no longer lists or serves review. A failed or uncertain provider call ends
 the loop without replay. Scheduled turns receive no review grant.
+
+### ACP agents: Antigravity and Gemini CLI (2026-12-08)
+
+ACP agents (`Sources/ACPAdapter`) run **outside the external boundary**: the agent's own process executes its
+tools, and Switchboard sees an action only when the agent sends `session/request_permission`. The app answers such a
+request from the profile (refusal for a read-only role, a write outside the roots, shell off, network off, an
+unattended turn) or with the user's click, always `allow_once` or `reject_once`. A request outside a running turn is
+answered `cancelled`. Roles without prompts (Reader, Operator, Routine operator) are refused for every ACP agent,
+because they would need automatic approval.
+
+Known gap, accepted for this state: an action the agent does not ask about is not seen and not refused. The agent's
+own mode and permission rules (its settings, project rules) decide what it asks. Not checked live with negative tests
+yet (write outside the project, a pre-authorised rule, a sub-agent action).
+
+Antigravity (`AntigravityProfile`, user decisions 2026-12-08):
+
+- Shared profile, a deliberate exception to "agent state lives in the app's dedicated homes": Antigravity CLI keeps
+  its state in `~/.gemini/` and its Google sign-in in the login Keychain and documents no other location. Switchboard
+  starts it with the user's own `HOME`, writes nothing into that profile and never reads or copies its credentials
+  (invariant 11 holds: the app holds no token). Sign-in and sign-out in Settings are the ones `agy` in a terminal sees.
+  The Mac had no Antigravity profile when this was decided. The app's own records stay in
+  `~/Library/Application Support/Switchboard/antigravity/`.
+- Roles: only the Developer shape is accepted (`ACPLaunchProfile.supportsPermissions`: project filesystem, shell on,
+  network on, prompts asked). Editor is refused with `unsupportedPermissions` on every turn, also for a restored chat
+  and after a role change, because "no network" and a confined shell cannot be kept outside the boundary. The role's
+  command deny and ask lists are not applied; the user sees the agent's own prompt for each command it asks about.
+- Executable: only the app's install of the pinned build (`AntigravityProfile.pinnedArchive`, SHA-256 checked by
+  `AgentCatalogInstaller`); never an `agy` from PATH or Homebrew. Inherited `AGY_*`, `GEMINI_*`, `GOOGLE_*` and cloud
+  credentials are removed from its environment; self-update is off.
+- No scheduled runs, no phone start, no app-owned tools (browser, chats) for ACP chats.

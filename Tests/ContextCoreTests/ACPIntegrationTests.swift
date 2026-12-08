@@ -40,7 +40,7 @@ for line in sys.stdin:
                   'agentInfo': {'name': 'fake', 'title': 'Fake', 'version': config.get('version', '1.0.0')},
                   'agentCapabilities': config.get('capabilities', {'loadSession': True}),
                   'authMethods': config.get('authMethods', [{'id': 'login', 'name': 'Log in'}])})
-    elif method == 'authenticate': reply(i, {})
+    elif method in ('authenticate', 'logout'): reply(i, {})
     elif method in ('session/new', 'session/load', 'session/resume'):
         if config.get('authRequired') and method == 'session/new':
             send({'jsonrpc': '2.0', 'id': i, 'error': {'code': -32000, 'message': 'Authentication required.'}}); continue
@@ -156,7 +156,8 @@ private struct ACPFixture {
     let drift = CompatibilityDrift(logging: false)
     let profile: ACPLaunchProfile
 
-    init(_ config: [String: Any] = [:], cancelGrace: Duration = .seconds(30), connection: AgentConnectionID? = nil) throws {
+    init(_ config: [String: Any] = [:], cancelGrace: Duration = .seconds(30), connection: AgentConnectionID? = nil,
+         supportsPermissions: @escaping @Sendable (AgentPermissionProfile) -> Bool = { _ in true }) throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("acp-" + UUID().uuidString)
         home = root.appendingPathComponent("home"); project = root.appendingPathComponent("project")
         executable = root.appendingPathComponent("fake-acp")
@@ -172,7 +173,8 @@ private struct ACPFixture {
             environment: { home, _, inherited in
                 var result = inherited.filter { !$0.key.hasPrefix("ACP_") }; result["ACP_FIXTURE_HOME"] = home.path; return result
             },
-            verifiedVersions: ["1.0.0"], signInMethod: "login", replaySettle: .milliseconds(100), cancelGrace: cancelGrace,
+            verifiedVersions: ["1.0.0"], signInMethod: "login", supportsPermissions: supportsPermissions,
+            replaySettle: .milliseconds(100), cancelGrace: cancelGrace,
             startupTimeout: .seconds(20), sessionTimeout: .seconds(20), signInTimeout: .seconds(20))
     }
 
@@ -541,6 +543,46 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     await adapter.disconnect()
 }
 
+@Test func acpProfileRefusesARoleItCannotKeepOnEveryTurn() async throws {
+    let fixture = try ACPFixture(supportsPermissions: { $0.network })
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let (adapter, _, reader, descriptor) = try await fixture.start()
+    defer { reader.cancel() }
+    let offline = fixture.request(descriptor)
+    guard case .rejected(.unsupportedPermissions) = await adapter.prepare(offline) else { Issue.record("offline role prepared"); return }
+    guard case .rejected(.unsupportedPermissions) = await adapter.submit(offline) else { Issue.record("offline role submitted"); return }
+    #expect(!fixture.methods().contains("session/new"))
+    let online = AgentPermissionIntent.workspaceWrite(root: fixture.project.path, network: true, approval: .ask)
+    let session = try await adapter.prepare(fixture.request(descriptor, permissions: online)).value()
+    // The same chat after its role changed: checked again, nothing is sent.
+    guard case .rejected(.unsupportedPermissions) = await adapter.submit(fixture.request(descriptor, session: session)) else {
+        Issue.record("role change accepted"); return
+    }
+    #expect(!fixture.methods().contains("session/prompt"))
+    await adapter.disconnect()
+}
+
+@Test func acpSignInAndSignOutDropTheCachedModelOptions() async throws {
+    let fixture = try ACPFixture(["capabilities": ["loadSession": true, "auth": ["logout": [:]]]])
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let (adapter, _, reader, _) = try await fixture.start()
+    defer { reader.cancel() }
+    let cache = ACPOptionCache.file(home: fixture.home)
+    for action in [AgentAuthenticationAction.beginSignIn, .signOut] {
+        let context = try await adapter.descriptor().value().context
+        _ = try await adapter.prepare(.init(conversation: ConversationID(), session: nil, kind: .interactive, prompt: "hello",
+                                            projectPath: fixture.project.path,
+                                            permissions: .workspaceWrite(root: fixture.project.path, network: false, approval: .ask),
+                                            model: .init(context: context, model: ""), route: .direct)).value()
+        #expect(try await adapter.models().value().map(\.id) == ["fast", "deep"] && FileManager.default.fileExists(atPath: cache.path))
+        guard case .success(.complete) = await adapter.authenticate(action) else { Issue.record("\(action) failed"); return }
+        // Another account may offer other models: none is listed until a session of the new account reports them.
+        guard case .rejected(.unsupported(.modelDiscovery)) = await adapter.models() else { Issue.record("stale models after \(action)"); return }
+        #expect(!FileManager.default.fileExists(atPath: cache.path))
+    }
+    await adapter.disconnect()
+}
+
 @Test func acpLineBufferCapsOneMessage() throws {
     var buffer = ACPLineBuffer(maximumLineBytes: 8)
     #expect(try buffer.append(Data("{}\n{\"a\"".utf8)) == [Data("{}".utf8)])
@@ -564,6 +606,34 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     let candidates = GeminiProfile.candidates(home: home, environment: ["PATH": "/custom/bin:rel"])
     #expect(candidates == [home.path + "/cli/node_modules/.bin/gemini", "/opt/homebrew/bin/gemini", "/usr/local/bin/gemini", "/custom/bin/gemini"])
     #expect(GeminiProfile.profile.arguments == ["--acp"] && GeminiProfile.profile.verifiedVersions == ["0.66.0"])
+}
+
+@Test func antigravityProfileUsesOnlyTheAppInstallTheSharedHomeAndTheDeveloperRole() throws {
+    let executable = URL(fileURLWithPath: "/nonexistent/agents/antigravity-cli/1.5.26/antigravity")
+    let environment = AntigravityProfile.environment(executable: executable, inherited: [
+        "AGY_ADC_AUTH": "true", "AGY_CLI_DISABLE_AUTO_UPDATE": "false", "GEMINI_API_KEY": "k", "GOOGLE_GEMINI_BASE_URL": "https://example.test",
+        "GOOGLE_CLOUD_PROJECT": "p", "CI": "1", "HOME": "/Users/me", "PATH": "/usr/bin:relative", "LANG": "en_US.UTF-8"])
+    #expect(environment["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true")
+    #expect(environment.keys.filter { ($0.hasPrefix("AGY_") && $0 != "AGY_CLI_DISABLE_AUTO_UPDATE") || $0.hasPrefix("GEMINI_") || $0.hasPrefix("GOOGLE_") || $0 == "CI" }.isEmpty)
+    // The shared Antigravity profile: the user's own home is passed on unchanged.
+    #expect(environment["HOME"] == "/Users/me" && environment["LANG"] == "en_US.UTF-8")
+    #expect(environment["PATH"]?.split(separator: ":").first == "/nonexistent/agents/antigravity-cli/1.5.26")
+    // No install, no executable: another `agy` on PATH or in Homebrew is never a candidate.
+    let home = FileManager.default.temporaryDirectory.appendingPathComponent("antigravity-" + UUID().uuidString + "/antigravity")
+    #expect(AntigravityProfile.profile.candidates(home, ["PATH": "/opt/homebrew/bin:/usr/local/bin"]).isEmpty)
+    #expect(throws: ClientFailure.self) { try AntigravityProfile.profile.executable(home: home, environment: ["PATH": "/opt/homebrew/bin"]) }
+    #expect(AntigravityProfile.profile.arguments.first == "acp" && AntigravityProfile.profile.signInMethod == "oauth-personal")
+
+    let supports = AntigravityProfile.profile.supportsPermissions
+    #expect(supports(AgentRoleCatalog.preset(AgentRoleID.developer).profile))
+    // Editor promises no network and a confined shell; nothing outside the agent could keep that here.
+    #expect(!supports(AgentRoleCatalog.preset(AgentRoleID.editor).profile) && !supports(AgentRoleCatalog.preset(AgentRoleID.reader).profile))
+    #expect(!supports(.unrestricted))
+    #if arch(arm64)
+    let archive = try #require(AntigravityProfile.pinnedArchive)
+    #expect(archive.archive.scheme == "https" && archive.archive.path.contains("/" + AntigravityProfile.verifiedVersions[0] + "-"))
+    #expect(archive.sha256?.count == 64 && archive.cmd == "./antigravity")
+    #endif
 }
 
 @Test func geminiHomeDefaultsAreWrittenOnceAndOwnerOnly() throws {
@@ -629,7 +699,8 @@ func geminiLiveHandshakeWithoutSignIn() async throws {
     profile.installation = AgentInstallation(isInstalled: { true }, missing: { "" }, hint: { "" })
     let agents = AgentIntegrationFactory.registrations(
         gemini: ACPIntegration(profile: fixture.profile, drift: fixture.drift, clientVersion: "test"), geminiProfile: profile,
-        summaryHome: fixture.root.appendingPathComponent("codex"), claudeHome: fixture.root.appendingPathComponent("claude"), geminiHome: fixture.home)
+        summaryHome: fixture.root.appendingPathComponent("codex"), claudeHome: fixture.root.appendingPathComponent("claude"), geminiHome: fixture.home,
+        antigravityHome: fixture.root.appendingPathComponent("antigravity"))
     return DeskModel(agents: agents, store: store, capabilityLedger: CapabilityLedger(file: fixture.root.appendingPathComponent("ledger.sqlite")),
                      pluginDirectory: fixture.root.appendingPathComponent("plugins"), summaryResources: nil,
                      summaryHome: fixture.root.appendingPathComponent("codex"), jobStore: JobStore(file: fixture.root.appendingPathComponent("jobs.json")))

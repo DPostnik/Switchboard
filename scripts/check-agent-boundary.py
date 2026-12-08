@@ -56,7 +56,7 @@ for path in sorted((root / 'Sources/ACPAdapter').glob('*.swift')):
         failures.append(f'{path.name}: ACPAdapter depends on another adapter or the app')
 for folder in ['ContextCore', 'ContextTranscript', 'ContextDesk', 'CodexAdapter', 'ClaudeAdapter']:
     for path in sorted((root / 'Sources' / folder).glob('*.swift')):
-        if re.search(r'\bACP(?:Connection|Integration|LaunchProfile)\b|\bGeminiProfile\b', path.read_text()) and path.name != 'AgentIntegrationFactory.swift':
+        if re.search(r'\bACP(?:Connection|Integration|LaunchProfile)\b|\b(?:Gemini|Antigravity)Profile\b', path.read_text()) and path.name != 'AgentIntegrationFactory.swift':
             failures.append(f'{path}: ACP adapter type outside the adapter/composition root')
 if (root / 'Sources/ContextCore/ClaudeJobRunner.swift').exists():
     failures.append('Native Claude runner must live in ClaudeAdapter')

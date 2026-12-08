@@ -47,20 +47,12 @@ public enum GeminiProfile {
     ]
 
     static func environment(home: URL, executable: URL, inherited: [String: String]) -> [String: String] {
-        var result = inherited.filter { key, _ in
-            !removedKeys.contains(key) && !removedPrefixes.contains { key.hasPrefix($0) }
-        }
+        // `gemini` is a Node script (`#!/usr/bin/env node`); the shared PATH puts its folder and Homebrew first.
+        var result = ACPLaunchProfile.environment(inherited: inherited, executable: executable, removedPrefixes: removedPrefixes, removedKeys: removedKeys)
         result["GEMINI_CLI_HOME"] = home.path
         result["GEMINI_FORCE_FILE_STORAGE"] = "true"
         // One process: the CLI otherwise relaunches itself as a child only to raise the heap limit.
         result["GEMINI_CLI_NO_RELAUNCH"] = "true"
-        // `gemini` is a Node script (`#!/usr/bin/env node`); an app started from Finder has a minimal PATH.
-        let paths = [executable.resolvingSymlinksInPath().deletingLastPathComponent().path, executable.deletingLastPathComponent().path,
-                     "/opt/homebrew/bin", "/usr/local/bin"] + (inherited["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin").split(separator: ":").map(String.init)
-        var seen = Set<String>()
-        result["PATH"] = paths.filter { $0.hasPrefix("/") && seen.insert($0).inserted }.joined(separator: ":")
-        // One engine serves every Gemini chat, so only the instance label applies (swept at quit and next launch).
-        result.merge(ProcessLabels.environment()) { _, new in new }
         return result
     }
 

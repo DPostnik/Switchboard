@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Google Antigravity as an agent: Settings → Accounts installs Google's official CLI (pinned build 1.5.26, checksum verified) into Switchboard's own folder and signs in with Google, so chats use Gemini models on a Google AI Pro or Ultra subscription. It uses the Mac's shared Antigravity profile and runs with the Developer role only.
+
 - Run `/cross-review` in a Claude or Codex chat to refine a plan through two or three reviews from the other provider.
 
 - Builds and their verification temporarily ignore high CPU load until December 8, 2026 at 15:07 Warsaw time.

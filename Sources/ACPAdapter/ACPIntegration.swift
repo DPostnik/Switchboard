@@ -323,6 +323,10 @@ public actor ACPIntegration: AgentIntegration {
         authenticated = value
         if let home { try? ACPAccountState(authenticated: value).save(home: home) }
         guard rotate, changed || value else { return }
+        // Another account may offer other models: every session attaches again and reports its own before any is offered.
+        if let home { try? FileManager.default.removeItem(at: ACPOptionCache.file(home: home)) }
+        for id in records.keys { records[id]?.configOptions = nil }
+        live.removeAll()
         context = AgentContext(connection: profile.connection, accountRevision: UUID())
         sink.yield(.init(session: nil, payload: .accountChanged(error: error)))
         if case .success(let value) = descriptor() { sink.yield(.init(session: nil, payload: .descriptor(value))) }
@@ -380,7 +384,9 @@ public actor ACPIntegration: AgentIntegration {
         guard case .success(let descriptor) = descriptor() else { return .staleContext }
         if let rejection = descriptor.validate(request) { return rejection }
         // Prompts can be answered or refused, never approved silently: a role without prompts would need auto-approval.
-        if let profile = request.permissions.profile?.effective, profile.approvals == .never { return .unsupportedPermissions }
+        if let role = request.permissions.profile?.effective, role.approvals == .never || !profile.supportsPermissions(role) {
+            return .unsupportedPermissions
+        }
         return nil
     }
 
