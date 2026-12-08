@@ -105,6 +105,9 @@ struct AgentProfile: Sendable {
     var scheduledJobs = true
     /// A superseded agent: Settings lists it only while its CLI is installed or a chat of it exists.
     var legacy = false
+    /// For a `sessionModels` agent: the model and level of a new chat while the user saved no default of their own.
+    /// The model applies only once a session listed it; without this the agent's own defaults are used.
+    var sessionDefault: (model: String, effort: String)? = nil
     /// Discovered models to show first in the composer, with remaining models in a submenu.
     var featuredComposerModels: [String] = []
     /// Composer labels keyed by the provider's model ID.

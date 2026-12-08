@@ -45,7 +45,12 @@ extension DeskModel {
     /// The agent's default model setting as stored: a catalog agent keeps its own (possibly empty) setting.
     /// `SavedState.claudeModel`, `claudeEffort` and `claudeAdvisor` are the stored settings of the catalog agent.
     func defaultModelSetting(_ agent: AgentConnectionID) -> String {
-        if traits(agent).contains(.sessionModels) { return state.agentModels?[agent.agent.rawValue] ?? "" }
+        if traits(agent).contains(.sessionModels) {
+            if let saved = state.agentModels?[agent.agent.rawValue] { return saved }
+            // The built-in default, once a session listed that model; before that the agent's own default.
+            let preferred = profile(agent)?.sessionDefault?.model
+            return preferred.flatMap { id in agentState(agent).models.contains { $0.id == id } ? id : nil } ?? ""
+        }
         return modelCatalog(agent) != nil ? state.claudeModel ?? "" : state.model
     }
     /// A session-models agent's own default model (empty keeps the agent's default).
@@ -56,7 +61,10 @@ extension DeskModel {
     }
     /// The app default effort setting of `agent` as stored: the catalog agent's own, else the composer's session value.
     func defaultEffortSetting(_ agent: AgentConnectionID) -> String? {
-        modelCatalog(agent) != nil ? state.claudeEffort : draftEffort
+        if modelCatalog(agent) != nil { return state.claudeEffort }
+        // A session-models agent with a built-in level starts from it, not from another agent's composer level.
+        if traits(agent).contains(.sessionModels), let preferred = profile(agent)?.sessionDefault?.effort { return preferred }
+        return draftEffort
     }
     /// The project's own default for new chats of `agent`; empty when it follows the app default.
     func projectModelChoice(_ agent: AgentConnectionID, project: UUID?) -> ModelChoice {

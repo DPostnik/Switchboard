@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- New Antigravity chats start on Gemini 4 Neon with Medium thinking unless you save another default.
+
 - The usage popover shows the Google AI subscription limits for Antigravity (5-hour and weekly windows per model group). Settings → Accounts no longer lists the superseded Gemini CLI unless it is installed or has chats, a chat whose role the agent cannot run with says to choose another role, and the nightly compatibility check reports Antigravity releases.
 
 - Google Antigravity as an agent: Settings → Accounts installs Google's official CLI (pinned build 1.5.26, checksum verified) into Switchboard's own folder and signs in with Google, so chats use Gemini models on a Google AI Pro or Ultra subscription. It uses the Mac's shared Antigravity profile and runs with the Developer role only.

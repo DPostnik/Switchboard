@@ -322,7 +322,8 @@ private struct ChatRunState: Equatable {
         get {
             // A catalog agent's pick is `claudeEffort`; it never leaks into this free-form effort.
             guard let chat = selectedChat else {
-                return (modelCatalog(currentAgent) == nil ? newChatChoice(currentAgent, project: projectID).effort : nil) ?? draftEffort
+                guard modelCatalog(currentAgent) == nil else { return draftEffort }
+                return newChatChoice(currentAgent, project: projectID).effort ?? defaultEffortSetting(currentAgent) ?? draftEffort
             }
             return chat.effort ?? "medium"
         }

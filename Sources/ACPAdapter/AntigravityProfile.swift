@@ -40,6 +40,12 @@ public enum AntigravityProfile {
         #endif
     }
 
+    /// What a new chat starts with (user decision 2026-12-08: Neon at Medium for documentation work). Values of the
+    /// session's `model` and `thought_level` options as 1.5.26 reported them on a Google AI Pro account; the agent's own
+    /// defaults there were this model at `high`.
+    public static let defaultModel = "gemini-4-neon"
+    public static let defaultEffort = "medium"
+
     static let arguments = ["acp", "--disable-telemetry"]
     /// The CLI replaces its own binary otherwise; the adapter is verified on exact builds.
     public static let installCheckEnvironment = ["AGY_CLI_DISABLE_AUTO_UPDATE": "true"]

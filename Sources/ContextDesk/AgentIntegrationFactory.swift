@@ -203,8 +203,8 @@ enum AgentIntegrationFactory {
             L10n.text("Модели Gemini по подписке Google AI Pro или Ultra. Вход выполняет сам Antigravity: он открывает страницу Google в браузере и ждёт до 10 минут. Вход хранится в общем профиле Antigravity на этом Mac (~/.gemini и Связка ключей), тот же профиль использует agy в терминале. Чаты работают только с ролью «Разработчик»: Antigravity запускается вне внешней границы Switchboard и сам спрашивает о правках и командах.",
                       "Gemini models on a Google AI Pro or Ultra subscription. Antigravity runs the sign-in itself: it opens a Google page in your browser and waits up to 10 minutes. The sign-in is kept in this Mac's shared Antigravity profile (~/.gemini and the Keychain), the one agy in a terminal uses. Chats run only with the Developer role: Antigravity starts outside Switchboard's external boundary and asks about edits and commands itself.")
         }, limitsScope: {
-            L10n.text("Лимиты подписки Google AI: у каждой группы моделей окно 5 часов и неделя. В Switchboard доступны модели Gemini; группу Claude и GPT Antigravity показывает, но сторонним клиентам эти модели не выдаёт.",
-                      "Google AI subscription limits: each model group has a 5-hour and a weekly window. Switchboard gets the Gemini models; Antigravity lists the Claude and GPT group but does not offer those models to third-party clients.")
+            L10n.text("Лимиты подписки Google AI. У каждой группы моделей (Gemini; Claude и GPT) своё окно 5 часов и своя неделя.",
+                      "Google AI subscription limits. Each model group (Gemini; Claude and GPT) has its own 5-hour and weekly window.")
         }, limitsSignIn: {
             L10n.text("Войди в Antigravity в настройках приложения.", "Sign in to Antigravity in the app’s settings.")
         }, handoffSignIn: {
@@ -231,7 +231,8 @@ enum AgentIntegrationFactory {
                     checkEnvironment: AntigravityProfile.installCheckEnvironment)
             }),
         // Unattended prompts are refused by the ACP adapter, so a scheduled run could do nothing.
-        systemImage: "sparkle", scheduledJobs: false)
+        systemImage: "sparkle", scheduledJobs: false,
+        sessionDefault: (model: AntigravityProfile.defaultModel, effort: AntigravityProfile.defaultEffort))
 
     /// The Claude adapter's model, effort and advisor catalog in the app's neutral form.
     static var claudeCatalog: AgentModelCatalog {

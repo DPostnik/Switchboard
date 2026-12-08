@@ -434,6 +434,31 @@ private final class Flag: @unchecked Sendable { var value = false }
     await model.shutdown()
 }
 
+@Test @MainActor func antigravityStartsNewChatsOnNeonMediumUntilTheUserSavesAnotherDefault() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("registry-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let model = model(root: root, third: ThirdAgent())
+    let antigravity = AgentIntegrationFactory.antigravityProfile.connection, gemini = AgentIntegrationFactory.geminiProfile.connection
+    model.draftEffort = "xhigh"
+    // No session listed the model yet: the agent's own default, never an ID it might refuse.
+    model.agentStates[antigravity]?.models = []
+    #expect(model.defaultModelSetting(antigravity) == "" && model.resolvedDefaultModel(antigravity) == "")
+    let levels = ["low", "medium", "high", "xhigh"]
+    model.agentStates[antigravity]?.models = ["gemini-4-carbon", "gemini-4-neon"].map {
+        AgentModelInfo(id: $0, displayName: $0, isDefault: false, defaultEffort: "high", efforts: levels)
+    }
+    #expect(model.resolvedDefaultModel(antigravity) == "gemini-4-neon" && model.resolvedDefaultEffort(antigravity) == "medium")
+    #expect(model.sessionEffort(model.resolvedDefaultEffort(antigravity), model: "gemini-4-neon", agent: antigravity) == "medium")
+    // The user's saved default wins over the built-in one.
+    model.setDefaultModelSetting("gemini-4-carbon", agent: antigravity)
+    #expect(model.resolvedDefaultModel(antigravity) == "gemini-4-carbon")
+    model.setDefaultModelSetting("", agent: antigravity)
+    // An agent without a built-in default keeps the composer's level.
+    #expect(model.defaultEffortSetting(gemini) == "xhigh" && model.defaultModelSetting(gemini) == "")
+    await model.shutdown()
+}
+
 @Test @MainActor func antigravityInstallsOnlyItsPinnedVerifiedBuild() throws {
     let profile = AgentIntegrationFactory.antigravityProfile
     let installation = try #require(profile.installation)
