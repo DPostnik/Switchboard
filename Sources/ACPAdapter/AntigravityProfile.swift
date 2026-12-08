@@ -69,6 +69,11 @@ public enum AntigravityProfile {
         try ACPLaunchProfile.createHome(home)
         try FileManager.default.createDirectory(at: geminiDirectory(home: home), withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
+        // A shared-profile sign-in can predate the switch to isolated file storage.
+        let token = geminiDirectory(home: home).appendingPathComponent("antigravity-cli/antigravity-oauth-token")
+        if ACPAccountState.load(home: home)?.authenticated == true, !FileManager.default.fileExists(atPath: token.path) {
+            try ACPAccountState(authenticated: false).save(home: home)
+        }
     }
 
     static func environment(executable: URL, inherited: [String: String]) -> [String: String] {

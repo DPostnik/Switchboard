@@ -42,7 +42,7 @@ for line in sys.stdin:
                   'authMethods': config.get('authMethods', [{'id': 'login', 'name': 'Log in'}])})
     elif method in ('authenticate', 'logout'): reply(i, {})
     elif method in ('session/new', 'session/load', 'session/resume'):
-        if config.get('authRequired') and method == 'session/new':
+        if config.get('authRequired'):
             send({'jsonrpc': '2.0', 'id': i, 'error': {'code': -32000, 'message': 'Authentication required.'}}); continue
         counter[0] += 1
         session = params.get('sessionId') or 'session-%d' % counter[0]
@@ -581,6 +581,26 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     await adapter.disconnect()
 }
 
+@Test func acpExpiredLoginOnStoredSessionExposesSignInBeforeSending() async throws {
+    let fixture = try ACPFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let (first, _, reader, descriptor) = try await fixture.start()
+    let session = try await first.prepare(fixture.request(descriptor)).value()
+    await first.disconnect()
+    reader.cancel()
+    try fixture.write(["authRequired": true])
+    let (adapter, _, nextReader, nextDescriptor) = try await fixture.start()
+    defer { nextReader.cancel() }
+    #expect(try await adapter.account().value().authenticated)
+    guard case .failed(let failure) = await adapter.submit(fixture.request(nextDescriptor, session: session)) else {
+        Issue.record("submitted with expired credentials"); return
+    }
+    #expect(failure.diagnostic?.contains("→") == true)
+    #expect(try await adapter.account().value().authenticated == false)
+    #expect(!fixture.methods().contains("session/prompt"))
+    await adapter.disconnect()
+}
+
 @Test func acpProfileRefusesARoleItCannotKeepOnEveryTurn() async throws {
     let fixture = try ACPFixture(roleRequirements: [.network])
     defer { try? FileManager.default.removeItem(at: fixture.root) }
@@ -717,6 +737,10 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     #expect(AntigravityProfile.profile.enforcedRules == [.commandInspection])
     try AntigravityProfile.prepare(home: home)
     #expect(FileManager.default.fileExists(atPath: AntigravityProfile.geminiDirectory(home: home).path))
+
+    try ACPAccountState(authenticated: true).save(home: home)
+    try AntigravityProfile.prepare(home: home)
+    #expect(ACPAccountState.load(home: home)?.authenticated == false)
 
     let support = AgentPermissionSupport.acpPromptPolicy(AntigravityProfile.profile.roleRequirements, enforced: AntigravityProfile.profile.enforcedRules)
     let supports = { (role: AgentPermissionProfile) in support.accepts(.profile(role, root: "/p")) }

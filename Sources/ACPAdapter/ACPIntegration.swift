@@ -501,8 +501,8 @@ public actor ACPIntegration: AgentIntegration {
 
     /// The agent answered auth-required (-32000): shown to the user instead of the agent's own text.
     private var signInRequired: String {
-        L10n.text("\(profile.productName) просит войти. Войди в Настройки → Аккаунты; запрос не отправлен повторно.",
-                  "\(profile.productName) asks you to sign in. Sign in under Settings → Accounts; nothing was sent again.")
+        L10n.text("\(profile.productName) просит войти. Открой Настройки → Аккаунты.",
+                  "\(profile.productName) asks you to sign in. Open Settings → Accounts.")
     }
 
     public func authenticate(_ action: AgentAuthenticationAction) async -> AgentResult<AgentAuthenticationStep> {
@@ -765,8 +765,7 @@ public actor ACPIntegration: AgentIntegration {
         } catch let error as ACPTransportError {
             if let startedWorker { startedWorker.reader.cancel(); await startedWorker.connection.stop() }
             if let inbox = decision.launch?.settingsInbox { SettingsProposalInbox.removeEmptyFolder(inbox) }
-            if case .remote(-32000, _) = error { await setAuthenticated(false, error: signInRequired) }
-            return failure(error)
+            return await sessionFailure(error)
         } catch {
             if let startedWorker { startedWorker.reader.cancel(); await startedWorker.connection.stop() }
             if let inbox = decision.launch?.settingsInbox { SettingsProposalInbox.removeEmptyFolder(inbox) }
@@ -832,7 +831,7 @@ public actor ACPIntegration: AgentIntegration {
             } else { prompts[key] = (id, turn) }
             return .success(handle)
         } catch {
-            guard delivered else { return failure(error) }
+            guard delivered else { return await sessionFailure(error) }
             if turns[id] != nil {
                 finish(id, outcome: .uncertain, error: L10n.text("Не удалось подтвердить отправку. Проверь историю; повторов не было.",
                                                                  "Delivery could not be confirmed. Review history; nothing was retried."))
@@ -1107,6 +1106,14 @@ public actor ACPIntegration: AgentIntegration {
         .rejected(.unsupported(.isolatedGeneration))
     }
     public func cancelGeneration(_ id: UUID) {}
+
+    private func sessionFailure<T>(_ error: any Error) async -> AgentResult<T> {
+        if let remote = error as? ACPTransportError, case .remote(-32000, _) = remote {
+            await setAuthenticated(false, error: signInRequired)
+            return .failed(.init(delivery: remote.delivery, diagnostic: signInRequired))
+        }
+        return failure(error)
+    }
 
     private func failure<T>(_ error: any Error) -> AgentResult<T> {
         if error is RejectedInput { return .rejected(.invalidInput) }

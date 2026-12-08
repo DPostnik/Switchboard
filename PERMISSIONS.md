@@ -1132,6 +1132,8 @@ Antigravity (`AntigravityProfile`, updated 2026-12-08, user decision: external b
 - Executable: only the app's install of the pinned build (`AntigravityProfile.pinnedArchive`, SHA-256 checked by
   `AgentCatalogInstaller`); never an `agy` from PATH or Homebrew. Inherited `AGY_*`, `GEMINI_*`, `GOOGLE_*` and cloud
   credentials are removed from its environment; self-update is off.
-- No scheduled runs, no phone start, no app-owned tools (browser, chats) for ACP chats yet. Live check with a fresh
-  Switchboard Google sign-in under `nono` (including checking whether Antigravity's shell keeps `nono`'s shims first in
-  `PATH` for mediated `git`/`gh`) remains pending.
+- No scheduled runs, no phone start, no app-owned tools (browser, chats) for ACP chats yet. Verified live
+  (2026-12-08, build 623, Developer chat `DED819B1`): isolated sign-in and `usage --json`, `SWITCHBOARD_EXTERNAL_SANDBOX=1`,
+  `nono` `shims/git` first in `PATH`, zero prompts for ordinary commands (`boundary`), OS `Operation not permitted` on
+  `ls ~/Documents`, and `sudo` refused without prompting (`denyList`). Not yet checked live: `askList` prompt, scope
+  replacement, fallback notice, mediated `git push`/`gh`, and rollback switch.
