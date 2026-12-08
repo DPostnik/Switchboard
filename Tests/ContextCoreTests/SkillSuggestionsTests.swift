@@ -73,14 +73,14 @@ private func writeSkill(_ folder: URL, name: String, description: String) throws
     #expect(projectOnly.allSatisfy { $0.origin == .project })
     #expect(projectOnly.first?.description == "Answer plainly.")
 
-    let skills = SkillSuggestions.skills(.slash, projectPath: project.path, userRoots: [user])
+    let skills = SkillSuggestions.skills(.slash, projectPath: project.path, userRoots: [user], bundledReview: nil)
     #expect(skills.map(\.name) == ["clear-answers", "review", "pdf", "review"])
     #expect(skills.map(\.origin) == [.project, .project, .user, .user])
     // A user skill and a project skill with one name are both listed with distinct ids.
     #expect(Set(skills.map(\.id)).count == skills.count)
     #expect(skills.filter { $0.name == "review" }.map(\.description) == ["Project review.", "User review."])
     // Without a project only the user's skills.
-    #expect(SkillSuggestions.skills(.dollar, projectPath: nil, userRoots: [user]).map(\.origin) == [.user, .user])
+    #expect(SkillSuggestions.skills(.dollar, projectPath: nil, userRoots: [user], bundledReview: nil).map(\.origin) == [.user, .user])
 }
 
 @Test func projectSkillInvocationFollowsTheEngine() {

@@ -14,6 +14,7 @@ import argparse
 import hashlib
 import shutil
 import tempfile
+import time
 import collections
 import contextlib
 import glob
@@ -1016,6 +1017,57 @@ def instructions(path):
     return text.strip() or None
 
 
+PLAN_REVIEW_TOOL = {
+    "name": "review_plan",
+    "description": ("Request independent plan review in this chat. Submit material once per round; omit it to check status. "
+                    "Запросить независимое ревью плана. Передайте материал один раз за раунд; без материала проверяется статус."),
+    "inputSchema": {"type": "object", "properties": {
+        "round": {"type": "integer", "minimum": 1, "maximum": 3},
+        "material": {"type": "string"}
+    }, "required": ["round"], "additionalProperties": False}
+}
+
+
+def plan_review(options, arguments):
+    directory = getattr(options, "plan_review", None)
+    if not directory or not Path(directory).is_dir():
+        raise ValueError("Plan review is inactive / Кросс-ревью не запущено")
+    number = arguments.get("round")
+    if type(number) is not int or not 1 <= number <= options.plan_review_rounds or arguments.keys() - {"round", "material"}:
+        raise ValueError("Invalid review round / Недопустимый раунд ревью")
+    request_path = Path(directory) / f"{number}.request"
+    result_path = Path(directory) / f"{number}.result"
+    if "material" in arguments:
+        material = arguments["material"]
+        if not isinstance(material, str) or not material.strip():
+            raise ValueError("Review material is required / Укажите материал для ревью")
+        payload = json.dumps({"material": material}, ensure_ascii=False).encode("utf-8")
+        if len(payload) > 128 * 1024:
+            raise ValueError("Review material is too large / Материал для ревью слишком большой")
+        if number > 1:
+            previous = load(Path(directory) / f"{number - 1}.result")
+            if not previous or previous.get("status") != "completed":
+                raise ValueError("Complete the preceding round first / Сначала завершите предыдущий раунд")
+        with tempfile.NamedTemporaryFile(dir=directory) as staged:
+            staged.write(payload)
+            staged.flush()
+            try:
+                os.link(staged.name, request_path)
+            except FileExistsError:
+                raise ValueError("Already submitted. Check status without material / Запрос уже отправлен. Проверьте статус без материала")
+        return {"status": "pending", "round": number}
+    if not request_path.is_file():
+        raise ValueError("Review was not submitted / Ревью не было отправлено")
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline and Path(directory).is_dir():
+        if result := load(result_path):
+            return result
+        time.sleep(0.25)
+    if not Path(directory).is_dir():
+        raise ValueError("Plan review ended / Кросс-ревью завершилось")
+    return {"status": "pending", "round": number}
+
+
 def handle(request, options):
     method, params = request.get("method"), request.get("params") or {}
     if method == "initialize":
@@ -1031,14 +1083,17 @@ def handle(request, options):
         host = getattr(options, "host", None)
         return {"tools": (TOOLS if options.snapshot else []) + (SEARCH_TOOLS if options.index else []) + ([INSPECT_TOOL] if options.root else [])
                 + ([DIAGNOSTICS_TOOL] if getattr(options, "diagnostics_project", None) else []) + ([APP_LOG_TOOL, RESTART_TOOL] if host else [])
-                + ([MOBILE_INSTALL_TOOL] if mobile_install_available(options) else [])}
+                + ([MOBILE_INSTALL_TOOL] if mobile_install_available(options) else [])
+                + ([PLAN_REVIEW_TOOL] if getattr(options, "plan_review", None) and Path(options.plan_review).is_dir() else [])}
     if method == "tools/call":
         name, arguments = params.get("name"), params.get("arguments")
         arguments = {} if arguments is None else arguments
         try:
             if not isinstance(arguments, dict):
                 raise ValueError("Arguments must be an object / Аргументы должны быть объектом")
-            if name == "install_mobile_app":
+            if name == "review_plan":
+                result = plan_review(options, arguments)
+            elif name == "install_mobile_app":
                 result = install_mobile_app(options, arguments)
             elif name in ("app_log", "request_app_restart"):
                 host = getattr(options, "host", None)
@@ -1098,6 +1153,8 @@ def main():
     parser.add_argument("--inspect", help="print inspect_chat for this ID and exit")
     parser.add_argument("--events", type=int, default=40)
     parser.add_argument("--before", type=int, default=0)
+    parser.add_argument("--plan-review")
+    parser.add_argument("--plan-review-rounds", type=int, choices=[2, 3], default=2)
     parser.add_argument("--mobile-install", action="store_true", help="app-granted fixed iPhone installer")
     parser.add_argument("--host-app", help="the running app's executable; offered tools need it inside the diagnostics project")
     parser.add_argument("--log-subsystem")

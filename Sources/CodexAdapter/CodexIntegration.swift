@@ -578,6 +578,14 @@ public actor CodexIntegration: AgentIntegration {
                         route: route, executable: executable, home: environment.home, workspace: environment.workspace,
                         providerArguments: providerArguments, language: AppLanguage(rawValue: request.language) ?? .english,
                         willStart: start))
+                case .planReviewV1:
+                    let text = try await runner.structured(input: request.historicalInput,
+                        instructions: PlanReview.instructions + (request.language == "ru" ? "\nWrite in Russian." : "\nWrite in English."),
+                        schema: PlanReview.schema, model: request.model.model, route: route, effort: request.model.effort ?? "high",
+                        executable: executable, home: environment.home, workspace: environment.workspace,
+                        providerArguments: providerArguments, willStart: start)
+                    do { output = .planReview(try PlanReview.findings(text)) }
+                    catch { throw SummaryRunFailure(uncertain: false, message: error.localizedDescription) }
                 case .commitMessageV1:
                     let text = try await runner.structured(input: request.historicalInput, instructions: GitGeneration.commitInstructions,
                         schema: GitGeneration.commitSchema, model: request.model.model, route: route, executable: executable,

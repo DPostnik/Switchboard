@@ -8,6 +8,20 @@ import ACPAdapter
 /// Composition root only; orchestration and UI depend on the common contract.
 /// A new agent is one more `AgentProfile` in `profiles` and a case in `registrations`; the app iterates them.
 enum AgentIntegrationFactory {
+    struct PlanReviewer {
+        let connection: AgentConnectionID
+        let model: String
+        let effort = "high"
+    }
+
+    static func planReviewer(for author: AgentConnectionID) -> PlanReviewer? {
+        switch author {
+        case claudeProfile.connection: PlanReviewer(connection: codexProfile.connection, model: "gpt-6.2-astra")
+        case codexProfile.connection: PlanReviewer(connection: claudeProfile.connection, model: "claude-fable-5-2")
+        default: nil
+        }
+    }
+
     static func quotaProvider(_ engine: JobEngine) -> ScheduledLimitPolicy.Provider? {
         switch engine { case .codex: .codex; case .claude: .claude; default: nil }
     }

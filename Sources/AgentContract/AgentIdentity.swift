@@ -115,7 +115,10 @@ public struct AgentDescriptor: Sendable {
         if let source = request.source {
             guard source.connection == context.connection else { return .wrongConnection }
         } else {
-            guard request.recipe == .archiveSummaryV1, context.connection.agent == .codex else { return .wrongConnection }
+            let canReview = request.recipe == .planReviewV1 && request.route == .direct
+                && (context.connection.agent == .codex || context.connection.agent == .claudeCode)
+            let canSummarize = request.recipe == .archiveSummaryV1 && context.connection.agent == .codex
+            guard canReview || canSummarize else { return .wrongConnection }
         }
         guard capabilities.contains(.isolatedGeneration) else { return .unsupported(.isolatedGeneration) }
         guard routes.contains(request.route) else { return .routeUnavailable }

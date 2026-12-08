@@ -3,7 +3,7 @@ import Foundation
 /// One skill: a folder with a `SKILL.md` whose front matter gives its name and description.
 public struct SkillInfo: Sendable, Equatable, Identifiable {
     /// Where the skill comes from (2026-11-27): the user's skill folders or the chat's project (`ProjectSkills`).
-    public enum Origin: String, Sendable, Hashable { case user, project }
+    public enum Origin: String, Sendable, Hashable { case user, project, bundled }
 
     /// The name the agent knows the skill by: the front matter name for a user skill, the folder name for a project one.
     public var name: String

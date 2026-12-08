@@ -18,12 +18,12 @@ actor ClaudeGenerationRunner {
 
     /// No built-in tools, MCP servers, settings files, skills, slash commands, browser or saved session.
     /// Structured output is the CLI's own schema-validated result, not an agent tool.
-    static func arguments(model: String, instructions: String, schema: JSONValue) throws -> [String] {
+    static func arguments(model: String, instructions: String, schema: JSONValue, effort: ClaudeEffort = .low) throws -> [String] {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         return ["--print", "--output-format", "json", "--no-session-persistence", "--tools", "",
                 "--safe-mode", "--setting-sources", "", "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}",
                 "--disable-slash-commands", "--no-chrome", "--permission-mode", "dontAsk",
-                "--model", model, "--effort", ClaudeEffort.low.rawValue,
+                "--model", model, "--effort", effort.rawValue,
                 "--system-prompt", baseInstructions + "\n\n" + instructions,
                 "--json-schema", String(decoding: try encoder.encode(schema), as: UTF8.self)]
     }
@@ -34,14 +34,14 @@ actor ClaudeGenerationRunner {
     }
 
     func run(executable: URL, home: URL, workspace: URL, input: String, instructions: String, schema: JSONValue,
-             model: String, willStart: @Sendable () async throws -> Void) async throws -> Output {
+             model: String, effort: ClaudeEffort = .low, willStart: @Sendable () async throws -> Void) async throws -> Output {
         var dispatched = false
         func fail(_ message: String, delivery: AgentFailure.Delivery? = nil) -> ClaudeGenerationFailure {
             .init(delivery: delivery ?? (dispatched ? .uncertain : .notSent), message: message)
         }
         guard !stopped else { throw CancellationError() }
         try Task.checkCancellation()
-        let arguments = try Self.arguments(model: model, instructions: instructions, schema: schema)
+        let arguments = try Self.arguments(model: model, instructions: instructions, schema: schema, effort: effort)
         let manager = FileManager.default
         try manager.createDirectory(at: workspace, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let folder = home.appendingPathComponent("generation-" + UUID().uuidString)

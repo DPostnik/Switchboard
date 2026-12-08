@@ -43,7 +43,7 @@ extension DeskModel {
         generationEnvironment(connection: connectionOfChat(id), workspace: workspace, recipe: recipe)
     }
 
-    private func generationEnvironment(connection: AgentConnectionID?, workspace: String, recipe: String? = nil) -> AgentGenerationEnvironment {
+    func generationEnvironment(connection: AgentConnectionID?, workspace: String, recipe: String? = nil) -> AgentGenerationEnvironment {
         let registration = connection.flatMap { self.registration($0) }
         return .init(executable: registration?.generationExecutable, home: registration?.generationHome ?? summaryHome,
                      workspace: summarySkillsDirectory.appendingPathComponent(workspace),

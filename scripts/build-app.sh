@@ -45,6 +45,7 @@ cp UserChromeRuntime/server.py "$app/Contents/Resources/UserChromeRuntime/"
 cp UserChromeExtension/{manifest.json,worker.js,controller.js,page.js,popup.html,popup.js,popup.css} "$app/Contents/Resources/UserChromeExtension/"
 cp -R UserChromeExtension/_locales "$app/Contents/Resources/UserChromeExtension/"
 cp -R Skills "$app/Contents/Resources/Skills"
+cp -R .agents/skills/cross-review "$app/Contents/Resources/Skills/"
 # MCP servers run under /usr/bin/python3; a source it cannot read breaks every chat at startup.
 # Run each entry script: Python 3.9's file reader rejects some long non-ASCII lines that py_compile accepts.
 for script in ChatDirectoryRuntime/server.py BrowserRuntime/server.py BrowserRuntime/broker.py UserChromeRuntime/server.py SandboxRuntime/mcp_host.py; do

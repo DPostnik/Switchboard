@@ -63,16 +63,16 @@ public actor ArchiveSummaryRunner {
 
     /// One schema-constrained answer for app-owned recipes (git drafts); the caller validates the text.
     public func structured(input: String, instructions: String, schema: JSONValue, model: String, route: RequestRoute,
-                           executable: URL, home: URL, workspace: URL, providerArguments: [String],
+                           effort: String = "low", executable: URL, home: URL, workspace: URL, providerArguments: [String],
                            willStart: @Sendable () async throws -> Void) async throws -> String {
         try await generate(input: input, instructions: instructions, schema: schema, model: model, route: route,
                            executable: executable, home: home, workspace: workspace, providerArguments: providerArguments,
-                           willStart: willStart).text
+                           effort: effort, willStart: willStart).text
     }
 
     private func generate(input: String, instructions: String, schema: JSONValue, model: String,
                           route: RequestRoute, executable: URL, home: URL, workspace: URL,
-                          providerArguments: [String], responseTimeout: Duration = .seconds(180),
+                          providerArguments: [String], effort: String = "low", responseTimeout: Duration = .seconds(180),
                           willStart: @Sendable () async throws -> Void) async throws -> Output {
         try Task.checkCancellation()
         let connection = CodexConnection(); active = connection
@@ -129,7 +129,7 @@ public actor ArchiveSummaryRunner {
                 "threadId": .string(threadID), "environments": .array([]),
                 "approvalPolicy": .string("untrusted"), "approvalsReviewer": .string("user"),
                 "sandboxPolicy": .object(["type": .string("readOnly")]),
-                "effort": .string("low"), "outputSchema": schema,
+                "effort": .string(effort), "outputSchema": schema,
                 "input": .array([.object(["type": .string("text"), "text_elements": .array([]),
                     "text": .string(input)])])
             ]), timeout: 60)

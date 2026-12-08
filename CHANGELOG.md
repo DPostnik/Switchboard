@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Run `/cross-review` in a Claude or Codex chat to refine a plan through two or three reviews from the other provider.
+
 - Builds and their verification temporarily ignore high CPU load until December 8, 2026 at 15:07 Warsaw time.
 
 - Web and iPhone messages can be up to 1,000,000 bytes instead of 32,000, so long transcripts fit (needs the `202612070001_remote_command_text.sql` migration).

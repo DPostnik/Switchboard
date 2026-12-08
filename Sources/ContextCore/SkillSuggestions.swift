@@ -61,9 +61,15 @@ public enum SkillSuggestions {
     }
 
     /// Everything the `/` list offers in a chat: the project's skills first (the chat's own context), then the user's.
-    public static func skills(_ syntax: SkillMentionSyntax, projectPath: String?, userRoots: [URL]? = nil) -> [SkillInfo] {
+    public static func skills(_ syntax: SkillMentionSyntax, projectPath: String?, userRoots: [URL]? = nil,
+                              bundledReview: URL? = Bundle.main.resourceURL?.appendingPathComponent("Skills/cross-review")) -> [SkillInfo] {
         let project = projectPath.map { projectSkills(projectPath: $0) } ?? []
-        return project + SkillCatalog.scan(userRoots ?? roots(syntax))
+        let skills = project + SkillCatalog.scan(userRoots ?? roots(syntax))
+        guard let bundledReview, FileManager.default.fileExists(atPath: bundledReview.appendingPathComponent("SKILL.md").path) else { return skills }
+        let description = L10n.text("Составить план и проверить его моделью другого семейства.",
+                                    "Draft a plan and review it with a model from the other provider.")
+        return [SkillInfo(name: "cross-review", description: description, path: bundledReview.path, origin: .bundled)]
+            + skills.filter { $0.name != "cross-review" }
     }
 
     /// The token that ends at the caret (a UTF-16 offset, as `NSTextView` reports it): a `/` at the start of the text

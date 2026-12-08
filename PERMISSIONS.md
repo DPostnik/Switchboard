@@ -1057,3 +1057,19 @@ The host may publish bounded photo previews to the same owner’s shared chat hi
 It resolves received originals under that project and chat inbox, and legacy JPEGs
 only in the command folder registered to that chat. Preview copies omit the original
 basename and remain local to the chat after the temporary transfer files expire.
+
+### Plan cross-review
+
+An explicit `/cross-review`, `/project:cross-review` or `$cross-review` command in an
+interactive Claude or Codex chat authorizes that turn to send plan material to the
+opposite provider (user decision 2026-12-07). The fixed `review_plan` app-owned tool
+uses channel 3 through the existing chat MCP server. Its per-turn folder is supplied
+by the app and stays outside the project's grants. Arguments contain only a bounded
+text payload and round number. Each round can be submitted once, in order, within the
+user's two- or three-round budget. Status requests reuse the existing receipt.
+
+The reviewer uses the other provider's app-owned account and isolated generation
+recipe with tools disabled. The app supplies only the author's submitted material,
+without automatically accessing any chat history, files or credentials. A stopped
+or finished author turn revokes the tool. A worker retained for background tasks can keep its existing MCP configuration, but the revoked server no longer lists or serves review. A failed or uncertain provider call ends
+the loop without replay. Scheduled turns receive no review grant.

@@ -153,6 +153,21 @@ private struct ChatRunState: Equatable {
     private var notifiedTurns: Set<String> = []
     /// The latest answer text per chat during a turn; it becomes the chat's recap when the turn ends.
     private var latestAnswers: [String: String] = [:]
+    var crossReviews: [String: CrossReview] = [:]
+    // A worker with live children may keep the old server after revocation. Its deleted folder disables review.
+    private var revokedReviewArguments: [String: [String]] = [:]
+
+    private func hasReviewBackgroundWork(_ id: String) -> Bool {
+        backgroundWaits[id] != nil || subagents[id]?.contains { $0.status == .running } == true
+            || backgroundTasks[id]?.contains { $0.status == .running } == true
+    }
+
+    private func stopCrossReview(_ id: String) {
+        guard let review = crossReviews.removeValue(forKey: id) else { return }
+        review.stop()
+        revokedReviewArguments[id] = review.arguments
+    }
+
     /// Sends "needs you" waits to the user's Telegram notifier and brings Reply answers back.
     let telegram = TelegramBridge()
     /// Branch and changes per project folder (`GitStatusStore`).
@@ -2158,12 +2173,14 @@ private struct ChatRunState: Equatable {
         // `app_log` and `request_app_restart` only where the running app bundle lies inside the diagnostics project.
         let host = diagnostics.flatMap { ChatDirectory.hostApplication(bundle: hostBundle.bundle, executable: hostBundle.executable, project: $0) }
         let mobile = permissions.map(ChatDirectory.mobileInstallationAllowed) ?? false
+        if !hasReviewBackgroundWork(id) { revokedReviewArguments[id] = nil }
+        let review = crossReviews[id]?.arguments ?? revokedReviewArguments[id] ?? []
         guard chat.chatDirectoryAccess == true else {
-            return scopedChatDirectoryArguments(id: id, script: script, diagnostics: diagnostics, host: host, mobile: mobile)
+            return scopedChatDirectoryArguments(id: id, script: script, diagnostics: diagnostics, host: host, mobile: mobile, review: review)
         }
         return ChatDirectory.serverArguments(script: script.path, snapshot: chatDirectoryFile.path, chat: id, index: chatSearchIndexFile.path,
                                              recipe: chat.chatSearch == true ? chatSearchRecipe.path : nil, root: root, diagnosticsProject: diagnostics, host: host,
-                                             mobileInstall: mobile)
+                                             mobileInstall: mobile) + review
     }
     /// Reserve the final tool scope before Codex creates an in-memory-only empty thread.
     func initialChatDirectoryArguments(id: String, agent: AgentConnectionID, projectPath: String,
@@ -2174,15 +2191,16 @@ private struct ChatRunState: Equatable {
         let diagnostics = permissions.shell == .off ? nil : projectPath
         let host = diagnostics.flatMap { ChatDirectory.hostApplication(bundle: hostBundle.bundle, executable: hostBundle.executable, project: $0) }
         return scopedChatDirectoryArguments(id: id, script: script, diagnostics: diagnostics, host: host,
-                                            mobile: ChatDirectory.mobileInstallationAllowed(permissions))
+                                            mobile: ChatDirectory.mobileInstallationAllowed(permissions), review: crossReviews[id]?.arguments ?? [])
     }
-    private func scopedChatDirectoryArguments(id: String, script: URL, diagnostics: String?, host: ChatDirectory.HostApplication?, mobile: Bool) -> [String]? {
+    private func scopedChatDirectoryArguments(id: String, script: URL, diagnostics: String?, host: ChatDirectory.HostApplication?, mobile: Bool,
+                                              review: [String]) -> [String]? {
         if !ChatReferences.load(chat: id).isEmpty, let references = ChatReferences.file(chat: id) {
             return ChatDirectory.serverArguments(script: script.path, snapshot: nil, chat: id, root: Locations.root.path,
-                                                 references: references.path, diagnosticsProject: diagnostics, host: host, mobileInstall: mobile)
+                                                 references: references.path, diagnosticsProject: diagnostics, host: host, mobileInstall: mobile) + review
         }
-        guard let diagnostics else { return nil }
-        return ChatDirectory.serverArguments(script: script.path, snapshot: nil, chat: id, diagnosticsProject: diagnostics, host: host, mobileInstall: mobile)
+        guard diagnostics != nil || !review.isEmpty else { return nil }
+        return ChatDirectory.serverArguments(script: script.path, snapshot: nil, chat: id, diagnosticsProject: diagnostics, host: host, mobileInstall: mobile) + review
     }
     /// Remembers the chats the user names in a message to this chat (`switchboard-chat:<ID>`, a chat ID or its agent
     /// session ID), so this chat may inspect them. IDs of unknown chats are ignored.
@@ -2397,6 +2415,7 @@ private struct ChatRunState: Equatable {
                          worktree: ChatWorktree? = nil, handoffContext: AgentContext? = nil,
                          handoffPermissions: AgentPermissionProfile? = nil) async {
         var cleanupFence: String?
+        var reviewChat: String?
         defer {
             if let thread = cleanupFence {
                 runs[thread, default: ChatRunState()].sending = false
@@ -2460,6 +2479,25 @@ private struct ChatRunState: Equatable {
                 applyPluginStatus(try await runtime.status(), for: route.rawValue)
             }
             let reservedChatID = threadID ?? UUID().uuidString
+            let author = threadID.flatMap(connectionOfChat) ?? newConnection
+            if scheduledRun == nil, handoffContext == nil, let invocation = PlanReview.Invocation(text) {
+                guard let reviewer = AgentIntegrationFactory.planReviewer(for: author), let resources = Bundle.main.resourceURL else {
+                    throw ClientFailure(L10n.text("Кросс-ревью доступно в чатах Claude и Codex.",
+                                                  "Cross-review is available in Claude and Codex chats."))
+                }
+                if let threadID, hasReviewBackgroundWork(threadID) {
+                    throw ClientFailure(L10n.text("Дождись завершения фоновой задачи перед запуском кросс-ревью.",
+                                                  "Wait for the background task to finish before starting cross-review."))
+                }
+                if !traits(reviewer.connection).contains(.connectsAtLaunch), !agentState(reviewer.connection).connected {
+                    await connect(reviewer.connection)
+                }
+                guard !shuttingDown, !Task.isCancelled, runs[initialKey]?.stopRequested != true else { throw CancellationError() }
+                let review = try CrossReview(invocation, reviewer: reviewer, resources: resources)
+                crossReviews.removeValue(forKey: reservedChatID)?.stop()
+                crossReviews[reservedChatID] = review
+                reviewChat = reservedChatID
+            }
             let userChromeGrant = try await UserChromeControl.shared.grant(chat: reservedChatID, projectRoot: workingDirectory,
                 allowed: state.userChromeEnabled != false && scheduledRun == nil && access.effective.browser == .appAndUserChrome)
             if scheduledRun == nil && handoffContext == nil { noteChatReferences(chatID: reservedChatID, text: text) }
@@ -2527,7 +2565,8 @@ private struct ChatRunState: Equatable {
                 try Task.checkCancellation()
                 guard !schedulerStopping else { throw CancellationError() }
             }
-            var outgoing = afterInterrupt ? InterruptedTurnNote.applying(L10n.text(InterruptedTurnNote.russian, InterruptedTurnNote.english), to: text) : text
+            let authorPrompt = reviewChat.flatMap { crossReviews[$0]?.prompt } ?? text
+            var outgoing = afterInterrupt ? InterruptedTurnNote.applying(L10n.text(InterruptedTurnNote.russian, InterruptedTurnNote.english), to: authorPrompt) : authorPrompt
             // Before the launch arguments are built: a newly named chat attaches `inspect_chat` to this turn.
             if scheduledRun == nil && handoffContext == nil { noteChatReferences(chatID: id, text: text) }
             if let scheduledBrowserImport, scheduledRun != nil, state.browserEnabled == true {
@@ -2573,6 +2612,17 @@ private struct ChatRunState: Equatable {
                         addOns: chat.resolvedAddOns(in: project), sharedRoots: sharedRoots) == handoffPermissions,
                       baseAccess == handoffPermissions else { throw ConversationIdentity.unavailable }
             }
+            if let reviewChat, let review = crossReviews[reviewChat] {
+                guard !shuttingDown, !Task.isCancelled, runs[id]?.stopRequested != true,
+                      chatDirectoryArguments(for: id) != nil else { throw CancellationError() }
+                let authorContext = agentState(author).descriptor?.context
+                let targetContext = agentState(review.reviewer.connection).descriptor?.context
+                review.start { [weak self, weak review] round, input in
+                    guard let self, let review else { throw CancellationError() }
+                    return try await self.runPlanReview(input, author: author, authorContext: authorContext,
+                                                        targetContext: targetContext, chatID: id, round: round, review: review)
+                }
+            } else if reviewChat != nil { throw CancellationError() }
             let submittedTurn = try await client.send(outgoing, to: sessionForChat(id), projectPath: workingDirectory,
                                                           permissions: access, model: selectedModel, effort: selectedEffort,
                                                           advisor: modelCatalog(threadID.flatMap { connectionOfChat($0) } ?? newConnection)?.advisor(state.claudeAdvisor, selectedModel),
@@ -2606,11 +2656,12 @@ private struct ChatRunState: Equatable {
                 persist()
             }
         } catch {
+            if let reviewChat { crossReviews.removeValue(forKey: reviewChat)?.stop() }
             turnCheckpoints.discardPending(chatID: runKey)
             let engineTurn = runs[runKey]?.turnID.flatMap { $0 == priorTurn ? nil : $0 }
             // The app is quitting and closed its connections under this send: the message waits in the persisted
             // queue and goes out on the next launch (the quit itself was judged idle before the send arrived).
-            if shuttingDown, let threadID, scheduledRun == nil, handoffContext == nil, !localID.hasPrefix("local-user:remote:") {
+            if shuttingDown, let threadID, scheduledRun == nil, handoffContext == nil, reviewChat == nil, !localID.hasPrefix("local-user:remote:") {
                 holdForRestart(QueuedMessage(id: localID, threadID: threadID, projectID: project.id, text: text,
                                              model: selectedModel, effort: selectedEffort), first: true)
                 if engineTurn == nil {
@@ -2622,7 +2673,7 @@ private struct ChatRunState: Equatable {
             // The engine started a turn of its own while this send was in flight (Claude resuming after its background
             // tasks): that turn keeps the chat running. A definite rejection delivered nothing, so the message waits
             // in the queue for that turn to finish, exactly as if it had been sent while the chat was busy.
-            if let engineTurn, let threadID, scheduledRun == nil, handoffContext == nil, !localID.hasPrefix("local-user:remote:"),
+            if let engineTurn, let threadID, scheduledRun == nil, handoffContext == nil, reviewChat == nil, !localID.hasPrefix("local-user:remote:"),
                (error as? AgentOperationFailure)?.rejection != nil {
                 AppLog.delivery.notice("Engine turn \(engineTurn, privacy: .public) started in chat \(threadID, privacy: .public) during a send; message queued, nothing was delivered")
                 items.removeAll { $0.id == localID }
@@ -2670,6 +2721,7 @@ private struct ChatRunState: Equatable {
             Task { await finishJob(run.id, status: outcome) }
         }
         guard runs[threadID]?.turnID == turnID else { return }
+        stopCrossReview(threadID)
         runs[threadID, default: ChatRunState()].running = false
         runs[threadID, default: ChatRunState()].turnID = nil
         runs[threadID, default: ChatRunState()].stopRequested = false
@@ -2713,6 +2765,7 @@ private struct ChatRunState: Equatable {
             if let run = jobLedger.runs.first(where: { $0.id == runID && $0.status.active }) { await stopJob(run) }
             return
         }
+        stopCrossReview(thread)
         runs[thread, default: ChatRunState()].priorityMessageID = nil
         runs[thread, default: ChatRunState()].interruptedFor = nil
         runs[thread, default: ChatRunState()].queuePaused = true
@@ -3378,6 +3431,8 @@ private struct ChatRunState: Equatable {
         let archiveWorkers = Array(summaryWorkers.values)
         for worker in archiveWorkers { worker.cancel() }
         step("handoff"); cancelHandoffPreparation()
+        for review in crossReviews.values { review.stop() }
+        crossReviews.removeAll()
         step("summary runners")
         for id in agentIDs { await slots[id]?.generationRunner.stop() }
         step("summary queue")
@@ -3410,7 +3465,12 @@ private struct ChatRunState: Equatable {
     private func resetAgentState(_ agent: AgentConnectionID) {
         let ids = Set(state.chats.filter { $0.nativeSession?.connection == agent }.map(\.id))
         clearAgentInteractions(agent)
-        for id in ids { runs[id] = nil; loadedThreads.remove(id) }
+        for id in ids {
+            crossReviews.removeValue(forKey: id)?.stop()
+            revokedReviewArguments[id] = nil
+            runs[id] = nil
+            loadedThreads.remove(id)
+        }
         activity.clearRuns(ids)
     }
     private func clearAgentInteractions(_ agent: AgentConnectionID) {

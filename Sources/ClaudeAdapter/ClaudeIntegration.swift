@@ -1739,6 +1739,9 @@ public actor ClaudeIntegration: AgentIntegration {
             case .contextHandoffV1:
                 input = request.historicalInput
                 instructions = HandoffSummary.instructions + "\nWrite all fields in " + languageLine; schema = HandoffSummary.schema
+            case .planReviewV1:
+                input = request.historicalInput; instructions = PlanReview.instructions + "\nWrite in " + languageLine
+                schema = PlanReview.schema
             case .commitMessageV1:
                 input = request.historicalInput; instructions = GitGeneration.commitInstructions; schema = GitGeneration.commitSchema
             case .pullRequestV1:
@@ -1755,8 +1758,9 @@ public actor ClaudeIntegration: AgentIntegration {
             }
             // Re-read the account so a changed login never receives another account's history.
             guard try await account().value().authenticated, request.model.context == context else { return .rejected(.staleContext) }
-            guard let source = request.source else { return .rejected(.wrongConnection) }
-            _ = try peek(source.nativeID) // The source must exist and be valid.
+            if let source = request.source {
+                _ = try peek(source.nativeID)
+            } else if request.recipe != .planReviewV1 { return .rejected(.wrongConnection) }
         } catch { return failed(error) }
         let runner = ClaudeGenerationRunner()
         generations[request.id] = runner
@@ -1771,13 +1775,15 @@ public actor ClaudeIntegration: AgentIntegration {
         do {
             let output = try await withTaskCancellationHandler {
                 try await runner.run(executable: executable, home: home, workspace: environment.workspace, input: input,
-                                     instructions: instructions, schema: schema, model: request.model.model, willStart: start)
+                                     instructions: instructions, schema: schema, model: request.model.model,
+                                     effort: request.recipe == .planReviewV1 ? .high : .low, willStart: start)
             } onCancel: { Task { await runner.stop() } }
             guard context == epoch else { return .failed(.init(delivery: .confirmed, diagnostic: L10n.text("Аккаунт изменился во время подготовки итога", "The account changed during summarization"))) }
             do {
                 switch request.recipe {
                 case .chatTitleV1: return .success(.title(try ChatTitle.validate(output.text)))
                 case .contextHandoffV1: _ = try HandoffSummary.validate(output.text); return .success(.handoff(output.text))
+                case .planReviewV1: return .success(.planReview(try PlanReview.findings(output.text)))
                 case .commitMessageV1: return .success(.commitMessage(try GitGeneration.commitMessage(from: output.text)))
                 case .pullRequestV1:
                     let draft = try GitGeneration.pullRequest(from: output.text)
