@@ -45,7 +45,8 @@ for line in sys.stdin:
         if config.get('authRequired'):
             send({'jsonrpc': '2.0', 'id': i, 'error': {'code': -32000, 'message': 'Authentication required.'}}); continue
         counter[0] += 1
-        session = params.get('sessionId') or 'session-%d' % counter[0]
+        prefix = f'session-{os.getpid()}-' if config.get('uniqueSessions') else 'session-'
+        session = params.get('sessionId') or '%s%d' % (prefix, counter[0])
         if method == 'session/load':
             update(session, {'sessionUpdate': 'user_message_chunk', 'content': {'type': 'text', 'text': 'replayed'}})
             update(session, {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'replayed answer'}})
@@ -217,21 +218,25 @@ private struct ACPFixture {
     }
     func methods() -> [String] { received().compactMap { $0["method"].string } }
 
-    func start(resources: URL? = nil,
+    func start(resources: URL? = nil, browserRoot: URL? = nil, browserEnabled: Bool = false, userChromeEnabled: Bool = false,
                boundaryHelper: (@Sendable () -> Result<ExternalSandboxHelper, ExternalSandboxHelper.Failure>)? = { ExternalSandboxHelper.bundled() })
         async throws -> (ACPIntegration, ACPEvents, Task<Void, Never>, AgentDescriptor) {
-        let adapter = ACPIntegration(profile: profile, drift: drift, clientVersion: "test", boundaryHelper: boundaryHelper)
+        let adapter = ACPIntegration(profile: profile, drift: drift, clientVersion: "test",
+                                     browserRoot: browserRoot ?? root.appendingPathComponent("browser", isDirectory: true),
+                                     boundaryHelper: boundaryHelper)
         let events = ACPEvents()
         let reader = Task { for await event in adapter.events { await events.append(event) } }
-        let descriptor = try await adapter.connect(.init(executable: executable, home: home, resources: resources)).value()
+        let descriptor = try await adapter.connect(.init(executable: executable, home: home, resources: resources,
+                                                         browserEnabled: browserEnabled, userChromeEnabled: userChromeEnabled)).value()
         return (adapter, events, reader, descriptor)
     }
 
     func request(_ descriptor: AgentDescriptor, prompt: String = "hello", session: AgentSessionReference? = nil,
-                 permissions: AgentPermissionIntent? = nil, model: String = "") -> AgentExecutionRequest {
+                 permissions: AgentPermissionIntent? = nil, model: String = "",
+                 userChromeGrant: AgentUserChromeGrant? = nil) -> AgentExecutionRequest {
         .init(conversation: ConversationID(), session: session, kind: .interactive, prompt: prompt, projectPath: project.path,
               permissions: permissions ?? .workspaceWrite(root: project.path, network: false, approval: .ask),
-              model: .init(context: descriptor.context, model: model), route: .direct)
+              model: .init(context: descriptor.context, model: model), route: .direct, userChromeGrant: userChromeGrant)
     }
 
     func driftNames() -> Set<String> { Set(drift.snapshot().map { "\($0.key.category.rawValue) \($0.key.name)" }) }
@@ -757,7 +762,8 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
 }
 
 @Test func acpExternalBoundaryAutoAllowsInsideEnforcesCommandInspectionReplacesOnScopeChangeAndFallsBack() async throws {
-    let fixture = try ACPFixture(["capabilities": ["loadSession": true, "sessionCapabilities": ["resume": [:]]]],
+    let fixture = try ACPFixture(["capabilities": ["loadSession": true, "sessionCapabilities": ["resume": [:]]],
+                                  "uniqueSessions": true],
                                  roleRequirements: AntigravityProfile.roleRequirements,
                                  enforcedRules: [.commandInspection],
                                  supportsExternalBoundary: true)
@@ -783,6 +789,8 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     let relayDir = resources.appendingPathComponent("SandboxRuntime", isDirectory: true)
     try FileManager.default.createDirectory(at: relayDir, withIntermediateDirectories: true)
     try Data("# relay\n".utf8).write(to: relayDir.appendingPathComponent("mcp_relay.py"))
+    try Data("import signal, sys, time\nsignal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\nprint('ready', flush=True)\ntime.sleep(300)\n".utf8)
+        .write(to: relayDir.appendingPathComponent("mcp_host.py"))
 
     let helper = ExternalSandboxHelper(executable: fakeNono, version: "0.81.0-test")
     let (adapter, events, reader, descriptor) = try await fixture.start(resources: resources, boundaryHelper: { .success(helper) })
@@ -866,6 +874,133 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     #expect(await events.interactions().count == 2)
     #expect(await events.capabilities().contains { $0.decision == .allowed && $0.reason == "unrestrictedRole" })
     #expect(launchCount() == 2)
+
+    await adapter.disconnect()
+}
+
+@Test func acpBrowserAndUserChromeMCPServersAttachDirectlyAndThroughRelay() async throws {
+    let fixture = try ACPFixture(["capabilities": ["loadSession": true, "sessionCapabilities": ["resume": [:]]],
+                                  "uniqueSessions": true],
+                                 roleRequirements: AntigravityProfile.roleRequirements,
+                                 enforcedRules: [.commandInspection],
+                                 supportsExternalBoundary: true)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+
+    // Resources with BrowserRuntime, UserChromeRuntime, and SandboxRuntime stubs.
+    let resources = fixture.root.appendingPathComponent("Resources", isDirectory: true)
+    let browserRuntime = resources.appendingPathComponent("BrowserRuntime", isDirectory: true)
+    let chromeRuntime = resources.appendingPathComponent("UserChromeRuntime", isDirectory: true)
+    let relayRuntime = resources.appendingPathComponent("SandboxRuntime", isDirectory: true)
+    for dir in [browserRuntime, chromeRuntime, relayRuntime] {
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+    try Data("# browser\n".utf8).write(to: browserRuntime.appendingPathComponent("server.py"))
+    try Data("# chrome\n".utf8).write(to: chromeRuntime.appendingPathComponent("server.py"))
+    try Data("# relay\n".utf8).write(to: relayRuntime.appendingPathComponent("mcp_relay.py"))
+    let specsLog = fixture.root.appendingPathComponent("host-specs.jsonl")
+    let fakeHost = """
+    import argparse, signal, sys, time
+    p = argparse.ArgumentParser()
+    p.add_argument('--socket'); p.add_argument('--spec'); p.add_argument('--owner-pid'); p.add_argument('--log')
+    args, _ = p.parse_known_args()
+    with open(\(specsLog.path.debugDescription), 'a') as f:
+        f.write(args.spec + '\\n')
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    print('ready', flush=True)
+    time.sleep(300)
+    """
+    try Data(fakeHost.utf8).write(to: relayRuntime.appendingPathComponent("mcp_host.py"))
+
+    let browserRoot = fixture.root.appendingPathComponent("browser", isDirectory: true)
+    try FileManager.default.createDirectory(at: browserRoot, withIntermediateDirectories: true)
+    try Data("{}".utf8).write(to: browserRoot.appendingPathComponent("runtime.json"))
+
+    let chromeState = fixture.root.appendingPathComponent("user-chrome", isDirectory: true)
+    try FileManager.default.createDirectory(at: chromeState, withIntermediateDirectories: true)
+    let capFile = chromeState.appendingPathComponent("cap.json")
+    try Data("{}".utf8).write(to: capFile)
+    let validGrant = AgentUserChromeGrant(chatID: "chat-1", profileID: UUID().uuidString,
+                                          stateDirectory: chromeState, capabilityFile: capFile)
+    let invalidGrant = AgentUserChromeGrant(chatID: "chat-1", profileID: UUID().uuidString,
+                                            stateDirectory: chromeState,
+                                            capabilityFile: fixture.root.appendingPathComponent("outside.json"))
+
+    let launchesFile = fixture.root.appendingPathComponent("nono-launches.jsonl")
+    let fakeNono = fixture.root.appendingPathComponent("fake-nono")
+    let fakeNonoScript = """
+    #!\(fixturePython)
+    import json, os, sys
+    args = sys.argv[1:]
+    with open(\(launchesFile.path.debugDescription), 'a') as f:
+        f.write(json.dumps({'args': args}) + '\\n')
+    idx = args.index('--')
+    cmd = args[idx + 1:]
+    os.execv(cmd[0], cmd)
+    """
+    try fakeNonoScript.write(to: fakeNono, atomically: true, encoding: .utf8)
+    try installFixtureExecutable(at: fakeNono)
+
+    let helper = ExternalSandboxHelper(executable: fakeNono, version: "0.81.0-test")
+    let (adapter, events, reader, descriptor) = try await fixture.start(
+        resources: resources, browserRoot: browserRoot, browserEnabled: true, userChromeEnabled: true,
+        boundaryHelper: { .success(helper) })
+    defer { reader.cancel() }
+
+    #expect(descriptor.capabilities.contains(.browserProfiles))
+
+    // 1. Developer under external boundary with My Chrome add-on: relayed commands in session/new, real commands in servers.json.
+    let project = Project(path: fixture.project.path)
+    var developer = AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: project)
+    RoleAddOn.userChrome.apply(to: &developer)
+
+    let devSession = try await adapter.prepare(fixture.request(
+        descriptor, permissions: .profile(developer, root: fixture.project.path), userChromeGrant: validGrant)).value()
+    let devNew = try #require(fixture.received().first { $0["method"].string == "session/new" })
+    let devServers = devNew["params"]["mcpServers"].array
+    #expect(devServers.map { $0["name"].string } == ["switchboard_browser", "switchboard_user_chrome"])
+    for server in devServers {
+        #expect(server["command"].string == "/usr/bin/python3")
+        #expect(server["args"].array.contains { $0.string?.hasSuffix("SandboxRuntime/mcp_relay.py") == true })
+    }
+    let specPath = try #require(try String(contentsOf: specsLog, encoding: .utf8).split(separator: "\n").last.map(String.init))
+    let specDoc = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: URL(fileURLWithPath: specPath)))
+    #expect(specDoc["servers"]["switchboard_browser"]["command"].string == "/usr/bin/python3")
+    #expect(specDoc["servers"]["switchboard_browser"]["args"].array.contains { $0.string?.hasSuffix("BrowserRuntime/server.py") == true })
+    #expect(specDoc["servers"]["switchboard_user_chrome"]["command"].string == "/usr/bin/python3")
+    #expect(specDoc["servers"]["switchboard_user_chrome"]["args"].array.contains { $0.string?.hasSuffix("UserChromeRuntime/server.py") == true })
+
+    // 2. Removing My Chrome add-on replaces the boundary worker (invariant 10) and attaches only switchboard_browser.
+    let devNoChrome = AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: project)
+    _ = try await adapter.submit(fixture.request(
+        descriptor, prompt: "hello", session: devSession, permissions: .profile(devNoChrome, root: fixture.project.path))).value()
+    try await waitFor { await events.completions().count == 1 }
+    let launchLines = try String(contentsOf: launchesFile, encoding: .utf8).split(separator: "\n")
+    #expect(launchLines.count == 2)
+    let devResume = try #require(fixture.received().last { $0["method"].string == "session/resume" })
+    #expect(devResume["params"]["mcpServers"].array.map { $0["name"].string } == ["switchboard_browser"])
+
+    // 3. Operator on primary process attaches direct server commands (no relay), rejects invalid userChromeGrant,
+    // and re-attaches when userChromeGrant is toggled on.
+    let operatorProfile = AgentRoleCatalog.preset(AgentRoleID.fullOperator).profile
+    let opSession = try await adapter.prepare(fixture.request(
+        descriptor, permissions: .profile(operatorProfile, root: fixture.project.path), userChromeGrant: invalidGrant)).value()
+    let opNew = try #require(fixture.received().last { $0["method"].string == "session/new" })
+    let opNewServers = opNew["params"]["mcpServers"].array
+    #expect(opNewServers.map { $0["name"].string } == ["switchboard_browser"])
+    #expect(opNewServers[0]["args"].array.contains { $0.string?.hasSuffix("BrowserRuntime/server.py") == true })
+
+    _ = try await adapter.submit(fixture.request(
+        descriptor, prompt: "hello", session: opSession, permissions: .profile(operatorProfile, root: fixture.project.path),
+        userChromeGrant: validGrant)).value()
+    try await waitFor { await events.completions().count == 2 }
+    let opResume = try #require(fixture.received().last { $0["method"].string == "session/resume" })
+    let opResumeServers = opResume["params"]["mcpServers"].array
+    #expect(opResumeServers.map { $0["name"].string } == ["switchboard_browser", "switchboard_user_chrome"])
+    #expect(opResumeServers[1]["args"].array.contains { $0.string?.hasSuffix("UserChromeRuntime/server.py") == true })
+
+    // 4. Ledger classifies browser MCP tool calls as .browser.
+    let browserCall = ACPTurn.ACPToolState(title: "switchboard_user_chrome_list", kind: "other", status: "in_progress", started: Date())
+    #expect(ACPTurn.capability(browserCall, cwd: fixture.project.path, decision: .allowed, turn: "t1").capability == .browser)
 
     await adapter.disconnect()
 }

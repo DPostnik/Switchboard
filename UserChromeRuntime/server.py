@@ -826,7 +826,9 @@ def mcp(args):
             elif method == 'ping':
                 result = {}
             else:
-                raise Rejected('method_not_found')
+                response = {'jsonrpc': '2.0', 'id': request['id'], 'error': {'code': -32601, 'message': 'method_not_found'}}
+                print(json.dumps(response, ensure_ascii=False), flush=True)
+                continue
             response = {'jsonrpc': '2.0', 'id': request['id'], 'result': result}
         except Exception as error:
             response = {'jsonrpc': '2.0', 'id': request.get('id'), 'error': {'code': -32602, 'message': str(error)}}

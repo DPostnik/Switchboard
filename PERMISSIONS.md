@@ -1132,8 +1132,18 @@ Antigravity (`AntigravityProfile`, updated 2026-12-08, user decision: external b
 - Executable: only the app's install of the pinned build (`AntigravityProfile.pinnedArchive`, SHA-256 checked by
   `AgentCatalogInstaller`); never an `agy` from PATH or Homebrew. Inherited `AGY_*`, `GEMINI_*`, `GOOGLE_*` and cloud
   credentials are removed from its environment; self-update is off.
-- No scheduled runs, no phone start, no app-owned tools (browser, chats) for ACP chats yet. Verified live
+- App-owned browser tools (channel 3, added 2026-12-08): ACP sessions (`session/new`, `session/resume`, `session/load`)
+  now attach `switchboard_browser` (isolated agent browser, using `BrowserProfileStore` and `BrowserLaunchPolicy`) and
+  `switchboard_user_chrome` (paired Switchboard Chrome extension, when `userChromeEnabled`, `browser == .appAndUserChrome`,
+  interactive turn, and valid `AgentUserChromeGrant`). Under the external boundary (`nono`), each worker runs
+  `ExternalSandboxHost` outside the sandbox, writes the real commands to `servers.json`, and passes `mcp_relay.py`
+  commands to `antigravity acp`; on the primary process (Operator/fallback), the direct commands are passed. Changing
+  browser attachment or `userChromeGrant` replaces the boundary worker (invariant 10) or re-attaches the primary session.
+  Verified on `antigravity acp` 1.5.26: stdio `mcpServers` are spawned on `session/new` and `session/resume`;
+  `antigravity-client` probes `server/discover` first and falls back to `initialize` + `tools/list` on JSON-RPC `-32601`
+  (`UserChromeRuntime/server.py` updated to return `-32601` for unknown methods).
+- No scheduled runs, no phone start, no chat directory / `app_log` / `request_app_restart` tools for ACP chats yet. Verified live
   (2026-12-08, build 623, Developer chat `DED819B1`): isolated sign-in and `usage --json`, `SWITCHBOARD_EXTERNAL_SANDBOX=1`,
   `nono` `shims/git` first in `PATH`, zero prompts for ordinary commands (`boundary`), OS `Operation not permitted` on
   `ls ~/Documents`, and `sudo` refused without prompting (`denyList`). Not yet checked live: `askList` prompt, scope
-  replacement, fallback notice, mediated `git push`/`gh`, and rollback switch.
+  replacement, fallback notice, mediated `git push`/`gh`, rollback switch, and live browser/My Chrome tool calls in Antigravity.

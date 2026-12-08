@@ -26,11 +26,14 @@ public actor ACPIntegration: AgentIntegration {
     private let drift: CompatibilityDrift
     private let clientInfo: ACPImplementation
     private let boundaryHelper: (@Sendable () -> Result<ExternalSandboxHelper, ExternalSandboxHelper.Failure>)?
+    private let browserRoot: URL
     private var transport: ACPConnection?
     private var reader: Task<Void, Never>?
     private var context: AgentContext
     private var home: URL?
     private var resources: URL?
+    private var browserResources: URL?
+    private var userChromeEnabled = false
     /// The running agent's executable, for boundary workers and the profile's own commands beside ACP (usage limits).
     private var executable: URL?
     private var engine: AgentEngineVersion?
@@ -40,6 +43,8 @@ public actor ACPIntegration: AgentIntegration {
     private var records: [String: ACPSessionRecord] = [:]
     /// Sessions attached to their current process (created, resumed or loaded in it).
     private var live = Set<String>()
+    /// App-owned MCP servers attached to each live session; a change triggers re-attach or worker replacement.
+    private var sessionMCP: [String: [String: ExternalSandboxServer]] = [:]
     private var turns: [String: ACPTurn] = [:]
     private var handles: [String: AgentExecutionHandle] = [:]
     private var busy = Set<String>()
@@ -55,11 +60,14 @@ public actor ACPIntegration: AgentIntegration {
         let permissions: AgentPermissionProfile
         let authority: [String]
         let inboxFolder: String
+        let browserAttached: Bool
+        let userChromeGrant: AgentUserChromeGrant?
     }
     private struct BoundaryWorker {
         let connection: ACPConnection
         let reader: Task<Void, Never>
         let scope: BoundaryScope
+        let plan: ExternalSandboxPlan
         let inbox: URL?
     }
     private var workers: [String: BoundaryWorker] = [:]
@@ -91,8 +99,9 @@ public actor ACPIntegration: AgentIntegration {
     private(set) var unsurfaced: [String: Int] = [:]
 
     public init(profile: ACPLaunchProfile, drift: CompatibilityDrift = .shared, clientVersion: String? = nil,
+                browserRoot: URL = BrowserEnvironmentStore.directory,
                 boundaryHelper: (@Sendable () -> Result<ExternalSandboxHelper, ExternalSandboxHelper.Failure>)? = { ExternalSandboxHelper.bundled() }) {
-        self.profile = profile; self.drift = drift
+        self.profile = profile; self.drift = drift; self.browserRoot = browserRoot
         self.boundaryHelper = profile.supportsExternalBoundary ? boundaryHelper : nil
         let version = clientVersion ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "dev"
         clientInfo = ACPImplementation(name: "switchboard", title: "Switchboard", version: version)
@@ -141,6 +150,14 @@ public actor ACPIntegration: AgentIntegration {
         }
         if !engine.verified { drift.noteUnverified(profile.agent, version: engine.version) }
         self.home = home; self.resources = configuration.resources; self.engine = engine; self.executable = executable
+        self.userChromeEnabled = configuration.userChromeEnabled
+        if configuration.browserEnabled, let res = configuration.resources,
+           FileManager.default.fileExists(atPath: res.appendingPathComponent("BrowserRuntime/server.py").path),
+           FileManager.default.fileExists(atPath: browserRoot.appendingPathComponent("runtime.json").path) {
+            self.browserResources = res
+        } else {
+            self.browserResources = nil
+        }
         capabilities = response.agentCapabilities; authMethods = response.authMethods
         authenticated = ACPAccountState.load(home: home)?.authenticated ?? false
         context = AgentContext(connection: profile.connection, accountRevision: UUID())
@@ -160,6 +177,7 @@ public actor ACPIntegration: AgentIntegration {
     public func descriptor() -> AgentResult<AgentDescriptor> {
         guard transport != nil, home != nil, let engine else { return .unavailable }
         var capabilities: Set<AgentCapability> = [.interactiveSessions, .history, .archive, .streaming, .approvals, .interruption, .usage]
+        if browserResources != nil { capabilities.insert(.browserProfiles) }
         if profile.limits != nil { capabilities.insert(.accountLimits) }
         if signInMethod() != nil || self.capabilities.auth.logout != nil { capabilities.insert(.authenticationManagement) }
         return .success(AgentDescriptor(context: context, identityMode: .appOwnedHome, capabilities: capabilities,
@@ -171,8 +189,9 @@ public actor ACPIntegration: AgentIntegration {
         await stopAllWorkers()
         if let transport { await stop(transport) }
         reader?.cancel(); reader = nil
-        home = nil; resources = nil; engine = nil; executable = nil; capabilities = ACPAgentCapabilities(); authMethods = []; authenticated = false
-        records.removeAll(); replaying.removeAll(); lastUpdate.removeAll(); sessionProfiles.removeAll(); commands.removeAll()
+        home = nil; resources = nil; browserResources = nil; userChromeEnabled = false; engine = nil; executable = nil
+        capabilities = ACPAgentCapabilities(); authMethods = []; authenticated = false
+        records.removeAll(); replaying.removeAll(); lastUpdate.removeAll(); sessionProfiles.removeAll(); commands.removeAll(); sessionMCP.removeAll()
         loggedBoundaryReasons.removeAll(); boundaryNotices.removeAll()
         context = AgentContext(connection: profile.connection, accountRevision: UUID())
     }
@@ -200,6 +219,7 @@ public actor ACPIntegration: AgentIntegration {
         workerSessions.removeValue(forKey: ObjectIdentifier(worker.connection))
         worker.reader.cancel()
         live.remove(session)
+        sessionMCP.removeValue(forKey: session)
         resolvePermissions(session: session)
         await worker.connection.stop()
     }
@@ -217,7 +237,7 @@ public actor ACPIntegration: AgentIntegration {
         prompts.removeAll(); unclaimed.removeAll()
         for id in Array(turns.keys) { finish(id, outcome: .uncertain, error: error) }
         for id in Array(permissions.keys) { permissions[id] = nil; sink.yield(.init(session: nil, payload: .resolved(id))) }
-        live.removeAll(); busy.removeAll()
+        live.removeAll(); busy.removeAll(); sessionMCP.removeAll()
     }
 
     private func lostWorker(session: String, connection: ACPConnection, reason: String?) {
@@ -228,6 +248,7 @@ public actor ACPIntegration: AgentIntegration {
             workers.removeValue(forKey: session)
         }
         live.remove(session)
+        sessionMCP.removeValue(forKey: session)
         prompts = prompts.filter { $0.key.connection != key }
         unclaimed = unclaimed.filter { $0.key.connection != key }
         let message = reason ?? L10n.text("Процесс этого чата отключился. Результат действия неизвестен; повторной отправки не было.",
@@ -556,6 +577,66 @@ public actor ACPIntegration: AgentIntegration {
     }
     public func configure(_ tools: AgentToolConfiguration, context: AgentContext) -> AgentResult<Void> { .rejected(.unsupported(.toolRegistration)) }
 
+    // MARK: app-owned MCP servers
+
+    public static let browserServerName = "switchboard_browser"
+    public static let userChromeServerName = "switchboard_user_chrome"
+
+    static func browserServer(resources: URL?, root: URL, permissions: AgentPermissionProfile, scheduled: Bool,
+                              grant: BrowserProfileGrant?) -> ExternalSandboxServer? {
+        guard let resources, let grant, permissions.effective.browser != .off else { return nil }
+        let args = BrowserEnvironmentStore.serverArguments(resources: resources, root: root, environment: grant.environment,
+                                                           grant: grant, policy: BrowserLaunchPolicy(permissions, scheduled: scheduled))
+        return ExternalSandboxServer(command: "/usr/bin/python3", arguments: args)
+    }
+
+    static func userChromeServer(enabled: Bool, permissions: AgentPermissionProfile, scheduled: Bool,
+                                 resources: URL?, grant: AgentUserChromeGrant?) -> ExternalSandboxServer? {
+        guard enabled, permissions.effective.browser == .appAndUserChrome, !scheduled, let resources, let grant,
+              !grant.chatID.isEmpty, UUID(uuidString: grant.profileID) != nil,
+              grant.stateDirectory.isFileURL, grant.capabilityFile.isFileURL,
+              grant.capabilityFile.standardizedFileURL.path.hasPrefix(grant.stateDirectory.standardizedFileURL.path + "/") else { return nil }
+        let script = resources.appendingPathComponent("UserChromeRuntime/server.py")
+        guard FileManager.default.fileExists(atPath: script.path) else { return nil }
+        let args = ["-I", script.path, "mcp", "--state-dir", grant.stateDirectory.path, "--chat-id", grant.chatID,
+                    "--profile-id", grant.profileID, "--capability-file", grant.capabilityFile.path]
+        return ExternalSandboxServer(command: "/usr/bin/python3", arguments: args)
+    }
+
+    /// Encodes app-owned MCP servers for ACP `session/new`, `session/resume`, and `session/load`.
+    /// Under the external boundary (`plan != nil`), writes the real commands to `servers.json` for `ExternalSandboxHost`
+    /// and passes the `mcp_relay.py` commands into the sandboxed process.
+    static func mcpServers(servers: [String: ExternalSandboxServer], plan: ExternalSandboxPlan?) throws -> [ACPMCPServer] {
+        let names = servers.keys.sorted()
+        if let plan {
+            try plan.writeServers(servers)
+            return names.map { name in
+                let relay = plan.relayCommand(for: name)
+                return ACPMCPServer(name: name, command: relay.command, args: relay.arguments)
+            }
+        }
+        return names.compactMap { name in
+            guard let server = servers[name] else { return nil }
+            let env = server.environment.sorted(by: { $0.key < $1.key }).map { ACPMCPServer.EnvVariable(name: $0.key, value: $0.value) }
+            return ACPMCPServer(name: name, command: server.command, args: server.arguments, env: env)
+        }
+    }
+
+    private func sessionServers(permissions: AgentPermissionIntent, scheduled: Bool,
+                                browserGrant: BrowserProfileGrant?, userChromeGrant: AgentUserChromeGrant?) -> [String: ExternalSandboxServer] {
+        guard case .profile(let roleProfile, _) = permissions else { return [:] }
+        var servers: [String: ExternalSandboxServer] = [:]
+        if let browser = Self.browserServer(resources: browserResources, root: browserRoot, permissions: roleProfile,
+                                            scheduled: scheduled, grant: browserGrant) {
+            servers[Self.browserServerName] = browser
+        }
+        if let chrome = Self.userChromeServer(enabled: userChromeEnabled, permissions: roleProfile, scheduled: scheduled,
+                                              resources: resources, grant: userChromeGrant) {
+            servers[Self.userChromeServerName] = chrome
+        }
+        return servers
+    }
+
     // MARK: external boundary
 
     /// The planner input for an ACP worker under the external boundary (`nono`), shared with settings proposal review.
@@ -641,7 +722,7 @@ public actor ACPIntegration: AgentIntegration {
         do {
             let environment = profile.environment(home, executable, ProcessInfo.processInfo.environment)
             try await worker.start(executable: executable, arguments: profile.launchArguments(home), environment: environment,
-                                   directory: home, boundary: launch)
+                                   directory: home, boundary: launch, resources: resources)
         } catch {
             await worker.stop()
             throw error
@@ -669,28 +750,31 @@ public actor ACPIntegration: AgentIntegration {
     }
 
     private func bindWorker(_ started: (connection: ACPConnection, reader: Task<Void, Never>), session: String,
-                            scope: BoundaryScope, inbox: URL?) {
-        workers[session] = BoundaryWorker(connection: started.connection, reader: started.reader, scope: scope, inbox: inbox)
+                            scope: BoundaryScope, plan: ExternalSandboxPlan, inbox: URL?) {
+        workers[session] = BoundaryWorker(connection: started.connection, reader: started.reader, scope: scope, plan: plan, inbox: inbox)
         workerSessions[ObjectIdentifier(started.connection)] = session
     }
 
     /// Selects or replaces the connection serving `session` for `permissions`: keeps a warm worker when its compiled
     /// authority matches, replaces it on any settings or role change (invariant 10), and falls back to primary when ineligible.
-    private func ensureTransport(for session: String, cwd: String, permissions: AgentPermissionIntent) async throws -> ACPConnection {
+    private func ensureTransport(for session: String, cwd: String, permissions: AgentPermissionIntent,
+                                 userChromeGrant: AgentUserChromeGrant?) async throws -> ACPConnection {
         guard let primary = transport else { throw ACPTransportError.notConnected }
         guard profile.supportsExternalBoundary, boundaryHelper != nil else { return primary }
         let existingFolder = workers[session]?.scope.inboxFolder
         let folder = existingFolder ?? Self.inboxFolderName(for: session, agent: profile.agent.rawValue)
         let decision = planBoundary(project: cwd, permissions: permissions, inboxFolder: folder)
         if let launch = decision.launch, case .profile(let roleProfile, _) = permissions {
-            let scope = BoundaryScope(project: cwd, permissions: roleProfile, authority: launch.plan.authority, inboxFolder: folder)
+            let scope = BoundaryScope(project: cwd, permissions: roleProfile, authority: launch.plan.authority, inboxFolder: folder,
+                                      browserAttached: browserResources != nil && roleProfile.effective.browser != .off,
+                                      userChromeGrant: userChromeEnabled && roleProfile.effective.browser == .appAndUserChrome ? userChromeGrant : nil)
             if let current = workers[session], current.scope == scope, await current.connection.isRunning {
                 return current.connection
             }
             await stopWorker(session)
             live.remove(session)
             let started = try await startBoundaryWorker(launch)
-            bindWorker(started, session: session, scope: scope, inbox: launch.settingsInbox)
+            bindWorker(started, session: session, scope: scope, plan: launch.plan, inbox: launch.settingsInbox)
             noteFallback(nil, session: session)
             if let text = launch.plan.foldersNotice() { sink.yield(.init(session: reference(session), payload: .warning(text))) }
             return started.connection
@@ -722,7 +806,8 @@ public actor ACPIntegration: AgentIntegration {
             do {
                 let record = try load(session.nativeID)
                 guard record.cwd == request.projectPath else { return .rejected(.invalidInput) }
-                _ = try await ensureTransport(for: session.nativeID, cwd: record.cwd, permissions: request.permissions)
+                _ = try await ensureTransport(for: session.nativeID, cwd: record.cwd, permissions: request.permissions,
+                                              userChromeGrant: request.userChromeGrant)
                 return .success(session)
             } catch { return .failed(.init(delivery: .notSent, diagnostic: error.localizedDescription)) }
         }
@@ -731,6 +816,19 @@ public actor ACPIntegration: AgentIntegration {
         let decision = planBoundary(project: request.projectPath, permissions: request.permissions, inboxFolder: folder)
         var startedWorker: (connection: ACPConnection, reader: Task<Void, Never>)?
         do {
+            guard request.browserProfile == nil || browserResources != nil else { throw BrowserProfileError.scope }
+            let roleProfile: AgentPermissionProfile? = if case .profile(let p, _) = request.permissions { p } else { nil }
+            let profiles = BrowserProfileStore(root: browserRoot)
+            let browserGrant: BrowserProfileGrant?
+            if let browserResources, roleProfile?.effective.browser != .off {
+                browserGrant = try profiles.prepareNew(project: request.projectPath, connection: profile.connection, selection: request.browserProfile) { environment in
+                    try BrowserProfileControl.verifyClosed(environment: environment, runtime: browserResources.appendingPathComponent("BrowserRuntime"))
+                }
+            } else {
+                browserGrant = nil
+            }
+            let servers = sessionServers(permissions: request.permissions, scheduled: request.kind == .scheduled,
+                                         browserGrant: browserGrant, userChromeGrant: request.userChromeGrant)
             let target: ACPConnection
             if let launch = decision.launch {
                 let started = try await startBoundaryWorker(launch)
@@ -739,20 +837,24 @@ public actor ACPIntegration: AgentIntegration {
             } else {
                 target = primary
             }
-            let raw = try await target.request("session/new", params: ACPCodec.encode(ACPSessionRequest(cwd: request.projectPath)),
+            let mcp = try Self.mcpServers(servers: servers, plan: decision.launch?.plan)
+            let raw = try await target.request("session/new", params: ACPCodec.encode(ACPSessionRequest(cwd: request.projectPath, mcpServers: mcp)),
                                                timeout: profile.sessionTimeout)
             let response = try ACPCodec.decode(ACPNewSessionResponse.self, from: raw)
             guard self.transport === primary, context == epoch else {
                 if let startedWorker { startedWorker.reader.cancel(); await startedWorker.connection.stop() }
                 return .rejected(.staleContext)
             }
+            if let browserGrant { try profiles.acknowledge(browserGrant, session: reference(response.sessionId)) }
             let record = ACPSessionRecord(id: response.sessionId, cwd: request.projectPath)
             records[record.id] = record
             if let options = ACPConfigOption.session(raw) { setOptions(options, session: record.id) }
             try ACPSessionStore(home: home).save(records[record.id] ?? record)
-            if let startedWorker, let launch = decision.launch, case .profile(let roleProfile, _) = request.permissions {
-                let scope = BoundaryScope(project: request.projectPath, permissions: roleProfile, authority: launch.plan.authority, inboxFolder: folder)
-                bindWorker(startedWorker, session: record.id, scope: scope, inbox: launch.settingsInbox)
+            if let startedWorker, let launch = decision.launch, let roleProfile {
+                let scope = BoundaryScope(project: request.projectPath, permissions: roleProfile, authority: launch.plan.authority, inboxFolder: folder,
+                                          browserAttached: browserResources != nil && roleProfile.effective.browser != .off,
+                                          userChromeGrant: userChromeEnabled && roleProfile.effective.browser == .appAndUserChrome ? request.userChromeGrant : nil)
+                bindWorker(startedWorker, session: record.id, scope: scope, plan: launch.plan, inbox: launch.settingsInbox)
                 if launch.settingsInbox != nil { SettingsProposalInbox.recordAuthor(folder: folder, session: record.id) }
                 noteFallback(nil, session: record.id)
                 if let text = launch.plan.foldersNotice() { sink.yield(.init(session: reference(record.id), payload: .warning(text))) }
@@ -760,6 +862,7 @@ public actor ACPIntegration: AgentIntegration {
                 noteFallback(decision.fallback, session: record.id)
             }
             live.insert(record.id)
+            sessionMCP[record.id] = servers
             if !authenticated { await setAuthenticated(true, rotate: false) }
             return .success(reference(record.id))
         } catch let error as ACPTransportError {
@@ -800,8 +903,18 @@ public actor ACPIntegration: AgentIntegration {
                 record.active = nil; record.current = []
                 records[id] = record; try store.save(record)
             }
-            let active = try await ensureTransport(for: id, cwd: record.cwd, permissions: request.permissions)
-            try await attach(id, cwd: record.cwd, transport: active)
+            let active = try await ensureTransport(for: id, cwd: record.cwd, permissions: request.permissions,
+                                                   userChromeGrant: request.userChromeGrant)
+            let roleProfile: AgentPermissionProfile? = if case .profile(let p, _) = request.permissions { p } else { nil }
+            let profiles = BrowserProfileStore(root: browserRoot)
+            let browserGrant: BrowserProfileGrant? = if browserResources != nil, roleProfile?.effective.browser != .off {
+                try profiles.prepare(session: reference(id), project: record.cwd)
+            } else { nil }
+            let servers = sessionServers(permissions: request.permissions, scheduled: request.kind == .scheduled,
+                                         browserGrant: browserGrant, userChromeGrant: request.userChromeGrant)
+            if live.contains(id), sessionMCP[id] != servers { live.remove(id) }
+            try await attach(id, cwd: record.cwd, transport: active, servers: servers, plan: workers[id]?.plan)
+            if let browserGrant { try profiles.acknowledge(browserGrant, session: reference(id)) }
             try await configure(id, model: request.model, transport: active)
             guard self.transport === primary, (workers[id]?.connection ?? primary) === active,
                   context == request.model.context, turns[id] == nil else { return .rejected(.staleContext) }
@@ -841,9 +954,11 @@ public actor ACPIntegration: AgentIntegration {
     }
 
     /// Makes a stored session usable in the running process. Never sends work; a failure leaves the session idle.
-    private func attach(_ id: String, cwd: String, transport: ACPConnection) async throws {
+    private func attach(_ id: String, cwd: String, transport: ACPConnection, servers: [String: ExternalSandboxServer],
+                        plan: ExternalSandboxPlan?) async throws {
         guard !live.contains(id) else { return }
-        let params = try ACPCodec.encode(ACPSessionRequest(sessionId: id, cwd: cwd))
+        let mcp = try Self.mcpServers(servers: servers, plan: plan)
+        let params = try ACPCodec.encode(ACPSessionRequest(sessionId: id, cwd: cwd, mcpServers: mcp))
         if capabilities.sessionCapabilities.resume != nil {
             let raw = try await transport.request("session/resume", params: params, timeout: profile.sessionTimeout)
             if let options = ACPConfigOption.session(raw) { setOptions(options, session: id) }
@@ -865,6 +980,7 @@ public actor ACPIntegration: AgentIntegration {
         }
         guard (workers[id]?.connection ?? self.transport) === transport else { throw ACPTransportError.closed }
         live.insert(id)
+        sessionMCP[id] = servers
     }
 
     /// Selects the requested model and effort through the session's config options before the prompt. An empty model keeps

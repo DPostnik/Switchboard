@@ -83,6 +83,7 @@ actor ACPConnection {
     private var process: Process?
     private var boundaryGroup: Int32?
     private var boundaryPlan: ExternalSandboxPlan?
+    private var boundaryHost: ExternalSandboxHost?
     private var input: FileHandle?
     private var outputPipe: Pipe?
     private var errorPipe: Pipe?
@@ -111,13 +112,20 @@ actor ACPConnection {
     var startupError: String? { lastErrorLine }
 
     func start(executable: URL, arguments: [String], environment: [String: String], directory: URL,
-               boundary: ExternalSandboxLaunch? = nil) throws {
+               boundary: ExternalSandboxLaunch? = nil, resources: URL? = nil) async throws {
         guard process == nil, !finished else { return }
         let child = Process(), stdin = Pipe(), stdout = Pipe(), stderr = Pipe()
         let token = generation
         var launchEnvironment = environment
+        var startedHost: ExternalSandboxHost?
         if let boundary {
+            guard let resources else {
+                throw ClientFailure(L10n.text("Компонент SandboxRuntime отсутствует в сборке.", "The SandboxRuntime component is missing from this build."))
+            }
             try boundary.plan.materialize()
+            let host = ExternalSandboxHost(plan: boundary.plan, resources: resources)
+            do { try await host.start() } catch { boundary.plan.removeWorkerFolder(); throw error }
+            startedHost = host
             let launch = boundary.command(provider: executable, arguments: arguments)
             child.executableURL = launch.executable
             child.arguments = launch.arguments
@@ -150,6 +158,7 @@ actor ACPConnection {
         do { try child.run() } catch {
             stdout.fileHandleForReading.readabilityHandler = nil
             stderr.fileHandleForReading.readabilityHandler = nil
+            await startedHost?.stop()
             boundary?.plan.removeWorkerFolder()
             throw error
         }
@@ -157,6 +166,7 @@ actor ACPConnection {
         if let boundary {
             boundaryGroup = child.processIdentifier
             boundaryPlan = boundary.plan
+            boundaryHost = startedHost
         }
         reader = Task { [weak self] in
             for await data in chunks.stream { await self?.ingest(data, token: token) }
@@ -272,7 +282,13 @@ actor ACPConnection {
     }
 
     /// Stops the process; pending requests fail as `closed` (their outcome is unknown) and one `closed` event is sent.
-    func stop() { close(reason: nil) }
+    func stop() async {
+        let host = boundaryHost, plan = boundaryPlan
+        boundaryHost = nil; boundaryPlan = nil
+        close(reason: nil)
+        await host?.stop()
+        plan?.removeWorkerFolder()
+    }
 
     private func close(reason: String?) {
         guard !finished else { return }
@@ -300,9 +316,16 @@ actor ACPConnection {
         for id in dispatchedIDs where waiting[id] == nil && early[id] == nil { early[id] = .failure(.closed) }
         for (id, continuation) in waiting { dispatchedIDs.remove(id); continuation.resume(throwing: ACPTransportError.closed) }
         orderedIDs.removeAll()
-        let plan = boundaryPlan
-        process = nil; boundaryGroup = nil; boundaryPlan = nil; outputPipe = nil; errorPipe = nil
-        plan?.removeWorkerFolder()
+        let plan = boundaryPlan, host = boundaryHost
+        process = nil; boundaryGroup = nil; boundaryPlan = nil; boundaryHost = nil; outputPipe = nil; errorPipe = nil
+        if let host {
+            Task {
+                await host.stop()
+                plan?.removeWorkerFolder()
+            }
+        } else {
+            plan?.removeWorkerFolder()
+        }
         sink.yield(.closed(status: status, reason: reason))
         sink.finish()
     }

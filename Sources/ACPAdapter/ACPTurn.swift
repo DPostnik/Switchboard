@@ -272,7 +272,11 @@ struct ACPTurn {
         case "edit", "delete", "move": capability = state.locations.allSatisfy { isInside($0.path, cwd) } ? .writeInProject : .writeOutside
         case "execute": capability = .shell
         case "fetch": capability = .network
-        default: capability = .other
+        default:
+            let lower = state.title.lowercased()
+            let browser = lower.contains("switchboard_browser") || lower.contains("switchboard_user_chrome")
+                || lower.hasPrefix("browser_") || lower.contains("mcp__switchboard_browser") || lower.contains("mcp__switchboard_user_chrome")
+            capability = browser ? .browser : .other
         }
         return AgentCapabilityRecord(tool: state.kind ?? "other", capability: capability, target: target, decision: decision, turn: turn)
     }

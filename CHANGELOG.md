@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Antigravity (ACP) chats now receive Switchboard's agent browser (`switchboard_browser`) and, when the My Chrome add-on is enabled, the paired user Chrome (`switchboard_user_chrome`), running outside the `nono` boundary through the MCP relay for Developer chats and directly for Operator.
+
 - Antigravity Developer chats now run in Switchboard's `nono` external boundary with a dedicated Switchboard profile (separate from `~/.gemini` and the login Keychain), removing routine command prompts while enforcing project roots, `.env` protection, mediated commands, and Developer's command deny/ask lists.
 
 - Antigravity and Gemini CLI chats accept the Operator role: Switchboard allows each action the agent asks about by itself, once per request, and records it in the access ledger. Reader, Editor and Routine operator stay refused.

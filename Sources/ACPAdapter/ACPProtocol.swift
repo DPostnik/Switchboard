@@ -126,12 +126,23 @@ struct ACPInitializeResponse: Decodable, Sendable {
 
 // MARK: sessions
 
+struct ACPMCPServer: Encodable, Equatable, Sendable {
+    struct EnvVariable: Encodable, Equatable, Sendable {
+        var name: String
+        var value: String
+    }
+    var name: String
+    var command: String
+    var args: [String]
+    var env: [EnvVariable] = []
+}
+
 struct ACPSessionRequest: Encodable, Sendable {
     /// Present for session/load and session/resume, absent for session/new.
     var sessionId: String?
     var cwd: String
-    /// The app attaches no MCP servers through ACP yet.
-    var mcpServers: [JSONValue] = []
+    /// App-owned MCP servers attached to this session (channel 3).
+    var mcpServers: [ACPMCPServer] = []
 }
 
 struct ACPConfigOption: Codable, Equatable, Sendable {
