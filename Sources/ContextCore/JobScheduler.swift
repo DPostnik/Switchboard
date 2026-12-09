@@ -14,12 +14,17 @@ public struct JobEngine: RawRepresentable, Codable, Hashable, Sendable {
     }
     public static let codex = Self(rawValue: "codex")
     public static let claude = Self(rawValue: "claude")
+    /// The ACP agents (user request 2026-12-09: scheduled jobs on Gemini and Antigravity).
+    public static let antigravity = Self(rawValue: "antigravity")
+    public static let gemini = Self(rawValue: "gemini")
     /// The engines this build knows; an agent request may only create jobs on one of them.
-    public static let known: [JobEngine] = [.codex, .claude]
+    public static let known: [JobEngine] = [.codex, .claude, .antigravity, .gemini]
     public var title: String {
         switch self {
         case .codex: "Codex"
         case .claude: "Claude Code"
+        case .antigravity: "Antigravity"
+        case .gemini: "Gemini CLI"
         default: rawValue
         }
     }

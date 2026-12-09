@@ -3,7 +3,11 @@ import CryptoKit
 
 /// Read-only admission evidence for scheduled work. Never enables paid overage or predicts refreshed quota.
 public enum ScheduledLimitPolicy {
-    public enum Provider: Sendable { case codex, claude }
+    public enum Provider: Sendable {
+        case codex, claude, antigravity
+        /// An agent that reports no limits (Gemini CLI over ACP).
+        case unreported
+    }
     public enum Decision: Equatable, Sendable {
         case allowed
         case wait(until: Date?)
@@ -12,6 +16,8 @@ public enum ScheduledLimitPolicy {
 
     public static func evaluate(_ limits: AccountLimits?, provider: Provider, model: String?, now: Date,
                                 maximumAge: TimeInterval = 300) -> Decision {
+        // Nothing to wait for; a run that reaches the agent's limit ends as a failed turn and is never retried.
+        if case .unreported = provider { return .allowed }
         guard let limits, maximumAge.isFinite, maximumAge >= 0,
               limits.fetchedAt <= now, now.timeIntervalSince(limits.fetchedAt) <= maximumAge else { return .unknown }
         let selected = model?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
@@ -26,6 +32,12 @@ public enum ScheduledLimitPolicy {
                 // Provider display names are not a reliable mapping to model IDs. Exact matches are safe;
                 // unknown scopes must not block every other model on the account.
                 return id.hasPrefix("model:") && !selected.isEmpty && bucket.name.lowercased() == selected
+            case .antigravity:
+                // Groups are model families ("Gemini Models"); only a Gemini model maps to one safely. Other models
+                // match no group and stay unknown.
+                return selected.hasPrefix("gemini") && id.contains("gemini")
+            case .unreported:
+                return false
             }
         }.flatMap(\.windows)
         let exhausted = windows.filter { ($0.remainingPercent ?? 1) <= 0 }

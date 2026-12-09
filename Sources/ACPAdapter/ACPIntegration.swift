@@ -16,7 +16,7 @@ import ContextCore
 /// Permissions: under the external boundary (`nono`), the OS enforces the project roots, extra folders, access sets,
 /// secret `.env` denial, Keychain denial and mediated commands; the adapter applies the role's command inspection
 /// (`deny`/`ask` lists) and allows ordinary inside-boundary requests with `allow_once` (ledger reason `boundary`). On the
-/// native fallback path every prompt goes to the user; in Operator (`isUnrestricted`) every prompt is allowed with
+/// native fallback path every prompt goes to the user (an unattended turn's are refused, see `decide`); in Operator (`isUnrestricted`) every prompt is allowed with
 /// `allow_once` (`unrestrictedRole`). The app never selects `allow_always` or `reject_always`.
 /// Never retries a request after uncertain delivery and never answers a request it does not recognize except with -32601.
 public actor ACPIntegration: AgentIntegration {
@@ -177,13 +177,26 @@ public actor ACPIntegration: AgentIntegration {
 
     public func descriptor() -> AgentResult<AgentDescriptor> {
         guard transport != nil, home != nil, let engine else { return .unavailable }
-        var capabilities: Set<AgentCapability> = [.interactiveSessions, .history, .archive, .streaming, .approvals, .interruption, .usage]
+        var capabilities: Set<AgentCapability> = [.interactiveSessions, .scheduledExecution, .history, .archive, .streaming, .approvals,
+                                                  .interruption, .usage]
         if browserResources != nil { capabilities.insert(.browserProfiles) }
         if profile.limits != nil { capabilities.insert(.accountLimits) }
         if signInMethod() != nil || self.capabilities.auth.logout != nil { capabilities.insert(.authenticationManagement) }
         return .success(AgentDescriptor(context: context, identityMode: .appOwnedHome, capabilities: capabilities,
-                                        permissions: .acpPromptPolicy(profile.roleRequirements, enforced: profile.enforcedRules),
+                                        permissions: permissionSupport,
                                         routes: [.direct], engine: engine))
+    }
+
+    /// With the external boundary an audit role (Routine operator) runs as written: under the boundary its requests get
+    /// the boundary decision, outside it every request of its unattended turns is refused (user decision 2026-12-09).
+    private var permissionSupport: AgentPermissionSupport {
+        .acpPromptPolicy(profile.roleRequirements, enforced: profile.enforcedRules, enforcesAuditRoles: boundaryHelper != nil)
+    }
+
+    /// The request's role as this adapter runs it (`AgentPermissionSupport.running`).
+    private func running(_ intent: AgentPermissionIntent) -> AgentPermissionIntent {
+        guard case .profile(let role, let root) = intent else { return intent }
+        return .profile(permissionSupport.running(role), root: root)
     }
 
     public func disconnect() async {
@@ -420,11 +433,20 @@ public actor ACPIntegration: AgentIntegration {
     /// Role and boundary decision for one `session/request_permission` prompt.
     /// Under the external boundary (`nono`), the OS holds the project roots, secrets, Keychain and mediated commands, so
     /// ordinary inside-boundary requests are allowed with `allow_once` (reason `boundary`), while role command inspection
-    /// still enforces the deny list (`denyList`) and prompts for the ask list (`askList`).
+    /// still enforces the deny list (`denyList`) and prompts for the ask list (`askList`). An unattended (scheduled or
+    /// Routine operator) turn gets the same decision under the boundary, except that a question nobody can answer is
+    /// refused (`unattended`); outside the boundary it is refused everything (user decision 2026-12-09, invariant 9).
     static func decide(_ state: ACPTurn.ACPToolState, turn: ACPTurn, profile: AgentPermissionProfile?,
                        underBoundary: Bool = false, settingsInbox: URL? = nil) -> PermissionDecision {
         if profile?.isUnrestricted == true { return .allow(reason: "unrestrictedRole") }
-        guard turn.attended else { return .deny(reason: "unattended") }
+        guard turn.attended || underBoundary else { return .deny(reason: "unattended") }
+        let decision = roleDecision(state, turn: turn, profile: profile, underBoundary: underBoundary, settingsInbox: settingsInbox)
+        if !turn.attended, case .ask = decision { return .deny(reason: "unattended") }
+        return decision
+    }
+
+    private static func roleDecision(_ state: ACPTurn.ACPToolState, turn: ACPTurn, profile: AgentPermissionProfile?,
+                                     underBoundary: Bool, settingsInbox: URL?) -> PermissionDecision {
         if let profile {
             let outsideReason = underBoundary ? "outsideBoundary" : "outsideRoots"
             switch state.kind {
@@ -501,7 +523,11 @@ public actor ACPIntegration: AgentIntegration {
 
     public func account() -> AgentResult<AgentAccountInfo> {
         guard transport != nil, home != nil else { return .unavailable }
-        return .success(.init(authenticated: authenticated, plan: nil, canSignOut: capabilities.auth.logout != nil))
+        // shortcut: ACP reports no account identity, so the sign-in epoch of this connection stands for it in scheduled
+        // runs; a reconnect or a new sign-in ends a run's account binding. Replace when an agent reports a stable account ID.
+        let fingerprint = authenticated ? ScheduledAccountIdentity.fingerprint(provider: profile.agent.rawValue, accountType: "acp-sign-in",
+                                                                                accountID: context.accountRevision.uuidString) : nil
+        return .success(.init(authenticated: authenticated, plan: nil, canSignOut: capabilities.auth.logout != nil, identityFingerprint: fingerprint))
     }
 
     /// Records the sign-in state. An explicit sign-in or a lost sign-in starts a new account revision; a session that simply
@@ -806,30 +832,32 @@ public actor ACPIntegration: AgentIntegration {
         return descriptor.validate(request)
     }
 
-    private func attended(_ intent: AgentPermissionIntent) -> Bool {
-        if case .profile(let profile, _) = intent { return profile.effective.approvals == .ask }
-        return false
+    /// Only an interactive turn of a role that asks has someone to answer a prompt.
+    private func attended(_ request: AgentExecutionRequest, permissions: AgentPermissionIntent) -> Bool {
+        guard request.kind == .interactive, case .profile(let profile, _) = permissions else { return false }
+        return profile.effective.approvals == .ask
     }
 
     public func prepare(_ request: AgentExecutionRequest) async -> AgentResult<AgentSessionReference> {
         if let rejection = validate(request) { return .rejected(rejection) }
         guard let primary = transport, let home else { return .unavailable }
+        let intent = running(request.permissions)
         if let session = request.session {
             do {
                 let record = try load(session.nativeID)
                 guard record.cwd == request.projectPath else { return .rejected(.invalidInput) }
-                _ = try await ensureTransport(for: session.nativeID, cwd: record.cwd, permissions: request.permissions,
+                _ = try await ensureTransport(for: session.nativeID, cwd: record.cwd, permissions: intent,
                                               userChromeGrant: request.userChromeGrant, chatDirectory: request.chatDirectory)
                 return .success(session)
             } catch { return .failed(.init(delivery: .notSent, diagnostic: error.localizedDescription)) }
         }
         let epoch = context
         let folder = Self.inboxFolderName(for: nil, agent: profile.agent.rawValue)
-        let decision = planBoundary(project: request.projectPath, permissions: request.permissions, inboxFolder: folder)
+        let decision = planBoundary(project: request.projectPath, permissions: intent, inboxFolder: folder)
         var startedWorker: (connection: ACPConnection, reader: Task<Void, Never>)?
         do {
             guard request.browserProfile == nil || browserResources != nil else { throw BrowserProfileError.scope }
-            let roleProfile: AgentPermissionProfile? = if case .profile(let p, _) = request.permissions { p } else { nil }
+            let roleProfile: AgentPermissionProfile? = if case .profile(let p, _) = intent { p } else { nil }
             let profiles = BrowserProfileStore(root: browserRoot)
             let browserGrant: BrowserProfileGrant?
             if let browserResources, roleProfile?.effective.browser != .off {
@@ -839,7 +867,7 @@ public actor ACPIntegration: AgentIntegration {
             } else {
                 browserGrant = nil
             }
-            let servers = sessionServers(permissions: request.permissions, scheduled: request.kind == .scheduled,
+            let servers = sessionServers(permissions: intent, scheduled: request.kind == .scheduled,
                                          browserGrant: browserGrant, userChromeGrant: request.userChromeGrant,
                                          chatDirectory: request.chatDirectory)
             let target: ACPConnection
@@ -906,6 +934,7 @@ public actor ACPIntegration: AgentIntegration {
         guard session.connection == profile.connection, turns[id] == nil, busy.insert(id).inserted else { return .rejected(.invalidInput) }
         defer { busy.remove(id) }
         guard let primary = transport, let home else { return .unavailable }
+        let intent = running(request.permissions)
         let store = ACPSessionStore(home: home)
         var delivered = false
         do {
@@ -917,14 +946,14 @@ public actor ACPIntegration: AgentIntegration {
                 record.active = nil; record.current = []
                 records[id] = record; try store.save(record)
             }
-            let active = try await ensureTransport(for: id, cwd: record.cwd, permissions: request.permissions,
+            let active = try await ensureTransport(for: id, cwd: record.cwd, permissions: intent,
                                                    userChromeGrant: request.userChromeGrant, chatDirectory: request.chatDirectory)
-            let roleProfile: AgentPermissionProfile? = if case .profile(let p, _) = request.permissions { p } else { nil }
+            let roleProfile: AgentPermissionProfile? = if case .profile(let p, _) = intent { p } else { nil }
             let profiles = BrowserProfileStore(root: browserRoot)
             let browserGrant: BrowserProfileGrant? = if browserResources != nil, roleProfile?.effective.browser != .off {
                 try profiles.prepare(session: reference(id), project: record.cwd)
             } else { nil }
-            let servers = sessionServers(permissions: request.permissions, scheduled: request.kind == .scheduled,
+            let servers = sessionServers(permissions: intent, scheduled: request.kind == .scheduled,
                                          browserGrant: browserGrant, userChromeGrant: request.userChromeGrant,
                                          chatDirectory: request.chatDirectory)
             if live.contains(id), sessionMCP[id] != servers { live.remove(id) }
@@ -939,8 +968,8 @@ public actor ACPIntegration: AgentIntegration {
             record.active = turn; record.current = [prompt]
             records[id] = record
             try store.save(record) // Durable uncertain claim, including the prompt, before a byte of the turn is sent.
-            if let profile = request.permissions.profile { sessionProfiles[id] = profile } else { sessionProfiles[id] = nil }
-            turns[id] = ACPTurn(id: turn, cwd: record.cwd, prompt: prompt, attended: attended(request.permissions))
+            if let profile = intent.profile { sessionProfiles[id] = profile } else { sessionProfiles[id] = nil }
+            turns[id] = ACPTurn(id: turn, cwd: record.cwd, prompt: prompt, attended: attended(request, permissions: intent))
             let handle = AgentExecutionHandle(context: request.model.context, requestID: request.id, session: session, turnID: turn)
             handles[id] = handle
             sink.yield(.init(session: session, payload: .started(turn: turn)))
@@ -1259,8 +1288,11 @@ extension AgentPermissionSupport {
     /// shell-off or network-off role are refused, but tools the agent runs without asking are not limited, so no rule is
     /// enforced exactly and every one a role asks for is shown as an approximation. A restricted role without prompts is
     /// refused, with the agent's own `requirements`: its prompts could only be approved silently. The unrestricted role
-    /// is accepted and every prompt of it allowed, because nothing is outside it.
-    public static func acpPromptPolicy(_ requirements: Set<AgentRoleRequirement>, enforced: Set<AgentPermissionRule> = []) -> Self {
-        Self(roleProfiles: true, externalPolicy: true, enforced: enforced, requires: requirements.union([.prompts]))
+    /// is accepted and every prompt of it allowed, because nothing is outside it. With `enforcesAuditRoles` (an agent under
+    /// the external boundary) an audit role is judged and run as written, so Routine operator is accepted.
+    public static func acpPromptPolicy(_ requirements: Set<AgentRoleRequirement>, enforced: Set<AgentPermissionRule> = [],
+                                       enforcesAuditRoles: Bool = false) -> Self {
+        Self(roleProfiles: true, externalPolicy: true, enforced: enforced, requires: requirements.union([.prompts]),
+             enforcesAuditRoles: enforcesAuditRoles)
     }
 }

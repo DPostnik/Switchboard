@@ -414,8 +414,20 @@ private func importFixture(_ root: URL, rule: String = "FREQ=DAILY;BYHOUR=9;BYMI
     #expect(throws: (any Error).self) { try ScheduleControl.updated(request, originalPaused: false) }
     request = try controlRequest(job: codex); request.engine = .claude
     #expect(throws: (any Error).self) { try ScheduleControl.updated(request, originalPaused: false) }
-    request.engine = JobEngine(rawValue: "gemini"); request.model = "gemini-4"; request.effort = "medium"
+    request.engine = JobEngine(rawValue: "third"); request.model = "gemini-4"; request.effort = "medium"
     #expect(throws: (any Error).self) { try ScheduleControl.updated(request, originalPaused: false) }
+    // The ACP agents are known engines (user request 2026-12-09): the switch keeps the session import, needs the model
+    // pair and never records the Claude consent.
+    request = try controlRequest(job: claude); request.engine = .antigravity; request.model = "gemini-4-neon"; request.effort = "medium"
+    let antigravity = try ScheduleControl.updated(request, originalPaused: false)
+    #expect(antigravity.engine == .antigravity && antigravity.model == "gemini-4-neon" && antigravity.effort == "medium")
+    #expect(antigravity.acceptsExternalPolicy == nil && antigravity.route == .direct && antigravity.browserSessionImport == job.browserSessionImport)
+    request.acceptExternalPolicy = true
+    #expect(throws: (any Error).self) { try ScheduleControl.updated(request, originalPaused: false) }
+    request = try controlRequest(job: codex); request.engine = .gemini
+    #expect(throws: (any Error).self) { try ScheduleControl.updated(request, originalPaused: false) }
+    request.model = "gemini-3-pro"; request.effort = "medium"
+    #expect(try ScheduleControl.updated(request, originalPaused: false).engine == .gemini)
     // The same engine keeps consent and route; only the model pair changes.
     request = try controlRequest(job: claude); request.engine = .claude; request.model = "claude-sonnet-5"; request.effort = "low"
     var same = claude; same.model = "claude-sonnet-5"; same.effort = "low"

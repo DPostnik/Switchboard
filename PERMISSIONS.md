@@ -202,7 +202,9 @@ Do not reopen these without the user.
 
   Routine operator is in audit mode: the engine runs with the unrestricted profile
   (`AgentPermissionProfile.effective`) and the role's denials are only recorded as `wouldDeny`. It
-  is therefore not under the external boundary today.
+  is therefore not under the external boundary today. Exception (user decision 2026-12-09, user
+  request "scheduled jobs on Gemini/Antigravity"): Antigravity runs it as written, never unrestricted,
+  and only under the boundary gets more than refusals (ACP section below).
 
 - Developer keeps asking for `rm -r`, `git reset --hard`, `git clean`. Developer is denied, with a
   reason and without a prompt: `sudo`, `launchctl`, `defaults write`, `diskutil`, `security`,
@@ -1080,10 +1082,35 @@ ACP agents (`Sources/ACPAdapter`) run **outside the external boundary**: the age
 tools, and Switchboard sees an action only when the agent sends `session/request_permission`. The app answers such a
 request from the profile (refusal for a read-only role, a write outside the roots, shell off, network off, an
 unattended turn) or with the user's click, always `allow_once` or `reject_once`. A request outside a running turn is
-answered `cancelled`. Restricted roles without prompts (Reader, Routine operator) are refused for every ACP agent,
-because they would need automatic approval of actions the role does not cover. The refusal is part of the descriptor
-(`AgentPermissionSupport.requires`, `AgentRoleRequirement`), so the composer shows it in red and does not send; the
-adapter checks it again on every turn.
+answered `cancelled`. Restricted roles without prompts (Reader; Routine operator outside Antigravity) are refused for
+every ACP agent, because they would need automatic approval of actions the role does not cover. The refusal is part of
+the descriptor (`AgentPermissionSupport.requires`, `AgentRoleRequirement`), so the composer shows it in red and does not
+send; the adapter checks it again on every turn.
+
+Scheduled jobs (user request 2026-12-09: scheduled jobs on Gemini/Antigravity). Both ACP agents run scheduled jobs as
+chats of their connection (`scheduledJobs`, descriptor capability `scheduledExecution`). A scheduled turn and a turn of a
+role without prompts are unattended (`ACPTurn.attended` is true only for an interactive turn of a role that asks).
+`ACPIntegration.decide` answers an unattended turn:
+
+1. Antigravity under the external boundary: the same boundary decision as an attended Developer chat (`allow_once`
+   with `boundary` inside, `reject_once` with `denyList` and `outsideBoundary`), except that anything that would ask
+   (ask list) is refused with `unattended`, because nobody can click. Never `allow_always`.
+2. Routine operator on Antigravity: the adapter declares `AgentPermissionSupport.enforcesAuditRoles` (only while the
+   boundary is not rolled back), so the role is judged and run as written (`running`), not in audit mode: it plans the
+   boundary with the role's own roots, sandbox and deny list and its ledger rows are real decisions, not `(audit)`. An
+   unattended turn that is not under the boundary (ineligible project, missing helper) and not unrestricted keeps every
+   request refused with `unattended` (invariant 9). The composer accepts the role for interactive Antigravity chats
+   too, with the same unattended answers: narrower than Developer, no prompts. Codex, Claude and Gemini CLI keep audit
+   mode.
+3. Gemini CLI (no boundary): scheduled jobs are allowed, but only an unrestricted job role (`unrestrictedRole`) can act.
+   Reader and Routine operator are refused before sending (`unsupportedPermissions`); Editor and Developer jobs are
+   accepted and every request they ask about is refused `unattended`.
+
+Unchanged: the job precondition stays editor-only, scheduled runs get no `switchboard_user_chrome`, no credential is
+copied and Antigravity keeps its isolated profile. Quota admission: Antigravity admits Gemini models from the "Gemini
+Models" group of `usage --json` and waits for others (`ScheduledLimitPolicy.antigravity`); Gemini CLI reports no limits
+and is admitted (`unreported`). ACP has no account identity: the connection's sign-in epoch is the run's account binding,
+so a reconnect or new sign-in ends a quota wait.
 
 Operator (user decision 2026-12-08, replaces the same day's refusal): accepted for every ACP agent. The role restricts
 nothing, so the app answers each `session/request_permission` of an Operator turn with `allow_once` itself, from the
@@ -1126,9 +1153,9 @@ Antigravity (`AntigravityProfile`, updated 2026-12-08, user decision: external b
   `nono` boundary and reads/refreshes its own file token under `providerHome` (`Switchboard/antigravity/`), shell
   commands inside the sandbox can technically read that token file, while the macOS login Keychain, `~/.gemini`,
   `~/.ssh`, `~/.aws`, `.env.production` and every ungranted folder stay closed by the OS.
-- Roles: Developer and Operator are accepted (`roleRequirements = [.fileWrites, .shell, .network]`,
-  `enforcedRules = [.commandInspection]`). Editor, Reader and Routine operator stay refused with `unsupportedPermissions`
-  while fallback paths remain outside the boundary.
+- Roles: Developer, Operator and (2026-12-09, see scheduled jobs above) Routine operator are accepted
+  (`roleRequirements = [.fileWrites, .shell, .network]`, `enforcedRules = [.commandInspection]`). Editor and Reader stay
+  refused with `unsupportedPermissions` while fallback paths remain outside the boundary.
 - Executable: only the app's install of the pinned build (`AntigravityProfile.pinnedArchive`, SHA-256 checked by
   `AgentCatalogInstaller`); never an `agy` from PATH or Homebrew. Inherited `AGY_*`, `GEMINI_*`, `GOOGLE_*` and cloud
   credentials are removed from its environment; self-update is off.
@@ -1145,7 +1172,7 @@ Antigravity (`AntigravityProfile`, updated 2026-12-08, user decision: external b
   and `session/resume`; `antigravity-client` probes `server/discover` first and falls back to `initialize` + `tools/list`
   on JSON-RPC `-32601` (`UserChromeRuntime/server.py` updated to return `-32601` for unknown methods;
   `ChatDirectoryRuntime/server.py` already returned `-32601`).
-- No scheduled runs and no phone start for ACP chats yet. Verified live (2026-12-08, build 623/625): isolated sign-in and
+- No phone start for ACP chats yet. Scheduled runs: see above (2026-12-09, not yet checked live). Verified live (2026-12-08, build 623/625): isolated sign-in and
   `usage --json`, `SWITCHBOARD_EXTERNAL_SANDBOX=1`, `nono` `shims/git` first in `PATH`, zero prompts for ordinary commands
   (`boundary`), OS `Operation not permitted` on `ls ~/Documents`, `sudo` refused without prompting (`denyList`), and live
   `switchboard_browser` (`browser_open`/`browser_close`) over `mcp_relay.py` in Developer chat `2e09c573`. Not yet checked

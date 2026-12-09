@@ -272,7 +272,7 @@ struct JobsView: View {
                 if let project = model.state.projects.first(where: { $0.id == job.projectID }) {
                     let role = job.role(project: project, catalog: model.roleCatalog)
                     LabeledContent(L10n.text("Роль запусков", "Run role")) {
-                        Text(role.title + (role.profile.audit ? " · " + L10n.text("аудит", "audit") : "")).textSelection(.enabled)
+                        Text(role.title + (model.runningProfile(role.profile, agent: model.connection(for: job.engine)).audit ? " · " + L10n.text("аудит", "audit") : "")).textSelection(.enabled)
                     }
                 }
                 if !model.traits(model.connection(for: job.engine)).contains(.catalogModels) {
@@ -422,9 +422,12 @@ struct JobEditor: View {
                     }
                 }
                     .onChange(of: job.engine) { _, engine in
-                        let catalog = model.modelCatalog(model.connection(for: engine))
-                        job.model = catalog?.defaultModel ?? ""
-                        job.effort = catalog?.defaultEffort.id ?? ""
+                        let agent = model.connection(for: engine)
+                        let catalog = model.modelCatalog(agent)
+                        // A session-models agent starts from its built-in default once a session listed that model.
+                        let session = agent.flatMap { model.traits($0).contains(.sessionModels) ? $0 : nil }
+                        job.model = catalog?.defaultModel ?? session.map { model.defaultModelSetting($0) } ?? ""
+                        job.effort = catalog?.defaultEffort.id ?? session.flatMap { model.profile($0)?.sessionDefault?.effort } ?? ""
                         job.route = .direct; job.acceptsExternalPolicy = nil; job.browserSessionImport = nil
                     }
                 Picker(L10n.text("Проект", "Project"), selection: $job.projectID) {

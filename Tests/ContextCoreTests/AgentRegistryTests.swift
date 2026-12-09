@@ -265,7 +265,11 @@ private let thirdProfile = AgentProfile(
     // An unknown connection is never served, never named as another agent and has no traits.
     let unknown = AgentConnectionID(agent: AgentID(rawValue: "other"), id: UUID())
     #expect(!model.isRegistered(unknown) && model.client(unknown) == nil && model.traits(unknown).isEmpty && model.agentName(unknown) == "other")
-    #expect(Set(AgentIntegrationFactory.scheduled.keys) == [.codex, .claude] && Set(AgentIntegrationFactory.scheduledReadiness.keys) == [.codex, .claude])
+    // Every registered agent runs scheduled jobs (ACP agents: user request 2026-12-09), and only those the build knows.
+    #expect(Set(AgentIntegrationFactory.scheduled.keys) == Set(JobEngine.known) && Set(AgentIntegrationFactory.scheduledReadiness.keys) == Set(JobEngine.known))
+    #expect(Set(AgentIntegrationFactory.profiles.map(\.engine)) == Set(JobEngine.known))
+    #expect(AgentIntegrationFactory.quotaProvider(.antigravity) == .antigravity && AgentIntegrationFactory.quotaProvider(.gemini) == .unreported)
+    #expect(AgentIntegrationFactory.quotaProvider(JobEngine(rawValue: "unknown")) == nil)
 }
 
 @Test @MainActor func connectionStatePublishesTheModel() {
@@ -423,8 +427,7 @@ private final class Flag: @unchecked Sendable { var value = false }
     await model.connect(gemini)
     await model.login(gemini)
     #expect(await counting.connects == 0 && !model.agentState(gemini).connected)
-    // Gemini runs no scheduled jobs yet.
-    #expect(!profile.scheduledJobs && AgentIntegrationFactory.scheduled[profile.engine] == nil)
+    #expect(profile.scheduledJobs && AgentIntegrationFactory.scheduled[profile.engine] != nil)
     // Once the CLI appears, a check lists it and a connect starts it.
     installed.value = true
     model.refreshInstallations()
@@ -462,7 +465,7 @@ private final class Flag: @unchecked Sendable { var value = false }
 @Test @MainActor func antigravityInstallsOnlyItsPinnedVerifiedBuild() throws {
     let profile = AgentIntegrationFactory.antigravityProfile
     let installation = try #require(profile.installation)
-    #expect(!profile.scheduledJobs && profile.remoteAgent == nil && AgentIntegrationFactory.scheduled[profile.engine] == nil)
+    #expect(profile.scheduledJobs && profile.remoteAgent == nil && AgentIntegrationFactory.scheduled[profile.engine] != nil)
     #expect(installation.missing() == L10n.text("Antigravity не установлен", "Antigravity not installed"))
     #if arch(arm64)
     let link = try #require(installation.catalog)

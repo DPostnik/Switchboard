@@ -101,3 +101,16 @@ private func scheduledDecision(_ buckets: [LimitBucket], provider: ScheduledLimi
     #expect(try decode(#"{"account":null}"#).identityFingerprint == nil)
     #expect(try decode(#"{"account":{"type":"chatgpt","email":""}}"#).identityFingerprint == nil)
 }
+
+@Test func scheduledAntigravityLimitsAdmitOnlyGeminiModelsFromTheirGroup() {
+    // `usage --json` groups by model family; a never-used group reports 0% with no reset.
+    let gemini = scheduledBucket("Gemini Models", remaining: 43), other = scheduledBucket("Claude and GPT models", remaining: 0, reset: nil)
+    #expect(scheduledDecision([gemini, other], provider: .antigravity, model: "gemini-4-neon") == .allowed)
+    let spent = scheduledBucket("Gemini Models", remaining: 0, reset: 3600)
+    #expect(scheduledDecision([spent, other], provider: .antigravity, model: "gemini-4-neon") == .wait(until: scheduledLimitNow.addingTimeInterval(3600)))
+    // Another family or the agent's unnamed default maps to no group safely: never admitted on a guess.
+    #expect(scheduledDecision([gemini, other], provider: .antigravity, model: "claude-sonnet-5") == .unknown)
+    #expect(scheduledDecision([gemini, other], provider: .antigravity, model: "") == .unknown)
+    // An agent that reports no limits is admitted; a run that reaches the limit fails as a turn and is not retried.
+    #expect(ScheduledLimitPolicy.evaluate(nil, provider: .unreported, model: "gemini-3-pro", now: scheduledLimitNow) == .allowed)
+}

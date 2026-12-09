@@ -3,10 +3,10 @@ import Foundation
 extension ManagedJob {
     public func validateBrowserSessionImport() throws {
         guard let policy = browserSessionImport else { return }
-        guard engine == .codex || engine == .claude,
+        guard JobEngine.known.contains(engine),
               try ChromeSessionImportPolicy(profile: policy.profile, site: policy.site) == policy else {
-            throw ClientFailure(L10n.text("Импорт сессии доступен только для заданий Codex или Claude Code с корректным доменом и профилем Chrome.",
-                                          "Session import requires a Codex or Claude Code task with a valid site domain and Chrome profile."))
+            throw ClientFailure(L10n.text("Импорт сессии доступен только для заданий известных приложению агентов с корректным доменом и профилем Chrome.",
+                                          "Session import requires a task on an agent this app knows, with a valid site domain and Chrome profile."))
         }
     }
 
@@ -20,7 +20,7 @@ extension ManagedJob {
 }
 
 public enum ScheduledBrowserImport {
-    /// Claude Code exposes MCP tools as `mcp__<server>__<tool>`; Codex uses the plain tool name.
+    /// Claude Code exposes MCP tools as `mcp__<server>__<tool>`; Codex and the ACP agents get the plain tool name.
     public static let claudeImportTool = "mcp__switchboard_browser__browser_import_session"
 
     public static func instructions(_ policy: ChromeSessionImportPolicy, tool: String = "browser_import_session",
@@ -33,15 +33,16 @@ public enum ScheduledBrowserImport {
     }
 
     public static var unavailable: ClientFailure {
-        ClientFailure(L10n.text("Для восстановления входа в задании включи браузер Switchboard и переподключи Codex или Claude Code.",
-                                "Enable the Switchboard browser and reconnect Codex or Claude Code to restore sign-in for this task."))
+        ClientFailure(L10n.text("Для восстановления входа в задании включи браузер Switchboard и переподключи агента задания.",
+                                "Enable the Switchboard browser and reconnect the task's agent to restore sign-in for this task."))
     }
 
     /// Runs after the fresh chat is durably attached, before its first model turn.
-    /// Does not access source cookies or Keychain and never changes another profile's permission.
+    /// Does not access source cookies or Keychain and never changes another profile's permission. Only a session whose
+    /// run owns a browser profile (`BrowserProfileStore.current`) gets the policy.
     public static func install(_ policy: ChromeSessionImportPolicy, session: AgentSessionReference, browserEnabled: Bool,
                                root: URL = BrowserEnvironmentStore.directory) throws {
-        guard browserEnabled, session.connection == .originalCodex || session.connection == .appClaude else { throw unavailable }
+        guard browserEnabled else { throw unavailable }
         let checked = try ChromeSessionImportPolicy(profile: policy.profile, site: policy.site)
         let store = BrowserProfileStore(root: root)
         guard let profile = try store.current(session: session) else { throw ChromeCookieError.missingEnvironment }

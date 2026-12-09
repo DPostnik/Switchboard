@@ -3,6 +3,12 @@ import AgentContract
 import ContextCore
 
 extension DeskModel {
+    /// The role as `agent` runs it: an agent that enforces audit roles (Antigravity) runs Routine operator as written,
+    /// so its ledger rows and labels are not audit. Without a descriptor the role stays as written.
+    func runningProfile(_ profile: AgentPermissionProfile, agent: AgentConnectionID?) -> AgentPermissionProfile {
+        agentState(agent).descriptor?.permissions.running(profile) ?? profile
+    }
+
     /// Observe saved policy without answering a provider request. A matching app grant cannot override
     /// a mandatory provider approval or establish authority for a different working directory.
     func commandAssessment(for action: PendingAction) -> AgentCommandPolicy.Assessment? {
@@ -47,7 +53,8 @@ extension DeskModel {
             turn: action.interaction.turn, requestID: action.interaction.auditRequestID ?? action.id, source: action.interaction.auditSource,
             stage: .presented, ruleID: commandAssessment(for: action)?.ruleIDs.first)
         let decision = CapabilityDecision(chatID: chat.id, runID: run, projectID: project.id, roleID: role.id,
-            agent: profile(connection)?.engine.rawValue ?? connection.agent.rawValue, record: record, audit: role.profile.audit)
+            agent: profile(connection)?.engine.rawValue ?? connection.agent.rawValue, record: record,
+            audit: runningProfile(role.profile, agent: connection).audit)
         Task { [capabilityLedger] in await capabilityLedger.record(decision) }
     }
 }

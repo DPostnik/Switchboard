@@ -239,9 +239,21 @@ public struct AgentPermissionSupport: Codable, Hashable, Sendable {
     public let enforced: Set<AgentPermissionRule>
     /// Properties every accepted role profile must have; others are refused before anything is sent.
     public let requires: Set<AgentRoleRequirement>
+    /// Runs an audit role (`AgentPermissionProfile.audit`, Routine operator) with its written restrictions enforced instead
+    /// of unrestricted (Antigravity under the external boundary, user decision 2026-12-09).
+    public let enforcesAuditRoles: Bool
 
-    public init(roleProfiles: Bool, externalPolicy: Bool = false, enforced: Set<AgentPermissionRule> = [], requires: Set<AgentRoleRequirement> = []) {
+    public init(roleProfiles: Bool, externalPolicy: Bool = false, enforced: Set<AgentPermissionRule> = [], requires: Set<AgentRoleRequirement> = [],
+                enforcesAuditRoles: Bool = false) {
         self.roleProfiles = roleProfiles; self.externalPolicy = externalPolicy; self.enforced = enforced; self.requires = requires
+        self.enforcesAuditRoles = enforcesAuditRoles
+    }
+
+    /// The profile as this engine runs it: an engine that enforces audit roles runs one as written, without audit mode.
+    public func running(_ profile: AgentPermissionProfile) -> AgentPermissionProfile {
+        guard enforcesAuditRoles, profile.audit else { return profile }
+        var result = profile; result.audit = false
+        return result
     }
 
     /// Runs only under the external CLI's policy; the app enforces no role dimension.
@@ -258,13 +270,14 @@ public struct AgentPermissionSupport: Codable, Hashable, Sendable {
 
     /// Requirements the profile, as the engine would run it, does not meet.
     public func unmet(_ profile: AgentPermissionProfile) -> [AgentRoleRequirement] {
-        AgentRoleRequirement.allCases.filter { requires.contains($0) && !$0.holds(for: profile) }
+        let run = running(profile)
+        return AgentRoleRequirement.allCases.filter { requires.contains($0) && !$0.holds(for: run) }
     }
 
     /// Dimensions this engine cannot enforce as requested; the app shows them instead of downgrading silently.
     public func approximations(_ profile: AgentPermissionProfile) -> [AgentPermissionDimension] {
         guard roleProfiles else { return AgentPermissionDimension.allCases }
-        let effective = profile.effective
+        let effective = running(profile).effective
         var result: [AgentPermissionDimension] = []
         for rule in AgentPermissionRule.allCases where !enforced.contains(rule) && rule.applies(to: effective) {
             if !result.contains(rule.dimension) { result.append(rule.dimension) }
@@ -274,6 +287,6 @@ public struct AgentPermissionSupport: Codable, Hashable, Sendable {
 
     /// Concrete gaps behind the dimension summary. A saved project grant is not evidence that an engine enforces it.
     public func unenforcedRules(_ profile: AgentPermissionProfile) -> [AgentPermissionRule] {
-        AgentPermissionRule.allCases.filter { !enforced.contains($0) && $0.applies(to: profile.effective) }
+        AgentPermissionRule.allCases.filter { !enforced.contains($0) && $0.applies(to: running(profile).effective) }
     }
 }

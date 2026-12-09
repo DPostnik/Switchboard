@@ -28,6 +28,13 @@ import Testing
     #expect(ScheduledBrowserImport.instructions(any, language: .russian).contains("любого нужного сайта"))
     job.browserSessionImport = any
     try job.validate()
+    // The ACP agents see the plain tool name, like Codex; an engine this build does not know is refused.
+    job.engine = .antigravity
+    try job.validate()
+    #expect(try job.browserExecutionPrompt(language: .english).contains("call browser_import_session once with"))
+    job.engine = JobEngine(rawValue: "third")
+    #expect(throws: (any Error).self) { try job.validate() }
+    job.engine = .gemini
     job.browserSessionImport = try JSONDecoder().decode(ChromeSessionImportPolicy.self, from: Data(#"{"profile":"Default","site":"not a domain"}"#.utf8))
     #expect(throws: (any Error).self) { try job.validate() }
 }
@@ -56,7 +63,7 @@ import Testing
     let session = AgentSessionReference(connection: .originalCodex, nativeID: "unrelated")
     #expect(throws: (any Error).self) { try ScheduledBrowserImport.install(policy, session: session, browserEnabled: false, root: root) }
     #expect(try ChromeSessionImportPolicy.load(environment: paths[2]) == nil)
-    // Claude Code scheduled runs use the app Claude connection; foreign connections stay rejected.
+    // Claude Code and ACP scheduled runs get the policy in the profile their session owns; a session without one is rejected.
     let claude = AgentSessionReference(connection: .appClaude, nativeID: "scheduled-run")
     let grant = try store.prepareNew(project: root.path, connection: .appClaude)
     try store.acknowledge(grant, session: claude)
@@ -64,6 +71,12 @@ import Testing
     #expect(try ChromeSessionImportPolicy.load(environment: store.environment(grant.environment)) == policy)
     let foreign = AgentSessionReference(connection: .init(agent: .claudeCode, id: UUID()), nativeID: "scheduled-run")
     #expect(throws: (any Error).self) { try ScheduledBrowserImport.install(policy, session: foreign, browserEnabled: true, root: root) }
+    let acpConnection = AgentConnectionID(agent: AgentID(rawValue: "antigravity"), id: UUID())
+    let acp = AgentSessionReference(connection: acpConnection, nativeID: "scheduled-run")
+    let acpGrant = try store.prepareNew(project: root.path, connection: acpConnection)
+    try store.acknowledge(acpGrant, session: acp)
+    try ScheduledBrowserImport.install(policy, session: acp, browserEnabled: true, root: root)
+    #expect(try ChromeSessionImportPolicy.load(environment: store.environment(acpGrant.environment)) == policy)
 }
 
 @Test @MainActor func schedulerConfiguresBrowserImportThroughOwnerWithoutRunningTask() async throws {

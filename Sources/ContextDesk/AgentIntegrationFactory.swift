@@ -23,7 +23,7 @@ enum AgentIntegrationFactory {
     }
 
     static func quotaProvider(_ engine: JobEngine) -> ScheduledLimitPolicy.Provider? {
-        switch engine { case .codex: .codex; case .claude: .claude; default: nil }
+        switch engine { case .codex: .codex; case .claude: .claude; case .antigravity: .antigravity; case .gemini: .unreported; default: nil }
     }
 
     static let claudeVersion = ClaudeJobRunner.version
@@ -152,7 +152,7 @@ enum AgentIntegrationFactory {
     /// found: the catalog install (`<root>/agents/gemini`, Settings → Accounts → Install Gemini CLI), the earlier
     /// app-owned folder (`<GeminiProfile.home>/cli`), then Homebrew, then PATH.
     static let geminiProfile = AgentProfile(
-        connection: GeminiProfile.connection, engine: JobEngine(rawValue: "gemini"), name: "Gemini", productName: "Gemini CLI",
+        connection: GeminiProfile.connection, engine: .gemini, name: "Gemini", productName: "Gemini CLI",
         traits: [.sharedEngine, .sessionModels],
         accountLine: { state in
             if !state.installed { return L10n.text("Gemini · CLI не установлен", "Gemini · CLI not installed") }
@@ -191,16 +191,17 @@ enum AgentIntegrationFactory {
                                             description: "Google's official CLI for Gemini",
                                             distribution: .init(npx: .init(package: "@google/gemini-cli", version: GeminiProfile.verifiedVersions.last, args: ["--acp"]))),
                 checkEnvironment: GeminiProfile.installCheckEnvironment)),
-        // Scheduled runs on Gemini are not verified yet: every unattended prompt would be refused. Legacy: Google
-        // replaces Gemini CLI with Antigravity (geminicli.com, 2026-12-08).
-        systemImage: "sparkles", scheduledJobs: false, legacy: true)
+        // Scheduled runs work only with an unrestricted role: Gemini CLI has no external boundary, so every request of an
+        // unattended restricted turn is refused (user decision 2026-12-09). Legacy: Google replaces Gemini CLI with
+        // Antigravity (geminicli.com, 2026-12-08).
+        systemImage: "sparkles", legacy: true)
 
     /// Google Antigravity CLI over ACP: a primary `antigravity acp` process handles auth, models, limits, Operator and
     /// fallback chats; eligible restricted chats (Developer) run in per-chat `nono` external boundary workers. Uses an
     /// isolated Switchboard profile (`Switchboard/antigravity/.gemini` + file token storage) so Keychain and `~/.gemini`
     /// stay untouched. Listed in pickers only when the app's own install exists (Settings → Accounts → Install Antigravity).
     static let antigravityProfile = AgentProfile(
-        connection: AntigravityProfile.connection, engine: JobEngine(rawValue: "antigravity"), name: "Antigravity", productName: "Antigravity",
+        connection: AntigravityProfile.connection, engine: .antigravity, name: "Antigravity", productName: "Antigravity",
         traits: [.sharedEngine, .sessionModels, .chatDirectory],
         accountLine: { state in
             if !state.installed { return L10n.text("Antigravity · не установлен", "Antigravity · not installed") }
@@ -246,8 +247,7 @@ enum AgentIntegrationFactory {
                                                 distribution: .init(binary: [AgentCatalog.currentPlatform: archive])),
                     checkEnvironment: AntigravityProfile.installCheckEnvironment)
             }),
-        // Unattended prompts are refused by the ACP adapter, so a scheduled run could do nothing.
-        systemImage: "sparkle", scheduledJobs: false,
+        systemImage: "sparkle",
         sessionDefault: (model: AntigravityProfile.defaultModel, effort: AntigravityProfile.defaultEffort))
 
     /// The Claude adapter's model, effort and advisor catalog in the app's neutral form.

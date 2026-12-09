@@ -37,6 +37,7 @@ extension JobEngine {
         switch self {
         case .codex: .codex
         case .claude: .claudeCode
+        case .gemini: AgentID(rawValue: "gemini-cli")
         default: AgentID(rawValue: rawValue)
         }
     }

@@ -94,10 +94,23 @@ fields in the request fail closed; a lost acknowledgement is reported as uncerta
 
 ## Switching the engine from chats — 2026-12-09
 
-At the user's decision of 2026-12-09, `update --engine codex|claude` moves an
-existing task to the other agent, only on the user's explicit request. It needs
+At the user's decision of 2026-12-09, `update --engine codex|claude|antigravity|gemini`
+moves an existing task to another agent, only on the user's explicit request. It needs
 `--model` and `--effort` in the same request. A real switch sets the route to
 direct and clears the external Claude consent; role, precondition, routine,
 browser session import, schedule, prompt, project and source stay. All other
 update guards apply. Precondition, role, deletion and one-time schedules remain
 editor-only.
+
+## Antigravity and Gemini CLI — 2026-12-09
+
+User request 2026-12-09: scheduled jobs on Gemini/Antigravity. Both ACP agents run
+jobs as chats of their connection like Codex and Claude. Antigravity runs them under
+the external boundary without prompts, refusing what would ask (`unattended`), and
+runs Routine operator as written instead of in audit mode; Gemini CLI has no boundary,
+so only an unrestricted job role can act there (`PERMISSIONS.md`, ACP section). Quota
+admission: Antigravity admits Gemini models from the "Gemini Models" group of
+`usage --json` and waits for other models; Gemini CLI reports no limits and is admitted.
+ACP reports no account identity, so the connection's sign-in epoch binds a run; a
+reconnect or new sign-in ends a quota wait. A job's model applies only if the session
+offers it; otherwise the run ends before the prompt is sent.

@@ -78,6 +78,19 @@ class ScheduleClientTests(unittest.TestCase):
                 client.main()
             send.assert_not_called()
 
+    def test_acp_engines_are_offered_and_others_refused(self):
+        job = {'id': 'B39B21BF-187C-4C45-8F94-F98F70F8643F', 'engine': 'codex', 'model': 'gpt-6-sol', 'effort': 'high'}
+        args = ['client', 'update', '--job-id', job['id'], '--engine', 'antigravity', '--model', 'gemini-4-neon', '--effort', 'medium']
+        with patch('sys.argv', args), patch.object(client, 'send', side_effect=[{'jobs': [job]}, {'jobs': []}]) as send, contextlib.redirect_stdout(io.StringIO()):
+            client.main()
+        self.assertEqual(send.call_args_list[1].args[0], {'operation': 'update', 'expected': job, 'model': 'gemini-4-neon',
+                         'effort': 'medium', 'engine': 'antigravity'})
+        for bad in (args[:5] + ['gemini'], args[:5] + ['third', '--model', 'm', '--effort', 'medium']):
+            with patch('sys.argv', bad), patch.object(client, 'send') as send, contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    client.main()
+                send.assert_not_called()
+
     def test_import_is_disabled_and_uses_catalog_digest(self):
         project = 'B39B21BF-187C-4C45-8F94-F98F70F8643F'
         catalog = {'jobs': [], 'catalog': {'sources': [{'definition': {'id': 'routine'}, 'digest': 'snapshot'}]}}
@@ -115,6 +128,9 @@ class ScheduleClientTests(unittest.TestCase):
             created = send.call_args.args[0]['createRequest']
             self.assertTrue(created['enabled'])
             self.assertEqual(created['engine'], 'claude')
+            with patch('sys.argv', args + ['--engine', 'gemini']), patch.object(client, 'send', return_value={'jobs': []}) as send, contextlib.redirect_stdout(io.StringIO()):
+                client.main()
+            self.assertEqual(send.call_args.args[0]['createRequest']['engine'], 'gemini')
             prompt.write_text('  \n')
             with patch('sys.argv', args), patch.object(client, 'send') as send, contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit):

@@ -755,11 +755,48 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     #expect(support.unmet(AgentRoleCatalog.preset(AgentRoleID.routineOperator).profile) == [.prompts])
     #expect(support.unmet(AgentRoleCatalog.preset(AgentRoleID.editor).profile) == [.shell, .network])
     #expect(support.unmet(AgentRoleCatalog.preset(AgentRoleID.reader).profile) == [.prompts, .fileWrites, .shell])
+    // With the external boundary (user decision 2026-12-09) Routine operator runs as written, never unrestricted.
+    let boundary = AgentPermissionSupport.acpPromptPolicy(AntigravityProfile.profile.roleRequirements, enforced: AntigravityProfile.profile.enforcedRules,
+                                                          enforcesAuditRoles: true)
+    let routine = AgentRoleCatalog.preset(AgentRoleID.routineOperator).profile
+    #expect(boundary.unmet(routine).isEmpty && boundary.accepts(.profile(routine, root: "/p")))
+    #expect(!boundary.running(routine).audit && !boundary.running(routine).effective.isUnrestricted && support.running(routine) == routine)
+    #expect(boundary.unmet(AgentRoleCatalog.preset(AgentRoleID.reader).profile) == [.prompts, .fileWrites, .shell])
+    #expect(boundary.unmet(AgentRoleCatalog.preset(AgentRoleID.editor).profile) == [.shell, .network])
     #if arch(arm64)
     let archive = try #require(AntigravityProfile.pinnedArchive)
     #expect(archive.archive.scheme == "https" && archive.archive.path.contains("/" + AntigravityProfile.verifiedVersions[0] + "-"))
     #expect(archive.sha256?.count == 64 && archive.cmd == "./antigravity")
     #endif
+}
+
+@Test func acpUnattendedTurnsGetTheBoundaryDecisionAndNeverAsk() throws {
+    let project = Project(path: "/tmp/acp-unattended-project")
+    let developer = AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: project)
+    let operatorProfile = AgentRoleCatalog.preset(AgentRoleID.fullOperator).profile
+    let support = AgentPermissionSupport.acpPromptPolicy(AntigravityProfile.roleRequirements, enforced: [.commandInspection], enforcesAuditRoles: true)
+    let routine = support.running(AgentRoleCatalog.preset(AgentRoleID.routineOperator).profile(for: project))
+    #expect(ExternalSandboxPlanner.eligibility(routine) == nil)
+    func turn(attended: Bool) -> ACPTurn { ACPTurn(id: "t", cwd: project.path, prompt: ACPTurn.userItem(turn: "t", text: "run"), attended: attended) }
+    func command(_ text: String) -> ACPTurn.ACPToolState {
+        ACPTurn.ACPToolState(title: "Run command", kind: "execute", rawInput: .object(["CommandLine": .string(text)]), started: Date())
+    }
+    let outside = ACPTurn.ACPToolState(title: "Write hosts", kind: "edit", locations: [.init(path: "/etc/hosts")], started: Date())
+    func decide(_ state: ACPTurn.ACPToolState, _ profile: AgentPermissionProfile, boundary: Bool, attended: Bool = false) -> ACPIntegration.PermissionDecision {
+        ACPIntegration.decide(state, turn: turn(attended: attended), profile: profile, underBoundary: boundary)
+    }
+    // Under the boundary an unattended turn gets the Developer chat's decision, but nothing that would ask.
+    for profile in [developer, routine] {
+        #expect(decide(command("git status"), profile, boundary: true) == .allow(reason: "boundary"))
+        #expect(decide(command("sudo ls"), profile, boundary: true) == .deny(reason: "denyList"))
+        #expect(decide(outside, profile, boundary: true) == .deny(reason: "outsideBoundary"))
+        // Outside the boundary an unattended restricted turn is refused everything (invariant 9).
+        #expect(decide(command("git status"), profile, boundary: false) == .deny(reason: "unattended"))
+    }
+    #expect(decide(command("git reset --hard"), developer, boundary: true) == .deny(reason: "unattended"))
+    #expect(decide(command("git reset --hard"), developer, boundary: true, attended: true) == .ask(reason: "askList"))
+    // Operator needs no boundary: every request is allowed once, attended or not.
+    #expect(decide(command("sudo ls"), operatorProfile, boundary: false) == .allow(reason: "unrestrictedRole"))
 }
 
 @Test func acpExternalBoundaryAutoAllowsInsideEnforcesCommandInspectionReplacesOnScopeChangeAndFallsBack() async throws {
@@ -875,6 +912,24 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     #expect(await events.interactions().count == 2)
     #expect(await events.capabilities().contains { $0.decision == .allowed && $0.reason == "unrestrictedRole" })
     #expect(launchCount() == 2)
+
+    // 8. Scheduled turns (user decision 2026-12-09) get the boundary decision without prompts: the ask list is refused
+    // `unattended`, and Routine operator runs as written under the boundary instead of unrestricted.
+    func scheduled(_ prompt: String, _ profile: AgentPermissionProfile) -> AgentExecutionRequest {
+        .init(conversation: ConversationID(), session: session, kind: .scheduled, prompt: prompt, projectPath: fixture.project.path,
+              permissions: .profile(profile, root: fixture.project.path), model: .init(context: descriptor.context, model: ""), route: .direct)
+    }
+    _ = try await adapter.submit(scheduled("exec:git reset --hard", developer)).value()
+    try await waitFor { await events.completions().count == 11 }
+    #expect(await events.interactions().count == 2)
+    #expect(await events.capabilities().contains { $0.decision == .denied && $0.reason == "unattended" })
+    let routine = AgentRoleCatalog.preset(AgentRoleID.routineOperator).profile(for: project)
+    #expect(descriptor.validate(scheduled("exec:git status", routine)) == nil)
+    let allowedBefore = await events.capabilities().filter { $0.decision == .allowed && $0.reason == "boundary" }.count
+    _ = try await adapter.submit(scheduled("exec:git status", routine)).value()
+    try await waitFor { await events.completions().count == 12 }
+    #expect(await events.interactions().count == 2)
+    #expect(await events.capabilities().filter { $0.decision == .allowed && $0.reason == "boundary" }.count == allowedBefore + 1)
 
     await adapter.disconnect()
 }

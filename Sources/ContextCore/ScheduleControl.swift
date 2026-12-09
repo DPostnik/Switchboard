@@ -85,7 +85,7 @@ public enum ScheduleControl {
             guard request.operation == "update", JobEngine.known.contains(engine), request.model != nil else { throw invalid }
             if engine != job.engine {
                 // Consent and route are per engine. Unlike the editor, the session-import permission stays:
-                // it is the same task, and validateBrowserSessionImport accepts both engines.
+                // it is the same task, and validateBrowserSessionImport accepts every known engine.
                 job.engine = engine; job.route = .direct; job.acceptsExternalPolicy = nil
             }
         }

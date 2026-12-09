@@ -3585,7 +3585,7 @@ private struct ChatRunState: Equatable {
             // The ledger names the agent by its job engine value ("codex", "claude").
             let agent = profile(event.session?.connection ?? id)?.engine.rawValue ?? id.agent.rawValue
             let decision = CapabilityDecision(chatID: thread, runID: run, projectID: project.id, roleID: role.id,
-                                              agent: agent, record: record, audit: role.profile.audit)
+                                              agent: agent, record: record, audit: runningProfile(role.profile, agent: id).audit)
             Task { [capabilityLedger] in await capabilityLedger.record(decision) }
         case .accountChanged(let issue):
             scheduledQuota.cached[id] = nil

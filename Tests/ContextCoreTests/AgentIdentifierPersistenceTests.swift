@@ -33,14 +33,16 @@ func storedJobEnginesDecodeUnchanged(engine: String) throws {
 }
 
 @Test func unknownJobEngineSurvivesAndNeverRunsAsCodex() throws {
-    let ledger = try JSONDecoder().decode(JobLedger.self, from: storedLedger(engine: "gemini"))
+    let ledger = try JSONDecoder().decode(JobLedger.self, from: storedLedger(engine: "third"))
     let engine = try #require(ledger.jobs.first?.engine)
-    #expect(engine.rawValue == "gemini" && engine != .codex && engine != .claude && !JobEngine.known.contains(engine))
-    #expect(engine.title == "gemini" && engine.agentID == AgentID(rawValue: "gemini"))
+    #expect(engine.rawValue == "third" && engine != .codex && engine != .claude && !JobEngine.known.contains(engine))
+    #expect(engine.title == "third" && engine.agentID == AgentID(rawValue: "third"))
     let again = try JSONDecoder().decode(JobLedger.self, from: JSONEncoder().encode(ledger))
-    #expect(again.jobs.first?.engine.rawValue == "gemini" && again.runs.first?.engine.rawValue == "gemini")
-    // The legacy values keep their agent identities.
+    #expect(again.jobs.first?.engine.rawValue == "third" && again.runs.first?.engine.rawValue == "third")
+    // The legacy values keep their agent identities; the ACP engines name their agents and products.
     #expect(JobEngine.codex.agentID == .codex && JobEngine.claude.agentID == .claudeCode)
+    #expect(JobEngine.gemini.agentID == AgentID(rawValue: "gemini-cli") && JobEngine.antigravity.agentID == AgentID(rawValue: "antigravity"))
+    #expect(JobEngine.gemini.title == "Gemini CLI" && JobEngine.antigravity.title == "Antigravity")
 }
 
 @Test func storedLedgerLoadsThroughTheJobStoreUnchanged() async throws {
@@ -61,7 +63,7 @@ func storedJobEnginesDecodeUnchanged(engine: String) throws {
         let input = ScheduleCreate(name: "Digest", prompt: "Read.", engine: engine, projectID: project.id, schedule: schedule, model: "m", effort: "medium")
         #expect(try ScheduleControl.created(input, project: project).engine == engine)
     }
-    let unknown = ScheduleCreate(name: "Digest", prompt: "Read.", engine: JobEngine(rawValue: "gemini"), projectID: project.id,
+    let unknown = ScheduleCreate(name: "Digest", prompt: "Read.", engine: JobEngine(rawValue: "third"), projectID: project.id,
                                  schedule: schedule, model: "m", effort: "medium")
     #expect(throws: (any Error).self) { try ScheduleControl.created(unknown, project: project) }
 }

@@ -10,6 +10,8 @@ import uuid
 
 ROOT = Path.home() / 'Library/Application Support/Switchboard/schedule-control'
 EPOCH = 978307200  # Foundation Date's reference epoch.
+# `JobEngine.known` in the app; the app rejects any other value.
+ENGINES = ['codex', 'claude', 'antigravity', 'gemini']
 
 
 def message(ru, en):
@@ -68,7 +70,7 @@ def main():
     create.add_argument('--time-zone', required=True, help=message('Часовой пояс IANA', 'IANA time zone'))
     create.add_argument('--model', required=True)
     create.add_argument('--effort', required=True, choices=['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
-    create.add_argument('--engine', default='codex', choices=['codex', 'claude'])
+    create.add_argument('--engine', default='codex', choices=ENGINES)
     create.add_argument('--enable', action='store_true', help=message('Включить сразу; иначе задание создаётся на паузе', 'Enable at once; otherwise the task is created paused'))
     status = sub.add_parser('status', help=message('Проверить запрос без повтора', 'Check a request without replay'))
     status.add_argument('request_id')
@@ -79,7 +81,7 @@ def main():
     update.add_argument('--time-zone', help=message('Часовой пояс IANA; по умолчанию текущий у задания', 'IANA time zone; defaults to the task’s current one'))
     update.add_argument('--model', help=message('Модель вместе с --effort', 'Model together with --effort'))
     update.add_argument('--effort', choices=['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'], help=message('Уровень рассуждения вместе с --model', 'Reasoning effort together with --model'))
-    update.add_argument('--engine', choices=['codex', 'claude'], help=message('Перенести задание к другому агенту; только вместе с --model и --effort', 'Move the task to another agent; only with --model and --effort'))
+    update.add_argument('--engine', choices=ENGINES, help=message('Перенести задание к другому агенту; только вместе с --model и --effort', 'Move the task to another agent; only with --model and --effort'))
     mode = update.add_mutually_exclusive_group()
     mode.add_argument('--enable', action='store_true')
     mode.add_argument('--pause', action='store_true')
