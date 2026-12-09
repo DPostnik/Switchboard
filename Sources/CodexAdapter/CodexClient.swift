@@ -51,6 +51,9 @@ public actor CodexClient {
     var chatToolGrants = Set<CodexChatToolGrant>()
     var compactions = CodexCompactionMeter()
     var reasoning = CodexReasoningStream()
+    var backgroundTerminals: [AgentSessionReference: [CodexBackgroundTerminal]] = [:]
+    var terminalWatches: [AgentSessionReference: Task<Void, Never>] = [:]
+    var terminalTurns: [AgentSessionReference: String] = [:]
     var subagentTracker = CodexSubagentTracker()
     var subagentHistoryTasks: [String: Task<Void, Never>] = [:]
     var generatedImagesHome: URL?
@@ -132,7 +135,11 @@ public actor CodexClient {
         else { _ = try await transport.request("skills/list", params: .object(["cwds": .array([.string(projectPath)]), "forceReload": .bool(true)])) }
     }
     public func stop() async { resetInteractions(); sessionGuidance.removeAll(); await transport.stop(); await stopBoundary() }
-    deinit { for task in subagentHistoryTasks.values { task.cancel() }; eventTask?.cancel(); eventSink.finish() }
+    deinit {
+        for task in terminalWatches.values { task.cancel() }
+        for task in subagentHistoryTasks.values { task.cancel() }
+        eventTask?.cancel(); eventSink.finish()
+    }
 
     public func account() async throws -> CodexAccount {
         let result = try await transport.request("account/read", params: .object(["refreshToken": .bool(false)]))
@@ -228,12 +235,14 @@ public actor CodexClient {
         if let grant { try profiles.acknowledge(grant, session: session) }
         chatDirectories[session] = chatDirectory
         diagnosticScopes[session] = (projectPath, permissions.shell, route, scheduled, permissions.effective.browser, userChromeGrant)
+        await watchBackgroundTerminals(session)
     }
     /// Unloads an idle thread from this process so another app-server can take its writer lock.
     /// Does not touch the rollout; a later `resume` in any process loads it again.
     func release(_ session: AgentSessionReference) async throws {
         let id = try nativeID(session)
         let status = try await transport.request("thread/unsubscribe", params: .object(["threadId": .string(id)]))["status"].string
+        clearBackgroundTerminals(session)
         diagnosticScopes[session] = nil; chatDirectories[session] = nil; sessionGuidance[session] = nil
         guard status == "unsubscribed" else { return }
         for _ in 0..<50 {

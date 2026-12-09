@@ -183,7 +183,10 @@ public actor CodexIntegration: AgentIntegration {
     }
     private func stopChromeWorkers() async {
         let workers = Array(chromeWorkers.values)
-        for session in chromeWorkers.keys { sink.yield(.init(session: session, payload: .subagents([]))) }
+        for session in chromeWorkers.keys {
+            sink.yield(.init(session: session, payload: .subagents([])))
+            sink.yield(.init(session: session, payload: .backgroundTasks([])))
+        }
         for session in Array(chromeInteractions.keys) { resolveChromeInteractions(session) }
         for task in chromeObservers.values { task.cancel() }
         chromeObservers.removeAll(); chromeScopes.removeAll(); chromeWorkers.removeAll(); chromeInteractions.removeAll()
@@ -299,6 +302,7 @@ public actor CodexIntegration: AgentIntegration {
             // The old process owns its background children. Dropping its observer must not leave
             // their last running snapshot in the UI after the authority scope is replaced.
             sink.yield(.init(session: session, payload: .subagents([])))
+            sink.yield(.init(session: session, payload: .backgroundTasks([])))
             await old.stop()
         }
     }
@@ -508,7 +512,9 @@ public actor CodexIntegration: AgentIntegration {
     }
     public func stopTasks(_ task: String?, session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> {
         await perform(context, session: session) {
-            try await self.worker(for: session).stopSubagents(task, session: session)
+            let worker = try self.worker(for: session)
+            if try await worker.stopBackgroundTerminals(task, session: session) { return }
+            try await worker.stopSubagents(task, session: session)
         }
     }
     public func answer(_ id: UUID, session: AgentSessionReference, context: AgentContext, response: AgentInteractionResponse) async -> AgentResult<Void> {

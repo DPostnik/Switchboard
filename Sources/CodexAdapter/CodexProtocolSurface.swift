@@ -56,7 +56,8 @@ enum CodexProtocolSurface {
         "initialize", "account/read", "account/login/start", "account/logout", "model/list", "account/rateLimits/read",
         "skills/extraRoots/set", "thread/start", "thread/resume", "turn/start", "turn/interrupt", "thread/name/set",
         "thread/archive", "thread/unarchive", "thread/delete", "thread/read", "config/read", "mcpServerStatus/list",
-        "thread/unsubscribe", "thread/loaded/list", "thread/turns/list", "thread/items/list"
+        "thread/unsubscribe", "thread/loaded/list", "thread/turns/list", "thread/items/list",
+        "thread/backgroundTerminals/list", "thread/backgroundTerminals/terminate"
     ]
     /// Root -> field paths the decoders read. Roots: `response:<request>`, `notification:<method>`,
     /// `serverRequest:<method>` (params) and `item:<thread item type>`; `*` steps into a map value or array element.
@@ -76,6 +77,9 @@ enum CodexProtocolSurface {
                                  "thread.turns.*.startedAt", "thread.turns.*.completedAt", "thread.turns.*.durationMs"],
         "response:thread/turns/list": ["data.*.id", "data.*.status", "data.*.startedAt", "data.*.completedAt", "data.*.durationMs",
                                        "nextCursor"],
+        "response:thread/backgroundTerminals/list": ["data.*.itemId", "data.*.processId", "data.*.command", "nextCursor"],
+        "response:thread/backgroundTerminals/terminate": ["terminated"],
+        "notification:thread/closed": ["threadId"],
         "response:thread/items/list": ["data.*.item", "nextCursor"],
         "response:config/read": ["config", "config.mcp_servers"],
         "response:mcpServerStatus/list": ["data", "nextCursor"],

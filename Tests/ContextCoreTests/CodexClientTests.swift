@@ -33,6 +33,18 @@ private func commandFixture() throws -> (URL, URL) {
                 result = {'data': ([{'name': 'switchboard_user_chrome', 'tools': {'status': {'name': 'status'}}}]
                                    if chrome_enabled and not (root/'missing-chrome-tools').exists() else []), 'nextCursor': None}
             if method == 'turn/start': result = {'turn': {'id': 'native-turn'}}
+            if method == 'test/complete-with-terminal':
+                (root/'terminal-live').touch()
+                print(json.dumps({'method': 'turn/completed', 'params': {'threadId': 'native-session',
+                    'turn': {'id': 'native-turn', 'status': 'completed', 'items': []}}}), flush=True)
+            if method == 'thread/backgroundTerminals/list':
+                assert p['threadId'] == 'native-session'
+                rows = [{'itemId': 'exec-server', 'processId': '25032', 'command': 'npm run dev'}]
+                result = {'data': rows if (root/'terminal-live').exists() else []}
+            if method == 'thread/backgroundTerminals/terminate':
+                assert p == {'threadId': 'native-session', 'processId': '25032'}
+                (root/'terminal-live').unlink()
+                result = {'terminated': True}
             if method == 'account/read': result = {'account': {'planType': 'fixture-plan'}}
             if method == 'account/login/start':
                 result = {'authUrl': (root/'url').read_text() if (root/'url').exists() else 'https://auth.openai.com/login'}
@@ -559,4 +571,42 @@ private func commandFixture() throws -> (URL, URL) {
     #expect(CodexConnection.launchBinary(executable: managed, managed: managed, pinned: releases[0]) == releases[1])
     let other = URL(fileURLWithPath: "/opt/homebrew/bin/codex")
     #expect(CodexConnection.launchBinary(executable: other, managed: managed, pinned: releases[0]) == other)
+}
+
+@Test func codexListsLiveTerminalsAfterTurnCompletionAndRemovesStoppedTerminal() async throws {
+    let (root, executable) = try commandFixture()
+    defer { try? FileManager.default.removeItem(at: root) }
+    try Data("codex/0.160.0".utf8).write(to: root.appendingPathComponent("user-agent"))
+    let wire = CodexConnection()
+    let client = CodexClient(transport: wire)
+    try await client.start(executable: executable, home: root)
+    do {
+        let session = AgentSessionReference(connection: .originalCodex, nativeID: "native-session")
+        await client.observeEvents(sessions: [session])
+        let watch = Task {
+            for await event in client.events {
+                guard event.session == session, case .backgroundTasks(let tasks) = event.payload else { continue }
+                if let terminal = tasks.first {
+                    #expect(terminal.status == .running)
+                    #expect(terminal.command == "npm run dev")
+                    #expect(!terminal.hasOutput)
+                    #expect(try await client.stopBackgroundTerminals(terminal.id, session: session))
+                } else {
+                    return
+                }
+            }
+            throw CancellationError()
+        }
+        defer { watch.cancel() }
+        _ = try await wire.request("test/complete-with-terminal")
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { try await watch.value }
+            group.addTask { try await Task.sleep(for: .seconds(10)); watch.cancel(); throw CancellationError() }
+            defer { group.cancelAll() }
+            try await group.next()
+        }
+        let calls = try await wire.request("test/calls").array
+        #expect(calls.filter { $0["method"].string == "thread/backgroundTerminals/terminate" }.count == 1)
+        await client.stop()
+    } catch { await client.stop(); throw error }
 }

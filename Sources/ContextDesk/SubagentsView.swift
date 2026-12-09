@@ -295,7 +295,7 @@ private struct BackgroundTaskDetail: View {
             }
             Divider()
             if task.hasOutput { outputView } else {
-                Text(L10n.text("Claude не отдаёт вывод задач этого вида.", "Claude does not return the output of this kind of task."))
+                Text(L10n.text("Вывод этой задачи недоступен.", "Output is unavailable for this task."))
                     .font(.ui(.callout)).foregroundStyle(.secondary)
             }
         }

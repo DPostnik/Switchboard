@@ -46,6 +46,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 - Web chats can stage an audio recording or original image when the Mac advertises attachment protocol v1.
 
+- Running Codex commands, such as a development server, appear in the chat’s background tasks and can be stopped there.
+
 - When a plugin built into the Claude CLI refuses a tool call (for example the privacy plugin), the chat shows a notice that names the plugin and says the role and project settings do not affect it; the notice is also saved in the chat's events.
 
 - Esc stops voice dictation and keeps the dictated text; a second Esc removes that text.

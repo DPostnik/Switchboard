@@ -73,13 +73,13 @@ public struct AgentBackgroundTask: Identifiable, Sendable, Equatable {
     public var report: String?
     public var startedAt: Date
     public var endedAt: Date?
+    public let hasOutput: Bool
     public init(id: String, kind: Kind, title: String, command: String? = nil, status: AgentSubagent.Status = .running, parentID: String? = nil,
-                activity: String? = nil, report: String? = nil, startedAt: Date, endedAt: Date? = nil) {
+                activity: String? = nil, report: String? = nil, startedAt: Date, endedAt: Date? = nil, hasOutput: Bool? = nil) {
         self.id = id; self.kind = kind; self.title = title; self.command = command; self.status = status; self.parentID = parentID
         self.activity = activity; self.report = report; self.startedAt = startedAt; self.endedAt = endedAt
+        self.hasOutput = hasOutput ?? (kind == .shell || kind == .monitor)
     }
-    /// Shell commands and watchers have an output the engine can return (`AgentIntegration.taskOutput`).
-    public var hasOutput: Bool { kind == .shell || kind == .monitor }
 }
 
 /// The end of a background task's output as plain text.

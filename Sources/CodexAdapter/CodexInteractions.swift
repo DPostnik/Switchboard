@@ -30,6 +30,7 @@ extension CodexClient {
     }
     func resetInteractions() {
         interactionEpoch = UUID()
+        for session in Array(terminalWatches.keys) + Array(backgroundTerminals.keys) { clearBackgroundTerminals(session) }
         for task in subagentHistoryTasks.values { task.cancel() }
         subagentHistoryTasks.removeAll()
         for event in subagentTracker.reset() { eventSink.yield(event) }
@@ -107,6 +108,7 @@ extension CodexClient {
             }
         }
         if ["client/disconnected", "account/login/completed", "account/updated"].contains(method) { resetInteractions() }
+        await observeBackgroundTerminals(method: method, params: p)
         publishGeneratedImages(method: method, params: p)
         if let event = CodexEventDecoder.notification(raw) {
             for event in compactions.observe(event) { eventSink.yield(event) }
