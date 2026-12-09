@@ -40,6 +40,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 - Mac and iPhone chats can share original slide files and show transcription progress by recording ID.
 
+- The Fn + Space dictation shortcut is temporarily turned off; the microphone button still starts dictation.
+
 - iPhone chats can attach original files for a sharing Mac to receive into a chat-specific folder.
 
 - Web chats can download versioned slide originals and display Mac transcription receipts.

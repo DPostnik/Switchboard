@@ -129,9 +129,11 @@ struct DictationControl: View {
                 .background(recording ? DeskPalette.problem : Color.clear, in: Circle())
                 .opacity(waiting ? 0.5 : 1)
         }.buttonStyle(RoundControlStyle())
-            .background(DictationShortcut { controller.toggle(project: project, branch: branch) })
+            // shortcut: Fn + Space is off at the user's request (2026-12-06); restore
+            // `.background(DictationShortcut { controller.toggle(project: project, branch: branch) })`
+            // and the help text when the user asks to turn it back on.
             .disabled(waiting)
-            .help(recording ? L10n.text("Остановить диктовку · Fn + пробел или Esc", "Stop dictation · Fn + Space or Esc") : L10n.text("Диктовать · Fn + пробел", "Dictate · Fn + Space"))
+            .help(recording ? L10n.text("Остановить диктовку · Esc", "Stop dictation · Esc") : L10n.text("Диктовать", "Dictate"))
             .accessibilityLabel(recording ? L10n.text("Остановить диктовку", "Stop dictation") : L10n.text("Диктовать", "Dictate"))
             .onChange(of: composer.revision) { _, _ in controller.cancel() }
     }
