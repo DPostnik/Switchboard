@@ -31,6 +31,18 @@ private func withProject(_ body: (URL) throws -> Void) throws {
     #expect(RemoteMessage.clip("short", limit: limit) == "short")
 }
 
+@Test func restartCommandsBelongToNoChatAndCarryNothing() throws {
+    let restart = RemoteCommand.restart(owner: UUID().uuidString, device: UUID().uuidString, project: UUID().uuidString)
+    try restart.validate()
+    #expect(restart.kind == "restart" && restart.chat == "app:" + restart.id && restart.text.isEmpty)
+    var withText = restart; withText.text = "now"
+    var otherChat = restart; otherChat.chat = "app:" + UUID().uuidString.lowercased()
+    var withTurn = restart; withTurn.turn = "turn"
+    for command in [withText, otherChat, withTurn] {
+        #expect(throws: RemoteFailure.self) { try command.validate() }
+    }
+}
+
 @Test func fileCommandsCarryOnlyAPath() throws {
     let owner = UUID().uuidString, device = UUID().uuidString, project = UUID().uuidString
     let file = RemoteCommand.file(owner: owner, device: device, project: project, chat: "chat", path: "docs/plan.md")

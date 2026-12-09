@@ -118,6 +118,8 @@ import UniformTypeIdentifiers
     /// The cloud schema carries web chats (`WebChats`); checked on every subscription.
     private var webReady = false
     private var webImagesReady = false
+    /// Set by the app delegate: queues the idle-time restart (`AppRestartController.enqueueRestart`).
+    var requestRestart: (() -> Void)?
     private let imagePreviews = RemoteGeneratedImagePreviews()
     /// Chat ID -> full text of messages streamed while the chat is not open on the desktop.
     private var webLive: [String: [(id: String, role: String, text: String)]] = [:]
@@ -577,6 +579,11 @@ import UniformTypeIdentifiers
                             }
                             result = try await model.executeRemote(local)
                         } else if command.kind == "file" { result = try await answerFile(command, model: model, api: api) }
+                        else if command.kind == "restart" {
+                            // The same path as the menu's "Restart after tasks finish": it waits until every chat is idle.
+                            guard let requestRestart else { throw RemoteFailure.invalidCommand }
+                            requestRestart(); result = "submitted"
+                        }
                         else { result = try await model.executeRemote(command) }
                     } catch RemoteFailure.invalidCommand { result = "rejected" }
                     catch {

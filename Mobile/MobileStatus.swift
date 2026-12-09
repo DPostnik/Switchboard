@@ -4,11 +4,15 @@ import SwiftUI
 enum MobileText {
     /// The status of a command, worded for its kind where "submitted" means something more specific.
     static func command(_ status: String, kind: String) -> String {
+        if kind == "restart" && status == "rejected" {
+            return L10n.text("Mac отклонил перезапуск: обнови Switchboard на Mac", "The Mac rejected the restart: update Switchboard on the Mac")
+        }
         guard status == "submitted" else { return command(status) }
         switch kind {
         case "queue": return L10n.text("Добавлено в очередь на Mac", "Added to the queue on the Mac")
         case "interrupt": return L10n.text("Ход прерван, сообщение отправлено следом", "Turn interrupted, message sent next")
         case "answer": return L10n.text("Ответ передан агенту", "Answer sent to the agent")
+        case "restart": return L10n.text("Mac принял перезапуск: Switchboard перезапускается, когда все чаты свободны", "The Mac accepted the restart: Switchboard restarts once every chat is idle")
         default: return command(status)
         }
     }

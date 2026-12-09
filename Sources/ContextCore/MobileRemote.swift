@@ -680,7 +680,10 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
     public static let projectSettingsDecision = "project-settings"
     /// Existing text column of an `allow`: the scope the phone chose where `RemoteApproval` offers it. Empty text allows once.
     public static let allowTurnDecision = "allow-turn", allowChatDecision = "allow-chat"
-    public static let kinds = Set(["send", "stop", "allow", "deny", "create", "configure", "file"]).union(interactionKinds).union(webKinds)
+    public static let kinds = Set(["send", "stop", "allow", "deny", "create", "configure", "file", "restart"]).union(interactionKinds).union(webKinds)
+    /// `restart` belongs to no chat: its chat column holds this prefix and the command ID, and its project is any project the
+    /// Mac shares (the cloud accepts commands only for those). Only the restart schema (`remote_restart_version`) accepts it.
+    public static let restartChatPrefix = "app:"
     /// Uses the existing immutable send envelope and queue; no database migration required.
     /// The first send owns the new app ID. Later sends cannot recreate a missing conversation.
     public var createsChat: Bool {
@@ -752,6 +755,12 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
     public static func file(owner: String, device: String, project: String, chat: String, path: String) -> Self {
         Self(owner: owner, device: device, project: project, chat: chat, kind: "file", text: path)
     }
+    /// The Mac menu's "Restart after tasks finish": Switchboard on the Mac restarts once every chat is idle.
+    public static func restart(owner: String, device: String, project: String) -> Self {
+        var command = Self(owner: owner, device: device, project: project, chat: "", kind: "restart")
+        command.chat = restartChatPrefix + command.id
+        return command
+    }
     public init(owner: String, device: String, project: String, chat: String, kind: String, text: String = "", approval: String? = nil, turn: String? = nil, photos: [RemotePhoto] = []) {
         id = UUID().uuidString.lowercased(); self.owner = owner; self.device = device
         self.project = project; self.chat = chat; self.kind = kind; self.text = text
@@ -789,6 +798,10 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
             let path = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !path.isEmpty, text.utf8.count <= RemoteFile.pathLimit, !text.contains("\n"), !text.contains("\0"),
                   approval == nil, turn == nil, (photos ?? []).isEmpty, settings == nil else { throw RemoteFailure.invalidCommand }
+        }
+        if kind == "restart" {
+            guard chat == Self.restartChatPrefix + id.lowercased(), text.isEmpty, approval == nil, turn == nil,
+                  (photos ?? []).isEmpty, settings == nil else { throw RemoteFailure.invalidCommand }
         }
         let photos = photos ?? []
         guard photos.count <= RemotePhoto.maximumCount,
@@ -830,7 +843,7 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
 public enum RemoteFailure: Error, LocalizedError {
     case configuration, signedOut, request(Int), invalidCommand, uncertain, duplicate
     case invalidPhoto, photoSetup, settingsSetup
-    case interactionSetup, invalidAnswer
+    case interactionSetup, invalidAnswer, restartSetup
     case realtimeSetup, realtimeProtocol, realtimeTimeout
     case keychain(OSStatus)
     public var errorDescription: String? {
@@ -839,6 +852,7 @@ public enum RemoteFailure: Error, LocalizedError {
         case .photoSetup: L10n.text("Для отправки фото обнови схему мобильного доступа в Supabase (миграция photos).", "To send photos, update the Supabase mobile access schema (photos migration).")
         case .settingsSetup: L10n.text("Для выбора модели и доступа обнови схему мобильного доступа в Supabase и приложение на Mac.", "To choose a model and access mode, update the Supabase mobile access schema and Mac app.")
         case .interactionSetup: L10n.text("Чтобы отвечать на вопросы, ставить сообщения в очередь и выбирать роль с телефона, обнови схему мобильного доступа в Supabase (миграция interactions) и приложение на Mac.", "To answer questions, queue messages and choose roles from the phone, update the Supabase mobile access schema (interactions migration) and the Mac app.")
+        case .restartSetup: L10n.text("Чтобы перезапускать Switchboard с телефона, обнови схему мобильного доступа в Supabase (миграция restart).", "To restart Switchboard from the phone, update the Supabase mobile access schema (restart migration).")
         case .invalidAnswer: L10n.text("Ответь на все обязательные вопросы. Ничего не отправлено.", "Answer every required question. Nothing was sent.")
         case .configuration: L10n.text("Проверь HTTPS URL Supabase и публичный ключ.", "Check the Supabase HTTPS URL and public key.")
         case .signedOut: L10n.text("Войди в Supabase заново.", "Sign in to Supabase again.")
@@ -1152,6 +1166,13 @@ public actor RemoteAPI {
         if !(command.photos ?? []).isEmpty { try await checkPhotoSchema() }
         if ["create", "configure"].contains(command.kind) { try await checkSettingsSchema() }
         if command.needsInteractionSchema { try await checkInteractionSchema() }
+        if command.kind == "restart", !(try await supportsRestart()) { throw RemoteFailure.restartSetup }
+    }
+    /// Returns false when the cloud schema predates the phone's restart command.
+    public func supportsRestart() async throws -> Bool {
+        do {
+            return try JSONDecoder().decode(Int.self, from: await request("rest/v1/rpc/remote_restart_version", method: "POST", body: Data("{}".utf8))) == 1
+        } catch RemoteFailure.request(404) { return false }
     }
     /// Throws `RemoteNotStored` only when the failure proves the queue does not hold the command;
     /// any other failure leaves the outcome unknown.

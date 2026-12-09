@@ -320,11 +320,15 @@ struct MessageBubble: View {
             // The user's words stay literal, like on the Mac.
             HStack(alignment: .top) {
                 Spacer(minLength: 56)
-                // Long press selects a fragment; the selection menu copies, shares or quotes it.
-                SelectableText(text: MarkdownInline.uiKit(plain: message.text), detectsLinks: true, hugsText: true)
-                    .padding(.horizontal, 14).padding(.vertical, 10)
-                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                    .accessibilityIdentifier("message-text-" + message.id)
+                VStack(alignment: .trailing, spacing: 4) {
+                    // Long press selects a fragment; the selection menu copies, shares or quotes it.
+                    SelectableText(text: MarkdownInline.uiKit(plain: message.text), detectsLinks: true, hugsText: true)
+                        .padding(.horizontal, 14).padding(.vertical, 10)
+                        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .accessibilityIdentifier("message-text-" + message.id)
+                    CopyControl(title: L10n.text("Копировать", "Copy"), text: message.text,
+                                identifier: "copy-message-" + message.id)
+                }
             }.accessibilityElement(children: .contain).accessibilityIdentifier("message-" + message.id)
         } else {
             VStack(alignment: .leading, spacing: 8) {

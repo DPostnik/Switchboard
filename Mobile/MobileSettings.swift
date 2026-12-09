@@ -40,6 +40,7 @@ struct MobileSettings: View {
                     Text(L10n.text("Чат открывается на последних 20 сообщениях; кнопка над ними показывает более ранние. Сообщения показаны целиком. Вся история остаётся на Mac. Файл проекта из ответа открывается нажатием на его путь.", "A chat opens at its latest 20 messages; the button above them shows earlier ones. Messages are shown in full. The whole history stays on your Mac. Tap a project file path in an answer to open the file."))
                 }
                 if model.signedIn {
+                    ForEach(model.devices) { device in MobileRestartSection(model: model, device: device, showsName: model.devices.count > 1) }
                     Section {
                         Button(L10n.text("Выйти из аккаунта", "Sign out"), role: .destructive) { Task { await model.signOut(); dismiss() } }
                     }
@@ -47,6 +48,48 @@ struct MobileSettings: View {
             }
             .navigationTitle(L10n.text("Настройки", "Settings")).navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L10n.text("Готово", "Done")) { dismiss() } } }
+        }
+    }
+}
+
+/// Restarts Switchboard on one Mac the way its menu's "Restart after tasks finish" does.
+struct MobileRestartSection: View {
+    @ObservedObject var model: MobileModel
+    let device: RemoteDevice
+    let showsName: Bool
+    @State private var confirming = false
+    var body: some View {
+        let key = MobileModel.restartKey(device: device.id)
+        let latest = model.latestRestart(device: device.id)
+        let waiting = latest.map { ["pending", "claimed"].contains($0.status) } == true
+        Section {
+            Button {
+                confirming = true
+            } label: {
+                HStack {
+                    Label(L10n.text("Перезапустить Switchboard", "Restart Switchboard"), systemImage: "arrow.clockwise")
+                    Spacer()
+                    if model.isSending(key) { ProgressView() }
+                }
+            }
+            .disabled(model.isSending(key) || waiting || device.snapshot.projects.isEmpty)
+            .accessibilityIdentifier("restart-mac")
+            .confirmationDialog(L10n.text("Перезапустить Switchboard на Mac?", "Restart Switchboard on the Mac?"), isPresented: $confirming, titleVisibility: .visible) {
+                Button(L10n.text("Перезапустить", "Restart")) { Task { await model.requestRestart(device: device) } }
+            } message: {
+                Text(L10n.text("Mac перезапустит приложение, когда все чаты закончат работу. Пока он перезапускается, связи с ним нет.", "The Mac restarts the app once every chat has finished. While it restarts, the Mac is unreachable."))
+            }
+            if let latest {
+                Text(MobileText.command(latest.status, kind: latest.kind)).font(.footnote).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("restart-status")
+            }
+            if let error = model.chatErrors[key] {
+                Label(error, systemImage: "exclamationmark.circle").font(.footnote).foregroundStyle(.red)
+            }
+        } header: {
+            Text(showsName ? "Mac · " + device.name : "Mac")
+        } footer: {
+            Text(L10n.text("Как «Перезапустить после завершения задач» в меню Switchboard на Mac. Отменить ожидающий перезапуск можно там же.", "Same as \"Restart after tasks finish\" in the Switchboard menu on the Mac. A pending restart can be cancelled there."))
         }
     }
 }

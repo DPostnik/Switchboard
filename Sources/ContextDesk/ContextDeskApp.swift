@@ -202,6 +202,7 @@ private struct MainWindowContent: View {
             .task {
                 delegate.model = model
                 model.restartRequested = delegate.restart.requested
+                model.mobileRemote.requestRestart = { [weak delegate] in delegate?.restart.enqueueRestart() }
                 TranscriptFlushTriggers.install(model)
                 MemoryPressureRelief.install(model)
                 TranscriptLinks.openChat = { [weak model] id in model?.openChatLink(id) }

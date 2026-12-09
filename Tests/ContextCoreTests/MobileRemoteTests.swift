@@ -147,7 +147,7 @@ import ContextCore
     #expect(throws: RemoteFailure.self) { try command("shell", text: "echo bad").validate() }
     #expect(throws: RemoteFailure.self) { try command("send", text: " \n").validate() }
     #expect(throws: RemoteFailure.self) { try command("allow").validate() }
-    #expect(throws: RemoteFailure.self) { try command("send", text: String(repeating: "я", count: 16_001)).validate() }
+    #expect(throws: RemoteFailure.self) { try command("send", text: String(repeating: "я", count: RemoteCommand.textBytes / 2 + 1)).validate() }
     try command("stop").validate()
     try command("send", text: "Русский / English").validate()
 }

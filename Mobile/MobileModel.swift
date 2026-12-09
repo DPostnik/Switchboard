@@ -528,6 +528,29 @@ struct MobileChatKey: Hashable, Sendable {
         if self.api === api, active { dirtyCommands.insert(command.id); requestUpdates() }
         return command.id
     }
+    /// Scope of the restart button's errors and send in flight; belongs to no chat.
+    static func restartKey(device: String) -> MobileChatKey { MobileChatKey(device: device, chat: "restart") }
+    /// The latest restart this Mac's queue reports, whatever its status.
+    func latestRestart(device: String) -> RemoteCommand? {
+        commands.first { $0.device.lowercased() == device.lowercased() && $0.kind == "restart" }
+    }
+    /// Asks Switchboard on the Mac to restart once every chat is idle. No delivery receipt: a restart blocks no chat.
+    /// An unknown outcome is reported, never resent; the queue's status shows whether the Mac got it.
+    func requestRestart(device: RemoteDevice) async {
+        let key = Self.restartKey(device: device.id)
+        guard let api, !inFlight.contains(key), let project = device.snapshot.projects.first else { return }
+        inFlight.insert(key); defer { inFlight.remove(key) }
+        do {
+            let command = RemoteCommand.restart(owner: try await api.owner(), device: device.id, project: project.id)
+            try await api.preflight(command)
+            do { try await api.submit(command) }
+            catch let failure as RemoteNotStored { throw failure.cause }
+            catch { throw RemoteFailure.uncertain }
+            if !commands.contains(where: { $0.id == command.id }) { commands.insert(command, at: 0) }
+            if self.api === api, active { dirtyCommands.insert(command.id); requestUpdates() }
+            chatErrors[key] = nil
+        } catch { chatErrors[key] = error.localizedDescription }
+    }
     func takeFile(_ command: String) async throws -> RemoteFile? {
         #if targetEnvironment(simulator)
         if let file = previewFiles[command] { return file }

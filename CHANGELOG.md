@@ -12,6 +12,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 - Antigravity (ACP) chats now receive Switchboard's agent browser (`switchboard_browser`) and, when the My Chrome add-on is enabled, the paired user Chrome (`switchboard_user_chrome`), running outside the `nono` boundary through the MCP relay for Developer chats and directly for Operator.
 
+- Show Google sign-in after Antigravity profile isolation and when a resumed ACP chat requires authentication.
+
 - Antigravity Developer chats now run in Switchboard's `nono` external boundary with a dedicated Switchboard profile (separate from `~/.gemini` and the login Keychain), removing routine command prompts while enforcing project roots, `.env` protection, mediated commands, and Developer's command deny/ask lists.
 
 - Antigravity and Gemini CLI chats accept the Operator role: Switchboard allows each action the agent asks about by itself, once per request, and records it in the access ledger. Reader, Editor and Routine operator stay refused.
@@ -30,6 +32,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 - Web and iPhone messages can be up to 1,000,000 bytes instead of 32,000, so long transcripts fit (needs the `202612070001_remote_command_text.sql` migration).
 
+- On iPhone, copy an individual quoted block or a sent message with one tap.
+
 - iPhone and web chat histories show previews of received photos, including in recent iPhone-created chats opened in the browser.
 
 - Mac chats show clickable previews for image originals received from iPhone and web clients.
@@ -47,6 +51,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 - Web chats can download versioned slide originals and display Mac transcription receipts.
 
 - Web chats can stage an audio recording or original image when the Mac advertises attachment protocol v1.
+
+- The iPhone app can restart Switchboard on the Mac (Settings → Mac): the Mac restarts once every chat is idle, as with "Restart after tasks finish". Needs the new Supabase restart migration.
 
 - Running Codex commands, such as a development server, appear in the chat’s background tasks and can be stopped there.
 

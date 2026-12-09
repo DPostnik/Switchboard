@@ -629,3 +629,7 @@ Apply supabase/migrations/202612010001_remote_dictation.sql to enable the privat
 ## Long messages
 
 Apply `supabase/migrations/202612070001_remote_command_text.sql` once after the existing migrations. It raises the cloud cap on a message from the web client or the phone from 32,000 to 1,000,000 UTF-8 bytes (`RemoteCommand.textBytes`, web `limits.textBytes`), enough for a long meeting transcript and below Codex's 1,048,576-character input cap. Until it is applied, a message over 32,000 bytes is refused by the cloud with a send error; nothing reaches the Mac.
+
+## Restart from the phone
+
+Apply supabase/migrations/202612020001_remote_restart.sql once after the existing migrations. Settings → Mac → Restart Switchboard sends one `restart` command (`RemoteCommand.restart`); its chat column is `app:<command id>` and its project is any project the Mac shares. The Mac queues the same idle-time restart as the menu's "Restart after tasks finish" and finishes the command as `submitted`; a pending restart can be cancelled only on the Mac. The phone keeps no delivery receipt and never resends: an unknown outcome is shown, and the queue status tells whether the Mac received it. Without the migration the phone shows the setup error before sending; an older Mac rejects the command.

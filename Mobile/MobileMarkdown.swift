@@ -66,7 +66,10 @@ struct MarkdownBlockView: View {
         case .quote(let text):
             HStack(alignment: .top, spacing: 10) {
                 RoundedRectangle(cornerRadius: 1.5).fill(Color.secondary.opacity(0.35)).frame(width: 3)
-                MarkdownMessageView(text: text, depth: depth + 1, secondary: true).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 6) {
+                    MarkdownMessageView(text: text, depth: depth + 1, secondary: true).foregroundStyle(.secondary)
+                    CopyControl(title: L10n.text("Копировать", "Copy"), text: text, identifier: "copy-quote")
+                }
             }.fixedSize(horizontal: false, vertical: true)
         case .callout(let callout):
             CalloutCard(callout: callout, depth: depth)
