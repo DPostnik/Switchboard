@@ -35,7 +35,8 @@ The bundled [schedule-control skill](Skills/schedule-control/SKILL.md) lets an
 authorized agent list app-owned jobs, import recurring Codex definitions, edit
 instructions, enable or pause jobs without Apple Events. Its Python client sends private, expiring
 JSON requests to the running scheduler; it never edits the ledger directly.
-The app preserves project/model/route/permission settings and uses its existing
+The app preserves project/route/permission settings (except an explicit engine
+switch, see below) and uses its existing
 JobStore and routine validation. Enabling a Codex import independently verifies
 that its exact original is PAUSED, with explicit source-disabled confirmation.
 Other imported engines require the editor's existing confirmation flow.
@@ -90,3 +91,13 @@ created this way stays blocked before dispatch until the user grants consent wit
 `update --accept-external-policy`. Tasks start paused unless `--enable` is passed.
 One-time schedules, deletion and immediate runs remain editor actions. Unknown
 fields in the request fail closed; a lost acknowledgement is reported as uncertain.
+
+## Switching the engine from chats — 2026-12-09
+
+At the user's decision of 2026-12-09, `update --engine codex|claude` moves an
+existing task to the other agent, only on the user's explicit request. It needs
+`--model` and `--effort` in the same request. A real switch sets the route to
+direct and clears the external Claude consent; role, precondition, routine,
+browser session import, schedule, prompt, project and source stay. All other
+update guards apply. Precondition, role, deletion and one-time schedules remain
+editor-only.

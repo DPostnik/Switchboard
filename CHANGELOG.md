@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Agents can move a scheduled task between Codex and Claude Code on the user's request with `schedule-control update --engine`, together with the new model and effort; the route resets to direct and the Claude consent is cleared.
+
 - Antigravity (ACP) chats now receive Switchboard's app-owned `switchboard_chats` tools (`request_app_restart`, `app_log`, `project_diagnostics`, `inspect_chat`, `install_mobile_app`) under the same per-project and role gates as Claude and Codex, routed through the MCP relay under `nono`.
 
 - Antigravity (ACP) chats now receive Switchboard's agent browser (`switchboard_browser`) and, when the My Chrome add-on is enabled, the paired user Chrome (`switchboard_user_chrome`), running outside the `nono` boundary through the MCP relay for Developer chats and directly for Operator.

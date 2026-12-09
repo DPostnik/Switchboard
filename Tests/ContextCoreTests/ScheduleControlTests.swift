@@ -394,3 +394,64 @@ private func importFixture(_ root: URL, rule: String = "FREQ=DAILY;BYHOUR=9;BYMI
     request = try controlRequest(job: unconfirmed); request.prompt = "new"
     #expect(throws: (any Error).self) { try ScheduleControl.updated(request, originalPaused: false) }
 }
+
+@Test func scheduleControlSwitchesEngineWithModelPairAndPerEngineConsent() throws {
+    var job = ManagedJob(); job.name = "Digest"; job.prompt = "run"; job.projectID = UUID()
+    job.model = "gpt-6-sol"; job.effort = "high"; job.route = RequestRoute(rawValue: "optimizer"); job.roleID = "editor"
+    job.precondition = JobPrecondition(command: "test -f inbox")
+    job.browserSessionImport = try ChromeSessionImportPolicy(profile: "Default", site: "linkedin.com")
+    var request = try controlRequest(job: job)
+    request.engine = .claude; request.model = "claude-opus-5-5"; request.effort = "medium"; request.acceptExternalPolicy = true
+    let claude = try ScheduleControl.updated(request, originalPaused: false)
+    var expected = job; expected.engine = .claude; expected.model = "claude-opus-5-5"; expected.effort = "medium"
+    expected.route = .direct; expected.acceptsExternalPolicy = true
+    #expect(claude == expected)
+    // Consent is per engine: a switch back clears it, and a switch to Codex cannot record it.
+    request = try controlRequest(job: claude); request.engine = .codex; request.model = "gpt-6-sol"; request.effort = "high"
+    let codex = try ScheduleControl.updated(request, originalPaused: false)
+    #expect(codex.engine == .codex && codex.acceptsExternalPolicy == nil && codex.browserSessionImport == job.browserSessionImport)
+    request.acceptExternalPolicy = true
+    #expect(throws: (any Error).self) { try ScheduleControl.updated(request, originalPaused: false) }
+    request = try controlRequest(job: codex); request.engine = .claude
+    #expect(throws: (any Error).self) { try ScheduleControl.updated(request, originalPaused: false) }
+    request.engine = JobEngine(rawValue: "gemini"); request.model = "gemini-4"; request.effort = "medium"
+    #expect(throws: (any Error).self) { try ScheduleControl.updated(request, originalPaused: false) }
+    // The same engine keeps consent and route; only the model pair changes.
+    request = try controlRequest(job: claude); request.engine = .claude; request.model = "claude-sonnet-5"; request.effort = "low"
+    var same = claude; same.model = "claude-sonnet-5"; same.effort = "low"
+    #expect(try ScheduleControl.updated(request, originalPaused: false) == same)
+    request.operation = "browser-import"; request.clearBrowserSessionImport = true
+    #expect(throws: (any Error).self) { try ScheduleControl.updated(request, originalPaused: false) }
+}
+
+@Test @MainActor func scheduleControlRejectsEngineOutsideUpdate() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    var job = ManagedJob(); job.name = "Digest"; job.prompt = "run"; job.projectID = UUID()
+    let expected = try JSONSerialization.jsonObject(with: JSONEncoder().encode(job))
+    let created: [String: Any] = ["name": "Digest", "prompt": "run", "engine": "codex", "projectID": UUID().uuidString,
+                                  "schedule": ["rule": "FREQ=HOURLY;INTERVAL=2", "timeZone": "UTC"], "model": "m", "effort": "medium"]
+    let imported: [String: Any] = ["sourceID": "routine", "sourceDigest": "d", "projectID": UUID().uuidString, "timeZone": "UTC",
+                                   "model": "m", "effort": "medium", "recurring": true]
+    for (operation, extra) in [("update", ["expected": expected, "model": "m", "effort": "medium"]), ("list", [:]), ("catalog", [:]),
+                               ("create", ["createRequest": created]), ("import", ["importRequest": imported]),
+                               ("browser-import", ["expected": expected, "clearBrowserSessionImport": true])] as [(String, [String: Any])] {
+        let id = UUID()
+        var object: [String: Any] = ["version": 1, "id": id.uuidString, "expires": Date().addingTimeInterval(60).timeIntervalSinceReferenceDate,
+                                     "operation": operation, "engine": "claude"]
+        object.merge(extra) { $1 }
+        let file = root.appendingPathComponent(id.uuidString + ".request.json")
+        try JSONSerialization.data(withJSONObject: object).write(to: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        var called = false
+        try await ScheduleControl.drain(directory: root) { incoming in
+            called = true
+            return [try ScheduleControl.updated(incoming, originalPaused: false)]
+        }
+        let reply = try JSONDecoder().decode(ScheduleControlReply.self, from: Data(contentsOf: root.appendingPathComponent(id.uuidString + ".response.json")))
+        #expect(called == (operation == "update"), "\(operation)")
+        #expect(reply.status == (operation == "update" ? "completed" : "rejected"), "\(operation)")
+        if operation == "update" { #expect(reply.jobs?.first?.engine == .claude) }
+    }
+}

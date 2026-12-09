@@ -14,6 +14,8 @@ public struct ScheduleControlRequest: Codable, Sendable {
     public var expected: ManagedJob?
     public var model: String?
     public var effort: String?
+    /// Moves the task to another agent at the user's request; needs the new model/effort pair.
+    public var engine: JobEngine?
     public var prompt: String?
     /// A replacement recurring schedule; one-time runs stay in the editor.
     public var schedule: JobSchedule?
@@ -78,6 +80,15 @@ public enum ScheduleControl {
     public static func updated(_ request: ScheduleControlRequest, originalPaused: Bool) throws -> ManagedJob {
         guard ["update", "browser-import"].contains(request.operation), var job = request.expected else { throw invalid }
         guard (request.model == nil) == (request.effort == nil) else { throw invalid }
+        if let engine = request.engine {
+            // Model IDs are engine-specific, so a switch never keeps the old pair.
+            guard request.operation == "update", JobEngine.known.contains(engine), request.model != nil else { throw invalid }
+            if engine != job.engine {
+                // Consent and route are per engine. Unlike the editor, the session-import permission stays:
+                // it is the same task, and validateBrowserSessionImport accepts both engines.
+                job.engine = engine; job.route = .direct; job.acceptsExternalPolicy = nil
+            }
+        }
         if let model = request.model, let effort = request.effort {
             guard !model.isEmpty, model.count <= 128,
                   model == model.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -168,7 +179,7 @@ public enum ScheduleControl {
             do {
                 let data = try Data(contentsOf: claim)
                 guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      Set(object.keys).isSubset(of: ["version", "id", "expires", "operation", "browserSessionImport", "clearBrowserSessionImport", "expected", "prompt", "schedule", "enabled", "confirmSourceDisabled", "acceptExternalPolicy", "importRequest", "createRequest", "model", "effort"]) else { throw invalid }
+                      Set(object.keys).isSubset(of: ["version", "id", "expires", "operation", "browserSessionImport", "clearBrowserSessionImport", "expected", "prompt", "schedule", "enabled", "confirmSourceDisabled", "acceptExternalPolicy", "importRequest", "createRequest", "model", "effort", "engine"]) else { throw invalid }
                 let request = try JSONDecoder().decode(ScheduleControlRequest.self, from: data)
                 guard request.version == 1, request.id == id, request.expires > now,
                       request.expires.timeIntervalSince(now) <= 600,
@@ -190,14 +201,16 @@ public enum ScheduleControl {
                 if request.operation == "list" || request.operation == "catalog" {
                     guard request.expected == nil, request.prompt == nil, request.schedule == nil, request.enabled == nil,
                           request.confirmSourceDisabled == nil, request.importRequest == nil,
-                          request.acceptExternalPolicy == nil, request.model == nil, request.effort == nil else { throw invalid }
+                          request.acceptExternalPolicy == nil, request.model == nil, request.effort == nil,
+                          request.engine == nil else { throw invalid }
                 }
                 if request.operation == "import" {
                     guard let imported = object["importRequest"] as? [String: Any],
                           Set(imported.keys).isSubset(of: ["sourceID", "sourceDigest", "projectID", "timeZone", "model", "effort", "recurring", "prompt"]),
                           request.importRequest != nil, request.expected == nil, request.prompt == nil, request.schedule == nil,
                           request.enabled == nil, request.confirmSourceDisabled == nil,
-                          request.acceptExternalPolicy == nil, request.model == nil, request.effort == nil else { throw invalid }
+                          request.acceptExternalPolicy == nil, request.model == nil, request.effort == nil,
+                          request.engine == nil else { throw invalid }
                 } else if request.importRequest != nil { throw invalid }
                 var completed = ScheduleControlReply(id: id, status: "completed", jobs: try await handle(request))
                 if request.operation == "catalog" { completed.catalog = try catalog() }

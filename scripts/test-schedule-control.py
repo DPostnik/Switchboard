@@ -65,6 +65,19 @@ class ScheduleClientTests(unittest.TestCase):
                 client.main()
             send.assert_not_called()
 
+    def test_engine_switch_needs_model_pair(self):
+        job = {'id': 'B39B21BF-187C-4C45-8F94-F98F70F8643F', 'engine': 'codex', 'model': 'gpt-6-sol', 'effort': 'high'}
+        args = ['client', 'update', '--job-id', job['id'], '--engine', 'claude', '--model', 'claude-opus-5-5', '--effort', 'medium',
+                '--accept-external-policy']
+        with patch('sys.argv', args), patch.object(client, 'send', side_effect=[{'jobs': [job]}, {'jobs': []}]) as send, contextlib.redirect_stdout(io.StringIO()):
+            client.main()
+        self.assertEqual(send.call_args_list[1].args[0], {'operation': 'update', 'expected': job, 'model': 'claude-opus-5-5',
+                         'effort': 'medium', 'engine': 'claude', 'acceptExternalPolicy': True})
+        with patch('sys.argv', args[:5]), patch.object(client, 'send') as send, contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                client.main()
+            send.assert_not_called()
+
     def test_import_is_disabled_and_uses_catalog_digest(self):
         project = 'B39B21BF-187C-4C45-8F94-F98F70F8643F'
         catalog = {'jobs': [], 'catalog': {'sources': [{'definition': {'id': 'routine'}, 'digest': 'snapshot'}]}}

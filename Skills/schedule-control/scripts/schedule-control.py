@@ -79,6 +79,7 @@ def main():
     update.add_argument('--time-zone', help=message('Часовой пояс IANA; по умолчанию текущий у задания', 'IANA time zone; defaults to the task’s current one'))
     update.add_argument('--model', help=message('Модель вместе с --effort', 'Model together with --effort'))
     update.add_argument('--effort', choices=['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'], help=message('Уровень рассуждения вместе с --model', 'Reasoning effort together with --model'))
+    update.add_argument('--engine', choices=['codex', 'claude'], help=message('Перенести задание к другому агенту; только вместе с --model и --effort', 'Move the task to another agent; only with --model and --effort'))
     mode = update.add_mutually_exclusive_group()
     mode.add_argument('--enable', action='store_true')
     mode.add_argument('--pause', action='store_true')
@@ -96,7 +97,9 @@ def main():
         print(json.dumps({'id': key, 'status': state})); return
     if args.command == 'update' and ((args.model is None) != (args.effort is None)):
         parser.error(message('Укажи --model и --effort вместе', 'Specify --model and --effort together'))
-    if args.command == 'update' and not (args.prompt_file or args.rule or args.time_zone or args.enable or args.pause or args.confirm_source_disabled or args.model
+    if args.command == 'update' and args.engine and args.model is None:
+        parser.error(message('--engine требует --model и --effort для нового агента', '--engine requires --model and --effort for the new agent'))
+    if args.command == 'update' and not (args.prompt_file or args.rule or args.time_zone or args.enable or args.pause or args.confirm_source_disabled or args.model or args.engine
                                      or args.accept_external_policy or args.revoke_external_policy):
         parser.error(message('Не указано изменение', 'No change specified'))
     prompt = args.prompt_file.read_text() if args.command in ('update', 'import', 'create') and args.prompt_file else None
@@ -130,6 +133,8 @@ def main():
         request = {'operation': 'update', 'expected': job}
         if args.model is not None:
             request.update(model=args.model, effort=args.effort)
+        if args.engine is not None:
+            request['engine'] = args.engine
         if prompt is not None:
             request['prompt'] = prompt
         if args.rule is not None or args.time_zone is not None:
