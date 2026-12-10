@@ -808,7 +808,9 @@ Known gaps. Check this list before you treat a failure as a new defect.
 - Grant provenance (2026-12-10, `GrantOrigin`, `Project.grantOrigins`): project grants added via settings proposals
   (`SavedState.apply`) or Project Settings (`DeskModel.updateProjectRoles`) record `addedAt`, `source` (`proposal`/`settings`),
   optional `chatID` and `reason` (metadata only; never grants rights, invariant 1), pruned on removal, shown in Project Settings
-  and included in `.agents/skills/access-review/scripts/access_requests.py`. Unused-grant detection across the ledger remains open.
+  and included in `.agents/skills/access-review/scripts/access_requests.py`. `access_requests.py` also flags unused extra
+  folders, custom trusted commands and named Keychain items with zero non-denied ledger records in the review window
+  (`unusedGrants` + markdown section, with provenance when recorded).
 - Teardown (2026-12-10, `ProcessGroupTerminator`): before signalling, snapshots both the worker's process group and any
   descendant PIDs that moved into separate process groups (e.g. Claude background Bash tasks), signalling both on `SIGTERM`
   and verifying process start times before `SIGKILL` to prevent PID-reuse races. Live re-run of `probe-claude-nono.py`

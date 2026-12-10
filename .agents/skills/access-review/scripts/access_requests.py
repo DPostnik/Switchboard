@@ -271,15 +271,88 @@ def collect(args):
                             # Named Keychain items: each one's secret is readable by the project's agents. Names only;
                             # the app state never holds a secret value.
                             **({'keychainItems': [keychain_label(item) for item in p['keychainItems']]} if p.get('keychainItems') else {}),
+                            **({'allowedDomains': p['allowedDomains']} if p.get('allowedDomains') else {}),
                             **({'grantOrigins': {k: format_origin(v) for k, v in p['grantOrigins'].items()}} if p.get('grantOrigins') else {}),
                             **({'sandbox': False} if p.get('commandSandbox') is False else {})}
                 for p in projects.values() if not selected or p['id'] == selected}
+    unused = unused_grants(rows, projects, selected)
     return {'version': 2, 'since': local(since.timestamp()), 'requests': sum(totals.values()), 'records': records,
             'interruptions': sum(g['interruptions'] for g in kept) + sum(g['interruptions'] for g in one_off.values()),
             'legacyRequests': sum(g['legacyRequests'] for g in kept) + sum(g['legacyRequests'] for g in one_off.values()),
             'groups': result, 'oneOff': one_off, 'settings': settings,
+            **({'unusedGrants': unused} if unused else {}),
             **({'unknownValues': dict(unknown)} if unknown else {}),
             **({'warning': 'app sources not found: access-set coverage and value checks skipped'} if catalog is None else {})}
+
+
+def unused_grants(rows, projects, selected):
+    """Per-project extra folders, custom trusted commands and Keychain items with zero observed ledger uses in the window."""
+    used = collections.defaultdict(set)
+    for row in rows:
+        if row['decision'] in ('denied', 'hookDenied', 'unsupportedTool', 'wouldDeny'):
+            continue
+        project_id = row['project']
+        if not project_id or (selected and project_id != selected):
+            continue
+        project = projects.get(project_id)
+        if not project:
+            continue
+        target = (row['target'] or '').strip()
+        if not target:
+            continue
+        capability = row['capability']
+        if capability in PATH_CAPABILITIES and target.startswith('/'):
+            norm = os.path.normpath(target)
+            for root in project.get('extraRoots') or []:
+                path = os.path.normpath(root['path'])
+                if norm == path or norm.startswith(path.rstrip('/') + '/'):
+                    used[project_id].add('folder:' + root['path'])
+        elif capability == 'shell':
+            cmd_heads = [cmd for _, cmd in heads(target)]
+            for prefix in project.get('sandboxCommands') or []:
+                if any(cmd == prefix or cmd.startswith(prefix + ' ') for cmd in cmd_heads):
+                    used[project_id].add('command:' + prefix)
+            for root in project.get('extraRoots') or []:
+                if root['path'] in target or tilde(root['path']) in target:
+                    used[project_id].add('folder:' + root['path'])
+            for item in project.get('keychainItems') or []:
+                service = str(item.get('service', ''))
+                account = str(item.get('account', '') or '')
+                if service and service in target and (not account or account in target):
+                    used[project_id].add('keychain:' + keychain_label(item))
+    result = {}
+    for project in projects.values():
+        if selected and project['id'] != selected:
+            continue
+        origins = project.get('grantOrigins') or {}
+        seen = used[project['id']]
+        entries = []
+        for root in project.get('extraRoots') or []:
+            key = 'folder:' + root['path']
+            if key not in seen:
+                label = tilde(root['path']) + (' (write)' if root.get('writable') else '')
+                entry = {'kind': 'folder', 'grant': label}
+                if key in origins:
+                    entry['origin'] = format_origin(origins[key])
+                entries.append(entry)
+        for prefix in project.get('sandboxCommands') or []:
+            key = 'command:' + prefix
+            if key not in seen:
+                entry = {'kind': 'command', 'grant': prefix}
+                if key in origins:
+                    entry['origin'] = format_origin(origins[key])
+                entries.append(entry)
+        for item in project.get('keychainItems') or []:
+            label = keychain_label(item)
+            key = 'keychain:' + label
+            if key not in seen:
+                entry = {'kind': 'keychain', 'grant': label}
+                if key in origins:
+                    entry['origin'] = format_origin(origins[key])
+                entries.append(entry)
+        if entries:
+            result[project['name']] = entries
+    return result
 
 
 def keychain_label(item):
@@ -377,6 +450,12 @@ def markdown(report):
     if granted:
         lines += ['', "## Keychain items (each one's secret is readable by the project's agents)"]
         lines += [f"- {name}: " + '; '.join(f'`{label}`' for label in items) for name, items in sorted(granted.items())]
+    unused = report.get('unusedGrants') or {}
+    if unused:
+        lines += ['', '## Unused grants in this window (candidates to remove)']
+        for name, items in sorted(unused.items()):
+            rendered = [f"{e['kind']} `{e['grant']}`" + (f" ({e['origin']})" if e.get('origin') else '') for e in items]
+            lines.append(f"- {name}: " + '; '.join(rendered))
     return '\n'.join(lines)
 
 

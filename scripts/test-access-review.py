@@ -163,6 +163,40 @@ class AccessReviewTests(unittest.TestCase):
         self.assertTrue(interrupted)
         self.assertFalse(legacy)
 
+    def test_unused_grants_flag_unseen_folders_commands_and_keychain_items_with_origins(self):
+        extra_project = {
+            'id': 'C3E0C0DE-0000-4000-8000-000000000002', 'name': 'demo', 'path': '/work/demo',
+            'extraRoots': [{'path': '/work/used-dir', 'writable': False}, {'path': '/work/stale-dir', 'writable': True}],
+            'sandboxCommands': ['make build', 'legacy-tool'],
+            'keychainItems': [{'service': 'used-api'}, {'service': 'stale-api', 'account': 'bot'}],
+            'grantOrigins': {
+                'folder:/work/stale-dir': {'addedAt': 786_000_000, 'source': 'proposal', 'reason': 'old migration'},
+                'keychain:stale-api (bot)': {'addedAt': 786_000_000, 'source': 'settings'},
+            },
+        }
+        pid = extra_project['id']
+        rows = [
+            (time.time() - 30, 'C1', pid, 'developer', 'claude-code', 'Read', 'read', '/work/used-dir/readme.md', 'used', 0),
+            (time.time() - 25, 'C1', pid, 'developer', 'claude-code', 'Bash', 'shell', 'make build --release', 'used', 0),
+            (time.time() - 20, 'C1', pid, 'developer', 'claude-code', 'Bash', 'shell', 'security find-generic-password -s used-api -w', 'used', 0),
+            # Denied attempts do not count as usage.
+            (time.time() - 15, 'C1', pid, 'developer', 'claude-code', 'Bash', 'shell', 'legacy-tool --run', 'denied', 0),
+        ]
+        report = self.run_script(rows, projects=[extra_project])
+        unused = report['unusedGrants']['demo']
+        self.assertEqual([(e['kind'], e['grant']) for e in unused], [
+            ('folder', '/work/stale-dir (write)'),
+            ('command', 'legacy-tool'),
+            ('keychain', 'stale-api (bot)'),
+        ])
+        self.assertIn('old migration', unused[0]['origin'])
+        self.assertIn('settings', unused[2]['origin'])
+        md = self.run_script(rows, SCHEMA, '--format', 'md', projects=[extra_project])
+        self.assertIn('## Unused grants in this window (candidates to remove)', md)
+        self.assertIn('folder `/work/stale-dir (write)`', md)
+        self.assertIn('command `legacy-tool`', md)
+        self.assertIn('keychain `stale-api (bot)`', md)
+
     def test_execution_response_and_audit_do_not_invent_user_interruptions(self):
         base = dict(chat='C1', agent='codex', turn='t1', request_id='request-1', audit=0,
                     decision='used', tool='browser_read', run=None)
