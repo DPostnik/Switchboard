@@ -946,7 +946,18 @@ public enum ExternalSandboxPlanner {
         }
         return nil
     }
-    static func gitExecPath(_ git: String) -> String? { absolutePathOutput(git, ["--exec-path"]) }
+    private struct GitExecCacheEntry: Sendable { let modified: Date?; let value: String? }
+    private static let gitExecCache = OSAllocatedUnfairLock<[String: GitExecCacheEntry]>(initialState: [:])
+
+    static func gitExecPath(_ git: String) -> String? {
+        let modified = (try? FileManager.default.attributesOfItem(atPath: git)[.modificationDate]) as? Date
+        if let cached = gitExecCache.withLock({ $0[git] }), cached.modified == modified {
+            return cached.value
+        }
+        let resolved = absolutePathOutput(git, ["--exec-path"])
+        gitExecCache.withLock { $0[git] = GitExecCacheEntry(modified: modified, value: resolved) }
+        return resolved
+    }
     /// The git binary a mediated command runs. `/usr/bin/git` is Apple's `xcrun` shim: inside the mediated sandbox it cannot
     /// read Xcode's `Info.plist` or write its cache, so git never starts (seen live 2026-11-12). The app resolves the real
     /// binary once, outside the boundary; it lies in a toolchain tree the worker already reads.

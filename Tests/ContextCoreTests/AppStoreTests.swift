@@ -377,3 +377,33 @@ private func savedChat(_ store: AppStore, id: String = "chat") async throws -> (
     #expect(await store.usageWriteCount == writes + 1)
     #expect(try await AppStore(file: file).loadUsage()["a"]?.output == 20)
 }
+
+@Test func usageAndArchiveSummaryLoadsUsePrimaryKeyIndexRangeScan() async throws {
+    let file = temporaryStoreFile()
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    let store = AppStore(file: file, flushDelay: .seconds(30), flushInterval: .seconds(30))
+    _ = try await savedChat(store, id: "c1")
+    try await store.saveUsage(threadID: "c1", snapshot: UsageSnapshot(output: 7, measuredAt: Date(timeIntervalSince1970: 7)))
+    await store.flushUsage()
+    var summary = ArchiveSummaryRecord(threadID: "c1", projectID: UUID())
+    summary.status = .ready
+    try await store.saveArchiveSummary(summary)
+    #expect(try await store.loadUsage()["c1"]?.output == 7)
+    #expect(try await store.loadArchiveSummaries()["c1"]?.status == .ready)
+    let plans = try withRawDatabase(file) { db -> [String] in
+        var result: [String] = []
+        for sql in [
+            "EXPLAIN QUERY PLAN SELECT value FROM state WHERE key >= 'archiveSummary:' AND key < 'archiveSummary;'",
+            "EXPLAIN QUERY PLAN SELECT key,value FROM state WHERE key >= 'usage:' AND key < 'usage;'",
+        ] {
+            var statement: OpaquePointer?; defer { sqlite3_finalize(statement) }
+            #expect(sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK)
+            while sqlite3_step(statement) == SQLITE_ROW {
+                if let detail = sqlite3_column_text(statement, 3) { result.append(String(cString: detail)) }
+            }
+        }
+        return result
+    }
+    #expect(plans.count == 2)
+    #expect(plans.allSatisfy { $0.contains("SEARCH state USING") && !$0.contains("SCAN state") })
+}

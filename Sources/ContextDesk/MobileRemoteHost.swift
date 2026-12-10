@@ -241,11 +241,16 @@ import UniformTypeIdentifiers
                 try await client.checkRealtimeSchema()
                 guard let self, self.enabled, !self.sleeping else { throw CancellationError() }
                 self.lastPublished = nil // A new subscription always reconciles current local state.
-                self.attachmentsReady = await client.attachmentSchemaReady()
-                self.filesReady = (try? await client.supportsFiles()) ?? false
-                self.interactionsReady = (try? await client.supportsInteractions()) ?? false
-                self.webReady = (try? await client.supportsWeb()) ?? false
-                self.webImagesReady = (try? await client.supportsWebImages()) ?? false
+                async let attachments = client.attachmentSchemaReady()
+                async let files = (try? await client.supportsFiles()) ?? false
+                async let interactions = (try? await client.supportsInteractions()) ?? false
+                async let web = (try? await client.supportsWeb()) ?? false
+                async let webImages = (try? await client.supportsWebImages()) ?? false
+                self.attachmentsReady = await attachments
+                self.filesReady = await files
+                self.interactionsReady = await interactions
+                self.webReady = await web
+                self.webImagesReady = await webImages
                 // A new subscription uploads web chats in full again and removes what the cloud should no longer hold.
                 self.webPublished = [:]; self.webRejected = []
                 self.webCloud = self.webReady ? Set(try await client.webChats(device: self.device)) : []

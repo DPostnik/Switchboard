@@ -362,7 +362,8 @@ public actor AppStore {
     public func loadArchiveSummaries() throws -> [String: ArchiveSummaryRecord] {
         try withDatabase { db in
             var statement: OpaquePointer?; defer { sqlite3_finalize(statement) }
-            guard sqlite3_prepare_v2(db, "SELECT value FROM state WHERE key LIKE 'archiveSummary:%'", -1, &statement, nil) == SQLITE_OK else {
+            // Binary range scan uses the PRIMARY KEY B-tree instead of full-table scanning transcript blobs (SQLite `LIKE` is case-insensitive).
+            guard sqlite3_prepare_v2(db, "SELECT value FROM state WHERE key >= 'archiveSummary:' AND key < 'archiveSummary;'", -1, &statement, nil) == SQLITE_OK else {
                 throw ClientFailure(L10n.text("Не удалось прочитать итоги", "Could not read summaries"))
             }
             var result: [String: ArchiveSummaryRecord] = [:]
@@ -419,7 +420,7 @@ public actor AppStore {
         flushUsage()
         return try withDatabase { db in
             var s: OpaquePointer?; defer { sqlite3_finalize(s) }
-            guard sqlite3_prepare_v2(db, "SELECT key,value FROM state WHERE key LIKE 'usage:%'", -1, &s, nil) == SQLITE_OK else { throw ClientFailure(L10n.text("Ошибка чтения метрик", "Could not read metrics")) }
+            guard sqlite3_prepare_v2(db, "SELECT key,value FROM state WHERE key >= 'usage:' AND key < 'usage;'", -1, &s, nil) == SQLITE_OK else { throw ClientFailure(L10n.text("Ошибка чтения метрик", "Could not read metrics")) }
             var values: [String: UsageSnapshot] = [:]
             while sqlite3_step(s) == SQLITE_ROW {
                 if let key = sqlite3_column_text(s, 0), let bytes = sqlite3_column_blob(s, 1) {

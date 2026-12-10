@@ -228,15 +228,18 @@ public actor JobStore {
         }
         lock = fd
         do {
-            var value = FileManager.default.fileExists(atPath: file.path) ? try JSONDecoder().decode(JobLedger.self, from: Data(contentsOf: file)) : JobLedger()
+            let existed = FileManager.default.fileExists(atPath: file.path)
+            var value = existed ? try JSONDecoder().decode(JobLedger.self, from: Data(contentsOf: file)) : JobLedger()
             guard value.version == 1 else { throw JobSchedule.invalid }
-            _ = value.migrateCodexSol62()
+            var changed = !existed
+            if value.migrateCodexSol62() { changed = true }
             for index in value.runs.indices where value.runs[index].status.active {
                 value.runs[index].status = .uncertain; value.runs[index].finished = Date()
+                changed = true
                 // The occurrence was consumed before dispatch. Keep the user's schedule
                 // and its next occurrence; recovering this run must not replay it.
             }
-            try commit(value)
+            if changed { try commit(value) } else { ledger = value }
             return value
         } catch { Self.unlock(lock); lock = -1; throw error }
     }

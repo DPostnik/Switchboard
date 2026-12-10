@@ -302,6 +302,12 @@ public struct NativeTranscript: NSViewRepresentable {
         renderedChats.removeAll()
     }
 
+    /// Memory pressure hook (`TranscriptCaches.release`): drops detached rendered chat storage and markdown render caches.
+    public static func releaseMemoryPressureCaches() {
+        chatTranscript?.releaseRenderedChats()
+        chatTranscript?.renderCache.removeAll()
+    }
+
     /// Evicts the least recently shown chats until the kept and the shown text fit the limit.
     private func trimRenderedChats() {
         var total = (transcript.textStorage?.length ?? 0) + historyPendingLength + renderedChats.reduce(0) { $0 + $1.chat.characters }

@@ -23,12 +23,34 @@ extension DeskModel {
         }
     }
 
+    /// Cheap fingerprint of chat metadata and ready summaries so 15 s idle ticks skip allocating `chatSearchInfos()`.
+    private func chatSearchFingerprint() -> Int {
+        var hasher = Hasher()
+        hasher.combine(state.projects.count)
+        for project in state.projects {
+            hasher.combine(project.id); hasher.combine(project.name); hasher.combine(project.path)
+        }
+        hasher.combine(state.chats.count)
+        for chat in state.chats where !chat.isScheduledRecord && chat.chatSearch != true {
+            hasher.combine(chat.id); hasher.combine(chat.projectID); hasher.combine(chat.title)
+            hasher.combine(chat.isArchived); hasher.combine(chat.updated.timeIntervalSinceReferenceDate)
+            hasher.combine(chat.nativeSession)
+            if let record = archiveSummaries[chat.id], record.status == .ready {
+                hasher.combine(record.parts.count)
+                hasher.combine(record.parts.last?.sourceDigest)
+            }
+        }
+        return hasher.finalize()
+    }
+
     /// Brings the index up to date in the background; a run already in progress is left alone, and nothing runs while
     /// the chats still match the last completed run (the scheduler calls this every 15 s).
     func refreshChatSearchIndex() {
         guard chatIndexTask == nil else { return }
+        let fingerprint = chatSearchFingerprint()
+        if chatIndexedInfos != nil, chatIndexedFingerprint == fingerprint { return }
         let infos = chatSearchInfos()
-        guard infos != chatIndexedInfos else { return }
+        guard infos != chatIndexedInfos else { chatIndexedFingerprint = fingerprint; return }
         let index = chatSearchIndex, store = store
         chatIndexTask = Task.detached(priority: .utility) { [weak self] in
             var completed = false
@@ -53,7 +75,11 @@ extension DeskModel {
                 AppLog.lifecycle.error("Chat index update failed: \(error.localizedDescription, privacy: .public)")
             }
             // A failed or cancelled run leaves no memo, so the next tick tries again.
-            await MainActor.run { self?.chatIndexTask = nil; self?.chatIndexedInfos = completed ? infos : nil }
+            await MainActor.run {
+                self?.chatIndexTask = nil
+                self?.chatIndexedInfos = completed ? infos : nil
+                self?.chatIndexedFingerprint = completed ? fingerprint : nil
+            }
         }
     }
 

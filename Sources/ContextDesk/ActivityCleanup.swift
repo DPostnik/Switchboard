@@ -24,12 +24,13 @@ extension DeskModel {
     /// would otherwise decode every archived session on every start. Codex keeps its history in its own thread store,
     /// which the app never rewrites.
     func activityReductionTargets(_ id: String) -> (transcript: Bool, session: AgentSessionReference?) {
-        guard let chat = state.chats.first(where: { $0.id == id }), chat.isArchived, !isBusy(threadID: id), !isSending(threadID: id),
+        guard let chat = chat(id), chat.isArchived, !isBusy(threadID: id), !isSending(threadID: id),
               !isChangingChat(id), !isSummarizingArchiveChat(id) else { return (false, nil) }
         let summaryInProgress = supportsSummaries(chat)
             && [.queued, .reading, .generating].contains(archiveSummaries[id]?.status ?? .stale)
         let connection = chat.nativeSession?.connection
-        let session = traits(connection).contains(.adapterHistory) && !summaryInProgress && agentState(connection).connected && chat.historyReduced != true
+        let hasClient = connection.flatMap { client($0) } != nil
+        let session = hasClient && traits(connection).contains(.adapterHistory) && !summaryInProgress && agentState(connection).connected && chat.historyReduced != true
             ? chat.nativeSession : nil
         return (true, session)
     }

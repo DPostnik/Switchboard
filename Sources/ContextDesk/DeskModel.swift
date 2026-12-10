@@ -277,6 +277,7 @@ private struct ChatRunState: Equatable {
     var chatIndexTask: Task<Void, Never>?
     /// The chats as the last completed index run saw them; an unchanged list skips the run.
     var chatIndexedInfos: [ChatSearchIndex.ChatInfo]?
+    var chatIndexedFingerprint: Int?
     var titleTasks: [String: Task<Void, Never>] = [:]
     private var titleRunners: [String: AgentGenerationRunner] = [:]
     private var manuallyNamedChatIDs: Set<String> = []
@@ -331,6 +332,14 @@ private struct ChatRunState: Equatable {
             recentOpenTranscripts.removeAll()
             recentOpenTranscriptOrder.removeAll()
         }
+    }
+
+    /// Memory pressure hook: clears warm transcript, remote, web, and chat-directory history caches rebuilt on demand.
+    func releaseMemoryCaches(keeping kept: String? = nil) {
+        releaseOpenTranscriptCache(keeping: kept)
+        remoteHistoryCache.removeAll()
+        webHistoryCache.removeAll()
+        directoryHistoryCache.removeAll()
     }
 
     private func rememberOpenTranscript(chatID id: String, items: [TranscriptItem], notice: String?, completeness: AgentTranscriptSnapshot.Completeness?) {
@@ -1893,6 +1902,9 @@ private struct ChatRunState: Equatable {
         chatDrafts.removeValue(forKey: id)
         loadedThreads.remove(id)
         invalidateCachedTranscript(id)
+        remoteHistoryCache.removeValue(forKey: id)
+        webHistoryCache.removeValue(forKey: id)
+        directoryHistoryCache.removeValue(forKey: id)
         runs.removeValue(forKey: id)
         activity.setStatus(nil, for: id)
         let notificationIDs = notifiedTurns.filter { $0.hasPrefix(id + ":") }.map { "turn:" + $0 }
@@ -2484,8 +2496,11 @@ private struct ChatRunState: Equatable {
     func refreshChatDirectory(now: Date = Date()) async {
         let file = chatDirectoryFile
         guard state.chats.contains(where: { $0.chatDirectoryAccess == true && !$0.isArchived }) else {
+            directoryHistoryCache.removeAll()
             try? FileManager.default.removeItem(at: file); return
         }
+        let activeIDs = Set(state.chats.lazy.filter { !$0.isArchived && !$0.isScheduledRecord }.map(\.id))
+        directoryHistoryCache = directoryHistoryCache.filter { activeIDs.contains($0.key) }
         let attention = Dictionary(attentionChats.map { ($0.chat.id, $0.attention) }, uniquingKeysWith: { first, _ in first })
         var entries: [ChatDirectory.Entry] = []
         for chat in state.chats where !chat.isArchived && !chat.isScheduledRecord {
