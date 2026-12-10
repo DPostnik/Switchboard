@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Lower idle CPU and main-thread overhead: project folder existence checks are cached off the main thread instead of hitting the filesystem on every sidebar render, settings proposal polling runs off the main thread with adaptive idle intervals, browser activity monitoring skips work when the browser is disabled or idle, and managed Chrome / agent server monitors slow down or pause when idle.
+
 - Instant switching between recently opened chats: warm chats render on the first frame without a loading-spinner flash, unchanged idle chats skip redundant engine history reads, snapshot encoding in `openChat` runs off the main thread, rapid chat clicks cancel stale history reads, and post-connect history backfill yields to interactive opens.
 
 - Faster message sending and lower background CPU: Switchboard now talks to the My Chrome coordinator directly over its local Unix socket instead of spawning `/usr/bin/python3` on every send and every 6-second tab poll, and takes the pre-turn git checkpoint concurrently with session setup.

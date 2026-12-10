@@ -632,6 +632,12 @@ private struct ChatRunState: Equatable {
             if !signed.isEmpty { AppLog.browser.notice("Signed \(signed.count, privacy: .public) existing cookie-import permission files") }
         } catch { AppLog.browser.error("Could not sign cookie-import permission files: \(error.localizedDescription, privacy: .public)") }
         Task { [capabilityLedger] in try? await capabilityLedger.sweep() }
+        refreshProjectFolderCache()
+        if Bundle.main.bundleURL.pathExtension == "app" {
+            NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshProjectFolderCache() }
+            }
+        }
         watchSettingsProposals()
         photoCleanupTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -1151,10 +1157,45 @@ private struct ChatRunState: Equatable {
         persist()
         selectProject(id)
     }
+    /// Cached folder-existence results so `SidebarSnapshot` does not run synchronous `FileManager.fileExists`
+    /// for every project on every `@Published` write. Refreshed off `@MainActor` at boot and on app activation.
+    private var projectFolderCache: [String: (missing: Bool, checkedAt: ContinuousClock.Instant)] = [:]
+    private static let projectFolderCacheTTL: Duration = .seconds(10)
+
     /// The project's folder is gone, for example after it was renamed or moved.
     func projectFolderMissing(_ project: Project) -> Bool {
+        let now = ContinuousClock.now
+        if let cached = projectFolderCache[project.path], cached.checkedAt.duration(to: now) < Self.projectFolderCacheTTL {
+            return cached.missing
+        }
         var directory: ObjCBool = false
-        return !FileManager.default.fileExists(atPath: project.path, isDirectory: &directory) || !directory.boolValue
+        let missing = !FileManager.default.fileExists(atPath: project.path, isDirectory: &directory) || !directory.boolValue
+        projectFolderCache[project.path] = (missing, now)
+        return missing
+    }
+
+    /// Re-checks project folders off `@MainActor` and publishes only if any folder's missing state changed.
+    func refreshProjectFolderCache() {
+        let paths = state.projects.map(\.path)
+        guard !paths.isEmpty else { projectFolderCache.removeAll(); return }
+        Task { [weak self] in
+            let results = await Task.detached(priority: .utility) { () -> [String: Bool] in
+                var map: [String: Bool] = [:]
+                for path in paths {
+                    var directory: ObjCBool = false
+                    map[path] = !FileManager.default.fileExists(atPath: path, isDirectory: &directory) || !directory.boolValue
+                }
+                return map
+            }.value
+            guard let self else { return }
+            let now = ContinuousClock.now
+            var changed = false
+            for (path, missing) in results {
+                if self.projectFolderCache[path]?.missing != missing { changed = true }
+                self.projectFolderCache[path] = (missing, now)
+            }
+            if changed { self.objectWillChange.send() }
+        }
     }
     func chooseMovedProjectFolder(_ id: UUID) {
         guard let project = project(id) else { return }
@@ -1184,6 +1225,8 @@ private struct ChatRunState: Equatable {
         do { try BrowserProfileStore().moveProject(from: project.path, to: directory) }
         catch { failed.append(L10n.text("профили браузера", "browser profiles")) }
         guard let result = state.relocateProject(id, to: directory) else { return }
+        projectFolderCache.removeValue(forKey: project.path)
+        projectFolderCache.removeValue(forKey: directory)
         var target = id
         if case .merged(let into) = result {
             target = into
@@ -1968,13 +2011,26 @@ private struct ChatRunState: Equatable {
         }
     }
     func selectAccessMode(_ mode: AccessMode?) { selectRole(mode?.legacyRoleID) }
-    /// Polls the proposal folder; a listing every two seconds costs next to nothing.
+    /// Polls the proposal folder off `@MainActor`: every 2 s while any chat is working or proposals are open,
+    /// every 10 s while idle and active, and paused while the app is inactive with no running chats.
     private func watchSettingsProposals() {
         Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                self.refreshSettingsProposals()
-                try? await Task.sleep(for: .seconds(2))
+                let activeWork = self.anyBusy || !self.settingsProposals.isEmpty
+                if activeWork || NSApplication.shared.isActive || !self.settingsProposalsLoaded {
+                    let snapshot = self.state
+                    let directory = self.settingsProposalDirectory
+                    let (current, unusableAuthors) = await Task.detached(priority: .utility) { () -> ([SettingsProposalReview], [(author: String, outcome: SettingsProposalOutcome)]) in
+                        var unusable: [(author: String, outcome: SettingsProposalOutcome)] = []
+                        let loaded = SettingsProposalInbox.load(state: snapshot, directory: directory) { unusable.append(($0, $1)) }
+                        return (loaded, unusable)
+                    }.value
+                    guard !Task.isCancelled else { return }
+                    self.applySettingsProposals(current, unusableAuthors: unusableAuthors)
+                }
+                let delay: Duration = (self.anyBusy || !self.settingsProposals.isEmpty) ? .seconds(2) : .seconds(10)
+                try? await Task.sleep(for: delay)
             }
         }
     }
@@ -1983,6 +2039,9 @@ private struct ChatRunState: Equatable {
     func refreshSettingsProposals() {
         var unusableAuthors: [(author: String, outcome: SettingsProposalOutcome)] = []
         let current = SettingsProposalInbox.load(state: state, directory: settingsProposalDirectory) { unusableAuthors.append(($0, $1)) }
+        applySettingsProposals(current, unusableAuthors: unusableAuthors)
+    }
+    private func applySettingsProposals(_ current: [SettingsProposalReview], unusableAuthors: [(author: String, outcome: SettingsProposalOutcome)]) {
         for item in unusableAuthors { reportUnusableSettingsProposal(author: item.author, outcome: item.outcome) }
         remoteSettingsProposals.refresh(current, state: state, boundaryNotes: proposalBoundaryNotes)
         let announce = settingsProposalsLoaded

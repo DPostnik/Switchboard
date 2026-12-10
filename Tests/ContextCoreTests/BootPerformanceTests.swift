@@ -203,3 +203,30 @@ private actor SlowBootAgent: AgentIntegration {
     #expect(model.readyForRestart)
     await model.shutdown()
 }
+
+@Test @MainActor func projectFolderMissingCachesAndRefreshesOffMainActor() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let folder = root.appendingPathComponent("proj", isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let store = AppStore(file: root.appendingPathComponent("metadata.sqlite"))
+    let project = Project(path: folder.path)
+    let model = DeskModel(store: store, pluginDirectory: root.appendingPathComponent("plugins"), summaryHome: root.appendingPathComponent("codex"))
+    model.state.projects = [project]
+
+    // First lookup populates cache (folder exists).
+    #expect(!model.projectFolderMissing(project))
+
+    // Removing the folder on disk does not re-stat synchronously on every sidebar render while cached.
+    try FileManager.default.removeItem(at: folder)
+    #expect(!model.projectFolderMissing(project))
+
+    // Background refresh updates the cache cleanly.
+    model.refreshProjectFolderCache()
+    for _ in 0..<100 where !model.projectFolderMissing(project) {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(model.projectFolderMissing(project))
+    await model.shutdown()
+}

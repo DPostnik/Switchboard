@@ -148,7 +148,9 @@ import ContextTranscript
 
     func watch() async {
         while !Task.isCancelled {
-            await refresh()
+            if NSApplication.shared.isActive || presentedChatID != nil || !tabsByChat.isEmpty {
+                await refresh()
+            }
             try? await Task.sleep(for: .seconds(presentedChatID == nil ? 6 : 2))
         }
     }

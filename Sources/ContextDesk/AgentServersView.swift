@@ -11,16 +11,18 @@ import ContextTranscript
     @Published private(set) var stopping: Set<String> = []
     private var watchers = 0
     private var loop: Task<Void, Never>?
-    private let interval: Duration = .seconds(3)
+    private let activeInterval: Duration = .seconds(3)
+    private let idleInterval: Duration = .seconds(10)
 
     /// Keeps the scan running while the calling view's task lives.
     func watch() async {
         watchers += 1
         if loop == nil {
-            loop = Task { [weak self, interval] in
+            loop = Task { [weak self, activeInterval, idleInterval] in
                 while !Task.isCancelled {
                     await self?.refresh()
-                    try? await Task.sleep(for: interval)
+                    let delay = (self?.servers.isEmpty ?? true) ? idleInterval : activeInterval
+                    try? await Task.sleep(for: delay)
                 }
             }
         }

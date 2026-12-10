@@ -4,17 +4,26 @@ import ContextCore
 
 extension DeskModel {
     /// Polls which chats have a live browser so the sidebar and the Browsers menu can name its owner.
-    /// Every 10 s: the catalog decode is cached by the store and each binding costs one stat.
+    /// Every 10 s: skips all work when the browser is disabled or the app is inactive with no running browsers,
+    /// and hashes session keys only when at least one browser process is actually running.
     func startBrowserActivityMonitor() {
         Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                let keys = Dictionary(state.chats.compactMap { chat in chat.nativeSession.map { (BrowserProfileStore.key($0), chat.id) } },
-                                      uniquingKeysWith: { first, _ in first })
-                let running = state.browserEnabled == true
-                    ? await Task.detached { BrowserProfileStore().runningBrowsers() }.value : [:]
-                let chats = Dictionary(running.compactMap { key, pid in keys[key].map { ($0, pid) } }, uniquingKeysWith: { first, _ in first })
-                if chats != runningBrowserChats { runningBrowserChats = chats }
+                if state.browserEnabled != true {
+                    if !runningBrowserChats.isEmpty { runningBrowserChats = [:] }
+                } else if NSApplication.shared.isActive || !runningBrowserChats.isEmpty {
+                    let running = await Task.detached(priority: .utility) { BrowserProfileStore().runningBrowsers() }.value
+                    let chats: [String: Int32]
+                    if running.isEmpty {
+                        chats = [:]
+                    } else {
+                        let keys = Dictionary(state.chats.compactMap { chat in chat.nativeSession.map { (BrowserProfileStore.key($0), chat.id) } },
+                                              uniquingKeysWith: { first, _ in first })
+                        chats = Dictionary(running.compactMap { key, pid in keys[key].map { ($0, pid) } }, uniquingKeysWith: { first, _ in first })
+                    }
+                    if chats != runningBrowserChats { runningBrowserChats = chats }
+                }
                 do { try await Task.sleep(for: .seconds(10)) } catch { return }
             }
         }
