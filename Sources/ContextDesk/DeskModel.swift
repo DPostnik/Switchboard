@@ -307,6 +307,48 @@ private struct ChatRunState: Equatable {
     var shuttingDown = false
     private var historyRefreshTasks: [String: Task<Void, Never>] = [:]
     private var historyEventRevisions: [String: Int] = [:]
+    /// Chat ID -> `historyEventRevisions[id]` at the last complete engine history sync in this connection epoch.
+    private var syncedHistoryRevisions: [String: Int] = [:]
+    /// Active engine history fetch for the currently opened chat; cancelled immediately on chat switch.
+    private var openChatHistoryTask: Task<Void, Never>?
+    /// Small main-actor MRU of recently opened transcripts so warm chat switches render on the first frame with no spinner flash.
+    private struct WarmTranscript {
+        let items: [TranscriptItem]
+        let notice: String?
+        let completeness: AgentTranscriptSnapshot.Completeness?
+    }
+    private var recentOpenTranscripts: [String: WarmTranscript] = [:]
+    private var recentOpenTranscriptOrder: [String] = []
+    private static let recentOpenTranscriptLimit = 4
+    /// Launch delay before post-connect history backfill starts, so it does not compete with interactive opens.
+    var backfillLaunchDelay: Duration = .seconds(5)
+
+    func releaseOpenTranscriptCache(keeping kept: String? = nil) {
+        if let kept, let entry = recentOpenTranscripts[kept] {
+            recentOpenTranscripts = [kept: entry]
+            recentOpenTranscriptOrder = [kept]
+        } else {
+            recentOpenTranscripts.removeAll()
+            recentOpenTranscriptOrder.removeAll()
+        }
+    }
+
+    private func rememberOpenTranscript(chatID id: String, items: [TranscriptItem], notice: String?, completeness: AgentTranscriptSnapshot.Completeness?) {
+        guard !items.isEmpty else { return }
+        recentOpenTranscripts[id] = WarmTranscript(items: items, notice: notice, completeness: completeness)
+        recentOpenTranscriptOrder.removeAll { $0 == id }
+        recentOpenTranscriptOrder.append(id)
+        while recentOpenTranscriptOrder.count > Self.recentOpenTranscriptLimit {
+            let evicted = recentOpenTranscriptOrder.removeFirst()
+            recentOpenTranscripts.removeValue(forKey: evicted)
+        }
+    }
+
+    private func invalidateCachedTranscript(_ id: String) {
+        recentOpenTranscripts.removeValue(forKey: id)
+        recentOpenTranscriptOrder.removeAll { $0 == id }
+        syncedHistoryRevisions.removeValue(forKey: id)
+    }
     @Published var pending: [PendingAction] = []
     /// Chats that asked for the pending restart; mirrored from AppRestartController for the sidebar.
     @Published var restartWaitingChatIDs: [String] = []
@@ -821,9 +863,15 @@ private struct ChatRunState: Equatable {
             }
             if shared { clearConnectionError() }
             await refreshAccount(id)
-            // Reading every history takes seconds with many long chats; it must not hold up launch.
+            // Reading every history takes seconds with many long chats; it must not hold up launch or compete with initial opens.
             let chats = state.chats.filter { $0.nativeSession?.connection == id }
-            slot.historyBackfillTask = Task { [weak self] in await self?.backfillHistory(chats) }
+            let delay = backfillLaunchDelay
+            slot.historyBackfillTask = Task { [weak self] in
+                if delay > .zero {
+                    do { try await Task.sleep(for: delay) } catch { return }
+                }
+                await self?.backfillHistory(chats)
+            }
             if traits.contains(.optimizerPlugins) { monitorPlugins(host: id) }
         } catch {
             if let failure = error as? AgentOperationFailure, case .unverifiedEngineVersion = failure.rejection {
@@ -1190,6 +1238,11 @@ private struct ChatRunState: Equatable {
         newChat()
     }
     func newChat() {
+        openChatHistoryTask?.cancel(); openChatHistoryTask = nil
+        if let previous = chatID, !loadingChat, !items.isEmpty {
+            let completeness: AgentTranscriptSnapshot.Completeness? = syncedHistoryRevisions[previous] == historyEventRevisions[previous, default: 0] ? .complete : nil
+            rememberOpenTranscript(chatID: previous, items: items, notice: localHistoryNotice, completeness: completeness)
+        }
         showingArchive = false
         selectionGeneration = UUID(); chatID = nil; items = []; localHistoryNotice = nil
         composer.text = projectID.flatMap { newChatDrafts[$0] } ?? ""
@@ -1223,6 +1276,11 @@ private struct ChatRunState: Equatable {
     func openChat(_ chat: Chat, freshSession: Bool = false) async {
         guard !isChangingChat(chat.id), state.chats.contains(where: { $0.id == chat.id }) else { return }
         Perf.begin("chat.open", id: chat.id); let perfLoad = Perf.span("chat.load", id: chat.id); defer { perfLoad.end() }
+        openChatHistoryTask?.cancel(); openChatHistoryTask = nil
+        if let previous = chatID, previous != chat.id, !loadingChat, !items.isEmpty {
+            let prevCompleteness: AgentTranscriptSnapshot.Completeness? = syncedHistoryRevisions[previous] == historyEventRevisions[previous, default: 0] ? .complete : nil
+            rememberOpenTranscript(chatID: previous, items: items, notice: localHistoryNotice, completeness: prevCompleteness)
+        }
         transcript.cancelPending()
         showingArchive = isArchived(chat.id)
         archiveViewingChat = showingArchive
@@ -1230,53 +1288,90 @@ private struct ChatRunState: Equatable {
         composer.text = chatDrafts[chat.id] ?? ""
         let generation = UUID(); selectionGeneration = generation
         defer { if selectionGeneration == generation { loadingChat = false } }
-        loadingChat = true; items = []; localHistoryNotice = nil
+        var savedCompleteness: AgentTranscriptSnapshot.Completeness?
+        if !freshSession, let warm = recentOpenTranscripts[chat.id] {
+            loadingChat = false
+            items = warm.items
+            localHistoryNotice = warm.notice
+            savedCompleteness = warm.completeness
+        } else {
+            loadingChat = true; items = []; localHistoryNotice = nil
+        }
         if !chat.isArchived, let connection = chat.nativeSession?.connection,
            !traits(connection).contains(.connectsAtLaunch), isRegistered(connection),
            agentState(connection).installed, !agentState(connection).connected, !agentState(connection).connecting {
             Task { await connect(connection) }
         }
         if freshSession { return }
-        do {
-            let saved = try await store.loadTranscript(conversationID: chat.id)
-            guard selectionGeneration == generation else { return }
-            items = saved.map(LocalHistory.items) ?? []
-            localHistoryNotice = LocalHistory.notice(saved)
-            if saved != nil { loadingChat = false }
-        } catch {
-            if selectionGeneration == generation { self.error = error.localizedDescription }
+        if recentOpenTranscripts[chat.id] == nil {
+            do {
+                let saved = try await store.loadTranscript(conversationID: chat.id)
+                guard selectionGeneration == generation else { return }
+                let loadedItems = saved.map(LocalHistory.items) ?? []
+                items = loadedItems
+                localHistoryNotice = LocalHistory.notice(saved)
+                savedCompleteness = saved?.completeness
+                if saved != nil {
+                    loadingChat = false
+                    rememberOpenTranscript(chatID: chat.id, items: loadedItems, notice: localHistoryNotice, completeness: savedCompleteness)
+                }
+            } catch {
+                if selectionGeneration == generation { self.error = error.localizedDescription }
+            }
         }
         guard selectionGeneration == generation else { return }
         // A scheduled-run record has no engine session; local history is its complete source.
         if chat.isScheduledRecord { localHistoryNotice = nil; return }
-        do {
-            let eventRevision = historyEventRevisions[chat.id, default: 0]
-            let capturedAt = Date()
-            // Engine histories have no plans; the stored transcript shown so far keeps each turn's latest one.
-            let turns = AgentPlan.carry(from: items, into: try await clientForChat(chat.id).history(sessionForChat(chat.id)))
-            guard selectionGeneration == generation else { return }
-            let timings = try await store.loadTimings(threadID: chat.id)
-            guard selectionGeneration == generation else { return }
-            guard historyEventRevisions[chat.id, default: 0] == eventRevision else { return }
-            var loaded = turns.flatMap { turn in
-                var entries = turn.items
-                for index in entries.indices { entries[index].turnID = turn.id }
-                ResponseTiming.apply(turn.timing(fallback: timings[turn.id ?? ""]), to: &entries)
-                return entries
+        let eventRevision = historyEventRevisions[chat.id, default: 0]
+        if !isBusy(threadID: chat.id), runs[chat.id]?.sending != true, chatConnected(chat.id),
+           savedCompleteness == .complete, syncedHistoryRevisions[chat.id] == eventRevision {
+            localHistoryNotice = nil
+            return
+        }
+        let refreshTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let capturedAt = Date()
+                let session = try self.sessionForChat(chat.id)
+                let history = try await self.clientForChat(chat.id).history(session)
+                guard !Task.isCancelled, self.selectionGeneration == generation else { return }
+                // Engine histories have no plans; the stored transcript shown so far keeps each turn's latest one.
+                let turns = AgentPlan.carry(from: self.items, into: history)
+                let timings = try await self.store.loadTimings(threadID: chat.id)
+                guard !Task.isCancelled, self.selectionGeneration == generation else { return }
+                guard self.historyEventRevisions[chat.id, default: 0] == eventRevision else { return }
+                var loaded = turns.flatMap { turn in
+                    var entries = turn.items
+                    for index in entries.indices { entries[index].turnID = turn.id }
+                    ResponseTiming.apply(turn.timing(fallback: timings[turn.id ?? ""]), to: &entries)
+                    return entries
+                }
+                // Codex history has no compaction sizes; the stored transcript shown so far has them.
+                ContextCompaction.carry(from: self.items, into: &loaded)
+                if loaded != self.items { self.items = loaded }
+                let conversation = ConversationID(chat.id)
+                let snapshot = try await Task.detached(priority: .utility) {
+                    try LocalHistory.snapshot(conversation: conversation, source: session, turns: turns, timings: timings, capturedAt: capturedAt)
+                }.value
+                guard !Task.isCancelled, self.selectionGeneration == generation else { return }
+                try await self.store.saveTranscript(snapshot)
+                guard !Task.isCancelled, self.selectionGeneration == generation else { return }
+                let notice = snapshot.completeness == .complete ? nil : LocalHistory.notice(snapshot)
+                self.localHistoryNotice = notice
+                self.rememberOpenTranscript(chatID: chat.id, items: self.items, notice: notice, completeness: snapshot.completeness)
+                if snapshot.completeness == .complete { self.syncedHistoryRevisions[chat.id] = eventRevision }
+                if let completion = self.state.chats.first(where: { $0.id == chat.id })?.unreadCompletionID,
+                   let turn = turns.first(where: { "turn:" + chat.id + ":" + ($0.id ?? "") == completion }) {
+                    self.unreadResponseItems[chat.id] = turn.items.last(where: { $0.kind == "assistant" })?.id
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                if !Task.isCancelled, self.selectionGeneration == generation { self.error = error.localizedDescription }
             }
-            // Codex history has no compaction sizes; the stored transcript shown so far has them.
-            ContextCompaction.carry(from: items, into: &loaded)
-            items = loaded
-            let snapshot = try LocalHistory.snapshot(conversation: ConversationID(chat.id),
-                source: sessionForChat(chat.id), turns: turns, timings: timings, capturedAt: capturedAt)
-            try await store.saveTranscript(snapshot)
-            guard selectionGeneration == generation else { return }
-            localHistoryNotice = snapshot.completeness == .complete ? nil : LocalHistory.notice(snapshot)
-            if let completion = state.chats.first(where: { $0.id == chat.id })?.unreadCompletionID,
-               let turn = turns.first(where: { "turn:" + chat.id + ":" + ($0.id ?? "") == completion }) {
-                unreadResponseItems[chat.id] = turn.items.last(where: { $0.kind == "assistant" })?.id
-            }
-        } catch { if selectionGeneration == generation { self.error = error.localizedDescription } }
+        }
+        openChatHistoryTask = refreshTask
+        await refreshTask.value
         if selectionGeneration == generation { loadingChat = false }
     }
 
@@ -1290,6 +1385,11 @@ private struct ChatRunState: Equatable {
             guard !chat.isScheduledRecord, !chat.isArchived, chatConnected(chat.id) else { continue }
             guard chatIsAvailable(chat.id), !isBusy(threadID: chat.id),
                   state.chats.contains(where: { $0.id == chat.id }), !isChangingChat(chat.id) else { continue }
+            let eventRevision = historyEventRevisions[chat.id, default: 0]
+            if syncedHistoryRevisions[chat.id] == eventRevision { continue }
+            // Yield briefly while an interactive chat open is in progress so backfill does not contend on the agent actor.
+            if loadingChat { try? await Task.sleep(for: .milliseconds(150)) }
+            guard !Task.isCancelled else { return }
             do {
                 let capturedAt = Date()
                 let session = try sessionForChat(chat.id)
@@ -1305,6 +1405,9 @@ private struct ChatRunState: Equatable {
                     try LocalHistory.snapshot(conversation: conversation, source: session, turns: turns, timings: timings, capturedAt: capturedAt)
                 }.value
                 try await store.saveTranscript(snapshot)
+                if snapshot.completeness == .complete, historyEventRevisions[chat.id, default: 0] == eventRevision {
+                    syncedHistoryRevisions[chat.id] = eventRevision
+                }
             } catch {
                 // Keep the last readable revision; opening the chat exposes any read error.
             }
@@ -1739,6 +1842,7 @@ private struct ChatRunState: Equatable {
         archiveSummaries.removeValue(forKey: id)
         chatDrafts.removeValue(forKey: id)
         loadedThreads.remove(id)
+        invalidateCachedTranscript(id)
         runs.removeValue(forKey: id)
         activity.setStatus(nil, for: id)
         let notificationIDs = notifiedTurns.filter { $0.hasPrefix(id + ":") }.map { "turn:" + $0 }
@@ -3511,6 +3615,7 @@ private struct ChatRunState: Equatable {
         step("mobile remote"); await mobileRemote.disable()
         for slot in slots.values { slot.historyBackfillTask?.cancel() }
         activityCleanupTask?.cancel()
+        openChatHistoryTask?.cancel(); openChatHistoryTask = nil
         for task in historyRefreshTasks.values { task.cancel() }
         step("chat titles (\(titleTasks.count))")
         for id in Array(titleTasks.keys) { await cancelChatTitle(id) }
@@ -3557,6 +3662,7 @@ private struct ChatRunState: Equatable {
             revokedReviewArguments[id] = nil
             runs[id] = nil
             loadedThreads.remove(id)
+            invalidateCachedTranscript(id)
         }
         activity.clearRuns(ids)
     }
@@ -3676,7 +3782,8 @@ private struct ChatRunState: Equatable {
             slots[id]?.historyBackfillTask?.cancel()
             if traits.contains(.sharedEngine) {
                 // Every chat of the engine lost its turn: running scheduled runs end as uncertain and nothing is resent.
-                for task in historyRefreshTasks.values { task.cancel() }
+                openChatHistoryTask?.cancel(); openChatHistoryTask = nil
+        for task in historyRefreshTasks.values { task.cancel() }
                 agentStates[id]?.descriptor = nil; agentStates[id]?.models = []
                 agentStates[id]?.connected = false
                 if let engine = profile(id)?.engine {
@@ -3789,7 +3896,10 @@ private struct ChatRunState: Equatable {
             refreshDockBadge()
             if completion.hasError { error = completion.error ?? L10n.text("Задача завершилась с ошибкой", "The task failed") }
         case .item(let item):
-            if let thread { historyEventRevisions[thread, default: 0] += 1 }
+            if let thread {
+                historyEventRevisions[thread, default: 0] += 1
+                invalidateCachedTranscript(thread)
+            }
             if let thread, item.kind == "assistant", !item.text.isEmpty { latestAnswers[thread] = item.text }
             if let thread, let source = event.session {
                 do { try await store.recordTranscriptItem(item, conversationID: thread, source: source) }
@@ -3799,7 +3909,10 @@ private struct ChatRunState: Equatable {
             flushDeltas()
             TranscriptItem.merge(item, into: &items)
         case .delta(let turn, let id, let text):
-            if let thread { historyEventRevisions[thread, default: 0] += 1 }
+            if let thread {
+                historyEventRevisions[thread, default: 0] += 1
+                invalidateCachedTranscript(thread)
+            }
             guard thread == chatID else { return }
             transcript.enqueue(id: id, text: text, turn: turn) { $0.agentName = name }
         case .status(let turn, let text):

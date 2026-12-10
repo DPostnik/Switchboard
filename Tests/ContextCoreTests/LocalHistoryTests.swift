@@ -154,3 +154,59 @@ import ContextCore
     #expect(await store.transcriptRevision(conversationID: chat.id) == revision + 1)
     #expect(await model.remoteSnapshot(projects: projects).chats.first?.messages.map(\.text) == ["Hello", "Answer"])
 }
+
+@Test @MainActor func reopeningUnchangedIdleChatSkipsRedundantEngineHistoryAndResyncsAfterEvent() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let executable = root.appendingPathComponent("engine.py")
+    try Data(#"""
+    #!\#(fixturePython)
+    import json,sys
+    calls=[]
+    for line in sys.stdin:
+        m=json.loads(line)
+        if 'id' not in m: continue
+        method=m['method']; p=m.get('params',{}); result={}
+        if method=='test/calls': result=calls
+        else: calls.append(method)
+        if method=='initialize': result={'userAgent':'codex/0.158.0-alpha.2.1 fixture'}
+        if method=='thread/read': result={'thread':{'id':p['threadId'],'turns':[{'id':'t','status':'completed','items':[{'id':'a','type':'agentMessage','text':'Synced answer'}]}]}}
+        print(json.dumps({'id':m['id'],'result':result}),flush=True)
+    """#.utf8).write(to: executable)
+    try installFixtureExecutable(at: executable)
+    let wire = CodexConnection()
+    let integration = CodexIntegration(client: CodexClient(transport: wire))
+    let store = AppStore(file: root.appendingPathComponent("metadata.sqlite"))
+    let model = DeskModel(connection: integration, store: store, summaryResources: nil)
+    _ = try await model.connection.start(.init(executable: executable, home: root))
+    model.connected = true
+    let project = Project(path: root.path)
+    let chat = Chat(id: "warm", projectID: project.id, title: "Warm", model: "fixture")
+    model.state.projects = [project]; model.state.chats = [chat]
+    try await store.save(model.state)
+
+    // First open reads engine history once.
+    await model.openChat(chat)
+    #expect(model.items.map(\.text) == ["Synced answer"])
+    #expect(model.localHistoryNotice == nil)
+    var reads = try await wire.request("test/calls").array.compactMap(\.string).filter { $0 == "thread/read" }
+    #expect(reads.count == 1)
+
+    // Switching away and back to the unchanged idle chat reuses the warm cache and skips engine history.
+    model.newChat()
+    await model.openChat(chat)
+    #expect(model.items.map(\.text) == ["Synced answer"])
+    #expect(!model.loadingChat)
+    reads = try await wire.request("test/calls").array.compactMap(\.string).filter { $0 == "thread/read" }
+    #expect(reads.count == 1)
+
+    // Receiving a new event invalidates the sync mark, so the next open refreshes from the engine.
+    let source = try #require(chat.nativeSession)
+    await model.receive(.init(session: source, payload: .item(.init(id: "b", kind: "assistant", text: "New item"))))
+    model.newChat()
+    await model.openChat(chat)
+    reads = try await wire.request("test/calls").array.compactMap(\.string).filter { $0 == "thread/read" }
+    #expect(reads.count == 2)
+    await model.connection.stop()
+}

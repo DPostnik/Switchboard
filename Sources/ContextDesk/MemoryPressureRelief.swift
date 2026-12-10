@@ -24,6 +24,7 @@ import ContextTranscript
                 guard let model else { return }
                 AppLog.lifecycle.notice("Memory pressure (\(level, privacy: .public)): releasing caches")
                 TranscriptCaches.release()
+                model.releaseOpenTranscriptCache(keeping: model.chatID)
                 let store = model.store, kept = model.chatID
                 Task.detached(priority: .utility) {
                     await store.releaseCachedTranscripts(keeping: kept)
