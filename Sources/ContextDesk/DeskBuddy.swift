@@ -253,7 +253,8 @@ final class DeskBuddyView: NSView {
             }
             eyes.forEach { $0.add(Self.blink(every: 5.3), forKey: "blink") }
         case .happy:
-            if !still { motion.add(Self.loop("transform.translation.y", values: [0, -s * 0.05, 0], duration: 1.05), forKey: "hop") }
+            // One-shot `celebrate()` marks completion; an unread finished turn stays calm instead of hopping forever.
+            break
         }
     }
 

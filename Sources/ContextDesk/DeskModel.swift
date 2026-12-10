@@ -1160,12 +1160,19 @@ private struct ChatRunState: Equatable {
     /// Cached folder-existence results so `SidebarSnapshot` does not run synchronous `FileManager.fileExists`
     /// for every project on every `@Published` write. Refreshed off `@MainActor` at boot and on app activation.
     private var projectFolderCache: [String: (missing: Bool, checkedAt: ContinuousClock.Instant)] = [:]
+    private var projectFolderRefreshScheduledAt: ContinuousClock.Instant?
     private static let projectFolderCacheTTL: Duration = .seconds(10)
 
     /// The project's folder is gone, for example after it was renamed or moved.
     func projectFolderMissing(_ project: Project) -> Bool {
         let now = ContinuousClock.now
-        if let cached = projectFolderCache[project.path], cached.checkedAt.duration(to: now) < Self.projectFolderCacheTTL {
+        if let cached = projectFolderCache[project.path] {
+            // Stale entries trigger an off-main-actor refresh instead of running synchronous `fileExists` inside SwiftUI `body`.
+            if cached.checkedAt.duration(to: now) >= Self.projectFolderCacheTTL,
+               projectFolderRefreshScheduledAt.map({ $0.duration(to: now) >= Self.projectFolderCacheTTL }) ?? true {
+                projectFolderRefreshScheduledAt = now
+                refreshProjectFolderCache()
+            }
             return cached.missing
         }
         var directory: ObjCBool = false
@@ -2019,20 +2026,24 @@ private struct ChatRunState: Equatable {
                 guard let self else { return }
                 let activeWork = self.anyBusy || !self.settingsProposals.isEmpty
                 if activeWork || NSApplication.shared.isActive || !self.settingsProposalsLoaded {
-                    let snapshot = self.state
-                    let directory = self.settingsProposalDirectory
-                    let (current, unusableAuthors) = await Task.detached(priority: .utility) { () -> ([SettingsProposalReview], [(author: String, outcome: SettingsProposalOutcome)]) in
-                        var unusable: [(author: String, outcome: SettingsProposalOutcome)] = []
-                        let loaded = SettingsProposalInbox.load(state: snapshot, directory: directory) { unusable.append(($0, $1)) }
-                        return (loaded, unusable)
-                    }.value
+                    await self.refreshSettingsProposalsAsync()
                     guard !Task.isCancelled else { return }
-                    self.applySettingsProposals(current, unusableAuthors: unusableAuthors)
                 }
                 let delay: Duration = (self.anyBusy || !self.settingsProposals.isEmpty) ? .seconds(2) : .seconds(10)
                 try? await Task.sleep(for: delay)
             }
         }
+    }
+    /// Off-main-actor inbox scan used by both the background watcher and `remoteSnapshot`.
+    func refreshSettingsProposalsAsync() async {
+        let snapshot = state
+        let directory = settingsProposalDirectory
+        let (current, unusableAuthors) = await Task.detached(priority: .utility) { () -> ([SettingsProposalReview], [(author: String, outcome: SettingsProposalOutcome)]) in
+            var unusable: [(author: String, outcome: SettingsProposalOutcome)] = []
+            let loaded = SettingsProposalInbox.load(state: snapshot, directory: directory) { unusable.append(($0, $1)) }
+            return (loaded, unusable)
+        }.value
+        applySettingsProposals(current, unusableAuthors: unusableAuthors)
     }
     /// Re-derives the pending proposals from the inbox files. Cards and markers come only from the files, so a restart shows
     /// the same requests again and sends nothing by itself; a request that appears while the app runs is announced once.
@@ -3211,7 +3222,7 @@ private struct ChatRunState: Equatable {
     /// Shared by every `remoteSnapshot` call: the publication runs on every model change, once per running chat.
     static let remoteTimestampFormatter = ISO8601DateFormatter()
     func remoteSnapshot(projects: Set<String>) async -> RemoteSnapshot {
-        refreshSettingsProposals()
+        await refreshSettingsProposalsAsync()
         let selected = state.projects.filter { projects.contains($0.id.uuidString) }
         var chats: [RemoteChat] = []
         var projectApprovals: [String: [RemoteApproval]] = [:]
@@ -3953,8 +3964,10 @@ private struct ChatRunState: Equatable {
                              status: completion.status, hasError: completion.hasError)
             if let thread { refreshHistoryAfterTurn(thread) }
             let resolved = pending.filter { $0.threadID == thread && $0.interaction.turn == turnID }
-            pending.removeAll { action in resolved.contains { $0.id == action.id } }
-            removeActionNotices(resolved)
+            if !resolved.isEmpty {
+                pending.removeAll { action in resolved.contains { $0.id == action.id } }
+                removeActionNotices(resolved)
+            }
             refreshDockBadge()
             if completion.hasError { error = completion.error ?? L10n.text("Задача завершилась с ошибкой", "The task failed") }
         case .item(let item):

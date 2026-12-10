@@ -5,6 +5,9 @@ import ContextCore
 /// High-frequency text changes are observed only by the transcript and remote publisher.
 @MainActor final class TranscriptPresentation: ObservableObject {
     @Published private(set) var items: [TranscriptItem] = []
+    /// Incremented whenever any item before the active tail (last user message) may have changed; streaming deltas
+    /// that only append to the active turn keep this stable so `NativeTranscript` can skip O(N) prefix comparisons.
+    private(set) var prefixVersion: Int = 0
     private var hasRemoteReceipts = false
     private var displayInbox: URL?
     private var receiptText: [String: String] = [:]
@@ -42,6 +45,7 @@ import ContextCore
 
     func replace(_ value: [TranscriptItem]) {
         guard items != value else { return }
+        prefixVersion &+= 1
         hasRemoteReceipts = value.contains { $0.kind == "user" && $0.text.contains("/remote-inbox/") }
         items = value
     }
@@ -70,10 +74,13 @@ import ContextCore
     func flush() {
         task?.cancel(); task = nil
         guard !order.isEmpty else { return }
+        let split = items.lastIndex { $0.kind == "user" } ?? 0
         var next = items
+        var touchedPrefix = false
         for id in order {
             guard let delta = pending[id] else { continue }
-            if let index = next.firstIndex(where: { $0.id == id }) {
+            if let index = next.lastIndex(where: { $0.id == id }) {
+                if index < split { touchedPrefix = true }
                 next[index].text += delta.text
                 next[index].turnID = delta.turn
                 delta.decorate(&next[index])
@@ -84,7 +91,8 @@ import ContextCore
             }
         }
         pending.removeAll(keepingCapacity: true); order.removeAll(keepingCapacity: true)
-        replace(next)
+        if touchedPrefix { prefixVersion &+= 1 }
+        items = next
     }
 
     /// Invalidates delayed publication when the selected conversation changes.

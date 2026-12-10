@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Lower UI, GPU and streaming CPU overhead (Stage 6): capped the active-turn loading dot at 24 fps instead of 120 Hz ProMotion, removed the permanent 4 Hz idle history timer in long chats, stopped background pointer tracking and infinite unread hopping in the notch island, eliminated O(N) full-history scans on every 75 ms streaming tick via `prefixVersion`, removed duplicate image regex/stat work per composer keystroke, detached the root window/settings wrappers from full `DeskModel` publishes, and kept `projectFolderMissing` / `remoteSnapshot` off the main thread.
+
 - Lower Mac memory, idle CPU and battery load (Stage 5): idle per-chat Codex and Antigravity/ACP workers are now evicted after 8 minutes or past a 4-worker cap (and stopped on archive/delete or memory pressure, matching Claude's tightened 4-worker / 8-minute pool); background Python helpers (`BrowserRuntime`, `UserChromeRuntime`, `SandboxRuntime` relay/host) use event-driven blocking/`kqueue` instead of 1–17 Hz polling loops and My Chrome's coordinator stops when idle on app quit; "Keep Mac awake" pauses automatically on battery power and resumes on external power; `ProcessSweeper` skips extra syscalls and copies for unrelated macOS processes.
 
 - `inspect_chat` now reads Antigravity transcripts from Switchboard's isolated Antigravity profile and falls back to Switchboard's saved transcript snapshot when an agent's own transcript file is unavailable (such as Gemini CLI or pre-isolation ACP chats), so chats on Claude, Codex and Antigravity can inspect Antigravity/ACP history.

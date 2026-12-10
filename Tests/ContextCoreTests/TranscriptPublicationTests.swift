@@ -106,3 +106,24 @@ import Testing
         #expect(!L10n.text("Загрузка", "Loading", language: language).isEmpty)
     }
 }
+
+@Test @MainActor func transcriptPresentationKeepsPrefixVersionStableOnTailStreamingDeltas() {
+    let presentation = TranscriptPresentation(interval: .milliseconds(5))
+    presentation.replace([
+        TranscriptItem(id: "u1", kind: "user", text: "First"),
+        TranscriptItem(id: "a1", kind: "assistant", text: "Reply"),
+        TranscriptItem(id: "u2", kind: "user", text: "Second"),
+    ])
+    let baseline = presentation.prefixVersion
+    presentation.enqueue(id: "a2", text: "Hello", turn: "t2")
+    presentation.flush()
+    #expect(presentation.prefixVersion == baseline)
+    presentation.enqueue(id: "a2", text: " world", turn: "t2")
+    presentation.flush()
+    #expect(presentation.prefixVersion == baseline)
+    #expect(presentation.items.last?.text == "Hello world")
+    // Editing an item before the last user message bumps `prefixVersion`.
+    presentation.enqueue(id: "a1", text: "!", turn: "t1")
+    presentation.flush()
+    #expect(presentation.prefixVersion != baseline)
+}

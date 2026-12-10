@@ -20,12 +20,15 @@ public struct NativeTranscript: NSViewRepresentable {
     /// The next chat is loading: the view keeps what it shows (covered by the loading state) and its kept chats, and
     /// takes the chat once its items arrive, so a recent chat comes back without rendering. Empty items are covered too.
     let isLoading: Bool
+    /// Monotonic version of rows before the active tail; unchanged on streaming deltas so updates skip O(N) prefix scans.
+    let prefixVersion: Int?
     /// Read while the parent renders, so a zoom change updates the view.
     let zoom = InterfaceZoom.shared.scale
     public init(items: [TranscriptItem], conversationID: String?, followOutput: Bool, isWorking: Bool = false, workingStatus: String? = nil,
                 workingSince: Date? = nil, unreadCompletionID: String? = nil, unreadResponseItemID: String? = nil, projectPath: String? = nil,
-                isLoading: Bool = false, onOpenFile: ((URL, Int?) -> Void)? = nil, onReadToEnd: ((String, String) -> Void)? = nil) {
+                isLoading: Bool = false, prefixVersion: Int? = nil, onOpenFile: ((URL, Int?) -> Void)? = nil, onReadToEnd: ((String, String) -> Void)? = nil) {
         self.isLoading = isLoading
+        self.prefixVersion = prefixVersion
         self.unreadCompletionID = unreadCompletionID; self.onReadToEnd = onReadToEnd; self.projectPath = projectPath
         self.onOpenFile = onOpenFile
         self.unreadResponseItemID = unreadResponseItemID
@@ -56,7 +59,7 @@ public struct NativeTranscript: NSViewRepresentable {
         guard !view.isCovered else { return }
         view.update(items: items, conversationID: conversationID, followOutput: followOutput,
                     isWorking: isWorking, workingStatus: workingStatus, workingSince: workingSince, unreadCompletionID: unreadCompletionID,
-                    unreadResponseItemID: unreadResponseItemID, projectPath: projectPath)
+                    unreadResponseItemID: unreadResponseItemID, projectPath: projectPath, prefixVersion: prefixVersion)
     }
 }
 
@@ -91,6 +94,7 @@ public struct NativeTranscript: NSViewRepresentable {
     fileprivate struct GroupingMemo {
         var conversationID: String?
         var isWorking: Bool
+        var prefixVersion: Int?
         /// The items grouped, and the index of their last user message, where the last request starts.
         var raw: [TranscriptItem]
         var split: Int
@@ -100,6 +104,8 @@ public struct NativeTranscript: NSViewRepresentable {
         var items: [TranscriptItem]
         var groups: [String: [TranscriptItem]]
     }
+    private var lastPrefixVersion: Int?
+    private var lastTailStart: Int = 0
     private(set) var copyFeedback: (id: String, succeeded: Bool, block: Int?)?
     /// Collapsible code, `<details>` and source lists the user opened, keyed by item and block.
     private(set) var expandedBlocks: Set<String> = []
@@ -399,14 +405,16 @@ public struct NativeTranscript: NSViewRepresentable {
     }
 
     public func update(items: [TranscriptItem], conversationID: String?, followOutput: Bool, isWorking: Bool = false, workingStatus: String? = nil,
-                       workingSince: Date? = nil, unreadCompletionID: String? = nil, unreadResponseItemID: String? = nil, projectPath: String? = nil) {
+                       workingSince: Date? = nil, unreadCompletionID: String? = nil, unreadResponseItemID: String? = nil, projectPath: String? = nil,
+                       prefixVersion: Int? = nil) {
         if deferWhileClicking("update", { [weak self] in
             self?.update(items: items, conversationID: conversationID, followOutput: followOutput, isWorking: isWorking, workingStatus: workingStatus,
                          workingSince: workingSince, unreadCompletionID: unreadCompletionID, unreadResponseItemID: unreadResponseItemID,
-                         projectPath: projectPath)
+                         projectPath: projectPath, prefixVersion: prefixVersion)
         }) { return }
         let perfSpan = Perf.span("transcript.update", id: "\(items.count) items"); defer { perfSpan.end() }
         let switched = self.conversationID != conversationID
+        if switched { lastPrefixVersion = nil; lastTailStart = 0 }
         // A chat shown recently comes back with its rendered text and state.
         let reused = switched && switchRenderedChat(to: conversationID, isWorking: isWorking)
         let rendersBefore = renderCount
@@ -417,7 +425,8 @@ public struct NativeTranscript: NSViewRepresentable {
         self.unreadResponseItemID = unreadResponseItemID
         self.unreadCompletionID = unreadCompletionID
         let workingStatus = isWorking ? Self.currentActivity(items).map { headline(of: $0) } ?? workingStatus : workingStatus
-        var items = isDocument ? items : groupedItems(items, conversationID: conversationID, isWorking: isWorking)
+        var items = isDocument ? items : groupedItems(items, conversationID: conversationID, isWorking: isWorking, prefixVersion: prefixVersion)
+        let tailStart = isDocument ? 0 : (groupingMemo?.head.count ?? 0)
         streamingItemID = isWorking && !isDocument ? items.last?.id : nil
         if isWorking {
             items.append(Self.workingRow(status: workingStatus, since: workingSince))
@@ -449,14 +458,22 @@ public struct NativeTranscript: NSViewRepresentable {
                 items = Array(items[historyBacklog.count...])
             } else { restart = true }
         }
-        if restart { clearHistoryBacklog() }
+        if restart { clearHistoryBacklog(); lastPrefixVersion = nil; lastTailStart = 0 }
+        // When `prefixVersion` is stable and nothing above `tailStart` changed, skip scanning historical rows.
+        let prefixUnchanged = !restart && !switched && !projectChanged && !finished && historyBacklog.isEmpty
+            && prefixVersion != nil && lastPrefixVersion == prefixVersion && lastTailStart == tailStart
+            && tailStart <= previous.count && tailStart <= items.count
+        let commonBase = prefixUnchanged ? tailStart : 0
         // From the end first: a streaming delta changes the last rows.
-        let changed = restart || items.count != previous.count || items.last != previous.last || items != previous
+        let changed = restart || items.count != previous.count || items.last != previous.last
+            || (prefixUnchanged ? items[commonBase...] != previous[commonBase...] : items != previous)
         guard switched || finished || projectChanged || changed else {
+            lastPrefixVersion = prefixVersion; lastTailStart = tailStart
             if resumeFollowing { scrollToEnd() }
             scheduleReadCheck()
             return
         }
+        lastPrefixVersion = prefixVersion; lastTailStart = tailStart
         // A switch saved the previous chat's place before its text went away (`switchRenderedChat`).
         let savedPosition = switched ? nil : pendingPosition ?? capturePosition()
         if let id = self.conversationID, let savedPosition { positions.values[id] = savedPosition }
@@ -470,7 +487,7 @@ public struct NativeTranscript: NSViewRepresentable {
         let stretched = liveScrolling && contentView.bounds.maxY > oldBottom + 0.5
         // A finished turn changes the items it affects (copy control, compaction state, the working row), so the
         // prefix is computed as usual; only the rows that were open and now close are re-rendered above it.
-        var common = 0
+        var common = commonBase
         if !restart {
             while common < min(previous.count, items.count), previous[common] == items[common] { common += 1 }
         }
@@ -663,8 +680,11 @@ public struct NativeTranscript: NSViewRepresentable {
             }
             if cheap { insertPending(historyPending.count) }
         }
-        // All rendered, waiting for the reader to come near the top: only the viewport needs checking now and then.
-        scheduleHistoryChunk(after: historyPendingStart == 0 && !historyPending.isEmpty ? 0.25 : 0.005)
+        // Once all backlog rows are rendered, pause completely until `viewportChanged()` brings the reader near the top
+        // (zero idle main-thread timer wakeups).
+        if historyPendingStart > 0 || (nearTop && !historyPending.isEmpty) {
+            scheduleHistoryChunk(after: 0.005)
+        }
     }
 
     /// Moves the newest `count` rendered parts into the text.
@@ -956,6 +976,10 @@ public struct NativeTranscript: NSViewRepresentable {
         if !changingLayout {
             lastScrolled = ProcessInfo.processInfo.systemUptime
             refreshHover()
+            if historyPendingStart == 0 && !historyPending.isEmpty
+                && contentView.bounds.minY < 2 * max(contentView.bounds.height, 1) {
+                scheduleHistoryChunk(after: 0.005)
+            }
         }
         workingIndicator.refreshAnimation()
         logJumpAfterRestore()
@@ -1236,20 +1260,22 @@ public struct NativeTranscript: NSViewRepresentable {
     /// last user message are reused while they are unchanged and only the last request is regrouped: a streaming delta,
     /// a new tool call or a status flip in the running turn costs as much as that turn, not the whole chat. Any change
     /// before it (a late changes card on an earlier answer, an older call's status) regroups everything.
-    private func groupedItems(_ items: [TranscriptItem], conversationID: String?, isWorking: Bool) -> [TranscriptItem] {
+    private func groupedItems(_ items: [TranscriptItem], conversationID: String?, isWorking: Bool, prefixVersion: Int? = nil) -> [TranscriptItem] {
         let split = items.lastIndex { $0.kind == "user" } ?? 0
         if let memo = groupingMemo, memo.conversationID == conversationID {
+            let prefixStable = prefixVersion != nil && memo.prefixVersion == prefixVersion && memo.split == split && memo.raw.count >= split
             // Compared from the end first: a streaming delta differs in the last item.
-            if memo.isWorking == isWorking, memo.raw.count == items.count, memo.raw.last == items.last, memo.raw == items {
+            if memo.isWorking == isWorking, memo.raw.count == items.count, memo.raw.last == items.last,
+               (prefixStable ? memo.raw[split...] == items[split...] : memo.raw == items) {
                 actionGroups = memo.groups
                 return memo.items
             }
-            if memo.split == split, memo.raw.count >= split, memo.raw[..<split] == items[..<split] {
+            if memo.split == split, memo.raw.count >= split, (prefixStable || memo.raw[..<split] == items[..<split]) {
                 let tail = Self.groupActivities(Array(items[split...]), isWorking: isWorking)
                 var groups = memo.headGroups
                 for (id, members) in tail.groups { groups[id] = members }
                 let grouped = memo.head + tail.items
-                groupingMemo = GroupingMemo(conversationID: conversationID, isWorking: isWorking, raw: items, split: split,
+                groupingMemo = GroupingMemo(conversationID: conversationID, isWorking: isWorking, prefixVersion: prefixVersion, raw: items, split: split,
                                             head: memo.head, headGroups: memo.headGroups, items: grouped, groups: groups)
                 actionGroups = groups
                 return grouped
@@ -1260,7 +1286,7 @@ public struct NativeTranscript: NSViewRepresentable {
         var groups = head.groups
         for (id, members) in tail.groups { groups[id] = members }
         let grouped = head.items + tail.items
-        groupingMemo = GroupingMemo(conversationID: conversationID, isWorking: isWorking, raw: items, split: split,
+        groupingMemo = GroupingMemo(conversationID: conversationID, isWorking: isWorking, prefixVersion: prefixVersion, raw: items, split: split,
                                     head: head.items, headGroups: head.groups, items: grouped, groups: groups)
         actionGroups = groups
         return grouped

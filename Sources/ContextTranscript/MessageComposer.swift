@@ -45,8 +45,9 @@ import SwiftUI
         text = result as String
     }
     /// The editor reports what the user typed; nothing publishes unless `hasText` or `hasMessage` flips.
-    public func editorChanged(_ text: String) { apply(text, fromEditor: true) }
-    private func apply(_ text: String, fromEditor: Bool) {
+    /// Passing `detectedImages` reuses the scan already done by `ComposerTextView.refreshImages()`.
+    public func editorChanged(_ text: String, detectedImages: [URL]? = nil) { apply(text, fromEditor: true, detectedImages: detectedImages) }
+    private func apply(_ text: String, fromEditor: Bool, detectedImages: [URL]? = nil) {
         if text != storage {
             storage = text
             if !fromEditor { revision &+= 1 }
@@ -54,7 +55,7 @@ import SwiftUI
             if hasText != nonEmpty { hasText = nonEmpty }
             let message = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             if hasMessage != message { hasMessage = message }
-            let found = Self.images(in: text)
+            let found = detectedImages ?? Self.images(in: text)
             if images != found { images = found }
         }
         onChange?(text)
@@ -155,9 +156,15 @@ public struct MessageComposer: NSViewRepresentable {
         init(_ parent: MessageComposer) { self.parent = parent }
         public func textDidChange(_ notification: Notification) {
             guard let editor = notification.object as? NSTextView else { return }
-            (editor as? ComposerTextView)?.refreshImages()
-            (editor as? ComposerTextView)?.editing = false
-            parent.state.editorChanged(editor.string)
+            let detected: [URL]?
+            if let composer = editor as? ComposerTextView {
+                composer.refreshImages()
+                composer.editing = false
+                detected = composer.images.distinctURLs
+            } else {
+                detected = nil
+            }
+            parent.state.editorChanged(editor.string, detectedImages: detected)
             parent.completion?.editorChanged(editor)
         }
         public func textViewDidChangeSelection(_ notification: Notification) {

@@ -67,6 +67,8 @@ public struct ChatLoadingIndicator: NSViewRepresentable {
             group.animations = [scale, opacity]; group.duration = 0.8
             group.autoreverses = true; group.repeatCount = .infinity
             group.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            // Capped at 24 fps so ProMotion displays do not composite the window at 120 Hz for entire turns.
+            group.preferredFrameRateRange = CAFrameRateRange(minimum: 8, maximum: 30, preferred: 24)
             dot.add(group, forKey: "working")
         } else { dot.removeAnimation(forKey: "working") }
     }

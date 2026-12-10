@@ -20,6 +20,8 @@ extension NSAttributedString.Key {
     static let labelFont = NSFont.systemFont(ofSize: 11.5, weight: .medium)
 
     private(set) var ranges: [(range: NSRange, url: URL)] = []
+    /// Distinct standardized image URLs in text order, derived alongside `ranges` so `ComposerState` does not rescan.
+    private(set) var distinctURLs: [URL] = []
     /// Each image's number: its place among the distinct images in text order, as in the bar above the composer.
     private(set) var numbers: [URL: Int] = [:]
     var isFile: (String) -> Bool = { ChatFiles.cachedIsFile($0) }
@@ -41,7 +43,15 @@ extension NSAttributedString.Key {
         else { return false }
         ranges = found
         numbers = [:]
-        for (_, url) in found where numbers[url.standardizedFileURL] == nil { numbers[url.standardizedFileURL] = numbers.count + 1 }
+        var unique: [URL] = []
+        for (_, url) in found {
+            let standardized = url.standardizedFileURL
+            if numbers[standardized] == nil {
+                numbers[standardized] = numbers.count + 1
+                unique.append(standardized)
+            }
+        }
+        distinctURLs = unique
         let all = NSRange(location: 0, length: storage.length)
         storage.beginEditing()
         storage.removeAttribute(.composerImage, range: all)

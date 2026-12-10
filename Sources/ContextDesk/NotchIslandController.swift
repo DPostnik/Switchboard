@@ -271,9 +271,12 @@ import ContextCore
     private func trackMouse() {
         guard screen != nil else { return }
         let mouse = NSEvent.mouseLocation
+        let nearTop = mouse.y >= panel.frame.maxY - panel.frame.height - 20
+        // Fast path when the island is hidden and the pointer is away from the top strip: no geometry work or click-through toggle.
+        if state.mode == .hidden && !hovering && !pinnedOpen && !nearTop { return }
         // Quantized so ordinary pointer motion redraws the buddy only when its gaze really moves.
-        // A hidden island has no visible buddy, so its gaze waits for the next move after it shows.
-        if state.mode != .hidden {
+        // Skip gaze tracking while the user works in another app away from the notch to avoid background wakeups.
+        if state.mode != .hidden && (NSApp.isActive || nearTop) {
             let gaze = (max(-1, min(1, (mouse.x - panel.frame.midX) / 320)) * 8).rounded() / 8
             if state.look.x != gaze { state.look.x = gaze }
         }

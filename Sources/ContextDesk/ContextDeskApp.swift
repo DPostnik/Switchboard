@@ -139,7 +139,7 @@ struct ContextDeskApp: App {
 
     var body: some Scene {
         Window("Switchboard", id: "main") {
-            MainWindowContent(model: model, delegate: delegate)
+            MainWindowContent(model: model, menu: model.menu, delegate: delegate)
         }
         .defaultSize(width: 1120, height: 760)
         .commands {
@@ -174,18 +174,19 @@ struct ContextDeskApp: App {
             }
         }
         Settings {
-            SettingsContent(model: model, keepAwake: delegate.keepAwake)
+            SettingsContent(model: model, menu: model.menu, keepAwake: delegate.keepAwake)
         }
     }
 }
 
-/// The main window's root; observes the model so the loading screen gives way to the desk.
+/// The main window's root; observes `AppMenuState` (not the full `DeskModel`) so only boot readiness redraws it.
 private struct MainWindowContent: View {
-    @ObservedObject var model: DeskModel
+    let model: DeskModel
+    @ObservedObject var menu: AppMenuState
     let delegate: AppDelegate
     var body: some View {
         Group {
-            if model.isBootstrapping {
+            if !menu.ready {
                 StartupLoadingView()
             } else {
                 DeskView(model: model)
@@ -225,11 +226,12 @@ private struct MainWindowContent: View {
 }
 
 private struct SettingsContent: View {
-    @ObservedObject var model: DeskModel
+    let model: DeskModel
+    @ObservedObject var menu: AppMenuState
     let keepAwake: KeepAwake
     var body: some View {
         Group {
-            if model.isBootstrapping { StartupLoadingView() }
+            if !menu.ready { StartupLoadingView() }
             else { SettingsView(model: model, keepAwake: keepAwake) }
         }.buttonStyle(PointerButtonStyle(base: .automatic))
             .tint(DeskPalette.accent)

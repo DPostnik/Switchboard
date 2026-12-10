@@ -801,12 +801,23 @@ final class TableBox: NSObject {
     }
 
     private static let images = NSCache<NSString, NSImage>()
+    /// Short TTL cache of file modification times so `drawChip` and streaming renders do not stat the same path on every frame.
+    private static var imageModCache: [String: (modified: TimeInterval, checkedAt: ContinuousClock.Instant)] = [:]
+    private static let imageModTTL: Duration = .seconds(2)
     /// Memory pressure (`TranscriptCaches.release`).
-    static func releaseImages() { images.removeAllObjects() }
+    static func releaseImages() { images.removeAllObjects(); imageModCache.removeAll() }
 
     static func image(at url: URL) -> NSImage? {
         let path = url.path
-        let modified = (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        let now = ContinuousClock.now
+        let modified: TimeInterval
+        if let entry = imageModCache[path], entry.checkedAt.duration(to: now) < imageModTTL {
+            modified = entry.modified
+        } else {
+            modified = (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+            if imageModCache.count > 256 { imageModCache.removeAll(keepingCapacity: true) }
+            imageModCache[path] = (modified, now)
+        }
         let key = "\(path)#\(modified)" as NSString
         if let cached = images.object(forKey: key) { return cached }
         guard ["png", "jpg", "jpeg", "gif", "heic", "tiff", "tif", "bmp", "webp", "pdf"].contains(url.pathExtension.lowercased()),
