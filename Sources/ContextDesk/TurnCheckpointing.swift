@@ -146,13 +146,6 @@ private let checkpointLog = Logger(subsystem: AppLog.subsystem, category: "check
     private var runningChatIDs: Set<String> { Set(state.chats.lazy.map(\.id).filter { self.isBusy(threadID: $0) }) }
 
     /// Called right before a message goes to the engine; waits briefly for the start checkpoint.
-    func prepareTurnCheckpoint(chatID: String, projectPath: String) async {
-        if mobileRemote.attachmentsEnabled, let chat = chat(chatID), mobileRemote.projects.contains(chat.projectID.uuidString) {
-            await RemoteSlideArchive.shared.begin(chat: chatID, path: projectPath)
-        }
-        await turnCheckpoints.prepareStart(chatID: chatID, projectPath: projectPath)
-    }
-
     func noteTurnStarted(chatID: String, turnID: String) {
         guard let path = workingDirectory(forChat: chatID) else { return }
         Task { await RemoteSlideArchive.shared.started(chat: chatID, path: path) }

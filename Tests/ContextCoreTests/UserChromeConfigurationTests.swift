@@ -187,3 +187,90 @@ import Testing
     // Coordinate clicks, zoom, focused typing, form values, waits and frames (extension revision 2).
     #expect(["triple_click", "x,y", "clip", "set_value", "waitSeconds", "frameId", "cmd+a"].allSatisfy { UserChromeConfiguration.instructions.contains($0) })
 }
+
+@Test func userChromeControlDirectSocketRoundtripAndIdleRevoke() async throws {
+    let repoRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let serverSource = repoRoot.appendingPathComponent("UserChromeRuntime/server.py")
+    guard FileManager.default.fileExists(atPath: serverSource.path) else {
+        Issue.record("Missing UserChromeRuntime/server.py"); return
+    }
+    // Short path under /tmp so AF_UNIX sun_path stays well under macOS's 104-byte limit.
+    let root = URL(fileURLWithPath: "/tmp/sb-uc-\(UUID().uuidString.prefix(8))", isDirectory: true)
+    let projectDir = root.appendingPathComponent("proj", isDirectory: true)
+    let runtimeDir = root.appendingPathComponent("runtime", isDirectory: true)
+    try FileManager.default.createDirectory(at: runtimeDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    try FileManager.default.createDirectory(at: projectDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    try FileManager.default.copyItem(at: serverSource, to: runtimeDir.appendingPathComponent("server.py"))
+    let token = UUID().uuidString + UUID().uuidString
+    let tokenURL = root.appendingPathComponent("control-token")
+    try Data(token.utf8).write(to: tokenURL, options: .atomic)
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tokenURL.path)
+
+    let profileID = UUID().uuidString
+    let initialState: [String: Any] = [
+        "enabled": false,
+        "selectedProfileId": profileID,
+        "profiles": [profileID: ["name": "Work", "pairedAt": 1.0, "pairingSecret": "secret-token-value-1234567890"]],
+        "grants": [:],
+        "leases": [:]
+    ]
+    let stateData = try JSONSerialization.data(withJSONObject: initialState)
+    try stateData.write(to: root.appendingPathComponent("state.json"), options: .atomic)
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: root.appendingPathComponent("state.json").path)
+
+    let control = UserChromeControl(root: root)
+    let socketPath = root.appendingPathComponent("coordinator.sock").path
+
+    // 1. Revoking a chat with no coordinator and no persisted grant is a no-op and does not start the daemon.
+    try await control.revoke(chat: "chat-never-granted")
+    #expect(!FileManager.default.fileExists(atPath: socketPath))
+
+    // 2. Starting via status() and toggling enabled + issuing grant over direct AF_UNIX socket.
+    let initial = try await control.status()
+    #expect(!initial.enabled)
+    #expect(FileManager.default.fileExists(atPath: socketPath))
+
+    try await control.setEnabled(true)
+    let enabledStatus = try await control.status()
+    #expect(enabledStatus.enabled)
+
+    let grant = try await control.grant(chat: "chat-1", projectRoot: projectDir.path, allowed: true)
+    let issued = try #require(grant)
+    #expect(issued.chatID == "chat-1" && issued.profileID == profileID)
+    #expect(FileManager.default.fileExists(atPath: issued.capabilityFile.path))
+
+    // 3. Repeated managedTabs() calls over direct socket are sub-second (no python3 spawns).
+    let started = ContinuousClock.now
+    for _ in 0..<10 {
+        let tabs = try await control.managedTabs()
+        #expect(tabs.isEmpty)
+    }
+    let elapsed = started.duration(to: .now)
+    #expect(elapsed < .seconds(1))
+
+    // 4. Error codes map cleanly to localized ClientFailure.
+    do {
+        try await control.selectProfile("unpaired-profile-id")
+        Issue.record("Expected profile_not_paired failure")
+    } catch let error as ClientFailure {
+        #expect(error.message == L10n.text("Сначала свяжи выбранный профиль.", "Pair the selected profile first."))
+    }
+
+    // 5. Revoke clears the grant; shut down the test coordinator cleanly.
+    try await control.revoke(chat: "chat-1")
+    let afterRevoke = try JSONSerialization.jsonObject(with: Data(contentsOf: root.appendingPathComponent("state.json"))) as? [String: Any]
+    let grantsDict = afterRevoke?["grants"] as? [String: Any]
+    #expect(grantsDict?["chat-1"] == nil)
+
+    // Shut down the test coordinator process cleanly via shutdown-if-idle using the same direct socket.
+    let shutdown = Process()
+    shutdown.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+    shutdown.arguments = ["-B", runtimeDir.appendingPathComponent("server.py").path, "shutdown-if-idle",
+                          "--state-dir", root.path, "--control-token-file", tokenURL.path]
+    shutdown.standardInput = FileHandle.nullDevice; shutdown.standardOutput = FileHandle.nullDevice; shutdown.standardError = FileHandle.nullDevice
+    try? shutdown.run()
+    shutdown.waitUntilExit()
+}

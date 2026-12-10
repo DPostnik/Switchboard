@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Faster message sending and lower background CPU: Switchboard now talks to the My Chrome coordinator directly over its local Unix socket instead of spawning `/usr/bin/python3` on every send and every 6-second tab poll, and takes the pre-turn git checkpoint concurrently with session setup.
+
 - Faster app launch: the window opens as soon as local state is loaded (~1.2 s instead of ~15 s) while agents connect concurrently in the background, archive summary recovery writes only changed records in one batch, Claude no longer runs `auth status` twice at connect, limits refresh asynchronously, and non-launch agents no longer connect at startup for archived-only chats.
 
 - Stopping a running Antigravity or Gemini CLI (ACP) turn and using "Interrupt and send" on a queued message now cancel the active turn instead of failing with an unknown-request error.

@@ -2491,6 +2491,8 @@ private struct ChatRunState: Equatable {
                          handoffPermissions: AgentPermissionProfile? = nil) async {
         var cleanupFence: String?
         var reviewChat: String?
+        var checkpointTask: Task<Void, Never>?
+        var checkpointChatID: String?
         defer {
             if let thread = cleanupFence {
                 runs[thread, default: ChatRunState()].sending = false
@@ -2572,6 +2574,11 @@ private struct ChatRunState: Equatable {
                 crossReviews.removeValue(forKey: reservedChatID)?.stop()
                 crossReviews[reservedChatID] = review
                 reviewChat = reservedChatID
+            }
+            // Start the git turn-start checkpoint concurrently with grant, session creation/resume and state save.
+            checkpointChatID = reservedChatID
+            checkpointTask = Task { @MainActor [weak self] in
+                await self?.turnCheckpoints.prepareStart(chatID: reservedChatID, projectPath: workingDirectory)
             }
             let userChromeGrant = try await UserChromeControl.shared.grant(chat: reservedChatID, projectRoot: workingDirectory,
                 allowed: state.userChromeEnabled != false && scheduledRun == nil && access.effective.browser == .appAndUserChrome)
@@ -2661,7 +2668,10 @@ private struct ChatRunState: Equatable {
             }
             let jobNote = scheduledRun == nil ? state.chats.first(where: { $0.id == id })?.job?.pendingNote : nil
             if let jobNote { outgoing = ChatJobNote.applying(ChatJob.noteText(jobNote), to: outgoing) }
-            await prepareTurnCheckpoint(chatID: id, projectPath: workingDirectory)
+            if mobileRemote.attachmentsEnabled, let chat = chat(id), mobileRemote.projects.contains(chat.projectID.uuidString) {
+                await RemoteSlideArchive.shared.begin(chat: id, path: workingDirectory)
+            }
+            await checkpointTask?.value
             if let scheduledRun {
                 try Task.checkCancellation()
                 let scheduledConnection = try sessionForChat(id).connection
@@ -2732,7 +2742,8 @@ private struct ChatRunState: Equatable {
             }
         } catch {
             if let reviewChat { crossReviews.removeValue(forKey: reviewChat)?.stop() }
-            turnCheckpoints.discardPending(chatID: runKey)
+            checkpointTask?.cancel()
+            turnCheckpoints.discardPending(chatID: checkpointChatID ?? runKey)
             let engineTurn = runs[runKey]?.turnID.flatMap { $0 == priorTurn ? nil : $0 }
             // The app is quitting and closed its connections under this send: the message waits in the persisted
             // queue and goes out on the next launch (the quit itself was judged idle before the send arrived).
