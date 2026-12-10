@@ -816,6 +816,11 @@ def transcript_path(root, session):
     elif agent == "codex":
         found = [path for folder in ("sessions", "archived_sessions")
                  for path in glob.glob(os.path.join(glob.escape(root), "codex", folder, "**", "rollout-*" + native + ".jsonl"), recursive=True)]
+    elif agent == "antigravity":
+        found = [path for name in dict.fromkeys((native.lower(), native))
+                 for path in (os.path.join(root, "antigravity", ".gemini", "antigravity-cli", "brain", name,
+                                           ".system_generated", "logs", "transcript.jsonl"),)
+                 if os.path.isfile(path)]
     else:
         found = []
     return max(found, key=os.path.getmtime) if found else None
@@ -877,8 +882,76 @@ def codex_events(value):
     return []
 
 
+def antigravity_events(value):
+    kind, when = value.get("type"), value.get("created_at")
+    if kind == "USER_INPUT":
+        content = value.get("content") or ""
+        match = re.search(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", content, re.S)
+        text = match.group(1) if match else content
+        return [{"time": when, "kind": "user", "text": short(text)}] if text.strip() else []
+    if kind == "PLANNER_RESPONSE":
+        events = []
+        content = value.get("content") or ""
+        if isinstance(content, str) and content.strip():
+            events.append({"time": when, "kind": "assistant", "text": short(content)})
+        for call in value.get("tool_calls") or []:
+            if not isinstance(call, dict):
+                continue
+            arguments = call.get("args") or {}
+            events.append({"time": when, "kind": "tool_call", "tool": call.get("name"),
+                           "text": short(json.dumps(arguments, ensure_ascii=False))})
+        return events
+    if kind == "GENERIC":
+        content = value.get("content") or ""
+        if isinstance(content, str) and content.strip():
+            return [{"time": when, "kind": "tool_result", "error": value.get("status") == "ERROR", "text": short(content)}]
+        return []
+    if kind == "ERROR_MESSAGE":
+        text = value.get("error") or value.get("content") or ""
+        return [{"time": when, "kind": "error", "text": short(text)}] if str(text).strip() else []
+    if kind in ("SYSTEM_MESSAGE", "CHECKPOINT"):
+        content = value.get("content") or ""
+        return [{"time": when, "kind": "system", "text": short(content)}] if isinstance(content, str) and content.strip() else []
+    return []
+
+
+def snapshot_events(root, chat_id, count, before):
+    snapshot = state_value(root, "transcript:" + chat_id) or {}
+    raw = snapshot.get("items")
+    if not isinstance(raw, list) or not raw:
+        return []
+    events = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        presentation = item.get("presentation") if isinstance(item.get("presentation"), dict) else {}
+        text = item.get("text") or presentation.get("text") or ""
+        if not isinstance(text, str) or not text.strip():
+            continue
+        item_id = str(item.get("id") or presentation.get("id") or "")
+        kind = item.get("kind") or presentation.get("kind") or "activity"
+        timing = presentation.get("timing") if isinstance(presentation.get("timing"), dict) else {}
+        when = local(timing.get("completedAt") or timing.get("startedAt"), reference=True)
+        entry = {"time": when, "kind": kind, "text": short(text)}
+        if kind == "activity":
+            if item_id.endswith(":result"):
+                entry["kind"] = "tool_result"
+                exit_code = presentation.get("exitCode")
+                entry["error"] = bool(presentation.get("failed") or (exit_code is not None and exit_code != 0))
+            elif presentation.get("tool"):
+                entry["kind"] = "tool_call"
+                entry["tool"] = presentation.get("tool")
+        events.append(entry)
+    return events[:max(0, len(events) - before)][-count:]
+
+
 def transcript_events(path, agent, count, before):
-    parse = claude_events if agent == "claude-code" else codex_events
+    if agent == "claude-code":
+        parse = claude_events
+    elif agent == "antigravity":
+        parse = antigravity_events
+    else:
+        parse = codex_events
     latest = collections.deque(maxlen=count + before)
     with open(path, encoding="utf-8", errors="replace") as handle:
         for line in handle:
@@ -1000,8 +1073,12 @@ def inspect_chat(root, own, references, arguments):
     if path:
         result["transcript_events"] = transcript_events(path, agent, count, before)
     else:
-        result["transcript_events"] = []
-        result["note"] = "The agent's own transcript file was not found; only the app's records are shown."
+        fallback = snapshot_events(root, chat["id"], count, before)
+        result["transcript_events"] = fallback
+        if fallback:
+            result["note"] = "Showing Switchboard's saved transcript snapshot (the agent's own transcript file was not found)."
+        else:
+            result["note"] = "The agent's own transcript file was not found; only the app's records are shown."
     return result
 
 

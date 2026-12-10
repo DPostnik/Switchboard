@@ -456,3 +456,60 @@ private func isError(_ reply: [String: Any]?) -> Bool { (reply?["result"] as? [S
     #expect(arguments.contains("--mobile-install"))
     #expect(!ChatDirectory.serverArguments(script: "/s.py", snapshot: nil, chat: "c", root: "/r", mobileInstall: true).contains("--mobile-install"))
 }
+
+@Test func inspectChatReadsAntigravityTranscriptAndFallsBackToSavedSnapshot() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let agChat = UUID().uuidString, agSession = UUID().uuidString.uppercased()
+    let geminiChat = UUID().uuidString, geminiSession = UUID().uuidString.lowercased()
+    let project = UUID().uuidString
+    try writeState([
+        "app": ["projects": [["id": project, "name": "super-wiki", "path": "/p"]],
+                "chats": [
+                    ["id": agChat, "title": "Mail clean", "projectID": project, "updated": 815_741_411,
+                     "nativeSession": ["nativeID": agSession, "connection": ["agent": "antigravity", "id": "ag"]]],
+                    ["id": geminiChat, "title": "Gemini", "projectID": project, "updated": 815_741_412,
+                     "nativeSession": ["nativeID": geminiSession, "connection": ["agent": "gemini-cli", "id": "g"]]],
+                ]],
+        "transcript:" + geminiChat: [
+            "items": [
+                ["id": "u1", "kind": "user", "text": "Check status", "presentation": ["id": "u1", "kind": "user", "text": "Check status", "timing": ["startedAt": 815_741_400]]],
+                ["id": "c1", "kind": "activity", "text": "git status", "presentation": ["id": "c1", "kind": "activity", "text": "git status", "tool": "Bash"]],
+                ["id": "c1:result", "kind": "activity", "text": "exit 1", "presentation": ["id": "c1:result", "kind": "activity", "text": "exit 1", "exitCode": 1]],
+                ["id": "a1", "kind": "assistant", "text": "Done.", "presentation": ["id": "a1", "kind": "assistant", "text": "Done.", "timing": ["completedAt": 815_741_412]]],
+            ],
+        ],
+    ], to: root.appendingPathComponent("metadata.sqlite"))
+    let logDir = root.appendingPathComponent("antigravity/.gemini/antigravity-cli/brain/\(agSession.lowercased())/.system_generated/logs")
+    try FileManager.default.createDirectory(at: logDir, withIntermediateDirectories: true)
+    let agLines: [[String: Any]] = [
+        ["type": "USER_INPUT", "created_at": "2026-12-10T11:00:00Z", "content": "<USER_REQUEST>\nClean inbox\n</USER_REQUEST>\n<ADDITIONAL_METADATA>ignored</ADDITIONAL_METADATA>"],
+        ["type": "PLANNER_RESPONSE", "created_at": "2026-12-10T11:00:01Z", "thinking": "hidden",
+         "tool_calls": [["name": "browser_open", "args": ["url": "https://mail.google.com"]]]],
+        ["type": "GENERIC", "created_at": "2026-12-10T11:00:03Z", "status": "DONE", "content": "Opened Gmail"],
+        ["type": "ERROR_MESSAGE", "created_at": "2026-12-10T11:00:04Z", "error": "HTTP 503"],
+        ["type": "PLANNER_RESPONSE", "created_at": "2026-12-10T11:00:05Z", "content": "Cleaned 5 messages."],
+    ]
+    try agLines.map { String(decoding: try JSONSerialization.data(withJSONObject: $0), as: UTF8.self) }.joined(separator: "\n")
+        .write(to: logDir.appendingPathComponent("transcript.jsonl"), atomically: true, encoding: .utf8)
+    func call(_ id: String, events: Int = 20, before: Int = 0) -> [String: Any] {
+        ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["name": "inspect_chat", "arguments": ["id": id, "events": events, "before": before]]]
+    }
+    let open = ["--chat", UUID().uuidString, "--root", root.path]
+    let agReply = text(try serve([call("switchboard-chat:" + agChat)], arguments: open)[2])
+    #expect((agReply["transcript_file"] as? String)?.hasSuffix("/\(agSession.lowercased())/.system_generated/logs/transcript.jsonl") == true)
+    let agEvents = try #require(agReply["transcript_events"] as? [[String: Any]])
+    #expect(agEvents.compactMap { $0["kind"] as? String } == ["user", "tool_call", "tool_result", "error", "assistant"])
+    #expect(agEvents[0]["text"] as? String == "Clean inbox")
+    #expect(agEvents[1]["tool"] as? String == "browser_open")
+    #expect(agEvents[4]["text"] as? String == "Cleaned 5 messages.")
+    let paged = text(try serve([call(agChat, events: 2, before: 1)], arguments: open)[2])
+    #expect((paged["transcript_events"] as? [[String: Any]])?.compactMap { $0["kind"] as? String } == ["tool_result", "error"])
+    let geminiReply = text(try serve([call(geminiChat)], arguments: open)[2])
+    #expect(geminiReply["transcript_file"] is NSNull)
+    #expect((geminiReply["note"] as? String)?.contains("saved transcript snapshot") == true)
+    let geminiEvents = try #require(geminiReply["transcript_events"] as? [[String: Any]])
+    #expect(geminiEvents.compactMap { $0["kind"] as? String } == ["user", "tool_call", "tool_result", "assistant"])
+    #expect(geminiEvents[2]["error"] as? Bool == true)
+}

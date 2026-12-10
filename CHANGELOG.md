@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- `inspect_chat` now reads Antigravity transcripts from Switchboard's isolated Antigravity profile and falls back to Switchboard's saved transcript snapshot when an agent's own transcript file is unavailable (such as Gemini CLI or pre-isolation ACP chats), so chats on Claude, Codex and Antigravity can inspect Antigravity/ACP history.
+
 - Lower idle CPU and main-thread overhead: project folder existence checks are cached off the main thread instead of hitting the filesystem on every sidebar render, settings proposal polling runs off the main thread with adaptive idle intervals, browser activity monitoring skips work when the browser is disabled or idle, and managed Chrome / agent server monitors slow down or pause when idle.
 
 - Instant switching between recently opened chats: warm chats render on the first frame without a loading-spinner flash, unchanged idle chats skip redundant engine history reads, snapshot encoding in `openChat` runs off the main thread, rapid chat clicks cancel stale history reads, and post-connect history backfill yields to interactive opens.
