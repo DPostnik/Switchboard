@@ -23,6 +23,8 @@ public struct Project: Identifiable, Codable, Hashable, Sendable {
     public var sandboxCommands: [String]?
     /// Named Keychain items this project's agents may read under the external boundary (`KeychainItemRule`); set only by the user.
     public var keychainItems: [AgentPermissionProfile.KeychainItem]?
+    /// Network-layer proxy credentials injected by `nono` outside the sandbox (`ProxyCredentialRule`); set only by the user.
+    public var proxyCredentials: [AgentPermissionProfile.ProxyCredential]?
     /// Provenance of project grants (when, by which source/chat, why). Metadata only; never grants rights.
     public var grantOrigins: [String: GrantOrigin]?
     /// Whether the Developer role reads this project's development env files under the external boundary; nil means on.
@@ -76,6 +78,7 @@ public extension Project {
         let oldFolders = Dictionary((previous.extraRoots ?? []).map { ($0.path, $0.writable) }, uniquingKeysWith: { _, new in new })
         let oldCommands = Set(previous.sandboxCommands ?? [])
         let oldKeychain = Set(KeychainItemRule.usable(previous.keychainItems ?? []))
+        let oldProxy = Set(ProxyCredentialRule.usable(previous.proxyCredentials ?? []))
         let trimmedReason = reason?.trimmingCharacters(in: .whitespacesAndNewlines)
         let origin = GrantOrigin(addedAt: now, source: source, chatID: chatID?.isEmpty == false ? chatID : nil,
                                  reason: trimmedReason?.isEmpty == false ? trimmedReason : nil)
@@ -99,6 +102,11 @@ public extension Project {
         for item in KeychainItemRule.usable(keychainItems ?? []) {
             let key = GrantOrigin.keychainKey(item)
             if oldKeychain.contains(item) { if let existing = old[key] { next[key] = existing } }
+            else { next[key] = origin }
+        }
+        for cred in ProxyCredentialRule.usable(proxyCredentials ?? []) {
+            let key = GrantOrigin.proxyKey(cred.name)
+            if oldProxy.contains(cred) { if let existing = old[key] { next[key] = existing } }
             else { next[key] = origin }
         }
         grantOrigins = next.isEmpty ? nil : next
@@ -154,6 +162,7 @@ public struct GrantOrigin: Codable, Hashable, Sendable {
     public static func keychainKey(_ item: AgentPermissionProfile.KeychainItem) -> String {
         "keychain:\(KeychainItemRule.label(item))"
     }
+    public static func proxyKey(_ name: String) -> String { "proxy:\(name)" }
     public func summary(language: AppLanguage = L10n.language) -> String {
         let day = addedAt.formatted(date: .abbreviated, time: .omitted)
         let originLabel = source == "proposal"

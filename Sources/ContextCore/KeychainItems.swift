@@ -103,3 +103,98 @@ public enum KeychainItemRule {
         L10n.text("Убрать запись Связки ключей (доступ сужается): ", "Remove Keychain item (access gets narrower): ", language: language) + label(item)
     }
 }
+
+/// Validates network-layer proxy credentials (`nono` `custom_credentials`, user decision 2026-12-10).
+/// The sandbox receives a phantom token in `envVar`; the real Keychain secret stays in `nono`'s host-side proxy and is
+/// injected only into HTTPS requests to `upstream`. Reuses `KeychainItemRule` so reserved Keychain items stay unreachable.
+public enum ProxyCredentialRule {
+    public typealias Credential = AgentPermissionProfile.ProxyCredential
+    public static let maximumPerProject = KeychainItemRule.maximumPerProject
+    private static let forbiddenEnvVars: Set<String> = ["PATH", "HOME", "USER", "SHELL", "TMPDIR", "SSL_CERT_FILE", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"]
+    private static let forbiddenEnvPrefixes = ["LD_", "DYLD_", "CLAUDE_", "CODEX_", "SWITCHBOARD_", "NONO_", "AGY_"]
+
+    public enum Rejection: Error, Equatable, Sendable {
+        case invalidName, invalidUpstream, invalidKeychain(KeychainItemRule.Rejection), invalidEnvVar, invalidHeader, invalidFormat
+        public func message(language: AppLanguage = L10n.language) -> String {
+            switch self {
+            case .invalidName:
+                L10n.text("Имя маршрута: 1–48 латинских букв, цифр, `-` или `_`.", "Route name: 1–48 ASCII letters, digits, `-` or `_`.", language: language)
+            case .invalidUpstream:
+                L10n.text("Upstream должен быть HTTPS-адресом без пути и параметров, например https://api.deepgram.com.",
+                          "Upstream must be an HTTPS origin with no path or query, e.g. https://api.deepgram.com.", language: language)
+            case .invalidKeychain(let reason):
+                reason.message(.init(service: ""), language: language)
+            case .invalidEnvVar:
+                L10n.text("Переменная окружения: заглавные латинские буквы, цифры и `_` (не системная), например DEEPGRAM_API_KEY.",
+                          "Environment variable: uppercase ASCII letters, digits and `_` (not reserved), e.g. DEEPGRAM_API_KEY.", language: language)
+            case .invalidHeader:
+                L10n.text("Недопустимое имя HTTP-заголовка.", "Invalid HTTP header name.", language: language)
+            case .invalidFormat:
+                L10n.text("Формат заголовка должен содержать `{}` и не содержать переносов строк.", "Header format must contain `{}` and no newlines.", language: language)
+            }
+        }
+    }
+
+    public static func checked(_ raw: Credential) -> Result<Credential, Rejection> {
+        let name = raw.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !name.isEmpty, name.count <= 48,
+              name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }),
+              let first = name.first, first.isLetter || first.isNumber else { return .failure(.invalidName) }
+        let upstreamRaw = raw.upstream.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let components = URLComponents(string: upstreamRaw),
+              components.scheme?.lowercased() == "https",
+              let host = components.host, !host.isEmpty, AllowedDomainRule.normalize(host) != nil,
+              components.user == nil, components.password == nil,
+              components.query == nil, components.fragment == nil,
+              components.path.isEmpty || components.path == "/" else { return .failure(.invalidUpstream) }
+        let upstream = "https://" + host.lowercased() + (components.port.map { ":\($0)" } ?? "")
+        let item: AgentPermissionProfile.KeychainItem
+        switch KeychainItemRule.checked(.init(service: raw.keychainService, account: raw.keychainAccount)) {
+        case .success(let valid): item = valid
+        case .failure(let rejection): return .failure(.invalidKeychain(rejection))
+        }
+        let envVar = raw.envVar.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !envVar.isEmpty, envVar.count <= 64,
+              let envFirst = envVar.first, envFirst.isASCII && envFirst.isUppercase,
+              envVar.allSatisfy({ $0.isASCII && ($0.isUppercase || $0.isNumber || $0 == "_") }),
+              !forbiddenEnvVars.contains(envVar),
+              !forbiddenEnvPrefixes.contains(where: { envVar.hasPrefix($0) }) else { return .failure(.invalidEnvVar) }
+        let headerTrimmed = raw.injectHeader?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let header: String?
+        if let h = headerTrimmed, !h.isEmpty {
+            guard h.count <= 64, h.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }) else { return .failure(.invalidHeader) }
+            header = h
+        } else { header = nil }
+        let formatTrimmed = raw.credentialFormat?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let format: String?
+        if let f = formatTrimmed, !f.isEmpty {
+            guard f.count <= 128, f.contains("{}"), !f.contains(where: \.isNewline) else { return .failure(.invalidFormat) }
+            format = f
+        } else { format = nil }
+        return .success(Credential(name: name, upstream: upstream, keychainService: item.service,
+                                   keychainAccount: item.account, envVar: envVar, injectHeader: header, credentialFormat: format))
+    }
+
+    public static func usable(_ items: [Credential]) -> [Credential] {
+        var result: [Credential] = []
+        var seenNames = Set<String>()
+        for item in items {
+            guard case .success(let valid) = checked(item), seenNames.insert(valid.name).inserted else { continue }
+            result.append(valid)
+            if result.count == maximumPerProject { break }
+        }
+        return result
+    }
+
+    /// The `keyring://` URI `nono 0.83.0` resolves from macOS login Keychain outside the sandbox.
+    public static func keyringURI(_ credential: Credential) -> String {
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "/?#%")
+        let service = credential.keychainService.addingPercentEncoding(withAllowedCharacters: allowed) ?? credential.keychainService
+        if let account = credential.keychainAccount, !account.isEmpty {
+            let encoded = account.addingPercentEncoding(withAllowedCharacters: allowed) ?? account
+            return "keyring://\(service)/\(encoded)"
+        }
+        return "keyring://\(service)"
+    }
+}

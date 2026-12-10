@@ -271,6 +271,7 @@ def collect(args):
                             # Named Keychain items: each one's secret is readable by the project's agents. Names only;
                             # the app state never holds a secret value.
                             **({'keychainItems': [keychain_label(item) for item in p['keychainItems']]} if p.get('keychainItems') else {}),
+                            **({'proxyCredentials': [f"{c['name']} ({c['upstream']} -> {c['envVar']})" for c in p['proxyCredentials']]} if p.get('proxyCredentials') else {}),
                             **({'allowedDomains': p['allowedDomains']} if p.get('allowedDomains') else {}),
                             **({'grantOrigins': {k: format_origin(v) for k, v in p['grantOrigins'].items()}} if p.get('grantOrigins') else {}),
                             **({'sandbox': False} if p.get('commandSandbox') is False else {})}

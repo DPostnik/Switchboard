@@ -863,19 +863,21 @@ private let gitFixture = ExternalSandboxPlanner.gitCommand("/opt/homebrew/bin/gi
 
 private func runPinnedNono(_ executable: String, _ arguments: [String], document: [String: Any], fixture: URL) throws
     -> (code: Int32, stdout: String, stderr: String) {
-    let process = Process(), input = Pipe(), output = Pipe()
+    let process = Process(), output = Pipe()
+    // nono 0.83.0 reads the profile path more than once during `nono why`, so `/dev/stdin` hits EOF on the second read.
+    let profileURL = fixture.appendingPathComponent("profile-\(UUID().uuidString).json")
+    try JSONSerialization.data(withJSONObject: document).write(to: profileURL, options: .atomic)
+    defer { try? FileManager.default.removeItem(at: profileURL) }
     let diagnostics = fixture.appendingPathComponent("nono.stderr")
     try Data().write(to: diagnostics)
     let stderr = try FileHandle(forWritingTo: diagnostics)
     defer { try? stderr.close() }
     process.executableURL = URL(fileURLWithPath: executable)
-    process.arguments = arguments
-    process.standardInput = input
+    process.arguments = arguments.map { $0 == "/dev/stdin" ? profileURL.path : $0 }
+    process.standardInput = FileHandle.nullDevice
     process.standardOutput = output
     process.standardError = stderr
     try process.run()
-    input.fileHandleForWriting.write(try JSONSerialization.data(withJSONObject: document))
-    try input.fileHandleForWriting.close()
     let stdout = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
     process.waitUntilExit()
     return (process.terminationStatus, stdout, String(decoding: try Data(contentsOf: diagnostics), as: UTF8.self))
@@ -1381,5 +1383,62 @@ private extension ExternalSandboxCommand.ArgumentRule {
             let (code, stdout, stderr) = try runPinnedNono(nono, ["profile", "validate", "/dev/stdin"], document: document, fixture: root)
             #expect(code == 0 && (stdout + stderr).contains("Result: valid"), "\(stdout + stderr)")
         }
+    }
+}
+
+@Test func proxyCredentialsValidateCompileAndPassNono083Validation() throws {
+    // Reject reserved Keychain services, non-HTTPS upstreams, reserved env vars, bad formats.
+    let valid = AgentPermissionProfile.ProxyCredential(
+        name: "Deepgram", upstream: "https://api.deepgram.com/", keychainService: "deepgram-api",
+        keychainAccount: "dev@example.com", envVar: "DEEPGRAM_API_KEY", injectHeader: "Authorization", credentialFormat: "Token {}"
+    )
+    let reservedKC = AgentPermissionProfile.ProxyCredential(
+        name: "bad1", upstream: "https://api.example.com", keychainService: "Claude Code-credentials-1234", envVar: "MY_KEY"
+    )
+    let httpUpstream = AgentPermissionProfile.ProxyCredential(
+        name: "bad2", upstream: "http://api.example.com", keychainService: "svc", envVar: "MY_KEY"
+    )
+    let badEnv = AgentPermissionProfile.ProxyCredential(
+        name: "bad3", upstream: "https://api.example.com", keychainService: "svc", envVar: "PATH"
+    )
+    let usable = ProxyCredentialRule.usable([valid, reservedKC, httpUpstream, badEnv])
+    #expect(usable.count == 1)
+    #expect(usable[0].name == "deepgram" && usable[0].upstream == "https://api.deepgram.com")
+    #expect(ProxyCredentialRule.keyringURI(usable[0]) == "keyring://deepgram-api/dev@example.com")
+
+    let root = try fixtureProject()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let helper = try helperFromFixture()
+    var project = Project(path: root.appendingPathComponent("project").path)
+    project.proxyCredentials = [valid]
+    var input = claudeInput(root, project: project, workerID: "pcred")
+    input.profile = AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: project)
+    input.modelDomains = ["api.anthropic.com"]
+    let plan = try ExternalSandboxPlanner.plan(input, helper: .success(helper)).get()
+    #expect(plan.proxyCredentials == usable)
+    #expect(plan.arguments(helper: helper).contains("--trust-proxy-ca"))
+    #expect(plan.authority.contains { $0.hasPrefix("proxy cred deepgram https://api.deepgram.com keyring://deepgram-api/dev@example.com DEEPGRAM_API_KEY Authorization Token {}") })
+    let doc = plan.policyDocument()
+    let net = try #require(doc["network"] as? [String: Any])
+    #expect(net["credentials"] as? [String] == ["deepgram"])
+    let custom = try #require((net["custom_credentials"] as? [String: [String: Any]])?["deepgram"])
+    #expect(custom["upstream"] as? String == "https://api.deepgram.com")
+    #expect(custom["credential_key"] as? String == "keyring://deepgram-api/dev@example.com")
+    #expect(custom["env_var"] as? String == "DEEPGRAM_API_KEY")
+
+    // Editor (no network / no shell) never receives proxy credentials.
+    var editorInput = claudeInput(root, project: project, workerID: "pcred-ed")
+    editorInput.profile = AgentRoleCatalog.preset(AgentRoleID.editor).profile(for: project)
+    editorInput.modelDomains = ["api.anthropic.com"]
+    let editorPlan = try ExternalSandboxPlanner.plan(editorInput, helper: .success(helper)).get()
+    #expect(editorPlan.proxyCredentials.isEmpty)
+    #expect(!editorPlan.arguments(helper: helper).contains("--trust-proxy-ca"))
+
+    let package = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let candidates = [package, package.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()]
+        .map { $0.appendingPathComponent(".build/nono/nono").path }
+    if let nono = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) {
+        let (code, stdout, stderr) = try runPinnedNono(nono, ["profile", "validate", "/dev/stdin"], document: doc, fixture: root)
+        #expect(code == 0 && (stdout + stderr).contains("Result: valid"), "\(stdout + stderr)")
     }
 }

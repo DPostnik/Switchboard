@@ -398,6 +398,8 @@ public struct ExternalSandboxPlan: Hashable, Sendable {
     /// When non-nil, outbound network is filtered through nono's HTTP CONNECT proxy to only these hostnames.
     /// Set for roles without network (provider model API hosts only) or when the project specifies `allowedDomains`.
     public var allowedDomains: [String]? = nil
+    /// Network-layer proxy credentials injected by `nono` outside the sandbox (`custom_credentials`).
+    public var proxyCredentials: [AgentPermissionProfile.ProxyCredential] = []
     var secretFileWritableRoots: [String] { secretFileRoots.filter { grants.contains(.init(.allow, $0)) } }
     public let commands: [ExternalSandboxCommand]
     public let executableDirectories: [String]
@@ -455,7 +457,10 @@ public struct ExternalSandboxPlan: Hashable, Sendable {
             + " except " + ProjectSecretFiles.templates.joined(separator: ",") + " in " + secretFileRoots.joined(separator: ",")]
         let development = readsDevelopmentEnv ? ["session reads " + ProjectSecretFiles.development.joined(separator: ",") + " in " + project] : []
         let network = allowedDomains.map { ["network allow " + $0.joined(separator: ",")] } ?? []
-        return ["project " + project] + paths + mediated + executableDirectories.map { "exec " + $0 } + secrets + development + network
+        let proxyCreds = proxyCredentials.map {
+            "proxy cred \($0.name) \($0.upstream) \(ProxyCredentialRule.keyringURI($0)) \($0.envVar) \($0.injectHeader ?? "Authorization") \($0.credentialFormat ?? "Bearer {}")"
+        }
+        return ["project " + project] + paths + mediated + executableDirectories.map { "exec " + $0 } + secrets + development + network + proxyCreds
     }
 
     /// Environment the wrapped process receives on top of the provider's: a private temp folder inside the grants and
@@ -471,6 +476,7 @@ public struct ExternalSandboxPlan: Hashable, Sendable {
     /// `nono run` arguments; the caller appends `--` and the provider command.
     public func arguments(helper: ExternalSandboxHelper) -> [String] {
         var result = [helper.executable.path, "run", "--silent", "--no-audit", "--no-diagnostics", "--no-rollback", "--profile", policyFile.path]
+        if !proxyCredentials.isEmpty { result.append("--trust-proxy-ca") }
         for grant in grants { result += [grant.mode.rawValue, grant.path] }
         return result
     }
@@ -544,9 +550,25 @@ public struct ExternalSandboxPlan: Hashable, Sendable {
             commands[command.name] = policy
         }
         var document: [String: Any] = ["meta": ["name": "switchboard-\(workerID)", "version": "1"], "workdir": ["access": "none"]]
+        var networkDoc: [String: Any] = [:]
         if let allowedDomains, !allowedDomains.isEmpty {
-            document["network"] = ["allow_domain": allowedDomains]
+            networkDoc["allow_domain"] = allowedDomains
         }
+        if !proxyCredentials.isEmpty {
+            networkDoc["credentials"] = proxyCredentials.map(\.name)
+            var custom: [String: Any] = [:]
+            for cred in proxyCredentials {
+                custom[cred.name] = [
+                    "upstream": cred.upstream,
+                    "credential_key": ProxyCredentialRule.keyringURI(cred),
+                    "env_var": cred.envVar,
+                    "inject_header": cred.injectHeader ?? "Authorization",
+                    "credential_format": cred.credentialFormat ?? "Bearer {}"
+                ] as [String: Any]
+            }
+            networkDoc["custom_credentials"] = custom
+        }
+        if !networkDoc.isEmpty { document["network"] = networkDoc }
         if !secretFileRoots.isEmpty {
             // Emit session secret denies as Seatbelt regexes instead of `filesystem.deny` globs to avoid nono 0.81.0's
             // unpruned `walk_and_match` directory traversal on every cold worker launch (~2.5 s on large checkouts).
@@ -836,6 +858,9 @@ public enum ExternalSandboxPlanner {
         }.map(\.path)
         result.readsDevelopmentEnv = effective.developmentEnvFiles == true && effective.shell == .on && result.secretFileRoots.contains(project)
         result.allowedDomains = resolvedAllowedDomains
+        if effective.shell == .on && effective.network, let creds = effective.commandSandbox?.proxyCredentials {
+            result.proxyCredentials = ProxyCredentialRule.usable(creds)
+        }
         result.protectedFolders = effective.extraRoots.map { canonical(expand($0.path, home: input.home)) }
             .filter { root in denied.contains { root == $0 || root.hasPrefix($0 + "/") } }
         return .success(result)

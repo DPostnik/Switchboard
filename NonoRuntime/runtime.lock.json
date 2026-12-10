@@ -1,9 +1,9 @@
 {
-  "version": "0.81.0",
+  "version": "0.83.0",
   "platform": "aarch64-apple-darwin",
-  "url": "https://github.com/nolabs-ai/nono/releases/download/v0.81.0/nono-v0.81.0-aarch64-apple-darwin.tar.gz",
-  "archive_sha256": "728b1deefbf6390c9b74fc982efbded1e1c4b37b99dcdefa2e07266dfef4d9e9",
-  "binary_sha256": "b1135f21cf81ae3c8ae3b035dbbeea70072595b54f6138afad7a5402c7cedcb1",
+  "url": "https://github.com/nolabs-ai/nono/releases/download/v0.83.0/nono-v0.83.0-aarch64-apple-darwin.tar.gz",
+  "archive_sha256": "7a9f09e9384fa8cbb3cf557d3d085791f97e6e83271fc71f92361b16bf50075a",
+  "binary_sha256": "3012c50805ba5116e750c51880af19c077df4ce728a7d6e1cdf612f48c0ad39e",
   "identifier": "ai.nolabs.nono",
   "team_identifier": "54DFBSV5GX",
   "license": "Apache-2.0"

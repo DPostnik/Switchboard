@@ -42,6 +42,13 @@ struct ProjectSettingsView: View {
     @State private var developmentEnvFiles: Bool
     @State private var allowedDomains: String
     @FocusState private var allowedDomainsFocused: Bool
+    @State private var proxyCredentials: [AgentPermissionProfile.ProxyCredential]
+    @State private var newProxyName = ""
+    @State private var newProxyUpstream = ""
+    @State private var newProxyService = ""
+    @State private var newProxyAccount = ""
+    @State private var newProxyEnvVar = ""
+    @State private var proxyIssue: String?
     @State private var newKeychainService = ""
     @State private var newKeychainAccount = ""
     @State private var keychainIssue: String?
@@ -73,6 +80,7 @@ struct ProjectSettingsView: View {
         _keychainItems = State(initialValue: KeychainItemRule.usable(project.keychainItems ?? []))
         _developmentEnvFiles = State(initialValue: project.developmentEnvFiles != false)
         _allowedDomains = State(initialValue: (project.allowedDomains ?? []).joined(separator: "\n"))
+        _proxyCredentials = State(initialValue: ProxyCredentialRule.usable(project.proxyCredentials ?? []))
         suggestedPresets = Set(AccessPresetCatalog.detect(projectPath: project.path))
         _cookieSites = State(initialValue: (project.cookieSites ?? []).joined(separator: "\n"))
         _mcpServers = State(initialValue: project.mcpServers ?? [:])
@@ -342,6 +350,8 @@ struct ProjectSettingsView: View {
             Divider()
             keychainSection.disabled(!sandboxEnabled)
             Divider()
+            proxyCredentialsSection.disabled(!sandboxEnabled)
+            Divider()
             VStack(alignment: .leading, spacing: .ui(6)) {
                 Text(L10n.text("Разрешённые домены сети (необязательно)", "Allowed network domains (optional)")).font(.ui(.callout).weight(.semibold))
                 TextEditor(text: $allowedDomains)
@@ -395,6 +405,56 @@ struct ProjectSettingsView: View {
             else if keychainItems.count >= KeychainItemRule.maximumPerProject { keychainIssue = KeychainItemRule.limitMessage(); return }
             else { keychainItems.append(item); keychainIssue = nil }
             newKeychainService = ""; newKeychainAccount = ""
+        }
+    }
+
+    private var proxyCredentialsSection: some View {
+        VStack(alignment: .leading, spacing: .ui(6)) {
+            Text(L10n.text("Прокси-секреты (секрет не попадает в песочницу)", "Proxy credentials (secret never enters the sandbox)")).font(.ui(.callout).weight(.semibold))
+            ForEach(proxyCredentials, id: \.name) { cred in
+                HStack(spacing: .ui(8)) {
+                    Image(systemName: "shield.lefthalf.filled").foregroundStyle(DeskPalette.accentDeep).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: .ui(1)) {
+                        Text("\(cred.name) · \(cred.envVar) → \(cred.upstream)").font(.ui(.callout).monospaced()).textSelection(.enabled)
+                        Text(KeychainItemRule.label(.init(service: cred.keychainService, account: cred.keychainAccount))
+                             + (project.grantOrigins?[GrantOrigin.proxyKey(cred.name)].map { " · " + $0.summary() } ?? ""))
+                            .font(.ui(.caption)).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button(L10n.text("Убрать", "Remove")) { proxyCredentials.removeAll { $0.name == cred.name } }
+                        .buttonStyle(.borderless).pointingHandCursor()
+                }
+            }
+            HStack(spacing: .ui(6)) {
+                TextField(L10n.text("Имя (deepgram)", "Name (deepgram)"), text: $newProxyName).textFieldStyle(.roundedBorder)
+                TextField("https://api.example.com", text: $newProxyUpstream).textFieldStyle(.roundedBorder)
+                TextField("ENV_VAR", text: $newProxyEnvVar).textFieldStyle(.roundedBorder)
+            }
+            HStack(spacing: .ui(6)) {
+                TextField(L10n.text("Сервис Keychain", "Keychain service"), text: $newProxyService).textFieldStyle(.roundedBorder)
+                TextField(L10n.text("Учётная запись (необяз.)", "Account (optional)"), text: $newProxyAccount).textFieldStyle(.roundedBorder)
+                Button(L10n.text("Добавить", "Add")) { addProxyCredential() }
+                    .disabled(newProxyName.trimmingCharacters(in: .whitespaces).isEmpty || newProxyUpstream.trimmingCharacters(in: .whitespaces).isEmpty || newProxyService.trimmingCharacters(in: .whitespaces).isEmpty || newProxyEnvVar.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            if let proxyIssue { Text(proxyIssue).font(.ui(.caption)).foregroundStyle(DeskPalette.problem) }
+            hint(L10n.text("Внутрь песочницы передаётся только фантомный токен в переменной окружения; настоящий ключ из Keychain прокси nono подставляет на лету только для указанного HTTPS-хоста (включает --trust-proxy-ca).",
+                           "Only a phantom token is exposed in the environment variable inside the sandbox; nono's host-side proxy injects the real Keychain secret on the fly only for the configured HTTPS upstream (enables --trust-proxy-ca)."))
+        }
+    }
+
+    private func addProxyCredential() {
+        let candidate = AgentPermissionProfile.ProxyCredential(
+            name: newProxyName, upstream: newProxyUpstream, keychainService: newProxyService,
+            keychainAccount: newProxyAccount.trimmingCharacters(in: .whitespaces).isEmpty ? nil : newProxyAccount,
+            envVar: newProxyEnvVar
+        )
+        switch ProxyCredentialRule.checked(candidate) {
+        case .failure(let rejection): proxyIssue = rejection.message()
+        case .success(let valid):
+            if proxyCredentials.contains(where: { $0.name == valid.name }) { proxyIssue = nil }
+            else if proxyCredentials.count >= ProxyCredentialRule.maximumPerProject { proxyIssue = KeychainItemRule.limitMessage(); return }
+            else { proxyCredentials.append(valid); proxyIssue = nil }
+            newProxyName = ""; newProxyUpstream = ""; newProxyService = ""; newProxyAccount = ""; newProxyEnvVar = ""
         }
     }
 
@@ -529,7 +589,8 @@ struct ProjectSettingsView: View {
                                  chatAddOns: chatAddOns,
                                  sandbox: (sandboxEnabled, Array(accessPresets), sandboxCommands.split(whereSeparator: \.isNewline).map(String.init)),
                                  keychainItems: keychainItems, developmentEnvFiles: developmentEnvFiles,
-                                 allowedDomains: allowedDomains.split(whereSeparator: \.isNewline).map(String.init))
+                                 allowedDomains: allowedDomains.split(whereSeparator: \.isNewline).map(String.init),
+                                 proxyCredentials: proxyCredentials)
         model.updateProjectChatModels(project.id, chatModels)
         if shownOnPhone != initiallyShownOnPhone { phone.setProject(project.id, shown: shownOnPhone) }
         dismiss()

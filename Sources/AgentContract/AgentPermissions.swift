@@ -50,9 +50,13 @@ public struct AgentPermissionProfile: Codable, Hashable, Sendable {
         /// Unix sockets commands may connect to (absolute or `~/`), from access sets only (the Docker daemon). Only the
         /// socket file opens, never its folder; nil or empty: none.
         public var unixSockets: [String]?
-        public init(read: [String], write: [String], unsandboxed: [String] = [], keychainItems: [KeychainItem]? = nil, unixSockets: [String]? = nil) {
+        /// Network-layer proxy credentials (`nono` `custom_credentials`): the sandbox receives a phantom token in `envVar`
+        /// and the reverse proxy swaps it for the real Keychain secret only on HTTPS requests to `upstream`.
+        public var proxyCredentials: [ProxyCredential]?
+        public init(read: [String], write: [String], unsandboxed: [String] = [], keychainItems: [KeychainItem]? = nil,
+                    unixSockets: [String]? = nil, proxyCredentials: [ProxyCredential]? = nil) {
             self.read = read; self.write = write; self.unsandboxed = unsandboxed; self.keychainItems = keychainItems
-            self.unixSockets = unixSockets
+            self.unixSockets = unixSockets; self.proxyCredentials = proxyCredentials
         }
     }
     /// One generic-password Keychain item by service and, optionally, account. Never the whole Keychain.
@@ -60,6 +64,22 @@ public struct AgentPermissionProfile: Codable, Hashable, Sendable {
         public var service: String
         public var account: String?
         public init(service: String, account: String? = nil) { self.service = service; self.account = account }
+    }
+    /// One network-layer proxy credential injected by `nono` outside the sandbox (`custom_credentials`).
+    public struct ProxyCredential: Codable, Hashable, Sendable {
+        public var name: String
+        public var upstream: String
+        public var keychainService: String
+        public var keychainAccount: String?
+        public var envVar: String
+        public var injectHeader: String?
+        public var credentialFormat: String?
+        public init(name: String, upstream: String, keychainService: String, keychainAccount: String? = nil,
+                    envVar: String, injectHeader: String? = nil, credentialFormat: String? = nil) {
+            self.name = name; self.upstream = upstream; self.keychainService = keychainService
+            self.keychainAccount = keychainAccount; self.envVar = envVar
+            self.injectHeader = injectHeader; self.credentialFormat = credentialFormat
+        }
     }
 
     public var filesystem: Filesystem

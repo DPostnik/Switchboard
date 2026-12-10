@@ -2238,13 +2238,17 @@ private struct ChatRunState: Equatable {
                             mcpServers: [String: String]? = nil, chatAddOns: Set<RoleAddOn>? = nil,
                             sandbox: (enabled: Bool, presets: [String], commands: [String])? = nil,
                             keychainItems: [AgentPermissionProfile.KeychainItem]? = nil, developmentEnvFiles: Bool? = nil,
-                            allowedDomains: [String]? = nil) {
+                            allowedDomains: [String]? = nil, proxyCredentials: [AgentPermissionProfile.ProxyCredential]? = nil) {
         guard let index = state.projects.firstIndex(where: { $0.id == id }) else { return }
         let previous = state.projects[index]
         if let developmentEnvFiles { state.projects[index].developmentEnvFiles = developmentEnvFiles ? nil : false }
         if let allowedDomains {
             let domains = AllowedDomainRule.usable(allowedDomains)
             state.projects[index].allowedDomains = domains.isEmpty ? nil : domains
+        }
+        if let proxyCredentials {
+            let creds = ProxyCredentialRule.usable(proxyCredentials)
+            state.projects[index].proxyCredentials = creds.isEmpty ? nil : creds
         }
         if let keychainItems {
             let items = KeychainItemRule.usable(keychainItems)
