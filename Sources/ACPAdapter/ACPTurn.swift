@@ -25,6 +25,7 @@ struct ACPTurn {
     private var thought: (id: String, text: String, started: Date, published: Date)?
     private var tools: [String: ACPToolState] = [:]
     private var usedRecorded = Set<String>()
+    private var compactionSummaries: [String: String] = [:]
 
     struct ACPToolState {
         var title: String
@@ -47,6 +48,9 @@ struct ACPTurn {
     static func callID(turn: String, tool: String) -> String { turn + ":tool:" + tool }
 
     private mutating func store(_ item: TranscriptItem) { TranscriptItem.merge(item, into: &items) }
+
+    /// Stores a side-channel item (such as a compaction divider read from the native transcript) in this turn's history.
+    mutating func recordHistoryItem(_ item: TranscriptItem) { store(item) }
 
     /// Payloads for one known update kind, or nil when the kind is not surfaced as an event.
     mutating func apply(_ kind: String, _ update: JSONValue, at now: Date = Date()) -> [AgentEvent.Payload]? {
@@ -94,18 +98,32 @@ struct ACPTurn {
         case "usage_update":
             guard let used = update["used"].int, let size = update["size"].int else { return [] }
             return [.usage(turn: id, total: nil, snapshot: UsageSnapshot(last: used, window: size, measuredAt: now))]
+        case "compaction_summary_chunk":
+            let text = Self.chunkText(update)
+            guard !text.isEmpty, let compaction = update["compactionId"].string else { return [] }
+            compactionSummaries[compaction, default: ""] += text
+            return []
         case "compaction_update":
             guard let compaction = update["compactionId"].string else { return [] }
             switch update["status"].string {
             case "completed":
-                var item = TranscriptItem(id: id + ":compaction:" + compaction, kind: "compaction",
-                                          text: L10n.text("Контекст разговора сжат", "Conversation context compacted"), phase: "completed")
+                let headline = L10n.text("Контекст разговора сжат", "Conversation context compacted")
+                let summary = compactionSummaries.removeValue(forKey: compaction)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let text = (summary.map { $0.isEmpty ? headline : headline + "\n" + $0 }) ?? headline
+                var item = TranscriptItem(id: id + ":compaction:" + compaction, kind: "compaction", text: text, phase: "completed")
                 item.compaction = ContextCompaction()
                 store(item)
                 return [.item(item), .status(turn: id, text: nil)]
             case "in_progress": return [.status(turn: id, text: L10n.text("Сжимает контекст…", "Compacting context…"))]
-            default: return [.status(turn: id, text: nil)]
+            default:
+                compactionSummaries.removeValue(forKey: compaction)
+                return [.status(turn: id, text: nil)]
             }
+        case "notice":
+            let parts = [update["title"].string, update["description"].string]
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            guard !parts.isEmpty else { return [] }
+            return [.warning(parts.joined(separator: ": "))]
         default: return nil
         }
     }
@@ -126,7 +144,9 @@ struct ACPTurn {
     }
 
     private func callItem(_ toolCallID: String, _ state: ACPToolState) -> TranscriptItem {
-        var item = TranscriptItem(id: Self.callID(turn: id, tool: toolCallID), kind: "activity", text: Self.callText(state))
+        let shell = Self.shellCommand(state)
+        var item = TranscriptItem(id: Self.callID(turn: id, tool: toolCallID), kind: "activity", text: shell ?? Self.callText(state))
+        if shell != nil { item.tool = ActivityDetail.acpCommandTool }
         item.toolCall = Self.toolCall(toolCallID, state)
         return ActivityRetention.cap(item)
     }
@@ -146,15 +166,25 @@ struct ACPTurn {
         if let content = call.content { state.content = content }
         if let output = call.rawOutput { state.rawOutput = output }
         tools[call.toolCallId] = state
+        if let plan = Self.updateStepsPlan(state) {
+            store(plan.transcriptItem(turn: id))
+            var payloads: [AgentEvent.Payload] = [.plan(turn: id, plan)]
+            if !wasFinished, let status = state.status, ["completed", "failed"].contains(status) {
+                payloads.append(.status(turn: id, text: nil))
+            }
+            return payloads
+        }
         let callItem = callItem(call.toolCallId, state)
         store(callItem)
         var payloads: [AgentEvent.Payload] = [.item(callItem)]
         if !wasFinished, state.status == "pending" || state.status == "in_progress" || state.status == nil {
-            payloads.append(.status(turn: id, text: ActivityDetail.oneLine(state.title)))
+            payloads.append(.status(turn: id, text: ActivityDetail.oneLine(Self.displayTitle(state))))
         }
         if let status = state.status, ["completed", "failed"].contains(status) {
-            var result = TranscriptItem(id: ActivityDetail.resultID(of: callItem.id), kind: "activity", text: Self.resultText(state))
-            result.failed = status == "failed" ? true : nil
+            let text = Self.resultText(state)
+            var result = TranscriptItem(id: ActivityDetail.resultID(of: callItem.id), kind: "activity", text: text)
+            if Self.shellCommand(state) != nil { result.exitCode = ActivityDetail.leadingExitCode(text) }
+            result.failed = (status == "failed" || (result.exitCode != nil && result.exitCode != 0)) ? true : nil
             result.seconds = max(0, now.timeIntervalSince(state.started))
             result = ActivityRetention.cap(result)
             store(result)
@@ -216,8 +246,56 @@ struct ACPTurn {
     /// The call's text output; diffs and terminals ride on its `AgentToolCall`.
     static func resultText(_ state: ACPToolState) -> String {
         var parts = state.content.filter { $0.type == "content" }.map(\.display).filter { !$0.isEmpty }
-        if parts.isEmpty, let output = state.rawOutput, output != .null { parts.append(output.display) }
+        if parts.isEmpty, let output = state.rawOutput, output != .null, output != .object([:]) { parts.append(output.display) }
         return parts.joined(separator: "\n\n")
+    }
+
+    /// Shell command line of an `execute` call (excludes MCP tool executions whose input has `ServerName`/`ToolName`).
+    static func shellCommand(_ state: ACPToolState) -> String? {
+        guard state.kind == "execute", let input = state.rawInput else { return nil }
+        for key in ["CommandLine", "command", "cmd"] {
+            if let text = input[key].string?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty { return text }
+        }
+        return nil
+    }
+
+    /// Normalizes awkward relative-traversal file titles (e.g. `File ../../../../...`) using the call's location path.
+    static func displayTitle(_ state: ACPToolState) -> String {
+        if state.title.hasPrefix("File "), state.title.contains("../"), let path = state.locations.first?.path, !path.isEmpty {
+            switch state.kind {
+            case "read": return ToolCallText.read(path)
+            case "edit": return ToolCallText.edit(path)
+            case "delete": return ToolCallText.delete(path)
+            default: return ToolCallText.name(path)
+            }
+        }
+        return state.title
+    }
+
+    /// Antigravity updates its checklist through the `update_steps` tool rather than ACP `plan` updates.
+    static func updateStepsPlan(_ state: ACPToolState) -> AgentPlan? {
+        let lower = state.title.lowercased()
+        guard lower == "run update_steps" || lower == "update_steps", let rawSteps = state.rawInput?["steps"] else { return nil }
+        let array: [JSONValue]
+        if case .array(let items) = rawSteps {
+            array = items
+        } else if let encoded = rawSteps.string,
+                  let decoded = try? JSONDecoder().decode([JSONValue].self, from: Data(encoded.utf8)) {
+            array = decoded
+        } else {
+            return nil
+        }
+        let entries: [AgentPlan.Entry] = array.compactMap { entry in
+            let title = (entry["title"].string ?? entry["content"].string)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !title.isEmpty else { return nil }
+            let status: AgentPlan.Entry.Status = switch entry["status"].string {
+            case "done", "completed": .completed
+            case "in_progress": .inProgress
+            default: .pending
+            }
+            return AgentPlan.Entry(content: title, status: status, priority: .medium)
+        }
+        return entries.isEmpty ? nil : AgentPlan(entries: entries)
     }
 
     static func status(_ state: ACPToolState) -> AgentToolCall.Status {
@@ -251,7 +329,7 @@ struct ACPTurn {
             let line = ActivityDetail.oneLine(text, limit: 200)
             if !line.isEmpty { summary = line }
         }
-        return AgentToolCall(id: id, kind: kind(state.kind), status: status(state), title: state.title,
+        return AgentToolCall(id: id, kind: kind(state.kind), status: status(state), title: Self.displayTitle(state),
                              locations: state.locations.map { .init(path: $0.path, line: $0.line) }, content: content, inputSummary: summary)
     }
 

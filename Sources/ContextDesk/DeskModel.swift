@@ -4078,6 +4078,14 @@ private struct ChatRunState: Equatable {
             if traits.contains(.sessionModels), options.contains(where: { $0.category == .model }) { await refreshModels(id) }
             guard let thread else { return }
             sessionConfigOptions[thread] = options
+        case .sessionTitle(let raw):
+            let title = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let thread, !title.isEmpty, !manuallyNamedChatIDs.contains(thread),
+                  let index = state.chats.firstIndex(where: { $0.id == thread }),
+                  state.chats[index].title != title else { return }
+            state.chats[index].title = title
+            persist()
+            settleWorktreeBranch(thread)
         case .plan: break // Converted to an item above.
         }
     }

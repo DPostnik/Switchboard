@@ -33,6 +33,11 @@ public struct ACPLaunchProfile: Sendable {
     /// Reads the account's usage limits outside ACP (the protocol has none), with the agent's own executable, environment
     /// and home; nil for an agent that reports no limits. One run per request, never a model call.
     public let limits: (@Sendable (_ executable: URL, _ environment: [String: String], _ home: URL) async throws -> AccountLimits)?
+    /// Optional path to the agent's native JSONL session transcript under `home`, read incrementally during active turns
+    /// when the ACP wire omits usage, compaction or subagent/background-task updates.
+    public let nativeTranscript: (@Sendable (_ home: URL, _ sessionID: String) -> URL?)?
+    /// Known context window size in tokens for a model identifier, or nil when unknown.
+    public let contextWindow: (@Sendable (_ model: String) -> Int?)?
     /// After `session/load`, updates for the session are dropped until it stays quiet this long (history replay).
     public let replaySettle: Duration
     /// How long a cancelled turn may take to answer before the process is stopped and the turn reported as uncertain.
@@ -54,13 +59,15 @@ public struct ACPLaunchProfile: Sendable {
                 enforcedRules: Set<AgentPermissionRule> = [],
                 supportsExternalBoundary: Bool = false,
                 limits: (@Sendable (URL, [String: String], URL) async throws -> AccountLimits)? = nil,
+                nativeTranscript: (@Sendable (URL, String) -> URL?)? = nil,
+                contextWindow: (@Sendable (String) -> Int?)? = nil,
                 replaySettle: Duration = .milliseconds(300), cancelGrace: Duration = .seconds(30),
                 startupTimeout: Duration = .seconds(60), sessionTimeout: Duration = .seconds(120), signInTimeout: Duration = .seconds(600)) {
         self.agent = agent; self.connection = connection; self.productName = productName; self.launchArguments = launchArguments
         self.candidates = candidates; self.environment = environment; self.prepareHome = prepareHome
         self.verifiedVersions = verifiedVersions; self.signInMethod = signInMethod; self.roleRequirements = roleRequirements
         self.enforcedRules = enforcedRules; self.supportsExternalBoundary = supportsExternalBoundary
-        self.limits = limits
+        self.limits = limits; self.nativeTranscript = nativeTranscript; self.contextWindow = contextWindow
         self.replaySettle = replaySettle; self.cancelGrace = cancelGrace
         self.startupTimeout = startupTimeout; self.sessionTimeout = sessionTimeout; self.signInTimeout = signInTimeout
     }
@@ -74,12 +81,15 @@ public struct ACPLaunchProfile: Sendable {
                 enforcedRules: Set<AgentPermissionRule> = [],
                 supportsExternalBoundary: Bool = false,
                 limits: (@Sendable (URL, [String: String], URL) async throws -> AccountLimits)? = nil,
+                nativeTranscript: (@Sendable (URL, String) -> URL?)? = nil,
+                contextWindow: (@Sendable (String) -> Int?)? = nil,
                 replaySettle: Duration = .milliseconds(300), cancelGrace: Duration = .seconds(30),
                 startupTimeout: Duration = .seconds(60), sessionTimeout: Duration = .seconds(120), signInTimeout: Duration = .seconds(600)) {
         self.init(agent: agent, connection: connection, productName: productName, launchArguments: { _ in arguments },
                   candidates: candidates, environment: environment, prepareHome: prepareHome, verifiedVersions: verifiedVersions,
                   signInMethod: signInMethod, roleRequirements: roleRequirements, enforcedRules: enforcedRules,
-                  supportsExternalBoundary: supportsExternalBoundary, limits: limits, replaySettle: replaySettle,
+                  supportsExternalBoundary: supportsExternalBoundary, limits: limits, nativeTranscript: nativeTranscript,
+                  contextWindow: contextWindow, replaySettle: replaySettle,
                   cancelGrace: cancelGrace, startupTimeout: startupTimeout, sessionTimeout: sessionTimeout, signInTimeout: signInTimeout)
     }
 

@@ -35,6 +35,8 @@ public struct AgentEvent: Sendable {
         case commands([AgentCommand])
         /// The full list of the session's settings and their current values.
         case configOptions([AgentConfigOption])
+        /// An agent-reported session title (`session_info_update`), kept as data; never overwrites a user-chosen chat name.
+        case sessionTitle(String)
     }
 }
 

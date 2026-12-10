@@ -94,6 +94,14 @@ public actor ACPIntegration: AgentIntegration {
         let call: String
     }
     private var permissions: [UUID: Permission] = [:]
+    private struct PendingElicitation {
+        let connection: ACPConnection
+        let request: JSONValue
+        let session: String
+        let turn: String
+        let elicitation: ACPElicitation
+    }
+    private var elicitations: [UUID: PendingElicitation] = [:]
     /// The role of each session's running turn, for prompts the role refuses without asking.
     private var sessionProfiles: [String: AgentPermissionProfile] = [:]
     private var finishedTurns = Set<String>()
@@ -103,6 +111,9 @@ public actor ACPIntegration: AgentIntegration {
     private var unclaimed: [RequestKey: Result<JSONValue, ACPTransportError>] = [:]
     /// Known updates and requests that the current contract cannot carry yet, by `update:<kind>` or `request:<method>`.
     private(set) var unsurfaced: [String: Int] = [:]
+    /// Per-session incremental native transcript tail readers (Antigravity only; nil when the profile declares none).
+    private var transcriptReaders: [String: (reader: AntigravityTranscriptReader, lastPoll: Date)] = [:]
+    private static let transcriptPollInterval: TimeInterval = 1.5
 
     public init(profile: ACPLaunchProfile, drift: CompatibilityDrift = .shared, clientVersion: String? = nil,
                 browserRoot: URL = BrowserEnvironmentStore.directory,
@@ -288,6 +299,10 @@ public actor ACPIntegration: AgentIntegration {
             permissions[token] = nil
             sink.yield(.init(session: reference(session), payload: .resolved(token)))
         }
+        for (token, value) in elicitations where value.session == session {
+            elicitations[token] = nil
+            sink.yield(.init(session: reference(session), payload: .resolved(token)))
+        }
     }
 
     private func lost(reason: String?) {
@@ -296,7 +311,8 @@ public actor ACPIntegration: AgentIntegration {
         prompts.removeAll(); unclaimed.removeAll()
         for id in Array(turns.keys) { finish(id, outcome: .uncertain, error: error) }
         for id in Array(permissions.keys) { permissions[id] = nil; sink.yield(.init(session: nil, payload: .resolved(id))) }
-        live.removeAll(); busy.removeAll(); sessionMCP.removeAll()
+        for id in Array(elicitations.keys) { elicitations[id] = nil; sink.yield(.init(session: nil, payload: .resolved(id))) }
+        live.removeAll(); busy.removeAll(); sessionMCP.removeAll(); transcriptReaders.removeAll()
     }
 
     private func lostWorker(session: String, connection: ACPConnection, reason: String?) {
@@ -351,6 +367,7 @@ public actor ACPIntegration: AgentIntegration {
         let id = message["id"]
         switch method {
         case "session/request_permission": await permission(id: id, params: message["params"], connection: connection)
+        case "elicitation/create": await elicit(id: id, params: message["params"], connection: connection)
         default:
             // Unknown methods are drift (recorded above); known ones are capabilities this client does not advertise.
             if ACPProtocolSurface.clientMethods.contains(method) { count("request:" + method) }
@@ -361,12 +378,22 @@ public actor ACPIntegration: AgentIntegration {
     private func notification(_ params: JSONValue, method: String, connection: ACPConnection) {
         switch method {
         case "session/update": update(params)
+        case "elicitation/complete":
+            if let elicitationId = params["elicitationId"].string {
+                for (token, value) in elicitations where value.connection === connection && value.elicitation.elicitationId == elicitationId {
+                    elicitations[token] = nil
+                    sink.yield(.init(session: reference(value.session), payload: .resolved(token)))
+                }
+            }
         case "$/cancel_request":
-            // The agent withdrew one of its own requests: a permission prompt the user has not answered yet.
+            // The agent withdrew one of its own requests: a permission prompt or elicitation the user has not answered yet.
             let request = params["requestId"]
             for (token, value) in permissions where value.connection === connection && value.request == request {
                 permissions[token] = nil; sink.yield(.init(session: reference(value.session), payload: .resolved(token)))
                 mark(value.call, nil, session: value.session)
+            }
+            for (token, value) in elicitations where value.connection === connection && value.request == request {
+                elicitations[token] = nil; sink.yield(.init(session: reference(value.session), payload: .resolved(token)))
             }
         default: if ACPProtocolSurface.clientMethods.contains(method) { count("notification:" + method) }
         }
@@ -389,13 +416,48 @@ public actor ACPIntegration: AgentIntegration {
             sink.yield(.init(session: reference(session), payload: .commands(list)))
             return
         case "session_info_update":
-            if let title = update["title"].string { records[session]?.title = title }
+            if let title = update["title"].string?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+                let capped = String(title.prefix(160))
+                records[session]?.title = capped
+                sink.yield(.init(session: reference(session), payload: .sessionTitle(capped)))
+            }
+            return
         default: break
         }
         guard replaying[session] == nil, var turn = turns[session] else { count("update:" + kind + (replaying[session] == nil ? ":idle" : ":replay")); return }
         guard let payloads = turn.apply(kind, update, at: now) else { turns[session] = turn; count("update:" + kind); return }
         turns[session] = turn
         for payload in payloads { sink.yield(.init(session: reference(session), payload: payload)) }
+        if transcriptReaders[session] != nil,
+           kind == "tool_call" || kind == "tool_call_update" || kind == "agent_message_chunk" {
+            let status = update["status"].string
+            let immediate = (kind == "tool_call" || kind == "tool_call_update") && (status == "completed" || status == "failed")
+            pollTranscript(session: session, turnID: turn.id, at: now, force: immediate)
+        }
+    }
+
+    private func prepareTranscriptReader(session: String, home: URL) {
+        guard let resolve = profile.nativeTranscript, let url = resolve(home, session) else { return }
+        if var existing = transcriptReaders[session] {
+            existing.reader.beginTurn()
+            transcriptReaders[session] = existing
+        } else {
+            let reader = AntigravityTranscriptReader(url: url, contextWindow: profile.contextWindow ?? { _ in nil }, startAtEnd: true)
+            transcriptReaders[session] = (reader, .distantPast)
+        }
+    }
+
+    private func pollTranscript(session: String, turnID: String, at now: Date, force: Bool) {
+        guard var entry = transcriptReaders[session] else { return }
+        if !force, now.timeIntervalSince(entry.lastPoll) < Self.transcriptPollInterval { return }
+        let polled = entry.reader.poll(turnID: turnID, at: now)
+        entry.lastPoll = now
+        transcriptReaders[session] = entry
+        if !polled.historyItems.isEmpty, var turn = turns[session], turn.id == turnID {
+            for item in polled.historyItems { turn.recordHistoryItem(item) }
+            turns[session] = turn
+        }
+        for payload in polled.payloads { sink.yield(.init(session: reference(session), payload: payload)) }
     }
 
     private func permission(id: JSONValue, params: JSONValue, connection: ACPConnection) async {
@@ -442,6 +504,27 @@ public actor ACPIntegration: AgentIntegration {
         case .ask(let reason):
             askUser(id: id, session: session, call: call, tool: tool, state: state, turn: &turn, options: request.options, connection: connection, reason: reason)
         }
+    }
+
+    private func elicit(id: JSONValue, params: JSONValue, connection: ACPConnection) async {
+        guard let parsed = ACPElicitation.parse(params), let turn = turns[parsed.sessionId], !turn.cancelRequested else {
+            try? await connection.respond(id: id, result: ACPElicitation.cancelled)
+            return
+        }
+        let session = parsed.sessionId
+        guard turn.attended else {
+            record(AgentCapabilityRecord(tool: "elicitation", capability: .question, target: ActivityDetail.oneLine(parsed.message, limit: 200),
+                                         decision: .denied, turn: turn.id, source: "elicitation/create", reason: "unattended"), session: session)
+            try? await connection.respond(id: id, result: ACPElicitation.declined)
+            return
+        }
+        let token = UUID()
+        elicitations[token] = PendingElicitation(connection: connection, request: id, session: session, turn: turn.id, elicitation: parsed)
+        record(AgentCapabilityRecord(tool: "elicitation", capability: .question, target: ActivityDetail.oneLine(parsed.message, limit: 200),
+                                     decision: .asked, turn: turn.id, source: "elicitation/create", reason: "elicitation"), session: session)
+        sink.yield(.init(session: reference(session), payload: .interaction(.init(
+            id: token, session: reference(session), turn: turn.id, kind: parsed.kind,
+            reason: parsed.message, details: params.display, auditSource: "elicitation/create", origin: .agent))))
     }
 
     private func askUser(id: JSONValue, session: String, call: String, tool: ACPTurn.ACPToolState?, state: ACPTurn.ACPToolState,
@@ -1017,6 +1100,7 @@ public actor ACPIntegration: AgentIntegration {
             try store.save(record) // Durable uncertain claim, including the prompt, before a byte of the turn is sent.
             if let profile = intent.profile { sessionProfiles[id] = profile } else { sessionProfiles[id] = nil }
             turns[id] = ACPTurn(id: turn, cwd: record.cwd, prompt: prompt, attended: attended(request, permissions: intent))
+            prepareTranscriptReader(session: id, home: home)
             let handle = AgentExecutionHandle(context: request.model.context, requestID: request.id, session: session, turnID: turn)
             handles[id] = handle
             sink.yield(.init(session: session, payload: .started(turn: turn)))
@@ -1024,6 +1108,7 @@ public actor ACPIntegration: AgentIntegration {
             // Session state reported before the app knew the chat (right after `session/new` or a load).
             if let list = commands[id] { sink.yield(.init(session: session, payload: .commands(list))) }
             if let options = records[id]?.configOptions { sink.yield(.init(session: session, payload: .configOptions(options.compactMap(\.contract)))) }
+            if let title = records[id]?.title, !title.isEmpty { sink.yield(.init(session: session, payload: .sessionTitle(title))) }
             delivered = true
             let params = try ACPCodec.encode(ACPPromptRequest(sessionId: id, prompt: [.text(request.prompt)]))
             // A turn has no deadline; a cancelled one that does not answer is closed by `cancel`. The response comes as an
@@ -1131,12 +1216,16 @@ public actor ACPIntegration: AgentIntegration {
     }
 
     private func finish(_ id: String, outcome: AgentExecutionOutcome, error: String?, stopReason: AgentStopReason? = nil) {
+        if let activeTurn = turns[id] { pollTranscript(session: id, turnID: activeTurn.id, at: Date(), force: true) }
         guard var turn = turns.removeValue(forKey: id) else { return }
         handles[id] = nil; sessionProfiles[id] = nil; finishedTurns.insert(turn.id)
         let session = reference(id)
         for payload in turn.close(outcome: outcome) { sink.yield(.init(session: session, payload: payload)) }
         for (token, value) in permissions where value.session == id {
             permissions[token] = nil; sink.yield(.init(session: session, payload: .resolved(token)))
+        }
+        for (token, value) in elicitations where value.session == id {
+            elicitations[token] = nil; sink.yield(.init(session: session, payload: .resolved(token)))
         }
         let now = Date()
         let history = AgentHistoryTurn(id: turn.id, items: turn.items, startedAt: turn.startedAt, completedAt: now,
@@ -1177,6 +1266,11 @@ public actor ACPIntegration: AgentIntegration {
             try? await value.connection.respond(id: value.request, result: ACPPermissionOutcome.cancelled)
             sink.yield(.init(session: session, payload: .resolved(token)))
         }
+        for (token, value) in elicitations where value.session == id {
+            elicitations[token] = nil
+            try? await value.connection.respond(id: value.request, result: ACPElicitation.cancelled)
+            sink.yield(.init(session: session, payload: .resolved(token)))
+        }
         do { try await active.notify("session/cancel", params: .object(["sessionId": .string(id)])) }
         catch { return .success(.uncertain) }
         let grace = profile.cancelGrace, turnID = turn.id
@@ -1202,6 +1296,20 @@ public actor ACPIntegration: AgentIntegration {
     }
 
     public func answer(_ id: UUID, session: AgentSessionReference, context: AgentContext, response: AgentInteractionResponse) async -> AgentResult<Void> {
+        if let pending = elicitations[id] {
+            guard reference(pending.session) == session, context == self.context else { return .rejected(.unknownRequest) }
+            guard await pending.connection.isRunning else { return .unavailable }
+            guard let result = pending.elicitation.encode(response) else { return .rejected(.invalidResponse) }
+            elicitations[id] = nil
+            sink.yield(.init(session: session, payload: .resolved(id)))
+            let decision: AgentCapabilityRecord.Decision = if case .deny = response { .denied } else { .answered }
+            record(AgentCapabilityRecord(tool: "elicitation", capability: .question,
+                                         target: ActivityDetail.oneLine(pending.elicitation.message, limit: 200),
+                                         decision: decision, turn: pending.turn, source: "elicitation/create",
+                                         reason: decision == .denied ? "userDenied" : "userAnswered"), session: pending.session)
+            do { try await pending.connection.respond(id: pending.request, result: result); return .success(()) }
+            catch { return .failed(.init(delivery: .uncertain, diagnostic: error.localizedDescription)) }
+        }
         guard let pending = permissions[id], reference(pending.session) == session, context == self.context else { return .rejected(.unknownRequest) }
         guard await pending.connection.isRunning else { return .unavailable }
         let result: JSONValue, decision: AgentCapabilityRecord.Decision
@@ -1224,6 +1332,10 @@ public actor ACPIntegration: AgentIntegration {
     }
 
     public func rejectInteraction(_ id: UUID) async {
+        if let pending = elicitations[id] {
+            _ = await answer(id, session: reference(pending.session), context: context, response: .deny)
+            return
+        }
         guard let pending = permissions[id] else { return }
         _ = await answer(id, session: reference(pending.session), context: context, response: .deny)
     }
@@ -1333,6 +1445,7 @@ public actor ACPIntegration: AgentIntegration {
         if archived, isWorkerIdle(session.nativeID) {
             await stopWorker(session.nativeID)
             records[session.nativeID] = nil
+            transcriptReaders[session.nativeID] = nil
         }
         return .success(())
     }
@@ -1341,6 +1454,7 @@ public actor ACPIntegration: AgentIntegration {
         guard checked(session, context: context), turns[session.nativeID] == nil else { return .rejected(.wrongConnection) }
         await stopWorker(session.nativeID)
         records[session.nativeID] = nil
+        transcriptReaders[session.nativeID] = nil
         return .success(())
     }
 

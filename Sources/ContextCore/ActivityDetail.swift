@@ -12,6 +12,8 @@ public enum ActivityDetail {
     public static let thinkingKind = "thinking"
     /// `tool` of a Codex `commandExecution` call item, whose text is the command line.
     public static let codexCommandTool = "commandExecution"
+    /// `tool` of an ACP shell `execute` call item, whose text is the command line.
+    public static let acpCommandTool = "acpCommand"
     /// Claude tools that run a shell command; the `command` field of their input is the command line.
     /// Kept for reading stored Claude transcripts.
     static let claudeShellTools = ["Bash", "PowerShell"]
@@ -26,7 +28,7 @@ public enum ActivityDetail {
     /// Only prefix checks: the transcript asks this for every activity on every grouping pass.
     public static func isShellCall(_ item: TranscriptItem) -> Bool {
         guard item.kind == "activity", !item.id.hasSuffix(resultSuffix) else { return false }
-        if item.tool == codexCommandTool { return true }
+        if item.tool == codexCommandTool || item.tool == acpCommandTool { return true }
         guard let newline = item.text.firstIndex(of: "\n") else { return false }
         let first = item.text[..<newline]
         if item.reduced == true {
@@ -49,7 +51,7 @@ public enum ActivityDetail {
             for tool in claudeShellTools where headline.hasPrefix(tool + " · ") { return String(headline.dropFirst(tool.count + 3)) }
             return headline
         }
-        if call.tool == codexCommandTool { return call.text }
+        if call.tool == codexCommandTool || call.tool == acpCommandTool { return call.text }
         if let input = ActivityRetention.parsedCall(call.text)?.input, let command = input["command"] as? String { return command }
         if lines.count == 2, let command = ActivityRetention.scannedValue(in: lines[1], keys: ["command"]) { return command }
         return lines.count == 2 ? lines[1] : call.text
@@ -88,11 +90,14 @@ public enum ActivityDetail {
     }
 
     /// Claude's Bash result reports a non-zero exit as an error whose text starts with "Exit code N"
-    /// (Claude Code 2.1.x; a clean run is not an error and names no code). Also read from stored results.
+    /// (Claude Code 2.1.x; a clean run is not an error and names no code). Antigravity's `run_command`
+    /// starts with "Command exited with code N.". Also read from stored results.
     public static func leadingExitCode(_ text: String) -> Int? {
-        guard text.hasPrefix("Exit code ") else { return nil }
-        let digits = text.dropFirst("Exit code ".count).prefix { $0.isNumber || $0 == "-" }
-        return Int(digits)
+        for prefix in ["Exit code ", "Command exited with code "] where text.hasPrefix(prefix) {
+            let digits = text.dropFirst(prefix.count).prefix { $0.isNumber || $0 == "-" }
+            if let code = Int(digits) { return code }
+        }
+        return nil
     }
 
     public static func label(_ outcome: Outcome) -> String {
@@ -123,7 +128,11 @@ public enum ActivityDetail {
             return Output(text: headline, omittedLines: 0, capped: false, archived: true)
         }
         var text = result.text
-        if leadingExitCode(text) != nil { text = text.firstIndex(of: "\n").map { String(text[text.index(after: $0)...]) } ?? "" }
+        if leadingExitCode(text) != nil {
+            text = text.firstIndex(of: "\n").map { String(text[text.index(after: $0)...]) } ?? ""
+            while text.hasPrefix("\n") { text.removeFirst() }
+            if text.hasPrefix("Command output:\n") { text.removeFirst("Command output:\n".count) }
+        }
         while text.hasSuffix("\n") { text.removeLast() }
         var lines = text.components(separatedBy: "\n")
         var omitted = 0

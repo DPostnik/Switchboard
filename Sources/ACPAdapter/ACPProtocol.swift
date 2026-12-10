@@ -42,11 +42,16 @@ struct ACPImplementation: Codable, Equatable, Sendable {
 struct ACPClientCapabilities: Codable, Equatable, Sendable {
     struct FileSystem: Codable, Equatable, Sendable { var readTextFile = false; var writeTextFile = false }
     struct Auth: Codable, Equatable, Sendable { var terminal = false }
+    struct Elicitation: Codable, Equatable, Sendable {
+        var form: ACPMarker? = ACPMarker()
+        var url: ACPMarker? = ACPMarker()
+    }
     var fs = FileSystem()
     var terminal = false
     var auth = Auth()
-    /// What this client implements: no client file system, no terminals, no terminal sign-in, no elicitation and
-    /// no boolean config options (all absent or false), so agents never route those to it.
+    var elicitation = Elicitation()
+    /// What this client implements: no client file system, no terminals, no terminal sign-in and
+    /// no boolean config options (all absent or false), plus interactive form/URL elicitation.
     static let honest = Self()
 }
 
@@ -346,4 +351,133 @@ enum ACPPermissionOutcome {
         .object(["outcome": .object(["outcome": .string("selected"), "optionId": .string(option)])])
     }
     static let cancelled: JSONValue = .object(["outcome": .object(["outcome": .string("cancelled")])])
+}
+
+/// Decodes an ACP `elicitation/create` request into the neutral `AgentInteraction.Kind` and encodes its answer.
+struct ACPElicitation: Sendable {
+    enum FieldType: Sendable { case string, boolean, integer, number }
+    let sessionId: String
+    let elicitationId: String?
+    let message: String
+    let kind: AgentInteraction.Kind
+    let fieldTypes: [String: FieldType]
+
+    static func parse(_ params: JSONValue) -> Self? {
+        guard let sessionId = params["sessionId"].string, !sessionId.isEmpty else { return nil }
+        let message = params["message"].string?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prompt = (message.map { $0.isEmpty ? nil : $0 } ?? nil)
+            ?? L10n.text("Агенту нужен твой ответ", "The agent needs your input")
+        let elicitationId = params["elicitationId"].string
+        switch params["mode"].string {
+        case "url":
+            if let raw = params["url"].string, let url = URL(string: raw), url.scheme == "https", url.host != nil {
+                return Self(sessionId: sessionId, elicitationId: elicitationId, message: prompt,
+                            kind: .link(message: prompt, url: url), fieldTypes: [:])
+            }
+            return Self(sessionId: sessionId, elicitationId: elicitationId, message: prompt,
+                        kind: .unsupported(message: prompt), fieldTypes: [:])
+        case "form":
+            if let parsed = formFields(params["requestedSchema"]) {
+                return Self(sessionId: sessionId, elicitationId: elicitationId, message: prompt,
+                            kind: .form(message: prompt, fields: parsed.fields), fieldTypes: parsed.types)
+            }
+            return Self(sessionId: sessionId, elicitationId: elicitationId, message: prompt,
+                        kind: .unsupported(message: prompt), fieldTypes: [:])
+        default:
+            return Self(sessionId: sessionId, elicitationId: elicitationId, message: prompt,
+                        kind: .unsupported(message: prompt), fieldTypes: [:])
+        }
+    }
+
+    private static func formFields(_ schema: JSONValue) -> (fields: [AgentInteraction.Field], types: [String: FieldType])? {
+        guard schema["type"].string == "object", case .object(let properties) = schema["properties"], !properties.isEmpty else { return nil }
+        let required: Set<String>
+        if schema["required"] == .null {
+            required = []
+        } else if case .array(let req) = schema["required"], req.allSatisfy({ $0.string != nil }) {
+            required = Set(req.compactMap(\.string))
+        } else {
+            return nil
+        }
+        guard required.isSubset(of: Set(properties.keys)) else { return nil }
+        var fields: [AgentInteraction.Field] = []
+        var types: [String: FieldType] = [:]
+        for key in properties.keys.sorted() {
+            guard let prop = properties[key] else { continue }
+            let rawType = prop["type"].string ?? "string"
+            let label = prop["title"].string ?? prop["description"].string ?? key
+            let header = prop["title"].string != nil && prop["description"].string != nil ? prop["title"].string : nil
+            let text = header != nil ? (prop["description"].string ?? label) : label
+            var options: [AgentInteraction.Field.Option] = []
+            let fieldType: FieldType
+            switch rawType {
+            case "string":
+                fieldType = .string
+                if case .array(let choices) = prop["enum"] {
+                    let names = prop["enumNames"].array.compactMap(\.string)
+                    for (idx, choice) in choices.enumerated() {
+                        if let val = choice.string {
+                            let desc = idx < names.count && names[idx] != val ? names[idx] : nil
+                            options.append(.init(label: val, description: desc))
+                        }
+                    }
+                } else if case .array(let oneOf) = prop["oneOf"] {
+                    for entry in oneOf {
+                        if let val = entry["const"].string {
+                            let title = entry["title"].string
+                            options.append(.init(label: val, description: title != val ? title : nil))
+                        }
+                    }
+                }
+            case "boolean":
+                fieldType = .boolean
+                options = [.init(label: "true"), .init(label: "false")]
+            case "integer": fieldType = .integer
+            case "number": fieldType = .number
+            default: return nil
+            }
+            types[key] = fieldType
+            fields.append(.init(id: key, text: text, options: options, secret: prop["format"].string == "password",
+                                required: required.contains(key), header: header))
+        }
+        return (fields, types)
+    }
+
+    func encode(_ response: AgentInteractionResponse) -> JSONValue? {
+        switch (kind, response) {
+        case (.form(_, let fields), .answers(let answers)):
+            guard Set(answers.keys).isSubset(of: Set(fields.map(\.id))),
+                  fields.allSatisfy({ !$0.required || !(answers[$0.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
+                return nil
+            }
+            var content: [String: JSONValue] = [:]
+            for (key, value) in answers {
+                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                switch fieldTypes[key] ?? .string {
+                case .string: content[key] = .string(value)
+                case .boolean:
+                    switch trimmed.lowercased() {
+                    case "true", "1", "yes": content[key] = .bool(true)
+                    case "false", "0", "no": content[key] = .bool(false)
+                    default: return nil
+                    }
+                case .integer:
+                    guard let n = Int(trimmed) else { return nil }
+                    content[key] = .number(Double(n))
+                case .number:
+                    guard let n = Double(trimmed), n.isFinite else { return nil }
+                    content[key] = .number(n)
+                }
+            }
+            return .object(["action": .string("accept"), "content": .object(content)])
+        case (.link, .completed):
+            return .object(["action": .string("accept")])
+        case (.form, .deny), (.link, .deny), (.unsupported, .deny):
+            return .object(["action": .string("decline")])
+        default: return nil
+        }
+    }
+
+    static let declined: JSONValue = .object(["action": .string("decline")])
+    static let cancelled: JSONValue = .object(["action": .string("cancel")])
 }

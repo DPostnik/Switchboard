@@ -127,6 +127,25 @@ public enum AntigravityProfile {
         [AgentCatalogInstaller.installedCommand(id: catalogID, directory: GeminiProfile.catalogDirectory(home: home))?.path].compactMap { $0 }
     }
 
+    /// Path to Antigravity's native session transcript under the isolated Switchboard home.
+    static func nativeTranscript(home: URL, sessionID: String) -> URL? {
+        guard !sessionID.isEmpty, !sessionID.contains("/"), !sessionID.contains("..") else { return nil }
+        let brain = geminiDirectory(home: home).appendingPathComponent("antigravity-cli/brain", isDirectory: true)
+        let lower = brain.appendingPathComponent(sessionID.lowercased(), isDirectory: true)
+            .appendingPathComponent(".system_generated/logs/transcript.jsonl")
+        if FileManager.default.fileExists(atPath: lower.path) { return lower }
+        let exact = brain.appendingPathComponent(sessionID, isDirectory: true)
+            .appendingPathComponent(".system_generated/logs/transcript.jsonl")
+        return FileManager.default.fileExists(atPath: exact.path) ? exact : lower
+    }
+
+    /// Documented context windows for verified Antigravity models; nil for unknown models (never guessed).
+    static func contextWindow(for model: String) -> Int? {
+        let lower = model.lowercased()
+        if lower == "gemini-4-neon" || lower.hasPrefix("gemini-4-neon-") || lower.contains("neon") { return 512_000 }
+        return nil
+    }
+
     public static let profile = ACPLaunchProfile(
         agent: agent, connection: connection, productName: "Antigravity",
         launchArguments: { arguments(home: $0) },
@@ -135,5 +154,7 @@ public enum AntigravityProfile {
         prepareHome: { try prepare(home: $0) },
         verifiedVersions: verifiedVersions, signInMethod: signInMethod, roleRequirements: roleRequirements,
         enforcedRules: [.commandInspection], supportsExternalBoundary: true,
-        limits: { try await readLimits(executable: $0, environment: $1, home: $2) })
+        limits: { try await readLimits(executable: $0, environment: $1, home: $2) },
+        nativeTranscript: { nativeTranscript(home: $0, sessionID: $1) },
+        contextWindow: { contextWindow(for: $0) })
 }

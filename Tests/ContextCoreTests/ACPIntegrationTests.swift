@@ -164,6 +164,7 @@ private actor ACPEvents {
     func plans() -> [AgentPlan] { values.compactMap { if case .plan(_, let plan) = $0.payload { return plan }; return nil } }
     func commands() -> [[AgentCommand]] { values.compactMap { if case .commands(let list) = $0.payload { return list }; return nil } }
     func options() -> [[AgentConfigOption]] { values.compactMap { if case .configOptions(let list) = $0.payload { return list }; return nil } }
+    func sessionTitles() -> [String] { values.compactMap { if case .sessionTitle(let title) = $0.payload { return title }; return nil } }
     /// The latest state of every structured call, by call ID.
     func calls() -> [String: AgentToolCall] {
         var result: [String: AgentToolCall] = [:]
@@ -339,7 +340,8 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     #expect(Set(errors.compactMap { $0["id"].string }) == ["u1", "u2"])
     #expect(errors.allSatisfy { $0["error"]["code"].int == -32601 })
     let unsurfaced = await adapter.unsurfaced
-    #expect(unsurfaced["update:available_commands_update"] == nil && unsurfaced["update:session_info_update"] == 1)
+    #expect(unsurfaced["update:available_commands_update"] == nil && unsurfaced["update:session_info_update"] == nil)
+    #expect(await events.sessionTitles().contains("Greeting"))
     #expect(unsurfaced["request:fs/read_text_file"] == 1)
     #expect(fixture.driftNames() == ["itemType hologram_update", "notification _fake/notice", "serverRequest _fake/teleport"])
     // The app's own record is the chat's history.
@@ -1294,4 +1296,165 @@ func geminiLiveHandshakeWithoutSignIn() async throws {
     #expect(reloaded.turns.count == 1)
     #expect(reloaded.turns[0].items.first { $0.id == "a1" }?.text == "Done")
     await adapter.disconnect()
+}
+
+@Test func acpTurnParsesUpdateStepsShellExitCodeCleanDiffAndNotice() throws {
+    let prompt = ACPTurn.userItem(turn: "t1", text: "go")
+    var turn = ACPTurn(id: "t1", cwd: "/tmp/proj", prompt: prompt, attended: true)
+
+    // 1. update_steps -> AgentPlan (no noisy activity row)
+    let stepsJSON = #"[{"status":"done","title":"Inspect"},{"status":"in_progress","title":"Fix"},{"status":"pending","title":"Verify"}]"#
+    let rawPlan = turn.apply("tool_call", .object([
+        "toolCallId": .string("s1"), "title": .string("Run update_steps"), "kind": .string("other"),
+        "status": .string("completed"), "rawInput": .object(["steps": .string(stepsJSON)])
+    ]))
+    let planPayloads = try #require(rawPlan)
+    let plans = planPayloads.compactMap { if case .plan(_, let p) = $0 { return p }; return nil }
+    #expect(plans.count == 1)
+    #expect(plans[0].entries.map(\.status) == [.completed, .inProgress, .pending])
+    #expect(plans[0].entries.map(\.content) == ["Inspect", "Fix", "Verify"])
+    #expect(!planPayloads.contains { if case .item(let it) = $0 { return it.kind == "activity" }; return false })
+
+    // 2. Shell execute -> isShellCall, exitCode parsed, output header stripped
+    _ = turn.apply("tool_call", .object([
+        "toolCallId": .string("c1"), "title": .string("git status"), "kind": .string("execute"),
+        "status": .string("in_progress"), "rawInput": .object(["CommandLine": .string("git status --short")])
+    ]))
+    let rawExecDone = turn.apply("tool_call_update", .object([
+        "toolCallId": .string("c1"), "status": .string("completed"),
+        "content": .array([.object(["type": .string("content"), "content": .object([
+            "type": .string("text"), "text": .string("Command exited with code 2.\n\nCommand output:\nfatal: not a git repo")
+        ])])])
+    ]))
+    let execDone = try #require(rawExecDone)
+    let execItems = execDone.compactMap { if case .item(let it) = $0 { return it }; return nil }
+    let callItem = try #require(execItems.first { $0.id == "t1:tool:c1" })
+    let resItem = try #require(execItems.first { $0.id == "t1:tool:c1:result" })
+    #expect(ActivityDetail.isShellCall(callItem))
+    #expect(ActivityDetail.command(callItem) == "git status --short")
+    #expect(resItem.exitCode == 2)
+    #expect(resItem.failed == true)
+    #expect(ActivityDetail.output(resItem).text == "fatal: not a git repo")
+
+    // 3. edit_file with ../../../../ title and empty rawOutput {}
+    let rawEditDone = turn.apply("tool_call", .object([
+        "toolCallId": .string("e1"), "title": .string("File ../../../../Public/proj/Sources/App.swift"),
+        "kind": .string("edit"), "status": .string("completed"),
+        "locations": .array([.object(["path": .string("/tmp/proj/Sources/App.swift")])]),
+        "content": .array([.object(["type": .string("diff"), "path": .string("/tmp/proj/Sources/App.swift"),
+                                    "oldText": .string("a"), "newText": .string("b")])]),
+        "rawOutput": .object([:])
+    ]))
+    let editDone = try #require(rawEditDone)
+    let editItems = editDone.compactMap { if case .item(let it) = $0 { return it }; return nil }
+    let editCall = try #require(editItems.first { $0.id == "t1:tool:e1" })
+    let editRes = try #require(editItems.first { $0.id == "t1:tool:e1:result" })
+    #expect(editCall.toolCall?.title.contains("App.swift") == true)
+    #expect(editCall.toolCall?.title.contains("../") == false)
+    #expect(editRes.text.isEmpty)
+
+    // 4. notice -> .warning
+    let rawNotice = turn.apply("notice", .object([
+        "title": .string("Quota"), "description": .string("Approaching 5h limit"), "severity": .string("warning")
+    ]))
+    let noticePayloads = try #require(rawNotice)
+    let warnings = noticePayloads.compactMap { if case .warning(let w) = $0 { return w }; return nil }
+    #expect(warnings == ["Quota: Approaching 5h limit"])
+
+    // 5. compaction_summary_chunk + compaction_update
+    _ = turn.apply("compaction_summary_chunk", .object([
+        "compactionId": .string("cmp1"), "content": .object(["type": .string("text"), "text": .string("Kept key facts.")])
+    ]))
+    let rawCmp = turn.apply("compaction_update", .object([
+        "compactionId": .string("cmp1"), "status": .string("completed")
+    ]))
+    let cmpPayloads = try #require(rawCmp)
+    let cmpItem = try #require(cmpPayloads.compactMap { if case .item(let it) = $0, it.kind == "compaction" { return it }; return nil }.first)
+    #expect(cmpItem.text.contains("Kept key facts."))
+}
+
+@Test func antigravityTranscriptReaderExtractsUsageCompactionSubagentsAndTasks() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ag-reader-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let file = dir.appendingPathComponent("transcript.jsonl")
+    FileManager.default.createFile(atPath: file.path, contents: Data())
+
+    var reader = AntigravityTranscriptReader(url: file, contextWindow: { AntigravityProfile.contextWindow(for: $0) }, startAtEnd: true)
+    let lines1 = [
+        #"{"step_index":1,"type":"PLANNER_RESPONSE","model":"gemini-4-neon","input_tokens":1000,"cache_read_tokens":4000,"output_tokens":250,"tool_calls":[{"name":"invoke_subagent","arguments":{"Role":"\"Auditor\"","TypeName":"\"research\"","Prompt":"\"Check RAM\""}}]}"#,
+        #"{"step_index":2,"type":"GENERIC","content":"Created the following subagent:\n{\"conversationId\":\"sub-1\"}"}"#,
+        #"{"step_index":3,"type":"PLANNER_RESPONSE","model":"gemini-4-neon","input_tokens":1200,"cache_read_tokens":5000,"output_tokens":100,"tool_calls":[{"name":"run_command","arguments":{"CommandLine":"\"zsh scripts/test.sh\"","toolSummary":"\"Run tests\""}}]}"#,
+        #"{"step_index":4,"type":"GENERIC","content":"Tool is running as a background task with task id: sess/task-9\n"}"#,
+        #"{"step_index":5,"type":"CHECKPOINT","input_tokens":2000,"cache_read_tokens":400000,"output_tokens":500}"#
+    ].joined(separator: "\n") + "\n{\"step_index\":6,\"type\":\"PLANNER_RESPO" // partial trailing line
+    try Data(lines1.utf8).write(to: file)
+
+    let first = reader.poll(turnID: "turn-1")
+    let usages1 = first.payloads.compactMap { if case .usage(_, let total, let snap) = $0 { return (total, snap) }; return nil }
+    #expect(usages1.count == 1)
+    #expect(usages1[0].0 == TokenCounters(input: 11200, cached: 9000, output: 350))
+    #expect(usages1[0].1.last == 6200)
+    #expect(usages1[0].1.window == 512_000)
+    #expect(first.historyItems.first?.compaction?.before == 402_000)
+    #expect(first.historyItems.first?.compaction?.after == nil)
+    #expect(reader.subagents.count == 1 && reader.subagents[0].id == "sub-1" && reader.subagents[0].status == .running)
+    #expect(reader.backgroundTasks.count == 1 && reader.backgroundTasks[0].id == "sess/task-9" && reader.backgroundTasks[0].status == .running)
+
+    // Complete the partial line + add SYSTEM_MESSAGE completions
+    let handle = try FileHandle(forWritingTo: file)
+    try handle.seekToEnd()
+    let lines2 = "NSE\",\"model\":\"gemini-4-neon\",\"input_tokens\":800,\"cache_read_tokens\":12000,\"output_tokens\":50}\n"
+        + #"{"step_index":7,"type":"SYSTEM_MESSAGE","content":"<SYSTEM_MESSAGE> [Message] timestamp=2026-12-10T13:00:00Z sender=sess/task-9 priority=HIGH content=Task id \"sess/task-9\" finished with result: Command exited with code 0."}"# + "\n"
+        + #"{"step_index":8,"type":"SYSTEM_MESSAGE","content":"<SYSTEM_MESSAGE> [Message] timestamp=2026-12-10T13:00:01Z sender=sub-1 priority=HIGH content=Audit complete."}"# + "\n"
+    try handle.write(contentsOf: Data(lines2.utf8))
+    try handle.close()
+
+    let second = reader.poll(turnID: "turn-1")
+    #expect(second.historyItems.first?.compaction?.before == 402_000)
+    #expect(second.historyItems.first?.compaction?.after == 12_800)
+    #expect(reader.backgroundTasks[0].status == .completed)
+    #expect(reader.subagents[0].status == .completed)
+    #expect(reader.subagents[0].report?.contains("Audit complete.") == true)
+}
+
+@Test func acpElicitationFormLinkAndValidation() throws {
+    let formParams: JSONValue = .object([
+        "sessionId": .string("s1"), "mode": .string("form"), "message": .string("Choose options"),
+        "requestedSchema": .object([
+            "type": .string("object"),
+            "required": .array([.string("env")]),
+            "properties": .object([
+                "env": .object(["type": .string("string"), "title": .string("Environment"),
+                                "enum": .array([.string("staging"), .string("prod")])]),
+                "dryRun": .object(["type": .string("boolean"), "title": .string("Dry run")]),
+                "retries": .object(["type": .string("integer"), "title": .string("Retries")])
+            ])
+        ])
+    ])
+    let parsed = try #require(ACPElicitation.parse(formParams))
+    guard case .form(let msg, let fields) = parsed.kind else { Issue.record("Expected form"); return }
+    #expect(msg == "Choose options")
+    #expect(fields.count == 3)
+    #expect(parsed.encode(.answers(["dryRun": "true"])) == nil) // missing required "env"
+    let accepted = try #require(parsed.encode(.answers(["env": "staging", "dryRun": "true", "retries": "3"])))
+    #expect(accepted["action"].string == "accept")
+    #expect(accepted["content"]["env"].string == "staging")
+    #expect(accepted["content"]["dryRun"].bool == true)
+    #expect(accepted["content"]["retries"].int == 3)
+    #expect(parsed.encode(.deny)?["action"].string == "decline")
+
+    let urlParsed = try #require(ACPElicitation.parse(.object([
+        "sessionId": .string("s1"), "mode": .string("url"), "message": .string("Sign in"),
+        "url": .string("https://example.com/auth"), "elicitationId": .string("el-1")
+    ])))
+    guard case .link(_, let url) = urlParsed.kind else { Issue.record("Expected link"); return }
+    #expect(url.absoluteString == "https://example.com/auth")
+    #expect(urlParsed.encode(.completed)?["action"].string == "accept")
+
+    let unsafeURL = try #require(ACPElicitation.parse(.object([
+        "sessionId": .string("s1"), "mode": .string("url"), "message": .string("Bad"),
+        "url": .string("http://example.com/auth")
+    ])))
+    if case .unsupported = unsafeURL.kind {} else { Issue.record("Non-HTTPS URL must fail closed") }
 }

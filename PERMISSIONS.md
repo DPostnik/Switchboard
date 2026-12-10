@@ -1178,3 +1178,8 @@ Antigravity (`AntigravityProfile`, updated 2026-12-08, user decision: external b
   `switchboard_browser` (`browser_open`/`browser_close`) over `mcp_relay.py` in Developer chat `2e09c573`. Not yet checked
   live: `askList` prompt, scope replacement, fallback notice, mediated `git push`/`gh`, rollback switch, `switchboard_user_chrome`,
   and `switchboard_chats` (`request_app_restart`, `app_log`, `project_diagnostics`) in Antigravity.
+- Interactive elicitation (2026-12-10): `ACPClientCapabilities` now advertises `elicitation.form` and `elicitation.url`,
+  and `ACPIntegration` answers `elicitation/create` and `elicitation/complete` during active attended turns (`AgentInteraction`
+  `.form` / `.link`, failing closed to `.unsupported` on non-HTTPS URLs or unknown schemas). Outside a running turn or when
+  cancelled it answers `cancel`; in unattended turns (scheduled jobs, Routine operator) it declines automatically (`decline`,
+  ledger `denied` with `reason: "unattended"`). No permission boundary or grant changes.

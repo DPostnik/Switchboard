@@ -38,14 +38,15 @@ enum ACPProtocolSurface {
     ]
     static let sentNotifications: Set<String> = ["session/cancel"]
     /// Agent requests that get a real answer. Every other known client method is refused with -32601: this client does
-    /// not advertise file system, terminal or elicitation support, so a compliant agent never sends them.
-    static let answeredRequests: Set<String> = ["session/request_permission"]
+    /// not advertise file system or terminal support, so a compliant agent never sends them.
+    static let answeredRequests: Set<String> = ["session/request_permission", "elicitation/create"]
     static var refusedRequests: Set<String> { clientMethods.subtracting(answeredRequests).subtracting(["session/update", "elicitation/complete"]) }
     /// Updates that become `AgentEvent`s with the stage C contract: tool calls as `AgentToolCall`, the plan as `AgentPlan`,
     /// commands as `AgentCommand`s and config options as `AgentConfigOption`s. The others are known, kept in adapter state
     /// where useful (title, mode) and counted as "not yet surfaced", never as drift.
     static let surfacedUpdates: Set<String> = [
-        "agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan", "usage_update", "compaction_update",
+        "agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan", "usage_update",
+        "compaction_update", "compaction_summary_chunk", "notice", "session_info_update",
         "available_commands_update", "config_option_update"
     ]
 
@@ -76,8 +77,11 @@ enum ACPProtocolSurface {
         "response:authenticate": [], "response:logout": [],
         "notification:session/update": ["sessionId", "update"],
         "notification:$/cancel_request": ["requestId"],
+        "notification:elicitation/complete": ["elicitationId"],
         "request:session/request_permission": ["sessionId", "toolCall.toolCallId", "toolCall.title", "toolCall.kind", "toolCall.locations.*.path",
                                                "toolCall.rawInput", "options.*.optionId", "options.*.name", "options.*.kind"],
+        "request:elicitation/create": ["sessionId", "mode", "message", "requestedSchema.type", "requestedSchema.properties",
+                                       "requestedSchema.required", "url", "elicitationId"],
         "update:agent_message_chunk": ["content.type", "content.text", "messageId"],
         "update:agent_thought_chunk": ["content.type", "content.text", "messageId"],
         "update:tool_call": ["toolCallId", "title", "kind", "status", "locations.*.path", "locations.*.line", "rawInput", "content.*.type",
@@ -91,12 +95,16 @@ enum ACPProtocolSurface {
         "update:session_info_update": ["title"],
         "update:available_commands_update": ["availableCommands.*.name", "availableCommands.*.description", "availableCommands.*.input.hint"],
         "update:current_mode_update": ["currentModeId"],
-        "update:compaction_update": ["compactionId", "status"]
+        "update:compaction_update": ["compactionId", "status"],
+        "update:compaction_summary_chunk": ["compactionId", "content.type", "content.text"],
+        "update:notice": ["title", "description", "severity"]
     ]
     /// Fields of the sent requests, checked against the same snapshot (`params:<method>`).
     static let writes: [String: [String]] = [
         "params:initialize": ["protocolVersion", "clientCapabilities.fs.readTextFile", "clientCapabilities.fs.writeTextFile",
-                              "clientCapabilities.terminal", "clientCapabilities.auth.terminal", "clientInfo.name", "clientInfo.title", "clientInfo.version"],
+                              "clientCapabilities.terminal", "clientCapabilities.auth.terminal",
+                              "clientCapabilities.elicitation.form", "clientCapabilities.elicitation.url",
+                              "clientInfo.name", "clientInfo.title", "clientInfo.version"],
         "params:authenticate": ["methodId"],
         "params:session/new": ["cwd", "mcpServers"],
         "params:session/load": ["sessionId", "cwd", "mcpServers"],
@@ -104,7 +112,8 @@ enum ACPProtocolSurface {
         "params:session/prompt": ["sessionId", "prompt.*.type", "prompt.*.text"],
         "params:session/set_config_option": ["sessionId", "configId", "value"],
         "params:session/cancel": ["sessionId"],
-        "response:session/request_permission": ["outcome.outcome", "outcome.optionId"]
+        "response:session/request_permission": ["outcome.outcome", "outcome.optionId"],
+        "response:elicitation/create": ["action", "content"]
     ]
 
     /// Drift in one inbound request or notification, as (category, name). Missing-field names are `method:path`.
