@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import select
 import signal
 import socket
 import stat
@@ -49,23 +50,32 @@ def endpoint(root):
 class Wire:
     def __init__(self, connection):
         self.socket = connection
-        self.socket.settimeout(0.5)
+        self.socket.setblocking(False)
         self.buffer = b''
         self.write_lock = threading.Lock()
+        self._wake_r, self._wake_w = os.pipe()
+        os.set_blocking(self._wake_r, False)
+        os.set_blocking(self._wake_w, False)
+        self._closed = False
 
     def send(self, value):
         data = json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode() + b'\n'
         if len(data) > LIMIT:
             raise ValueError('browser_ipc_message_too_large')
         with self.write_lock:
-            self.socket.sendall(data)
+            self.socket.setblocking(True)
+            try:
+                self.socket.sendall(data)
+            finally:
+                try:
+                    self.socket.setblocking(False)
+                except OSError:
+                    pass
 
     def receive(self, deadline=None, stopped=None):
         while True:
-            if stopped is not None and stopped.is_set():
+            if self._closed or (stopped is not None and stopped.is_set()):
                 raise EOFError('browser_client_disconnected')
-            if deadline is not None and time.monotonic() >= deadline:
-                raise TimeoutError('browser_executor_deadline_no_replay')
             if b'\n' in self.buffer:
                 line, self.buffer = self.buffer.split(b'\n', 1)
                 value = json.loads(line)
@@ -74,20 +84,64 @@ class Wire:
                 return value
             if len(self.buffer) > LIMIT:
                 raise ValueError('browser_ipc_message_too_large')
+            timeout = None
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError('browser_executor_deadline_no_replay')
+                timeout = remaining
+            try:
+                readable, _, _ = select.select([self.socket, self._wake_r], [], [], timeout)
+            except InterruptedError:
+                continue
+            except OSError:
+                raise EOFError('browser_client_disconnected')
+            if self._closed or (stopped is not None and stopped.is_set()):
+                raise EOFError('browser_client_disconnected')
+            if not readable:
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise TimeoutError('browser_executor_deadline_no_replay')
+                continue
+            if self._wake_r in readable:
+                try:
+                    os.read(self._wake_r, 4096)
+                except OSError:
+                    pass
+                if self._closed or (stopped is not None and stopped.is_set()):
+                    raise EOFError('browser_client_disconnected')
+            if self.socket not in readable:
+                continue
             try:
                 data = self.socket.recv(65536)
-            except socket.timeout:
+            except BlockingIOError:
                 continue
+            except OSError:
+                if self._closed or (stopped is not None and stopped.is_set()):
+                    raise EOFError('browser_client_disconnected')
+                raise
             if not data:
                 raise EOFError('browser_executor_disconnected_outcome_may_be_unknown')
             self.buffer += data
 
     def close(self):
+        self._closed = True
+        try:
+            os.write(self._wake_w, b'1')
+        except OSError:
+            pass
         try:
             self.socket.shutdown(socket.SHUT_RDWR)
         except OSError:
             pass
-        self.socket.close()
+        try:
+            self.socket.close()
+        except OSError:
+            pass
+        for fd in (self._wake_r, self._wake_w):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
 class RemoteBrowser:
@@ -221,6 +275,21 @@ class Executor:
         # a chat that opens one page after another reuses the running browser. Each fresh
         # launch and each new browser window takes focus on macOS.
         self.idle_quit = None  # (monotonic deadline, Browser that saw the idle Chrome)
+        self._wake_r, self._wake_w = os.pipe()
+        os.set_blocking(self._wake_r, False)
+        os.set_blocking(self._wake_w, False)
+
+    def _wake(self):
+        try:
+            os.write(self._wake_w, b'1')
+        except OSError:
+            pass
+
+    def _notify_jobs(self):
+        try:
+            self.jobs.put_nowait(None)
+        except queue.Full:
+            pass
 
     def apply_approved_read_recovery(self):
         """Called only at startup, after acquiring the legacy executor lock.
@@ -322,6 +391,8 @@ class Executor:
                 client.closed.set()
                 client.browser.stop()
             wire.close()
+            self._notify_jobs()
+            self._wake()
             # Cleanup is performed by the worker, never in parallel with dispatch.
 
     def cleanup(self):
@@ -341,17 +412,27 @@ class Executor:
             self.quit_idle()  # The executor stops: do not leave an idle Chrome behind.
         except BaseException:
             self.stopped.set()  # Persistence/cleanup failure stops every dispatch.
+            self._wake()
 
     def run_jobs(self):
         import server
         while not self.stopped.is_set() or not self.jobs.empty():
+            timeout = max(0.0, self.idle_quit[0] - time.monotonic()) if self.idle_quit else None
             try:
-                client, message = self.jobs.get(timeout=0.1)
+                item = self.jobs.get(timeout=timeout)
             except queue.Empty:
                 self.cleanup()
                 if self.idle_quit and time.monotonic() >= self.idle_quit[0]:
                     self.quit_idle()
+                    self._wake()
                 continue
+            if item is None:
+                self.cleanup()
+                if self.idle_quit and time.monotonic() >= self.idle_quit[0]:
+                    self.quit_idle()
+                self._wake()
+                continue
+            client, message = item
             browser = client.browser
             response = {'id': message['id']}
             server.LANGUAGE = client.language  # Only this worker dispatches tools.
@@ -447,25 +528,48 @@ class Executor:
             self.listener.bind(str(self.path))
             os.chmod(self.path, 0o600)
             self.listener.listen(32)
-            self.listener.settimeout(0.2)
+            self.listener.setblocking(False)
             self.worker = threading.Thread(target=self.work)
             self.worker.start()
             empty_since = time.monotonic()
             try:
                 while not self.stopped.is_set():
+                    with self.clients_lock:
+                        busy = bool(self.clients or self.idle_quit)
+                    if busy:
+                        empty_since = time.monotonic()
+                        timeout = None
+                    else:
+                        remaining = 3.0 - (time.monotonic() - empty_since)
+                        if remaining <= 0:
+                            break
+                        timeout = remaining
                     try:
-                        connection, _ = self.listener.accept()
-                    except socket.timeout:
-                        with self.clients_lock:
-                            if self.clients or self.idle_quit:
-                                empty_since = time.monotonic()
-                            elif time.monotonic() - empty_since > 3:
-                                break
+                        readable, _, _ = select.select([self.listener, self._wake_r], [], [], timeout)
+                    except InterruptedError:
                         continue
-                    empty_since = time.monotonic()
-                    threading.Thread(target=self.receive, args=(connection,), daemon=True).start()
+                    except OSError:
+                        break
+                    if self._wake_r in readable:
+                        try:
+                            os.read(self._wake_r, 4096)
+                        except OSError:
+                            pass
+                    if self.listener in readable:
+                        while not self.stopped.is_set():
+                            try:
+                                connection, _ = self.listener.accept()
+                            except BlockingIOError:
+                                break
+                            except OSError:
+                                self.stopped.set()
+                                break
+                            connection.setblocking(True)
+                            empty_since = time.monotonic()
+                            threading.Thread(target=self.receive, args=(connection,), daemon=True).start()
             finally:
                 self.stopped.set()
+                self._notify_jobs()
                 self.listener.close()
                 with self.clients_lock:
                     for client in self.clients:
@@ -473,6 +577,11 @@ class Executor:
                         client.browser.stop()
                         client.wire.close()
                 self.worker.join()
+                for fd in (self._wake_r, self._wake_w):
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
                 self.cleanup()
                 self.path.unlink(missing_ok=True)
 

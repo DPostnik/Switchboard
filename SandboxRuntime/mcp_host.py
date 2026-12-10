@@ -9,8 +9,10 @@ side: the sandboxed process chooses only a name. The host exits with its childre
 terminates it or when the owning process disappears.
 """
 import argparse
+import errno
 import json
 import os
+import select
 import signal
 import socket
 import subprocess
@@ -126,32 +128,111 @@ def main():
     listener.bind(args.socket)
     os.chmod(args.socket, 0o600)
     listener.listen(16)
-    listener.settimeout(1.0)
+    listener.setblocking(False)
+    wake_r, wake_w = os.pipe()
+    os.set_blocking(wake_r, False)
+    os.set_blocking(wake_w, False)
     stop = threading.Event()
 
     def handle_signal(*_):
         stop.set()
+        try:
+            os.write(wake_w, b'1')
+        except OSError:
+            pass
 
     signal.signal(signal.SIGTERM, handle_signal)
     signal.signal(signal.SIGINT, handle_signal)
     host.note('listening on %s' % args.socket)
     print('ready', flush=True)
-    while not stop.is_set():
-        if args.owner_pid:
-            try:
-                os.kill(args.owner_pid, 0)
-            except ProcessLookupError:
-                host.note('owner gone')
-                break
-            except PermissionError:
-                pass
+    kq = None
+    proc_watched = False
+    if hasattr(select, 'kqueue'):
         try:
-            connection, _ = listener.accept()
-        except socket.timeout:
-            continue
+            kq = select.kqueue()
+            events = [
+                select.kevent(listener.fileno(), filter=select.KQ_FILTER_READ, flags=select.KQ_EV_ADD),
+                select.kevent(wake_r, filter=select.KQ_FILTER_READ, flags=select.KQ_EV_ADD),
+            ]
+            kq.control(events, 0)
+            if args.owner_pid:
+                try:
+                    kq.control([select.kevent(args.owner_pid, filter=select.KQ_FILTER_PROC,
+                                              flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+                                              fflags=select.KQ_NOTE_EXIT)], 0)
+                    proc_watched = True
+                except OSError as error:
+                    if error.errno == errno.ESRCH:
+                        host.note('owner gone')
+                        stop.set()
         except OSError:
-            break
-        threading.Thread(target=host.serve, args=(connection,), daemon=True).start()
+            if kq is not None:
+                kq.close()
+                kq = None
+    try:
+        while not stop.is_set():
+            if args.owner_pid and not proc_watched:
+                try:
+                    os.kill(args.owner_pid, 0)
+                except ProcessLookupError:
+                    host.note('owner gone')
+                    break
+                except PermissionError:
+                    pass
+            accept_ready = False
+            if kq is not None:
+                try:
+                    ready = kq.control(None, 8, None if (not args.owner_pid or proc_watched) else 5.0)
+                except InterruptedError:
+                    continue
+                except OSError:
+                    break
+                for event in ready:
+                    if event.filter == select.KQ_FILTER_PROC:
+                        host.note('owner gone')
+                        stop.set()
+                        break
+                    if event.ident == wake_r:
+                        try:
+                            os.read(wake_r, 4096)
+                        except OSError:
+                            pass
+                    elif event.ident == listener.fileno():
+                        accept_ready = True
+            else:
+                try:
+                    readable, _, _ = select.select([listener, wake_r], [], [], 5.0 if args.owner_pid else None)
+                except InterruptedError:
+                    continue
+                except OSError:
+                    break
+                if wake_r in readable:
+                    try:
+                        os.read(wake_r, 4096)
+                    except OSError:
+                        pass
+                accept_ready = listener in readable
+            if stop.is_set():
+                break
+            if accept_ready:
+                while True:
+                    try:
+                        connection, _ = listener.accept()
+                    except BlockingIOError:
+                        break
+                    except OSError:
+                        stop.set()
+                        break
+                    connection.setblocking(True)
+                    threading.Thread(target=host.serve, args=(connection,), daemon=True).start()
+    finally:
+        if kq is not None:
+            kq.close()
+        for fd in (wake_r, wake_w):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
     host.shutdown()
     listener.close()
     try:

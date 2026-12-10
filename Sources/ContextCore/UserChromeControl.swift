@@ -55,6 +55,13 @@ public actor UserChromeControl {
         }
     }
 
+    /// Asks a running coordinator to stop if no active tab leases remain; safe no-op when already stopped or busy.
+    public func shutdownIfIdle() async {
+        guard FileManager.default.fileExists(atPath: root.appendingPathComponent("coordinator.sock").path) else { return }
+        _ = try? await controlRequest("shutdown-if-idle", timeout: 2)
+        coordinator = nil
+    }
+
     public func install(resources: URL) async throws {
         if FileManager.default.fileExists(atPath: root.appendingPathComponent("runtime/server.py").path),
            (try? await rawStatus()) != nil {

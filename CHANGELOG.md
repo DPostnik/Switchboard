@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Lower Mac memory, idle CPU and battery load (Stage 5): idle per-chat Codex and Antigravity/ACP workers are now evicted after 8 minutes or past a 4-worker cap (and stopped on archive/delete or memory pressure, matching Claude's tightened 4-worker / 8-minute pool); background Python helpers (`BrowserRuntime`, `UserChromeRuntime`, `SandboxRuntime` relay/host) use event-driven blocking/`kqueue` instead of 1–17 Hz polling loops and My Chrome's coordinator stops when idle on app quit; "Keep Mac awake" pauses automatically on battery power and resumes on external power; `ProcessSweeper` skips extra syscalls and copies for unrelated macOS processes.
+
 - `inspect_chat` now reads Antigravity transcripts from Switchboard's isolated Antigravity profile and falls back to Switchboard's saved transcript snapshot when an agent's own transcript file is unavailable (such as Gemini CLI or pre-isolation ACP chats), so chats on Claude, Codex and Antigravity can inspect Antigravity/ACP history.
 
 - Lower idle CPU and main-thread overhead: project folder existence checks are cached off the main thread instead of hitting the filesystem on every sidebar render, settings proposal polling runs off the main thread with adaptive idle intervals, browser activity monitoring skips work when the browser is disabled or idle, and managed Chrome / agent server monitors slow down or pause when idle.

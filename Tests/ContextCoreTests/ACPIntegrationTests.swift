@@ -1245,3 +1245,24 @@ func geminiLiveHandshakeWithoutSignIn() async throws {
     #expect(prompts.last?.contains("urgent follow-up") == true)
     await model.shutdown()
 }
+
+@Test func acpReleaseIdleWorkersAndArchiveEvictIdleRecords() async throws {
+    let fixture = try ACPFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    try fixture.write(["capabilities": ["loadSession": true, "sessionCapabilities": ["resume": [:]]]])
+    let (adapter, events, reader, descriptor) = try await fixture.start()
+    defer { reader.cancel() }
+    let session = try await adapter.prepare(fixture.request(descriptor, prompt: "hi")).value()
+    _ = try await adapter.submit(fixture.request(descriptor, prompt: "hi", session: session)).value()
+    try await waitFor { await events.completions().count == 1 }
+    #expect(await adapter.residentRecordCount == 1)
+    await adapter.releaseIdleWorkers()
+    #expect(await adapter.residentRecordCount == 0)
+    // Reloads cleanly from ACPSessionStore on next turn.
+    _ = try await adapter.submit(fixture.request(descriptor, prompt: "again", session: session)).value()
+    try await waitFor { await events.completions().count == 2 }
+    #expect(await adapter.residentRecordCount == 1)
+    _ = try await adapter.setArchived(true, session: session, context: descriptor.context).value()
+    #expect(await adapter.residentRecordCount == 0)
+    await adapter.disconnect()
+}

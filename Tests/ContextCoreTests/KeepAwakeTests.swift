@@ -7,7 +7,7 @@ import IOKit.pwr_mgt
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: folder) }
     let file = folder.appendingPathComponent("keep-awake.json")
-    let controller = KeepAwake(file: file)
+    let controller = KeepAwake(file: file, observeSystem: false, isOnAC: { true })
     defer { controller.stop() }
     #expect(!controller.enabled)
     #expect(controller.assertionID == nil)
@@ -25,14 +25,14 @@ import IOKit.pwr_mgt
     #expect(IOPMAssertionCopyProperties(id) == nil)
     #expect(controller.enabled) // Quitting preserves the next-launch preference.
 
-    let restored = KeepAwake(file: file)
+    let restored = KeepAwake(file: file, observeSystem: false, isOnAC: { true })
     defer { restored.stop() }
     #expect(restored.enabled)
     #expect(restored.assertionID != nil)
     restored.setEnabled(false)
     #expect(restored.error == nil)
     #expect(restored.assertionID == nil)
-    let disabled = KeepAwake(file: file)
+    let disabled = KeepAwake(file: file, observeSystem: false, isOnAC: { true })
     #expect(!disabled.enabled)
     #expect(disabled.assertionID == nil)
 }
@@ -64,9 +64,31 @@ import IOKit.pwr_mgt
 @Test @MainActor func keepAwakeReleasesAssertionWhenOwnerIsDestroyed() throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: folder) }
-    var controller: KeepAwake? = KeepAwake(file: folder.appendingPathComponent("keep-awake.json"))
+    var controller: KeepAwake? = KeepAwake(file: folder.appendingPathComponent("keep-awake.json"), observeSystem: false, isOnAC: { true })
     controller?.setEnabled(true)
     let id = try #require(controller?.assertionID)
     controller = nil
+    #expect(IOPMAssertionCopyProperties(id) == nil)
+}
+
+@Test @MainActor func keepAwakePausesOnBatteryAndResumesOnExternalPower() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    var acPower = false
+    let controller = KeepAwake(file: folder.appendingPathComponent("keep-awake.json"), observeSystem: false, isOnAC: { acPower })
+    defer { controller.stop() }
+    controller.setEnabled(true)
+    #expect(controller.enabled && controller.onBattery)
+    #expect(controller.assertionID == nil)
+
+    acPower = true
+    controller.refreshPowerState()
+    #expect(!controller.onBattery)
+    let id = try #require(controller.assertionID)
+    #expect(IOPMAssertionCopyProperties(id) != nil)
+
+    acPower = false
+    controller.refreshPowerState()
+    #expect(controller.onBattery && controller.assertionID == nil)
     #expect(IOPMAssertionCopyProperties(id) == nil)
 }

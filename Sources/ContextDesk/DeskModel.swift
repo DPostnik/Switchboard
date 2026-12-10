@@ -3694,6 +3694,9 @@ private struct ChatRunState: Equatable {
             slot.eventTask?.cancel()
         }
         step("plugins"); await stopPlugins()
+        if Bundle.main.bundleURL.pathExtension == "app" {
+            step("user chrome"); await UserChromeControl.shared.shutdownIfIdle()
+        }
         step("capability ledger"); await capabilityLedger.flush()
         step("orphan processes"); await orphanProcesses.shutdown()
         step("done")

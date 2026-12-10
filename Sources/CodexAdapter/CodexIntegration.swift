@@ -30,6 +30,14 @@ public actor CodexIntegration: AgentIntegration {
     private var chromeObservers: [AgentSessionReference: Task<Void, Never>] = [:]
     private var chromeScopes: [AgentSessionReference: ChromeScope] = [:]
     private var chromeInteractions: [AgentSessionReference: Set<UUID>] = [:]
+    private var chromeIdle: [AgentSessionReference: (token: UUID, since: Date, worker: CodexClient)] = [:]
+    private var chromeActiveTurns: [AgentSessionReference: Set<String>] = [:]
+    private var chromeRunningSubagents = Set<AgentSessionReference>()
+    private var chromeRunningTasks = Set<AgentSessionReference>()
+    private let warmWorkerLimit: Int
+    private let warmWorkerTimeout: Duration
+    /// Test seam: live per-chat Codex workers.
+    var liveChromeWorkerCount: Int { chromeWorkers.count }
     private var routes: Set<AgentRoute> = [.direct]
     private var browserProfilesEnabled = false
     private var resources: URL?
@@ -54,8 +62,10 @@ public actor CodexIntegration: AgentIntegration {
     /// Where the app keeps the projects' skill link folders (`ProjectSkills.directory`; tests use their own).
     private let projectSkillLinks: URL
     public init(client: CodexClient = CodexClient(), userSkills: URL? = nil, projectSkillLinks: URL = ProjectSkills.directory,
+                warmWorkerLimit: Int = 4, warmWorkerTimeout: Duration = .seconds(480),
                 boundaryHelper: @escaping @Sendable () -> Result<ExternalSandboxHelper, ExternalSandboxHelper.Failure> = { ExternalSandboxHelper.bundled() }) {
         self.client = client; self.userSkills = userSkills; self.projectSkillLinks = projectSkillLinks; self.boundaryHelper = boundaryHelper
+        self.warmWorkerLimit = max(1, warmWorkerLimit); self.warmWorkerTimeout = warmWorkerTimeout
         let pair = AsyncStream<AgentEvent>.makeStream(); events = pair.stream; sink = pair.continuation
     }
     deinit { for task in chromeObservers.values { task.cancel() }; observer?.cancel(); for task in providerObservers.values { task.cancel() }; sink.finish() }
@@ -190,7 +200,52 @@ public actor CodexIntegration: AgentIntegration {
         for session in Array(chromeInteractions.keys) { resolveChromeInteractions(session) }
         for task in chromeObservers.values { task.cancel() }
         chromeObservers.removeAll(); chromeScopes.removeAll(); chromeWorkers.removeAll(); chromeInteractions.removeAll()
+        chromeIdle.removeAll(); chromeActiveTurns.removeAll(); chromeRunningSubagents.removeAll(); chromeRunningTasks.removeAll()
         for worker in workers { await worker.stop() }
+    }
+    private func isChromeWorkerIdle(_ session: AgentSessionReference) -> Bool {
+        chromeActiveTurns[session]?.isEmpty != false
+            && chromeInteractions[session]?.isEmpty != false
+            && !chromeRunningSubagents.contains(session)
+            && !chromeRunningTasks.contains(session)
+    }
+    private func stopChromeWorker(_ session: AgentSessionReference, releaseFirst: Bool) async {
+        chromeIdle.removeValue(forKey: session)
+        chromeActiveTurns.removeValue(forKey: session)
+        chromeRunningSubagents.remove(session)
+        chromeRunningTasks.remove(session)
+        guard let worker = chromeWorkers.removeValue(forKey: session) else { return }
+        chromeScopes.removeValue(forKey: session)
+        resolveChromeInteractions(session)
+        chromeObservers.removeValue(forKey: session)?.cancel()
+        if releaseFirst { try? await worker.release(session) }
+        await worker.stop()
+    }
+    private func parkChromeWorkerIfIdle(_ session: AgentSessionReference) async {
+        guard let worker = chromeWorkers[session], isChromeWorkerIdle(session) else { return }
+        let token = UUID(), timeout = warmWorkerTimeout
+        chromeIdle[session] = (token, Date(), worker)
+        Task { [weak self] in
+            try? await Task.sleep(for: timeout)
+            await self?.expireChromeWorker(session, token: token)
+        }
+        chromeIdle = chromeIdle.filter { chromeWorkers[$0.key] === $0.value.worker && isChromeWorkerIdle($0.key) }
+        let surplus = chromeWorkers.count - warmWorkerLimit
+        guard surplus > 0 else { return }
+        for (oldest, entry) in chromeIdle.sorted(by: { $0.value.since < $1.value.since }).prefix(surplus) {
+            await expireChromeWorker(oldest, token: entry.token)
+        }
+    }
+    private func expireChromeWorker(_ session: AgentSessionReference, token: UUID) async {
+        guard let entry = chromeIdle[session], entry.token == token else { return }
+        chromeIdle[session] = nil
+        guard chromeWorkers[session] === entry.worker, isChromeWorkerIdle(session) else { return }
+        await stopChromeWorker(session, releaseFirst: true)
+    }
+    public func releaseIdleWorkers() async {
+        for session in Array(chromeWorkers.keys) where isChromeWorkerIdle(session) {
+            await stopChromeWorker(session, releaseFirst: true)
+        }
     }
     private func current() async throws -> AgentDescriptor {
         try await descriptor().value()
@@ -292,6 +347,7 @@ public actor CodexIntegration: AgentIntegration {
     }
     private func bindChromeWorker(_ worker: CodexClient, session: AgentSessionReference, scope: ChromeScope) async {
         let old = chromeWorkers[session]
+        chromeIdle.removeValue(forKey: session)
         resolveChromeInteractions(session)
         chromeObservers.removeValue(forKey: session)?.cancel()
         chromeWorkers[session] = worker; chromeScopes[session] = scope
@@ -323,13 +379,29 @@ public actor CodexIntegration: AgentIntegration {
         case .interactionsReset:
             resolveChromeInteractions(session)
             return
+        case .started(let turn):
+            chromeActiveTurns[session, default: []].insert(turn)
+            chromeIdle.removeValue(forKey: session)
+        case .completed(let completion):
+            chromeActiveTurns[session]?.remove(completion.id)
+            if chromeActiveTurns[session]?.isEmpty == true { chromeActiveTurns[session] = nil }
+        case .subagents(let list):
+            if list.contains(where: { $0.status == .running }) {
+                chromeRunningSubagents.insert(session); chromeIdle.removeValue(forKey: session)
+            } else { chromeRunningSubagents.remove(session) }
+        case .backgroundTasks(let list):
+            if list.contains(where: { $0.status == .running }) {
+                chromeRunningTasks.insert(session); chromeIdle.removeValue(forKey: session)
+            } else { chromeRunningTasks.remove(session) }
         case .interaction(let interaction):
             chromeInteractions[session, default: []].insert(interaction.id)
+            chromeIdle.removeValue(forKey: session)
         case .resolved(let id):
             chromeInteractions[session]?.remove(id)
         case .disconnected:
             // No replay: an interrupted worker cannot establish whether its last action completed.
-            chromeWorkers[session] = nil; chromeScopes[session] = nil
+            chromeWorkers[session] = nil; chromeScopes[session] = nil; chromeIdle.removeValue(forKey: session)
+            chromeActiveTurns.removeValue(forKey: session); chromeRunningSubagents.remove(session); chromeRunningTasks.remove(session)
             chromeObservers.removeValue(forKey: session)?.cancel()
             resolveChromeInteractions(session)
             let message = L10n.text("Процесс этого чата отключился. Результат действия неизвестен; повторной отправки не было.",
@@ -345,8 +417,12 @@ public actor CodexIntegration: AgentIntegration {
         default: break
         }
         await receive(event)
-        // Keep the owner after the parent completes: background children and their stop/history
-        // operations still belong to this process. Scope changes and disconnect release it.
+        // Keep the owner while subagents/background terminals run; park for idle eviction once completely idle.
+        switch event.payload {
+        case .completed, .resolved, .subagents, .backgroundTasks:
+            await parkChromeWorkerIfIdle(session)
+        default: break
+        }
     }
     /// The planner input for a Codex worker: the same planner path as Claude (invariant 14). The worker's own settings
     /// proposal folder is writable (only it, not the whole inbox), so "one refusal, one request" works inside the boundary
@@ -417,7 +493,10 @@ public actor CodexIntegration: AgentIntegration {
         let decision = try await boundary(project: request.projectPath, permissions: try access(request.permissions), route: request.route,
                                           inboxFolder: folder)
         let scope = try chromeScope(request, boundary: decision.launch, inboxFolder: folder)
-        guard chromeScopes[session] != scope else { return }
+        if chromeScopes[session] == scope {
+            chromeIdle.removeValue(forKey: session)
+            return
+        }
         let fresh = try await worker(for: request.route).isolatedSibling(
             permissionArguments: scope.permissions.codexProcessArguments(projectPath: scope.project),
             boundary: decision.launch, projectSkills: projectSkills(scope.project))
@@ -543,10 +622,18 @@ public actor CodexIntegration: AgentIntegration {
         await perform(context, session: session) { try await self.worker(for: session).rename(session, title: title) }
     }
     public func setArchived(_ archived: Bool, session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> {
-        await perform(context, session: session) { try await self.worker(for: session).setArchived(archived, session: session) }
+        let result = await perform(context, session: session) { try await self.worker(for: session).setArchived(archived, session: session) }
+        if case .success = result, archived, isChromeWorkerIdle(session) {
+            await stopChromeWorker(session, releaseFirst: true)
+        }
+        return result
     }
     public func delete(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> {
-        await perform(context, session: session) { try await self.worker(for: session).delete(session) }
+        let result = await perform(context, session: session) { try await self.worker(for: session).delete(session) }
+        if case .success = result, isChromeWorkerIdle(session) {
+            await stopChromeWorker(session, releaseFirst: false)
+        }
+        return result
     }
     /// `thread/resume` and `turn/start` carry the folder each time; nothing stored names the old one.
     public func relocate(_ session: AgentSessionReference, to directory: String, context: AgentContext) async -> AgentResult<Void> {

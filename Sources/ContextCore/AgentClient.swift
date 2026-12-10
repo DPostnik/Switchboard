@@ -152,6 +152,7 @@ public actor AgentClient {
     public func relocate(_ session: AgentSessionReference, to directory: String) async throws {
         try await integration.relocate(session, to: directory, context: descriptor().context).value()
     }
+    public func releaseIdleWorkers() async { await integration.releaseIdleWorkers() }
 }
 extension RequestRoute {
     public var agentRoute: AgentRoute { self == .direct ? .direct : .optimizer(id: rawValue) }

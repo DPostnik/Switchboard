@@ -232,8 +232,11 @@ public protocol AgentIntegration: Sendable {
     func generate(_ request: AgentGenerationRequest, environment: AgentGenerationEnvironment,
                   willStart: @escaping @Sendable () async throws -> Void) async -> AgentResult<AgentGenerationOutput>
     func cancelGeneration(_ id: UUID) async
+    /// Stops idle per-chat worker processes and releases cached session records without interrupting active turns or background tasks.
+    func releaseIdleWorkers() async
 }
 extension AgentIntegration {
+    public func releaseIdleWorkers() async {}
     public func stopTasks(_ task: String?, session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> {
         .rejected(.unsupported(.interruption))
     }

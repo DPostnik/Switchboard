@@ -1,44 +1,118 @@
+import AppKit
 import ContextCore
 import ContextTranscript
 import SwiftUI
 import IOKit.pwr_mgt
+import IOKit.ps
 
-/// One process-owned assertion, independent of windows, connections and running chats.
+/// One process-owned assertion, automatically paused on battery power and system sleep to avoid overnight drain.
 @MainActor final class KeepAwake: ObservableObject {
     @Published private(set) var enabled = false
+    @Published private(set) var onBattery = false
     @Published private(set) var error: String?
     private(set) var assertionID: IOPMAssertionID?
     private let file: URL
+    private let isOnAC: () -> Bool
+    private var sleeping = false
+    private let observers = ObserverBox()
 
-    init(file: URL = Locations.root.appendingPathComponent("keep-awake.json")) {
+    private final class ObserverBox: @unchecked Sendable {
+        var powerSource: CFRunLoopSource?
+        var workspace: [NSObjectProtocol] = []
+        func clear() {
+            workspace.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
+            workspace = []
+            if let powerSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), powerSource, .commonModes) }
+            powerSource = nil
+        }
+        deinit { clear() }
+    }
+
+    init(file: URL = Locations.root.appendingPathComponent("keep-awake.json"),
+         observeSystem: Bool = Bundle.main.bundleURL.pathExtension == "app",
+         isOnAC: @escaping () -> Bool = KeepAwake.isOnACPower) {
         self.file = file
+        self.isOnAC = isOnAC
+        self.onBattery = !isOnAC()
         do {
             if FileManager.default.fileExists(atPath: file.path) {
                 enabled = try JSONDecoder().decode(Bool.self, from: Data(contentsOf: file))
             }
-            if enabled { try acquire() }
+            try syncAssertion()
         } catch { self.error = Self.failure(error) }
+        if observeSystem { observePowerAndSleep() }
     }
 
     func setEnabled(_ value: Bool) {
         do {
-            // Acquire before saving so failed activation never looks successful.
-            if value { try acquire() }
+            let previous = enabled
+            enabled = value
+            onBattery = !isOnAC()
+            // Apply before saving so failed activation never looks successful.
+            do { try syncAssertion() } catch { enabled = previous; throw error }
             do {
                 try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try JSONEncoder().encode(value).write(to: file, options: .atomic)
             } catch {
-                if !enabled { try? release() }
+                enabled = previous
+                try? syncAssertion()
                 throw error
             }
-            enabled = value
-            if !value { try release() }
             error = nil
         } catch { self.error = Self.failure(error) }
     }
 
+    func refreshPowerState() {
+        onBattery = !isOnAC()
+        do { try syncAssertion(); error = nil }
+        catch { self.error = Self.failure(error) }
+    }
+
     func stop() {
+        removeObservers()
         do { try release() } catch { self.error = Self.failure(error) }
+    }
+
+    private func syncAssertion() throws {
+        if enabled && !onBattery && !sleeping {
+            try acquire()
+        } else {
+            try release()
+        }
+    }
+
+    private func observePowerAndSleep() {
+        let center = NSWorkspace.shared.notificationCenter
+        observers.workspace.append(center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.sleeping = true
+                try? self.syncAssertion()
+            }
+        })
+        observers.workspace.append(center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.sleeping = false
+                self.refreshPowerState()
+            }
+        })
+        observers.powerSource = IOPSNotificationCreateRunLoopSource({ context in
+            guard let context else { return }
+            let controller = Unmanaged<KeepAwake>.fromOpaque(context).takeUnretainedValue()
+            Task { @MainActor [weak controller] in controller?.refreshPowerState() }
+        }, Unmanaged.passUnretained(self).toOpaque()).takeRetainedValue()
+        if let source = observers.powerSource { CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes) }
+    }
+
+    private func removeObservers() {
+        observers.clear()
+    }
+
+    nonisolated static func isOnACPower() -> Bool {
+        guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue() else { return true }
+        let source = IOPSGetProvidingPowerSourceType(info).takeUnretainedValue() as String
+        return source == kIOPSACPowerValue
     }
 
     private func acquire() throws {
@@ -78,12 +152,15 @@ struct KeepAwakeSettings: View {
             Toggle(L10n.text("Не давать Mac засыпать", "Keep Mac awake"),
                    isOn: Binding(get: { controller.enabled }, set: { controller.setEnabled($0) }))
             Text(L10n.text(
-                "Пока Switchboard запущен, Mac не засыпает от бездействия, даже если окно закрыто. Настройка сохраняется. Экран может гаснуть; закрытие крышки и ручной сон по-прежнему работают. Расход батареи может увеличиться.",
-                "While Switchboard is running, your Mac stays awake when idle, even with the window closed. This setting is saved. The display can sleep; closing the lid and manual sleep still work. Battery use may increase."))
+                "Пока Switchboard запущен и Mac подключён к питанию от сети, он не засыпает от бездействия, даже если окно закрыто. На батарее защита автоматически приостанавливается, чтобы не разряжать ноутбук. Экран может гаснуть; закрытие крышки и ручной сон по-прежнему работают.",
+                "While Switchboard is running on external power, your Mac stays awake when idle, even with the window closed. On battery power, sleep prevention pauses automatically to avoid battery drain. The display can sleep; closing the lid and manual sleep still work."))
                 .font(.ui(.caption)).foregroundStyle(.secondary)
             if let error = controller.error {
                 Text(error).font(.ui(.caption)).foregroundStyle(DeskPalette.problem)
                 Button(L10n.text("Повторить", "Retry")) { controller.setEnabled(controller.enabled) }
+            } else if controller.enabled && controller.onBattery {
+                Text(L10n.text("Приостановлено на батарее", "Paused on battery"))
+                    .font(.ui(.caption)).foregroundStyle(.secondary)
             } else if controller.assertionID != nil {
                 Text(L10n.text("Защита от автоматического сна активна", "Automatic sleep prevention is active"))
                     .font(.ui(.caption)).foregroundStyle(.secondary)

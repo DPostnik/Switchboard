@@ -112,8 +112,12 @@ public enum ProcessTable {
         for pid in pids {
             guard let info = info(pid), info.uid == uid, !info.zombie else { continue }
             let labels = arguments(pid, buffer: &buffer)
-            var record = ProcessRecord(pid: pid, parent: info.parent, started: info.started, path: executablePath(pid) ?? "",
-                                       command: labels?.command ?? "", labelsRead: labels != nil, cpuSeconds: cpuSeconds(pid))
+            let labelled = labels?.environment.isEmpty == false
+            // Unlabelled processes with readable env are never selected, so skip proc_pidpath and proc_pid_rusage for them.
+            let path = (labels == nil || labelled) ? (executablePath(pid) ?? "") : ""
+            var record = ProcessRecord(pid: pid, parent: info.parent, started: info.started, path: path,
+                                       command: labels?.command ?? "", labelsRead: labels != nil,
+                                       cpuSeconds: labelled ? cpuSeconds(pid) : 0)
             if let labels {
                 record.chat = labels.environment[ProcessLabels.chatKey]
                 record.instance = labels.environment[ProcessLabels.instanceKey]
@@ -155,17 +159,17 @@ public enum ProcessTable {
         return parse(buffer[0..<size])
     }
     static func parse(_ bytes: ArraySlice<UInt8>) -> Arguments? {
-        let data = Array(bytes)
-        guard data.count > 4 else { return nil }
-        let argc = Int(UInt32(data[0]) | UInt32(data[1]) << 8 | UInt32(data[2]) << 16 | UInt32(data[3]) << 24)
-        var offset = 4
+        let base = bytes.startIndex, endIndex = bytes.endIndex
+        guard endIndex - base > 4 else { return nil }
+        let argc = Int(UInt32(bytes[base]) | UInt32(bytes[base + 1]) << 8 | UInt32(bytes[base + 2]) << 16 | UInt32(bytes[base + 3]) << 24)
+        var offset = base + 4
         func string(from start: Int) -> (String, Int)? {
-            guard start < data.count, let end = data[start...].firstIndex(of: 0) else { return nil }
-            return (String(decoding: data[start..<end], as: UTF8.self), end + 1)
+            guard start < endIndex, let zero = bytes[start..<endIndex].firstIndex(of: 0) else { return nil }
+            return (String(decoding: bytes[start..<zero], as: UTF8.self), zero + 1)
         }
         guard let (path, afterPath) = string(from: offset) else { return nil }
         offset = afterPath
-        while offset < data.count, data[offset] == 0 { offset += 1 }
+        while offset < endIndex, bytes[offset] == 0 { offset += 1 }
         var argv: [String] = []
         for _ in 0..<min(argc, 4096) {
             guard let (value, next) = string(from: offset) else { break }

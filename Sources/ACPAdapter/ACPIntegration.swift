@@ -73,6 +73,11 @@ public actor ACPIntegration: AgentIntegration {
     }
     private var workers: [String: BoundaryWorker] = [:]
     private var workerSessions: [ObjectIdentifier: String] = [:]
+    private var idleWorkers: [String: (token: UUID, since: Date, connection: ACPConnection)] = [:]
+    private let warmWorkerLimit: Int
+    private let warmWorkerTimeout: Duration
+    /// Test seam: live per-chat boundary workers.
+    var liveWorkerCount: Int { workers.count }
     private var loggedBoundaryReasons = Set<String>()
     private var boundaryNotices: [String: String] = [:]
     private struct RequestKey: Hashable {
@@ -101,8 +106,10 @@ public actor ACPIntegration: AgentIntegration {
 
     public init(profile: ACPLaunchProfile, drift: CompatibilityDrift = .shared, clientVersion: String? = nil,
                 browserRoot: URL = BrowserEnvironmentStore.directory,
+                warmWorkerLimit: Int = 4, warmWorkerTimeout: Duration = .seconds(480),
                 boundaryHelper: (@Sendable () -> Result<ExternalSandboxHelper, ExternalSandboxHelper.Failure>)? = { ExternalSandboxHelper.bundled() }) {
         self.profile = profile; self.drift = drift; self.browserRoot = browserRoot
+        self.warmWorkerLimit = max(1, warmWorkerLimit); self.warmWorkerTimeout = warmWorkerTimeout
         self.boundaryHelper = profile.supportsExternalBoundary ? boundaryHelper : nil
         let version = clientVersion ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "dev"
         clientInfo = ACPImplementation(name: "switchboard", title: "Switchboard", version: version)
@@ -221,7 +228,7 @@ public actor ACPIntegration: AgentIntegration {
 
     private func stopAllWorkers() async {
         let running = Array(workers.values)
-        workers.removeAll(); workerSessions.removeAll()
+        workers.removeAll(); workerSessions.removeAll(); idleWorkers.removeAll()
         for worker in running {
             worker.reader.cancel()
             await worker.connection.stop()
@@ -229,6 +236,7 @@ public actor ACPIntegration: AgentIntegration {
     }
 
     private func stopWorker(_ session: String) async {
+        idleWorkers.removeValue(forKey: session)
         guard let worker = workers.removeValue(forKey: session) else { return }
         workerSessions.removeValue(forKey: ObjectIdentifier(worker.connection))
         worker.reader.cancel()
@@ -236,6 +244,43 @@ public actor ACPIntegration: AgentIntegration {
         sessionMCP.removeValue(forKey: session)
         resolvePermissions(session: session)
         await worker.connection.stop()
+    }
+
+    private func isWorkerIdle(_ session: String) -> Bool {
+        turns[session] == nil && !busy.contains(session) && !permissions.values.contains { $0.session == session }
+    }
+
+    private func parkWorkerIfIdle(_ session: String) async {
+        guard let worker = workers[session], isWorkerIdle(session) else { return }
+        let token = UUID(), timeout = warmWorkerTimeout
+        idleWorkers[session] = (token, Date(), worker.connection)
+        Task { [weak self] in
+            try? await Task.sleep(for: timeout)
+            await self?.expireWorker(session, token: token)
+        }
+        idleWorkers = idleWorkers.filter { workers[$0.key]?.connection === $0.value.connection && isWorkerIdle($0.key) }
+        let surplus = workers.count - warmWorkerLimit
+        guard surplus > 0 else { return }
+        for (oldest, entry) in idleWorkers.sorted(by: { $0.value.since < $1.value.since }).prefix(surplus) {
+            await expireWorker(oldest, token: entry.token)
+        }
+    }
+
+    private func expireWorker(_ session: String, token: UUID) async {
+        guard let entry = idleWorkers[session], entry.token == token else { return }
+        idleWorkers[session] = nil
+        guard workers[session]?.connection === entry.connection, isWorkerIdle(session) else { return }
+        await stopWorker(session)
+        if isWorkerIdle(session) { records[session] = nil }
+    }
+
+    public func releaseIdleWorkers() async {
+        for session in Array(workers.keys) where isWorkerIdle(session) {
+            await stopWorker(session)
+        }
+        for session in Array(records.keys) where isWorkerIdle(session) && workers[session] == nil {
+            records[session] = nil
+        }
     }
 
     private func resolvePermissions(session: String) {
@@ -788,6 +833,7 @@ public actor ACPIntegration: AgentIntegration {
 
     private func bindWorker(_ started: (connection: ACPConnection, reader: Task<Void, Never>), session: String,
                             scope: BoundaryScope, plan: ExternalSandboxPlan, inbox: URL?) {
+        idleWorkers.removeValue(forKey: session)
         workers[session] = BoundaryWorker(connection: started.connection, reader: started.reader, scope: scope, plan: plan, inbox: inbox)
         workerSessions[ObjectIdentifier(started.connection)] = session
     }
@@ -807,6 +853,7 @@ public actor ACPIntegration: AgentIntegration {
                                       userChromeGrant: userChromeEnabled && roleProfile.effective.browser == .appAndUserChrome ? userChromeGrant : nil,
                                       chatDirectory: chatDirectory)
             if let current = workers[session], current.scope == scope, await current.connection.isRunning {
+                idleWorkers.removeValue(forKey: session)
                 return current.connection
             }
             await stopWorker(session)
@@ -1107,6 +1154,9 @@ public actor ACPIntegration: AgentIntegration {
         if let list = commands[id] { sink.yield(.init(session: session, payload: .commands(list))) }
         sink.yield(.init(session: session, payload: .completed(.init(id: turn.id, status: outcome, hasError: outcome != .completed && outcome != .cancelled,
                                                                     error: error, history: history, stopReason: stopReason))))
+        if workers[id] != nil {
+            Task { [weak self] in await self?.parkWorkerIfIdle(id) }
+        }
     }
 
     public func cancel(_ execution: AgentExecutionHandle) async -> AgentResult<AgentCancellation> {
@@ -1252,8 +1302,13 @@ public actor ACPIntegration: AgentIntegration {
     public func rename(_ session: AgentSessionReference, title: String, context: AgentContext) -> AgentResult<Void> {
         checked(session, context: context) ? .success(()) : .rejected(.wrongConnection)
     }
-    public func setArchived(_ archived: Bool, session: AgentSessionReference, context: AgentContext) -> AgentResult<Void> {
-        checked(session, context: context) ? .success(()) : .rejected(.wrongConnection)
+    public func setArchived(_ archived: Bool, session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> {
+        guard checked(session, context: context) else { return .rejected(.wrongConnection) }
+        if archived, isWorkerIdle(session.nativeID) {
+            await stopWorker(session.nativeID)
+            records[session.nativeID] = nil
+        }
+        return .success(())
     }
     /// Hides the chat only: the app's record and the agent's own files stay.
     public func delete(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> {

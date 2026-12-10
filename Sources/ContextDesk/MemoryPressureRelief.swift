@@ -26,8 +26,10 @@ import ContextTranscript
                 TranscriptCaches.release()
                 model.releaseOpenTranscriptCache(keeping: model.chatID)
                 let store = model.store, kept = model.chatID
+                let clients = model.agentIDs.compactMap { model.client($0) }
                 Task.detached(priority: .utility) {
                     await store.releaseCachedTranscripts(keeping: kept)
+                    for client in clients { await client.releaseIdleWorkers() }
                     malloc_zone_pressure_relief(nil, 0)
                 }
             }

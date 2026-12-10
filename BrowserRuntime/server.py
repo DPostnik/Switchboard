@@ -2014,6 +2014,10 @@ def main():
     def halt(*_):
         stopped.set()
         browser.stop()
+        try:
+            inbox.put_nowait(None)
+        except queue.Full:
+            pass
 
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, halt)
@@ -2047,10 +2051,9 @@ def main():
     threading.Thread(target=receive, daemon=True).start()
     try:
         while not stopped.is_set():
-            try:
-                message = inbox.get(timeout=0.1)
-            except queue.Empty:
-                continue
+            message = inbox.get()
+            if message is None or stopped.is_set():
+                break
             method = message.get('method')
             if 'id' not in message:
                 continue

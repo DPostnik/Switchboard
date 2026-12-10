@@ -46,7 +46,7 @@ public actor ClaudeIntegration: AgentIntegration {
     /// Session records written to disk; exposed for tests.
     var recordWriteCount = 0
     private let warmTimeout: Duration
-    static let warmLimit = 8
+    static let warmLimit = 4
     private let backgroundWaitLimit: Duration
     private let backgroundSettleDelay: Duration
     private struct Session: Codable {
@@ -126,7 +126,7 @@ public actor ClaudeIntegration: AgentIntegration {
     /// One-shot account result captured by `connect()`, consumed by the caller's immediate `account()` check so launch does not spawn `claude auth status` twice.
     private var connectAccount: (context: AgentContext, info: AgentAccountInfo)?
     public init(browserRoot: URL = BrowserEnvironmentStore.directory, backgroundWaitLimit: Duration = .seconds(3600),
-                backgroundSettleDelay: Duration = .seconds(30), warmTimeout: Duration = .seconds(600), saveDelay: Duration = .seconds(10),
+                backgroundSettleDelay: Duration = .seconds(30), warmTimeout: Duration = .seconds(480), saveDelay: Duration = .seconds(10),
                 userSkills: URL? = nil, boundary: ClaudeBoundaryRuntime? = nil) {
         let stream = AsyncStream<AgentEvent>.makeStream(); events = stream.stream; sink = stream.continuation
         self.browserRoot = browserRoot; self.backgroundWaitLimit = backgroundWaitLimit; self.backgroundSettleDelay = backgroundSettleDelay
@@ -1644,7 +1644,14 @@ public actor ClaudeIntegration: AgentIntegration {
         } catch { return failed(error) }
     }
     public func rename(_ session: AgentSessionReference, title: String, context: AgentContext) -> AgentResult<Void> { checked(session, context: context) ? .success(()) : .rejected(.wrongConnection) }
-    public func setArchived(_ archived: Bool, session: AgentSessionReference, context: AgentContext) -> AgentResult<Void> { checked(session, context: context) ? .success(()) : .rejected(.wrongConnection) }
+    public func setArchived(_ archived: Bool, session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> {
+        guard checked(session, context: context) else { return .rejected(.wrongConnection) }
+        if archived, let entry = warm[session.nativeID] {
+            await expireWarm(session.nativeID, token: entry.token)
+        }
+        return .success(())
+    }
+    public func releaseIdleWorkers() async { await closeWarm() }
     public func delete(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> {
         guard checked(session, context: context), sessions[session.nativeID]?.active == nil else { return .rejected(.wrongConnection) }
         warm[session.nativeID] = nil

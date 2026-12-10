@@ -11,6 +11,8 @@ import mimetypes
 import os
 from pathlib import Path
 import secrets
+import select
+import signal
 import socket
 import sqlite3
 import stat
@@ -138,6 +140,9 @@ class Coordinator:
         self.pending = {}
         self.shutting_down = False
         self.shutdown_event = threading.Event()
+        self._wake_r, self._wake_w = os.pipe()
+        os.set_blocking(self._wake_r, False)
+        os.set_blocking(self._wake_w, False)
         self.listener = None
         self.state_path = self.root / 'state.json'
         self.state = json.loads(self.state_path.read_text()) if self.state_path.exists() else {
@@ -151,6 +156,12 @@ class Coordinator:
         self.database.execute("UPDATE actions SET state='unknown' WHERE state='dispatched'")
         self.database.commit()
         os.chmod(self.root / 'actions.sqlite', 0o600)
+
+    def _wake(self):
+        try:
+            os.write(self._wake_w, b'1')
+        except OSError:
+            pass
 
     def save(self):
         atomic(self.state_path, self.state)
@@ -594,6 +605,7 @@ class Coordinator:
             if kind == 'control' and request.get('command') == 'shutdown-if-idle':
                 # Acknowledge first. Only then wake the listener and terminate.
                 self.shutdown_event.set()
+                self._wake()
                 if self.listener is not None:
                     try:
                         self.listener.shutdown(socket.SHUT_RDWR)
@@ -621,21 +633,49 @@ class Coordinator:
         listener.bind(str(path))
         os.chmod(path, 0o600)
         listener.listen(16)
-        listener.settimeout(0.25)
+        listener.setblocking(False)
         self.listener = listener
+        if threading.current_thread() is threading.main_thread():
+            def handle_signal(*_):
+                self.shutdown_event.set()
+                self._wake()
+            signal.signal(signal.SIGTERM, handle_signal)
+            signal.signal(signal.SIGINT, handle_signal)
         try:
             while not self.shutdown_event.is_set():
                 try:
-                    connection, _ = listener.accept()
-                except socket.timeout:
+                    readable, _, _ = select.select([listener, self._wake_r], [], [])
+                except InterruptedError:
                     continue
                 except OSError:
                     if self.shutdown_event.is_set():
                         break
                     raise
-                threading.Thread(target=self.client, args=(connection,), daemon=True).start()
+                if self._wake_r in readable:
+                    try:
+                        os.read(self._wake_r, 4096)
+                    except OSError:
+                        pass
+                    if self.shutdown_event.is_set():
+                        break
+                if listener in readable:
+                    try:
+                        connection, _ = listener.accept()
+                    except BlockingIOError:
+                        continue
+                    except OSError:
+                        if self.shutdown_event.is_set():
+                            break
+                        raise
+                    connection.setblocking(True)
+                    threading.Thread(target=self.client, args=(connection,), daemon=True).start()
         finally:
             listener.close()
+            for fd in (self._wake_r, self._wake_w):
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
             path.unlink(missing_ok=True)
             lock.close()
 
