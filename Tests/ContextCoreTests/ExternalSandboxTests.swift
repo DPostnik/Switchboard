@@ -161,7 +161,8 @@ private func sha256(_ data: Data) -> String {
     let command = launch.command(provider: root.appendingPathComponent("codex"), arguments: ["app-server", "--listen", "stdio://"])
     #expect(command.executable.path == "/usr/bin/python3" && command.arguments.contains { $0.contains("os.setsid()") })
     let separator = command.arguments.lastIndex(of: "--")!
-    #expect(Array(command.arguments[(separator + 1)...]) == [root.appendingPathComponent("codex").path, "app-server", "--listen", "stdio://"])
+    #expect(Array(command.arguments[(separator + 1)...]) == ExternalSandboxLaunch.providerEnvironmentReset + [root.appendingPathComponent("codex").path, "app-server", "--listen", "stdio://"])
+    #expect(plan.environment["XDG_CONFIG_HOME"] == ExternalSandboxLocations.config.path && plan.environment["XDG_STATE_HOME"] == ExternalSandboxLocations.state.path)
     #expect(command.arguments[separator - 2 ..< separator].first.map { ["--allow", "--read", "--read-file", "--allow-unix-socket"].contains($0) } == true)
     let relay = plan.relayCommand(for: "switchboard_browser")
     #expect(relay.command == "/usr/bin/python3" && relay.arguments == ["-I", plan.relay.path, plan.socket.path, "switchboard_browser"])

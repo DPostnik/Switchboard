@@ -105,6 +105,7 @@ export const strings = {
   // Dock
   approvalRequired: ['Требуется подтверждение', 'Approval required'],
   allowOnce: ['Разрешить один раз', 'Allow once'],
+  applySettings: ['Применить настройки', 'Apply settings'],
   decline: ['Отклонить', 'Decline'],
   cannotAllowHere: ['Подтвердить этот запрос из браузера нельзя. Проверь детали на Mac или отклони запрос.', 'This request cannot be approved from the browser. Review the details on the Mac or decline it.'],
   question: ['Вопрос агента', 'Question from the agent'],

@@ -372,6 +372,9 @@ and awaits durable saving before success; a save failure is uncertain. Provider 
 limits are unchanged for both Codex and Claude. That access-request transport does not itself use APNs. Optional native push delivery is a separate feature described below.
 Settings take effect on the next provider launch. Mobile decisions queue the same fixed continuation
 as desktop decisions, after a successful save; no proposal-supplied text is sent.
+Follow-up (2026-12-10): the Web client (`Web/src/components/Dock.tsx`, `Web/src/protocol/commands.ts`) now also sends the explicit `project-settings` decision marker on `allow` when `approval.projectSettings` is set (and labels the button "Apply settings" / «Применить настройки»), matching iOS.
+
+External boundary XDG isolation (2026-12-10): `ExternalSandboxPlan.environment` sets `XDG_CONFIG_HOME` and `XDG_STATE_HOME` to `Switchboard-sandbox/{config,state}` so `nono` keeps its own state out of `~/.config` and `~/.local/state`. `ExternalSandboxLaunch.command` now wraps the provider inside the boundary with `/usr/bin/env -u XDG_CONFIG_HOME -u XDG_STATE_HOME` (`ExternalSandboxLaunch.providerEnvironmentReset`) so child tools resolve `~/.config` and `~/.local/state` against the session's actual filesystem grants instead of `Switchboard-sandbox/`. No grants, roles, or boundary policies change; applies to Codex, Claude, and ACP.
 
 Manual iPhone signing workflow (2026-11-13): `scripts/install-mobile-manual.py` builds unsigned
 in channel 1 with the compiler's nested macro sandbox disabled (invariant 8), then calls named

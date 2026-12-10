@@ -2771,10 +2771,10 @@ func claudeBoundaryStartupFailsBeforeInitialize(_ mode: String) async throws {
     #expect(servers["project_tool"]["args"].array.compactMap(\.string) == ["tool.py"])
     let spec = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: plan.serversFile))["servers"]
     #expect(spec.object.keys.sorted() == ["switchboard_browser"] && spec["switchboard_browser"]["args"].array.compactMap(\.string) == ["-I", "/app/server.py"])
-    // The token launcher: nono's helper, then zsh with the fd-3 hand-over, then the real CLI.
+    // The token launcher: nono's helper, XDG reset, then zsh with the fd-3 hand-over, then the real CLI.
     let command = boundary.command(claude: fixture.binary, arguments: ["--print"])
     let separator = try #require(command.arguments.lastIndex(of: "--"))
-    #expect(Array(command.arguments[(separator + 1)...]) == ["/bin/zsh"] + ClaudeBoundaryLaunch.tokenLauncher + [fixture.binary.path, "--print"])
+    #expect(Array(command.arguments[(separator + 1)...]) == ExternalSandboxLaunch.providerEnvironmentReset + ["/bin/zsh"] + ClaudeBoundaryLaunch.tokenLauncher + [fixture.binary.path, "--print"])
     let scopedEnvironment = boundary.environment(base: ["CLAUDE_CODE_OAUTH_SCOPES": "invented"], scopes: scoped.scopes)
     #expect(scopedEnvironment["CLAUDE_CODE_OAUTH_SCOPES"] == "user:inference user:mcp_servers")
     #expect(boundary.environment(base: ["CLAUDE_CODE_OAUTH_SCOPES": "user:mcp_servers"])["CLAUDE_CODE_OAUTH_SCOPES"] == "")

@@ -1086,8 +1086,12 @@ public struct ExternalSandboxLaunch: Hashable, Sendable {
     public static let launcher = "/usr/bin/python3"
     // Foundation's Process already makes the child a process-group leader; setsid then fails with EPERM and is not needed.
     public static let launcherArguments = ["-I", "-c", "import os,sys\ntry:\n    os.setsid()\nexcept PermissionError:\n    pass\nos.execv(sys.argv[1], sys.argv[1:])"]
+    /// Strip nono's own XDG overrides before execing the provider so tools inside the boundary resolve `~/.config`
+    /// and `~/.local/state` normally (against the session's actual filesystem grants) instead of `Switchboard-sandbox/`.
+    public static let providerEnvironmentReset = ["/usr/bin/env", "-u", "XDG_CONFIG_HOME", "-u", "XDG_STATE_HOME"]
     public func command(provider executable: URL, arguments: [String]) -> (executable: URL, arguments: [String]) {
-        (URL(fileURLWithPath: Self.launcher), Self.launcherArguments + plan.arguments(helper: helper) + ["--", executable.path] + arguments)
+        (URL(fileURLWithPath: Self.launcher),
+         Self.launcherArguments + plan.arguments(helper: helper) + ["--"] + Self.providerEnvironmentReset + [executable.path] + arguments)
     }
 }
 

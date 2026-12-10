@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { t, tx } from '../i18n'
 import { s, type StringKey } from '../i18n/strings'
-import { commands, isValidAnswers, validateAnswers } from '../protocol/commands'
+import { commands, isValidAnswers, projectSettingsDecision, validateAnswers } from '../protocol/commands'
 import { chatKey } from '../protocol/receipts'
 import type { RemoteApproval, RemoteChat, RemoteDevice, RemoteInteraction, RemoteQuestion } from '../protocol/types'
 import { describeError } from '../sync/errors'
@@ -78,7 +78,7 @@ function ApprovalCard({ engine, state, device, chat, approval, position, total }
   const locked = engine.isBlocked(chatKey(device.id, chat.id)) || (response !== undefined && response.status !== 'rejected')
   const base = { owner: engine.owner, device: device.id, project: chat.project }
   const reply = (kind: 'allow' | 'deny') => void engine.perform(() => (kind === 'allow'
-    ? commands.allow(base, chat.id, approval.id, chat.turn)
+    ? commands.allow(base, chat.id, approval.id, chat.turn, approval.projectSettings ? projectSettingsDecision : '')
     : commands.deny(base, chat.id, approval.id, chat.turn)))
   return (
     <div className="action-card" role="group" aria-label={s('approvalRequired')}>
@@ -91,7 +91,11 @@ function ApprovalCard({ engine, state, device, chat, approval, position, total }
       {!approval.canAllow && <div className="action-note">{s('cannotAllowHere')}</div>}
       <div className="action-buttons">
         <button type="button" className="button" disabled={locked} onClick={() => reply('deny')}>{s('decline')}</button>
-        {approval.canAllow && <button type="button" className="button primary" disabled={locked} onClick={() => reply('allow')}>{s('allowOnce')}</button>}
+        {approval.canAllow && (
+          <button type="button" className="button primary" disabled={locked} onClick={() => reply('allow')}>
+            {approval.projectSettings ? s('applySettings') : s('allowOnce')}
+          </button>
+        )}
       </div>
       {response && <div className={'status-line ' + statusTone(response.status)} role="status">{commandStatusText(response)}</div>}
     </div>

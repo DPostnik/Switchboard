@@ -74,6 +74,8 @@ export function createsChat(command: Pick<RemoteCommand, 'id' | 'chat' | 'kind'>
   return ['send', 'create', 'search'].includes(command.kind) && (command.chat === 'mobile:' + id || command.chat === 'web:' + id)
 }
 
+export const projectSettingsDecision = 'project-settings'
+
 export const commands = {
   /** A message to an idle chat. Carries the observed turn, as the phone does. */
   send(base: Base, chat: string, text: string, turn?: string | null): RemoteCommand {
@@ -83,8 +85,8 @@ export const commands = {
   stop(base: Base, chat: string, turn?: string | null): RemoteCommand {
     return make(base, chat, 'stop', { turn: turn ?? null })
   },
-  allow(base: Base, chat: string, approval: string, turn?: string | null): RemoteCommand {
-    return make(base, chat, 'allow', { approval, turn: turn ?? null })
+  allow(base: Base, chat: string, approval: string, turn?: string | null, text = ''): RemoteCommand {
+    return make(base, chat, 'allow', { approval, text, turn: turn ?? null })
   },
   /** Declines an approval, or a form / link / unsupported request (`RemoteInteraction.canDecline`). */
   deny(base: Base, chat: string, approval: string, turn?: string | null): RemoteCommand {

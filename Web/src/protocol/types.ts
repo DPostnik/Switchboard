@@ -75,6 +75,7 @@ export interface RemoteApproval {
   id: string
   details: string
   canAllow: boolean
+  projectSettings?: boolean | null
 }
 
 export interface RemoteQuestionOption {
