@@ -179,11 +179,12 @@ public struct SettingsProposalReview: Identifiable, Equatable, Sendable {
 
 extension SavedState {
     /// Applies a reviewed proposal; returns whether anything changed.
-    @discardableResult public mutating func apply(_ review: SettingsProposalReview) -> Bool {
+    @discardableResult public mutating func apply(_ review: SettingsProposalReview, now: Date = Date()) -> Bool {
         var changed = false
         for diff in review.projects {
             guard let index = projects.firstIndex(where: { $0.id == diff.projectID }) else { continue }
-            var project = projects[index]
+            let previous = projects[index]
+            var project = previous
             if let sandbox = diff.sandbox { project.commandSandbox = sandbox ? nil : false }
             var presets = (project.accessPresets ?? []).filter { !diff.removePresets.contains($0) }
             presets += diff.addPresets.filter { !presets.contains($0) }
@@ -198,7 +199,8 @@ extension SavedState {
             items += diff.addKeychainItems.filter { !items.contains($0) }
             items = Array(items.prefix(KeychainItemRule.maximumPerProject))
             project.keychainItems = items.isEmpty ? nil : items
-            if project != projects[index] { projects[index] = project; changed = true }
+            project.reconcileGrantOrigins(previous: previous, source: "proposal", chatID: review.chat, reason: review.reason, now: now)
+            if project != previous { projects[index] = project; changed = true }
         }
         return changed
     }

@@ -16,13 +16,12 @@ import AgentContract
 /// Exception (user decision 2026-11-30): the Developer session reads, never writes, the `development` files of its own project,
 /// because an app the agent starts runs inside the same boundary. Mediated commands and the other granted folders stay closed.
 ///
-/// nono 0.81.0 (`crates/nono-cli/src/policy.rs` `add_glob_deny_rules`): a `filesystem.deny` glob is expanded at start and also
-/// emitted as a Seatbelt regex deny, so files created later and nested folders are covered; it wins over the folder grant.
-/// Two gaps of nono's typed fields are filled with raw Seatbelt rules (`unsafe_macos_seatbelt_rules`, honoured for profiles
-/// loaded by path): `bypass_protection` reopens only files that exist at start, through their canonical path (a template linked
-/// to `.env` would reopen `.env`), so templates are reopened by a regex on the path Seatbelt checks; and a command sandbox
-/// inherits no agent deny but the Keychain one (`tool-sandbox/platform/macos.rs` `build_child_caps`), so every mediated
-/// command gets the same deny and template rules, appended after its grants.
+/// nono 0.81.0 (`crates/nono-cli/src/policy.rs` `add_glob_deny_rules`) walks every root on disk once per `filesystem.deny`
+/// glob at every launch without pruning (`walk_and_match`, ~2.5 s on a 180k-entry checkout). Emitting the equivalent Seatbelt
+/// regex denies directly in `unsafe_macos_seatbelt_rules` (honoured for profiles loaded by path, emitted after folder grants)
+/// gives the same runtime enforcement for existing, nested and newly created files with zero filesystem walk, and matches
+/// the rules already emitted for every mediated command sandbox (which inherits no agent deny except Keychain).
+/// Templates and development env exceptions follow the denies in the same rule list (Seatbelt: last matching rule wins).
 public enum ProjectSecretFiles {
     /// Globs under each granted folder; `**/` also matches at the folder's own level.
     public static let deniedGlobs = ["**/.env", "**/.env.*"]
@@ -534,8 +533,9 @@ public struct ExternalSandboxPlan: Hashable, Sendable {
         }
         var document: [String: Any] = ["meta": ["name": "switchboard-\(workerID)", "version": "1"], "workdir": ["access": "none"]]
         if !secretFileRoots.isEmpty {
-            document["filesystem"] = ["deny": ProjectSecretFiles.denyEntries(roots: secretFileRoots)]
-            document["unsafe_macos_seatbelt_rules"] = ProjectSecretFiles.templateRules(roots: secretFileRoots, writable: secretFileWritableRoots)
+            // Emit session secret denies as Seatbelt regexes instead of `filesystem.deny` globs to avoid nono 0.81.0's
+            // unpruned `walk_and_match` directory traversal on every cold worker launch (~2.5 s on large checkouts).
+            document["unsafe_macos_seatbelt_rules"] = ProjectSecretFiles.commandRules(roots: secretFileRoots, writable: secretFileWritableRoots)
                 + (readsDevelopmentEnv ? ProjectSecretFiles.developmentRules(project: project) : [])
         }
         // nono 0.81.0 refuses `command_policies` fields when no command is mediated (`inactive_non_empty`, B1 probe).
@@ -1065,15 +1065,62 @@ public enum ExternalSandboxLog {
     public static let logger = Logger(subsystem: "local.daniil.switchboard", category: "externalSandbox")
 }
 
-/// Signals a whole process group: SIGTERM, then SIGKILL after a grace period for anything still alive.
+/// Signals a worker's process group and any descendants that moved into their own process group (e.g. background Bash
+/// tasks): SIGTERM immediately, then SIGKILL after a grace period for any process that still has the same start time.
 public enum ProcessGroupTerminator {
     public static func terminate(group pid: Int32, grace: Duration = .seconds(3)) {
         guard pid > 1 else { return }
-        if killpg(pid, SIGTERM) != 0 { return }
+        let descendants = snapshotDescendants(root: pid)
+        let groupAlive = killpg(pid, SIGTERM) == 0
+        for child in descendants { kill(child.pid, SIGTERM) }
+        guard groupAlive || !descendants.isEmpty else { return }
         Task.detached {
             try? await Task.sleep(for: grace)
-            killpg(pid, SIGKILL)
+            if groupAlive { killpg(pid, SIGKILL) }
+            for child in descendants {
+                guard let current = ProcessTable.info(child.pid), !current.zombie,
+                      abs(current.started.timeIntervalSince(child.started)) < 0.001 else { continue }
+                kill(child.pid, SIGKILL)
+            }
         }
+    }
+
+    private struct TrackedProcess: Sendable { let pid: pid_t; let started: Date }
+
+    /// Captures every live descendant of `root` (and any member of `root`'s process group) before signalling so children
+    /// spawned in a separate process group cannot outlive worker revocation.
+    private static func snapshotDescendants(root: pid_t) -> [TrackedProcess] {
+        let uid = getuid()
+        var count = proc_listpids(UInt32(PROC_ALL_PIDS), 0, nil, 0)
+        guard count > 0 else { return [] }
+        var pids = [pid_t](repeating: 0, count: Int(count) / MemoryLayout<pid_t>.size + 64)
+        count = proc_listpids(UInt32(PROC_ALL_PIDS), 0, &pids, Int32(pids.count * MemoryLayout<pid_t>.size))
+        guard count > 0 else { return [] }
+        let live = Array(pids.prefix(Int(count) / MemoryLayout<pid_t>.size)).filter { $0 > 1 }
+        var byParent: [pid_t: [TrackedProcess]] = [:]
+        var inGroup: [TrackedProcess] = []
+        for pid in live {
+            guard let info = ProcessTable.info(pid), info.uid == uid, !info.zombie else { continue }
+            let entry = TrackedProcess(pid: pid, started: info.started)
+            byParent[info.parent, default: []].append(entry)
+            if getpgid(pid) == root { inGroup.append(entry) }
+        }
+        var seen: Set<pid_t> = [root]
+        var queue: [pid_t] = [root]
+        var result: [TrackedProcess] = []
+        for entry in inGroup where seen.insert(entry.pid).inserted {
+            result.append(entry)
+            queue.append(entry.pid)
+        }
+        var head = 0
+        while head < queue.count {
+            let parent = queue[head]; head += 1
+            for child in byParent[parent] ?? [] where seen.insert(child.pid).inserted {
+                result.append(child)
+                queue.append(child.pid)
+            }
+        }
+        return result
     }
 }
 

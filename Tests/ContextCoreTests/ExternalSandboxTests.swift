@@ -1105,12 +1105,16 @@ private extension ExternalSandboxCommand.ArgumentRule {
     // Provider home, temp folder, toolchains and the app's caches are not user folders: no rule (and no walk) there.
     #expect(!plan.secretFileRoots.contains { $0.hasPrefix(plan.worker.path) || $0.hasSuffix("/codex-home") || $0.hasPrefix("/opt/") || $0.hasSuffix("/Caches/Switchboard") })
     let document = plan.policyDocument()
-    let deny = (document["filesystem"] as! [String: [String]])["deny"]!
-    #expect(deny == [projectPath, sharedPath, referencePath].flatMap { [$0 + "/**/.env", $0 + "/**/.env.*"] })
+    // Session denies live in `unsafe_macos_seatbelt_rules` instead of `filesystem.deny` so nono does not walk every root at launch.
+    #expect(document["filesystem"] == nil)
     let session = document["unsafe_macos_seatbelt_rules"] as! [String]
-    #expect(session.allSatisfy { $0.hasPrefix("(allow file-read-data (regex #\"^") || $0.hasPrefix("(allow file-write* (regex #\"^") })
-    #expect(session.filter { $0.hasPrefix("(allow file-read-data") }.count == 9)
-    let writes = session.filter { $0.hasPrefix("(allow file-write*") }
+    let sessionDenies = session.filter { $0.hasPrefix("(deny ") }
+    let sessionAllows = session.filter { $0.hasPrefix("(allow ") }
+    #expect(sessionDenies.count == 12)
+    #expect(session == sessionDenies + sessionAllows)
+    #expect(sessionAllows.allSatisfy { $0.hasPrefix("(allow file-read-data (regex #\"^") || $0.hasPrefix("(allow file-write* (regex #\"^") })
+    #expect(sessionAllows.filter { $0.hasPrefix("(allow file-read-data") }.count == 9)
+    let writes = sessionAllows.filter { $0.hasPrefix("(allow file-write*") }
     #expect(writes.count == 6 && !writes.contains { $0.contains(referencePath) })
     // The regexes match what nono's globs match: any depth, the folder's own level included, never another folder.
     func pattern(_ rule: String) throws -> NSRegularExpression {
@@ -1128,7 +1132,7 @@ private extension ExternalSandboxCommand.ArgumentRule {
         let denies = rules.filter { $0.hasPrefix("(deny ") }
         #expect(denies.count == 12)
         // Last in the sandbox, denies before the template allows: Seatbelt's last matching rule decides.
-        #expect(Array(rules.suffix(denies.count + session.count)) == denies + session)
+        #expect(Array(rules.suffix(session.count)) == session)
         let readDenies = denies.filter { $0.hasPrefix("(deny file-read-data") }
         for path in [projectPath + "/.env", projectPath + "/.env.local", projectPath + "/app/.env", sharedPath + "/a/b/.env.production",
                      referencePath + "/.env.example.bak", projectPath + "/.env.example"] {
@@ -1139,7 +1143,7 @@ private extension ExternalSandboxCommand.ArgumentRule {
             #expect(try !matches(readDenies, path), "\(path)")
         }
     }
-    let readAllows = session.filter { $0.hasPrefix("(allow file-read-data") }
+    let readAllows = sessionAllows.filter { $0.hasPrefix("(allow file-read-data") }
     for path in [projectPath + "/.env.example", projectPath + "/app/web/.env.sample", referencePath + "/.env.template"] {
         #expect(try matches(readAllows, path), "\(path)")
     }
@@ -1230,9 +1234,8 @@ private extension ExternalSandboxCommand.ArgumentRule {
     #expect(ProjectSecretFiles.outermost(["/p", "/p/sub", "/q", "/p"]) == ["/p", "/q"])
 }
 
-/// The emitted secret-file rules are accepted by the pinned helper and nono reports the deny inside the granted project.
-/// nono's `why` evaluates `filesystem.deny` for files that exist at start only and does not read raw Seatbelt rules, so it
-/// reports templates as denied; their reopening is checked by the regex test above and live.
+/// The emitted secret-file rules are accepted by the pinned helper and avoid `filesystem.deny` (which triggers nono 0.81.0's
+/// unpruned directory walk at every launch). Runtime Seatbelt enforcement is verified by `probe-nono-runtime.py`.
 @Test func secretEnvFilePolicyIsAcceptedByThePinnedHelper() throws {
     let package = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     let candidates = [package, package.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()]
@@ -1247,17 +1250,56 @@ private extension ExternalSandboxCommand.ArgumentRule {
     let project = Project(path: folder.path)
     let plan = try ExternalSandboxPlanner.plan(claudeInput(root, project: project, workerID: "se3"), helper: .success(helper)).get()
     let document = plan.policyDocument()
+    #expect(document["filesystem"] == nil)
     let (code, stdout, stderr) = try runPinnedNono(nono, ["profile", "validate", "/dev/stdin"], document: document, fixture: root)
     let text = stdout + stderr
     #expect(code == 0 && text.contains("Result: valid"), "\(text)")
-    func why(_ path: String, _ operation: String) throws -> String {
-        try pinnedNonoWhyStatus(runPinnedNono(nono, ["why", "--json", "--profile", "/dev/stdin", "--allow", plan.project,
-                                             "--path", plan.project + "/" + path, "--op", operation], document: document, fixture: root))
+}
+
+@Test func processGroupTerminatorKillsDescendantsInSeparateProcessGroup() async throws {
+    let fm = FileManager.default
+    let dir = fm.temporaryDirectory.appendingPathComponent("pgt-\(UUID().uuidString)", isDirectory: true)
+    try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: dir) }
+    let pidFile = dir.appendingPathComponent("grandchild.pid")
+    // Parent spawns a grandchild in its own process group (`start_new_session=True`), mirroring Claude's background Bash tasks.
+    let script = """
+    import os, subprocess, sys, time
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+    with open(sys.argv[1], "w") as handle:
+        handle.write(str(child.pid))
+    time.sleep(60)
+    """
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+    process.arguments = ["-I", "-c", script, pidFile.path]
+    process.standardOutput = FileHandle.nullDevice
+    process.standardError = FileHandle.nullDevice
+    try process.run()
+    let parentPID = process.processIdentifier
+    var grandchildPID: pid_t = 0
+    for _ in 0..<50 {
+        if let text = try? String(contentsOf: pidFile, encoding: .utf8), let parsed = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)), parsed > 1 {
+            grandchildPID = parsed
+            break
+        }
+        try await Task.sleep(for: .milliseconds(50))
     }
-    for path in [".env", ".env.local", "app/.env"] {
-        #expect(try why(path, "read") == "denied" && why(path, "write") == "denied", "\(path)")
+    #expect(grandchildPID > 1)
+    #expect(getpgid(grandchildPID) != getpgid(parentPID))
+    ProcessGroupTerminator.terminate(group: parentPID, grace: .milliseconds(200))
+    var exited = false
+    for _ in 0..<40 {
+        let parentDead = !process.isRunning
+        let grandchildDead = kill(grandchildPID, 0) != 0 && errno == ESRCH
+        if parentDead && grandchildDead { exited = true; break }
+        try await Task.sleep(for: .milliseconds(50))
     }
-    #expect(try why("env.txt", "read") == "allowed" && why("env.txt", "write") == "allowed")
+    if !exited {
+        kill(grandchildPID, SIGKILL)
+        kill(parentPID, SIGKILL)
+    }
+    #expect(exited)
 }
 
 @Test func sweepOrphanedWorkersRemovesStaleDeadWorkersAndKeepsFreshOnes() throws {

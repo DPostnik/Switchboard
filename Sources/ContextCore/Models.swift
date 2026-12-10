@@ -23,6 +23,8 @@ public struct Project: Identifiable, Codable, Hashable, Sendable {
     public var sandboxCommands: [String]?
     /// Named Keychain items this project's agents may read under the external boundary (`KeychainItemRule`); set only by the user.
     public var keychainItems: [AgentPermissionProfile.KeychainItem]?
+    /// Provenance of project grants (when, by which source/chat, why). Metadata only; never grants rights.
+    public var grantOrigins: [String: GrantOrigin]?
     /// Whether the Developer role reads this project's development env files under the external boundary; nil means on.
     /// Set only by the user in the project settings.
     public var developmentEnvFiles: Bool?
@@ -62,6 +64,69 @@ public extension Project {
         var models = chatModels ?? [:]
         models[agent] = choice.isEmpty ? nil : choice
         chatModels = models.isEmpty ? nil : models
+    }
+
+    /// Updates `grantOrigins` after changing presets, folders, commands or Keychain items: stamps newly added or widened
+    /// grants with `source`/`chatID`/`reason` and drops entries for removed grants.
+    mutating func reconcileGrantOrigins(previous: Project, source: String, chatID: String? = nil, reason: String? = nil, now: Date = Date()) {
+        let old = previous.grantOrigins ?? [:]
+        let oldPresets = Set(previous.accessPresets ?? [])
+        let oldFolders = Dictionary((previous.extraRoots ?? []).map { ($0.path, $0.writable) }, uniquingKeysWith: { _, new in new })
+        let oldCommands = Set(previous.sandboxCommands ?? [])
+        let oldKeychain = Set(KeychainItemRule.usable(previous.keychainItems ?? []))
+        let trimmedReason = reason?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let origin = GrantOrigin(addedAt: now, source: source, chatID: chatID?.isEmpty == false ? chatID : nil,
+                                 reason: trimmedReason?.isEmpty == false ? trimmedReason : nil)
+        var next: [String: GrantOrigin] = [:]
+        for preset in accessPresets ?? [] {
+            let key = GrantOrigin.presetKey(preset)
+            if oldPresets.contains(preset) { if let existing = old[key] { next[key] = existing } }
+            else { next[key] = origin }
+        }
+        for root in extraRoots ?? [] {
+            let key = GrantOrigin.folderKey(root.path)
+            if let wasWritable = oldFolders[root.path], !(root.writable && !wasWritable) {
+                if let existing = old[key] { next[key] = existing }
+            } else { next[key] = origin }
+        }
+        for command in sandboxCommands ?? [] {
+            let key = GrantOrigin.commandKey(command)
+            if oldCommands.contains(command) { if let existing = old[key] { next[key] = existing } }
+            else { next[key] = origin }
+        }
+        for item in KeychainItemRule.usable(keychainItems ?? []) {
+            let key = GrantOrigin.keychainKey(item)
+            if oldKeychain.contains(item) { if let existing = old[key] { next[key] = existing } }
+            else { next[key] = origin }
+        }
+        grantOrigins = next.isEmpty ? nil : next
+    }
+}
+
+/// Provenance of a project permission grant: when, by which source/chat, and why it was added.
+/// Metadata only; enforcement never reads this (PERMISSIONS.md, invariant 1).
+public struct GrantOrigin: Codable, Hashable, Sendable {
+    public var addedAt: Date
+    public var source: String
+    public var chatID: String?
+    public var reason: String?
+    public init(addedAt: Date = Date(), source: String, chatID: String? = nil, reason: String? = nil) {
+        self.addedAt = addedAt; self.source = source; self.chatID = chatID; self.reason = reason
+    }
+    public static func presetKey(_ id: String) -> String { "preset:\(id)" }
+    public static func folderKey(_ path: String) -> String { "folder:\(path)" }
+    public static func commandKey(_ prefix: String) -> String { "command:\(prefix)" }
+    public static func keychainKey(_ item: AgentPermissionProfile.KeychainItem) -> String {
+        "keychain:\(KeychainItemRule.label(item))"
+    }
+    public func summary(language: AppLanguage = L10n.language) -> String {
+        let day = addedAt.formatted(date: .abbreviated, time: .omitted)
+        let originLabel = source == "proposal"
+            ? L10n.text("из запроса агента", "from agent request", language: language)
+            : L10n.text("в настройках", "in settings", language: language)
+        var text = L10n.text("Добавлено \(day) (\(originLabel))", "Added \(day) (\(originLabel))", language: language)
+        if let reason, !reason.isEmpty { text += ": \(reason)" }
+        return text
     }
 }
 public enum AccessMode: String, Codable, CaseIterable, Sendable {

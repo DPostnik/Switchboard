@@ -105,8 +105,49 @@ public enum ChatDirectory {
               executable.standardizedFileURL.path == standardized.appendingPathComponent("Contents/MacOS/\(name)").path else { return nil }
         let root = URL(fileURLWithPath: project).resolvingSymlinksInPath().standardizedFileURL.path
         let real = standardized.resolvingSymlinksInPath().path
-        guard root != "/", real.hasPrefix(root + "/") else { return nil }
+        let insideProject = root != "/" && real.hasPrefix(root + "/")
+        let insideWorktreeMain = !insideProject && (worktreeMainRoot(for: root).map { $0 != "/" && real.hasPrefix($0 + "/") } ?? false)
+        guard insideProject || insideWorktreeMain else { return nil }
         return HostApplication(executable: standardized.appendingPathComponent("Contents/MacOS/\(name)").path, subsystem: subsystem)
+    }
+
+    /// Resolves the main repository root for a linked git worktree, verified bidirectionally so an unrelated project cannot
+    /// spoof a `.git` file pointing into another repository: `<project>/.git` must point to `<main>/.git/worktrees/<name>`
+    /// AND `<main>/.git/worktrees/<name>/gitdir` must point back to `<project>/.git`.
+    public static func worktreeMainRoot(for projectRoot: String, manager: FileManager = .default) -> String? {
+        let dotGit = URL(fileURLWithPath: projectRoot).appendingPathComponent(".git")
+        var isDirectory: ObjCBool = false
+        guard manager.fileExists(atPath: dotGit.path, isDirectory: &isDirectory), !isDirectory.boolValue,
+              let data = try? Data(contentsOf: dotGit), data.count <= 4096,
+              let text = String(data: data, encoding: .utf8),
+              let line = text.split(whereSeparator: \.isNewline).first(where: { $0.hasPrefix("gitdir:") }) else { return nil }
+        let raw = line.dropFirst("gitdir:".count).trimmingCharacters(in: .whitespaces)
+        guard !raw.isEmpty else { return nil }
+        let worktreeGitDir = (raw.hasPrefix("/")
+            ? URL(fileURLWithPath: raw)
+            : URL(fileURLWithPath: projectRoot).appendingPathComponent(raw)).resolvingSymlinksInPath().standardizedFileURL
+        let backPointer = worktreeGitDir.appendingPathComponent("gitdir")
+        guard let backData = try? Data(contentsOf: backPointer), backData.count <= 4096,
+              let backRaw = String(data: backData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !backRaw.isEmpty else { return nil }
+        let backURL = (backRaw.hasPrefix("/")
+            ? URL(fileURLWithPath: backRaw)
+            : worktreeGitDir.appendingPathComponent(backRaw)).resolvingSymlinksInPath().standardizedFileURL
+        guard backURL.path == dotGit.resolvingSymlinksInPath().standardizedFileURL.path else { return nil }
+        let commonDir: URL
+        let commonFile = worktreeGitDir.appendingPathComponent("commondir")
+        if let commonData = try? Data(contentsOf: commonFile), commonData.count <= 4096,
+           let commonRaw = String(data: commonData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !commonRaw.isEmpty {
+            commonDir = (commonRaw.hasPrefix("/")
+                ? URL(fileURLWithPath: commonRaw)
+                : worktreeGitDir.appendingPathComponent(commonRaw)).resolvingSymlinksInPath().standardizedFileURL
+        } else {
+            guard worktreeGitDir.deletingLastPathComponent().lastPathComponent == "worktrees" else { return nil }
+            commonDir = worktreeGitDir.deletingLastPathComponent().deletingLastPathComponent()
+        }
+        guard commonDir.lastPathComponent == ".git" else { return nil }
+        return commonDir.deletingLastPathComponent().path
     }
     /// Whether a chat's diagnostics server offers `install_mobile_app` (any project, user decision 2026-11-14): a shell and
     /// network role that signs with the Apple signing set (`codesign`), or an unrestricted one. The server still decides the

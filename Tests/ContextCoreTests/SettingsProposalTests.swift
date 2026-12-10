@@ -753,3 +753,39 @@ private func keychainReview(_ project: Project, add: [AgentPermissionProfile.Key
     #expect(SettingsProposalOutcome.afterApply(review, notes: []) == .applied)
     #expect(SettingsProposalOutcome.applied.message(language: .english).contains("never repeat an action with an uncertain outcome"))
 }
+
+@Test func grantOriginsTrackProposalAndSettingsChangesAndPruneRemovals() throws {
+    var project = Project(path: "/tmp/origin-project")
+    project.accessPresets = ["github"]
+    var state = SavedState(); state.projects = [project]
+    var change = SettingsProposal.Change(project: project.path)
+    change.addPresets = ["docker"]
+    change.addFolders = [.init(path: "/tmp/shared-ref", writable: false)]
+    change.addKeychainItems = [.init(service: "demo-api", account: "dev")]
+    let t1 = Date(timeIntervalSince1970: 1_765_000_000)
+    let review = SettingsProposalReview(id: "o1.json", proposal: .init(chat: "chat-1", reason: "run integration tests", changes: [change]), state: state)
+    let applied = state.apply(review, now: t1)
+    #expect(applied)
+    let origins = try #require(state.projects[0].grantOrigins)
+    #expect(origins[GrantOrigin.presetKey("github")] == nil) // pre-existing grant keeps no fabricated origin
+    #expect(origins[GrantOrigin.presetKey("docker")] == GrantOrigin(addedAt: t1, source: "proposal", chatID: "chat-1", reason: "run integration tests"))
+    #expect(origins[GrantOrigin.folderKey("/tmp/shared-ref")]?.source == "proposal")
+    #expect(origins[GrantOrigin.keychainKey(.init(service: "demo-api", account: "dev"))]?.reason == "run integration tests")
+    #expect(origins[GrantOrigin.presetKey("docker")]?.summary(language: .english).contains("from agent request") == true)
+    #expect(origins[GrantOrigin.presetKey("docker")]?.summary(language: .russian).contains("из запроса агента") == true)
+    // Widening a folder from read-only to writable updates its origin; removing a preset drops its origin.
+    let t2 = Date(timeIntervalSince1970: 1_765_003_600)
+    var previous = state.projects[0]
+    var edited = previous
+    edited.accessPresets = ["github"]
+    edited.extraRoots = [.init(path: "/tmp/shared-ref", writable: true)]
+    edited.reconcileGrantOrigins(previous: previous, source: "settings", now: t2)
+    #expect(edited.grantOrigins?[GrantOrigin.presetKey("docker")] == nil)
+    #expect(edited.grantOrigins?[GrantOrigin.folderKey("/tmp/shared-ref")] == GrantOrigin(addedAt: t2, source: "settings"))
+    #expect(edited.grantOrigins?[GrantOrigin.keychainKey(.init(service: "demo-api", account: "dev"))]?.source == "proposal")
+    // Removing every tracked grant clears `grantOrigins` to nil.
+    previous = edited
+    edited.extraRoots = []; edited.keychainItems = nil
+    edited.reconcileGrantOrigins(previous: previous, source: "settings", now: t2)
+    #expect(edited.grantOrigins == nil)
+}

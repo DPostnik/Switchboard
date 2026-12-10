@@ -1372,6 +1372,15 @@ public actor ACPIntegration: AgentIntegration {
         session.connection == profile.connection && context == self.context && home != nil
     }
 
+    public func taskOutput(_ task: String, session: AgentSessionReference, context: AgentContext) async -> AgentResult<AgentTaskOutput> {
+        guard context == self.context, session.connection == profile.connection, let home,
+              let resolve = profile.nativeTranscript, let transcript = resolve(home, session.nativeID),
+              let output = AntigravityTranscriptReader.readTaskOutput(sessionTranscript: transcript, taskID: task) else {
+            return .rejected(.unknownRequest)
+        }
+        return .success(output)
+    }
+
     public func history(_ session: AgentSessionReference, context: AgentContext) -> AgentResult<[AgentHistoryTurn]> {
         guard checked(session, context: context) else { return .rejected(.wrongConnection) }
         do {

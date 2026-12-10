@@ -513,3 +513,31 @@ private func isError(_ reply: [String: Any]?) -> Bool { (reply?["result"] as? [S
     #expect(geminiEvents.compactMap { $0["kind"] as? String } == ["user", "tool_call", "tool_result", "assistant"])
     #expect(geminiEvents[2]["error"] as? Bool == true)
 }
+
+@Test func hostApplicationRecognizesVerifiedGitWorktreeAndRejectsForgedDotGit() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? fm.removeItem(at: root) }
+    let mainRepo = root.appendingPathComponent("main-repo")
+    let worktree = root.appendingPathComponent("wt-feature")
+    let forged = root.appendingPathComponent("forged-project")
+    let worktreeGitDir = mainRepo.appendingPathComponent(".git/worktrees/wt-feature")
+    for dir in [worktreeGitDir, worktree, forged] { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
+    let (bundle, executable) = try fakeHostApp(in: mainRepo)
+    // Valid bidirectional git worktree: `<worktree>/.git` -> `<main>/.git/worktrees/wt-feature`, and back-pointer `gitdir` -> `<worktree>/.git`.
+    let worktreeDotGit = worktree.appendingPathComponent(".git")
+    try Data("gitdir: \(worktreeGitDir.path)\n".utf8).write(to: worktreeDotGit)
+    try Data("\(worktreeDotGit.path)\n".utf8).write(to: worktreeGitDir.appendingPathComponent("gitdir"))
+    try Data("../..\n".utf8).write(to: worktreeGitDir.appendingPathComponent("commondir"))
+    let host = try #require(ChatDirectory.hostApplication(bundle: bundle, executable: executable, project: worktree.path))
+    #expect(host.executable == bundle.standardizedFileURL.appendingPathComponent("Contents/MacOS/Switchboard").path)
+    // Python server.py enforces the same bidirectional worktree check.
+    let list: [[String: Any]] = [["jsonrpc": "2.0", "id": 1, "method": "tools/list"]]
+    let validArgs = ["--diagnostics-project", worktree.path, "--host-app", executable.path, "--log-subsystem", "local.daniil.switchboard"]
+    #expect(toolNames(try serve(list, arguments: validArgs)[1]) == ["project_diagnostics", "app_log", "request_app_restart"])
+    // Forged `.git` pointing into mainRepo without a matching back-pointer is refused by both Swift and Python.
+    try Data("gitdir: \(worktreeGitDir.path)\n".utf8).write(to: forged.appendingPathComponent(".git"))
+    #expect(ChatDirectory.hostApplication(bundle: bundle, executable: executable, project: forged.path) == nil)
+    let forgedArgs = ["--diagnostics-project", forged.path, "--host-app", executable.path, "--log-subsystem", "local.daniil.switchboard"]
+    #expect(toolNames(try serve(list, arguments: forgedArgs)[1]) == ["project_diagnostics"])
+}

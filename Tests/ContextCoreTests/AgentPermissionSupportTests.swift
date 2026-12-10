@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import AgentContract
+import ContextCore
 import CodexAdapter
 import ClaudeAdapter
 
@@ -98,4 +99,22 @@ private var profiles: [AgentPermissionProfile] {
     #expect(nothing.approximations(reader) == [.shell, .scratch])
     #expect(!nothing.accepts(.externalPolicyDenyPrompts) && AgentPermissionSupport.externalPolicyOnly.accepts(.externalPolicyDenyPrompts))
     #expect(!AgentPermissionSupport.externalPolicyOnly.accepts(.profile(reader, root: "/p")))
+}
+
+@Test func claudeAndCodexEnforceAuditRolesWhenExternalBoundaryIsActive() {
+    let project = Project(path: "/tmp/routine-project")
+    let routine = AgentRoleCatalog.preset(AgentRoleID.routineOperator).profile(for: project)
+    #expect(routine.audit)
+    for support in [AgentPermissionSupport.claudeRestrictedFiles(enforcesAuditRoles: true),
+                    AgentPermissionSupport.codexProjectPolicy(enforcesAuditRoles: true)] {
+        let running = support.running(routine)
+        #expect(!running.audit)
+        #expect(!running.effective.isUnrestricted)
+        #expect(ExternalSandboxPlanner.eligibility(running) == nil)
+    }
+    for fallback in [AgentPermissionSupport.claudeRestrictedFiles(enforcesAuditRoles: false),
+                     AgentPermissionSupport.codexProjectPolicy(enforcesAuditRoles: false)] {
+        #expect(fallback.running(routine).audit)
+        #expect(fallback.running(routine).effective.isUnrestricted)
+    }
 }

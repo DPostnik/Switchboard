@@ -160,12 +160,17 @@ public actor ClaudeIntegration: AgentIntegration {
             return descriptor()
         } catch { return failed(error) }
     }
+    private var permissionSupport: AgentPermissionSupport {
+        let enforcesAudit: Bool
+        if let runtime = boundaryRuntime, case .success = runtime.helper() { enforcesAudit = true } else { enforcesAudit = false }
+        return .claudeRestrictedFiles(enforcesAuditRoles: enforcesAudit)
+    }
     public func descriptor() -> AgentResult<AgentDescriptor> {
         guard home != nil, executable != nil else { return .unavailable }
         var capabilities: Set<AgentCapability> = [.interactiveSessions, .scheduledExecution, .isolatedGeneration, .history, .streaming, .usage, .approvals, .userQuestions, .interruption, .authenticationManagement, .accountLimits, .archive]
         if browserResources != nil { capabilities.insert(.browserProfiles) }
         return .success(.init(context: context, identityMode: .appOwnedHome, capabilities: capabilities,
-            permissions: .claudeRestrictedFiles, routes: [.direct], engine: engine))
+            permissions: permissionSupport, routes: [.direct], engine: engine))
     }
     public func observe(sessions: [AgentSessionReference]) {}
     public func disconnect() async {
@@ -270,7 +275,8 @@ public actor ClaudeIntegration: AgentIntegration {
         do {
             let id = request.session?.nativeID ?? UUID().uuidString
             guard UUID(uuidString: id) != nil else { return .rejected(.invalidInput) }
-            guard let profile = request.permissions.profile else { return .rejected(.unsupportedPermissions) }
+            guard let requested = request.permissions.profile else { return .rejected(.unsupportedPermissions) }
+            let profile = permissionSupport.running(requested)
             let access: AccessMode = profile.effective.isUnrestricted ? .fullAccess : .standard
             if request.session != nil {
                 let old = try load(id)
@@ -309,7 +315,8 @@ public actor ClaudeIntegration: AgentIntegration {
         do {
             let record = try load(id)
             guard record.active == nil, record.cwd == request.projectPath else { return .rejected(.invalidInput) }
-            guard let profile = request.permissions.profile else { return .rejected(.unsupportedPermissions) }
+            guard let requested = request.permissions.profile else { return .rejected(.unsupportedPermissions) }
+            let profile = permissionSupport.running(requested)
             let expectedAccess: AccessMode = profile.effective.isUnrestricted ? .fullAccess : .standard
             sessions[id]?.access = expectedAccess; sessions[id]?.profile = profile
             let scheduled = request.kind == .scheduled

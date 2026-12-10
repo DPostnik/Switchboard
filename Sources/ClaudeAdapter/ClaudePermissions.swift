@@ -5,9 +5,13 @@ import AgentContract
 extension AgentPermissionSupport {
     /// Claude enforces roles with its tool set, settings rules, the app's answers and a command hook. It has no OS sandbox
     /// (a sandboxed shell becomes no shell), cannot keep the network off while the shell runs and never prompts without
-    /// restrictions.
-    public static let claudeRestrictedFiles = Self(roleProfiles: true,
-        enforced: [.shellOff, .commandInspection, .commandSandboxPaths, .trustedCommands, .selectedConnectors, .scratchInReadOnly, .userChrome])
+    /// restrictions. With `enforcesAuditRoles` (when the external boundary is active) Routine operator runs as written.
+    public static func claudeRestrictedFiles(enforcesAuditRoles: Bool = false) -> Self {
+        Self(roleProfiles: true,
+             enforced: [.shellOff, .commandInspection, .commandSandboxPaths, .trustedCommands, .selectedConnectors, .scratchInReadOnly, .userChrome],
+             enforcesAuditRoles: enforcesAuditRoles)
+    }
+    public static let claudeRestrictedFiles = claudeRestrictedFiles(enforcesAuditRoles: false)
 }
 
 /// Role encoding for the Claude CLI. Claude has no OS sandbox here, so a role is layered: the tool set,

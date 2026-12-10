@@ -2239,6 +2239,7 @@ private struct ChatRunState: Equatable {
                             sandbox: (enabled: Bool, presets: [String], commands: [String])? = nil,
                             keychainItems: [AgentPermissionProfile.KeychainItem]? = nil, developmentEnvFiles: Bool? = nil) {
         guard let index = state.projects.firstIndex(where: { $0.id == id }) else { return }
+        let previous = state.projects[index]
         if let developmentEnvFiles { state.projects[index].developmentEnvFiles = developmentEnvFiles ? nil : false }
         if let keychainItems {
             let items = KeychainItemRule.usable(keychainItems)
@@ -2260,6 +2261,7 @@ private struct ChatRunState: Equatable {
         if let extraRoots { state.projects[index].extraRoots = extraRoots.filter { $0.path.hasPrefix("/") } }
         if let cookieSites { state.projects[index].cookieSites = cookieSites.map { $0.trimmingCharacters(in: .whitespaces).lowercased() }.filter { !$0.isEmpty } }
         if let mcpServers { state.projects[index].mcpServers = mcpServers.isEmpty ? nil : mcpServers }
+        state.projects[index].reconcileGrantOrigins(previous: previous, source: "settings")
         for chat in state.chats where chat.projectID == id { revokeUserChromeIfNeeded(chat) }
         persist()
     }

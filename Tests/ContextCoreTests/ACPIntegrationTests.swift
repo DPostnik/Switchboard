@@ -1418,6 +1418,43 @@ func geminiLiveHandshakeWithoutSignIn() async throws {
     #expect(reader.subagents[0].report?.contains("Audit complete.") == true)
 }
 
+@Test func antigravityTranscriptReaderParsesNativeArgsAndReadsTaskOutput() throws {
+    let fm = FileManager.default
+    let sessionDir = fm.temporaryDirectory.appendingPathComponent("ag-native-\(UUID().uuidString)", isDirectory: true)
+    let logsDir = sessionDir.appendingPathComponent(".system_generated/logs", isDirectory: true)
+    let tasksDir = sessionDir.appendingPathComponent(".system_generated/tasks", isDirectory: true)
+    try fm.createDirectory(at: logsDir, withIntermediateDirectories: true)
+    try fm.createDirectory(at: tasksDir, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: sessionDir) }
+    let file = logsDir.appendingPathComponent("transcript.jsonl")
+    let logFile = tasksDir.appendingPathComponent("task-155.log")
+    try Data("line 1\n✔ Test run passed.\n".utf8).write(to: logFile)
+
+    var reader = AntigravityTranscriptReader(url: file, startAtEnd: false)
+    let jsonl = [
+        #"{"step_index":1,"type":"PLANNER_RESPONSE","model":"gemini-4-neon","tool_calls":[{"name":"invoke_subagent","args":{"Role":"\"Code Reviewer\"","TypeName":"\"research\"","Prompt":"\"Review diff\""}},{"name":"run_command","args":{"CommandLine":"\"zsh scripts/test.sh\"","toolSummary":"\"Run affected permission test suites\""}}]}"#,
+        #"{"step_index":2,"type":"GENERIC","content":"Created the following subagent:\n{\"conversationId\":\"sub-42\"}"}"#,
+        #"{"step_index":3,"type":"GENERIC","content":"Tool is running as a background task with task id: sess/task-155\n"}"#,
+        #"{"step_index":4,"type":"SYSTEM_MESSAGE","content":"[Message] timestamp=2026-12-10T14:50:20Z sender=sess/task-155 priority=HIGH content=Task id \"sess/task-155\" finished with result:\nDuration: 56s\nCommand exited with code 0.\n\nCommand output:\n✔ Test run passed.\n\nLog: file:///tmp/task-155.log"}"#
+    ].joined(separator: "\n") + "\n"
+    try Data(jsonl.utf8).write(to: file)
+
+    _ = reader.poll(turnID: "turn-1")
+    #expect(reader.subagents.count == 1)
+    #expect(reader.subagents[0].title == "Code Reviewer")
+    #expect(reader.subagents[0].type == "research")
+    #expect(reader.subagents[0].prompt == "Review diff")
+    #expect(reader.backgroundTasks.count == 1)
+    #expect(reader.backgroundTasks[0].title == "Run affected permission test suites")
+    #expect(reader.backgroundTasks[0].command == "zsh scripts/test.sh")
+    #expect(reader.backgroundTasks[0].hasOutput == true)
+    #expect(reader.backgroundTasks[0].report == "Command exited with code 0. · Duration: 56s · ✔ Test run passed.")
+
+    let output = try #require(AntigravityTranscriptReader.readTaskOutput(sessionTranscript: file, taskID: "sess/task-155"))
+    #expect(output.text.contains("✔ Test run passed.") && !output.truncated)
+    #expect(AntigravityTranscriptReader.readTaskOutput(sessionTranscript: file, taskID: "../escape") == nil)
+}
+
 @Test func acpElicitationFormLinkAndValidation() throws {
     let formParams: JSONValue = .object([
         "sessionId": .string("s1"), "mode": .string("form"), "message": .string("Choose options"),

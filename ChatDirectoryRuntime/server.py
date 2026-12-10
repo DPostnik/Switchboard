@@ -323,9 +323,64 @@ def install_mobile_app(options, arguments):
         return record
 
 
+def worktree_main_root(project_root):
+    """Main repository root for a linked git worktree, verified bidirectionally via `<worktree-gitdir>/gitdir`."""
+    dot_git = Path(project_root) / ".git"
+    if not dot_git.is_file():
+        return None
+    try:
+        raw_bytes = dot_git.read_bytes()
+        if len(raw_bytes) > 4096:
+            return None
+        lines = raw_bytes.decode("utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return None
+    gitdir_line = next((line for line in lines if line.startswith("gitdir:")), None)
+    if not gitdir_line:
+        return None
+    raw = gitdir_line[len("gitdir:"):].strip()
+    if not raw:
+        return None
+    worktree_git_dir = Path(os.path.realpath(raw if os.path.isabs(raw) else os.path.join(project_root, raw)))
+    back_pointer = worktree_git_dir / "gitdir"
+    if not back_pointer.is_file():
+        return None
+    try:
+        back_bytes = back_pointer.read_bytes()
+        if len(back_bytes) > 4096:
+            return None
+        back_raw = back_bytes.decode("utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    if not back_raw:
+        return None
+    back_path = os.path.realpath(back_raw if os.path.isabs(back_raw) else os.path.join(str(worktree_git_dir), back_raw))
+    if back_path != os.path.realpath(str(dot_git)):
+        return None
+    common_file = worktree_git_dir / "commondir"
+    common_dir = None
+    if common_file.is_file():
+        try:
+            common_bytes = common_file.read_bytes()
+            if len(common_bytes) <= 4096:
+                common_raw = common_bytes.decode("utf-8").strip()
+                if common_raw:
+                    common_dir = Path(os.path.realpath(common_raw if os.path.isabs(common_raw) else os.path.join(str(worktree_git_dir), common_raw)))
+        except (OSError, UnicodeDecodeError):
+            pass
+    if common_dir is None:
+        if worktree_git_dir.parent.name != "worktrees":
+            return None
+        common_dir = worktree_git_dir.parent.parent
+    if common_dir.name != ".git":
+        return None
+    return str(common_dir.parent)
+
+
 def host_application(project, executable, subsystem):
     """The running app's executable and log subsystem the app passed, or None. The bundle must lie inside the fixed
-    diagnostics project; nothing here comes from the agent. The executable is never run (see post_restart_request)."""
+    diagnostics project (or its bidirectionally verified git worktree main repo); nothing here comes from the agent.
+    The executable is never run (see post_restart_request)."""
     if not project or not executable or not subsystem or len(subsystem) > 100 or not SUBSYSTEM.fullmatch(subsystem):
         return None
     if not os.path.isabs(executable) or os.path.normpath(executable) != executable or len(executable) > 1024:
@@ -335,7 +390,10 @@ def host_application(project, executable, subsystem):
         return None
     bundle = os.path.realpath(given.parents[2])
     root = os.path.realpath(project)
-    if root == os.sep or not bundle.startswith(root + os.sep) or not os.path.isdir(bundle):
+    inside_project = root != os.sep and bundle.startswith(root + os.sep)
+    main_root = None if inside_project else worktree_main_root(root)
+    inside_worktree_main = bool(main_root and main_root != os.sep and bundle.startswith(main_root + os.sep))
+    if (not inside_project and not inside_worktree_main) or not os.path.isdir(bundle):
         return None
     if not os.path.isfile(executable) or not os.access(executable, os.X_OK):
         return None

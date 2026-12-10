@@ -200,11 +200,10 @@ Do not reopen these without the user.
   | Routine operator | project + folders + shared roots | on | on | blocked: a run never waits |
   | Operator | unrestricted | on | on | never; no boundary |
 
-  Routine operator is in audit mode: the engine runs with the unrestricted profile
-  (`AgentPermissionProfile.effective`) and the role's denials are only recorded as `wouldDeny`. It
-  is therefore not under the external boundary today. Exception (user decision 2026-12-09, user
-  request "scheduled jobs on Gemini/Antigravity"): Antigravity runs it as written, never unrestricted,
-  and only under the boundary gets more than refusals (ACP section below).
+  Routine operator: when the external boundary (`nono`) is active (Claude, Codex and Antigravity; `enforcesAuditRoles`),
+  the role runs as written (`running`), never unrestricted, with its own roots, command sandbox and deny list; unattended
+  actions outside the boundary or on the ask list are refused. When the boundary is unavailable or rolled back (and on
+  Gemini CLI), Claude and Codex fall back to audit mode (`wouldDeny`).
 
 - Developer keeps asking for `rm -r`, `git reset --hard`, `git clean`. Developer is denied, with a
   reason and without a prompt: `sudo`, `launchctl`, `defaults write`, `diskutil`, `security`,
@@ -434,10 +433,12 @@ Known gaps. Check this list before you treat a failure as a new defect.
   - Folders: the project, its folders and shared roots, and every folder grant inside them (the role's scratch folder,
     access-set paths in the project). Not the provider home, temp, toolchains or caches. A root whose path contains `*` is
     skipped (nono would read it as a glob).
-  - Session: nono `filesystem.deny` `<root>/**/.env`, `<root>/**/.env.*`. nono 0.81.0 (`crates/nono-cli/src/policy.rs`
-    `add_glob_deny_rules`, profile guide "Glob patterns", schema `FilesystemConfig.deny`) expands the glob at start and, on
-    macOS, emits a Seatbelt regex deny (`file-read-data`, `file-write*`) that wins over the folder grant and covers files created
-    later and any depth (`**/` also matches the root level). Metadata stays visible (`test -e` works).
+  - Session: since 2026-12-10, instead of `filesystem.deny` globs (which caused nono 0.81.0 to run an unpruned
+    `walk_and_match` traversal of every root on every cold worker launch: ~2.5 s on a 180k-entry checkout), the session
+    emits the same anchored Seatbelt regex denies directly in `unsafe_macos_seatbelt_rules` before the template and
+    development-env rules (`ProjectSecretFiles.commandRules` + `developmentRules`, ~0.03 s in `nono run --dry-run`).
+    Metadata stays visible (`test -e` works). nono honours raw rules only for profiles loaded by path
+    (`strip_untrusted_unsafe_seatbelt_rules`), which ours is.
   - Templates: nono has no typed exception that fits. `filesystem.bypass_protection` reopens only files that exist at start
     and through their canonical path (`apply_deny_overrides`), so a template linked to `.env` would reopen `.env` and a template
     created later stays closed. The policy therefore adds top-level `unsafe_macos_seatbelt_rules` after the deny:
@@ -732,10 +733,10 @@ Known gaps. Check this list before you treat a failure as a new defect.
 - Under nono `ps` cannot run (setuid) and `log show` cannot run in any sandbox: use
   `project_diagnostics` and `app_log`. `pgrep` sees only sandboxed processes unless mediated.
   `lsof -i` and `sysctl -n vm.loadavg` work.
-- `app_log` and `request_app_restart` reach only chats whose project contains the running app
-  bundle. A chat in a separate worktree (also `.claude/worktrees/*` of this project) does not get
-  them: the bundle is not inside the worktree. Such a chat uses the script and `/usr/bin/log show`
-  where its sandbox allows them, otherwise it reports the blocker.
+- `app_log` and `request_app_restart` reach chats whose project contains the running app bundle, and since 2026-12-10
+  also chats in a linked git worktree of that repository (e.g. `.claude/worktrees/*`), verified bidirectionally in both
+  `ChatDirectory.hostApplication` and `ChatDirectoryRuntime/server.py` (`<project>/.git` -> `<main>/.git/worktrees/<name>`
+  and `<main>/.git/worktrees/<name>/gitdir` -> `<project>/.git`). Unrelated projects cannot forge this back-pointer.
 - A new Codex thread has no thread ID when its diagnostics server starts, so its restart request
   restarts the app but continues nothing; after the thread is resumed (its next server start) it
   carries the ID.
@@ -801,8 +802,14 @@ Known gaps. Check this list before you treat a failure as a new defect.
   `~/.claude/skills` have no such front matter filter. Checked live 2026-11-13: Claude lists and launches
   `project:<name>` (psy-wiki `.claude/skills`, this project's `.agents/skills`), Codex lists the same skills by bare
   name, no duplicates. Not checked live: a skill excluded for its front matter, a link out of the project.
-- Grants carry no origin: the settings do not record when, by which chat and why a folder or command
-  was added, and nothing reports a grant that is never used.
+- Grant provenance (2026-12-10, `GrantOrigin`, `Project.grantOrigins`): project grants added via settings proposals
+  (`SavedState.apply`) or Project Settings (`DeskModel.updateProjectRoles`) record `addedAt`, `source` (`proposal`/`settings`),
+  optional `chatID` and `reason` (metadata only; never grants rights, invariant 1), pruned on removal, shown in Project Settings
+  and included in `.agents/skills/access-review/scripts/access_requests.py`. Unused-grant detection across the ledger remains open.
+- Teardown (2026-12-10, `ProcessGroupTerminator`): before signalling, snapshots both the worker's process group and any
+  descendant PIDs that moved into separate process groups (e.g. Claude background Bash tasks), signalling both on `SIGTERM`
+  and verifying process start times before `SIGKILL` to prevent PID-reuse races. Live re-run of `probe-claude-nono.py`
+  check 6 outside any sandbox remains pending.
 - Roles without network stay on the native path (the proxy allowlist for model hosts is not wired).
 - `git worktree add ../sibling` is outside the git grant.
 - Requests outside an active turn (background sub-agents) get the role's own answer; what would

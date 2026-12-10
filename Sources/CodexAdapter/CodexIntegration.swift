@@ -176,7 +176,7 @@ public actor CodexIntegration: AgentIntegration {
         return .success(AgentDescriptor(context: .init(connection: .originalCodex, accountRevision: epoch), identityMode: .appOwnedHome,
             capabilities: Set<AgentCapability>([.interactiveSessions, .scheduledExecution, .isolatedGeneration, .history, .archive, .streaming,
                            .approvals, .userQuestions, .interruption, .authenticationManagement, .modelDiscovery,
-                           .usage, .accountLimits, .workflowRegistration]).union(browserProfilesEnabled ? [.browserProfiles] : []), permissions: .codexProjectPolicy, routes: routes, engine: engine))
+                           .usage, .accountLimits, .workflowRegistration]).union(browserProfilesEnabled ? [.browserProfiles] : []), permissions: permissionSupport, routes: routes, engine: engine))
     }
     public func disconnect() async {
         interactionContexts.removeAll(); turnContexts.removeAll(); finishedTurns.removeAll()
@@ -314,11 +314,17 @@ public actor CodexIntegration: AgentIntegration {
             for worker in self.chromeWorkers.values { try await worker.registerWorkflows(at: roots) }
         }
     }
+    private var permissionSupport: AgentPermissionSupport {
+        let enforcesAudit: Bool
+        if case .success = boundaryHelper() { enforcesAudit = true } else { enforcesAudit = false }
+        return .codexProjectPolicy(enforcesAuditRoles: enforcesAudit)
+    }
     private func access(_ permission: AgentPermissionIntent) throws -> AgentPermissionProfile {
-        guard case .profile(let profile, _) = permission, AgentPermissionSupport.codexProjectPolicy.accepts(permission) else {
+        let support = permissionSupport
+        guard case .profile(let profile, _) = permission, support.accepts(permission) else {
             throw IntegrationRejection(.unsupportedPermissions)
         }
-        return profile
+        return support.running(profile)
     }
     private func route(_ value: AgentRoute) throws -> RequestRoute {
         switch value {
@@ -727,7 +733,11 @@ public actor CodexIntegration: AgentIntegration {
 extension AgentPermissionSupport {
     /// Codex runs role profiles through its sandbox and approval policy. It has no shell-off mode, command text
     /// inspection, per-connector control, writable folder inside a read-only sandbox or writable folder exceptions beyond its sandbox.
-    public static let codexProjectPolicy = Self(roleProfiles: true, enforced: [.sandboxedShell, .networkOffWithShell, .promptsWithoutSandbox, .userChrome])
+    public static func codexProjectPolicy(enforcesAuditRoles: Bool = false) -> Self {
+        Self(roleProfiles: true, enforced: [.sandboxedShell, .networkOffWithShell, .promptsWithoutSandbox, .userChrome],
+             enforcesAuditRoles: enforcesAuditRoles)
+    }
+    public static let codexProjectPolicy = codexProjectPolicy(enforcesAuditRoles: false)
 }
 
 private struct IntegrationRejection: LocalizedError {

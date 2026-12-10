@@ -174,8 +174,8 @@ struct ProjectSettingsView: View {
             if let role = model.roleCatalog.role(jobRole) {
                 hint(role.summary)
                 if role.profile.audit == true {
-                    hint(L10n.text("Режим аудита: запуски идут без ограничений, а действия вне роли только записываются в журнал разрешений.",
-                                   "Audit mode: runs stay unrestricted while actions outside the role are only recorded in the permissions ledger."))
+                    hint(L10n.text("Под внешней границей (nono) ограничения роли действуют реально; режим аудита включается, только если граница недоступна.",
+                                   "Under the external boundary (nono) the role's restrictions are enforced; audit mode applies only when the boundary is unavailable."))
                 }
             }
             Divider()
@@ -318,7 +318,7 @@ struct ProjectSettingsView: View {
                         }
                     }
                     .toggleStyle(.checkbox).pointingHandCursor()
-                    .help((preset.read + preset.write).joined(separator: "\n"))
+                    .help(((preset.read + preset.write) + [project.grantOrigins?[GrantOrigin.presetKey(preset.id)]?.summary()].compactMap { $0 }).joined(separator: "\n"))
                 }
             }
             .disabled(!sandboxEnabled)
@@ -347,7 +347,12 @@ struct ProjectSettingsView: View {
             ForEach(keychainItems, id: \.self) { item in
                 HStack(spacing: .ui(8)) {
                     Image(systemName: "key").foregroundStyle(DeskPalette.attention).accessibilityHidden(true)
-                    Text(KeychainItemRule.label(item)).font(.ui(.callout).monospaced()).textSelection(.enabled)
+                    VStack(alignment: .leading, spacing: .ui(1)) {
+                        Text(KeychainItemRule.label(item)).font(.ui(.callout).monospaced()).textSelection(.enabled)
+                        if let origin = project.grantOrigins?[GrantOrigin.keychainKey(item)] {
+                            Text(origin.summary()).font(.ui(.caption)).foregroundStyle(.secondary)
+                        }
+                    }
                     Spacer()
                     Button(L10n.text("Убрать", "Remove")) { keychainItems.removeAll { $0 == item } }
                         .buttonStyle(.borderless).pointingHandCursor()

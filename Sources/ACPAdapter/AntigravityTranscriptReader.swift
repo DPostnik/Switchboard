@@ -20,8 +20,8 @@ struct AntigravityTranscriptReader: Sendable {
     private var totalOutput = 0
     private var lastModel: String?
     private var pendingCompaction: (step: Int, before: Int?)?
-    private var lastSubagentPrompt: (role: String?, type: String?, prompt: String)?
-    private var lastCommand: (command: String, summary: String?)?
+    private var pendingSubagents: [(role: String?, type: String?, prompt: String)] = []
+    private var pendingCommands: [(command: String, summary: String?)] = []
     private(set) var subagents: [AgentSubagent] = []
     private(set) var backgroundTasks: [AgentBackgroundTask] = []
     private var lastEmittedSubagents: [AgentSubagent] = []
@@ -39,8 +39,8 @@ struct AntigravityTranscriptReader: Sendable {
     mutating func beginTurn() {
         subagents.removeAll { $0.status != .running }
         backgroundTasks.removeAll { $0.status != .running }
-        lastSubagentPrompt = nil
-        lastCommand = nil
+        pendingSubagents.removeAll()
+        pendingCommands.removeAll()
     }
 
     struct PollResult: Sendable {
@@ -117,15 +117,16 @@ struct AntigravityTranscriptReader: Sendable {
             }
             for call in entry["tool_calls"].array {
                 let name = call["name"].string ?? ""
-                let args = call["arguments"]
+                // Native Antigravity transcript.jsonl uses `"args"`; accept `"arguments"` as a fallback.
+                let args = call["args"] != .null ? call["args"] : call["arguments"]
                 if name == "invoke_subagent" {
                     let role = unquote(args["Role"].string)
                     let type = unquote(args["TypeName"].string)
                     let prompt = unquote(args["Prompt"].string) ?? ""
-                    lastSubagentPrompt = (role, type, prompt)
+                    pendingSubagents.append((role, type, prompt))
                 } else if name == "run_command" {
                     if let cmd = unquote(args["CommandLine"].string), !cmd.isEmpty {
-                        lastCommand = (cmd, unquote(args["toolSummary"].string))
+                        pendingCommands.append((cmd, unquote(args["toolSummary"].string)))
                     }
                 }
             }
@@ -159,8 +160,7 @@ struct AntigravityTranscriptReader: Sendable {
         if let range = content.range(of: "Created the following subagent:") {
             let tail = String(content[range.upperBound...])
             if let id = extractJSONField("conversationId", from: tail) {
-                let meta = lastSubagentPrompt
-                lastSubagentPrompt = nil
+                let meta = pendingSubagents.isEmpty ? nil : pendingSubagents.removeFirst()
                 upsertSubagent(id: id, title: meta?.role ?? L10n.text("Подагент", "Subagent"), type: meta?.type,
                                prompt: meta?.prompt ?? "", status: .running, at: now)
             }
@@ -182,8 +182,7 @@ struct AntigravityTranscriptReader: Sendable {
             let rest = content[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
             let id = rest.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).first.map(String.init) ?? ""
             if !id.isEmpty {
-                let meta = lastCommand
-                lastCommand = nil
+                let meta = pendingCommands.isEmpty ? nil : pendingCommands.removeFirst()
                 let title = meta?.summary ?? meta?.command ?? L10n.text("Фоновая задача", "Background task")
                 upsertTask(id: id, title: title, command: meta?.command, status: .running, report: nil, at: now)
             }
@@ -220,7 +219,7 @@ struct AntigravityTranscriptReader: Sendable {
            let endQuote = body[taskRange.upperBound...].firstIndex(of: "\"") {
             let taskID = String(body[taskRange.upperBound..<endQuote])
             let failed = body.contains("Command exited with code ") && !body.contains("Command exited with code 0.")
-            let summary = ActivityDetail.oneLine(body, limit: 160)
+            let summary = Self.formatTaskReport(body)
             upsertTask(id: taskID, title: taskID, command: nil, status: failed ? .failed : .completed, report: summary, at: now)
             return
         }
@@ -228,7 +227,7 @@ struct AntigravityTranscriptReader: Sendable {
             let failed = body.contains("Command exited with code ") && !body.contains("Command exited with code 0.")
             backgroundTasks[index].status = failed ? .failed : .completed
             backgroundTasks[index].endedAt = now
-            if !body.isEmpty { backgroundTasks[index].report = ActivityDetail.oneLine(body, limit: 160) }
+            if !body.isEmpty { backgroundTasks[index].report = Self.formatTaskReport(body) }
             return
         }
         if let sender, let index = subagents.firstIndex(where: { $0.id == sender }) {
@@ -262,10 +261,54 @@ struct AntigravityTranscriptReader: Sendable {
             if status != .running { backgroundTasks[index].endedAt = backgroundTasks[index].endedAt ?? now }
             if let report, !report.isEmpty { backgroundTasks[index].report = report }
         } else {
+            let hasLog = Self.taskLogURL(sessionTranscript: url, taskID: id) != nil
             backgroundTasks.append(AgentBackgroundTask(id: id, kind: .shell, title: ActivityDetail.oneLine(title, limit: 120),
                                                        command: command, status: status, report: report,
-                                                       startedAt: now, endedAt: status == .running ? nil : now, hasOutput: false))
+                                                       startedAt: now, endedAt: status == .running ? nil : now, hasOutput: hasLog))
         }
+    }
+
+    /// Resolves `<brain>/<session>/.system_generated/tasks/<taskName>.log` for a task ID (`<session>/<taskName>` or `<taskName>`).
+    static func taskLogURL(sessionTranscript: URL, taskID: String) -> URL? {
+        let leaf = taskID.split(separator: "/").last.map(String.init) ?? ""
+        guard !leaf.isEmpty, leaf != ".", leaf != "..", !leaf.contains(".."),
+              leaf.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "-_.".contains($0)) }) else { return nil }
+        // `sessionTranscript` is `<brain>/<session>/.system_generated/logs/transcript.jsonl`.
+        let tasksDir = sessionTranscript.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("tasks", isDirectory: true)
+        let candidate = tasksDir.appendingPathComponent(leaf + ".log").standardizedFileURL
+        guard candidate.path.hasPrefix(tasksDir.standardizedFileURL.path + "/") else { return nil }
+        return candidate
+    }
+
+    /// Reads the tail of a background task's log file on disk (read-only, bounded to `maxBytes`).
+    static func readTaskOutput(sessionTranscript: URL, taskID: String, maxBytes: Int = 65_536) -> AgentTaskOutput? {
+        guard let logURL = taskLogURL(sessionTranscript: sessionTranscript, taskID: taskID),
+              let handle = try? FileHandle(forReadingFrom: logURL) else { return nil }
+        defer { try? handle.close() }
+        let total = Int((try? handle.seekToEnd()) ?? 0)
+        let truncated = total > maxBytes
+        if truncated {
+            do { try handle.seek(toOffset: UInt64(total - maxBytes)) } catch { return nil }
+        } else {
+            do { try handle.seek(toOffset: 0) } catch { return nil }
+        }
+        guard let data = try? handle.readToEnd() else { return nil }
+        let text = String(decoding: data, as: UTF8.self)
+        return AgentTaskOutput(text: text, totalBytes: total, truncated: truncated)
+    }
+
+    /// Formats a task completion `SYSTEM_MESSAGE` body concisely (exit code, duration, and first meaningful output line).
+    private static func formatTaskReport(_ body: String) -> String {
+        let lines = body.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let exitLine = lines.first { $0.hasPrefix("Command exited with code ") }
+        let durationLine = lines.first { $0.hasPrefix("Duration:") }
+        var parts = [exitLine, durationLine].compactMap { $0 }
+        if let outputIndex = lines.firstIndex(of: "Command output:") {
+            let tail = lines[(outputIndex + 1)...].filter { !$0.hasPrefix("Log: ") }
+            if let last = tail.last { parts.append(last) }
+        }
+        let joined = parts.isEmpty ? body : parts.joined(separator: " · ")
+        return ActivityDetail.oneLine(joined, limit: 200)
     }
 
     private func unquote(_ raw: String?) -> String? {

@@ -271,6 +271,7 @@ def collect(args):
                             # Named Keychain items: each one's secret is readable by the project's agents. Names only;
                             # the app state never holds a secret value.
                             **({'keychainItems': [keychain_label(item) for item in p['keychainItems']]} if p.get('keychainItems') else {}),
+                            **({'grantOrigins': {k: format_origin(v) for k, v in p['grantOrigins'].items()}} if p.get('grantOrigins') else {}),
                             **({'sandbox': False} if p.get('commandSandbox') is False else {})}
                 for p in projects.values() if not selected or p['id'] == selected}
     return {'version': 2, 'since': local(since.timestamp()), 'requests': sum(totals.values()), 'records': records,
@@ -285,6 +286,18 @@ def keychain_label(item):
     """`service` or `service (account)`, as the app shows it (`KeychainItemRule.label`)."""
     service = str(item.get('service', ''))
     return service + (f" ({item['account']})" if item.get('account') else '')
+
+
+def format_origin(origin):
+    """Compact provenance string for a GrantOrigin dict (Foundation ReferenceDate or ISO timestamp)."""
+    raw = origin.get('addedAt')
+    if isinstance(raw, (int, float)):
+        # Swift JSONEncoder default Date encoding is seconds since 2001-01-01.
+        stamp = local(raw + 978307200)
+    else:
+        stamp = str(raw or '')[:16]
+    parts = [p for p in (stamp, origin.get('source'), origin.get('reason')) if p]
+    return ' · '.join(parts)
 
 
 def local(timestamp):
