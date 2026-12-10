@@ -153,7 +153,7 @@ enum AgentIntegrationFactory {
     /// app-owned folder (`<GeminiProfile.home>/cli`), then Homebrew, then PATH.
     static let geminiProfile = AgentProfile(
         connection: GeminiProfile.connection, engine: .gemini, name: "Gemini", productName: "Gemini CLI",
-        traits: [.sharedEngine, .sessionModels],
+        traits: [.sharedEngine, .sessionModels, .adapterHistory],
         accountLine: { state in
             if !state.installed { return L10n.text("Gemini · CLI не установлен", "Gemini · CLI not installed") }
             if state.connecting { return L10n.text("Gemini · подключение…", "Gemini · connecting…") }
@@ -202,7 +202,7 @@ enum AgentIntegrationFactory {
     /// stay untouched. Listed in pickers only when the app's own install exists (Settings → Accounts → Install Antigravity).
     static let antigravityProfile = AgentProfile(
         connection: AntigravityProfile.connection, engine: .antigravity, name: "Antigravity", productName: "Antigravity",
-        traits: [.sharedEngine, .sessionModels, .chatDirectory],
+        traits: [.sharedEngine, .sessionModels, .chatDirectory, .adapterHistory],
         accountLine: { state in
             if !state.installed { return L10n.text("Antigravity · не установлен", "Antigravity · not installed") }
             if state.connecting { return L10n.text("Antigravity · подключение…", "Antigravity · connecting…") }

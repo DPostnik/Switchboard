@@ -1266,3 +1266,32 @@ func geminiLiveHandshakeWithoutSignIn() async throws {
     #expect(await adapter.residentRecordCount == 0)
     await adapter.disconnect()
 }
+
+@Test func acpReduceHistoryReducesToolBodiesOnce() async throws {
+    let fixture = try ACPFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let (adapter, _, reader, descriptor) = try await fixture.start()
+    defer { reader.cancel() }
+    let sessionID = "acp-reduce-1"
+    let bigBody = String(repeating: "line of output\n", count: 200)
+    let toolItem = TranscriptItem(id: "t1", kind: "activity", text: "ls -la\n" + bigBody)
+    let record = ACPSessionRecord(id: sessionID, cwd: fixture.project.path, turns: [
+        AgentHistoryTurn(id: "turn-1", items: [
+            TranscriptItem(id: "u1", kind: "user", text: "Check files"),
+            toolItem,
+            TranscriptItem(id: "a1", kind: "assistant", text: "Done"),
+        ], startedAt: nil, completedAt: nil, duration: nil)
+    ])
+    try ACPSessionStore(home: fixture.home).save(record)
+    let session = AgentSessionReference(connection: descriptor.context.connection, nativeID: sessionID)
+
+    let first = try await adapter.reduceHistory(session, context: descriptor.context).value()
+    let reduction = try #require(first)
+    #expect(reduction.bytesAfter < reduction.bytesBefore)
+    let second = try await adapter.reduceHistory(session, context: descriptor.context).value()
+    #expect(second == nil)
+    let reloaded = try ACPSessionStore(home: fixture.home).load(sessionID)
+    #expect(reloaded.turns.count == 1)
+    #expect(reloaded.turns[0].items.first { $0.id == "a1" }?.text == "Done")
+    await adapter.disconnect()
+}

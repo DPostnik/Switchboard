@@ -199,6 +199,69 @@ public enum ExternalSandboxLocations {
         if preferred.path.utf8.count <= 100 { return preferred }
         return URL(fileURLWithPath: "/tmp/switchboard-\(getuid())", isDirectory: true).appendingPathComponent("\(id).sock")
     }
+
+    /// Removes stale sandbox worker folders older than `olderThan` (default 24 hours) whose MCP socket is absent
+    /// or no longer accepting connections. Active workers and symlinks are never touched.
+    @discardableResult
+    public static func sweepOrphanedWorkers(in directory: URL = ExternalSandboxLocations.workers,
+                                            olderThan: TimeInterval = 24 * 3600,
+                                            now: Date = Date(),
+                                            fileManager: FileManager = .default) -> Int {
+        guard let entries = try? fileManager.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return 0 }
+        var removed = 0
+        for entry in entries {
+            let name = entry.lastPathComponent
+            guard !name.isEmpty,
+                  let values = try? entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey]),
+                  values.isSymbolicLink != true, values.isDirectory == true else { continue }
+            var newest = values.contentModificationDate ?? .distantPast
+            if let children = try? fileManager.contentsOfDirectory(at: entry, includingPropertiesForKeys: [.contentModificationDateKey]) {
+                for child in children {
+                    if let modified = (try? child.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
+                       modified > newest {
+                        newest = modified
+                    }
+                }
+            }
+            guard now.timeIntervalSince(newest) >= olderThan else { continue }
+            let sock = socket(worker: entry, id: name)
+            if fileManager.fileExists(atPath: sock.path) {
+                if isSocketListening(at: sock.path) { continue }
+                try? fileManager.removeItem(at: sock)
+            }
+            if (try? fileManager.removeItem(at: entry)) != nil { removed += 1 }
+        }
+        return removed
+    }
+
+    /// Non-blocking AF_UNIX probe: returns true if a listener accepts connections (or status is uncertain/fail-closed).
+    private static func isSocketListening(at path: String) -> Bool {
+        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return true }
+        defer { Darwin.close(fd) }
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(path.utf8)
+        let maxLen = MemoryLayout.size(ofValue: address.sun_path)
+        guard bytes.count < maxLen else { return true }
+        withUnsafeMutableBytes(of: &address.sun_path) { raw in
+            raw.copyBytes(from: bytes)
+            raw[bytes.count] = 0
+        }
+        let flags = fcntl(fd, F_GETFL, 0)
+        if flags >= 0 { _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK) }
+        let len = socklen_t(MemoryLayout<sockaddr_un>.size)
+        let rc = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(fd, $0, len) }
+        }
+        if rc == 0 { return true }
+        // Only treat explicit refused / missing socket as dead; anything else fails closed.
+        return errno != ECONNREFUSED && errno != ENOENT
+    }
 }
 
 /// One mediated command: runs through nono's broker shim with its own grants (the session union plus the Keychain

@@ -126,6 +126,40 @@ public actor AppStore {
         }
     }
 
+    /// Removes stored `handoff:<UUID>` rows that no living chat references anymore.
+    /// Uses a binary PRIMARY KEY range scan to avoid touching transcript blobs.
+    @discardableResult
+    public func pruneOrphanedHandoffs(keeping activeIDs: Set<UUID>) throws -> Int {
+        try withDatabase { db in
+            var scan: OpaquePointer?; defer { sqlite3_finalize(scan) }
+            guard sqlite3_prepare_v2(db, "SELECT key FROM state WHERE key >= 'handoff:' AND key < 'handoff;'", -1, &scan, nil) == SQLITE_OK else {
+                throw ClientFailure(L10n.text("Ошибка чтения", "Could not read data"))
+            }
+            var stale: [String] = []
+            while sqlite3_step(scan) == SQLITE_ROW {
+                guard let raw = sqlite3_column_text(scan, 0) else { continue }
+                let key = String(cString: raw)
+                guard key.hasPrefix("handoff:"),
+                      let id = UUID(uuidString: String(key.dropFirst("handoff:".count))),
+                      !activeIDs.contains(id) else { continue }
+                stale.append(key)
+            }
+            guard !stale.isEmpty else { return 0 }
+            let failure = ClientFailure(L10n.text("Не удалось очистить устаревшие передачи", "Could not clean up stale handoffs"))
+            try transaction(db, failure: failure) {
+                var del: OpaquePointer?; defer { sqlite3_finalize(del) }
+                guard sqlite3_prepare_v2(db, "DELETE FROM state WHERE key=?", -1, &del, nil) == SQLITE_OK else { throw failure }
+                let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+                for key in stale {
+                    sqlite3_reset(del); sqlite3_clear_bindings(del)
+                    _ = key.withCString { sqlite3_bind_text(del, 1, $0, -1, transient) }
+                    guard sqlite3_step(del) == SQLITE_DONE else { throw failure }
+                }
+            }
+            return stale.count
+        }
+    }
+
     // MARK: Connection
 
     private func withDatabase<T>(_ operation: (OpaquePointer) throws -> T) throws -> T {
@@ -289,9 +323,12 @@ public actor AppStore {
             app = CachedApp(bytes: bytes, state: migrated)
         }
     }
-    public func saveDeletingChat(_ state: SavedState, threadID: String) throws {
+    public func saveDeletingChat(_ state: SavedState, threadID: String, handoffID: UUID? = nil) throws {
         let migrated = try ConversationIdentity.migrated(state)
         let bytes = try Self.stableEncoder.encode(migrated)
+        let dropHandoff = handoffID.flatMap { id in
+            migrated.chats.contains(where: { $0.handoffOrigin?.id == id }) ? nil : "handoff:" + id.uuidString
+        }
         try withDatabase { db in
             guard sqlite3_exec(db, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK else {
                 throw ClientFailure(L10n.text("Не удалось начать удаление чата", "Could not begin deleting the chat"))
@@ -300,7 +337,7 @@ public actor AppStore {
                 try putApp(db, bytes: bytes, state: migrated)
                 var statement: OpaquePointer?
                 defer { sqlite3_finalize(statement) }
-                guard sqlite3_prepare_v2(db, "DELETE FROM state WHERE key=? OR key=? OR key=? OR key=? OR key=? OR key=?", -1, &statement, nil) == SQLITE_OK else {
+                guard sqlite3_prepare_v2(db, "DELETE FROM state WHERE key=? OR key=? OR key=? OR key=? OR key=? OR key=? OR key=?", -1, &statement, nil) == SQLITE_OK else {
                     throw ClientFailure(L10n.text("Не удалось удалить метрики чата", "Could not delete chat metrics"))
                 }
                 let key = "usage:" + threadID
@@ -311,6 +348,11 @@ public actor AppStore {
                 _ = ("transcript:" + threadID).withCString { sqlite3_bind_text(statement, 4, $0, -1, transient) }
                 _ = ("transcript-revision:" + threadID).withCString { sqlite3_bind_text(statement, 5, $0, -1, transient) }
                 _ = ("turnChanges:" + threadID).withCString { sqlite3_bind_text(statement, 6, $0, -1, transient) }
+                if let dropHandoff {
+                    _ = dropHandoff.withCString { sqlite3_bind_text(statement, 7, $0, -1, transient) }
+                } else {
+                    sqlite3_bind_null(statement, 7)
+                }
                 guard sqlite3_step(statement) == SQLITE_DONE,
                       sqlite3_exec(db, "COMMIT", nil, nil, nil) == SQLITE_OK else {
                     throw ClientFailure(L10n.text("Не удалось сохранить удаление чата", "Could not save the chat deletion"))

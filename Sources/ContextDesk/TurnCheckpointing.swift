@@ -118,7 +118,7 @@ private let checkpointLog = Logger(subsystem: AppLog.subsystem, category: "check
         }
     }
 
-    /// A deleted chat's refs are removed after its last snapshot finishes; archived chats keep theirs.
+    /// A deleted or archived chat's refs are removed after its last snapshot finishes so git can reclaim old trees.
     func forget(chatID: String, projectPath: String) {
         let last = latest.removeValue(forKey: chatID)
         pendingStarts[chatID] = nil; runningEnds[chatID] = nil

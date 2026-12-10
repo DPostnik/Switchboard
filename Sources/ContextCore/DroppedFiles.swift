@@ -81,4 +81,34 @@ public enum DroppedFiles {
             }
         }
     }
+
+    /// Removes UUID-named subdirectories under `root` whose contents are older than `retention` (default 30 days).
+    /// Symlinks and non-UUID entries are left untouched.
+    @discardableResult
+    public static func sweep(root: URL = DroppedFiles.directory, retention: TimeInterval = 30 * 86_400,
+                             now: Date = Date(), fileManager: FileManager = .default) -> Int {
+        guard let entries = try? fileManager.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return 0 }
+        var removed = 0
+        for entry in entries {
+            guard UUID(uuidString: entry.lastPathComponent) != nil,
+                  let values = try? entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey]),
+                  values.isSymbolicLink != true, values.isDirectory == true else { continue }
+            var newest = values.contentModificationDate ?? .distantPast
+            if let children = try? fileManager.contentsOfDirectory(at: entry, includingPropertiesForKeys: [.contentModificationDateKey]) {
+                for child in children {
+                    if let modified = (try? child.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
+                       modified > newest {
+                        newest = modified
+                    }
+                }
+            }
+            guard now.timeIntervalSince(newest) >= retention else { continue }
+            if (try? fileManager.removeItem(at: entry)) != nil { removed += 1 }
+        }
+        return removed
+    }
 }

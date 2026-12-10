@@ -1259,3 +1259,26 @@ private extension ExternalSandboxCommand.ArgumentRule {
     }
     #expect(try why("env.txt", "read") == "allowed" && why("env.txt", "write") == "allowed")
 }
+
+@Test func sweepOrphanedWorkersRemovesStaleDeadWorkersAndKeepsFreshOnes() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent("sandbox-workers-\(UUID().uuidString)", isDirectory: true)
+    defer { try? fm.removeItem(at: root) }
+    try fm.createDirectory(at: root, withIntermediateDirectories: true)
+
+    let now = Date()
+    let staleWorker = root.appendingPathComponent("dead1234", isDirectory: true)
+    let freshWorker = root.appendingPathComponent("live5678", isDirectory: true)
+    try fm.createDirectory(at: staleWorker, withIntermediateDirectories: true)
+    try fm.createDirectory(at: freshWorker, withIntermediateDirectories: true)
+    let oldDate = now.addingTimeInterval(-48 * 3600)
+    try Data("{}".utf8).write(to: staleWorker.appendingPathComponent("policy.json"))
+    try fm.setAttributes([.modificationDate: oldDate], ofItemAtPath: staleWorker.appendingPathComponent("policy.json").path)
+    try fm.setAttributes([.modificationDate: oldDate], ofItemAtPath: staleWorker.path)
+    try Data("{}".utf8).write(to: freshWorker.appendingPathComponent("policy.json"))
+
+    let removed = ExternalSandboxLocations.sweepOrphanedWorkers(in: root, olderThan: 24 * 3600, now: now, fileManager: fm)
+    #expect(removed == 1)
+    #expect(!fm.fileExists(atPath: staleWorker.path))
+    #expect(fm.fileExists(atPath: freshWorker.path))
+}

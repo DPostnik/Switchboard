@@ -1207,14 +1207,23 @@ public actor RemoteAPI {
 /// Record intent before contacting an engine. A crash can lose progress, never permit redispatch.
 public actor RemoteJournal {
     private let file: URL
+    private var entries: Set<String>?
     public init(file: URL) { self.file = file }
     public func begin(_ command: RemoteCommand) throws {
         try command.validate()
-        var entries: Set<String> = []
-        if FileManager.default.fileExists(atPath: file.path) { entries = try JSONDecoder().decode(Set<String>.self, from: Data(contentsOf: file)) }
-        guard entries.insert(command.id.lowercased()).inserted else { throw RemoteFailure.duplicate }
+        var current: Set<String>
+        if let cached = entries {
+            current = cached
+        } else if FileManager.default.fileExists(atPath: file.path) {
+            current = try JSONDecoder().decode(Set<String>.self, from: Data(contentsOf: file))
+            entries = current
+        } else {
+            current = []
+        }
+        guard current.insert(command.id.lowercased()).inserted else { throw RemoteFailure.duplicate }
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try JSONEncoder().encode(entries).write(to: file, options: .atomic)
+        try JSONEncoder().encode(current).write(to: file, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        entries = current
     }
 }

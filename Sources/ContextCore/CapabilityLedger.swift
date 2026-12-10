@@ -90,14 +90,27 @@ public actor CapabilityLedger {
         catch { lastError = error.localizedDescription }
     }
 
-    /// Start-up maintenance: drop raw rows past retention or beyond the cap, and aggregates past a year.
+    /// Start-up maintenance: drop raw rows past retention or beyond the cap, aggregates past a year,
+    /// then compact the file when more than a quarter of its pages are free and truncate the WAL.
     public func sweep(now: Date = Date()) throws {
         flush()
         try withDatabase { db in
             try Self.exec(db, "DELETE FROM decisions WHERE date < \(now.timeIntervalSince1970 - Self.rawRetention)")
             try Self.exec(db, "DELETE FROM decisions WHERE id <= (SELECT id FROM decisions ORDER BY id DESC LIMIT 1 OFFSET \(Self.rawLimit))")
             try Self.exec(db, "DELETE FROM daily WHERE day < '\(Self.day(now.addingTimeInterval(-Self.aggregateRetention)))'")
+            let free = Self.pragma(db, "freelist_count"), pages = Self.pragma(db, "page_count")
+            if pages > 0, Double(free) / Double(pages) > 0.25 {
+                try Self.exec(db, "VACUUM")
+            }
+            sqlite3_exec(db, "PRAGMA wal_checkpoint(TRUNCATE)", nil, nil, nil)
         }
+    }
+
+    private static func pragma(_ db: OpaquePointer, _ name: String) -> Int64 {
+        var statement: OpaquePointer?; defer { sqlite3_finalize(statement) }
+        guard sqlite3_prepare_v2(db, "PRAGMA " + name, -1, &statement, nil) == SQLITE_OK,
+              sqlite3_step(statement) == SQLITE_ROW else { return 0 }
+        return sqlite3_column_int64(statement, 0)
     }
 
     public func recent(days: Int, limit: Int = 2000) throws -> [CapabilityDecision] {

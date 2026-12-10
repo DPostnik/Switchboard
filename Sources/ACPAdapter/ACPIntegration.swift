@@ -1298,6 +1298,32 @@ public actor ACPIntegration: AgentIntegration {
         return AgentSummarySource(digest: SummarySource.hash(try encoder.encode(turns)), fragments: fragments, turnDates: dates, omittedDetails: omitted)
     }
 
+    /// Rewrites `switchboard-sessions/<sha256>.json` with the tool bodies of its turns reduced (`ActivityRetention.reduce`).
+    /// Refused while the session has a live worker, an active turn, or pending work; returns nil when already reduced.
+    public func reduceHistory(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<AgentHistoryReduction?> {
+        guard checked(session, context: context), let home else { return .rejected(.wrongConnection) }
+        let id = session.nativeID
+        guard turns[id] == nil, !busy.contains(id), workers[id] == nil, records[id]?.active == nil else {
+            return .failed(.init(delivery: .notSent, diagnostic: L10n.text("Чат ещё работает; история не сокращена", "The chat is still working; history was not reduced")))
+        }
+        do {
+            let store = ACPSessionStore(home: home)
+            let path = try store.file(id)
+            let before = try Data(contentsOf: path)
+            var value = try JSONDecoder().decode(ACPSessionRecord.self, from: before)
+            guard value.version == 1, value.id == id, value.active == nil else { throw ConversationIdentity.invalidStorage }
+            guard !ActivityRetention.isReduced(value.turns.flatMap(\.items)) else { return .success(nil) }
+            value.turns = ActivityRetention.reduce(value.turns)
+            let after = try JSONEncoder().encode(value)
+            try after.write(to: path, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path.path)
+            records.removeValue(forKey: id)
+            return .success(.init(bytesBefore: before.count, bytesAfter: after.count))
+        } catch {
+            return failure(error)
+        }
+    }
+
     /// Titles and archive state belong to the app; the agent keeps its own session files in its isolated home.
     public func rename(_ session: AgentSessionReference, title: String, context: AgentContext) -> AgentResult<Void> {
         checked(session, context: context) ? .success(()) : .rejected(.wrongConnection)

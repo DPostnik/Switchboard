@@ -616,10 +616,40 @@ private struct ChatRunState: Equatable {
         let active = Set(runs.filter { $0.value.running || $0.value.sending }.map(\.key))
             .union(pending.map(\.threadID)).union(queuedMessages.map(\.threadID))
         let inboxes = Set(state.chats.filter { active.contains($0.id) }.map { RemoteAttachmentInbox.folder(project: $0.projectID, chat: $0.id).path })
-        do { try RemoteAttachmentInbox.sweep(active: inboxes) }
-        catch { AppLog.remote.error("Remote inbox cleanup failed") }
-        do { try MobilePhotoRetention.sweep(root: Locations.root.appendingPathComponent("mobile-photos"), activeChats: active) }
-        catch { self.error = L10n.text("Не удалось очистить временные фотографии: ", "Could not clean up temporary photos: ") + error.localizedDescription }
+        let photosRoot = Locations.root.appendingPathComponent("mobile-photos")
+        Task.detached(priority: .utility) { [weak self] in
+            do { try RemoteAttachmentInbox.sweep(active: inboxes) }
+            catch { AppLog.remote.error("Remote inbox cleanup failed") }
+            do { try MobilePhotoRetention.sweep(root: photosRoot, activeChats: active) }
+            catch {
+                let message = error.localizedDescription
+                await MainActor.run {
+                    self?.error = L10n.text("Не удалось очистить временные фотографии: ", "Could not clean up temporary photos: ") + message
+                }
+            }
+        }
+    }
+
+    nonisolated private static func sweepOrphanedPlanReviews(root: URL = Locations.root, olderThan: TimeInterval = 24 * 3600, now: Date = Date()) -> Int {
+        let manager = FileManager.default
+        guard let entries = try? manager.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return 0 }
+        let prefix = "plan-review-"
+        var removed = 0
+        for entry in entries {
+            let name = entry.lastPathComponent
+            guard name.hasPrefix(prefix),
+                  UUID(uuidString: String(name.dropFirst(prefix.count))) != nil,
+                  let values = try? entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey]),
+                  values.isSymbolicLink != true, values.isDirectory == true,
+                  let modified = values.contentModificationDate,
+                  now.timeIntervalSince(modified) >= olderThan else { continue }
+            if (try? manager.removeItem(at: entry)) != nil { removed += 1 }
+        }
+        return removed
     }
     func boot() async {
         guard !booted else { return }; booted = true
@@ -655,7 +685,17 @@ private struct ChatRunState: Equatable {
             }
         }
         step("state"); startBrowserActivityMonitor()
-        if Bundle.main.bundleURL.pathExtension == "app" { orphanProcesses.start() }
+        if Bundle.main.bundleURL.pathExtension == "app" {
+            orphanProcesses.start()
+            Task.detached(priority: .utility) {
+                let dropped = DroppedFiles.sweep()
+                let workers = ExternalSandboxLocations.sweepOrphanedWorkers()
+                let reviews = Self.sweepOrphanedPlanReviews()
+                if dropped + workers + reviews > 0 {
+                    AppLog.lifecycle.notice("Disk hygiene sweep removed \(dropped, privacy: .public) dropped-files, \(workers, privacy: .public) stale sandbox workers, \(reviews, privacy: .public) orphaned plan-review folders")
+                }
+            }
+        }
         await restoreSummaryQueue(); step("summary queue")
         for chat in state.chats where chat.hasUnreadResponse {
             let project = state.projects.first { $0.id == chat.projectID }
@@ -1840,7 +1880,10 @@ private struct ChatRunState: Equatable {
     private func applyArchived(_ ids: [String], archived: Bool, revealArchive: Bool) {
         for id in ids {
             guard let index = state.chats.firstIndex(where: { $0.id == id }) else { continue }
-            if archived { mobileRemote.withdrawPushChat(id) }
+            if archived {
+                mobileRemote.withdrawPushChat(id)
+                forgetTurnCheckpoints(chatID: id)
+            }
             state.chats[index].archived = archived
             if archived { state.chats[index].limitResume = nil }
             // Further turns add bodies to the history file; the next archive pass reads it again.
@@ -1915,7 +1958,7 @@ private struct ChatRunState: Equatable {
             UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: notificationIDs)
         }
         if chatID == id { newChat() }
-        do { try await store.saveDeletingChat(state, threadID: id) }
+        do { try await store.saveDeletingChat(state, threadID: id, handoffID: removed?.handoffOrigin?.id) }
         catch { self.error = L10n.text("Чат удалён у агента, но не удалось сохранить изменения в приложении: ", "The chat was deleted in the agent, but the change could not be saved in the app: ") + error.localizedDescription }
     }
     var roleCatalog: AgentRoleCatalog { state.roleCatalog }

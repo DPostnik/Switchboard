@@ -407,3 +407,30 @@ private func savedChat(_ store: AppStore, id: String = "chat") async throws -> (
     #expect(plans.count == 2)
     #expect(plans.allSatisfy { $0.contains("SEARCH state USING") && !$0.contains("SCAN state") })
 }
+
+@Test func pruneOrphanedHandoffsRemovesUnreferencedAndSaveDeletingChatDropsHandoff() async throws {
+    let file = temporaryStoreFile()
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    let store = AppStore(file: file, flushDelay: .seconds(30), flushInterval: .seconds(30))
+    let snapshot = AgentTranscriptSnapshot(conversation: ConversationID("src"), source: .init(connection: .originalCodex, nativeID: "src-native"),
+                                           revision: "r1", capturedAt: Date(), completeness: .complete, items: [])
+    var kept = ContextHandoff(snapshot: snapshot); kept.goal = "Active chat handoff"
+    var orphan = ContextHandoff(snapshot: snapshot); orphan.goal = "Deleted chat handoff"
+    try await store.saveHandoff(kept)
+    try await store.saveHandoff(orphan)
+
+    let pruned = try await store.pruneOrphanedHandoffs(keeping: [kept.id])
+    #expect(pruned == 1)
+    #expect(try await store.loadHandoff(kept.id) != nil)
+    #expect(try await store.loadHandoff(orphan.id) == nil)
+
+    // Deleting a chat with a handoffID removes its handoff row atomically when no other chat references it.
+    let project = Project(path: "/tmp/p")
+    var chat = Chat(id: "h1", projectID: project.id, title: "T", model: "model")
+    chat.handoffOrigin = kept.origin
+    var state = SavedState(); state.projects = [project]; state.chats = [chat]
+    try await store.save(state)
+    state.chats = []
+    try await store.saveDeletingChat(state, threadID: "h1", handoffID: kept.id)
+    #expect(try await store.loadHandoff(kept.id) == nil)
+}

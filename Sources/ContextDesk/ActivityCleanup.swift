@@ -76,7 +76,19 @@ extension DeskModel {
             let total = await self.cleanUpArchivedActivity()
             guard !Task.isCancelled else { return }
             AppLog.lifecycle.notice("Tool bodies reduced in \(total.chats, privacy: .public) archived chat(s): \(total.bytesBefore, privacy: .public) -> \(total.bytesAfter, privacy: .public) bytes")
+            await self.pruneOrphanedHandoffs()
+            guard !Task.isCancelled else { return }
             await self.vacuumStoreIfIdle()
+        }
+    }
+
+    func pruneOrphanedHandoffs() async {
+        let activeIDs = Set(state.chats.compactMap { $0.handoffOrigin?.id })
+        do {
+            let removed = try await store.pruneOrphanedHandoffs(keeping: activeIDs)
+            if removed > 0 { AppLog.lifecycle.notice("Pruned \(removed, privacy: .public) orphaned handoff record(s)") }
+        } catch {
+            AppLog.lifecycle.error("Could not prune orphaned handoffs: \(error.localizedDescription, privacy: .public)")
         }
     }
 

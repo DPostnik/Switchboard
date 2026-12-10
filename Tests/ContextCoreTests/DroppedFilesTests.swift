@@ -69,4 +69,38 @@ import Testing
         #expect(result[1] == shot)
         #expect(result[2] == missing) // a file that cannot be copied keeps its path
     }
+    @Test func sweepRemovesExpiredUUIDFoldersAndPreservesFreshNonUUIDAndSymlinks() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("dropped-sweep-\(UUID().uuidString)", isDirectory: true)
+        let external = fm.temporaryDirectory.appendingPathComponent("dropped-ext-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: root); try? fm.removeItem(at: external) }
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        try fm.createDirectory(at: external, withIntermediateDirectories: true)
+
+        let now = Date()
+        let oldDate = now.addingTimeInterval(-35 * 86_400)
+        let freshDate = now.addingTimeInterval(-5 * 86_400)
+
+        let oldFolder = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let freshFolder = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let namedFolder = root.appendingPathComponent("keep-me", isDirectory: true)
+        let symlinkFolder = root.appendingPathComponent(UUID().uuidString)
+
+        for folder in [oldFolder, freshFolder, namedFolder] {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            let file = folder.appendingPathComponent("shot.png")
+            try Data("png".utf8).write(to: file)
+            let date = folder == freshFolder ? freshDate : oldDate
+            try fm.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
+            try fm.setAttributes([.modificationDate: date], ofItemAtPath: folder.path)
+        }
+        try fm.createSymbolicLink(at: symlinkFolder, withDestinationURL: external)
+
+        let removed = DroppedFiles.sweep(root: root, retention: 30 * 86_400, now: now, fileManager: fm)
+        #expect(removed == 1)
+        #expect(!fm.fileExists(atPath: oldFolder.path))
+        #expect(fm.fileExists(atPath: freshFolder.path))
+        #expect(fm.fileExists(atPath: namedFolder.path))
+        #expect(fm.fileExists(atPath: external.path))
+    }
 }
