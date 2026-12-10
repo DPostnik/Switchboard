@@ -657,11 +657,12 @@ private func keychainReview(_ project: Project, add: [AgentPermissionProfile.Key
         let (review, state) = commandReview(script, project: project)
         return SettingsProposalBoundary.notes(review, state: state, kinds: kinds ?? boundaryKinds(root), helper: result ?? .success(helper))
     }
-    // Command sandbox off, no verified helper, a role without network, Operator: the chats are not under the boundary.
+    // Command sandbox off, no verified helper, Operator: the chats are not under the boundary.
+    // Editor now runs under the boundary via the model-API proxy allowlist, so a trusted command gets the no-extra-access note.
     var off = project; off.commandSandbox = false
     #expect(notes(off).isEmpty)
     #expect(notes(project, helper: .failure(.missing("/x/nono"))).isEmpty)
-    #expect(notes(project, kinds: boundaryKinds(root, role: AgentRoleID.editor)).isEmpty)
+    #expect(notes(project, kinds: boundaryKinds(root, role: AgentRoleID.editor)).map(\.provider) == ["Claude", "Codex"])
     #expect(notes(project, kinds: boundaryKinds(root, role: AgentRoleID.fullOperator)).isEmpty)
     // Already off the boundary through another trusted command (the inventory): the new one keeps its native meaning.
     var ineligible = project; ineligible.sandboxCommands = ["/usr/bin/log show"]

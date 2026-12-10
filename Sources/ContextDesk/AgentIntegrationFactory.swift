@@ -75,6 +75,7 @@ enum AgentIntegrationFactory {
             var input = ExternalSandboxPlanner.Input(project: project.path, profile: permissions, providerHome: home,
                                                      providerExecutable: executable, resources: resources)
             input.settingsFile = true
+            input.modelDomains = ClaudeIntegration.modelDomains
             return input
         }
     }

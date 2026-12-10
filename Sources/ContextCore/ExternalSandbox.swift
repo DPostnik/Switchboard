@@ -299,6 +299,8 @@ public struct ExternalSandboxCommand: Hashable, Sendable, Encodable {
     public struct Sandbox: Hashable, Sendable, Encodable {
         public var keychain: Bool
         public var network: Bool
+        /// Optional domain allowlist for mediated command network access (used when the session proxy is active).
+        public var allowDomains: [String]?
         /// Directories whose executables the command may run by absolute path (git's own helpers).
         public var executableTrees: [String]
         /// Single executables the command may run (`/usr/bin/true` as a git editor).
@@ -312,13 +314,14 @@ public struct ExternalSandboxCommand: Hashable, Sendable, Encodable {
         /// Folders only this sandbox may read on top of the session's (gh's login record `~/.config/gh`); the session
         /// never gets them.
         public var reads: [String]
-        public init(keychain: Bool, network: Bool, executableTrees: [String] = [], executableFiles: [String] = [], environment: [String]? = nil,
+        public init(keychain: Bool, network: Bool, allowDomains: [String]? = nil, executableTrees: [String] = [], executableFiles: [String] = [], environment: [String]? = nil,
                     setEnvironment: [String: String] = [:], prependArguments: [String] = [], reads: [String] = []) {
-            self.keychain = keychain; self.network = network; self.executableTrees = executableTrees; self.executableFiles = executableFiles
+            self.keychain = keychain; self.network = network; self.allowDomains = allowDomains; self.executableTrees = executableTrees; self.executableFiles = executableFiles
             self.environment = environment; self.setEnvironment = setEnvironment; self.prependArguments = prependArguments; self.reads = reads
         }
         var label: String {
-            var text = "keychain=\(keychain) network=\(network) trees=\(executableTrees.joined(separator: ","))"
+            let net = allowDomains.map { "domains=\($0.joined(separator: ","))" } ?? "network=\(network)"
+            var text = "keychain=\(keychain) \(net) trees=\(executableTrees.joined(separator: ","))"
             if !reads.isEmpty { text += " reads=" + reads.joined(separator: ",") }
             if !executableFiles.isEmpty { text += " files=" + executableFiles.joined(separator: ",") }
             if let environment { text += " env=" + environment.joined(separator: ",") }
@@ -392,6 +395,9 @@ public struct ExternalSandboxPlan: Hashable, Sendable {
     public var secretFileRoots: [String] = []
     /// The session reads the project's own development env files (`ProjectSecretFiles.development`); mediated commands never do.
     public var readsDevelopmentEnv = false
+    /// When non-nil, outbound network is filtered through nono's HTTP CONNECT proxy to only these hostnames.
+    /// Set for roles without network (provider model API hosts only) or when the project specifies `allowedDomains`.
+    public var allowedDomains: [String]? = nil
     var secretFileWritableRoots: [String] { secretFileRoots.filter { grants.contains(.init(.allow, $0)) } }
     public let commands: [ExternalSandboxCommand]
     public let executableDirectories: [String]
@@ -448,7 +454,8 @@ public struct ExternalSandboxPlan: Hashable, Sendable {
         let secrets = secretFileRoots.isEmpty ? [] : ["secret files " + ProjectSecretFiles.deniedGlobs.joined(separator: ",")
             + " except " + ProjectSecretFiles.templates.joined(separator: ",") + " in " + secretFileRoots.joined(separator: ",")]
         let development = readsDevelopmentEnv ? ["session reads " + ProjectSecretFiles.development.joined(separator: ",") + " in " + project] : []
-        return ["project " + project] + paths + mediated + executableDirectories.map { "exec " + $0 } + secrets + development
+        let network = allowedDomains.map { ["network allow " + $0.joined(separator: ",")] } ?? []
+        return ["project " + project] + paths + mediated + executableDirectories.map { "exec " + $0 } + secrets + development + network
     }
 
     /// Environment the wrapped process receives on top of the provider's: a private temp folder inside the grants and
@@ -480,8 +487,13 @@ public struct ExternalSandboxPlan: Hashable, Sendable {
         func compile(_ variant: ExternalSandboxCommand.Sandbox) -> [String: Any] {
             var environment: [String: Any] = ["allow_vars": variant.environment ?? ExternalSandboxCommand.defaultEnvironment]
             if !variant.setEnvironment.isEmpty { environment["set_vars"] = variant.setEnvironment }
+            let networkConfig: [String: Any] = if let domains = variant.allowDomains, !domains.isEmpty {
+                ["allow_domain": domains]
+            } else {
+                ["allow_all": variant.network]
+            }
             var sandbox: [String: Any] = ["fs_read": reads + variant.reads, "fs_read_file": readFiles, "fs_write": writes, "fs_write_file": writeFiles,
-                                          "network": ["allow_all": variant.network], "environment": environment]
+                                          "network": networkConfig, "environment": environment]
             if variant.keychain { sandbox["keychain_access"] = "read" }
             if !variant.prependArguments.isEmpty { sandbox["argv_prepend"] = variant.prependArguments }
             // macOS has no exec_paths: helpers a tool runs by absolute path need explicit Seatbelt rules.
@@ -532,6 +544,9 @@ public struct ExternalSandboxPlan: Hashable, Sendable {
             commands[command.name] = policy
         }
         var document: [String: Any] = ["meta": ["name": "switchboard-\(workerID)", "version": "1"], "workdir": ["access": "none"]]
+        if let allowedDomains, !allowedDomains.isEmpty {
+            document["network"] = ["allow_domain": allowedDomains]
+        }
         if !secretFileRoots.isEmpty {
             // Emit session secret denies as Seatbelt regexes instead of `filesystem.deny` globs to avoid nono 0.81.0's
             // unpruned `walk_and_match` directory traversal on every cold worker launch (~2.5 s on large checkouts).
@@ -610,6 +625,10 @@ public enum ExternalSandboxPlanner {
         /// Mediated git and gh with the narrowed policy (`ExternalSandboxPlanner.git`, `.gh`). Off only through the rollback
         /// switch `ExternalBoundaryGitNarrowingOff`, read when a chat's process is planned; both providers take this default.
         public var narrowGit = !UserDefaults.standard.bool(forKey: ExternalSandboxPlanner.gitNarrowingOffKey)
+        /// Provider model API hostnames required for the CLI to talk to its model when network filtering (`nono` proxy
+        /// `allow_domain`) is active: roles without network (`Editor`) get only these; projects with `allowedDomains` get
+        /// these unioned with the project's list. Empty keeps roles without network on the native fallback.
+        public var modelDomains: [String] = []
         public init(project: String, profile: AgentPermissionProfile, providerHome: URL, providerExecutable: URL, resources: URL?,
                     workflowDirectories: [URL] = [], workerID: String = String(UUID().uuidString.lowercased().prefix(8)),
                     home: URL = FileManager.default.homeDirectoryForCurrentUser) {
@@ -653,10 +672,10 @@ public enum ExternalSandboxPlanner {
     static let toolchainTrees = ["/Applications/Xcode.app/Contents/Developer", "/Library/Developer/CommandLineTools", "/opt/homebrew"]
     static let executableSubdirectories = ["Toolchains/XcodeDefault.xctoolchain/usr/bin", "usr/bin"]
 
-    public static func eligibility(_ profile: AgentPermissionProfile) -> Ineligible? {
+    public static func eligibility(_ profile: AgentPermissionProfile, modelDomains: [String] = []) -> Ineligible? {
         let effective = profile.effective
         if effective.filesystem == .unrestricted { return .unrestricted }
-        if !effective.network { return .networkOff }
+        if !effective.network && AllowedDomainRule.usable(modelDomains).isEmpty { return .networkOff }
         if effective.shell == .on && effective.commandSandbox == nil { return .commandSandboxOff }
         return nil
     }
@@ -664,7 +683,7 @@ public enum ExternalSandboxPlanner {
     public static func plan(_ input: Input, helper: Result<ExternalSandboxHelper, ExternalSandboxHelper.Failure>,
                             manager: FileManager = .default) -> Result<ExternalSandboxPlan, Ineligible> {
         if case .failure(let failure) = helper { return .failure(.helper(failure)) }
-        if let reason = eligibility(input.profile) { return .failure(reason) }
+        if let reason = eligibility(input.profile, modelDomains: input.modelDomains) { return .failure(reason) }
         guard let resources = input.resources, manager.fileExists(atPath: resources.appendingPathComponent("SandboxRuntime/mcp_relay.py").path) else {
             return .failure(.resourcesMissing)
         }
@@ -756,6 +775,14 @@ public enum ExternalSandboxPlanner {
                 executableDirectories.append(tree + "/" + sub)
             }
         }
+        let usableModelDomains = AllowedDomainRule.usable(input.modelDomains)
+        let resolvedAllowedDomains: [String]? = if !effective.network {
+            usableModelDomains
+        } else if let projectDomains = effective.allowedDomains, !projectDomains.isEmpty, !usableModelDomains.isEmpty {
+            AllowedDomainRule.usable(usableModelDomains + projectDomains)
+        } else {
+            nil
+        }
         var commands: [ExternalSandboxCommand] = []
         if effective.shell == .on, let sandbox = effective.commandSandbox {
             let trusted = sandbox.unsandboxed
@@ -783,7 +810,7 @@ public enum ExternalSandboxPlanner {
                     // `git -C <root> push` is accepted for the project and its folders: nono matches whole tokens only.
                     var roots = [project]
                     for root in effective.extraRoots { let path = canonical(expand(root.path, home: input.home)); if !roots.contains(path) { roots.append(path) } }
-                    commands.append(Self.gitCommand(git, trees: sorted, home: canonical(input.home.path), roots: roots))
+                    commands.append(Self.gitCommand(git, trees: sorted, home: canonical(input.home.path), roots: roots, proxyActive: resolvedAllowedDomains != nil))
                 } else {
                     commands.append(.init(name: "git", executable: git, keychain: true, network: true, executableTrees: sorted))
                 }
@@ -808,6 +835,7 @@ public enum ExternalSandboxPlanner {
                 && userRoots.contains { grant.path == $0 || grant.path.hasPrefix($0 + "/") }
         }.map(\.path)
         result.readsDevelopmentEnv = effective.developmentEnvFiles == true && effective.shell == .on && result.secretFileRoots.contains(project)
+        result.allowedDomains = resolvedAllowedDomains
         result.protectedFolders = effective.extraRoots.map { canonical(expand($0.path, home: input.home)) }
             .filter { root in denied.contains { root == $0 || root.hasPrefix($0 + "/") } }
         return .success(result)
@@ -871,7 +899,7 @@ public enum ExternalSandboxPlanner {
     /// with Keychain read and network, https only, the caller's `GIT_*` dropped and `gitKeychainPrepend` in front; any other
     /// shape (`-c`, `--git-dir`, `--exec-path`, an alias, another `-C` path) stays in the local sandbox. `clone` gets network
     /// without the Keychain (its own options can install filters); `pull` and `credential` are refused with the route.
-    public static func gitCommand(_ executable: String, trees: [String], home: String, roots: [String]) -> ExternalSandboxCommand {
+    public static func gitCommand(_ executable: String, trees: [String], home: String, roots: [String], proxyActive: Bool = false) -> ExternalSandboxCommand {
         let leads: [[String]] = [[]] + roots.map { ["-C", $0] }
         // `/usr/bin/true` and `false` as editors: git runs them by name, outside the helper trees.
         let local = ExternalSandboxCommand.Sandbox(keychain: false, network: false, executableTrees: trees, executableFiles: ["/usr/bin/false", "/usr/bin/true"],
@@ -880,7 +908,9 @@ public enum ExternalSandboxPlanner {
         var clone = local
         clone.network = true
         clone.setEnvironment["GIT_ALLOW_PROTOCOL"] = "https:file"
-        let keychain = ExternalSandboxCommand.Sandbox(keychain: true, network: true, executableTrees: trees, environment: plainEnvironment,
+        let keychain = ExternalSandboxCommand.Sandbox(keychain: true, network: true,
+                                                      allowDomains: proxyActive ? [gitCredentialHost] : nil,
+                                                      executableTrees: trees, environment: plainEnvironment,
                                                       setEnvironment: ["GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "https", "HOME": home,
                                                                        "GIT_EDITOR": ":", "GIT_SEQUENCE_EDITOR": ":"],
                                                       prependArguments: gitKeychainPrepend)

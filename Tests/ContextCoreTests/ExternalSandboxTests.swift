@@ -1324,3 +1324,61 @@ private extension ExternalSandboxCommand.ArgumentRule {
     #expect(!fm.fileExists(atPath: staleWorker.path))
     #expect(fm.fileExists(atPath: freshWorker.path))
 }
+
+@Test func allowedDomainRuleAndNetworkProxyPolicyForEditorAndDeveloper() throws {
+    #expect(AllowedDomainRule.usable([" API.Anthropic.com ", "*.googleapis.com", "api.anthropic.com",
+                                      "https://example.com", "example.com/path", "example.com:443", "*", "*.*.example.com", "localhost", ""])
+            == ["*.googleapis.com", "api.anthropic.com"])
+    let root = try fixtureProject()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let helper = try helperFromFixture()
+    var project = Project(path: root.appendingPathComponent("project").path)
+    project.accessPresets = ["github"]
+    project.allowedDomains = ["registry.npmjs.org", "github.com"]
+
+    // Editor (network: false) gets ONLY the provider's model API domains, never project.allowedDomains.
+    var editorInput = claudeInput(root, project: project, workerID: "net-ed")
+    editorInput.profile = AgentRoleCatalog.preset(AgentRoleID.editor).profile(for: project)
+    editorInput.modelDomains = ["api.anthropic.com"]
+    let editorPlan = try ExternalSandboxPlanner.plan(editorInput, helper: .success(helper)).get()
+    #expect(editorPlan.allowedDomains == ["api.anthropic.com"])
+    let editorDoc = editorPlan.policyDocument()
+    #expect((editorDoc["network"] as? [String: [String]])?["allow_domain"] == ["api.anthropic.com"])
+    #expect(editorPlan.authority.contains("network allow api.anthropic.com"))
+
+    // Developer with project.allowedDomains unions modelDomains + projectDomains and pins mediated git Keychain intercept to github.com.
+    var devInput = claudeInput(root, project: project, workerID: "net-dev")
+    devInput.profile = AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: project)
+    devInput.modelDomains = ["api.anthropic.com"]
+    let devPlan = try ExternalSandboxPlanner.plan(devInput, helper: .success(helper)).get()
+    #expect(devPlan.allowedDomains == ["api.anthropic.com", "github.com", "registry.npmjs.org"])
+    let devDoc = devPlan.policyDocument()
+    #expect((devDoc["network"] as? [String: [String]])?["allow_domain"] == ["api.anthropic.com", "github.com", "registry.npmjs.org"])
+    let commands = (devDoc["command_policies"] as? [String: Any])?["commands"] as? [String: Any]
+    let gitIntercepts = (commands?["git"] as? [String: Any])?["intercept"] as? [[String: Any]] ?? []
+    let pushIntercept = gitIntercepts.first { (($0["match"] as? [String: Any])?["argv"] as? [String: [String]])?["prefix"] == ["push"] }
+    let pushNet = (pushIntercept?["sandbox"] as? [String: Any])?["network"] as? [String: Any]
+    #expect(pushNet?["allow_domain"] as? [String] == ["github.com"])
+    #expect(pushNet?["allow_all"] == nil)
+
+    // Without project.allowedDomains, Developer keeps open outbound network and authority differs (triggers worker replacement).
+    var openProject = project; openProject.allowedDomains = nil
+    var openInput = claudeInput(root, project: openProject, workerID: "net-open")
+    openInput.profile = AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: openProject)
+    openInput.modelDomains = ["api.anthropic.com"]
+    let openPlan = try ExternalSandboxPlanner.plan(openInput, helper: .success(helper)).get()
+    #expect(openPlan.allowedDomains == nil)
+    #expect(openPlan.policyDocument()["network"] == nil)
+    #expect(openPlan.authority != devPlan.authority)
+
+    // Validate both emitted documents with the pinned nono helper when present.
+    let package = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let candidates = [package, package.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()]
+        .map { $0.appendingPathComponent(".build/nono/nono").path }
+    if let nono = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) {
+        for document in [editorDoc, devDoc] {
+            let (code, stdout, stderr) = try runPinnedNono(nono, ["profile", "validate", "/dev/stdin"], document: document, fixture: root)
+            #expect(code == 0 && (stdout + stderr).contains("Result: valid"), "\(stdout + stderr)")
+        }
+    }
+}

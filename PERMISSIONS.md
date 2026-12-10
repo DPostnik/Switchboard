@@ -810,7 +810,11 @@ Known gaps. Check this list before you treat a failure as a new defect.
   descendant PIDs that moved into separate process groups (e.g. Claude background Bash tasks), signalling both on `SIGTERM`
   and verifying process start times before `SIGKILL` to prevent PID-reuse races. Live re-run of `probe-claude-nono.py`
   check 6 outside any sandbox remains pending.
-- Roles without network stay on the native path (the proxy allowlist for model hosts is not wired).
+- Network proxy (`nono` `network.allow_domain`, 2026-12-10, `AllowedDomainRule`, `Project.allowedDomains`, `ExternalSandboxPlanner.Input.modelDomains`):
+  - Channel 1 (no TLS interception, no CA installed in the user Keychain; plain CONNECT tunnels verified with `nono 0.81.0` `profile validate` and `nono why --host`).
+  - Roles without network (`Editor`): eligible for the external boundary whenever the adapter supplies its `modelDomains` (Claude: `api.anthropic.com`; Codex: `api.openai.com`, `chatgpt.com`, `auth.openai.com`; Antigravity: `*.googleapis.com`). They receive ONLY `modelDomains` and ignore `Project.allowedDomains`. Adapters without `modelDomains` fail closed to `.networkOff`.
+  - Roles with network (`Developer`, `Routine operator`): `Project.allowedDomains` (set only by the user in Project Settings → Command sandbox, empty by default) restricts outbound network under `nono` to `modelDomains + allowedDomains`. When active, mediated `git`'s Keychain intercept sandbox also pins its network to `allow_domain: ["github.com"]` instead of `allow_all: true`. Changing `allowedDomains` changes `plan.authority` and replaces the worker process on the next turn (invariant 10).
+  - Proxy credential injection (`--credential` / `--trust-proxy-ca` for `gh` and API keys) remains deferred because it requires installing `nono`'s ephemeral CA into the user's macOS login Keychain trust store (explicit user decision required before enabling).
 - `git worktree add ../sibling` is outside the git grant.
 - Requests outside an active turn (background sub-agents) get the role's own answer; what would
   need the user is refused.

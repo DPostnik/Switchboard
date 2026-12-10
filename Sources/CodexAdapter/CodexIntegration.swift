@@ -430,6 +430,9 @@ public actor CodexIntegration: AgentIntegration {
         default: break
         }
     }
+    /// Model API hostnames Codex needs when `nono` proxy domain filtering (`network.allow_domain`) is active.
+    public static let modelDomains = ["api.openai.com", "chatgpt.com", "auth.openai.com"]
+
     /// The planner input for a Codex worker: the same planner path as Claude (invariant 14). The worker's own settings
     /// proposal folder is writable (only it, not the whole inbox), so "one refusal, one request" works inside the boundary
     /// and the app knows the author; `pgrep` is mediated (inside, it sees only sandboxed processes); a trusted project
@@ -443,13 +446,14 @@ public actor CodexIntegration: AgentIntegration {
             input.extraWrites = [inbox.path]
         }
         input.mediateProcessList = true; input.commandInventory = true
+        input.modelDomains = Self.modelDomains
         return input
     }
     /// The boundary decision for a planner input. Role-defined reasons come first, as for Claude, so an Operator chat is never
     /// reported as a missing helper. `inbox` is the folder `input` grants; the launch exports it.
     static func boundaryDecision(_ input: ExternalSandboxPlanner.Input, inbox: URL? = nil,
                                  helper: () -> Result<ExternalSandboxHelper, ExternalSandboxHelper.Failure>) -> Result<ExternalSandboxLaunch, ExternalSandboxPlanner.Ineligible> {
-        if let reason = ExternalSandboxPlanner.eligibility(input.profile) { return .failure(reason) }
+        if let reason = ExternalSandboxPlanner.eligibility(input.profile, modelDomains: input.modelDomains) { return .failure(reason) }
         let helper = helper()
         switch ExternalSandboxPlanner.plan(input, helper: helper) {
         case .success(let plan):

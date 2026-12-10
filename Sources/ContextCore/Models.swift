@@ -28,6 +28,8 @@ public struct Project: Identifiable, Codable, Hashable, Sendable {
     /// Whether the Developer role reads this project's development env files under the external boundary; nil means on.
     /// Set only by the user in the project settings.
     public var developmentEnvFiles: Bool?
+    /// Optional outbound network domain allowlist for the external boundary (`nono` proxy); nil/empty keeps outbound network open.
+    public var allowedDomains: [String]?
     /// Sites a `routine-operator` job may import Chrome cookies for.
     public var cookieSites: [String]?
     /// Approved servers from the project's `.mcp.json`: name -> fingerprint of the approved entry (`ProjectMCPServers`).
@@ -100,6 +102,39 @@ public extension Project {
             else { next[key] = origin }
         }
         grantOrigins = next.isEmpty ? nil : next
+    }
+}
+
+/// Validates outbound domain allowlist entries for `nono` proxy `network.allow_domain`.
+/// Accepts plain hostnames (`api.github.com`) and single-leading-wildcard domains (`*.googleapis.com`);
+/// rejects schemes, paths, ports, whitespace, control characters and bare wildcards.
+public enum AllowedDomainRule {
+    public static func normalize(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty, trimmed.count <= 253 else { return nil }
+        guard !trimmed.contains("://"), !trimmed.contains("/"), !trimmed.contains(":"),
+              !trimmed.contains(where: { $0.isWhitespace || $0.isNewline }) else { return nil }
+        let host: Substring
+        if trimmed.hasPrefix("*.") {
+            host = trimmed.dropFirst(2)
+            guard !host.isEmpty, !host.contains("*") else { return nil }
+        } else {
+            guard !trimmed.contains("*") else { return nil }
+            host = Substring(trimmed)
+        }
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.count >= 2 else { return nil }
+        for label in labels {
+            guard !label.isEmpty, label.count <= 63,
+                  !label.hasPrefix("-"), !label.hasSuffix("-"),
+                  label.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }) else { return nil }
+        }
+        return trimmed
+    }
+
+    /// Valid, normalized, deduplicated domains in sorted order.
+    public static func usable(_ raw: [String]) -> [String] {
+        Array(Set(raw.compactMap(normalize))).sorted()
     }
 }
 

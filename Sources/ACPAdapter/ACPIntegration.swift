@@ -821,13 +821,14 @@ public actor ACPIntegration: AgentIntegration {
         }
         input.mediateProcessList = true
         input.commandInventory = true
+        input.modelDomains = ["*.googleapis.com"]
         return input
     }
 
     static func boundaryDecision(_ input: ExternalSandboxPlanner.Input, inbox: URL? = nil,
                                  helper: () -> Result<ExternalSandboxHelper, ExternalSandboxHelper.Failure>)
         -> Result<ExternalSandboxLaunch, ExternalSandboxPlanner.Ineligible> {
-        if let reason = ExternalSandboxPlanner.eligibility(input.profile) { return .failure(reason) }
+        if let reason = ExternalSandboxPlanner.eligibility(input.profile, modelDomains: input.modelDomains) { return .failure(reason) }
         let helper = helper()
         switch ExternalSandboxPlanner.plan(input, helper: helper) {
         case .success(let plan):

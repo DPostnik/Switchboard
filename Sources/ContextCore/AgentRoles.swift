@@ -38,6 +38,10 @@ public struct AgentRole: Codable, Hashable, Identifiable, Sendable {
             if result.shell == .on { result.commandSandbox = project.commandSandbox(extraRoots: roots) }
         }
         if project.developmentEnvFiles == false { result.developmentEnvFiles = nil }
+        if result.network {
+            let domains = AllowedDomainRule.usable(project.allowedDomains ?? [])
+            result.allowedDomains = domains.isEmpty ? nil : domains
+        }
         if case .sites = result.cookieImport {
             result.cookieImport = .sites((project.cookieSites ?? []).map { $0.lowercased() })
         }

@@ -1007,10 +1007,13 @@ public actor ClaudeIntegration: AgentIntegration {
     }
     /// The external boundary for a launch of this profile, or why it stays on the CLI sandbox; nil without a boundary runtime.
     /// Compiles the plan only; the token is read when a process actually starts.
+    /// Model API hostnames Claude Code needs when `nono` proxy domain filtering (`network.allow_domain`) is active.
+    public static let modelDomains = ["api.anthropic.com"]
+
     private func boundaryPlan(profile: AgentPermissionProfile, cwd: String, skills: String?, scheduled: Bool, inbox: URL?,
                               userChromeReady: Bool) -> Result<ClaudeBoundaryLaunch, ClaudeBoundaryFallback>? {
         guard let runtime = boundaryRuntime, let home, let executable else { return nil }
-        if let reason = ExternalSandboxPlanner.eligibility(profile) { return .failure(.planner(reason)) }
+        if let reason = ExternalSandboxPlanner.eligibility(profile, modelDomains: Self.modelDomains) { return .failure(.planner(reason)) }
         if !scheduled, !Self.boundaryCandidate(profile, userChromeEnabled: userChrome, userChromeReady: userChromeReady) { return .failure(.userChrome) }
         let helper = runtime.helper()
         var input = ExternalSandboxPlanner.Input(project: cwd, profile: profile, providerHome: home, providerExecutable: executable,
@@ -1020,6 +1023,7 @@ public actor ClaudeIntegration: AgentIntegration {
         input.extraReads = Self.sandboxReads(home: nil, skills: skills).filter { !$0.hasPrefix(home.path + "/") }
         input.extraWrites = inbox.map { [$0.path] } ?? []
         input.settingsFile = true; input.mediateProcessList = true; input.commandInventory = true
+        input.modelDomains = Self.modelDomains
         switch ExternalSandboxPlanner.plan(input, helper: helper) {
         case .success(let plan):
             guard case .success(let verified) = helper else { return .failure(.planner(.helper(.missing(executable.path)))) }

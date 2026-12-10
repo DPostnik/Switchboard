@@ -87,6 +87,10 @@ public struct AgentPermissionProfile: Codable, Hashable, Sendable {
     /// Under the external boundary the session reads the project's development env files (`ProjectSecretFiles.development`),
     /// so its apps can start. Never write access; nil or false keeps them closed.
     public var developmentEnvFiles: Bool?
+    /// Optional outbound network domain allowlist (`nono` proxy `allow_domain`), set only by the user in project settings.
+    /// When non-empty on a role with network, the external boundary restricts outbound traffic to these domains plus the
+    /// provider's model API hosts. Roles without network ignore this list and get only the provider's model API hosts.
+    public var allowedDomains: [String]? = nil
 
     public init(filesystem: Filesystem, network: Bool, webSearch: Bool, shell: Shell, projectWrites: ProjectWrites = .ask,
                 browser: Browser, connectors: Connectors, cookieImport: CookieImport = .none, approvals: Approvals,

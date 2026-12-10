@@ -40,6 +40,8 @@ struct ProjectSettingsView: View {
     /// Named Keychain items the project's scripts may read under the external boundary (`KeychainItemRule`).
     @State private var keychainItems: [AgentPermissionProfile.KeychainItem]
     @State private var developmentEnvFiles: Bool
+    @State private var allowedDomains: String
+    @FocusState private var allowedDomainsFocused: Bool
     @State private var newKeychainService = ""
     @State private var newKeychainAccount = ""
     @State private var keychainIssue: String?
@@ -70,6 +72,7 @@ struct ProjectSettingsView: View {
         _sandboxCommands = State(initialValue: (project.sandboxCommands ?? []).joined(separator: "\n"))
         _keychainItems = State(initialValue: KeychainItemRule.usable(project.keychainItems ?? []))
         _developmentEnvFiles = State(initialValue: project.developmentEnvFiles != false)
+        _allowedDomains = State(initialValue: (project.allowedDomains ?? []).joined(separator: "\n"))
         suggestedPresets = Set(AccessPresetCatalog.detect(projectPath: project.path))
         _cookieSites = State(initialValue: (project.cookieSites ?? []).joined(separator: "\n"))
         _mcpServers = State(initialValue: project.mcpServers ?? [:])
@@ -338,6 +341,18 @@ struct ProjectSettingsView: View {
             }
             Divider()
             keychainSection.disabled(!sandboxEnabled)
+            Divider()
+            VStack(alignment: .leading, spacing: .ui(6)) {
+                Text(L10n.text("Разрешённые домены сети (необязательно)", "Allowed network domains (optional)")).font(.ui(.callout).weight(.semibold))
+                TextEditor(text: $allowedDomains)
+                    .font(.ui(.body).monospaced()).scrollContentBackground(.hidden).focused($allowedDomainsFocused)
+                    .padding(.ui(6)).frame(minHeight: 60, maxHeight: 100)
+                    .modifier(DeskFieldChrome(focused: allowedDomainsFocused))
+                    .accessibilityLabel(L10n.text("Разрешённые домены сети (необязательно)", "Allowed network domains (optional)"))
+                    .disabled(!sandboxEnabled)
+                hint(L10n.text("По одному домену в строке, например github.com или *.npmjs.org. Пустой список оставляет сеть открытой для «Разработчика». Если список заполнен, под внешней границей (nono) прокси пропускает только эти домены и API модели провайдера; git push/fetch привязывается к github.com.",
+                               "One domain per line, for example github.com or *.npmjs.org. Empty keeps outbound network open for Developer. When filled, the external boundary (nono) proxy allows only these domains plus the provider's model API; mediated git push/fetch is pinned to github.com."))
+            }
         }
     }
 
@@ -513,7 +528,8 @@ struct ProjectSettingsView: View {
                                  cookieSites: cookieSites.split(whereSeparator: \.isNewline).map(String.init), mcpServers: mcpServers,
                                  chatAddOns: chatAddOns,
                                  sandbox: (sandboxEnabled, Array(accessPresets), sandboxCommands.split(whereSeparator: \.isNewline).map(String.init)),
-                                 keychainItems: keychainItems, developmentEnvFiles: developmentEnvFiles)
+                                 keychainItems: keychainItems, developmentEnvFiles: developmentEnvFiles,
+                                 allowedDomains: allowedDomains.split(whereSeparator: \.isNewline).map(String.init))
         model.updateProjectChatModels(project.id, chatModels)
         if shownOnPhone != initiallyShownOnPhone { phone.setProject(project.id, shown: shownOnPhone) }
         dismiss()
