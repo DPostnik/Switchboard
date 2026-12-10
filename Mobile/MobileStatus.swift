@@ -33,7 +33,7 @@ extension RemoteChat {
     /// Codex chats carry settings with a model of a known agent and read-only records come from Claude scheduled runs.
     /// Otherwise unknown.
     func agentTitle(in project: RemoteProject?) -> String? {
-        if let agent { return [RemoteModelOption.codexAgent, RemoteModelOption.claudeAgent].contains(agent) ? RemoteModelOption.agentTitle(agent) : nil }
+        if let agent { return RemoteModelOption.knownAgents.contains(agent) ? RemoteModelOption.agentTitle(agent) : nil }
         if readOnly == true { return "Claude" }
         guard let model = settings?.options.model else { return nil }
         let known = (project?.newChatModels ?? []) + (project?.models ?? [])

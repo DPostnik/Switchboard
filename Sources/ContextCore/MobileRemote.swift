@@ -29,14 +29,21 @@ public enum RemoteAccessMode: String, Codable, CaseIterable, Sendable {
     }
 }
 public struct RemoteModelOption: Codable, Identifiable, Sendable, Equatable {
-    public static let codexAgent = "codex", claudeAgent = "claude"
+    public static let codexAgent = "codex", claudeAgent = "claude", antigravityAgent = "antigravity"
+    public static let knownAgents: Set<String> = [codexAgent, claudeAgent, antigravityAgent]
     public var id: String
     public var name: String
     /// Engine that runs the model; nil means Codex (older hosts). Kept a string so a future agent never breaks snapshot decoding.
     public var agent: String?
     public init(id: String, name: String, agent: String? = nil) { self.id = id; self.name = name; self.agent = agent }
     public var agentTitle: String { Self.agentTitle(agent) }
-    public static func agentTitle(_ agent: String?) -> String { agent == claudeAgent ? "Claude" : "Codex" }
+    public static func agentTitle(_ agent: String?) -> String {
+        switch agent {
+        case claudeAgent: "Claude"
+        case antigravityAgent: "Antigravity"
+        default: "Codex"
+        }
+    }
 }
 public struct RemoteChatOptions: Codable, Sendable, Equatable {
     public static let addOnLimit = 8
@@ -189,7 +196,7 @@ public struct RemoteChat: Codable, Identifiable, Sendable, Equatable {
     public var settings: RemoteChatSettings?
     /// Absent on older hosts. A Claude scheduled-run record accepts no messages from any device.
     public var readOnly: Bool?
-    /// The agent running this chat (`RemoteModelOption.codexAgent` or `.claudeAgent`); nil on older hosts and for a chat
+    /// The agent running this chat (`RemoteModelOption.codexAgent`, `.claudeAgent`, or `.antigravityAgent`); nil on older hosts and for a chat
     /// whose agent session has not started yet. A string, so a future agent never breaks snapshot decoding.
     public var agent: String?
     /// The running turn's current action ("Bash · npm test") or agent status; nil when idle or on older hosts.

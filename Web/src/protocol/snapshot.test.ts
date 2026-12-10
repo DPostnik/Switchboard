@@ -3,7 +3,7 @@ import { mergeTranscript } from './messages'
 import { Receipts, chatKey, creationKey, receiptKey } from './receipts'
 import { parseInvalidation, presentMacs } from './realtime'
 import { commands } from './commands'
-import { applyDelta, changedChats, elapsedSeconds, expiryDate, mergeFetched, newChatModels, newChatRoles, replaceDevice, webChats } from './snapshot'
+import { agentTitle, applyDelta, changedChats, elapsedSeconds, expiryDate, mergeFetched, newChatModels, newChatRoles, replaceDevice, webChats } from './snapshot'
 import type { RemoteChat, RemoteDevice, RemoteSnapshotDelta } from './types'
 
 const deviceID = '0a1b2c3d-1111-4222-8333-444455556666'
@@ -78,6 +78,13 @@ describe('project choices', () => {
   it('prefers new-chat models and falls back to models', () => {
     expect(newChatModels({ id: 'p', name: 'P', models: [{ id: 'a', name: 'A' }] }).map((model) => model.id)).toEqual(['a'])
     expect(newChatModels({ id: 'p', name: 'P', models: [{ id: 'a', name: 'A' }], newChatModels: [{ id: 'b', name: 'B', agent: 'claude' }] }).map((model) => model.id)).toEqual(['b'])
+  })
+
+  it('maps agent tags to display titles', () => {
+    expect(agentTitle({ agent: 'codex' })).toBe('Codex')
+    expect(agentTitle({ agent: null })).toBe('Codex')
+    expect(agentTitle({ agent: 'claude' })).toBe('Claude')
+    expect(agentTitle({ agent: 'antigravity' })).toBe('Antigravity')
   })
 
   it('defaults the role to the project role', () => {

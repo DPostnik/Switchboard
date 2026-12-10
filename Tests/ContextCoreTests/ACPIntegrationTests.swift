@@ -1458,3 +1458,83 @@ func geminiLiveHandshakeWithoutSignIn() async throws {
     ])))
     if case .unsupported = unsafeURL.kind {} else { Issue.record("Non-HTTPS URL must fail closed") }
 }
+
+@Test func antigravitySessionPromptAppendsModelContextWithSubagentChoice() async throws {
+    let fixture = try ACPFixture(["capabilities": ["loadSession": true, "sessionCapabilities": ["resume": [:]]]],
+                                 connection: AntigravityProfile.connection,
+                                 roleRequirements: AntigravityProfile.roleRequirements)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let (adapter, events, reader, descriptor) = try await fixture.start()
+    defer { reader.cancel() }
+    let devPermissions = AgentPermissionIntent.profile(AgentRoleCatalog.preset(AgentRoleID.developer).profile, root: fixture.project.path)
+    let session = try await adapter.prepare(fixture.request(descriptor, prompt: "first", permissions: devPermissions)).value()
+    let onReq = AgentExecutionRequest(conversation: ConversationID(), session: session, kind: .interactive, prompt: "first",
+                                      projectPath: fixture.project.path, permissions: devPermissions,
+                                      model: AgentModelSelection(context: descriptor.context, model: "fast"),
+                                      route: .direct, useSubagents: true)
+    _ = try await adapter.submit(onReq).value()
+    try await waitFor { await events.completions().count == 1 }
+    let offReq = AgentExecutionRequest(conversation: ConversationID(), session: session, kind: .interactive, prompt: "second",
+                                       projectPath: fixture.project.path, permissions: devPermissions,
+                                       model: AgentModelSelection(context: descriptor.context, model: "fast"),
+                                       route: .direct, useSubagents: false)
+    _ = try await adapter.submit(offReq).value()
+    try await waitFor { await events.completions().count == 2 }
+    let prompts = fixture.received().filter { $0["method"].string == "session/prompt" }
+    #expect(prompts.count == 2)
+    let firstBlocks = prompts[0]["params"]["prompt"].array.compactMap { $0["text"].string }
+    let secondBlocks = prompts[1]["params"]["prompt"].array.compactMap { $0["text"].string }
+    #expect(firstBlocks == ["first", AgentModelContext.instructions(model: "fast", provider: .antigravity, useSubagents: true)])
+    #expect(secondBlocks == ["second", AgentModelContext.instructions(model: "fast", provider: .antigravity, useSubagents: false)])
+    await adapter.disconnect()
+}
+
+@Test @MainActor func antigravityRemoteChatPublishesModelsCreatesWithDeveloperRoleAndRejectsReader() async throws {
+    let fixture = try ACPFixture(["capabilities": ["loadSession": true, "sessionCapabilities": ["resume": [:]]]],
+                                 connection: AntigravityProfile.connection,
+                                 roleRequirements: AntigravityProfile.roleRequirements)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    try ACPAccountState(authenticated: true).save(home: fixture.home)
+    let adapter = ACPIntegration(profile: fixture.profile, drift: fixture.drift, clientVersion: "test")
+    var profile = AgentIntegrationFactory.antigravityProfile
+    profile.installation = AgentInstallation(isInstalled: { true }, missing: { "" }, hint: { "" })
+    let reg = AgentRegistration(profile: profile, integration: adapter,
+                                home: fixture.home, generationHome: fixture.home, generationExecutable: nil)
+    let store = AppStore(file: fixture.root.appendingPathComponent("store.sqlite"))
+    let model = DeskModel(agents: [reg], store: store,
+                          capabilityLedger: CapabilityLedger(file: fixture.root.appendingPathComponent("ledger.sqlite")),
+                          pluginDirectory: fixture.root.appendingPathComponent("plugins"), summaryResources: nil,
+                          summaryHome: fixture.root.appendingPathComponent("codex"),
+                          jobStore: JobStore(file: fixture.root.appendingPathComponent("jobs.json")))
+    let project = Project(path: fixture.project.path)
+    model.state.projects = [project]
+    await model.startEventLoops()
+    await model.connect(AntigravityProfile.connection)
+    // Open a session once so sessionModels populates `agentState(antigravity).models` (fast, deep).
+    let descriptor = try #require(model.agentState(AntigravityProfile.connection).descriptor)
+    _ = try await adapter.prepare(fixture.request(descriptor, prompt: "",
+                                                  permissions: .profile(AgentRoleCatalog.preset(AgentRoleID.developer).profile, root: fixture.project.path))).value()
+    await model.refreshModels(AntigravityProfile.connection)
+
+    let snap = await model.remoteSnapshot(projects: [project.id.uuidString])
+    let offered = try #require(snap.projects.first?.newChatModels)
+    #expect(!offered.isEmpty && offered.allSatisfy { $0.agent == RemoteModelOption.antigravityAgent })
+    #expect(RemoteModelOption.agentTitle(RemoteModelOption.antigravityAgent) == "Antigravity")
+
+    // Reader role does not satisfy Antigravity's requirements -> rejected without creating a chat.
+    let readerCmd = RemoteCommand.newChat(owner: UUID().uuidString, device: UUID().uuidString,
+                                          project: project.id.uuidString, text: "hello",
+                                          options: RemoteChatOptions(model: "fast", role: AgentRoleID.reader))
+    await #expect(throws: RemoteFailure.self) { _ = try await model.executeRemote(readerCmd) }
+    #expect(!model.state.chats.contains { $0.id == readerCmd.chat })
+
+    // Developer role succeeds and publishes agent = "antigravity".
+    let devCmd = RemoteCommand.newChat(owner: UUID().uuidString, device: UUID().uuidString,
+                                       project: project.id.uuidString, text: "hello",
+                                       options: RemoteChatOptions(model: "fast", role: AgentRoleID.developer))
+    let outcome = try await model.executeRemote(devCmd)
+    #expect(outcome == "submitted")
+    let after = await model.remoteSnapshot(projects: [project.id.uuidString])
+    #expect(after.chats.first(where: { $0.id == devCmd.chat })?.agent == RemoteModelOption.antigravityAgent)
+    await model.shutdown()
+}

@@ -10,31 +10,46 @@ struct ActionView: View {
     @State private var submitting = false
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label { Text(action.title).foregroundStyle(DeskPalette.ink) } icon: { Image(systemName: "exclamationmark.diamond.fill").foregroundStyle(DeskPalette.attention) }
+            Label { Text(action.title).foregroundStyle(DeskPalette.ink).fixedSize(horizontal: false, vertical: true) } icon: { Image(systemName: "exclamationmark.diamond.fill").foregroundStyle(DeskPalette.attention) }
                 .font(.ui(.headline))
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             if let explanation = model.permissionExplanation(for: action) {
                 Text(explanation).font(.ui(.caption)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             }
             switch action.interaction.kind {
             case .questions(let fields):
-                questionFields(fields, onSubmit: { submitAnswers(fields) })
+                scrollableBody { questionFields(fields, onSubmit: { submitAnswers(fields) }) }
                 answerButton(fields)
             case .form(let message, let fields):
-                Text(message).textSelection(.enabled)
-                questionFields(fields, onSubmit: { submitAnswers(fields) })
-                answerButton(fields)
-                declineButton
+                scrollableBody {
+                    Text(message).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                    questionFields(fields, onSubmit: { submitAnswers(fields) })
+                }
+                HStack(spacing: 8) {
+                    answerButton(fields)
+                    declineButton
+                }
             case .link(let message, let url):
-                Text(message).textSelection(.enabled)
+                Text(message).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 Link(L10n.text("Открыть страницу инструмента", "Open tool page"), destination: url).pointingHandCursor()
-                Button(L10n.text("Действие выполнено", "Action completed")) { submit(.completed) }.buttonStyle(DeskButtonStyle(kind: .primary))
-                declineButton
+                HStack(spacing: 8) {
+                    Button(L10n.text("Действие выполнено", "Action completed")) { submit(.completed) }.buttonStyle(DeskButtonStyle(kind: .primary))
+                    declineButton
+                }
             case .unsupported(let message):
-                Text(message).textSelection(.enabled)
+                Text(message).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 unsupportedMessage
                 declineButton
             case .approval(let canAllow):
-                if let reason = action.interaction.reason { Text(reason).textSelection(.enabled) }
+                if let reason = action.interaction.reason {
+                    Text(reason).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                }
                 DisclosureGroup(L10n.text("Детали запроса", "Request details")) {
                     ScrollView { Text(action.interaction.details).font(.ui(.caption, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
                         .frame(maxHeight: 160).padding(.horizontal, 10).padding(.vertical, 6).background(.white.opacity(0.65), in: RoundedRectangle(cornerRadius: 8))
@@ -60,16 +75,34 @@ struct ActionView: View {
                     }
                 }
             }
-            if let validation { Text(validation).font(.ui(.caption)).foregroundStyle(DeskPalette.problem) }
-        }.textFieldStyle(.roundedBorder).controlSize(.large).padding(16).background(DeskPalette.attentionWash, in: RoundedRectangle(cornerRadius: 14)).disabled(submitting)
+            if let validation {
+                Text(validation).font(.ui(.caption)).foregroundStyle(DeskPalette.problem)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .textFieldStyle(.roundedBorder).controlSize(.large).padding(16).background(DeskPalette.attentionWash, in: RoundedRectangle(cornerRadius: 14)).disabled(submitting)
+    }
+    private func scrollableBody<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        let stack = VStack(alignment: .leading, spacing: 10) { content() }
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        return ViewThatFits(in: .vertical) {
+            stack
+            ScrollView(.vertical) { stack }
+                .frame(maxHeight: 280)
+        }
     }
     private var unsupportedMessage: some View {
-        Text(L10n.text("Этот запрос нельзя подтвердить в приложении. Его можно отклонить и продолжить разговор.", "This request cannot be approved in the app. You can decline it and continue the conversation.")).font(.ui(.caption))
+        Text(L10n.text("Этот запрос нельзя подтвердить в приложении. Его можно отклонить и продолжить разговор.", "This request cannot be approved in the app. You can decline it and continue the conversation."))
+            .font(.ui(.caption)).fixedSize(horizontal: false, vertical: true)
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
     }
     private var declineButton: some View { Button(L10n.text("Отклонить", "Decline")) { submit(.deny) }.buttonStyle(DeskButtonStyle()) }
     private func questionFields(_ fields: [AgentInteraction.Field], onSubmit: @escaping () -> Void) -> some View {
         ForEach(fields) { field in
-            Text(field.text).textSelection(.enabled)
+            Text(field.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             // Each option is a row: the label is the answer, the description explains it, the preview opens for the selected row.
             ForEach(Array(field.options.enumerated()), id: \.offset) { _, option in
                 optionRow(option, selected: answers[field.id] == option.label) { answers[field.id] = option.label }

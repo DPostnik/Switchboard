@@ -212,7 +212,7 @@ enum AgentIntegrationFactory {
         accountLabel: { $0.authenticated ? L10n.text("Google · вход выполнен", "Google · signed in") : L10n.text("Вход не выполнен", "Not signed in") },
         signInPrompt: { L10n.text("Войди в Antigravity через аккаунт Google в настройках.", "Sign in to Antigravity with your Google account in settings.") },
         noLimitsNotice: nil,
-        browserImportTool: "browser_import_session", remoteAgent: nil, restartRequester: nil, routineCapabilities: nil,
+        browserImportTool: "browser_import_session", remoteAgent: RemoteModelOption.antigravityAgent, restartRequester: nil, routineCapabilities: nil,
         accountCopy: AgentAccountCopy(section: { L10n.text("Google Antigravity", "Google Antigravity") },
                                       signIn: { L10n.text("Войти через Google", "Sign in with Google") },
                                       signOut: { L10n.text("Выйти из Antigravity в этом приложении", "Sign out of Antigravity in this app") },
@@ -248,7 +248,8 @@ enum AgentIntegrationFactory {
                     checkEnvironment: AntigravityProfile.installCheckEnvironment)
             }),
         systemImage: "sparkle",
-        sessionDefault: (model: AntigravityProfile.defaultModel, effort: AntigravityProfile.defaultEffort))
+        sessionDefault: (model: AntigravityProfile.defaultModel, effort: AntigravityProfile.defaultEffort),
+        subagentsByDefault: { AgentModelContext.delegatesByDefault(model: $0, provider: .antigravity) })
 
     /// The Claude adapter's model, effort and advisor catalog in the app's neutral form.
     static var claudeCatalog: AgentModelCatalog {

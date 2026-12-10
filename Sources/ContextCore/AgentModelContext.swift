@@ -6,7 +6,7 @@ public enum AgentModelContext {
     public static let openingMarker = "<switchboard-current-turn-context>"
     public static let closingMarker = "</switchboard-current-turn-context>"
 
-    public enum Provider: Sendable, Equatable { case codex, claude }
+    public enum Provider: Sendable, Equatable { case codex, claude, antigravity }
 
     /// GPT Astro / Astra of any generation (`gpt-6-astra`, `gpt-6.2-astra`); custom names stay plain models.
     static func isAstra(_ model: String) -> Bool {
@@ -14,7 +14,11 @@ public enum AgentModelContext {
     }
 
     public static func delegatesByDefault(model: String, provider: Provider) -> Bool {
-        provider == .codex ? isAstra(model) : model == "fable" || model.hasPrefix("claude-fable-")
+        switch provider {
+        case .codex: isAstra(model)
+        case .claude: model == "fable" || model.hasPrefix("claude-fable-")
+        case .antigravity: false
+        }
     }
 
     public static func instructions(model: String, provider: Provider, useSubagents: Bool? = nil,
@@ -31,14 +35,22 @@ public enum AgentModelContext {
             role = L10n.text("Пользователь отключил подагентов для этого чата в Switchboard. Эта настройка имеет приоритет над постоянными правилами делегирования по модели. Выполняй порученную реализацию самостоятельно, без подагентов.",
                              "The user turned off subagents for this chat in Switchboard. This setting overrides standing model-based delegation rules. Perform authorized implementation directly, without subagents.", language: language)
         } else if useSubagents ?? delegatesByDefault(model: model, provider: provider) {
-            let executor = provider == .codex ? "gpt-6.2-sol (fork_turns: \"none\")" : "Opus 5.5 (model: \"opus\")"
             let source = useSubagents == true
                 ? L10n.text("Пользователь включил подагентов для этого чата в Switchboard. Эта настройка имеет приоритет над постоянными правилами делегирования по модели.",
                             "The user turned on subagents for this chat in Switchboard. This setting overrides standing model-based delegation rules.", language: language)
                 : L10n.text("Действует постоянная инструкция пользователя о делегировании по модели.",
                             "The user's standing model-based delegation instruction applies.", language: language)
-            role = source + " " + L10n.text("Порученную реализацию, включая мелкие исправления, передавай подагентам модели \(executor). Сам собирай контекст, планируй, координируй, проверяй результат и сообщай его. Обсуждение и запрос только плана не требуют запуска исполнителя. Если требуемое делегирование недоступно, сообщи о блокере.",
-                                           "Delegate authorized implementation, including small fixes, to subagents on \(executor). Gather context, plan, coordinate, review, verify and report the result. Discussion and plan-only requests do not require an executor. If required delegation is unavailable, report the blocker.", language: language)
+            let delegation: String
+            switch provider {
+            case .codex, .claude:
+                let executor = provider == .codex ? "gpt-6.2-sol (fork_turns: \"none\")" : "Opus 5.5 (model: \"opus\")"
+                delegation = L10n.text("Порученную реализацию, включая мелкие исправления, передавай подагентам модели \(executor). Сам собирай контекст, планируй, координируй, проверяй результат и сообщай его. Обсуждение и запрос только плана не требуют запуска исполнителя. Если требуемое делегирование недоступно, сообщи о блокере.",
+                                       "Delegate authorized implementation, including small fixes, to subagents on \(executor). Gather context, plan, coordinate, review, verify and report the result. Discussion and plan-only requests do not require an executor. If required delegation is unavailable, report the blocker.", language: language)
+            case .antigravity:
+                delegation = L10n.text("Порученную реализацию, включая мелкие исправления, передавай подагентам (invoke_subagent). Сам собирай контекст, планируй, координируй, проверяй результат и сообщай его. Обсуждение и запрос только плана не требуют запуска исполнителя. Если требуемое делегирование недоступно, сообщи о блокере.",
+                                       "Delegate authorized implementation, including small fixes, to subagents (invoke_subagent). Gather context, plan, coordinate, review, verify and report the result. Discussion and plan-only requests do not require an executor. If required delegation is unavailable, report the blocker.", language: language)
+            }
+            role = source + " " + delegation
         } else {
             role = L10n.text("Эта выбранная модель сама по себе не включает роль оркестратора. Следуй задаче и инструкциям пользователя о делегировании.",
                              "This model selection does not itself activate the orchestrator role. Follow the task and the user's delegation instructions.", language: language)

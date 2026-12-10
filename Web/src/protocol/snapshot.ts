@@ -64,8 +64,10 @@ export function newChatModels(project: RemoteProject | undefined): RemoteModelOp
   return models.filter((model) => typeof model.id === 'string' && model.id.length > 0)
 }
 
-export function agentTitle(model: RemoteModelOption): string {
-  return model.agent === 'claude' ? 'Claude' : 'Codex'
+export function agentTitle(model: Pick<RemoteModelOption, 'agent'>): string {
+  if (model.agent === 'claude') return 'Claude'
+  if (model.agent === 'antigravity') return 'Antigravity'
+  return 'Codex'
 }
 
 /** Roles a new chat may use (never above the project's default) and the default one. */

@@ -81,6 +81,9 @@ export function ChatView({ engine, state, device, chatID, onOpen }: Props) {
 
 /** The agent's display name from the chat's model, as the author line of the Mac transcript. */
 function agentName(device: RemoteDevice, chat: RemoteChat): string {
+  if (chat.agent === 'claude' || chat.agent === 'antigravity' || chat.agent === 'codex') {
+    return agentTitle({ agent: chat.agent })
+  }
   const project = findProject(device, chat.project)
   const id = chat.settings?.options.model
   const model = id ? [...(project?.models ?? []), ...(project?.newChatModels ?? [])].find((value) => value.id === id) : undefined

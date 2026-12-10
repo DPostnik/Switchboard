@@ -3498,6 +3498,9 @@ private struct ChatRunState: Equatable {
         let explicitAddOns = try remoteAddOns(options, allowed: remoteAllowedAddOns(project: project))
         // Persist the stable app ID before sending. Native identity never comes from the phone.
         let permissions = role.profile(for: project, addOns: explicitAddOns ?? Self.projectAddOns(project), sharedRoots: sharedRoots)
+        if let support = agentState(agent).descriptor?.permissions, !support.unmet(permissions).isEmpty {
+            throw RemoteFailure.invalidCommand
+        }
         let chromeGrant = try await UserChromeControl.shared.grant(chat: command.chat, projectRoot: project.path,
             allowed: state.userChromeEnabled != false && permissions.effective.browser == .appAndUserChrome)
         noteChatReferences(chatID: command.chat, text: command.text)

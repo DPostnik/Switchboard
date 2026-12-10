@@ -1172,12 +1172,14 @@ Antigravity (`AntigravityProfile`, updated 2026-12-08, user decision: external b
   and `session/resume`; `antigravity-client` probes `server/discover` first and falls back to `initialize` + `tools/list`
   on JSON-RPC `-32601` (`UserChromeRuntime/server.py` updated to return `-32601` for unknown methods;
   `ChatDirectoryRuntime/server.py` already returned `-32601`).
-- No phone start for ACP chats yet. Scheduled runs: see above (2026-12-09, not yet checked live). Verified live (2026-12-08, build 623/625): isolated sign-in and
+- Phone/Web remote start (2026-12-10): `antigravityProfile.remoteAgent` is `"antigravity"` (`RemoteModelOption.antigravityAgent`); `createRemoteChat` checks `AgentPermissionSupport.unmet(permissions)` before session creation so roles Antigravity does not support (Reader, Editor) fail closed (`invalidCommand`) without creating a chat. Scheduled runs: see above (2026-12-09, not yet checked live). Verified live (2026-12-08, build 623/625; 2026-12-10, build 641): isolated sign-in and
   `usage --json`, `SWITCHBOARD_EXTERNAL_SANDBOX=1`, `nono` `shims/git` first in `PATH`, zero prompts for ordinary commands
-  (`boundary`), OS `Operation not permitted` on `ls ~/Documents`, `sudo` refused without prompting (`denyList`), and live
-  `switchboard_browser` (`browser_open`/`browser_close`) over `mcp_relay.py` in Developer chat `2e09c573`. Not yet checked
-  live: `askList` prompt, scope replacement, fallback notice, mediated `git push`/`gh`, rollback switch, `switchboard_user_chrome`,
-  and `switchboard_chats` (`request_app_restart`, `app_log`, `project_diagnostics`) in Antigravity.
+  (`boundary`), OS `Operation not permitted` on `ls ~/Documents`, `sudo` refused without prompting (`denyList`), live
+  `switchboard_browser` (`browser_open`/`browser_close`) over `mcp_relay.py` in Developer chat `2e09c573`, live `askList`
+  prompt (`rm -rf` on nonexistent path), live `ask_question` → `elicitation/create`, live `invoke_subagent`, and live
+  `switchboard_chats` (`request_app_restart` round-trip with automatic continuation, `app_log`, `project_diagnostics`) in
+  Antigravity. Not yet checked live: scheduled Antigravity run in UI, scope replacement, fallback notice, mediated
+  `git push`/`gh`, rollback switch, and `switchboard_user_chrome` in Antigravity.
 - Interactive elicitation (2026-12-10): `ACPClientCapabilities` now advertises `elicitation.form` and `elicitation.url`,
   and `ACPIntegration` answers `elicitation/create` and `elicitation/complete` during active attended turns (`AgentInteraction`
   `.form` / `.link`, failing closed to `.unsupported` on non-HTTPS URLs or unknown schemas). Outside a running turn or when

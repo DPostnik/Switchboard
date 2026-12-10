@@ -1193,12 +1193,12 @@ struct ChatView: View {
                         model.markActionRead(action)
                     }
                     // Same column as the composer it sits on, and it arrives from the composer's side.
-                    .frame(maxWidth: columnWidth).padding(.horizontal, .ui(24))
+                    .frame(minWidth: 0, maxWidth: columnWidth).padding(.horizontal, .ui(24))
                     .transition(DeskMotion.slide(from: .bottom, reduceMotion))
             }
             if let review = model.currentSettingsProposal {
                 SettingsProposalCard(model: model, review: review).id(review.id)
-                    .frame(maxWidth: columnWidth).padding(.horizontal, .ui(24))
+                    .frame(minWidth: 0, maxWidth: columnWidth).padding(.horizontal, .ui(24))
                     .transition(DeskMotion.slide(from: .bottom, reduceMotion))
             }
             if let chat = model.selectedChat, chat.isScheduledRecord, !model.selectedChatIsArchived {

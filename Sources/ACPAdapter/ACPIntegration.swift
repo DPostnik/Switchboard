@@ -1110,7 +1110,12 @@ public actor ACPIntegration: AgentIntegration {
             if let options = records[id]?.configOptions { sink.yield(.init(session: session, payload: .configOptions(options.compactMap(\.contract)))) }
             if let title = records[id]?.title, !title.isEmpty { sink.yield(.init(session: session, payload: .sessionTitle(title))) }
             delivered = true
-            let params = try ACPCodec.encode(ACPPromptRequest(sessionId: id, prompt: [.text(request.prompt)]))
+            var promptBlocks: [ACPContentBlock] = [.text(request.prompt)]
+            if profile.agent == AntigravityProfile.agent {
+                promptBlocks.append(.text(AgentModelContext.instructions(model: request.model.model, provider: .antigravity,
+                                                                         useSubagents: request.useSubagents)))
+            }
+            let params = try ACPCodec.encode(ACPPromptRequest(sessionId: id, prompt: promptBlocks))
             // A turn has no deadline; a cancelled one that does not answer is closed by `cancel`. The response comes as an
             // ordered event, so every update the agent sent for the turn is applied before it completes.
             let requestID = try await active.dispatch("session/prompt", params: params, timeout: nil, ordered: true)

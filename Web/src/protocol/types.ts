@@ -127,6 +127,7 @@ export interface RemoteChat {
   supportsPhotos?: boolean | null
   settings?: RemoteChatSettings | null
   readOnly?: boolean | null
+  agent?: string | null
   activity?: string | null
   runningSince?: string | null
   interactions?: RemoteInteraction[] | null

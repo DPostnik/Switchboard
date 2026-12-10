@@ -50,16 +50,22 @@ import ClaudeAdapter
     for language in [AppLanguage.russian, .english] {
         let codexOff = AgentModelContext.instructions(model: "gpt-6.2-astra", provider: .codex, useSubagents: false, language: language)
         let claudeOff = AgentModelContext.instructions(model: "fable", provider: .claude, useSubagents: false, language: language)
+        let agOff = AgentModelContext.instructions(model: "gemini-4-neon", provider: .antigravity, useSubagents: false, language: language)
         let codexOn = AgentModelContext.instructions(model: "gpt-6.2-sol", provider: .codex, useSubagents: true, language: language)
         let claudeOn = AgentModelContext.instructions(model: "opus", provider: .claude, useSubagents: true, language: language)
+        let agOn = AgentModelContext.instructions(model: "gemini-4-neon", provider: .antigravity, useSubagents: true, language: language)
+        let agDefault = AgentModelContext.instructions(model: "gemini-4-neon", provider: .antigravity, useSubagents: nil, language: language)
         let override = language == .russian
             ? "Эта настройка имеет приоритет над постоянными правилами делегирования по модели."
             : "This setting overrides standing model-based delegation rules."
-        for context in [codexOn, claudeOn, codexOff, claudeOff] {
+        for context in [codexOn, claudeOn, agOn, codexOff, claudeOff, agOff] {
             #expect(context.contains(override))
         }
+        #expect(!AgentModelContext.delegatesByDefault(model: "gemini-4-neon", provider: .antigravity))
         #expect(codexOn.contains("gpt-6.2-sol (fork_turns:"))
         #expect(claudeOn.contains("Opus 5.5 (model: \"opus\")"))
+        #expect(agOn.contains("invoke_subagent") && !agOn.contains("fork_turns") && !agOn.contains("model: \"opus\""))
+        #expect(!agOff.contains("invoke_subagent") && !agDefault.contains("invoke_subagent") && !agDefault.contains(override))
         #expect(!codexOff.contains("fork_turns"))
         #expect(!claudeOff.contains("model: \"opus\""))
     }
