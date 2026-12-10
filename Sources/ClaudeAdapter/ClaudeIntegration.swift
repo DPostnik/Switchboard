@@ -123,6 +123,8 @@ public actor ClaudeIntegration: AgentIntegration {
     private var loggedFallbacks = Set<String>()
     /// Session -> epoch of its live CLI. A replaced process invalidates only this session's pending interactions.
     private var sessionEpochs: [String: UUID] = [:]
+    /// One-shot account result captured by `connect()`, consumed by the caller's immediate `account()` check so launch does not spawn `claude auth status` twice.
+    private var connectAccount: (context: AgentContext, info: AgentAccountInfo)?
     public init(browserRoot: URL = BrowserEnvironmentStore.directory, backgroundWaitLimit: Duration = .seconds(3600),
                 backgroundSettleDelay: Duration = .seconds(30), warmTimeout: Duration = .seconds(600), saveDelay: Duration = .seconds(10),
                 userSkills: URL? = nil, boundary: ClaudeBoundaryRuntime? = nil) {
@@ -154,7 +156,7 @@ public actor ClaudeIntegration: AgentIntegration {
             resources = configuration.resources
             userChrome = configuration.userChromeEnabled
             context = .init(connection: .appClaude, accountRevision: UUID())
-            _ = await account()
+            if case .success(let info) = await probeAccount() { connectAccount = (context, info) }
             return descriptor()
         } catch { return failed(error) }
     }
@@ -178,12 +180,21 @@ public actor ClaudeIntegration: AgentIntegration {
         for id in subagents.keys { sink.yield(.init(session: reference(id), payload: .subagents([]))) }
         for id in tasks.keys { sink.yield(.init(session: reference(id), payload: .backgroundTasks([]))) }
         subagents.removeAll(); tasks.removeAll()
-        home = nil; executable = nil; engine = nil; signedIn = false; accountIdentity = nil; browserResources = nil; userChrome = false; wireGrants.removeAll()
+        home = nil; executable = nil; engine = nil; signedIn = false; accountIdentity = nil; connectAccount = nil; browserResources = nil; userChrome = false; wireGrants.removeAll()
         resources = nil; boundaries.removeAll(); sessionEpochs.removeAll()
         context = .init(connection: .appClaude, accountRevision: UUID())
     }
     public func account() async -> AgentResult<AgentAccountInfo> {
         guard let home, let executable else { return .unavailable }
+        if let cached = connectAccount, cached.context == context {
+            connectAccount = nil
+            return .success(cached.info)
+        }
+        return await probeAccount()
+    }
+    private func probeAccount() async -> AgentResult<AgentAccountInfo> {
+        guard let home, let executable else { return .unavailable }
+        connectAccount = nil
         let epoch = context
         // The last confirmed state stays visible while the probe runs: actor reentrancy would otherwise
         // reject a concurrent send or resume as signed out. A changed login still bumps the context below.
@@ -213,6 +224,7 @@ public actor ClaudeIntegration: AgentIntegration {
     public func authenticate(_ action: AgentAuthenticationAction) async -> AgentResult<AgentAuthenticationStep> {
         guard let home, let executable, submitting.isEmpty, sessions.values.allSatisfy({ $0.active == nil }) else { return .unavailable }
         do {
+            connectAccount = nil
             switch action {
             case .beginSignIn:
                 // Warm processes are idle here; the next turn starts cold and re-checks the account.
@@ -390,7 +402,7 @@ public actor ClaudeIntegration: AgentIntegration {
             if let current = wires[id] { wire = current; stopWaiting(id) }
             else {
                 // The account is verified whenever a process starts; a live process keeps its signed-in identity.
-                _ = try await account().value()
+                _ = try await probeAccount().value()
                 guard request.model.context == context, signedIn else { return .rejected(.staleContext) }
                 wire = ClaudeWire()
                 let profiles = BrowserProfileStore(root: browserRoot)

@@ -81,6 +81,8 @@ public actor AppStore {
     private static let stableEncoder: JSONEncoder = { let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys; return encoder }()
     /// Number of usage write transactions; exposed for tests.
     var usageWriteCount = 0
+    /// Number of archive summary write transactions; exposed for tests.
+    var archiveSummaryWriteCount = 0
 
     public init(file: URL) { self.init(file: file, flushDelay: .seconds(1), flushInterval: .seconds(10)) }
     /// Tests shorten the delays.
@@ -376,6 +378,7 @@ public actor AppStore {
 
     public func saveArchiveSummary(_ record: ArchiveSummaryRecord) throws {
         try put(key: "archiveSummary:" + record.threadID, bytes: JSONEncoder().encode(record))
+        archiveSummaryWriteCount += 1
     }
 
     public func saveArchiveSummaries(_ records: [ArchiveSummaryRecord]) throws {
@@ -388,6 +391,7 @@ public actor AppStore {
                 }
             }
         }
+        archiveSummaryWriteCount += 1
     }
 
     /// The archive flag and durable pending work must commit together.

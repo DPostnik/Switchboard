@@ -4,6 +4,10 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Faster app launch: the window opens as soon as local state is loaded (~1.2 s instead of ~15 s) while agents connect concurrently in the background, archive summary recovery writes only changed records in one batch, Claude no longer runs `auth status` twice at connect, limits refresh asynchronously, and non-launch agents no longer connect at startup for archived-only chats.
+
+- Stopping a running Antigravity or Gemini CLI (ACP) turn and using "Interrupt and send" on a queued message now cancel the active turn instead of failing with an unknown-request error.
+
 - Scheduled tasks can run on Antigravity and Gemini CLI. Antigravity runs them inside Switchboard's external boundary without prompts (the Routine operator role included, with its restrictions enforced), refusing anything that would need a click; Gemini CLI can act only with an unrestricted job role.
 
 - Agents can move a scheduled task between Codex and Claude Code on the user's request with `schedule-control update --engine`, together with the new model and effort; the route resets to direct and the Claude consent is cleared.

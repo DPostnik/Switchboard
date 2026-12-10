@@ -513,6 +513,9 @@ private struct ChatRunState: Equatable {
     var loadedThreads: Set<String> = []
     private var selectionGeneration = UUID()
     private var booted = false
+    /// Background task connecting launch-time agents in parallel after the window is shown.
+    var launchConnectTask: Task<Void, Never>?
+    var isLaunchConnecting: Bool { launchConnectTask != nil }
     let store: AppStore
     /// Every capability use and permission decision (roles plan, Phase 0); writes never block a decision.
     let capabilityLedger: CapabilityLedger
@@ -595,7 +598,7 @@ private struct ChatRunState: Equatable {
             }
         }
         step("state"); startBrowserActivityMonitor()
-        orphanProcesses.start()
+        if Bundle.main.bundleURL.pathExtension == "app" { orphanProcesses.start() }
         await restoreSummaryQueue(); step("summary queue")
         for chat in state.chats where chat.hasUnreadResponse {
             let project = state.projects.first { $0.id == chat.projectID }
@@ -608,23 +611,61 @@ private struct ChatRunState: Equatable {
         await startPullRequests()
         await startEventLoops()
         refreshInstallations()
-        for id in agentIDs where traits(id).contains(.connectsAtLaunch) { await connect(id); step(agentName(id)) }
-        // Scheduled tasks run as chats of their agent's connection, so enabled ones need it connected too.
-        let jobEngines = Set((try? await jobStore.load())?.jobs.filter(\.enabled).map(\.engine) ?? [])
-        for id in agentIDs where !traits(id).contains(.connectsAtLaunch) {
-            if state.defaultConnection == id || profile(id).map({ jobEngines.contains($0.engine) }) == true
-                || state.chats.contains(where: { $0.nativeSession?.connection == id }) { await connect(id) }
-            step(agentName(id))
-        }
         await startScheduler(); step("scheduler")
         startActivityCleanup()
-        Task { await mobileRemote.restoreOnLaunch(model: self) } // Network sign-in must not hold up boot.
-        continueAfterRestart(RestartContinuation.take())
-        releaseQueueHeldForRestart()
+        if Bundle.main.bundleURL.pathExtension == "app" {
+            Task { await mobileRemote.restoreOnLaunch(model: self) } // Network sign-in must not hold up boot.
+        }
         startLimitResumeClock()
-        let settings = await UNUserNotificationCenter.current().notificationSettings()
-        notificationsAllowed = settings.authorizationStatus == .authorized
-        notificationStatus = settings.authorizationStatus == .authorized ? L10n.text("Уведомления включены", "Notifications are on") : L10n.text("Уведомления не включены", "Notifications are off")
+        if Bundle.main.bundleURL.pathExtension == "app" {
+            Task { [weak self] in
+                let settings = await UNUserNotificationCenter.current().notificationSettings()
+                guard let self else { return }
+                self.notificationsAllowed = settings.authorizationStatus == .authorized
+                self.notificationStatus = settings.authorizationStatus == .authorized ? L10n.text("Уведомления включены", "Notifications are on") : L10n.text("Уведомления не включены", "Notifications are off")
+            }
+        }
+        // Scheduled tasks run as chats of their agent's connection, so enabled ones need it connected too.
+        let jobEngines = Set((try? await jobStore.load())?.jobs.filter(\.enabled).map(\.engine) ?? [])
+        let continuations = RestartContinuation.take()
+        let toConnect = launchAgentIDs(jobEngines: jobEngines, continuations: continuations)
+        if toConnect.isEmpty {
+            continueAfterRestart(continuations)
+            releaseQueueHeldForRestart()
+        } else {
+            // Connect agents concurrently in the background so the window opens immediately with local history.
+            launchConnectTask = Task { [weak self] in
+                guard let self else { return }
+                defer { self.launchConnectTask = nil }
+                await withTaskGroup(of: Void.self) { group in
+                    for id in toConnect {
+                        group.addTask { await self.bootConnect(id) }
+                    }
+                }
+                guard !Task.isCancelled else { return }
+                self.continueAfterRestart(continuations)
+                self.releaseQueueHeldForRestart()
+            }
+        }
+    }
+    private func bootConnect(_ id: AgentConnectionID) async {
+        let started = ContinuousClock.now
+        await connect(id)
+        let elapsed = started.duration(to: .now)
+        AppLog.lifecycle.notice("Boot connect: \(self.agentName(id), privacy: .public) took \(Int(elapsed / .milliseconds(1)), privacy: .public) ms")
+    }
+    /// Agents to connect automatically at launch: launch-default ones, plus non-launch agents needed by the
+    /// default selection, enabled scheduled jobs, active (non-archived) chats, or pending restart continuations.
+    func launchAgentIDs(jobEngines: Set<JobEngine>, continuations: [String]) -> [AgentConnectionID] {
+        let pendingConnections = Set(continuations.compactMap { chat($0)?.nativeSession?.connection })
+            .union(queuedMessages.filter { $0.heldForRestart == true }.compactMap { chat($0.threadID)?.nativeSession?.connection })
+        return agentIDs.filter { id in
+            if traits(id).contains(.connectsAtLaunch) { return true }
+            return state.defaultConnection == id
+                || profile(id).map { jobEngines.contains($0.engine) } == true
+                || state.chats.contains(where: { !$0.isArchived && $0.nativeSession?.connection == id })
+                || pendingConnections.contains(id)
+        }
     }
     /// One event loop per registered connection; every event names the connection it came from.
     func startEventLoops() async {
@@ -878,7 +919,9 @@ private struct ChatRunState: Equatable {
         }
         if agentState(id).authenticated {
             if !slot.profile.traits.contains(.catalogModels) { await refreshModels(id) }
-            await refreshLimits(id); startSummaryQueue()
+            // Limits spawn a CLI or network probe; never hold up connect or boot for them.
+            Task { [weak self] in await self?.refreshLimits(id) }
+            startSummaryQueue()
         } else { clearLimits(id) }
     }
     // A successful server response makes an earlier transport warning obsolete.
@@ -1188,6 +1231,11 @@ private struct ChatRunState: Equatable {
         let generation = UUID(); selectionGeneration = generation
         defer { if selectionGeneration == generation { loadingChat = false } }
         loadingChat = true; items = []; localHistoryNotice = nil
+        if !chat.isArchived, let connection = chat.nativeSession?.connection,
+           !traits(connection).contains(.connectsAtLaunch), isRegistered(connection),
+           agentState(connection).installed, !agentState(connection).connected, !agentState(connection).connecting {
+            Task { await connect(connection) }
+        }
         if freshSession { return }
         do {
             let saved = try await store.loadTranscript(conversationID: chat.id)
@@ -2341,7 +2389,7 @@ private struct ChatRunState: Equatable {
     var restartBlockers: [String] {
         func title(_ id: String) -> String { state.chats.first { $0.id == id }?.title ?? L10n.text("новый чат", "new chat") }
         var reasons: Set<String> = []
-        if isBootstrapping || anyAgentConnecting { reasons.insert(L10n.text("Подключение к агентам", "Connecting to agents")) }
+        if isBootstrapping || isLaunchConnecting || anyAgentConnecting { reasons.insert(L10n.text("Подключение к агентам", "Connecting to agents")) }
         for (id, run) in runs where run.running || run.sending {
             reasons.insert(id.hasPrefix("job:") ? L10n.text("Запуск задания", "Scheduled run starting") : L10n.text("Выполняется: ", "Running: ") + title(id))
         }
@@ -3447,6 +3495,7 @@ private struct ChatRunState: Equatable {
         let log = AppLog.lifecycle
         func step(_ name: String) { log.notice("Shutdown step: \(name, privacy: .public)") }
         flushDeltas()
+        launchConnectTask?.cancel(); launchConnectTask = nil
         photoCleanupTask?.cancel(); photoCleanupTask = nil
         step("mobile remote"); await mobileRemote.disable()
         for slot in slots.values { slot.historyBackfillTask?.cancel() }

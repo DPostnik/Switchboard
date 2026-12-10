@@ -194,7 +194,7 @@ struct RestartContinuation: Codable, Equatable {
 
 extension DeskModel {
     var readyForRestart: Bool {
-        !isBootstrapping && !anyBusy && !anyAgentConnecting && pending.isEmpty && !hasDeliverableQueue && backgroundWorkChatIDs.isEmpty
+        !isBootstrapping && !isLaunchConnecting && !anyBusy && !anyAgentConnecting && pending.isEmpty && !hasDeliverableQueue && backgroundWorkChatIDs.isEmpty
     }
     /// Idle chats whose agent still runs background tasks or sub-agents; a restart would end that work.
     /// Running sub-agents also cover the gap between a turn's completion and its background-wait report.

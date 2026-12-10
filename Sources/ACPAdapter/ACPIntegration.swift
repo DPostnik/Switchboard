@@ -1115,7 +1115,9 @@ public actor ACPIntegration: AgentIntegration {
         guard let turn = turns[id], turn.id == execution.turnID else {
             return execution.turnID.map(finishedTurns.contains) == true ? .success(.alreadyFinished) : .rejected(.unknownRequest)
         }
-        guard handles[id] == execution else { return .rejected(.unknownRequest) }
+        guard let activeHandle = handles[id], activeHandle.context == execution.context, activeHandle.session == session, activeHandle.turnID == turn.id else {
+            return .rejected(.unknownRequest)
+        }
         guard let active = workers[id]?.connection ?? transport else { return .success(.uncertain) }
         if turn.cancelRequested { return .success(.requested) }
         turns[id]?.cancelRequested = true

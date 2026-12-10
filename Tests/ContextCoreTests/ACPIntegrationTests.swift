@@ -1203,3 +1203,45 @@ func geminiLiveHandshakeWithoutSignIn() async throws {
     #expect(reopened.state.chats.count == 1 && reopened.error == nil)
     await reopened.shutdown()
 }
+
+@Test @MainActor func acpDeskModelStopsAndInterruptsQueuedMessage() async throws {
+    let fixture = try ACPFixture(connection: GeminiProfile.connection)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    try ACPAccountState(authenticated: true).save(home: fixture.home)
+    let store = AppStore(file: fixture.root.appendingPathComponent("metadata.sqlite"))
+    let project = Project(path: fixture.project.path)
+    var saved = SavedState(); saved.projects = [project]; saved.defaultConnection = GeminiProfile.connection
+    try await store.save(saved)
+
+    let model = geminiModel(fixture, store: store)
+    model.state = try await store.load()
+    model.projectID = project.id
+    await model.startEventLoops()
+    await model.connect(GeminiProfile.connection)
+
+    // 1. Stop button (`interruptThread`) cancels a running ACP turn through `AgentClient.interrupt`.
+    model.draft = "hang"
+    await model.send()
+    try await settle { model.state.chats.count == 1 && model.isBusy(threadID: model.state.chats[0].id) }
+    let chat = model.state.chats[0]
+    await model.interruptThread(chat.id)
+    try await settle { !model.isBusy(threadID: chat.id) }
+    #expect(model.error == nil)
+    #expect(fixture.methods().filter { $0 == "session/cancel" }.count == 1)
+
+    // 2. "Interrupt and send" (`sendQueuedMessageNow`) cancels the running ACP turn and delivers the queued message.
+    model.draft = "hang"
+    await model.send()
+    try await settle { model.isBusy(threadID: chat.id) }
+    model.draft = "urgent follow-up"
+    await model.send()
+    let queued = try #require(model.queuedMessages.first { $0.threadID == chat.id })
+    await model.sendQueuedMessageNow(queued.id)
+    try await settle { model.queuedMessages.isEmpty && !model.isBusy(threadID: chat.id) }
+    #expect(model.error == nil)
+    #expect(fixture.methods().filter { $0 == "session/cancel" }.count == 2)
+    let prompts = fixture.received().filter { $0["method"].string == "session/prompt" }
+        .compactMap { $0["params"]["prompt"].array.first?["text"].string }
+    #expect(prompts.last?.contains("urgent follow-up") == true)
+    await model.shutdown()
+}

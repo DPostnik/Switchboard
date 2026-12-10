@@ -88,14 +88,20 @@ extension DeskModel {
 
     func restoreSummaryQueue() async {
         do {
-            archiveSummaries = try await store.loadArchiveSummaries()
-            for id in archiveSummaries.keys.sorted() {
-                guard var record = archiveSummaries[id] else { continue }
+            var loaded = try await store.loadArchiveSummaries()
+            var changed: [ArchiveSummaryRecord] = []
+            for id in loaded.keys.sorted() {
+                guard let original = loaded[id] else { continue }
+                var record = original
                 record.recover()
                 if record.status == .queued && !isArchived(id) { record.status = .stale }
-                archiveSummaries[id] = record
-                try await store.saveArchiveSummary(record)
+                if record != original {
+                    loaded[id] = record
+                    changed.append(record)
+                }
             }
+            if !changed.isEmpty { try await store.saveArchiveSummaries(changed) }
+            archiveSummaries = loaded
         } catch { self.error = error.localizedDescription }
     }
 

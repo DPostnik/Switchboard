@@ -1,7 +1,7 @@
 @_spi(NativeProtocol) @testable import CodexAdapter
 import Foundation
 import Testing
-import ContextCore
+@testable import ContextCore
 @testable import ContextDesk
 
 private let skills = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Skills")
@@ -549,4 +549,37 @@ func chatTitleRunnerPreservesRouteAndIsolation(mode: String) async throws {
     let calls = try String(contentsOf: root.appendingPathComponent("calls.jsonl"), encoding: .utf8)
     #expect(!calls.contains("thread/start"))
     #expect(!calls.contains("turn/start"))
+}
+
+@Test @MainActor func restoreSummaryQueueSkipsUnchangedRecordsAndBatchesRecoveries() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = AppStore(file: root.appendingPathComponent("metadata.sqlite"))
+    let project = Project(path: root.path)
+    var readyChat = Chat(id: "ready", projectID: project.id, title: "Ready", model: "fixture")
+    readyChat.archived = true
+    var readingChat = Chat(id: "reading", projectID: project.id, title: "Reading", model: "fixture")
+    readingChat.archived = true
+    var unarchivedChat = Chat(id: "active", projectID: project.id, title: "Active", model: "fixture")
+    unarchivedChat.archived = false
+    var state = SavedState(); state.projects = [project]; state.chats = [readyChat, readingChat, unarchivedChat]
+    try await store.save(state)
+    var readyRecord = ArchiveSummaryRecord(threadID: readyChat.id, projectID: project.id); readyRecord.status = .ready
+    var readingRecord = ArchiveSummaryRecord(threadID: readingChat.id, projectID: project.id); readingRecord.status = .reading
+    var queuedActiveRecord = ArchiveSummaryRecord(threadID: unarchivedChat.id, projectID: project.id); queuedActiveRecord.status = .queued
+    try await store.saveArchiveSummaries([readyRecord, readingRecord, queuedActiveRecord])
+    let writesBefore = await store.archiveSummaryWriteCount
+
+    let model = DeskModel(store: store, pluginDirectory: root.appendingPathComponent("plugins"), summaryHome: root.appendingPathComponent("codex"))
+    model.state = try await store.load()
+    await model.restoreSummaryQueue()
+    #expect(model.archiveSummaries[readyChat.id]?.status == .ready)
+    #expect(model.archiveSummaries[readingChat.id]?.status == .queued)
+    #expect(model.archiveSummaries[unarchivedChat.id]?.status == .stale)
+    #expect(await store.archiveSummaryWriteCount == writesBefore + 1)
+
+    // Second restore with nothing left to recover performs zero SQLite writes.
+    await model.restoreSummaryQueue()
+    #expect(await store.archiveSummaryWriteCount == writesBefore + 1)
+    await model.shutdown()
 }
