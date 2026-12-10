@@ -282,19 +282,29 @@ public final class ProcessSweeper: @unchecked Sendable {
         return task
     }
     /// SIGTERM to the snapshot, then SIGKILL to the same processes (PID and start time) still alive after `grace`.
+    /// Polls for early exit so processes that stop promptly on SIGTERM do not hold up quit or chat teardown.
     public func terminate(_ targets: [ProcessRecord], reason: String) async -> [Outcome] {
         guard !targets.isEmpty else { return [] }
         let (log, chatEvent) = lock.withLock { (self.log, self.chatEvent) }
-        for record in targets where ProcessTable.isAlive(record) { kill(record.pid, SIGTERM) }
-        try? await Task.sleep(for: grace)
-        var outcomes: [Outcome] = []
-        for record in targets {
-            var result = "terminated"
-            if ProcessTable.isAlive(record) {
+        var remaining: [ProcessRecord] = []
+        for record in targets where ProcessTable.isAlive(record) {
+            kill(record.pid, SIGTERM)
+            remaining.append(record)
+        }
+        await waitUntilExited(&remaining, timeout: grace, pollInterval: .milliseconds(20))
+        var neededKill: Set<Int32> = []
+        if !remaining.isEmpty {
+            for record in remaining {
                 kill(record.pid, SIGKILL)
-                try? await Task.sleep(for: .milliseconds(100))
-                result = ProcessTable.isAlive(record) ? "survived" : "killed"
+                neededKill.insert(record.pid)
             }
+            await waitUntilExited(&remaining, timeout: .milliseconds(100), pollInterval: .milliseconds(10))
+        }
+        let survived = Set(remaining.map(\.pid))
+        var outcomes: [Outcome] = []
+        outcomes.reserveCapacity(targets.count)
+        for record in targets {
+            let result = survived.contains(record.pid) ? "survived" : neededKill.contains(record.pid) ? "killed" : "terminated"
             outcomes.append(Outcome(record: record, result: result))
             log("Orphan process \(result) (\(reason)): pid \(record.pid), chat \(record.chat ?? "-"), instance \(record.instance ?? "-"), "
                 + "cpu \(String(format: "%.1f", record.cpuSeconds)) s, command \(record.command.isEmpty ? record.path : record.command)")
@@ -303,5 +313,17 @@ public final class ProcessSweeper: @unchecked Sendable {
             }
         }
         return outcomes
+    }
+
+    private func waitUntilExited(_ remaining: inout [ProcessRecord], timeout: Duration, pollInterval: Duration) async {
+        guard !remaining.isEmpty else { return }
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        while !remaining.isEmpty {
+            let now = ContinuousClock.now
+            guard now < deadline else { break }
+            let step = min(pollInterval, now.duration(to: deadline))
+            try? await Task.sleep(for: step)
+            remaining.removeAll { !ProcessTable.isAlive($0) }
+        }
     }
 }

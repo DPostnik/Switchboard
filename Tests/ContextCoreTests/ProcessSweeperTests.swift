@@ -147,6 +147,20 @@ private final class LogSink: @unchecked Sendable {
     #expect(outcomes.allSatisfy { $0.record.instance == sweeper.instance })
 }
 
+@Test func terminatingResponsiveProcessDoesNotWaitForFullGrace() async throws {
+    let sweeper = ProcessSweeper(instance: "test-" + UUID().uuidString.lowercased())
+    sweeper.grace = .seconds(5)
+    sweeper.start { _ in }
+    let child = try detachedSleeper(chat: nil, instance: sweeper.instance, owner: ProcessInfo.processInfo.processIdentifier)
+    defer { kill(child.pid, SIGKILL) }
+    let started = ContinuousClock.now
+    let outcomes = await sweeper.shutdown()
+    let elapsed = started.duration(to: .now)
+    #expect(outcomes.map(\.record.pid) == [child.pid])
+    #expect(outcomes.map(\.result) == ["terminated"])
+    #expect(elapsed < .seconds(1))
+}
+
 /// `sh -c 'nohup python3 … &'`: the shell exits at once, Python calls `setsid` and is reparented to launchd,
 /// exactly like a Claude Code background Bash task. Returns the Python PID from its pid file.
 private func detachedSleeper(chat: String?, instance: String?, owner: Int32?, ignoreTerm: Bool = false) throws -> (pid: Int32, file: URL) {

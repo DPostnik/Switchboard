@@ -240,9 +240,12 @@ public actor ACPIntegration: AgentIntegration {
     private func stopAllWorkers() async {
         let running = Array(workers.values)
         workers.removeAll(); workerSessions.removeAll(); idleWorkers.removeAll()
-        for worker in running {
-            worker.reader.cancel()
-            await worker.connection.stop()
+        await withTaskGroup(of: Void.self) { group in
+            for worker in running {
+                worker.reader.cancel()
+                let connection = worker.connection
+                group.addTask { await connection.stop() }
+            }
         }
     }
 

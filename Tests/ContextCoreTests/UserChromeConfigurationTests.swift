@@ -1,6 +1,7 @@
 @testable import CodexAdapter
 import AgentContract
-import ContextCore
+@testable import ContextCore
+import Darwin
 import Foundation
 import Testing
 
@@ -273,4 +274,51 @@ import Testing
     shutdown.standardInput = FileHandle.nullDevice; shutdown.standardOutput = FileHandle.nullDevice; shutdown.standardError = FileHandle.nullDevice
     try? shutdown.run()
     shutdown.waitUntilExit()
+}
+
+@Test func userChromeSocketTimeoutSupportsSubSecondDurations() {
+    let subSecond = UserChromeControl.socketTimeout(0.4)
+    #expect(subSecond.tv_sec == 0)
+    #expect(subSecond.tv_usec == 400_000)
+    let fractional = UserChromeControl.socketTimeout(2.5)
+    #expect(fractional.tv_sec == 2)
+    #expect(fractional.tv_usec == 500_000)
+    let clamped = UserChromeControl.socketTimeout(0)
+    #expect(clamped.tv_sec == 0)
+    #expect(clamped.tv_usec == 50_000)
+}
+
+@Test func userChromeShutdownIfIdleBoundsStalledSocket() async throws {
+    // Unix socket sun_path is capped at 104 bytes on macOS; use /tmp with a short folder name.
+    let root = URL(fileURLWithPath: "/tmp/sb-uc-" + UUID().uuidString.prefix(8))
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let tokenURL = root.appendingPathComponent("control-token")
+    try Data("test-token".utf8).write(to: tokenURL)
+    let sockPath = root.appendingPathComponent("coordinator.sock").path
+
+    let serverFD = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+    #expect(serverFD >= 0)
+    defer { Darwin.close(serverFD) }
+    var addr = sockaddr_un()
+    addr.sun_family = sa_family_t(AF_UNIX)
+    let pathBytes = Array(sockPath.utf8)
+    withUnsafeMutableBytes(of: &addr.sun_path) { raw in
+        for (i, byte) in pathBytes.enumerated() { raw[i] = byte }
+        raw[pathBytes.count] = 0
+    }
+    let bound = withUnsafePointer(to: &addr) { ptr in
+        ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            Darwin.bind(serverFD, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+        }
+    }
+    #expect(bound == 0)
+    #expect(Darwin.listen(serverFD, 4) == 0)
+
+    let control = UserChromeControl(root: root)
+    let started = ContinuousClock.now
+    await control.shutdownIfIdle()
+    let elapsed = started.duration(to: .now)
+    // Must complete well under the old 2-second timeout even when the server accepts and never responds.
+    #expect(elapsed < .seconds(1))
 }

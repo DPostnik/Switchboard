@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Faster app quit: `ProcessSweeper.terminate` now polls for early process exit after `SIGTERM` (every 20 ms) instead of sleeping the full 2-second grace period unconditionally (and kills surviving processes together); `UserChromeControl.shutdownIfIdle` uses a sub-second (400 ms) Unix-socket timeout instead of 2 seconds; `DeskModel.shutdown`, `stopPlugins`, and `ACPIntegration.stopAllWorkers` run independent teardown steps concurrently; and `AppDelegate` logs total quit duration in `lifecycle`.
+
 - Upgraded bundled `nono` helper from `0.81.0` to `0.83.0` (verified SHA-256 and vendor Apple signature) and added network-layer proxy credential injection (`Project.proxyCredentials`, Project Settings → Command sandbox): projects can configure HTTPS upstream routes backed by macOS Keychain items (`keyring://`) so agents receive only a phantom token in `envVar` while `nono`'s host-side proxy injects the real secret only for the configured upstream (`--trust-proxy-ca`, enabled only when proxy credentials are configured).
 
 - External boundary (`nono`) XDG environment isolation and Web client project-settings approvals: `ExternalSandboxLaunch` now unsets `XDG_CONFIG_HOME` and `XDG_STATE_HOME` inside the sandboxed process after `nono` starts (via `/usr/bin/env -u`), so tools inside chats resolve `~/.config` and `~/.local/state` against the project's actual grants instead of `Switchboard-sandbox/`; and the Web client now sends the explicit `project-settings` decision marker (and shows "Apply settings" / «Применить настройки») when approving project settings proposals, matching iOS.

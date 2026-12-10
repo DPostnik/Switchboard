@@ -850,8 +850,11 @@ private struct ChatRunState: Equatable {
     }
     private func stopPlugins() async {
         pluginTask?.cancel(); pluginTask = nil
-        for runtime in pluginRuntimes.values { await runtime.stop() }
+        let runtimes = Array(pluginRuntimes.values)
         pluginRuntimes.removeAll(); pluginStatuses.removeAll(); pluginMetrics.removeAll()
+        await withTaskGroup(of: Void.self) { group in
+            for runtime in runtimes { group.addTask { await runtime.stop() } }
+        }
     }
     /// Connects one registered agent. A shared engine stops first and waits for the whole app to be idle, starting the
     /// optimizer plugins it serves; a per-chat engine waits only for its own chats and keeps their processes.
@@ -3748,7 +3751,7 @@ private struct ChatRunState: Equatable {
         refreshDockBadge()
     }
     func shutdown() async {
-        // Each awaited step is logged so a stalled quit names the step that never returned.
+        // Each awaited phase is logged so a stalled quit names the phase that never returned.
         let log = AppLog.lifecycle
         func step(_ name: String) { log.notice("Shutdown step: \(name, privacy: .public)") }
         flushDeltas()
@@ -3759,26 +3762,35 @@ private struct ChatRunState: Equatable {
         activityCleanupTask?.cancel()
         openChatHistoryTask?.cancel(); openChatHistoryTask = nil
         for task in historyRefreshTasks.values { task.cancel() }
-        step("chat titles (\(titleTasks.count))")
-        for id in Array(titleTasks.keys) { await cancelChatTitle(id) }
-        step("scheduler"); await stopScheduler()
         let archiveWorkers = Array(summaryWorkers.values)
         for worker in archiveWorkers { worker.cancel() }
         step("handoff"); cancelHandoffPreparation()
         for review in crossReviews.values { review.stop() }
         crossReviews.removeAll()
-        step("summary runners")
-        for id in agentIDs { await slots[id]?.generationRunner.stop() }
-        step("summary queue")
-        for worker in archiveWorkers { await worker.value }
-        for id in agentIDs {
-            guard let slot = slots[id] else { continue }
-            step("\(slot.profile.name) connection"); await slot.client.stop()
-            slot.eventTask?.cancel()
+        let titleIDs = Array(titleTasks.keys)
+        let runners = agentIDs.compactMap { slots[$0]?.generationRunner }
+        let shutdownChrome = Bundle.main.bundleURL.pathExtension == "app"
+        step("prepare (titles: \(titleIDs.count), scheduler, summaries, chrome)")
+        await withTaskGroup(of: Void.self) { group in
+            for id in titleIDs { group.addTask { await self.cancelChatTitle(id) } }
+            group.addTask { await self.stopScheduler() }
+            group.addTask {
+                await withTaskGroup(of: Void.self) { inner in
+                    for runner in runners { inner.addTask { await runner.stop() } }
+                }
+                for worker in archiveWorkers { await worker.value }
+            }
+            if shutdownChrome { group.addTask { await UserChromeControl.shared.shutdownIfIdle() } }
         }
-        step("plugins"); await stopPlugins()
-        if Bundle.main.bundleURL.pathExtension == "app" {
-            step("user chrome"); await UserChromeControl.shared.shutdownIfIdle()
+        let clientSlots = agentIDs.compactMap { slots[$0] }
+        step("connections & plugins")
+        await withTaskGroup(of: Void.self) { group in
+            for slot in clientSlots {
+                let client = slot.client
+                group.addTask { await client.stop() }
+                slot.eventTask?.cancel()
+            }
+            group.addTask { await self.stopPlugins() }
         }
         step("capability ledger"); await capabilityLedger.flush()
         step("orphan processes"); await orphanProcesses.shutdown()

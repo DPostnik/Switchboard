@@ -58,7 +58,8 @@ public actor UserChromeControl {
     /// Asks a running coordinator to stop if no active tab leases remain; safe no-op when already stopped or busy.
     public func shutdownIfIdle() async {
         guard FileManager.default.fileExists(atPath: root.appendingPathComponent("coordinator.sock").path) else { return }
-        _ = try? await controlRequest("shutdown-if-idle", timeout: 2)
+        // Local Unix-socket IPC responds in <5 ms when healthy; cap quit stall if the coordinator is wedged.
+        _ = try? await controlRequest("shutdown-if-idle", timeout: 0.4)
         coordinator = nil
     }
 
@@ -223,6 +224,12 @@ public actor UserChromeControl {
 
     private static let maximumFrameBytes = 262_144
 
+    nonisolated static func socketTimeout(_ timeout: TimeInterval) -> timeval {
+        let clamped = max(0.05, timeout)
+        let micros = Int64((clamped * 1_000_000).rounded(.up))
+        return timeval(tv_sec: Int(micros / 1_000_000), tv_usec: __darwin_suseconds_t(micros % 1_000_000))
+    }
+
     private nonisolated static func roundtripUnixSocket(path: String, payload: Data, timeout: TimeInterval) throws -> Data {
         guard payload.count > 0, payload.count <= maximumFrameBytes else { throw mapErrorCode("") }
         let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
@@ -230,8 +237,7 @@ public actor UserChromeControl {
         defer { Darwin.close(fd) }
         var noSigPipe: Int32 = 1
         _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
-        let secs = Int(max(1, timeout.rounded(.up)))
-        var tv = timeval(tv_sec: secs, tv_usec: 0)
+        var tv = Self.socketTimeout(timeout)
         _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
 

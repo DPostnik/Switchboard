@@ -43,6 +43,7 @@ import UserNotifications
         let restarting = restart.restartingNow
         if !restarting && restart.requested { restart.cancel() }
         restart.terminating = true
+        let quitStarted = ContinuousClock.now
         AppLog.lifecycle.notice("Quit started (restart: \(restarting, privacy: .public))")
         // The window stays responsive for the seconds the shutdown takes; a message sent now is held for the next launch.
         model?.shuttingDown = true
@@ -82,6 +83,8 @@ import UserNotifications
             // State changes and items that arrived while shutting down are still pending.
             await model?.flushPersist()
             await model?.store.flushTranscripts()
+            let elapsedMs = Int(quitStarted.duration(to: .now) / .milliseconds(1))
+            AppLog.lifecycle.notice("Quit finished in \(elapsedMs, privacy: .public) ms")
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
