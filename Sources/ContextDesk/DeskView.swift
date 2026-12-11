@@ -245,7 +245,7 @@ struct DeskView: View {
                 Text(title).fontWeight(.medium)
                 Spacer(minLength: 0)
                 if count > 0 {
-                    Text("\(count)").font(.ui(.caption).weight(.semibold)).monospacedDigit().foregroundStyle(.white)
+                    Text("\(count)").font(.ui(.caption).weight(.semibold)).monospacedDigit().foregroundStyle(DeskPalette.attentionBadgeText)
                         .padding(.horizontal, .ui(7)).padding(.vertical, .ui(1))
                         .background(DeskPalette.attention, in: Capsule())
                         .contentTransition(.numericText())
@@ -325,9 +325,10 @@ struct DeskView: View {
                 .buttonStyle(SidebarIconButtonStyle())
                 .help(L10n.text("Настройки", "Settings"))
                 .accessibilityLabel(L10n.text("Настройки", "Settings"))
+            SidebarThemeButton()
             Spacer(minLength: .ui(4))
             HStack(spacing: .ui(5)) {
-                Circle().fill(!model.currentAgentConnected ? DeskPalette.muted : model.currentAgentAuthenticated ? DeskPalette.accent : DeskPalette.attention)
+                Circle().fill(!model.currentAgentConnected ? DeskPalette.muted : model.currentAgentAuthenticated ? DeskPalette.positive : DeskPalette.attention)
                     .frame(width: .ui(6), height: .ui(6))
                 Text(model.currentAgentName).font(.ui(.caption)).foregroundStyle(.secondary).lineLimit(1)
                 if versionWarning != nil {
@@ -482,7 +483,7 @@ struct DeskView: View {
                                 .help(L10n.text("Есть чаты, которые ждут действия или перезапуска", "Chats are waiting for action or a restart"))
                                 .accessibilityLabel(L10n.text("Есть чаты, которые ждут действия или перезапуска", "Chats are waiting for action or a restart"))
                         } else if entry.unread {
-                            Circle().fill(DeskPalette.accent).frame(width: .ui(7), height: .ui(7))
+                            Circle().fill(DeskPalette.unread).frame(width: .ui(7), height: .ui(7))
                                 .help(L10n.text("Есть непрочитанные ответы", "Unread responses"))
                                 .accessibilityLabel(L10n.text("Есть непрочитанные ответы", "Unread responses"))
                         }
@@ -796,7 +797,7 @@ struct DeskView: View {
                     let text = LimitResume.armedText(due, now: Date())
                     Image(systemName: "clock").font(.ui(.caption)).foregroundStyle(.secondary).help(text).accessibilityLabel(text)
                 } else if chat.hasUnreadResponse {
-                    Circle().fill(DeskPalette.accent).frame(width: .ui(7), height: .ui(7))
+                    Circle().fill(DeskPalette.unread).frame(width: .ui(7), height: .ui(7))
                         .help(L10n.text("Непрочитанный ответ", "Unread response"))
                         .accessibilityLabel(L10n.text("Непрочитанный ответ", "Unread response"))
                 }
@@ -977,16 +978,15 @@ struct DeskButtonStyle: ButtonStyle {
         private var foreground: Color? {
             switch kind {
             case .secondary: nil
-            case .primary: isEnabled ? .white : .secondary
+            case .primary: isEnabled ? DeskPalette.primaryActionForeground : .secondary
             case .wash, .text: isEnabled ? DeskPalette.accentDeep : .secondary
             }
         }
-        /// Moss kinds darken on hover and press by layering the deeper tone over the base, so no extra shades are needed.
         private var fill: some View {
             let shape = RoundedRectangle(cornerRadius: 10)
             let (base, tone, amount): (Color, Color, Double) = switch kind {
             case .secondary: (configuration.isPressed ? DeskPalette.selection : hovered ? DeskPalette.rowHover : DeskPalette.subtle, .clear, 0)
-            case .primary: isEnabled ? (DeskPalette.accent, DeskPalette.accentDeep, configuration.isPressed ? 1 : hovered ? 0.5 : 0) : (DeskPalette.selection, .clear, 0)
+            case .primary: isEnabled ? (DeskPalette.primaryAction, DeskPalette.primaryActionHover, configuration.isPressed ? 1 : hovered ? 0.65 : 0) : (DeskPalette.selection, .clear, 0)
             case .wash: (DeskPalette.accentWash, DeskPalette.accent, configuration.isPressed ? 0.16 : hovered ? 0.08 : 0)
             case .text: (configuration.isPressed ? DeskPalette.selection : hovered ? DeskPalette.subtle : .clear, .clear, 0)
             }
@@ -1102,9 +1102,9 @@ struct NeedsYouRowStyle: ButtonStyle {
         }
         @ViewBuilder private func fill(_ shape: RoundedRectangle) -> some View {
             if active {
-                // Amber deepens on hover, press and while the page is open, layered like the moss wash buttons.
                 shape.fill(DeskPalette.attentionWash)
                     .overlay(shape.fill(DeskPalette.attention.opacity(configuration.isPressed ? 0.18 : selected ? 0.14 : hovering ? 0.08 : 0)))
+                    .overlay(shape.strokeBorder(DeskPalette.attentionBorder, lineWidth: 1))
             } else {
                 shape.fill(selected || configuration.isPressed ? DeskPalette.selection : hovering ? DeskPalette.rowHover : .clear)
             }
@@ -1261,7 +1261,7 @@ struct ChatView: View {
                 DictationNotice(controller: dictation)
                 if !model.roleRefusal.isEmpty {
                     Label(model.roleRefusalNotice, systemImage: "exclamationmark.triangle.fill")
-                        .font(.ui(.caption)).foregroundStyle(.red)
+                        .font(.ui(.caption)).foregroundStyle(DeskPalette.problem)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 16).padding(.top, 6)
                 } else if !model.roleApproximations.isEmpty {
@@ -1307,7 +1307,10 @@ struct ChatView: View {
                     }
                     SendControl(model: model, composer: model.composer, reduceMotion: reduceMotion)
                 }.padding(.horizontal, .ui(8)).padding(.bottom, .ui(8))
-            }.background(RoundedRectangle(cornerRadius: 20).fill(DeskPalette.canvas).shadow(color: DeskPalette.shadow, radius: 14, y: 4))
+            }.background(RoundedRectangle(cornerRadius: 20).fill(DeskPalette.surface)
+                    .shadow(color: DeskPalette.shadow, radius: DeskPalette.isDark ? 16 : 10, y: 4))
+                .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(DeskPalette.borderStrong, lineWidth: 1)
+                    .opacity(composerFocused ? 0 : 1).allowsHitTesting(false))
                 .overlay(RoundedRectangle(cornerRadius: 20.75).stroke(DeskPalette.focusBorder, lineWidth: 1.5).padding(-0.75)
                     .opacity(composerFocused ? 1 : 0).allowsHitTesting(false))
                 // Rises above the composer's top edge, over the transcript.
@@ -1617,8 +1620,8 @@ private struct SendControl: View {
                 .font(stops ? .ui(size: 11) : .ui(size: 14, weight: .semibold))
                 .contentTransition(.symbolEffect(.replace))
                 .frame(width: .ui(32), height: .ui(32))
-                .foregroundStyle(stops || model.canSend ? Color.white : Color.secondary)
-                .background(stops || model.canSend ? DeskPalette.accent : DeskPalette.selection, in: Circle())
+                .foregroundStyle(stops || model.canSend ? DeskPalette.primaryActionForeground : Color.secondary)
+                .background(stops || model.canSend ? DeskPalette.primaryAction : DeskPalette.selection, in: Circle())
         }.buttonStyle(RoundControlStyle())
             .keyboardShortcut(stops ? nil : KeyboardShortcut(.return, modifiers: .command))
             .disabled(!stops && !model.canSend).padding(.leading, .ui(6))
@@ -1882,6 +1885,7 @@ struct SettingsView: View {
                         .font(.ui(.caption)).foregroundStyle(.secondary)
                 }
             }
+            AppThemeSettings()
             InterfaceZoomSettings()
             EditorPreferenceSettings()
             DictationSettings()

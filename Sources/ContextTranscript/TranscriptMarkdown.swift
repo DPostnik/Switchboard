@@ -335,9 +335,9 @@ final class TableBox: NSObject {
                 let length = (line as NSString).length
                 let range = NSRange(location: location, length: length)
                 if line.hasPrefix("+"), !line.hasPrefix("+++") {
-                    codeText.addAttributes([.diffLine: "+", .foregroundColor: DeskPalette.ns.accentDeep], range: range)
+                    codeText.addAttributes([.diffLine: "+", .foregroundColor: DeskPalette.ns.diffAddText], range: range)
                 } else if line.hasPrefix("-"), !line.hasPrefix("---") {
-                    codeText.addAttributes([.diffLine: "-", .foregroundColor: DeskPalette.ns.problemInk], range: range)
+                    codeText.addAttributes([.diffLine: "-", .foregroundColor: DeskPalette.ns.diffDelText], range: range)
                 } else if line.hasPrefix("@@") {
                     codeText.addAttribute(.foregroundColor, value: Syntax.keyword, range: range)
                 } else if line.hasPrefix("+++") || line.hasPrefix("---") || line.hasPrefix("diff ") || line.hasPrefix("index ") {
@@ -756,11 +756,11 @@ final class TableBox: NSObject {
         result.addAttributes([.paragraphStyle: style, .blockParagraphStyle: style], range: last)
     }
 
-    /// Earthy syntax colours for the light "sage" code cards.
+    /// Adaptive syntax colours from the active theme.
     enum Syntax {
-        static let keyword = DeskPalette.ns.rgb(0x7A5A9C)
-        static let type = DeskPalette.ns.rgb(0x2F6F8F)
-        static let comment = DeskPalette.ns.rgb(0x9AA192)
+        nonisolated static var keyword: NSColor { DeskPalette.ns.syntaxKeyword }
+        nonisolated static var type: NSColor { DeskPalette.ns.syntaxType }
+        nonisolated static var comment: NSColor { DeskPalette.ns.syntaxComment }
         /// Fonts are immutable; the value is built once.
         nonisolated(unsafe) static let commentFont: NSFont? = {
             let mono = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
@@ -771,14 +771,14 @@ final class TableBox: NSObject {
 
     static func color(_ kind: SyntaxHighlighter.Kind) -> NSColor {
         switch kind {
-        case .keyword: Syntax.keyword
-        case .string: DeskPalette.ns.accent
-        case .comment: Syntax.comment
-        case .number: DeskPalette.ns.problem
-        case .type: Syntax.type
-        case .key: Syntax.type
-        case .variable: DeskPalette.ns.browser
-        case .attribute: DeskPalette.ns.attention
+        case .keyword: DeskPalette.ns.syntaxKeyword
+        case .string: DeskPalette.ns.syntaxString
+        case .comment: DeskPalette.ns.syntaxComment
+        case .number: DeskPalette.ns.syntaxNumber
+        case .type: DeskPalette.ns.syntaxType
+        case .key: DeskPalette.ns.syntaxType
+        case .variable: DeskPalette.ns.syntaxVariable
+        case .attribute: DeskPalette.ns.syntaxAttribute
         }
     }
 

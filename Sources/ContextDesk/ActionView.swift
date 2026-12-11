@@ -52,7 +52,9 @@ struct ActionView: View {
                 }
                 DisclosureGroup(L10n.text("Детали запроса", "Request details")) {
                     ScrollView { Text(action.interaction.details).font(.ui(.caption, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
-                        .frame(maxHeight: 160).padding(.horizontal, 10).padding(.vertical, 6).background(.white.opacity(0.65), in: RoundedRectangle(cornerRadius: 8))
+                        .frame(maxHeight: 160).padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(DeskPalette.surface, in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DeskPalette.border))
                 }.disclosureGroupStyle(PointerDisclosureStyle())
                 if !canAllow { unsupportedMessage }
                 HStack {
@@ -82,7 +84,10 @@ struct ActionView: View {
             }
         }
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-        .textFieldStyle(.roundedBorder).controlSize(.large).padding(16).background(DeskPalette.attentionWash, in: RoundedRectangle(cornerRadius: 14)).disabled(submitting)
+        .textFieldStyle(.roundedBorder).controlSize(.large).padding(16)
+        .background(DeskPalette.attentionWash, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(DeskPalette.attentionBorder))
+        .disabled(submitting)
     }
     private func scrollableBody<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         let stack = VStack(alignment: .leading, spacing: 10) { content() }
@@ -133,7 +138,9 @@ struct ActionView: View {
         if selected, let preview = option.preview {
             ScrollView {
                 Text(preview).font(.ui(.caption, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-            }.frame(maxHeight: 160).padding(8).background(.white.opacity(0.65), in: RoundedRectangle(cornerRadius: 8))
+            }.frame(maxHeight: 160).padding(8)
+                .background(DeskPalette.surface, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DeskPalette.border))
         }
     }
     private func answerButton(_ fields: [AgentInteraction.Field]) -> some View {

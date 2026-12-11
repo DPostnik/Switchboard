@@ -12,7 +12,7 @@ struct CommandPaletteHost: View {
     var body: some View {
         ZStack(alignment: .top) {
             if navigation.paletteShown {
-                Color.black.opacity(0.12)
+                Color.black.opacity(DeskPalette.isDark ? 0.45 : 0.14)
                     .contentShape(Rectangle())
                     .onTapGesture { navigation.paletteShown = false }
                     .accessibilityHidden(true)
@@ -111,10 +111,10 @@ private struct CommandPalette: View {
                 .padding(.horizontal, .ui(16)).padding(.vertical, .ui(8))
         }
         .frame(width: .ui(620))
-        .background(DeskPalette.canvas, in: RoundedRectangle(cornerRadius: 14))
+        .background(DeskPalette.surface, in: RoundedRectangle(cornerRadius: 14))
         .clipShape(RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(DeskPalette.border))
-        .shadow(color: .black.opacity(0.18), radius: 24, y: 10)
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(DeskPalette.borderStrong))
+        .shadow(color: .black.opacity(DeskPalette.isDark ? 0.45 : 0.18), radius: 24, y: 10)
         .background(WindowReader { keys.window = $0 })
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
@@ -160,7 +160,7 @@ private struct CommandPalette: View {
         let (title, color): (String, Color) = switch status {
         case .needsYou: (L10n.text("Ждёт тебя", "Needs you"), DeskPalette.attention)
         case .running: (L10n.text("Работает", "Running"), DeskPalette.muted)
-        case .unread: (L10n.text("Непрочитано", "Unread"), DeskPalette.accent)
+        case .unread: (L10n.text("Непрочитано", "Unread"), DeskPalette.unread)
         }
         HStack(spacing: .ui(4)) {
             Circle().fill(color).frame(width: .ui(7), height: .ui(7))
@@ -257,6 +257,15 @@ private struct CommandPalette: View {
                                      keywords: "usage limits лимиты расход") { navigation.requests.send(.usage) })
         actions.append(PaletteAction(id: "settings", icon: "gearshape", title: L10n.text("Настройки…", "Settings…"),
                                      keywords: "settings preferences настройки", shortcut: "⌘,") { [openSettings] in openSettings() })
+        for theme in AppTheme.allCases {
+            actions.append(PaletteAction(id: "theme-\(theme.rawValue)",
+                                         icon: theme.isDark ? "moon.fill" : "sun.max",
+                                         title: L10n.text("Тема: \(theme.title)", "Theme: \(theme.title)"),
+                                         keywords: "theme appearance color dark light тема оформление светлая тёмная темная \(theme.title)",
+                                         subtitle: AppThemeStore.shared.theme == theme ? L10n.text("Текущая", "Current") : theme.summary) {
+                AppThemeStore.shared.set(theme)
+            })
+        }
         if let project {
             actions.append(PaletteAction(id: "project-settings", icon: "slider.horizontal.3", title: L10n.text("Настройки проекта…", "Project settings…"),
                                          keywords: "project settings permissions roles настройки проекта права роли", subtitle: project.name) {

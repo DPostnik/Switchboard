@@ -135,8 +135,12 @@ struct ContextDeskApp: App {
     init() {
         // Establish the app-scoped language before SwiftUI constructs native menus.
         L10n.language.save()
-        // Keep native controls and TextKit consistent with the white workspace.
-        NSApplication.shared.appearance = NSAppearance(named: .aqua)
+        // Keep native controls and TextKit aligned with the selected theme.
+        let themeStore = AppThemeStore.shared
+        NSApplication.shared.appearance = themeStore.theme.nsAppearance
+        themeStore.onThemeChange = { theme in
+            NSApplication.shared.appearance = theme.nsAppearance
+        }
         _model = State(initialValue: DeskModel())
     }
 
@@ -155,6 +159,8 @@ struct ContextDeskApp: App {
                 Divider()
             }
             CommandGroup(after: .toolbar) {
+                AppThemeMenu()
+                Divider()
                 InterfaceZoomMenu()
                 Divider()
                 ChatFilesMenuItem()
@@ -198,7 +204,7 @@ private struct MainWindowContent: View {
         }
             .buttonStyle(PointerButtonStyle(base: .automatic))
             .modifier(InterfaceZoomed())
-            .preferredColorScheme(.light)
+            .preferredColorScheme(AppThemeStore.shared.theme.colorScheme)
             .environment(\.locale, L10n.locale)
             .frame(minWidth: 900, minHeight: 620)
             .background(MainWindowPlacer())
@@ -239,7 +245,7 @@ private struct SettingsContent: View {
         }.buttonStyle(PointerButtonStyle(base: .automatic))
             .tint(DeskPalette.accent)
             .modifier(InterfaceZoomed())
-            .preferredColorScheme(.light)
+            .preferredColorScheme(AppThemeStore.shared.theme.colorScheme)
             .environment(\.locale, L10n.locale).frame(width: 760).padding(20)
     }
 }

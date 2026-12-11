@@ -125,7 +125,7 @@ struct DictationControl: View {
             Image(systemName: recording ? "mic.fill" : "mic")
                 .font(.ui(size: 14))
                 .frame(width: .ui(32), height: .ui(32))
-                .foregroundStyle(recording ? Color.white : Color.secondary)
+                .foregroundStyle(recording ? DeskPalette.primaryActionForeground : Color.secondary)
                 .background(recording ? DeskPalette.problem : Color.clear, in: Circle())
                 .opacity(waiting ? 0.5 : 1)
         }.buttonStyle(RoundControlStyle())

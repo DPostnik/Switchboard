@@ -1,75 +1,392 @@
 import AppKit
+import ContextCore
 import SwiftUI
 
-/// Shared "sage" surfaces for the light SwiftUI shell and native transcript: green-tinted neutrals,
-/// one moss accent for actions and unread state, amber for "needs you", clay for errors.
-/// AppKit code uses the `ns` variants; SwiftUI uses the `Color` tokens built from them.
+/// Immutable AppKit colour set for one `AppTheme`. Pre-allocated once per theme so repeated reads return the same
+/// `NSColor` object identity (preserving symbol-image cache hits) and switch cleanly when the active theme changes.
+public final class DeskThemeNS: @unchecked Sendable {
+    public let isDark: Bool
+    public let canvas: NSColor
+    public let surface: NSColor
+    public let sidebar: NSColor
+    public let subtle: NSColor
+    public let selection: NSColor
+    public let rowHover: NSColor
+    public let border: NSColor
+    public let borderStrong: NSColor
+    public let stepRule: NSColor
+    public let ink: NSColor
+    public let muted: NSColor
+    public let inkSoft: NSColor
+    public let quoteBar: NSColor
+    public let outgoingBubble: NSColor
+    public let bubbleBorder: NSColor
+    public let code: NSColor
+    public let accent: NSColor
+    public let accentDeep: NSColor
+    public let accentWash: NSColor
+    public let accentRing: NSColor
+    public let primaryAction: NSColor
+    public let primaryActionHover: NSColor
+    public let primaryActionForeground: NSColor
+    public let positive: NSColor
+    public let unread: NSColor
+    public let diffAdd: NSColor
+    public let diffAddText: NSColor
+    public let diffAddWash: NSColor
+    public let diffDel: NSColor
+    public let diffDelText: NSColor
+    public let diffDelWash: NSColor
+    public let attention: NSColor
+    public let attentionWash: NSColor
+    public let attentionBorder: NSColor
+    public let attentionInk: NSColor
+    public let attentionBadgeText: NSColor
+    public let problem: NSColor
+    public let problemWash: NSColor
+    public let problemInk: NSColor
+    public let browser: NSColor
+    public let merged: NSColor
+    public let shadow: NSColor
+    public let syntaxKeyword: NSColor
+    public let syntaxType: NSColor
+    public let syntaxComment: NSColor
+    public let syntaxString: NSColor
+    public let syntaxNumber: NSColor
+    public let syntaxVariable: NSColor
+    public let syntaxAttribute: NSColor
+
+    init(isDark: Bool, canvas: NSColor, surface: NSColor, sidebar: NSColor, subtle: NSColor, selection: NSColor,
+         rowHover: NSColor, border: NSColor, borderStrong: NSColor, stepRule: NSColor, ink: NSColor, muted: NSColor,
+         inkSoft: NSColor, quoteBar: NSColor, outgoingBubble: NSColor, bubbleBorder: NSColor, code: NSColor,
+         accent: NSColor, accentDeep: NSColor, accentWash: NSColor, accentRing: NSColor, primaryAction: NSColor,
+         primaryActionHover: NSColor, primaryActionForeground: NSColor, positive: NSColor, unread: NSColor,
+         diffAdd: NSColor, diffAddText: NSColor, diffAddWash: NSColor, diffDel: NSColor, diffDelText: NSColor,
+         diffDelWash: NSColor, attention: NSColor, attentionWash: NSColor, attentionBorder: NSColor,
+         attentionInk: NSColor, attentionBadgeText: NSColor, problem: NSColor, problemWash: NSColor,
+         problemInk: NSColor, browser: NSColor, merged: NSColor, shadow: NSColor, syntaxKeyword: NSColor,
+         syntaxType: NSColor, syntaxComment: NSColor, syntaxString: NSColor, syntaxNumber: NSColor,
+         syntaxVariable: NSColor, syntaxAttribute: NSColor) {
+        self.isDark = isDark; self.canvas = canvas; self.surface = surface; self.sidebar = sidebar
+        self.subtle = subtle; self.selection = selection; self.rowHover = rowHover; self.border = border
+        self.borderStrong = borderStrong; self.stepRule = stepRule; self.ink = ink; self.muted = muted
+        self.inkSoft = inkSoft; self.quoteBar = quoteBar; self.outgoingBubble = outgoingBubble
+        self.bubbleBorder = bubbleBorder; self.code = code; self.accent = accent; self.accentDeep = accentDeep
+        self.accentWash = accentWash; self.accentRing = accentRing; self.primaryAction = primaryAction
+        self.primaryActionHover = primaryActionHover; self.primaryActionForeground = primaryActionForeground
+        self.positive = positive; self.unread = unread; self.diffAdd = diffAdd; self.diffAddText = diffAddText
+        self.diffAddWash = diffAddWash; self.diffDel = diffDel; self.diffDelText = diffDelText
+        self.diffDelWash = diffDelWash; self.attention = attention; self.attentionWash = attentionWash
+        self.attentionBorder = attentionBorder; self.attentionInk = attentionInk
+        self.attentionBadgeText = attentionBadgeText; self.problem = problem; self.problemWash = problemWash
+        self.problemInk = problemInk; self.browser = browser; self.merged = merged; self.shadow = shadow
+        self.syntaxKeyword = syntaxKeyword; self.syntaxType = syntaxType; self.syntaxComment = syntaxComment
+        self.syntaxString = syntaxString; self.syntaxNumber = syntaxNumber; self.syntaxVariable = syntaxVariable
+        self.syntaxAttribute = syntaxAttribute
+    }
+
+    static func rgb(_ hex: UInt32, alpha: CGFloat = 1) -> NSColor {
+        NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
+                blue: CGFloat(hex & 0xFF) / 255, alpha: alpha)
+    }
+
+    static let swissZinc = DeskThemeNS(
+        isDark: false,
+        canvas: rgb(0xFCFCFD),
+        surface: rgb(0xFFFFFF),
+        sidebar: rgb(0xF4F4F6),
+        subtle: rgb(0xEAEAEF),
+        selection: rgb(0xE2E2E8),
+        rowHover: rgb(0xEAEAEF),
+        border: rgb(0xE4E4E8),
+        borderStrong: rgb(0xD4D4DC),
+        stepRule: rgb(0xDCDCE3),
+        ink: rgb(0x18181B),
+        muted: rgb(0x71717A),
+        inkSoft: rgb(0x52525B),
+        quoteBar: rgb(0xC7C7D1),
+        outgoingBubble: rgb(0xEFEFF3),
+        bubbleBorder: rgb(0x18181B, alpha: 0.05),
+        code: rgb(0xF3F3F6),
+        accent: rgb(0x27272A),
+        accentDeep: rgb(0x2563EB),
+        accentWash: rgb(0xEEF3FE),
+        accentRing: rgb(0x18181B, alpha: 0.28),
+        primaryAction: rgb(0x18181B),
+        primaryActionHover: rgb(0x323238),
+        primaryActionForeground: rgb(0xFFFFFF),
+        positive: rgb(0x16A34A),
+        unread: rgb(0x16A34A),
+        diffAdd: rgb(0x16A34A),
+        diffAddText: rgb(0x15803D),
+        diffAddWash: rgb(0x16A34A, alpha: 0.12),
+        diffDel: rgb(0xDC2626),
+        diffDelText: rgb(0xB91C1C),
+        diffDelWash: rgb(0xDC2626, alpha: 0.11),
+        attention: rgb(0xD97706),
+        attentionWash: rgb(0xD97706, alpha: 0.10),
+        attentionBorder: rgb(0xD97706, alpha: 0.22),
+        attentionInk: rgb(0x78350F),
+        attentionBadgeText: rgb(0xFFFFFF),
+        problem: rgb(0xDC2626),
+        problemWash: rgb(0xFEECEB),
+        problemInk: rgb(0x991B1B),
+        browser: rgb(0x0D7490),
+        merged: rgb(0x7A5C99),
+        shadow: rgb(0x18181B, alpha: 0.07),
+        syntaxKeyword: rgb(0x6D28D9),
+        syntaxType: rgb(0x0369A1),
+        syntaxComment: rgb(0x71717A),
+        syntaxString: rgb(0x15803D),
+        syntaxNumber: rgb(0xC2410C),
+        syntaxVariable: rgb(0x0F766E),
+        syntaxAttribute: rgb(0xB45309)
+    )
+
+    static let nordicMist = DeskThemeNS(
+        isDark: false,
+        canvas: rgb(0xFCFDFF),
+        surface: rgb(0xFFFFFF),
+        sidebar: rgb(0xF1F4F9),
+        subtle: rgb(0xE7ECF4),
+        selection: rgb(0xDCE4F2),
+        rowHover: rgb(0xE6ECF5),
+        border: rgb(0xDFE5F0),
+        borderStrong: rgb(0xCFD8E8),
+        stepRule: rgb(0xD6DFEE),
+        ink: rgb(0x141926),
+        muted: rgb(0x748099),
+        inkSoft: rgb(0x4A556B),
+        quoteBar: rgb(0xBCC8DF),
+        outgoingBubble: rgb(0xECF1FA),
+        bubbleBorder: rgb(0x4358D6, alpha: 0.08),
+        code: rgb(0xF1F4FA),
+        accent: rgb(0x4358D6),
+        accentDeep: rgb(0x3547B5),
+        accentWash: rgb(0xEEF1FC),
+        accentRing: rgb(0x4358D6, alpha: 0.36),
+        primaryAction: rgb(0x4358D6),
+        primaryActionHover: rgb(0x3547B5),
+        primaryActionForeground: rgb(0xFFFFFF),
+        positive: rgb(0x15803D),
+        unread: rgb(0x4358D6),
+        diffAdd: rgb(0x15803D),
+        diffAddText: rgb(0x166534),
+        diffAddWash: rgb(0x15803D, alpha: 0.12),
+        diffDel: rgb(0xDC2626),
+        diffDelText: rgb(0xB91C1C),
+        diffDelWash: rgb(0xDC2626, alpha: 0.11),
+        attention: rgb(0xCA8A04),
+        attentionWash: rgb(0xCA8A04, alpha: 0.10),
+        attentionBorder: rgb(0xCA8A04, alpha: 0.22),
+        attentionInk: rgb(0x714908),
+        attentionBadgeText: rgb(0xFFFFFF),
+        problem: rgb(0xDC2626),
+        problemWash: rgb(0xFEECEB),
+        problemInk: rgb(0x991B1B),
+        browser: rgb(0x0E7490),
+        merged: rgb(0x7A5C99),
+        shadow: rgb(0x141926, alpha: 0.07),
+        syntaxKeyword: rgb(0x6D48A8),
+        syntaxType: rgb(0x2563A6),
+        syntaxComment: rgb(0x748099),
+        syntaxString: rgb(0x15803D),
+        syntaxNumber: rgb(0xC2410C),
+        syntaxVariable: rgb(0x0F766E),
+        syntaxAttribute: rgb(0xB45309)
+    )
+
+    static let midnightSlate = DeskThemeNS(
+        isDark: true,
+        canvas: rgb(0x0D0F14),
+        surface: rgb(0x161B26),
+        sidebar: rgb(0x12151D),
+        subtle: rgb(0x181D29),
+        selection: rgb(0x222A3D),
+        rowHover: rgb(0x1A202E),
+        border: rgb(0xB8C7FF, alpha: 0.10),
+        borderStrong: rgb(0xB8C7FF, alpha: 0.16),
+        stepRule: rgb(0xB8C7FF, alpha: 0.08),
+        ink: rgb(0xEDF0F7),
+        muted: rgb(0x828DA6),
+        inkSoft: rgb(0xADB6CC),
+        quoteBar: rgb(0x465475),
+        outgoingBubble: rgb(0x1A202E),
+        bubbleBorder: rgb(0xB8C7FF, alpha: 0.11),
+        code: rgb(0x141822),
+        accent: rgb(0x7A86F5),
+        accentDeep: rgb(0xB4BEFF),
+        accentWash: rgb(0x5E6AD2, alpha: 0.18),
+        accentRing: rgb(0x7A86F5, alpha: 0.45),
+        primaryAction: rgb(0x5E6AD2),
+        primaryActionHover: rgb(0x6F7BE0),
+        primaryActionForeground: rgb(0xFFFFFF),
+        positive: rgb(0x4ADE80),
+        unread: rgb(0x7A86F5),
+        diffAdd: rgb(0x4ADE80),
+        diffAddText: rgb(0x86EFAC),
+        diffAddWash: rgb(0x4ADE80, alpha: 0.14),
+        diffDel: rgb(0xF87171),
+        diffDelText: rgb(0xFCA5A5),
+        diffDelWash: rgb(0xF87171, alpha: 0.14),
+        attention: rgb(0xEAB308),
+        attentionWash: rgb(0xEAB308, alpha: 0.10),
+        attentionBorder: rgb(0xEAB308, alpha: 0.22),
+        attentionInk: rgb(0xFDE047),
+        attentionBadgeText: rgb(0x12151D),
+        problem: rgb(0xF87171),
+        problemWash: rgb(0xF87171, alpha: 0.14),
+        problemInk: rgb(0xFCA5A5),
+        browser: rgb(0x38BDF8),
+        merged: rgb(0xC084FC),
+        shadow: rgb(0x000000, alpha: 0.42),
+        syntaxKeyword: rgb(0xC4B5FD),
+        syntaxType: rgb(0x7DD3FC),
+        syntaxComment: rgb(0x78839C),
+        syntaxString: rgb(0x86EFAC),
+        syntaxNumber: rgb(0xFCA5A5),
+        syntaxVariable: rgb(0x5EEAD4),
+        syntaxAttribute: rgb(0xFDE047)
+    )
+
+    public static func palette(for theme: AppTheme) -> DeskThemeNS {
+        switch theme {
+        case .swissZinc: swissZinc
+        case .nordicMist: nordicMist
+        case .midnightSlate: midnightSlate
+        }
+    }
+}
+
+/// Shared semantic colour tokens for the SwiftUI shell and native AppKit transcript.
+/// SwiftUI tokens read `AppThemeStore.shared.theme`, so Observation redraws views automatically when the theme changes.
+/// AppKit code uses the `ns` variants, which read the synchronized theme snapshot without requiring MainActor isolation.
 public enum DeskPalette {
+    @MainActor private static var current: DeskThemeNS { DeskThemeNS.palette(for: AppThemeStore.shared.theme) }
+
+    @MainActor public static var isDark: Bool { current.isDark }
+
     // Surfaces
-    public static let canvas = Color(nsColor: ns.canvas)
-    public static let sidebar = Color(nsColor: ns.sidebar)
-    public static let subtle = Color(nsColor: ns.subtle)
-    public static let selection = Color(nsColor: ns.selection)
+    @MainActor public static var canvas: Color { Color(nsColor: current.canvas) }
+    /// Elevated card surface (composer, popovers, changes cards, detail insets).
+    @MainActor public static var surface: Color { Color(nsColor: current.surface) }
+    @MainActor public static var sidebar: Color { Color(nsColor: current.sidebar) }
+    @MainActor public static var subtle: Color { Color(nsColor: current.subtle) }
+    @MainActor public static var selection: Color { Color(nsColor: current.selection) }
     /// Sidebar row under the pointer or with its context menu open: visible on `sidebar`, lighter than `selection`.
-    public static let rowHover = Color(nsColor: ns.rowHover)
-    public static let border = Color(nsColor: ns.border)
+    @MainActor public static var rowHover: Color { Color(nsColor: current.rowHover) }
+    @MainActor public static var border: Color { Color(nsColor: current.border) }
+    /// Stronger hairline for raised interactive cards such as the composer.
+    @MainActor public static var borderStrong: Color { Color(nsColor: current.borderStrong) }
     /// Focus ring of text fields and the composer.
-    public static let focusBorder = Color(nsColor: ns.accentRing)
-    public static let ink = Color(nsColor: ns.ink)
+    @MainActor public static var focusBorder: Color { Color(nsColor: current.accentRing) }
+    @MainActor public static var ink: Color { Color(nsColor: current.ink) }
     /// Secondary text: captions, metadata, disclosure labels.
-    public static let muted = Color(nsColor: ns.muted)
+    @MainActor public static var muted: Color { Color(nsColor: current.muted) }
     /// Quieter body text: tool output, quotes.
-    public static let inkSoft = Color(nsColor: ns.inkSoft)
-    public static let outgoingBubble = ns.outgoingBubble
+    @MainActor public static var inkSoft: Color { Color(nsColor: current.inkSoft) }
+    @MainActor public static var outgoingBubble: NSColor { current.outgoingBubble }
 
     // Roles
-    public static let accent = Color(nsColor: ns.accent)
-    /// Accent text and icons on `accentWash` or light surfaces.
-    public static let accentDeep = Color(nsColor: ns.accentDeep)
-    public static let accentWash = Color(nsColor: ns.accentWash)
-    public static let attention = Color(nsColor: ns.attention)
-    public static let attentionWash = Color(nsColor: ns.attentionWash)
-    /// Dark text on `attentionWash`.
-    public static let attentionInk = Color(nsColor: ns.attentionInk)
-    public static let problem = Color(nsColor: ns.problem)
-    public static let problemWash = Color(nsColor: ns.problemWash)
-    public static let problemInk = Color(nsColor: ns.problemInk)
-    public static let browser = Color(nsColor: ns.browser)
+    @MainActor public static var accent: Color { Color(nsColor: current.accent) }
+    /// High-contrast accent text and icons on `canvas` or `accentWash`.
+    @MainActor public static var accentDeep: Color { Color(nsColor: current.accentDeep) }
+    @MainActor public static var accentWash: Color { Color(nsColor: current.accentWash) }
+    /// Primary filled buttons and composer send control.
+    @MainActor public static var primaryAction: Color { Color(nsColor: current.primaryAction) }
+    @MainActor public static var primaryActionHover: Color { Color(nsColor: current.primaryActionHover) }
+    @MainActor public static var primaryActionForeground: Color { Color(nsColor: current.primaryActionForeground) }
+    /// Online status, passing checks, positive indicators.
+    @MainActor public static var positive: Color { Color(nsColor: current.positive) }
+    /// Unread response indicator in the sidebar and command palette.
+    @MainActor public static var unread: Color { Color(nsColor: current.unread) }
+    @MainActor public static var diffAdd: Color { Color(nsColor: current.diffAdd) }
+    @MainActor public static var diffAddText: Color { Color(nsColor: current.diffAddText) }
+    @MainActor public static var diffAddWash: Color { Color(nsColor: current.diffAddWash) }
+    @MainActor public static var diffDel: Color { Color(nsColor: current.diffDel) }
+    @MainActor public static var diffDelText: Color { Color(nsColor: current.diffDelText) }
+    @MainActor public static var diffDelWash: Color { Color(nsColor: current.diffDelWash) }
+    @MainActor public static var attention: Color { Color(nsColor: current.attention) }
+    @MainActor public static var attentionWash: Color { Color(nsColor: current.attentionWash) }
+    @MainActor public static var attentionBorder: Color { Color(nsColor: current.attentionBorder) }
+    /// High-contrast text on `attentionWash`.
+    @MainActor public static var attentionInk: Color { Color(nsColor: current.attentionInk) }
+    /// Count text inside solid `attention` badges.
+    @MainActor public static var attentionBadgeText: Color { Color(nsColor: current.attentionBadgeText) }
+    @MainActor public static var problem: Color { Color(nsColor: current.problem) }
+    @MainActor public static var problemWash: Color { Color(nsColor: current.problemWash) }
+    @MainActor public static var problemInk: Color { Color(nsColor: current.problemInk) }
+    @MainActor public static var browser: Color { Color(nsColor: current.browser) }
+    @MainActor public static var merged: Color { Color(nsColor: current.merged) }
 
     /// Soft shadow under raised surfaces (composer, floating buttons).
-    public static let shadow = Color(nsColor: ns.shadow)
+    @MainActor public static var shadow: Color { Color(nsColor: current.shadow) }
 
     public enum ns {
-        public static let canvas = rgb(0xFAFAF7)
-        public static let sidebar = rgb(0xEEF0E9)
-        public static let subtle = rgb(0xE8EBE3)
-        public static let selection = rgb(0xDFE5D8)
-        public static let rowHover = rgb(0xE6EADF)
-        public static let border = rgb(0xE0E3DA)
-        public static let ink = rgb(0x252923)
-        public static let muted = rgb(0x7F877A)
-        public static let inkSoft = rgb(0x4F574B)
+        private static var current: DeskThemeNS { DeskThemeNS.palette(for: AppThemeStore.current) }
+
+        public static var isDark: Bool { current.isDark }
+        public static var canvas: NSColor { current.canvas }
+        public static var surface: NSColor { current.surface }
+        public static var sidebar: NSColor { current.sidebar }
+        public static var subtle: NSColor { current.subtle }
+        public static var selection: NSColor { current.selection }
+        public static var rowHover: NSColor { current.rowHover }
+        public static var border: NSColor { current.border }
+        public static var borderStrong: NSColor { current.borderStrong }
+        public static var stepRule: NSColor { current.stepRule }
+        public static var ink: NSColor { current.ink }
+        public static var muted: NSColor { current.muted }
+        public static var inkSoft: NSColor { current.inkSoft }
         /// Left bar of quotes.
-        public static let quoteBar = rgb(0xC9D3BF)
-        public static let outgoingBubble = rgb(0xE6ECDF)
+        public static var quoteBar: NSColor { current.quoteBar }
+        public static var outgoingBubble: NSColor { current.outgoingBubble }
+        public static var bubbleBorder: NSColor { current.bubbleBorder }
         /// Code blocks and inline code.
-        public static let code = rgb(0xF0F2EB)
-        public static let accent = rgb(0x5C7A4F)
-        public static let accentDeep = rgb(0x4A6640)
-        public static let accentWash = rgb(0xE3EAD9)
-        public static let accentRing = rgb(0x5C7A4F, alpha: 0.4)
-        public static let attention = rgb(0xB7832F)
-        public static let attentionWash = rgb(0xF6EFDF)
-        public static let attentionInk = rgb(0x5C4519)
-        public static let problem = rgb(0xB4553A)
-        public static let problemWash = rgb(0xF6E6DF)
-        public static let problemInk = rgb(0x6D2F1F)
-        public static let browser = rgb(0x3F7F7A)
-        public static let shadow = rgb(0x28371F, alpha: 0.09)
+        public static var code: NSColor { current.code }
+        public static var accent: NSColor { current.accent }
+        public static var accentDeep: NSColor { current.accentDeep }
+        public static var accentWash: NSColor { current.accentWash }
+        public static var accentRing: NSColor { current.accentRing }
+        public static var positive: NSColor { current.positive }
+        public static var diffAdd: NSColor { current.diffAdd }
+        public static var diffAddText: NSColor { current.diffAddText }
+        public static var diffAddWash: NSColor { current.diffAddWash }
+        public static var diffDel: NSColor { current.diffDel }
+        public static var diffDelText: NSColor { current.diffDelText }
+        public static var diffDelWash: NSColor { current.diffDelWash }
+        public static var attention: NSColor { current.attention }
+        public static var attentionWash: NSColor { current.attentionWash }
+        public static var attentionInk: NSColor { current.attentionInk }
+        public static var problem: NSColor { current.problem }
+        public static var problemWash: NSColor { current.problemWash }
+        public static var problemInk: NSColor { current.problemInk }
+        public static var browser: NSColor { current.browser }
+        public static var shadow: NSColor { current.shadow }
+        public static var syntaxKeyword: NSColor { current.syntaxKeyword }
+        public static var syntaxType: NSColor { current.syntaxType }
+        public static var syntaxComment: NSColor { current.syntaxComment }
+        public static var syntaxString: NSColor { current.syntaxString }
+        public static var syntaxNumber: NSColor { current.syntaxNumber }
+        public static var syntaxVariable: NSColor { current.syntaxVariable }
+        public static var syntaxAttribute: NSColor { current.syntaxAttribute }
 
         static func rgb(_ hex: UInt32, alpha: CGFloat = 1) -> NSColor {
-            NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
-                    blue: CGFloat(hex & 0xFF) / 255, alpha: alpha)
+            DeskThemeNS.rgb(hex, alpha: alpha)
         }
+    }
+}
+
+public extension AppTheme {
+    /// SwiftUI colour scheme matching this theme.
+    var colorScheme: ColorScheme { isDark ? .dark : .light }
+
+    /// AppKit appearance matching this theme.
+    var nsAppearance: NSAppearance? { NSAppearance(named: isDark ? .darkAqua : .aqua) }
+
+    /// Three representative swatches (canvas, sidebar, primary action) for theme pickers.
+    var previewSwatches: [Color] {
+        let p = DeskThemeNS.palette(for: self)
+        return [Color(nsColor: p.canvas), Color(nsColor: p.sidebar), Color(nsColor: p.primaryAction)]
     }
 }

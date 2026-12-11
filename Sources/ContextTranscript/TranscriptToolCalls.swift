@@ -178,8 +178,8 @@ extension TranscriptScrollView {
                 } else { paragraph = diffStyle }
                 let sign: String?, mark: String, color: NSColor
                 switch entry.sign {
-                case .added: sign = "+"; mark = "+ "; color = DeskPalette.ns.accentDeep
-                case .removed: sign = "-"; mark = "- "; color = DeskPalette.ns.problemInk
+                case .added: sign = "+"; mark = "+ "; color = DeskPalette.ns.diffAddText
+                case .removed: sign = "-"; mark = "- "; color = DeskPalette.ns.diffDelText
                 case .context: sign = nil; mark = "  "; color = DeskPalette.ns.inkSoft
                 }
                 var attributes: [NSAttributedString.Key: Any] = [.font: Self.outputFont, .foregroundColor: color, .paragraphStyle: paragraph]

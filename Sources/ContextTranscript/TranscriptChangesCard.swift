@@ -61,10 +61,10 @@ extension NSAttributedString.Key {
             result.append(line)
         }
         func numbers(_ added: Int?, _ removed: Int?, into line: NSMutableAttributedString) {
-            if let added { line.append(NSAttributedString(string: "+\(added)", attributes: [.font: counts, .foregroundColor: DeskPalette.ns.accent])) }
+            if let added { line.append(NSAttributedString(string: "+\(added)", attributes: [.font: counts, .foregroundColor: DeskPalette.ns.diffAdd])) }
             if let removed {
                 line.append(NSAttributedString(string: (added == nil ? "" : " ") + "−\(removed)",
-                                               attributes: [.font: counts, .foregroundColor: DeskPalette.ns.problem]))
+                                               attributes: [.font: counts, .foregroundColor: DeskPalette.ns.diffDel]))
             }
         }
         guard let list = changes.list, !list.isEmpty else {
@@ -182,24 +182,25 @@ extension NSAttributedString.Key {
         return attachment
     }
 
-    /// A created file's type as a small rounded badge ("MD", "SWIFT"), as attachments show it.
+    /// A created file's type as a small rounded badge ("MD", "SWIFT"), cached per active theme.
     private static var badges: [String: NSImage] = [:]
     private static func badge(_ pathExtension: String) -> NSTextAttachment {
         let label = String((pathExtension.isEmpty ? "FILE" : pathExtension.uppercased()).prefix(4))
+        let cacheKey = "\(AppThemeStore.current.rawValue):\(label)"
         let image: NSImage
-        if let cached = badges[label] { image = cached } else {
+        if let cached = badges[cacheKey] { image = cached } else {
             let font = NSFont.systemFont(ofSize: 7.5, weight: .semibold)
             let text = NSAttributedString(string: label, attributes: [.font: font, .foregroundColor: DeskPalette.ns.inkSoft])
             let size = NSSize(width: max(22, ceil(text.size().width) + 10), height: 16)
             image = NSImage(size: size, flipped: false) { rect in
                 let shape = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 8, yRadius: 8)
-                DeskPalette.ns.canvas.setFill(); shape.fill()
+                DeskPalette.ns.surface.setFill(); shape.fill()
                 DeskPalette.ns.border.setStroke(); shape.lineWidth = 1; shape.stroke()
                 let textSize = text.size()
                 text.draw(at: NSPoint(x: (rect.width - textSize.width) / 2, y: (rect.height - textSize.height) / 2 + 0.5))
                 return true
             }
-            badges[label] = image
+            badges[cacheKey] = image
         }
         let attachment = NSTextAttachment()
         attachment.image = image

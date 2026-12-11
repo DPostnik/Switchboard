@@ -70,8 +70,15 @@ extension TranscriptScrollView {
 
     // MARK: Thinking row
 
-    static let thinkingIcon = NSImage(systemSymbolName: "brain", accessibilityDescription: nil)?
-        .withSymbolConfiguration(.init(pointSize: 11, weight: .regular).applying(.init(paletteColors: [DeskPalette.ns.muted])))
+    private static var thinkingIcons: [AppTheme: NSImage] = [:]
+    static var thinkingIcon: NSImage? {
+        let theme = AppThemeStore.current
+        if let cached = thinkingIcons[theme] { return cached }
+        let image = NSImage(systemSymbolName: "brain", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .regular).applying(.init(paletteColors: [DeskPalette.ns.muted])))
+        if let image { thinkingIcons[theme] = image }
+        return image
+    }
 
     func renderThinking(_ item: TranscriptItem, into result: NSMutableAttributedString) {
         let open = expandedDetails.contains(Self.detailKey("thinking", item.id))

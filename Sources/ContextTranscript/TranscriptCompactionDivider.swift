@@ -10,8 +10,8 @@ extension NSAttributedString.Key {
 /// "Context compacted: 120k → 30k · automatic", and the exact numbers in its tooltip.
 enum TranscriptCompactionDivider {
     static let gap: CGFloat = 12
-    static let rule = DeskPalette.ns.muted.withAlphaComponent(0.35)
-    static let activeRule = DeskPalette.ns.accent.withAlphaComponent(0.45)
+    static var rule: NSColor { DeskPalette.ns.muted.withAlphaComponent(0.35) }
+    static var activeRule: NSColor { DeskPalette.ns.accent.withAlphaComponent(0.45) }
 
     /// The caption for the item's state: a running or unconfirmed compaction keeps its status text.
     static func caption(_ item: TranscriptItem) -> String {

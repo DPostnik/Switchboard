@@ -5,9 +5,14 @@ import SwiftUI
 
 /// Fixed-size native animation: no per-frame SwiftUI state or layout changes.
 public struct ChatLoadingIndicator: NSViewRepresentable {
+    let theme = AppThemeStore.shared.theme
     public init() {}
     public func makeNSView(context: Context) -> WorkingIndicatorView { WorkingIndicatorView() }
-    public func updateNSView(_ view: WorkingIndicatorView, context: Context) { view.refreshAnimation() }
+    public func updateNSView(_ view: WorkingIndicatorView, context: Context) {
+        _ = theme
+        view.updateColor()
+        view.refreshAnimation()
+    }
     public func sizeThatFits(_ proposal: ProposedViewSize, nsView: WorkingIndicatorView, context: Context) -> CGSize? {
         CGSize(width: 20, height: 20)
     }
@@ -44,7 +49,7 @@ public struct ChatLoadingIndicator: NSViewRepresentable {
     public override func viewDidUnhide() { super.viewDidUnhide(); refreshAnimation() }
     public override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); updateColor() }
 
-    private func updateColor() {
+    func updateColor() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             CATransaction.begin(); CATransaction.setDisableActions(true)
             dot.backgroundColor = DeskPalette.ns.muted.cgColor

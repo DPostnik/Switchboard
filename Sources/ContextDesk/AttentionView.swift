@@ -219,7 +219,7 @@ private struct AttentionRowStyle: ButtonStyle {
     }
 }
 
-enum AttentionPalette {
-    static let accent = DeskPalette.attention
-    static let problem = DeskPalette.problem
+@MainActor enum AttentionPalette {
+    static var accent: Color { DeskPalette.attention }
+    static var problem: Color { DeskPalette.problem }
 }

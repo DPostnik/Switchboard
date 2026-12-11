@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import ContextCore
+import ContextTranscript
 
 /// The ACP agent catalog for Settings: the cached registry, install records and one install, update or removal per
 /// agent at a time. Network only on an explicit refresh, an install, or the update check when Settings opens (at most
@@ -176,7 +177,7 @@ struct AgentCatalogInstallRows: View {
             }
         } else if let message = catalog.messages[link.id] {
             Label(message.text, systemImage: message.isError ? "exclamationmark.triangle" : "checkmark.circle")
-                .font(.ui(.caption)).foregroundStyle(message.isError ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary)).textSelection(.enabled)
+                .font(.ui(.caption)).foregroundStyle(message.isError ? AnyShapeStyle(DeskPalette.problem) : AnyShapeStyle(.secondary)).textSelection(.enabled)
         }
     }
 }
@@ -227,8 +228,8 @@ struct AgentCatalogSection: View {
                 Spacer()
                 if let record = catalog.records[entry.id] {
                     Text(L10n.text("Установлен \(record.version)", "Installed \(record.version)"))
-                        .font(.ui(.caption)).padding(.horizontal, 6).padding(.vertical, 1)
-                        .background(Capsule().fill(Color.accentColor.opacity(0.15)))
+                        .font(.ui(.caption)).foregroundStyle(DeskPalette.accentDeep).padding(.horizontal, 6).padding(.vertical, 1)
+                        .background(Capsule().fill(DeskPalette.accentWash))
                 } else if linkedIDs.contains(entry.id) {
                     Text(L10n.text("Ставится в разделе аккаунта", "Install in its account section")).font(.ui(.caption)).foregroundStyle(.secondary)
                 } else if entry.installable == nil {

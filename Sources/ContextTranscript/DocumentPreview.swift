@@ -447,6 +447,7 @@ public struct DocumentPreviewView: View {
 struct PDFDocumentPreview: NSViewRepresentable {
     let url: URL
     let revision: Int
+    let theme = AppThemeStore.shared.theme
 
     func makeNSView(context: Context) -> PDFView {
         let view = PDFView()
@@ -459,6 +460,8 @@ struct PDFDocumentPreview: NSViewRepresentable {
     }
 
     func updateNSView(_ view: PDFView, context: Context) {
+        _ = theme
+        view.backgroundColor = DeskPalette.ns.canvas
         guard context.coordinator.state?.0 != url || context.coordinator.state?.1 != revision else { return }
         // The same file rewritten keeps the reader on its page.
         let page = context.coordinator.state?.0 == url ? view.currentPage.flatMap { view.document?.index(for: $0) } : nil
@@ -482,6 +485,7 @@ struct DocumentTextView: NSViewRepresentable {
     let onOpenFile: (URL, Int?) -> Void
     var onQuote: ((String, ClosedRange<Int>?) -> Void)?
     let zoom = InterfaceZoom.shared.scale
+    let theme = AppThemeStore.shared.theme
 
     func makeNSView(context: Context) -> TranscriptScrollView {
         let view = TranscriptScrollView(positions: model.readingPositions)
@@ -495,10 +499,12 @@ struct DocumentTextView: NSViewRepresentable {
         view.onOpenFile = onOpenFile
         view.onQuoteSelection = onQuote
         view.zoom = zoom
+        let themeChanged = view.theme != theme
+        view.theme = theme
         view.documentURL = model.url
         model.documentView = view
         let coordinator = context.coordinator
-        if coordinator.chunks != model.chunks {
+        if coordinator.chunks != model.chunks || themeChanged {
             coordinator.chunks = model.chunks
             coordinator.feeding?.cancel()
             let items = Self.items(model.chunks)

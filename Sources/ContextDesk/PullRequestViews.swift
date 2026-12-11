@@ -4,13 +4,12 @@ import ContextCore
 import ContextTranscript
 
 /// Colours and glyphs for the PR badge.
-enum PullRequestStyle {
-    /// A muted purple that sits with the sage palette, for merged PRs.
-    static let merged = Color(red: 0x7A / 255, green: 0x5C / 255, blue: 0x99 / 255)
+@MainActor enum PullRequestStyle {
+    static var merged: Color { DeskPalette.merged }
 
     static func tint(_ state: PullRequestStatus.State) -> Color {
         switch state {
-        case .open: DeskPalette.accent
+        case .open: DeskPalette.positive
         case .draft: .secondary
         case .merged: merged
         case .closed: DeskPalette.problem
@@ -22,7 +21,7 @@ enum PullRequestStyle {
         guard status.isOpen else { return nil }
         switch status.checksSummary {
         case .none: return nil
-        case .passing: return ("✓", DeskPalette.accent)
+        case .passing: return ("✓", DeskPalette.positive)
         case .failing: return ("✗", DeskPalette.problem)
         case .pending: return ("•", DeskPalette.attention)
         }

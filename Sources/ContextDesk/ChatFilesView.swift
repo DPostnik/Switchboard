@@ -246,8 +246,8 @@ private struct ChatFilesTile: View {
                     let added = files.changed.compactMap(\.added).reduce(0, +), removed = files.changed.compactMap(\.removed).reduce(0, +)
                     HStack(spacing: 4) {
                         Text(L10n.text("изменено \(files.changed.count)", "\(files.changed.count) changed")).foregroundStyle(DeskPalette.ink)
-                        Text("+\(added)").foregroundStyle(DeskPalette.accent).monospacedDigit()
-                        Text("−\(removed)").foregroundStyle(DeskPalette.problem).monospacedDigit()
+                        Text("+\(added)").foregroundStyle(DeskPalette.diffAdd).monospacedDigit()
+                        Text("−\(removed)").foregroundStyle(DeskPalette.diffDel).monospacedDigit()
                     }
                 }
                 if !files.changed.isEmpty, !files.files.isEmpty { Text("·").foregroundStyle(DeskPalette.muted) }
@@ -390,8 +390,8 @@ struct ChatFilesSidebar: View {
                        struck: file.status == .deleted, help: files.displayPath(file.absolutePath)) {
                 if let added = file.added, let removed = file.removed {
                     HStack(spacing: 4) {
-                        if file.status != .deleted { Text("+\(added)").foregroundStyle(DeskPalette.accent) }
-                        if file.status != .added { Text("−\(removed)").foregroundStyle(DeskPalette.problem) }
+                        if file.status != .deleted { Text("+\(added)").foregroundStyle(DeskPalette.diffAdd) }
+                        if file.status != .added { Text("−\(removed)").foregroundStyle(DeskPalette.diffDel) }
                     }
                     .font(.system(size: 11).monospacedDigit())
                 } else {
@@ -639,8 +639,6 @@ struct FileTypeBadge: View {
     private func present(_ view: ChatChangesView, title: String?) {
         let content = view
             .buttonStyle(PointerButtonStyle(base: .automatic))
-            .tint(DeskPalette.accent)
-            .preferredColorScheme(.light)
             .environment(\.locale, L10n.locale)
         let window = EscapeClosingWindow(contentRect: NSRect(x: 0, y: 0, width: 1040, height: 680),
                               styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
@@ -695,6 +693,8 @@ private struct ChatChangesView: View {
             .frame(minWidth: 360, maxWidth: .infinity)
         }
         .background(DeskPalette.canvas)
+        .tint(DeskPalette.accent)
+        .preferredColorScheme(AppThemeStore.shared.theme.colorScheme)
     }
 
     private func step(_ delta: Int, _ proxy: ScrollViewProxy) -> KeyPress.Result {
@@ -733,8 +733,8 @@ private struct ChatChangesRow: View {
                 Text(L10n.text("ходов: \(file.turns.count)", "\(file.turns.count) turns")).font(.system(size: 10.5)).foregroundStyle(DeskPalette.muted)
             }
             if let added = file.added, let removed = file.removed {
-                Text("+\(added)").font(.system(size: 11).monospacedDigit()).foregroundStyle(DeskPalette.accentDeep)
-                Text("−\(removed)").font(.system(size: 11).monospacedDigit()).foregroundStyle(DeskPalette.problem)
+                Text("+\(added)").font(.system(size: 11).monospacedDigit()).foregroundStyle(DeskPalette.diffAddText)
+                Text("−\(removed)").font(.system(size: 11).monospacedDigit()).foregroundStyle(DeskPalette.diffDel)
             } else {
                 Text(L10n.text("двоичный", "binary")).font(.system(size: 11)).foregroundStyle(DeskPalette.muted)
             }
@@ -784,7 +784,7 @@ private struct ChatChangeDiffView: View {
                     }
                 }
             }
-            .background(Color(nsColor: .textBackgroundColor))
+            .background(DeskPalette.canvas)
         }
     }
 
@@ -796,8 +796,8 @@ private struct ChatChangeDiffView: View {
                 Text(L10n.text("из ", "from ") + old).font(.system(size: 11)).foregroundStyle(DeskPalette.muted).lineLimit(1).truncationMode(.middle)
             }
             if !change.isBinary {
-                Text("+\(change.added ?? 0)").font(.system(size: 11).monospacedDigit()).foregroundStyle(DeskPalette.accentDeep)
-                Text("−\(change.removed ?? 0)").font(.system(size: 11).monospacedDigit()).foregroundStyle(DeskPalette.problem)
+                Text("+\(change.added ?? 0)").font(.system(size: 11).monospacedDigit()).foregroundStyle(DeskPalette.diffAddText)
+                Text("−\(change.removed ?? 0)").font(.system(size: 11).monospacedDigit()).foregroundStyle(DeskPalette.diffDel)
             }
             Spacer(minLength: 4)
             Button(L10n.text("К ответу", "Go to answer")) {

@@ -90,8 +90,9 @@ public struct MessageComposer: NSViewRepresentable {
     let completion: (any ComposerCompletion)?
     /// Writes dictated words into the editor; nil for a composer without dictation.
     let dictation: ComposerDictation?
-    /// Read while the parent renders, so a zoom change updates the editor font.
+    /// Read while the parent renders, so a zoom or theme change updates the editor.
     let fontSize = InterfaceZoom.shared.scaled(14)
+    let theme = AppThemeStore.shared.theme
     public init(state: ComposerState, focused: Binding<Bool>, focusRequest: UUID? = nil,
                 onContentHeight: ((CGFloat) -> Void)? = nil, onCancel: (() -> Void)? = nil,
                 completion: (any ComposerCompletion)? = nil, dictation: ComposerDictation? = nil, onSubmit: @escaping () -> Void) {
@@ -133,6 +134,10 @@ public struct MessageComposer: NSViewRepresentable {
         editor.onSubmit = onSubmit; editor.onCancel = onCancel; editor.completion = completion
         editor.onContentHeight = onContentHeight
         if editor.font?.pointSize != fontSize { editor.font = .systemFont(ofSize: fontSize); editor.reportContentHeight() }
+        if context.coordinator.theme != theme {
+            context.coordinator.theme = theme
+            editor.needsDisplay = true
+        }
         if editor.string != state.text {
             context.coordinator.applyingOwnerText = true
             editor.string = state.text; editor.refreshImages(); editor.reportContentHeight()
@@ -151,6 +156,7 @@ public struct MessageComposer: NSViewRepresentable {
     public final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: MessageComposer
         var focusRequest: UUID?
+        var theme: AppTheme = AppThemeStore.current
         /// The owner's text is being written into the editor during a SwiftUI update; its selection change waits.
         var applyingOwnerText = false
         init(_ parent: MessageComposer) { self.parent = parent }

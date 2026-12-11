@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import ContextCore
+import ContextTranscript
 
 struct UserChromeSetupView: View {
     let enabled: Bool
@@ -46,13 +47,13 @@ struct UserChromeSetupView: View {
             if busy { ProgressView().controlSize(.small) }
             if let notice {
                 Label(notice, systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.green).font(.ui(.callout))
+                    .foregroundStyle(DeskPalette.positive).font(.ui(.callout))
             }
             if let connectionIssue {
-                Text(connectionIssue).font(.ui(.callout)).foregroundStyle(.red).textSelection(.enabled)
+                Text(connectionIssue).font(.ui(.callout)).foregroundStyle(DeskPalette.problem).textSelection(.enabled)
             }
             if let issue {
-                Text(issue).font(.ui(.callout)).foregroundStyle(.red).textSelection(.enabled)
+                Text(issue).font(.ui(.callout)).foregroundStyle(DeskPalette.problem).textSelection(.enabled)
             }
             if installed {
                 DisclosureGroup(L10n.text("Установка и обновление расширения", "Extension installation and updates")) {
@@ -93,7 +94,7 @@ struct UserChromeSetupView: View {
                 ForEach(saved) { profile in
                     HStack(spacing: 12) {
                         Image(systemName: profile.connected ? "checkmark.circle.fill" : "moon.circle")
-                            .foregroundStyle(profile.connected ? Color.green : Color.secondary)
+                            .foregroundStyle(profile.connected ? DeskPalette.positive : Color.secondary)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(name(profile)).font(.ui(.callout).weight(.semibold))
                             if saved.filter({ name($0) == name(profile) }).count > 1 {

@@ -31,8 +31,6 @@ import ContextTranscript
     private func present(_ view: TurnChangesView, title: String?) {
         let content = view
             .buttonStyle(PointerButtonStyle(base: .automatic))
-            .tint(DeskPalette.accent)
-            .preferredColorScheme(.light)
             .environment(\.locale, L10n.locale)
         let window = EscapeClosingWindow(contentRect: NSRect(x: 0, y: 0, width: 1040, height: 680),
                               styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
@@ -247,6 +245,8 @@ struct TurnChangesView: View {
             }
         }
         .background(DeskPalette.canvas)
+        .tint(DeskPalette.accent)
+        .preferredColorScheme(AppThemeStore.shared.theme.colorScheme)
         .task { await viewer.load() }
         .alert(L10n.text("Вернуть файлы к началу хода?", "Restore files to before this turn?"),
                isPresented: Binding(get: { viewer.plan != nil }, set: { if !$0 { viewer.plan = nil } }), presenting: viewer.plan) { plan in
@@ -351,8 +351,8 @@ struct TurnChangesView: View {
                 if file.isBinary {
                     Text(L10n.text("двоичный", "binary")).font(.system(size: 11)).foregroundStyle(DeskPalette.muted)
                 } else {
-                    Text("+\(file.added ?? 0)").font(.system(size: 11).monospacedDigit()).foregroundStyle(DeskPalette.accentDeep)
-                    Text("−\(file.removed ?? 0)").font(.system(size: 11).monospacedDigit()).foregroundStyle(DeskPalette.problem)
+                    Text("+\(file.added ?? 0)").font(.system(size: 11).monospacedDigit()).foregroundStyle(DeskPalette.diffAddText)
+                    Text("−\(file.removed ?? 0)").font(.system(size: 11).monospacedDigit()).foregroundStyle(DeskPalette.diffDel)
                 }
             }
             .padding(.vertical, 2)
@@ -417,7 +417,7 @@ struct TurnChangesView: View {
                     }
                 }
             }
-            .background(Color(nsColor: .textBackgroundColor))
+            .background(DeskPalette.canvas)
         }
     }
 
@@ -459,8 +459,8 @@ struct TurnChangesView: View {
 
     static func tint(_ status: GitCheckpoints.FileChange.Status) -> Color {
         switch status {
-        case .added, .copied: DeskPalette.accent
-        case .deleted: DeskPalette.problem
+        case .added, .copied: DeskPalette.diffAdd
+        case .deleted: DeskPalette.diffDel
         case .renamed, .typeChanged: DeskPalette.attention
         case .modified: DeskPalette.muted
         }
@@ -492,9 +492,9 @@ struct DiffLineRow: View {
     var allowsComments = true
     var pick: (_ extend: Bool) -> Void = { _ in }
     @State private var hovering = false
-    private static let added = Color(nsColor: DeskPalette.ns.accent.withAlphaComponent(0.13))
-    private static let removed = Color(nsColor: DeskPalette.ns.problem.withAlphaComponent(0.11))
-    private static let picked = Color(nsColor: DeskPalette.ns.attention.withAlphaComponent(0.22))
+    private static var added: Color { DeskPalette.diffAddWash }
+    private static var removed: Color { DeskPalette.diffDelWash }
+    private static var picked: Color { DeskPalette.attention.opacity(0.22) }
 
     private var commentable: Bool { allowsComments && line.kind != .hunk && line.kind != .note }
 
@@ -611,7 +611,7 @@ private struct DiffCommentEditor: View {
                 .textFieldStyle(.plain).font(.system(size: 13)).lineLimit(2...10)
                 .focused($focused)
                 .padding(8)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .textBackgroundColor)))
+                .background(RoundedRectangle(cornerRadius: 8).fill(DeskPalette.surface))
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(DeskPalette.focusBorder, lineWidth: 1))
             HStack {
                 Text(L10n.text("Комментарий попадёт в сообщение чата; отправите его вы.", "The comment goes into the chat's message; you send it."))

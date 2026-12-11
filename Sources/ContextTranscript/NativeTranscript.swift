@@ -22,8 +22,9 @@ public struct NativeTranscript: NSViewRepresentable {
     let isLoading: Bool
     /// Monotonic version of rows before the active tail; unchanged on streaming deltas so updates skip O(N) prefix scans.
     let prefixVersion: Int?
-    /// Read while the parent renders, so a zoom change updates the view.
+    /// Read while the parent renders, so a zoom or theme change updates the view.
     let zoom = InterfaceZoom.shared.scale
+    let theme = AppThemeStore.shared.theme
     public init(items: [TranscriptItem], conversationID: String?, followOutput: Bool, isWorking: Bool = false, workingStatus: String? = nil,
                 workingSince: Date? = nil, unreadCompletionID: String? = nil, unreadResponseItemID: String? = nil, projectPath: String? = nil,
                 isLoading: Bool = false, prefixVersion: Int? = nil, onOpenFile: ((URL, Int?) -> Void)? = nil, onReadToEnd: ((String, String) -> Void)? = nil) {
@@ -53,6 +54,7 @@ public struct NativeTranscript: NSViewRepresentable {
         view.onReadToEnd = onReadToEnd
         view.onOpenFile = onOpenFile
         view.zoom = zoom
+        view.theme = theme
         // Covered (loading, or an empty chat): the view keeps what it shows. Taking the empty items would make the chat's
         // first items an ordinary update, rendered all at once instead of from the end.
         view.isCovered = isLoading || items.isEmpty
@@ -161,6 +163,21 @@ public struct NativeTranscript: NSViewRepresentable {
             renderCache.invalidateStyles()
             releaseRenderedChats()
             needsLayout = true
+        }
+    }
+    /// Theme last rendered into the text storage; a mismatch forces a full re-render on the next update.
+    private var renderedTheme: AppTheme = AppThemeStore.current
+    /// Active colour theme. Switching between two light themes does not change `effectiveAppearance`, so the view
+    /// invalidates its cached blocks and kept chats directly when the theme changes.
+    public var theme: AppTheme = AppThemeStore.current {
+        didSet {
+            guard theme != oldValue else { return }
+            renderCache.invalidateStyles()
+            releaseRenderedChats()
+            jumpToLatest.applyTheme()
+            workingIndicator.updateColor()
+            needsDisplay = true
+            transcript.needsDisplay = true
         }
     }
 
@@ -425,8 +442,10 @@ public struct NativeTranscript: NSViewRepresentable {
         let reused = switched && switchRenderedChat(to: conversationID, isWorking: isWorking)
         let rendersBefore = renderCount
         if switched { openRenders = renderCount; openedAt = ProcessInfo.processInfo.systemUptime; openReused = reused }
-        // Relative file links resolve against the project; a different project re-renders everything.
+        // Relative file links resolve against the project; a different project or theme re-renders everything.
         let projectChanged = self.projectPath != projectPath
+        let themeChanged = renderedTheme != theme
+        renderedTheme = theme
         self.projectPath = projectPath
         self.unreadResponseItemID = unreadResponseItemID
         self.unreadCompletionID = unreadCompletionID
@@ -448,7 +467,7 @@ public struct NativeTranscript: NSViewRepresentable {
         if (switched && !reused) || finished { expandedActions.removeAll() }
         if switched && !reused { expandedMetrics.removeAll(); expandedBlocks.removeAll(); expandedDetails.removeAll(); sourcesDeferred.removeAll() }
         // A finished answer is rendered once more from scratch: file chips and images it mentioned may exist by now.
-        if switched || finished || projectChanged { renderCache.removeAll() }
+        if switched || finished || projectChanged || themeChanged { renderCache.removeAll() }
         if let feedback = copyFeedback,
            switched || previous.first(where: { $0.id == feedback.id })?.text != items.first(where: { $0.id == feedback.id })?.text {
             copyFeedbackTask?.cancel()
@@ -458,7 +477,7 @@ public struct NativeTranscript: NSViewRepresentable {
         followed = followOutput
         // Older rows of a chat opened in parts wait in `historyBacklog`: they are compared, not rendered, and any change
         // among them renders the chat again.
-        var restart = (switched && !reused) || projectChanged
+        var restart = (switched && !reused) || projectChanged || themeChanged
         if !historyBacklog.isEmpty, !restart {
             if items.count >= historyBacklog.count, items.prefix(historyBacklog.count).elementsEqual(historyBacklog) {
                 items = Array(items[historyBacklog.count...])
@@ -473,7 +492,7 @@ public struct NativeTranscript: NSViewRepresentable {
         // From the end first: a streaming delta changes the last rows.
         let changed = restart || items.count != previous.count || items.last != previous.last
             || (prefixUnchanged ? items[commonBase...] != previous[commonBase...] : items != previous)
-        guard switched || finished || projectChanged || changed else {
+        guard switched || finished || projectChanged || themeChanged || changed else {
             lastPrefixVersion = prefixVersion; lastTailStart = tailStart
             if resumeFollowing { scrollToEnd() }
             scheduleReadCheck()
@@ -1518,11 +1537,14 @@ public struct NativeTranscript: NSViewRepresentable {
         result.addAttribute(.activityCard, value: item.id, range: NSRange(location: start, length: result.length - start))
     }
 
-    /// Drawn once: a moss sparkle on a moss-wash circle before the assistant's name.
-    static let assistantAvatar: NSImage = {
+    /// Drawn once per theme: an accent sparkle on an accent-wash circle before the assistant's name.
+    private static var assistantAvatars: [AppTheme: NSImage] = [:]
+    static var assistantAvatar: NSImage {
+        let theme = AppThemeStore.current
+        if let cached = assistantAvatars[theme] { return cached }
         let symbol = NSImage(systemSymbolName: "sparkle", accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 10, weight: .semibold).applying(.init(paletteColors: [DeskPalette.ns.accent])))
-        return NSImage(size: NSSize(width: 20, height: 20), flipped: false) { rect in
+        let image = NSImage(size: NSSize(width: 20, height: 20), flipped: false) { rect in
             DeskPalette.ns.accentWash.setFill()
             NSBezierPath(ovalIn: rect).fill()
             if let symbol {
@@ -1531,10 +1553,19 @@ public struct NativeTranscript: NSViewRepresentable {
             }
             return true
         }
-    }()
+        assistantAvatars[theme] = image
+        return image
+    }
 
-    static let activityIcon = NSImage(systemSymbolName: "wrench.and.screwdriver", accessibilityDescription: nil)?
-        .withSymbolConfiguration(.init(pointSize: 11, weight: .medium).applying(.init(paletteColors: [DeskPalette.ns.accent])))
+    private static var activityIcons: [AppTheme: NSImage] = [:]
+    static var activityIcon: NSImage? {
+        let theme = AppThemeStore.current
+        if let cached = activityIcons[theme] { return cached }
+        let image = NSImage(systemSymbolName: "wrench.and.screwdriver", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .medium).applying(.init(paletteColors: [DeskPalette.ns.accent])))
+        if let image { activityIcons[theme] = image }
+        return image
+    }
 
     var linkOptions: TranscriptLinks.Options {
         TranscriptLinks.Options(chips: true, baseDirectory: projectPath.map { URL(fileURLWithPath: $0, isDirectory: true) }, source: documentURL)
@@ -2131,10 +2162,10 @@ final class BubbleLayoutManager: NSLayoutManager {
     /// A user bubble reaches this far above and below its text, outside the text's line fragments.
     static let bubbleOverhang: CGFloat = 10
     /// Hairline between tool calls in an open card, a step darker than its `subtle` fill.
-    static let stepRule = DeskPalette.ns.rgb(0xDDE1D6)
-    static let diffAdded = DeskPalette.ns.accent.withAlphaComponent(0.13)
-    static let diffRemoved = DeskPalette.ns.problem.withAlphaComponent(0.11)
-    static let lineNumberColor = DeskPalette.ns.muted.withAlphaComponent(0.75)
+    static var stepRule: NSColor { DeskPalette.ns.stepRule }
+    static var diffAdded: NSColor { DeskPalette.ns.diffAddWash }
+    static var diffRemoved: NSColor { DeskPalette.ns.diffDelWash }
+    static var lineNumberColor: NSColor { DeskPalette.ns.muted.withAlphaComponent(0.75) }
     nonisolated(unsafe) static let numberFont = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
     /// Full runs of the card attributes found while drawing; a long card's run is merged from many attribute runs
     /// (syntax colours), so finding it again on every scroll frame cost as much as the card is long.
@@ -2158,7 +2189,7 @@ final class BubbleLayoutManager: NSLayoutManager {
         switch kind {
         case "warning": DeskPalette.ns.attentionWash
         case "caution": DeskPalette.ns.problemWash
-        case "important": TranscriptMarkdown.Syntax.keyword.withAlphaComponent(0.09)
+        case "important": DeskPalette.ns.syntaxKeyword.withAlphaComponent(0.09)
         default: DeskPalette.ns.accentWash
         }
     }
@@ -2182,8 +2213,14 @@ final class BubbleLayoutManager: NSLayoutManager {
             let rect = NSRect(x: origin.x + inset + 2, y: origin.y + top,
                               width: max(1, width - inset - 4), height: bounds.maxY + Self.bubbleOverhang - top)
             guard rect.intersects(dirtyRect) else { return }
-            DeskPalette.outgoingBubble.setFill()
-            Self.bubblePath(rect, radius: 20, tail: 6).fill()
+            let path = Self.bubblePath(rect, radius: 20, tail: 6)
+            DeskPalette.ns.outgoingBubble.setFill()
+            path.fill()
+            if DeskPalette.ns.isDark {
+                DeskPalette.ns.bubbleBorder.setStroke()
+                path.lineWidth = 1
+                path.stroke()
+            }
         }
     }
     /// A rounded rect in flipped coordinates whose bottom-trailing corner, the bubble's tail, is tighter.
@@ -2346,7 +2383,7 @@ final class BubbleLayoutManager: NSLayoutManager {
             let left = origin.x + padding, width = max(1, container.containerSize.width - 2 * padding - 4)
             let rect = NSRect(x: left, y: origin.y + first.minY, width: width, height: last.maxY - first.minY).insetBy(dx: 0.5, dy: 0.5)
             let shape = NSBezierPath(roundedRect: rect, xRadius: 12, yRadius: 12)
-            DeskPalette.ns.canvas.setFill(); shape.fill()
+            DeskPalette.ns.surface.setFill(); shape.fill()
             DeskPalette.ns.border.setStroke(); shape.lineWidth = 1; shape.stroke()
             storage.enumerateAttribute(.changesRow, in: NSIntersectionRange(full, characters)) { row, rowRange, _ in
                 guard row != nil, rowRange.location > full.location else { return }
@@ -2448,17 +2485,28 @@ final class BubbleLayoutManager: NSLayoutManager {
         isBordered = false; title = ""; imagePosition = .imageOnly
         image = NSImage(systemSymbolName: "arrow.down", accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 13, weight: .semibold))
-        contentTintColor = DeskPalette.ns.ink
         wantsLayer = true
-        layer?.backgroundColor = DeskPalette.ns.canvas.cgColor
-        // The token carries the shadow's alpha; a slightly firmer one keeps the small control visible on the canvas.
-        layer?.shadowColor = DeskPalette.ns.shadow.withAlphaComponent(1).cgColor
-        layer?.shadowOpacity = Float(DeskPalette.ns.shadow.alphaComponent * 1.6)
         layer?.shadowRadius = 8; layer?.shadowOffset = CGSize(width: 0, height: -3)
+        applyTheme()
         toolTip = L10n.text("К последнему сообщению", "Jump to latest")
         setAccessibilityLabel(L10n.text("К последнему сообщению", "Jump to latest"))
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyTheme()
+    }
+
+    func applyTheme() {
+        contentTintColor = DeskPalette.ns.ink
+        layer?.backgroundColor = DeskPalette.ns.surface.cgColor
+        layer?.borderWidth = DeskPalette.ns.isDark ? 1 : 0
+        layer?.borderColor = DeskPalette.ns.borderStrong.cgColor
+        // The token carries the shadow's alpha; a slightly firmer one keeps the small control visible on the canvas.
+        layer?.shadowColor = DeskPalette.ns.shadow.withAlphaComponent(1).cgColor
+        layer?.shadowOpacity = Float(min(1, DeskPalette.ns.shadow.alphaComponent * 1.6))
+    }
 
     override func layout() {
         super.layout()
