@@ -27,6 +27,12 @@ struct AntigravityTranscriptReader: Sendable {
     private(set) var backgroundTasks: [AgentBackgroundTask] = []
     private var lastEmittedSubagents: [AgentSubagent] = []
     private var lastEmittedTasks: [AgentBackgroundTask] = []
+    /// Per-subagent read offset and open tool call queue for tailing child `transcript.jsonl` files.
+    private var childOffsets: [String: UInt64] = [:]
+    private var childPendingCallIDs: [String: [String]] = [:]
+    private var childStepCounters: [String: Int] = [:]
+    private var childTokens: [String: Int] = [:]
+    static let stepLimit = 150, textLimit = 2000, resultLimit = 800
 
     init(url: URL, contextWindow: @escaping @Sendable (String) -> Int? = { _ in nil }, startAtEnd: Bool = true) {
         self.url = url
@@ -39,6 +45,11 @@ struct AntigravityTranscriptReader: Sendable {
     /// Drops finished subagents/tasks from earlier turns while keeping still-running ones, byte offset and cumulative counters.
     mutating func beginTurn() {
         subagents.removeAll { $0.status != .running }
+        let kept = Set(subagents.map(\.id))
+        childOffsets = childOffsets.filter { kept.contains($0.key) }
+        childPendingCallIDs = childPendingCallIDs.filter { kept.contains($0.key) }
+        childStepCounters = childStepCounters.filter { kept.contains($0.key) }
+        childTokens = childTokens.filter { kept.contains($0.key) }
         backgroundTasks.removeAll { $0.status != .running }
         pendingSubagents.removeAll()
         pendingSubagentKills.removeAll()
@@ -80,6 +91,7 @@ struct AntigravityTranscriptReader: Sendable {
         if let usage = latestUsage {
             result.payloads.append(.usage(turn: turnID, total: usage.total, snapshot: usage.snapshot))
         }
+        pollSubagentTranscripts(at: now)
         if subagents != lastEmittedSubagents {
             lastEmittedSubagents = subagents
             result.payloads.append(.subagents(subagents))
@@ -381,6 +393,167 @@ struct AntigravityTranscriptReader: Sendable {
                                                        command: command, status: status, report: report,
                                                        startedAt: now, endedAt: status == .running ? nil : now, hasOutput: hasLog))
         }
+    }
+
+    /// Resolves `<brain>/<subagentID>/.system_generated/logs/transcript.jsonl` beside this session's transcript.
+    static func subagentTranscriptURL(sessionTranscript: URL, subagentID: String) -> URL? {
+        guard !subagentID.isEmpty, subagentID != ".", subagentID != "..", !subagentID.contains(".."),
+              subagentID.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "-_".contains($0)) }) else { return nil }
+        // `sessionTranscript` is `<brain>/<session>/.system_generated/logs/transcript.jsonl`.
+        let brainDir = sessionTranscript
+            .deletingLastPathComponent() // logs
+            .deletingLastPathComponent() // .system_generated
+            .deletingLastPathComponent() // <session>
+            .deletingLastPathComponent() // <brain>
+        let candidate = brainDir
+            .appendingPathComponent(subagentID, isDirectory: true)
+            .appendingPathComponent(".system_generated", isDirectory: true)
+            .appendingPathComponent("logs", isDirectory: true)
+            .appendingPathComponent("transcript.jsonl")
+            .standardizedFileURL
+        guard candidate.path.hasPrefix(brainDir.standardizedFileURL.path + "/") else { return nil }
+        return candidate
+    }
+
+    private mutating func pollSubagentTranscripts(at now: Date) {
+        for index in subagents.indices {
+            let id = subagents[index].id
+            guard let childURL = Self.subagentTranscriptURL(sessionTranscript: url, subagentID: id),
+                  let handle = try? FileHandle(forReadingFrom: childURL) else { continue }
+            defer { try? handle.close() }
+            let fileSize = (try? handle.seekToEnd()) ?? 0
+            var childOffset = childOffsets[id] ?? 0
+            if fileSize < childOffset { childOffset = 0 }
+            guard fileSize > childOffset else { continue }
+            do { try handle.seek(toOffset: childOffset) } catch { continue }
+            let toRead = Int(min(fileSize - childOffset, UInt64(Self.maxChunkBytes)))
+            guard let chunk = try? handle.read(upToCount: toRead), !chunk.isEmpty,
+                  let lastNewline = chunk.lastIndex(of: 0x0A) else { continue }
+            let complete = chunk[...lastNewline]
+            childOffsets[id] = childOffset + UInt64(complete.count)
+
+            var start = complete.startIndex
+            while start < complete.endIndex {
+                let end = complete[start...].firstIndex(of: 0x0A) ?? complete.endIndex
+                let lineData = complete[start..<end]
+                start = end < complete.endIndex ? complete.index(after: end) : complete.endIndex
+                guard !lineData.isEmpty,
+                      let entry = try? JSONDecoder().decode(JSONValue.self, from: Data(lineData)) else { continue }
+                processChildEntry(entry, for: index, at: now)
+            }
+        }
+    }
+
+    private mutating func processChildEntry(_ entry: JSONValue, for index: Int, at now: Date) {
+        let id = subagents[index].id
+        let stepIndex = entry["step_index"].int ?? {
+            let next = childStepCounters[id, default: 0]
+            childStepCounters[id] = next + 1
+            return next
+        }()
+        switch entry["type"].string {
+        case "PLANNER_RESPONSE":
+            let input = max(0, entry["input_tokens"].int ?? 0) + max(0, entry["cache_read_tokens"].int ?? 0)
+            let output = max(0, entry["output_tokens"].int ?? 0)
+            if input + output > 0 {
+                let total = childTokens[id, default: 0] + input + output
+                childTokens[id] = total
+                subagents[index].tokens = total
+            }
+            if let model = entry["model"].string, !model.isEmpty, subagents[index].type == nil {
+                subagents[index].type = model
+            }
+            let text = (entry["response"].string ?? entry["content"].string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty {
+                appendChildStep(.init(id: "s\(stepIndex):text", kind: .text, text: Self.clip(text, Self.textLimit)), to: index)
+            }
+            for (offset, call) in entry["tool_calls"].array.enumerated() {
+                let name = call["name"].string ?? ""
+                guard !name.isEmpty else { continue }
+                let args = call["args"] != .null ? call["args"] : call["arguments"]
+                let callID = "s\(stepIndex):tool:\(offset)"
+                let toolCall = childToolCall(id: callID, name: name, args: args)
+                let summaryLine = [toolCall.title, toolCall.inputSummary].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ": ")
+                appendChildStep(.init(id: callID, kind: .tool, text: Self.clip(summaryLine.isEmpty ? name : summaryLine, 300), toolCall: toolCall), to: index)
+                subagents[index].toolUses = (subagents[index].toolUses ?? 0) + 1
+                subagents[index].activity = ActivityDetail.oneLine(toolCall.title.isEmpty ? name : toolCall.title, limit: 160)
+                if subagents[index].status == .running {
+                    subagents[index].pendingTools.append(.init(id: callID, name: toolCall.title.isEmpty ? name : toolCall.title))
+                }
+                childPendingCallIDs[id, default: []].append(callID)
+            }
+            subagents[index].lastActivityAt = max(subagents[index].lastActivityAt, now)
+        case "GENERIC":
+            guard let content = entry["content"].string, !content.isEmpty else { return }
+            let body = Self.stripTimestamps(content).trimmingCharacters(in: .whitespacesAndNewlines)
+            let isError = body.contains("Command exited with code ") && !body.contains("Command exited with code 0.")
+                || body.hasPrefix("Error:") || body.hasPrefix("Failed")
+            let callID = childPendingCallIDs[id]?.isEmpty == false ? childPendingCallIDs[id]!.removeFirst() : nil
+            if let callID {
+                subagents[index].pendingTools.removeAll { $0.id == callID }
+                if let stepIdx = subagents[index].steps.firstIndex(where: { $0.id == callID }) {
+                    subagents[index].steps[stepIdx].toolCall?.status = isError ? .failed : .completed
+                }
+                appendChildStep(.init(id: callID + ":result", kind: .result, text: Self.clip(body, Self.resultLimit), isError: isError), to: index)
+            } else if !body.isEmpty {
+                appendChildStep(.init(id: "s\(stepIndex):result", kind: .result, text: Self.clip(body, Self.resultLimit), isError: isError), to: index)
+            }
+            if subagents[index].status == .running {
+                subagents[index].activity = subagents[index].pendingTools.last?.name
+            }
+            subagents[index].lastActivityAt = max(subagents[index].lastActivityAt, now)
+        default: break
+        }
+    }
+
+    private mutating func appendChildStep(_ step: AgentSubagent.Step, to index: Int) {
+        if let existing = subagents[index].steps.firstIndex(where: { $0.id == step.id }) {
+            subagents[index].steps[existing] = step
+            return
+        }
+        subagents[index].steps.append(step)
+        let overflow = subagents[index].steps.count - Self.stepLimit
+        if overflow > 0 {
+            subagents[index].steps.removeFirst(overflow)
+            subagents[index].droppedSteps += overflow
+        }
+    }
+
+    private func childToolCall(id: String, name: String, args: JSONValue) -> AgentToolCall {
+        func arg(_ keys: String...) -> String? {
+            for key in keys {
+                if let value = unquote(args[key].string), !value.isEmpty { return value }
+            }
+            return nil
+        }
+        let path = arg("Path", "path", "file_path", "TargetFile", "AbsolutePath", "DirectoryPath")
+        let locations = path.map { [AgentToolCall.Location(path: $0)] } ?? []
+        switch name {
+        case "read_file", "view_file", "view_file_outline", "view_code_item":
+            return .init(id: id, kind: .read, status: .inProgress, title: ToolCallText.read(path ?? name), locations: locations)
+        case "edit_file", "write_file", "replace_file_content", "multi_replace_file_content", "write_to_file":
+            return .init(id: id, kind: .edit, status: .inProgress, title: ToolCallText.edit(path ?? name), locations: locations)
+        case "run_command":
+            let cmd = arg("CommandLine", "command") ?? ""
+            let summary = arg("toolSummary")
+            return .init(id: id, kind: .execute, status: .inProgress, title: summary ?? (cmd.isEmpty ? name : cmd),
+                         content: cmd.isEmpty ? [] : [.terminal(.init(command: cmd))],
+                         inputSummary: summary != nil && !cmd.isEmpty ? cmd : nil)
+        case "grep_search", "find_by_name", "list_dir":
+            let query = arg("Query", "Pattern", "pattern", "SearchPath") ?? path ?? name
+            return .init(id: id, kind: .search, status: .inProgress, title: ToolCallText.search(query), locations: locations)
+        case "search_web", "read_url_content":
+            let query = arg("query", "Url", "url") ?? name
+            return .init(id: id, kind: .fetch, status: .inProgress, title: name == "search_web" ? ToolCallText.webSearch(query) : ToolCallText.fetch(query))
+        default:
+            let summary = arg("toolSummary", "Prompt", "Message", "Action")
+            return .init(id: id, kind: .other, status: .inProgress, title: name, locations: locations,
+                         inputSummary: summary.map { ActivityDetail.oneLine($0, limit: 200) })
+        }
+    }
+
+    private static func clip(_ text: String, _ limit: Int) -> String {
+        text.count > limit ? String(text.prefix(limit - 1)) + "…" : text
     }
 
     /// Resolves `<brain>/<session>/.system_generated/tasks/<taskName>.log` for a task ID (`<session>/<taskName>` or `<taskName>`).

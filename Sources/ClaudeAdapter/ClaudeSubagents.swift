@@ -30,7 +30,8 @@ struct ClaudeSubagentTracker {
                     changed = true
                 case "tool_use":
                     let name = part["name"].string ?? "", call = part["id"].string ?? UUID().uuidString
-                    append(.init(id: call, kind: .tool, text: Self.toolLine(name, input: part["input"])), to: index)
+                    let structured = ClaudeToolCalls.toolCall(id: call, name: name, input: part["input"])
+                    append(.init(id: call, kind: .tool, text: Self.toolLine(name, input: part["input"]), toolCall: structured), to: index)
                     if !agents[index].pendingTools.contains(where: { $0.id == call }) {
                         agents[index].pendingTools.append(.init(id: call, name: name, timeout: Self.timeout(part["input"])))
                     }
@@ -43,10 +44,15 @@ struct ClaudeSubagentTracker {
             guard let index = index(call: value["parent_tool_use_id"].string) else { return false }
             var changed = false
             for part in value["message"]["content"].array where part["type"].string == "tool_result" {
+                let callID = part["tool_use_id"].string
+                let isError = part["is_error"].bool == true
                 let text = ClaudeIntegration.toolResultText(part["content"])
-                append(.init(id: (part["tool_use_id"].string ?? UUID().uuidString) + ":result", kind: .result,
-                             text: Self.clip(text, Self.resultLimit), isError: part["is_error"].bool == true), to: index)
-                agents[index].pendingTools.removeAll { $0.id == part["tool_use_id"].string }
+                if let callID, let stepIdx = agents[index].steps.firstIndex(where: { $0.id == callID }) {
+                    agents[index].steps[stepIdx].toolCall?.status = isError ? .failed : .completed
+                }
+                append(.init(id: (callID ?? UUID().uuidString) + ":result", kind: .result,
+                             text: Self.clip(text, Self.resultLimit), isError: isError), to: index)
+                agents[index].pendingTools.removeAll { $0.id == callID }
                 changed = true
             }
             return touch(index, now: now, changed: changed)

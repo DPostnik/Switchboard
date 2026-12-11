@@ -102,14 +102,15 @@ struct CodexSubagentTracker {
         var agent = agents[index]
         let method = raw["method"].string ?? ""
         let prefix = (p["turnId"].string ?? "") + ":"
-        func put(_ id: String, _ kind: AgentSubagent.Step.Kind, _ text: String, error: Bool = false, append: Bool = false) {
+        func put(_ id: String, _ kind: AgentSubagent.Step.Kind, _ text: String, error: Bool = false, append: Bool = false, toolCall: AgentToolCall? = nil) {
             guard !text.isEmpty || kind == .result else { return }
             let key = prefix + id
             if let existing = agent.steps.firstIndex(where: { $0.id == key }) {
                 agent.steps[existing].text = String((append ? agent.steps[existing].text + text : text).prefix(kind == .result ? Self.resultLimit : Self.textLimit))
                 agent.steps[existing].isError = error
+                if let toolCall { agent.steps[existing].toolCall = toolCall }
             } else if seenSteps[child, default: []].insert(key).inserted {
-                agent.steps.append(.init(id: key, kind: kind, text: String(text.prefix(kind == .result ? Self.resultLimit : Self.textLimit)), isError: error))
+                agent.steps.append(.init(id: key, kind: kind, text: String(text.prefix(kind == .result ? Self.resultLimit : Self.textLimit)), isError: error, toolCall: toolCall))
             }
         }
         switch method {
@@ -126,7 +127,7 @@ struct CodexSubagentTracker {
             let call = decoded.toolCall
             let detail = call?.inputSummary
             let line = [call?.title ?? decoded.text, detail].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ": ")
-            put(decoded.id, tool ? .tool : .text, tool ? line : decoded.text)
+            put(decoded.id, tool ? .tool : .text, tool ? line : decoded.text, toolCall: tool ? call : nil)
             if tool {
                 if method == "item/started", !agent.pendingTools.contains(where: { $0.id == decoded.id }) {
                     let name = item["tool"].string ?? item["type"].string ?? decoded.text

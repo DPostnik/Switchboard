@@ -9,8 +9,10 @@ public struct AgentSubagent: Identifiable, Sendable, Equatable {
         public let kind: Kind
         public var text: String
         public var isError: Bool
-        public init(id: String, kind: Kind, text: String, isError: Bool = false) {
-            self.id = id; self.kind = kind; self.text = text; self.isError = isError
+        /// Structured ACP-shaped tool metadata when `kind == .tool`; nil for plain text/result steps or legacy data.
+        public var toolCall: AgentToolCall?
+        public init(id: String, kind: Kind, text: String, isError: Bool = false, toolCall: AgentToolCall? = nil) {
+            self.id = id; self.kind = kind; self.text = text; self.isError = isError; self.toolCall = toolCall
         }
     }
     /// A tool call the sub-agent made that has no result yet.
