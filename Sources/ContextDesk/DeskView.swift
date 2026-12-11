@@ -1150,13 +1150,16 @@ struct ChatView: View {
     @State private var skillSuggestions = SkillSuggestionController()
     @AppStorage(DictationController.enabledKey) private var dictationEnabled = true
     @State private var dictation = DictationController()
-    /// Composer column: the transcript's readable text width (magnified with the interface zoom) plus the composer's side insets.
-    private var columnWidth: CGFloat { InterfaceZoom.shared.scaled(TranscriptScrollView.readableWidth) + 48 }
+    /// Composer column: matches the transcript's readable column width (scaled with interface zoom), as in T3 Code.
+    private var columnWidth: CGFloat { InterfaceZoom.shared.scaled(TranscriptScrollView.readableWidth) }
+    /// T3 Code uses `min-h-[round(up,calc(2lh+--spacing(2)),1px)]` (~46 pt for 14 pt text) and `max-h-52` (208 pt).
+    private var composerMinHeight: CGFloat { InterfaceZoom.shared.scaled(46) }
     /// The composer grows and shrinks smoothly; past its cap the height no longer changes, so nothing animates.
     /// The footer under the composer only names a non-direct or unavailable route.
     private var showsComposerFooter: Bool { model.currentRoute != .direct || !model.routeIsAvailable(model.currentRoute) }
     private func resizeComposer(_ height: CGFloat) {
-        let visible = { (h: CGFloat) in min(max(h, 40), 220) }
+        let minHeight = composerMinHeight
+        let visible = { (h: CGFloat) in min(max(h, minHeight), 208) }
         guard !reduceMotion, visible(height) != visible(composerHeight) else { composerHeight = height; return }
         withAnimation(.easeOut(duration: 0.16)) { composerHeight = height }
     }
@@ -1261,11 +1264,11 @@ struct ChatView: View {
                 .frame(maxWidth: columnWidth, alignment: .leading).padding(.horizontal, .ui(24)).padding(.vertical, .ui(8))
             }
             if !model.selectedChatIsArchived {
-            VStack(spacing: 4) {
+            VStack(spacing: 0) {
                 ComposerEditor(composer: model.composer,
                                placeholder: model.selectedChat?.isScheduledRecord == true ? L10n.text("Ответить в новом чате…", "Reply in a new chat…") : L10n.text("Напиши сообщение…", "Write a message…"),
                                focused: $composerFocused, focusRequest: model.composerFocusRequest,
-                               height: min(max(composerHeight, 40), 220), onContentHeight: resizeComposer,
+                               height: min(max(composerHeight, composerMinHeight), 208), onContentHeight: resizeComposer,
                                completion: skillSuggestions, dictation: dictation) {
                     // While dictating, Return only stops it: the last words are still arriving.
                     if dictation.isActive { dictation.stop() } else { Task { await model.send() } }
@@ -1275,7 +1278,7 @@ struct ChatView: View {
                     Label(model.roleRefusalNotice, systemImage: "exclamationmark.triangle.fill")
                         .font(.ui(.caption)).foregroundStyle(DeskPalette.problem)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 16).padding(.top, 6)
+                        .padding(.horizontal, 16).padding(.bottom, 6)
                 }
                 HStack(spacing: .ui(6)) {
                     if model.roleSelection != nil || !model.currentAddOns.isEmpty {
@@ -1288,12 +1291,12 @@ struct ChatView: View {
                                          branch: model.gitStatus.status(for: model.composerGitFolder)?.branch)
                     }
                     SendControl(model: model, composer: model.composer, reduceMotion: reduceMotion)
-                }.padding(.horizontal, .ui(10)).padding(.bottom, .ui(10))
-            }.background(RoundedRectangle(cornerRadius: 20).fill(DeskPalette.surface)
-                    .shadow(color: DeskPalette.shadow, radius: DeskPalette.isDark ? 16 : 10, y: 4))
-                .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(DeskPalette.borderStrong, lineWidth: 1)
+                }.padding(.horizontal, .ui(8)).padding(.bottom, .ui(8))
+            }.background(RoundedRectangle(cornerRadius: 16).fill(DeskPalette.surface)
+                    .shadow(color: DeskPalette.isDark ? .clear : DeskPalette.shadow, radius: 2, y: 1))
+                .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(DeskPalette.borderStrong, lineWidth: 1)
                     .opacity(composerFocused ? 0 : 1).allowsHitTesting(false))
-                .overlay(RoundedRectangle(cornerRadius: 20.75).stroke(DeskPalette.focusBorder, lineWidth: 1.5).padding(-0.75)
+                .overlay(RoundedRectangle(cornerRadius: 16.75).stroke(DeskPalette.focusBorder, lineWidth: 1.5).padding(-0.75)
                     .opacity(composerFocused ? 1 : 0).allowsHitTesting(false))
                 // Rises above the composer's top edge, over the transcript.
                 .overlay(alignment: .topLeading) {
@@ -1301,7 +1304,7 @@ struct ChatView: View {
                         .padding(.horizontal, .ui(8))
                         .alignmentGuide(.top) { $0[.bottom] + 6 }
                 }
-                .frame(maxWidth: columnWidth).padding(.horizontal, .ui(24)).padding(.top, .ui(10))
+                .frame(maxWidth: columnWidth).padding(.horizontal, .ui(24))
             composerContextBar
             }
         }
@@ -1505,9 +1508,9 @@ struct ChatView: View {
                 ComposerPullRequestChip(model: model)
             }
         }
-        .padding(.horizontal, .ui(4))
+        .padding(.horizontal, .ui(8))
         .frame(maxWidth: columnWidth)
-        .padding(.horizontal, .ui(24)).padding(.top, .ui(6)).padding(.bottom, .ui(10))
+        .padding(.horizontal, .ui(24)).padding(.top, .ui(8)).padding(.bottom, .ui(8))
     }
 
     /// Images go to the viewer over the window (with the chat's other images), other files to the side preview.
@@ -1625,11 +1628,13 @@ private struct ComposerEditor: View {
             ComposerAttachmentsBar(composer: composer)
             ZStack(alignment: .topLeading) {
                 if !composer.hasText {
-                    Text(placeholder).font(.ui(size: 14)).foregroundStyle(.secondary).padding(.horizontal, 21).padding(.top, 16).allowsHitTesting(false)
+                    Text(placeholder).font(.ui(size: 14)).foregroundStyle(.secondary).padding(.horizontal, 16).padding(.top, 16).allowsHitTesting(false)
                 }
+                // NSTextContainer adds 5 pt lineFragmentPadding and 2 pt vertical textContainerInset,
+                // so 11 / 14 / 6 aligns text to T3 Code's exact `px-4 pt-4 pb-2` (16 / 16 / 8 pt).
                 MessageComposer(state: composer, focused: $focused, focusRequest: focusRequest, onContentHeight: onContentHeight,
                                 completion: completion, dictation: dictation.text, onSubmit: onSubmit)
-                    .frame(height: height).padding(.horizontal, 16).padding(.top, 14)
+                    .frame(height: height).padding(.horizontal, 11).padding(.top, 14).padding(.bottom, 6)
                     .accessibilityLabel(L10n.text("Сообщение", "Message"))
             }
         }

@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Matched composer geometry to T3 Code (`ChatComposer` / `ComposerSurface`): aligned composer width flush with `TranscriptScrollView.readableWidth`, matched `rounded-2xl` (`16 pt`), subtle light shadow (`dark:shadow-none`), exact `px-4 pt-4 pb-2` (`16 / 16 / 8 pt`, accounting for `NSTextContainer.lineFragmentPadding`), two-line minimum editor height (`46 pt`, cap `208 pt`), `px-2 pb-2` controls bar with `32 pt` primary buttons, and `px-2 pt-2` context strip.
+
 - Compact composer height: moved the provider role-approximation hint (`roleApproximationNotice`) out of the composer card into the role control tooltips (`ChatRoleHelp`), keeping the composer compact while preserving blocking role-refusal errors inline.
 
 - Fixed sidebar chat title text reflow when switching the active chat: `ChatRowTitle` now keeps a constant font weight across active and inactive rows while retaining the elevated active card, tinted provider icon, and higher-contrast foreground color.
