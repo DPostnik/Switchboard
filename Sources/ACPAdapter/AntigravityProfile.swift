@@ -127,6 +127,24 @@ public enum AntigravityProfile {
         [AgentCatalogInstaller.installedCommand(id: catalogID, directory: GeminiProfile.catalogDirectory(home: home))?.path].compactMap { $0 }
     }
 
+    /// Session brain directory under the isolated Switchboard home for a valid UUID session ID.
+    /// Antigravity's `image-generator` subagent saves generated images directly inside this folder.
+    public static func sessionDirectory(home: URL, sessionID: String) -> URL? {
+        guard UUID(uuidString: sessionID) != nil else { return nil }
+        let brain = geminiDirectory(home: home).appendingPathComponent("antigravity-cli/brain", isDirectory: true)
+        let lower = brain.appendingPathComponent(sessionID.lowercased(), isDirectory: true)
+        let exact = brain.appendingPathComponent(sessionID, isDirectory: true)
+        let existing = FileManager.default.fileExists(atPath: lower.path) ? lower
+            : (FileManager.default.fileExists(atPath: exact.path) ? exact : nil)
+        if let existing, let canonical = (try? existing.resourceValues(forKeys: [.canonicalPathKey]))?.canonicalPath {
+            let actual = URL(fileURLWithPath: canonical).lastPathComponent
+            if actual.caseInsensitiveCompare(sessionID) == .orderedSame {
+                return brain.appendingPathComponent(actual, isDirectory: true)
+            }
+        }
+        return existing ?? lower
+    }
+
     /// Path to Antigravity's native session transcript under the isolated Switchboard home.
     static func nativeTranscript(home: URL, sessionID: String) -> URL? {
         guard !sessionID.isEmpty, !sessionID.contains("/"), !sessionID.contains("..") else { return nil }
@@ -156,5 +174,6 @@ public enum AntigravityProfile {
         enforcedRules: [.commandInspection], supportsExternalBoundary: true,
         limits: { try await readLimits(executable: $0, environment: $1, home: $2) },
         nativeTranscript: { nativeTranscript(home: $0, sessionID: $1) },
+        generatedImagesDirectory: { sessionDirectory(home: $0, sessionID: $1) },
         contextWindow: { contextWindow(for: $0) })
 }

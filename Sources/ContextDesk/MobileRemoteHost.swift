@@ -349,7 +349,9 @@ import UniformTypeIdentifiers
         // Snapshots remain bounded even when several chats contain generated images.
         var imageBudget = 512 * 1024
         for index in snapshot.chats.indices {
-            let session = model.state.chats.first { $0.id == snapshot.chats[index].id }?.nativeSession?.nativeID
+            let chat = model.state.chats.first { $0.id == snapshot.chats[index].id }
+            let session = chat?.nativeSession
+            let scope = attachmentsEnabled && attachmentsReady ? chat.map { $0.projectID.uuidString + "/" + $0.id } : nil
             for messageIndex in snapshot.chats[index].messages.indices.reversed() {
                 let message = snapshot.chats[index].messages[messageIndex]
                 let previews: RemoteGeneratedImagePreviews.Result
@@ -357,7 +359,8 @@ import UniformTypeIdentifiers
                     previews = await imagePreviews.received(text: message.text, project: project, chat: snapshot.chats[index].id,
                                                             originals: attachmentsEnabled)
                 } else if message.role == "assistant" {
-                    previews = await imagePreviews.previews(text: message.text, session: session)
+                    previews = await imagePreviews.previews(text: message.text, session: session, scope: scope,
+                                                            maxCount: 4, maxPerImageBytes: 64 * 1024)
                 } else { continue }
                 let bytes = previews.images.reduce(0) { $0 + $1.data.utf8.count }
                 if !previews.images.isEmpty, bytes <= imageBudget {
@@ -426,8 +429,9 @@ import UniformTypeIdentifiers
                     previews = await imagePreviews.received(text: list[messageIndex].text, project: chat.projectID, chat: id,
                                                             originals: attachmentsEnabled)
                 } else if message.role == "assistant" {
-                    previews = await imagePreviews.previews(text: message.text, session: chat.nativeSession?.nativeID,
-                                                          scope: scope, turn: turnByMessage[message.id])
+                    previews = await imagePreviews.previews(text: message.text, session: chat.nativeSession,
+                                                          scope: scope, turn: turnByMessage[message.id],
+                                                          maxCount: scope == nil ? 4 : 16, maxPerImageBytes: 160 * 1024)
                 } else { continue }
                 if webImagesReady {
                     messages[messageIndex].images = previews.images.isEmpty ? nil : previews.images

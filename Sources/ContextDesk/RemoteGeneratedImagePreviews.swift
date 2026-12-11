@@ -2,6 +2,7 @@ import Foundation
 import os
 import ImageIO
 import UniformTypeIdentifiers
+import AgentContract
 import ContextCore
 
 /// Previews for generated images and host-received photos belonging to the published chat.
@@ -16,28 +17,68 @@ actor RemoteGeneratedImagePreviews {
         var size: Int
         var image: RemoteMessageImage
     }
+    private struct Candidate {
+        let url: URL
+        let id: String
+        let name: String
+    }
+    /// Raw JPEG byte budget shared across all previews in a single message so base64 + JSON metadata stays safely
+    /// under Supabase's 530,000-byte `remote_web_images_bounded` constraint even with 16 images.
+    static let messageRawBudget = 360_000
+    static let maxEncodedImagesJSONBytes = 520_000
     private var cache: [String: Entry] = [:]
-    func previews(text: String, session: String?, scope: String? = nil, turn: String? = nil) async -> Result {
-        // Every published message passes here on every publication; only a Markdown image line is worth parsing.
+
+    nonisolated static func generatedImagesRoot(for session: AgentSessionReference) -> URL? {
+        AgentIntegrationFactory.generatedImagesRoot(for: session)
+    }
+
+    func previews(text: String, session: AgentSessionReference?, scope: String? = nil, turn: String? = nil,
+                  maxCount: Int? = nil, maxPerImageBytes: Int = 160 * 1024) async -> Result {
+        // Every published message passes here on every publication; only slides or a Markdown image line are worth parsing.
         var result = Result()
+        let limit = max(1, maxCount ?? (scope == nil ? 4 : 16))
+        var candidates: [Candidate] = []
+        var seen = Set<String>()
         if let scope, let turn {
             for slide in await RemoteSlideArchive.shared.slides(scope: scope, turn: turn) {
-                guard let url = await RemoteSlideArchive.shared.original(scope: scope, id: slide.id), var image = preview(url) else { continue }
-                image.id = slide.id; image.name = slide.name
-                result.images.append(image)
+                guard !seen.contains(slide.id) else { continue }
+                guard candidates.count < limit else { result.failed = true; break }
+                guard let url = await RemoteSlideArchive.shared.original(scope: scope, id: slide.id) else {
+                    result.failed = true; continue
+                }
+                seen.insert(slide.id)
+                candidates.append(Candidate(url: url, id: slide.id, name: slide.name))
             }
         }
-        guard let session, UUID(uuidString: session) != nil, text.contains("![") else { return result }
-        let root = Locations.codexHome.appendingPathComponent("generated_images").appendingPathComponent(session).standardizedFileURL
-        for block in MarkdownBlocks.parse(text) {
-            guard case .image(_, let source) = block else { continue }
-            guard let resolved = Self.allowedFile(source: source, root: root) else { continue }
-            guard result.images.count < (scope == nil ? 4 : 16) else { result.failed = true; break }
-            guard var image = preview(resolved) else { result.failed = true; continue }
-            if let scope, let bytes = try? Data(contentsOf: resolved), let slide = try? await RemoteSlideArchive.shared.remember(bytes, name: resolved.lastPathComponent, scope: scope) {
-                image.id = slide.id; image.name = slide.name
+        if let session, let root = Self.generatedImagesRoot(for: session), text.contains("![") {
+            for block in MarkdownBlocks.parse(text) {
+                guard case .image(_, let source) = block else { continue }
+                guard let resolved = Self.allowedFile(source: source, root: root) else { continue }
+                var id = resolved.lastPathComponent
+                var name = resolved.deletingPathExtension().lastPathComponent + ".jpg"
+                if let scope, let bytes = try? Data(contentsOf: resolved),
+                   let slide = try? await RemoteSlideArchive.shared.remember(bytes, name: resolved.lastPathComponent, scope: scope) {
+                    id = slide.id; name = slide.name
+                }
+                guard !seen.contains(id) else { continue }
+                guard candidates.count < limit else { result.failed = true; break }
+                seen.insert(id)
+                candidates.append(Candidate(url: resolved, id: id, name: name))
             }
-            if !result.images.contains(where: { $0.id == image.id }) { result.images.append(image) }
+        }
+        guard !candidates.isEmpty else { return result }
+        let perImageMaxBytes = max(16 * 1024, min(maxPerImageBytes, Self.messageRawBudget / candidates.count))
+        for candidate in candidates {
+            guard var image = preview(candidate.url, maxBytes: perImageMaxBytes) else {
+                result.failed = true; continue
+            }
+            image.id = candidate.id
+            image.name = candidate.name
+            let next = result.images + [image]
+            if (try? JSONEncoder().encode(next).count) ?? .max > Self.maxEncodedImagesJSONBytes {
+                result.failed = true; break
+            }
+            result.images = next
         }
         return result
     }
@@ -61,7 +102,7 @@ actor RemoteGeneratedImagePreviews {
                 batch = saved
             } else {
                 batch = sources().prefix(RemotePhoto.maximumCount).compactMap { url in
-                    guard var photo = preview(url) else { return nil }
+                    guard var photo = preview(url, maxBytes: 64 * 1024) else { return nil }
                     let opaque = RemoteSlideArchive.key(url.path)
                     photo.id = "preview-" + opaque
                     photo.name = "preview.jpg"
@@ -113,28 +154,39 @@ actor RemoteGeneratedImagePreviews {
               resolved.deletingLastPathComponent().path == lexicalRoot.path else { return nil }
         return resolved
     }
-    private func preview(_ url: URL) -> RemoteMessageImage? {
+    nonisolated static func encodePreview(at url: URL, maxBytes: Int) -> Data? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let attempts: [(Int, [Double])] = maxBytes <= 32 * 1024
+            ? [(768, [0.8, 0.6, 0.4]), (512, [0.6, 0.4, 0.25]), (384, [0.5, 0.35, 0.2]), (256, [0.4, 0.2, 0.12]), (192, [0.25, 0.12])]
+            : [(1024, [0.8, 0.6, 0.45]), (768, [0.7, 0.55, 0.4]), (512, [0.6, 0.4, 0.25]), (384, [0.4, 0.25, 0.15]), (256, [0.25, 0.12])]
+        for (maxPx, qualities) in attempts {
+            guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPx
+            ] as CFDictionary) else { return nil }
+            for quality in qualities {
+                let data = NSMutableData()
+                guard let destination = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+                CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+                if CGImageDestinationFinalize(destination), data.length <= maxBytes {
+                    return data as Data
+                }
+            }
+        }
+        return nil
+    }
+    private func preview(_ url: URL, maxBytes: Int) -> RemoteMessageImage? {
         guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]),
               values.isRegularFile == true, let size = values.fileSize, size <= 40 * 1024 * 1024,
               let modified = values.contentModificationDate else { return nil }
-        if let entry = cache[url.path], entry.modified == modified, entry.size == size { return entry.image }
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: 768
-              ] as CFDictionary) else { return nil }
-        for quality in [0.8, 0.6, 0.4, 0.2, 0.1] {
-            let data = NSMutableData()
-            guard let destination = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
-            CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
-            guard CGImageDestinationFinalize(destination), data.length <= 22 * 1024 else { continue }
-            let attachment = RemoteMessageImage(id: url.lastPathComponent, name: url.deletingPathExtension().lastPathComponent + ".jpg",
-                                                mimeType: "image/jpeg", data: (data as Data).base64EncodedString())
-            if cache.count >= 128 { cache.removeAll(keepingCapacity: true) }
-            cache[url.path] = Entry(modified: modified, size: size, image: attachment)
-            return attachment
-        }
-        return nil
+        let cacheKey = "\(url.path)#\(maxBytes)"
+        if let entry = cache[cacheKey], entry.modified == modified, entry.size == size { return entry.image }
+        guard let encoded = Self.encodePreview(at: url, maxBytes: maxBytes) else { return nil }
+        let attachment = RemoteMessageImage(id: url.lastPathComponent, name: url.deletingPathExtension().lastPathComponent + ".jpg",
+                                            mimeType: "image/jpeg", data: encoded.base64EncodedString())
+        if cache.count >= 128 { cache.removeAll(keepingCapacity: true) }
+        cache[cacheKey] = Entry(modified: modified, size: size, image: attachment)
+        return attachment
     }
 }

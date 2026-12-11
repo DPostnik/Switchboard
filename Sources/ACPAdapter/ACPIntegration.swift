@@ -22,7 +22,7 @@ import ContextCore
 public actor ACPIntegration: AgentIntegration {
     public nonisolated let events: AsyncStream<AgentEvent>
     private let sink: AsyncStream<AgentEvent>.Continuation
-    private let profile: ACPLaunchProfile
+    let profile: ACPLaunchProfile
     private let drift: CompatibilityDrift
     private let clientInfo: ACPImplementation
     private let boundaryHelper: (@Sendable () -> Result<ExternalSandboxHelper, ExternalSandboxHelper.Failure>)?
@@ -30,7 +30,7 @@ public actor ACPIntegration: AgentIntegration {
     private var transport: ACPConnection?
     private var reader: Task<Void, Never>?
     private var context: AgentContext
-    private var home: URL?
+    var home: URL?
     private var resources: URL?
     private var browserResources: URL?
     private var userChromeEnabled = false
@@ -114,6 +114,8 @@ public actor ACPIntegration: AgentIntegration {
     /// Per-session incremental native transcript tail readers (Antigravity only; nil when the profile declares none).
     private var transcriptReaders: [String: (reader: AntigravityTranscriptReader, lastPoll: Date)] = [:]
     private static let transcriptPollInterval: TimeInterval = 1.5
+    /// Filenames present in the session's generated-images directory at turn start, so completion surfaces only new ones.
+    var generatedImageBaselines: [String: Set<String>] = [:]
 
     public init(profile: ACPLaunchProfile, drift: CompatibilityDrift = .shared, clientVersion: String? = nil,
                 browserRoot: URL = BrowserEnvironmentStore.directory,
@@ -315,7 +317,7 @@ public actor ACPIntegration: AgentIntegration {
         for id in Array(turns.keys) { finish(id, outcome: .uncertain, error: error) }
         for id in Array(permissions.keys) { permissions[id] = nil; sink.yield(.init(session: nil, payload: .resolved(id))) }
         for id in Array(elicitations.keys) { elicitations[id] = nil; sink.yield(.init(session: nil, payload: .resolved(id))) }
-        live.removeAll(); busy.removeAll(); sessionMCP.removeAll(); transcriptReaders.removeAll()
+        live.removeAll(); busy.removeAll(); sessionMCP.removeAll(); transcriptReaders.removeAll(); generatedImageBaselines.removeAll()
     }
 
     private func lostWorker(session: String, connection: ACPConnection, reason: String?) {
@@ -1105,6 +1107,7 @@ public actor ACPIntegration: AgentIntegration {
             if let profile = intent.profile { sessionProfiles[id] = profile } else { sessionProfiles[id] = nil }
             turns[id] = ACPTurn(id: turn, cwd: record.cwd, prompt: prompt, attended: attended(request, permissions: intent))
             prepareTranscriptReader(session: id, home: home)
+            generatedImageBaselines[id] = Set(generatedImages(sessionID: id).map(\.url.lastPathComponent))
             let handle = AgentExecutionHandle(context: request.model.context, requestID: request.id, session: session, turnID: turn)
             handles[id] = handle
             sink.yield(.init(session: session, payload: .started(turn: turn)))
@@ -1230,6 +1233,15 @@ public actor ACPIntegration: AgentIntegration {
         handles[id] = nil; sessionProfiles[id] = nil; finishedTurns.insert(turn.id)
         let session = reference(id)
         for payload in turn.close(outcome: outcome) { sink.yield(.init(session: session, payload: payload)) }
+        if let baseline = generatedImageBaselines.removeValue(forKey: id) {
+            let existing = Set(turn.items.map(\.id))
+            for image in generatedImages(sessionID: id) where !baseline.contains(image.url.lastPathComponent) {
+                let item = Self.generatedImageItem(image.url, turn: turn.id)
+                guard !existing.contains(item.id) else { continue }
+                turn.recordHistoryItem(item)
+                sink.yield(.init(session: session, payload: .item(item)))
+            }
+        }
         for (token, value) in permissions where value.session == id {
             permissions[token] = nil; sink.yield(.init(session: session, payload: .resolved(token)))
         }
@@ -1390,7 +1402,8 @@ public actor ACPIntegration: AgentIntegration {
         do {
             let record = try peek(session.nativeID)
             let current = turns[session.nativeID]?.items ?? record.current
-            return .success(record.turns + (record.active.map { [AgentHistoryTurn(id: $0, items: current, startedAt: nil, completedAt: nil, duration: nil)] } ?? []))
+            let completed = attachGeneratedImages(to: record.turns, sessionID: session.nativeID)
+            return .success(completed + (record.active.map { [AgentHistoryTurn(id: $0, items: current, startedAt: nil, completedAt: nil, duration: nil)] } ?? []))
         } catch { return .failed(.init(delivery: .notSent, diagnostic: error.localizedDescription)) }
     }
 

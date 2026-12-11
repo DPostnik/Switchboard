@@ -36,6 +36,8 @@ public struct ACPLaunchProfile: Sendable {
     /// Optional path to the agent's native JSONL session transcript under `home`, read incrementally during active turns
     /// when the ACP wire omits usage, compaction or subagent/background-task updates.
     public let nativeTranscript: (@Sendable (_ home: URL, _ sessionID: String) -> URL?)?
+    /// Optional session-scoped directory where the agent saves generated images (e.g. Antigravity's `brain/<session>`).
+    public let generatedImagesDirectory: (@Sendable (_ home: URL, _ sessionID: String) -> URL?)?
     /// Known context window size in tokens for a model identifier, or nil when unknown.
     public let contextWindow: (@Sendable (_ model: String) -> Int?)?
     /// After `session/load`, updates for the session are dropped until it stays quiet this long (history replay).
@@ -60,6 +62,7 @@ public struct ACPLaunchProfile: Sendable {
                 supportsExternalBoundary: Bool = false,
                 limits: (@Sendable (URL, [String: String], URL) async throws -> AccountLimits)? = nil,
                 nativeTranscript: (@Sendable (URL, String) -> URL?)? = nil,
+                generatedImagesDirectory: (@Sendable (URL, String) -> URL?)? = nil,
                 contextWindow: (@Sendable (String) -> Int?)? = nil,
                 replaySettle: Duration = .milliseconds(300), cancelGrace: Duration = .seconds(30),
                 startupTimeout: Duration = .seconds(60), sessionTimeout: Duration = .seconds(120), signInTimeout: Duration = .seconds(600)) {
@@ -67,7 +70,8 @@ public struct ACPLaunchProfile: Sendable {
         self.candidates = candidates; self.environment = environment; self.prepareHome = prepareHome
         self.verifiedVersions = verifiedVersions; self.signInMethod = signInMethod; self.roleRequirements = roleRequirements
         self.enforcedRules = enforcedRules; self.supportsExternalBoundary = supportsExternalBoundary
-        self.limits = limits; self.nativeTranscript = nativeTranscript; self.contextWindow = contextWindow
+        self.limits = limits; self.nativeTranscript = nativeTranscript; self.generatedImagesDirectory = generatedImagesDirectory
+        self.contextWindow = contextWindow
         self.replaySettle = replaySettle; self.cancelGrace = cancelGrace
         self.startupTimeout = startupTimeout; self.sessionTimeout = sessionTimeout; self.signInTimeout = signInTimeout
     }
@@ -82,6 +86,7 @@ public struct ACPLaunchProfile: Sendable {
                 supportsExternalBoundary: Bool = false,
                 limits: (@Sendable (URL, [String: String], URL) async throws -> AccountLimits)? = nil,
                 nativeTranscript: (@Sendable (URL, String) -> URL?)? = nil,
+                generatedImagesDirectory: (@Sendable (URL, String) -> URL?)? = nil,
                 contextWindow: (@Sendable (String) -> Int?)? = nil,
                 replaySettle: Duration = .milliseconds(300), cancelGrace: Duration = .seconds(30),
                 startupTimeout: Duration = .seconds(60), sessionTimeout: Duration = .seconds(120), signInTimeout: Duration = .seconds(600)) {
@@ -89,7 +94,7 @@ public struct ACPLaunchProfile: Sendable {
                   candidates: candidates, environment: environment, prepareHome: prepareHome, verifiedVersions: verifiedVersions,
                   signInMethod: signInMethod, roleRequirements: roleRequirements, enforcedRules: enforcedRules,
                   supportsExternalBoundary: supportsExternalBoundary, limits: limits, nativeTranscript: nativeTranscript,
-                  contextWindow: contextWindow, replaySettle: replaySettle,
+                  generatedImagesDirectory: generatedImagesDirectory, contextWindow: contextWindow, replaySettle: replaySettle,
                   cancelGrace: cancelGrace, startupTimeout: startupTimeout, sessionTimeout: sessionTimeout, signInTimeout: signInTimeout)
     }
 

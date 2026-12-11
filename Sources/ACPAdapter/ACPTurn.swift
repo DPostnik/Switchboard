@@ -44,7 +44,11 @@ struct ACPTurn {
         self.id = id; self.cwd = cwd; self.attended = attended; self.startedAt = startedAt; items = [prompt]
     }
 
-    static func userItem(turn: String, text: String) -> TranscriptItem { TranscriptItem(id: "user:" + turn, kind: "user", text: text) }
+    static func userItem(turn: String, text: String) -> TranscriptItem {
+        var item = TranscriptItem(id: "user:" + turn, kind: "user", text: text)
+        item.turnID = turn
+        return item
+    }
     static func callID(turn: String, tool: String) -> String { turn + ":tool:" + tool }
 
     private mutating func store(_ item: TranscriptItem) { TranscriptItem.merge(item, into: &items) }
@@ -83,7 +87,8 @@ struct ACPTurn {
             }
             if let current = thought, now.timeIntervalSince(current.published) >= Self.thinkingInterval {
                 thought?.published = now
-                let item = TranscriptItem(id: current.id, kind: ActivityDetail.thinkingKind, text: current.text)
+                var item = TranscriptItem(id: current.id, kind: ActivityDetail.thinkingKind, text: current.text)
+                item.turnID = id
                 store(item); payloads.append(.item(item))
             }
             return payloads
@@ -146,6 +151,7 @@ struct ACPTurn {
     private func callItem(_ toolCallID: String, _ state: ACPToolState) -> TranscriptItem {
         let shell = Self.shellCommand(state)
         var item = TranscriptItem(id: Self.callID(turn: id, tool: toolCallID), kind: "activity", text: shell ?? Self.callText(state))
+        item.turnID = id
         if shell != nil { item.tool = ActivityDetail.acpCommandTool }
         item.toolCall = Self.toolCall(toolCallID, state)
         return ActivityRetention.cap(item)
@@ -183,6 +189,7 @@ struct ACPTurn {
         if let status = state.status, ["completed", "failed"].contains(status) {
             let text = Self.resultText(state)
             var result = TranscriptItem(id: ActivityDetail.resultID(of: callItem.id), kind: "activity", text: text)
+            result.turnID = id
             if Self.shellCommand(state) != nil { result.exitCode = ActivityDetail.leadingExitCode(text) }
             result.failed = (status == "failed" || (result.exitCode != nil && result.exitCode != 0)) ? true : nil
             result.seconds = max(0, now.timeIntervalSince(state.started))
@@ -216,7 +223,8 @@ struct ACPTurn {
     private mutating func closeMessage() -> [AgentEvent.Payload] {
         guard let current = message else { return [] }
         message = nil
-        let item = TranscriptItem(id: current.id, kind: "assistant", text: current.text)
+        var item = TranscriptItem(id: current.id, kind: "assistant", text: current.text)
+        item.turnID = id
         store(item)
         return [.item(item)]
     }
@@ -225,6 +233,7 @@ struct ACPTurn {
         guard let current = thought else { return [] }
         thought = nil
         var item = TranscriptItem(id: current.id, kind: ActivityDetail.thinkingKind, text: current.text)
+        item.turnID = id
         item.seconds = max(0, now.timeIntervalSince(current.started))
         store(item)
         return [.item(item)]

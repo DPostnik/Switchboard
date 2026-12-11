@@ -152,6 +152,7 @@ struct AntigravityTranscriptReader: Sendable {
     private func compactionItem(turnID: String, step: Int, before: Int?, after: Int?) -> TranscriptItem {
         var item = TranscriptItem(id: "\(turnID):compaction:checkpoint-\(step)", kind: "compaction",
                                   text: L10n.text("Контекст разговора сжат", "Conversation context compacted"), phase: "completed")
+        item.turnID = turnID
         item.compaction = ContextCompaction(before: before, after: after, trigger: "auto")
         return item
     }

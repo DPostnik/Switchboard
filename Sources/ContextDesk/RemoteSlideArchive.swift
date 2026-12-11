@@ -67,7 +67,10 @@ actor RemoteSlideArchive {
                 guard let stamp = end[path], let bytes = Self.read(path, root: start.root, stamp: stamp) else { continue }
                 if let slide = try remember(bytes, name: (path as NSString).lastPathComponent, scope: scope) { slides.append(slide) }
             }
-            if !slides.isEmpty { try JSONEncoder().encode(Array((slides + self.slides(scope: scope, turn: turn)).sorted { $0.name < $1.name }.prefix(16))).write(to: folder.appendingPathComponent(Self.key(turn) + ".json"), options: .atomic) }
+            if !slides.isEmpty {
+                let merged = Self.mergedSlides(slides + self.slides(scope: scope, turn: turn))
+                try JSONEncoder().encode(merged).write(to: folder.appendingPathComponent(Self.key(turn) + ".json"), options: .atomic)
+            }
         } catch { return }
     }
     func captureCheckpoint(_ changes: TurnChanges, scope: String, turn: String, engine: GitCheckpoints) async {
@@ -82,11 +85,16 @@ actor RemoteSlideArchive {
             additions.append(slide)
         }
         if !additions.isEmpty {
-            let existing = slides(scope: scope, turn: turn)
-            let merged = (existing + additions).sorted { $0.name < $1.name }
+            let merged = Self.mergedSlides(slides(scope: scope, turn: turn) + additions)
             let file = archive(scope).appendingPathComponent(Self.key(turn) + ".json")
-            try? JSONEncoder().encode(Array(merged.prefix(16))).write(to: file, options: .atomic)
+            try? JSONEncoder().encode(merged).write(to: file, options: .atomic)
         }
+    }
+    private static func mergedSlides(_ list: [Slide]) -> [Slide] {
+        var seen = Set<String>()
+        return Array(list.sorted { $0.name == $1.name ? $0.id < $1.id : $0.name < $1.name }
+            .filter { seen.insert($0.id).inserted }
+            .prefix(16))
     }
     private static func read(_ path: String, root: URL, stamp: Stamp) -> Data? {
         var fd = open(root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)

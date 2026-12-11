@@ -26,6 +26,20 @@ enum AgentIntegrationFactory {
         switch engine { case .codex: .codex; case .claude: .claude; case .antigravity: .antigravity; case .gemini: .unreported; default: nil }
     }
 
+    /// Session-scoped directory where an agent saves generated images, or nil for providers without one.
+    static func generatedImagesRoot(for session: AgentSessionReference) -> URL? {
+        switch session.connection {
+        case codexProfile.connection:
+            guard UUID(uuidString: session.nativeID) != nil else { return nil }
+            return Locations.codexHome.appendingPathComponent("generated_images")
+                .appendingPathComponent(session.nativeID).standardizedFileURL
+        case antigravityProfile.connection:
+            return AntigravityProfile.sessionDirectory(home: AntigravityProfile.home, sessionID: session.nativeID)?.standardizedFileURL
+        default:
+            return nil
+        }
+    }
+
     static let claudeVersion = ClaudeJobRunner.version
     /// The user's own skill folders, loaded read-only in chats (user decision 2026-11-04).
     static func codex() -> any AgentIntegration { CodexIntegration(userSkills: SkillCatalog.codexRoots[0]) }
