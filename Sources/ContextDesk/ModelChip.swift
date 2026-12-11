@@ -289,8 +289,9 @@ struct ModelChip: View {
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
         .pointingHandCursor()
-        .help(model.currentRole.summary + " " + L10n.text("Роль этого чата; применяется со следующего сообщения.",
-                                                          "This chat’s role; applies from the next message."))
+        .help(ChatRoleHelp.text(for: model,
+                                suffix: L10n.text("Роль этого чата; применяется со следующего сообщения.",
+                                                  "This chat’s role; applies from the next message.")))
     }
 
     private func section(_ title: String, @ViewBuilder rows: () -> some View) -> some View {

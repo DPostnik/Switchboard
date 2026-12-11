@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Compact composer height: moved the provider role-approximation hint (`roleApproximationNotice`) out of the composer card into the role control tooltips (`ChatRoleHelp`), keeping the composer compact while preserving blocking role-refusal errors inline.
+
 - Fixed sidebar chat title text reflow when switching the active chat: `ChatRowTitle` now keeps a constant font weight across active and inactive rows while retaining the elevated active card, tinted provider icon, and higher-contrast foreground color.
 
 - T3-inspired visual layout refresh across all three themes, branch dirty-dot removal, and cleaner question dialogs: removed the orange uncommitted-changes dot next to branches in the sidebar and composer; simplified the composer card with a Variant B ghost microphone button, overridden-only role pill, unified two-column model/reasoning/provider/role popover, and a quiet context bar below the card (workspace, default role, context usage, branch, PR); lightened the native transcript with a single quiet `Worked for Ns ›` header, backgroundless collapsed tool rows, uniform 16 pt user bubbles, horizontal-rule tables, and compact surface changes cards; refreshed the top toolbar (`project / chat` breadcrumb + 4 primary actions) and sidebar (hover-only project actions, elevated active chat cards, and compact single-line chat rows); and updated `ActionView` / `ACPElicitation` to show human-readable mutually exclusive radio option text without numeric prefixes or redundant echoed text boxes.

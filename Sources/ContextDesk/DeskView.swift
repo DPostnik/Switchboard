@@ -1276,13 +1276,6 @@ struct ChatView: View {
                         .font(.ui(.caption)).foregroundStyle(DeskPalette.problem)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 16).padding(.top, 6)
-                } else if !model.roleApproximations.isEmpty {
-                    // No vertical fixedSize here: during the window's minimum-size pass it wrapped the notice one
-                    // character per line, so both columns got a ~1500 pt minimum height and overflowed the window.
-                    Text(model.roleApproximationNotice).font(.ui(.caption)).foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 16).padding(.top, 6)
-                        .accessibilityLabel(model.roleApproximationNotice)
                 }
                 HStack(spacing: .ui(6)) {
                     if model.roleSelection != nil || !model.currentAddOns.isEmpty {
@@ -1486,8 +1479,9 @@ struct ChatView: View {
                         ChatRoleMenuContent(model: model)
                     }
                     .disabled(model.busy || model.sending)
-                    .help(model.currentRole.summary + " " + L10n.text("Роль по умолчанию для этого проекта; нажми, чтобы изменить для чата.",
-                                                                      "Default role for this project; click to override for this chat."))
+                    .help(ChatRoleHelp.text(for: model,
+                                            suffix: L10n.text("Роль по умолчанию для этого проекта; нажми, чтобы изменить для чата.",
+                                                              "Default role for this project; click to override for this chat.")))
                 }
                 if showsComposerFooter {
                     if model.currentRoute != .direct {

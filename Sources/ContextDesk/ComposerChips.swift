@@ -63,6 +63,15 @@ struct ChatRoleMenuContent: View {
     }
 }
 
+/// Tooltip copy for role controls: role summary, context-specific note, and any provider approximation notice.
+@MainActor enum ChatRoleHelp {
+    static func text(for model: DeskModel, suffix: String) -> String {
+        var lines = [model.currentRole.summary + " " + suffix]
+        if !model.roleApproximations.isEmpty { lines.append(model.roleApproximationNotice) }
+        return lines.joined(separator: "\n")
+    }
+}
+
 /// Shown on the left inside the composer card only when the chat's role (or its add-ons) differs from the project default.
 struct OverriddenRoleChip: View {
     @ObservedObject var model: DeskModel
@@ -92,8 +101,9 @@ struct OverriddenRoleChip: View {
         .onHover { hovering = $0 }
         .pointingHandCursor()
         .disabled(model.busy || model.sending)
-        .help(model.currentRole.summary + " " + L10n.text("Роль этого чата отличается от роли проекта по умолчанию; применяется со следующего сообщения.",
-                                                          "This chat’s role overrides the project default; applies from the next message."))
+        .help(ChatRoleHelp.text(for: model,
+                                suffix: L10n.text("Роль этого чата отличается от роли проекта по умолчанию; применяется со следующего сообщения.",
+                                                  "This chat’s role overrides the project default; applies from the next message.")))
     }
 }
 
