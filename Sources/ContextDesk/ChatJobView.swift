@@ -2,27 +2,6 @@ import SwiftUI
 import ContextCore
 import ContextTranscript
 
-/// Toolbar button of the open chat's job: what the agent works towards ("done when"), how long, and what it does now.
-struct ChatJobButton: View {
-    @ObservedObject var model: DeskModel
-    let chatID: String
-    @State private var showing = false
-
-    var body: some View {
-        let job = model.state.chats.first { $0.id == chatID }?.job
-        let active = job?.isActive == true
-        Button { showing.toggle() } label: {
-            Label(L10n.text("Задача", "Job"), systemImage: active ? "flag.fill" : "flag")
-        }
-        .pointingHandCursor()
-        .help(active ? L10n.text("Задача чата: готово, когда ", "Chat job: done when ") + (job?.doneWhen ?? "")
-                     : L10n.text("Задать задачу чата и условие её завершения", "Set the chat's job and its done-when criterion"))
-        .popover(isPresented: $showing, arrowEdge: .bottom) {
-            ChatJobPanel(model: model, chatID: chatID, transcript: model.transcript)
-        }
-    }
-}
-
 struct ChatJobPanel: View {
     @ObservedObject var model: DeskModel
     let chatID: String

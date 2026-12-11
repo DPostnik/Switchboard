@@ -2,8 +2,8 @@ import SwiftUI
 import ContextCore
 import ContextTranscript
 
-/// One composer chip for the model and the reasoning effort; in a new chat with several agents a provider toggle
-/// (`AgentToggle`) precedes it, else the chip carries the provider's mark.
+/// One composer trigger for the model and reasoning effort; clicking opens the unified popover with
+/// provider switching (for new chats), model list, reasoning effort, chat role, subagents and defaults.
 ///
 /// Claude: the CLI performs no model discovery, so the model list is a catalog of suggestions over
 /// the same configured model string; an identifier outside the catalog can still be entered and is
@@ -35,6 +35,7 @@ struct ModelChip: View {
     private var newChat: Bool { model.chatID == nil }
     /// Codex lists its models only once connected; until then the chip has no model to show.
     private var showsModels: Bool { claude || !model.models.isEmpty }
+    private var hasReasoning: Bool { claude || (showsModels && !model.supportedEfforts.isEmpty) }
     private var showsSubagentChoice: Bool {
         model.supportsSubagentChoice && model.selectedProject != nil && model.selectedChat?.isScheduledRecord != true
     }
@@ -56,6 +57,10 @@ struct ModelChip: View {
         if let catalog { return catalog.effortTitle(model.claudeEffort) ?? model.claudeEffort }
         guard showsModels, !model.supportedEfforts.isEmpty else { return nil }
         return model.effort.isEmpty ? L10n.text("Авто", "Auto") : model.effort
+    }
+
+    private var currentRoleTitle: String {
+        model.roleSelection.flatMap { model.roleCatalog.role($0)?.title } ?? model.projectRoleTitle
     }
 
     private var help: String {
@@ -92,20 +97,10 @@ struct ModelChip: View {
         return lines.joined(separator: "\n")
     }
 
-    /// A new chat with more than one installed agent chooses the provider with the toggle.
+    /// A new chat with more than one installed agent chooses the provider inside the popover.
     private var showsToggle: Bool { newChat && model.selectableAgentIDs.count > 1 }
-    private var mark: AgentMark? {
-        showsToggle ? nil : AgentMark(profile: model.profile(model.currentAgent), size: .ui(11))
-    }
 
     var body: some View {
-        HStack(spacing: .ui(4)) {
-            if showsToggle && !entering { AgentToggle(model: model) }
-            chip
-        }
-    }
-
-    private var chip: some View {
         Group {
             if entering {
                 TextField(L10n.text("Модель Claude", "Claude model"), text: $draft,
@@ -116,7 +111,7 @@ struct ModelChip: View {
                     .focused($fieldFocused)
                     .onAppear { fieldFocused = true }
                     .accessibilityLabel(L10n.text("Модель Claude", "Claude model"))
-            } else if showsModels || showsSubagentChoice {
+            } else {
                 Button {
                     if !showing {
                         previousExpanded = currentIsPrevious
@@ -130,21 +125,25 @@ struct ModelChip: View {
                     }
                     showing.toggle()
                 } label: {
-                    ChipLabel(title: Self.title(model: modelTitle, effort: effortTitle), mark: mark, chevron: true)
+                    HStack(spacing: .ui(5)) {
+                        AgentMark(profile: model.profile(model.currentAgent), size: .ui(12), tinted: true)
+                        Text(modelTitle).fontWeight(.medium).foregroundStyle(DeskPalette.ink).lineLimit(1)
+                        if let effortTitle {
+                            Text(effortTitle).foregroundStyle(DeskPalette.muted).lineLimit(1)
+                        }
+                    }
                 }
                 .buttonStyle(ChipButtonStyle()).fixedSize().pointingHandCursor()
                 .background(ScreenFrameReader(probe: anchor))
-                // A popover rather than a menu: choosing a model or a level keeps it open; an outside click or Escape closes it.
+                // A popover rather than a menu: choosing a provider, model or level keeps it open; outside click or Escape closes it.
                 .popover(isPresented: $showing, arrowEdge: edge) {
                     FixedHeightPopover(height: height, maxHeight: maxHeight) { panel(previousExpanded: previousExpanded) }
                 }
-                // A new agent rebuilds the chip.
-                .id(model.currentAgent)
-                .accessibilityLabel(L10n.text("Модель и рассуждение", "Model and reasoning"))
-            } else {
-                // The agent has no composer options yet.
-                ChipLabel(title: modelTitle, mark: mark)
-                    .font(.ui(.callout)).foregroundStyle(.secondary).padding(.horizontal, .ui(9))
+                .onChange(of: model.currentAgent) { _, _ in
+                    previousExpanded = currentIsPrevious
+                    savedDefault = nil
+                }
+                .accessibilityLabel(L10n.text("Модель, рассуждение и роль", "Model, reasoning and role"))
             }
         }
         .frame(maxWidth: entering ? 190 : nil)
@@ -152,56 +151,37 @@ struct ModelChip: View {
         .help(help)
     }
 
-    /// The chip's options stay open while the user makes selections.
+    /// Unified popover: provider tabs (new chats), two-column model + reasoning list, chat role, subagents and defaults.
     private func panel(previousExpanded: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if let catalog {
-                section(model.currentAgentName) {
-                    ForEach(catalog.current) { entry($0) }
-                    if !catalog.previous.isEmpty {
-                        previousGenerations(expanded: previousExpanded)
-                        if previousExpanded { ForEach(catalog.previous) { entry($0, indent: true) } }
-                    }
-                    ModelMenuRow(title: L10n.text("Другая модель…", "Other model…")) {
-                        showing = false
-                        draft = model.currentModel
-                        entering = true
-                    }
-                }
+        let twoColumns = showsModels && hasReasoning
+        return VStack(alignment: .leading, spacing: 0) {
+            if showsToggle {
+                AgentToggle(model: model)
+                    .padding(.horizontal, .ui(4)).padding(.vertical, .ui(4))
                 divider
-                section(L10n.text("Рассуждение", "Reasoning")) {
-                    ForEach(claudeEffortOptions(catalog), id: \.id) { level in
-                        ModelMenuRow(title: level.title, selected: model.claudeEffort == level.id) {
-                            select { model.selectClaudeEffort(level.id) }
-                        }
+            }
+            if twoColumns {
+                HStack(alignment: .top, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        modelsSection(previousExpanded: previousExpanded)
                     }
+                    .frame(width: .ui(220), alignment: .topLeading)
+                    Divider().padding(.horizontal, .ui(6)).padding(.vertical, .ui(2))
+                    VStack(alignment: .leading, spacing: 0) {
+                        reasoningSection
+                    }
+                    .frame(width: .ui(132), alignment: .topLeading)
                 }
             } else if showsModels {
-                section(model.currentAgentName) {
-                    if let featured = profile?.featuredComposerModels, !featured.isEmpty {
-                        groupedModelOptions(featured, previousExpanded: previousExpanded)
-                    } else {
-                        modelOption(L10n.text("Авто", "Auto"), id: "")
-                        if !model.currentModel.isEmpty && !model.models.contains(where: { $0.id == model.currentModel }) {
-                            modelOption(model.currentModel, id: model.currentModel)
-                        }
-                        ForEach(model.models, id: \.id) { modelOption($0.displayName, id: $0.id) }
-                    }
-                }
-                if !model.supportedEfforts.isEmpty {
-                    divider
-                    section(L10n.text("Рассуждение", "Reasoning")) {
-                        effortOption(L10n.text("Авто", "Auto"), id: "")
-                        if !model.effort.isEmpty && !model.supportedEfforts.contains(model.effort)
-                            && showsEffortOption(model.effort) {
-                            effortOption(model.effort, id: model.effort)
-                        }
-                        ForEach(model.supportedEfforts.filter(showsEffortOption), id: \.self) { effortOption($0, id: $0) }
-                    }
-                }
+                modelsSection(previousExpanded: previousExpanded)
+            } else {
+                Text(L10n.text("Список моделей \(model.currentAgentName) появится после подключения.",
+                               "\(model.currentAgentName) models appear once connected."))
+                    .font(.ui(.caption)).foregroundStyle(DeskPalette.muted)
+                    .padding(.horizontal, .ui(6)).padding(.vertical, .ui(6))
             }
             if showsSubagentChoice {
-                if showsModels { divider }
+                divider
                 Toggle(L10n.text("Использовать подагентов", "Use subagents"), isOn: Binding(
                     get: { model.currentChatUsesSubagents },
                     set: { model.setCurrentChatUsesSubagents($0) }
@@ -211,6 +191,8 @@ struct ModelChip: View {
                 .padding(.horizontal, .ui(6)).padding(.vertical, .ui(4))
                 .help(L10n.text("Делегирование реализации для этого чата.", "Delegate implementation in this chat."))
             }
+            divider
+            roleFooter
             if showsModels, let project = model.selectedProject {
                 divider
                 section(L10n.text("Для новых чатов", "For new chats")) {
@@ -227,19 +209,99 @@ struct ModelChip: View {
                 }
             }
         }
-        .padding(.ui(6))
-        .frame(width: .ui(290))
+        .padding(.ui(8))
+        .frame(width: .ui(twoColumns ? 380 : 300))
+    }
+
+    @ViewBuilder private func modelsSection(previousExpanded: Bool) -> some View {
+        if let catalog {
+            section(model.currentAgentName) {
+                ForEach(catalog.current) { entry($0) }
+                if !catalog.previous.isEmpty {
+                    previousGenerations(expanded: previousExpanded)
+                    if previousExpanded { ForEach(catalog.previous) { entry($0, indent: true) } }
+                }
+                ModelMenuRow(title: L10n.text("Другая модель…", "Other model…")) {
+                    showing = false
+                    draft = model.currentModel
+                    entering = true
+                }
+            }
+        } else if showsModels {
+            section(model.currentAgentName) {
+                if let featured = profile?.featuredComposerModels, !featured.isEmpty {
+                    groupedModelOptions(featured, previousExpanded: previousExpanded)
+                } else {
+                    modelOption(L10n.text("Авто", "Auto"), id: "")
+                    if !model.currentModel.isEmpty && !model.models.contains(where: { $0.id == model.currentModel }) {
+                        modelOption(model.currentModel, id: model.currentModel)
+                    }
+                    ForEach(model.models, id: \.id) { modelOption($0.displayName, id: $0.id) }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var reasoningSection: some View {
+        if let catalog {
+            section(L10n.text("Рассуждение", "Reasoning")) {
+                ForEach(claudeEffortOptions(catalog), id: \.id) { level in
+                    ModelMenuRow(title: level.title, selected: model.claudeEffort == level.id) {
+                        select { model.selectClaudeEffort(level.id) }
+                    }
+                }
+            }
+        } else if !model.supportedEfforts.isEmpty {
+            section(L10n.text("Рассуждение", "Reasoning")) {
+                effortOption(L10n.text("Авто", "Auto"), id: "")
+                if !model.effort.isEmpty && !model.supportedEfforts.contains(model.effort)
+                    && showsEffortOption(model.effort) {
+                    effortOption(model.effort, id: model.effort)
+                }
+                ForEach(model.supportedEfforts.filter(showsEffortOption), id: \.self) { effortOption($0, id: $0) }
+            }
+        }
+    }
+
+    private var roleFooter: some View {
+        Menu {
+            ChatRoleMenuContent(model: model)
+        } label: {
+            HStack(spacing: .ui(5)) {
+                Image(systemName: model.accessMode == .fullAccess ? "lock.open" : "lock")
+                    .font(.ui(size: 10.5, weight: .medium)).foregroundStyle(DeskPalette.muted)
+                Text(L10n.text("Роль чата:", "Chat role:")).foregroundStyle(DeskPalette.muted)
+                Text(currentRoleTitle).fontWeight(.medium).foregroundStyle(DeskPalette.ink).lineLimit(1)
+                if model.roleSelection == nil {
+                    Text(L10n.text("(по умолчанию)", "(default)")).foregroundStyle(DeskPalette.muted).lineLimit(1)
+                }
+                ForEach(RoleAddOn.allCases.filter(model.currentAddOns.contains), id: \.self) { addOn in
+                    Image(systemName: addOn.symbol).font(.ui(size: 10, weight: .medium)).foregroundStyle(DeskPalette.muted)
+                }
+                Spacer(minLength: .ui(4))
+                Image(systemName: "chevron.up.chevron.down").font(.ui(size: 9, weight: .medium)).foregroundStyle(DeskPalette.muted)
+            }
+            .font(.ui(.caption))
+            .padding(.horizontal, .ui(6)).padding(.vertical, .ui(5))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(DeskPalette.subtle.opacity(0.65), in: RoundedRectangle(cornerRadius: .ui(6)))
+            .contentShape(RoundedRectangle(cornerRadius: .ui(6)))
+        }
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+        .pointingHandCursor()
+        .help(model.currentRole.summary + " " + L10n.text("Роль этого чата; применяется со следующего сообщения.",
+                                                          "This chat’s role; applies from the next message."))
     }
 
     private func section(_ title: String, @ViewBuilder rows: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(title).font(.ui(.caption)).foregroundStyle(.secondary).lineLimit(1)
+            Text(title).font(.ui(.caption)).foregroundStyle(DeskPalette.muted).lineLimit(1)
                 .padding(.horizontal, .ui(6)).padding(.top, .ui(3)).padding(.bottom, .ui(2))
             rows()
         }
     }
 
-    private var divider: some View { Divider().padding(.vertical, .ui(4)) }
+    private var divider: some View { Divider().padding(.vertical, .ui(5)) }
 
     /// The inline group of superseded models, in place of a submenu.
     private func previousGenerations(expanded: Bool) -> some View {
@@ -336,22 +398,24 @@ private struct ModelMenuRow: View {
         Button(action: action) {
             HStack(spacing: .ui(6)) {
                 Image(systemName: "checkmark").font(.ui(size: 10, weight: .semibold))
+                    .foregroundStyle(DeskPalette.accentDeep)
                     .frame(width: .ui(12)).opacity(selected ? 1 : 0)
                 Text(title).lineLimit(2).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, indent ? CGFloat.ui(12) : 0)
                 Spacer(minLength: .ui(4))
                 if confirmed {
-                    Image(systemName: "checkmark").font(.ui(size: 10, weight: .semibold)).foregroundStyle(DeskPalette.accent)
+                    Image(systemName: "checkmark").font(.ui(size: 10, weight: .semibold)).foregroundStyle(DeskPalette.positive)
                 }
                 if let expanded {
                     Image(systemName: expanded ? "chevron.down" : "chevron.right")
                         .font(.ui(size: 9, weight: .bold)).foregroundStyle(.tertiary)
                 }
             }
-            .font(.ui(.callout)).foregroundStyle(isEnabled ? .primary : .secondary)
+            .font(.ui(.callout)).foregroundStyle(isEnabled ? DeskPalette.ink : DeskPalette.muted)
             .padding(.horizontal, .ui(6)).padding(.vertical, .ui(4))
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(hovering && isEnabled ? DeskPalette.subtle : .clear, in: RoundedRectangle(cornerRadius: .ui(5)))
+            .background(selected ? DeskPalette.subtle.opacity(0.7) : (hovering && isEnabled ? DeskPalette.subtle : .clear),
+                        in: RoundedRectangle(cornerRadius: .ui(5)))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

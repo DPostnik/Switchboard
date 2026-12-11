@@ -30,9 +30,10 @@ extension NSAttributedString.Key {
                 cell.rowCount = model.rows.count
                 cell.setContentWidth(100 / CGFloat(table.numberOfColumns), type: .percentageValueType)
                 cell.verticalAlignment = .topAlignment
-                cell.setWidth(8, type: .absoluteValueType, for: .padding)
-                cell.setWidth(5, type: .absoluteValueType, for: .padding, edge: .minY)
-                cell.setWidth(5, type: .absoluteValueType, for: .padding, edge: .maxY)
+                cell.setWidth(column == 0 ? 0 : 8, type: .absoluteValueType, for: .padding, edge: .minX)
+                cell.setWidth(column == table.numberOfColumns - 1 ? 0 : 8, type: .absoluteValueType, for: .padding, edge: .maxX)
+                cell.setWidth(6, type: .absoluteValueType, for: .padding, edge: .minY)
+                cell.setWidth(6, type: .absoluteValueType, for: .padding, edge: .maxY)
                 let style = NSMutableParagraphStyle()
                 style.textBlocks = [cell]
                 style.lineSpacing = 3
@@ -43,7 +44,8 @@ extension NSAttributedString.Key {
                 case .right: style.alignment = .right
                 }
                 var cellAttributes = attributes
-                cellAttributes[.font] = NSFont.systemFont(ofSize: rowIndex == 0 ? size - 0.5 : size, weight: rowIndex == 0 ? .semibold : .regular)
+                cellAttributes[.font] = NSFont.systemFont(ofSize: rowIndex == 0 ? size - 1 : size, weight: rowIndex == 0 ? .medium : .regular)
+                cellAttributes[.foregroundColor] = rowIndex == 0 ? DeskPalette.ns.muted : DeskPalette.ns.ink
                 if alignments[column] == .right, rowIndex > 0 {
                     cellAttributes[.font] = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .regular)
                 }
@@ -64,12 +66,9 @@ extension NSAttributedString.Key {
     }
 }
 
-/// Draws its part of the table frame itself: a rounded 1 pt outer border, row separators and the header fill.
-/// Columns are separated by padding only. Interior sides are pushed far outside the cell before rounding,
-/// so only the table's own corners come out rounded.
+/// Draws light horizontal row separators only — no outer box border and no header background fill.
 final class TranscriptTableCell: NSTextTableBlock {
     var rowCount = 0
-    static let radius: CGFloat = 10
 
     override func copy(with zone: NSZone? = nil) -> Any {
         let copy = super.copy(with: zone)
@@ -80,28 +79,11 @@ final class TranscriptTableCell: NSTextTableBlock {
     override func drawBackground(withFrame frameRect: NSRect, in controlView: NSView?, characterRange charRange: NSRange,
                                  layoutManager: NSLayoutManager) {
         let top = startingRow == 0, bottom = startingRow + rowSpan >= rowCount
-        let left = startingColumn == 0, right = startingColumn + columnSpan >= table.numberOfColumns
-        let far: CGFloat = 10_000
-        var outer = frameRect
-        if !left { outer.origin.x -= far; outer.size.width += far }
-        if !right { outer.size.width += far }
-        // Text views are flipped: the first row is at the smallest y.
+        guard !bottom else { return }
         let flipped = controlView?.isFlipped ?? true
-        if !(flipped ? top : bottom) { outer.origin.y -= far; outer.size.height += far }
-        if !(flipped ? bottom : top) { outer.size.height += far }
         NSGraphicsContext.saveGraphicsState()
-        NSBezierPath(rect: frameRect).addClip()
-        if top {
-            DeskPalette.ns.subtle.setFill()
-            NSBezierPath(roundedRect: outer, xRadius: Self.radius, yRadius: Self.radius).fill()
-        }
-        DeskPalette.ns.border.set()
-        let frame = NSBezierPath(roundedRect: outer.insetBy(dx: 0.5, dy: 0.5), xRadius: Self.radius - 0.5, yRadius: Self.radius - 0.5)
-        frame.lineWidth = 1
-        frame.stroke()
-        if !bottom {
-            NSRect(x: frameRect.minX, y: flipped ? frameRect.maxY - 1 : frameRect.minY, width: frameRect.width, height: 1).fill()
-        }
+        (top ? DeskPalette.ns.borderStrong : DeskPalette.ns.border).setFill()
+        NSRect(x: frameRect.minX, y: flipped ? frameRect.maxY - 1 : frameRect.minY, width: frameRect.width, height: 1).fill()
         NSGraphicsContext.restoreGraphicsState()
     }
 }

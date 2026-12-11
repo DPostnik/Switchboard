@@ -56,7 +56,7 @@ extension NSAttributedString.Key {
             line.append(NSAttributedString(string: "\n"))
             let whole = NSRange(location: 0, length: line.length)
             // Row height is added above the text; the offset centres it between the rules.
-            line.addAttributes([.link: link, .changesCard: item.id, .paragraphStyle: paragraph, .baselineOffset: 8], range: whole)
+            line.addAttributes([.link: link, .changesCard: item.id, .paragraphStyle: paragraph, .baselineOffset: 7], range: whole)
             line.addAttribute(.changesRow, value: true, range: NSRange(location: 0, length: 1))
             result.append(line)
         }
@@ -130,17 +130,17 @@ extension NSAttributedString.Key {
     /// The blank line after the card; it is taller than the next user bubble's overhang, so the bubble does not touch the card.
     private static func gap() -> NSAttributedString {
         let style = NSMutableParagraphStyle()
-        style.minimumLineHeight = 28; style.maximumLineHeight = 28
+        style.minimumLineHeight = 22; style.maximumLineHeight = 22
         return NSAttributedString(string: "\n", attributes: [.font: NSFont.systemFont(ofSize: 8), .paragraphStyle: style])
     }
 
     /// Rows are inset inside the card; the counts sit on a right tab at the card's inner edge.
     static func style(width: CGFloat, padding: CGFloat) -> NSParagraphStyle {
         let style = NSMutableParagraphStyle()
-        style.firstLineHeadIndent = 14; style.headIndent = 14; style.tailIndent = -14
-        style.minimumLineHeight = 34; style.maximumLineHeight = 34
+        style.firstLineHeadIndent = 12; style.headIndent = 12; style.tailIndent = -12
+        style.minimumLineHeight = 30; style.maximumLineHeight = 30
         style.lineBreakMode = .byTruncatingMiddle
-        let right = max(120, width - 2 * padding - 14)
+        let right = max(120, width - 2 * padding - 12)
         style.tabStops = [NSTextTab(textAlignment: .right, location: right)]
         style.defaultTabInterval = 0
         return style

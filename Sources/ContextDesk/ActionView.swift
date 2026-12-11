@@ -6,6 +6,9 @@ struct ActionView: View {
     let action: PendingAction
     @ObservedObject var model: DeskModel
     @State private var answers: [String: String] = [:]
+    /// Fields whose mutually exclusive "Other" custom-answer radio option is active.
+    @State private var customSelected: Set<String> = []
+    @State private var customDrafts: [String: String] = [:]
     @State private var validation: String?
     @State private var submitting = false
     var body: some View {
@@ -23,9 +26,12 @@ struct ActionView: View {
                 scrollableBody { questionFields(fields, onSubmit: { submitAnswers(fields) }) }
                 answerButton(fields)
             case .form(let message, let fields):
-                scrollableBody {
-                    Text(message).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                if !message.isEmpty {
+                    Text(message).font(.ui(.callout)).foregroundStyle(DeskPalette.muted)
+                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                }
+                scrollableBody {
                     questionFields(fields, onSubmit: { submitAnswers(fields) })
                 }
                 HStack(spacing: 8) {
@@ -91,11 +97,12 @@ struct ActionView: View {
     }
     private func scrollableBody<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         let stack = VStack(alignment: .leading, spacing: 10) { content() }
+            .padding(.vertical, 2)
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         return ViewThatFits(in: .vertical) {
             stack
             ScrollView(.vertical) { stack }
-                .frame(maxHeight: 280)
+                .frame(maxHeight: 340)
         }
     }
     private var unsupportedMessage: some View {
@@ -106,18 +113,59 @@ struct ActionView: View {
     private var declineButton: some View { Button(L10n.text("Отклонить", "Decline")) { submit(.deny) }.buttonStyle(DeskButtonStyle()) }
     private func questionFields(_ fields: [AgentInteraction.Field], onSubmit: @escaping () -> Void) -> some View {
         ForEach(fields) { field in
-            Text(field.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            // Each option is a row: the label is the answer, the description explains it, the preview opens for the selected row.
-            ForEach(Array(field.options.enumerated()), id: \.offset) { _, option in
-                optionRow(option, selected: answers[field.id] == option.label) { answers[field.id] = option.label }
+            VStack(alignment: .leading, spacing: 6) {
+                Text(field.text).font(.ui(.callout).weight(.medium)).foregroundStyle(DeskPalette.ink)
+                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                if field.options.isEmpty {
+                    // Plain text / notes field. Return submits the answers like the button instead of leaving the card open.
+                    textInput(for: field, text: binding(field.id), onSubmit: onSubmit)
+                } else {
+                    // Mutually exclusive radio options: `option.label` is displayed, `option.value` is submitted.
+                    ForEach(Array(field.options.enumerated()), id: \.offset) { _, option in
+                        let selected = !customSelected.contains(field.id) && answers[field.id] == option.value
+                        optionRow(option, selected: selected) {
+                            customSelected.remove(field.id)
+                            answers[field.id] = option.value
+                        }
+                    }
+                    if field.allowsCustomAnswer {
+                        let isCustom = customSelected.contains(field.id)
+                        Button {
+                            customSelected.insert(field.id)
+                            answers[field.id] = customDrafts[field.id] ?? ""
+                        } label: {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Image(systemName: isCustom ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(isCustom ? DeskPalette.accent : Color.secondary)
+                                Text(L10n.text("Другой ответ", "Other")).fontWeight(.medium)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.vertical, 6).padding(.horizontal, 10)
+                            .background(isCustom ? DeskPalette.accentWash : .clear, in: RoundedRectangle(cornerRadius: 8))
+                            .contentShape(Rectangle())
+                        }.buttonStyle(PointerButtonStyle(base: .plain))
+                        if isCustom {
+                            textInput(for: field, text: Binding(
+                                get: { customDrafts[field.id] ?? "" },
+                                set: { value in
+                                    customDrafts[field.id] = value
+                                    customSelected.insert(field.id)
+                                    answers[field.id] = value
+                                }
+                            ), onSubmit: onSubmit)
+                            .padding(.leading, 26)
+                        }
+                    }
+                }
             }
-            // Return submits the answers like the button instead of leaving the card silently open.
-            Group {
-                if field.secret { SecureField(L10n.text("Твой ответ", "Your answer"), text: binding(field.id)) }
-                else { TextField(L10n.text("Твой ответ", "Your answer"), text: binding(field.id)) }
-            }.onSubmit(onSubmit)
         }
+    }
+    @ViewBuilder private func textInput(for field: AgentInteraction.Field, text: Binding<String>, onSubmit: @escaping () -> Void) -> some View {
+        Group {
+            if field.secret { SecureField(L10n.text("Твой ответ", "Your answer"), text: text) }
+            else { TextField(L10n.text("Твой ответ", "Your answer"), text: text) }
+        }.onSubmit(onSubmit)
     }
     @ViewBuilder private func optionRow(_ option: AgentInteraction.Field.Option, selected: Bool, select: @escaping () -> Void) -> some View {
         Button(action: select) {

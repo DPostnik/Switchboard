@@ -417,28 +417,31 @@ struct ACPElicitation: Sendable {
                     let names = prop["enumNames"].array.compactMap(\.string)
                     for (idx, choice) in choices.enumerated() {
                         if let val = choice.string {
-                            let desc = idx < names.count && names[idx] != val ? names[idx] : nil
-                            options.append(.init(label: val, description: desc))
+                            let title = idx < names.count ? names[idx].trimmingCharacters(in: .whitespacesAndNewlines) : ""
+                            options.append(.init(label: title.isEmpty ? val : title, value: val))
                         }
                     }
                 } else if case .array(let oneOf) = prop["oneOf"] {
                     for entry in oneOf {
                         if let val = entry["const"].string {
-                            let title = entry["title"].string
-                            options.append(.init(label: val, description: title != val ? title : nil))
+                            let title = entry["title"].string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                            options.append(.init(label: title.isEmpty ? val : title, value: val))
                         }
                     }
                 }
             case "boolean":
                 fieldType = .boolean
-                options = [.init(label: "true"), .init(label: "false")]
+                options = [
+                    .init(label: L10n.text("Да", "Yes"), value: "true"),
+                    .init(label: L10n.text("Нет", "No"), value: "false")
+                ]
             case "integer": fieldType = .integer
             case "number": fieldType = .number
             default: return nil
             }
             types[key] = fieldType
             fields.append(.init(id: key, text: text, options: options, secret: prop["format"].string == "password",
-                                required: required.contains(key), header: header))
+                                required: required.contains(key), header: header, allowsCustomAnswer: options.isEmpty))
         }
         return (fields, types)
     }
@@ -450,15 +453,24 @@ struct ACPElicitation: Sendable {
                   fields.allSatisfy({ !$0.required || !(answers[$0.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
                 return nil
             }
+            let fieldsByID = Dictionary(uniqueKeysWithValues: fields.map { ($0.id, $0) })
             var content: [String: JSONValue] = [:]
             for (key, value) in answers {
-                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                let resolved: String
+                if let field = fieldsByID[key], !field.options.isEmpty,
+                   !field.options.contains(where: { $0.value == value }),
+                   let byLabel = field.options.first(where: { $0.label == value }) {
+                    resolved = byLabel.value
+                } else {
+                    resolved = value
+                }
+                let trimmed = resolved.trimmingCharacters(in: .whitespacesAndNewlines)
                 switch fieldTypes[key] ?? .string {
-                case .string: content[key] = .string(value)
+                case .string: content[key] = .string(resolved)
                 case .boolean:
                     switch trimmed.lowercased() {
-                    case "true", "1", "yes": content[key] = .bool(true)
-                    case "false", "0", "no": content[key] = .bool(false)
+                    case "true", "1", "yes", "да": content[key] = .bool(true)
+                    case "false", "0", "no", "нет": content[key] = .bool(false)
                     default: return nil
                     }
                 case .integer:

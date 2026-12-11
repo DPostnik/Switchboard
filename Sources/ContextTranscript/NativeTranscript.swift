@@ -1434,35 +1434,26 @@ public struct NativeTranscript: NSViewRepresentable {
         } else if item.kind == AgentPlan.itemKind, let plan = item.plan {
             renderPlan(plan, id: item.id, into: result)
         } else {
-            if (item.kind == "user" && item.phase != nil) || (item.kind != "user" && item.showsAuthor) {
-                let user = item.kind == "user"
-                let header = NSMutableAttributedString()
-                if !user {
-                    let avatar = NSTextAttachment()
-                    avatar.image = Self.assistantAvatar
-                    avatar.bounds = NSRect(x: 0, y: -5.5, width: 20, height: 20)
-                    header.append(NSAttributedString(attachment: avatar))
-                    header.append(NSAttributedString(string: "  "))
-                }
-                header.append(NSAttributedString(string: (user ? item.phase ?? "" : (item.speakerName)) + "\n"))
-                header.addAttributes([
-                    .font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: user ? DeskPalette.ns.muted : DeskPalette.ns.ink,
+            if item.kind == "user", let phase = item.phase {
+                let header = NSMutableAttributedString(string: phase + "\n", attributes: [
+                    .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
+                    .foregroundColor: DeskPalette.ns.muted,
                     .responseHeader: true
-                ], range: NSRange(location: 0, length: header.length))
+                ])
                 result.append(header)
             }
             if let timing = item.timing {
                 let open = expandedMetrics.contains(item.id)
                 let attributes: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.systemFont(ofSize: 11.5), .foregroundColor: DeskPalette.ns.muted,
-                    .link: "contextdesk-metrics:" + item.id, .responseHeader: true
+                    .font: NSFont.systemFont(ofSize: 12), .foregroundColor: DeskPalette.ns.muted,
+                    .link: "contextdesk-metrics:" + item.id, .responseHeader: true,
+                    .toolTip: L10n.date(timing.completedAt)
                 ]
-                var pill = attributes; pill[.metricsPill] = true
-                result.append(NSAttributedString(string: (open ? "▾ " : "▸ ") + timing.label() + " · " + L10n.date(timing.completedAt), attributes: pill))
+                result.append(NSAttributedString(string: timing.label() + (open ? " ▾" : " ›"), attributes: attributes))
                 result.append(NSAttributedString(string: "\n", attributes: attributes))
                 if open {
                     let detail = timing.tokens?.detail() ?? L10n.text("Данные о токенах для этого запроса недоступны.", "Token data is unavailable for this request.")
-                    result.append(NSAttributedString(string: detail + "\n", attributes: [
+                    result.append(NSAttributedString(string: L10n.date(timing.completedAt) + " · " + detail + "\n", attributes: [
                         .font: NSFont.systemFont(ofSize: 12), .foregroundColor: DeskPalette.ns.muted
                     ]))
                 }
@@ -1503,26 +1494,27 @@ public struct NativeTranscript: NSViewRepresentable {
         return result
     }
 
-    /// A tool-call group as a soft card: the header toggles it; an open group lists one numbered row per call.
-    /// The card padding lies in the first and last paragraphs' spacing, inside their own line fragments.
+    /// A tool-call group: quiet single line without a background when collapsed; a bordered surface card when expanded.
     private func renderActivity(_ item: TranscriptItem, expanded: Bool, into result: NSMutableAttributedString) {
         let start = result.length
-        func style(before: CGFloat, after: CGFloat) -> NSMutableParagraphStyle {
+        func style(before: CGFloat, after: CGFloat, inset: CGFloat = 12) -> NSMutableParagraphStyle {
             let style = NSMutableParagraphStyle()
-            style.firstLineHeadIndent = 12; style.headIndent = 12; style.tailIndent = -16
+            style.firstLineHeadIndent = inset; style.headIndent = inset; style.tailIndent = inset > 0 ? -16 : -4
             style.lineSpacing = 1; style.lineBreakMode = .byWordWrapping
             style.paragraphSpacingBefore = before; style.paragraphSpacing = after
             return style
         }
-        let font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        let font = NSFont.systemFont(ofSize: 12, weight: expanded ? .medium : .regular)
         let title = item.phase ?? L10n.text("Действия \(item.speakerName)", "\(item.speakerName) actions")
-        let header = NSMutableAttributedString(attachment: { let icon = NSTextAttachment(); icon.image = Self.activityIcon
+        let header = NSMutableAttributedString(attachment: { let icon = NSTextAttachment()
+            icon.image = expanded ? Self.activityIcon : Self.activityIconCollapsed
             icon.bounds = NSRect(x: 0, y: -2.5, width: 14, height: 14); return icon }())
-        header.append(NSAttributedString(string: "  " + title, attributes: [.foregroundColor: DeskPalette.ns.ink]))
-        header.append(NSAttributedString(string: "  " + (expanded ? "▾" : "▸"), attributes: [.foregroundColor: DeskPalette.ns.muted]))
+        header.append(NSAttributedString(string: "  " + title, attributes: [.foregroundColor: expanded ? DeskPalette.ns.ink : DeskPalette.ns.muted]))
+        header.append(NSAttributedString(string: expanded ? "  ▾" : " ›", attributes: [.foregroundColor: DeskPalette.ns.muted]))
         header.addAttributes([.font: font, .link: "contextdesk-action:" + item.id], range: NSRange(location: 0, length: header.length))
         header.append(NSAttributedString(string: "\n", attributes: [.font: font]))
-        header.addAttribute(.paragraphStyle, value: style(before: 9, after: expanded ? 2 : 9), range: NSRange(location: 0, length: header.length))
+        header.addAttribute(.paragraphStyle, value: style(before: expanded ? 9 : 2, after: expanded ? 2 : 4, inset: expanded ? 12 : 0),
+                            range: NSRange(location: 0, length: header.length))
         result.append(header)
         if expanded {
             // An open summary row shows its tool calls (`TranscriptActivityDetail`); a document's own activity item keeps its text.
@@ -1533,28 +1525,8 @@ public struct NativeTranscript: NSViewRepresentable {
                 style.paragraphSpacing = 9
                 result.addAttribute(.paragraphStyle, value: style, range: last)
             }
+            result.addAttribute(.activityCard, value: item.id, range: NSRange(location: start, length: result.length - start))
         }
-        result.addAttribute(.activityCard, value: item.id, range: NSRange(location: start, length: result.length - start))
-    }
-
-    /// Drawn once per theme: an accent sparkle on an accent-wash circle before the assistant's name.
-    private static var assistantAvatars: [AppTheme: NSImage] = [:]
-    static var assistantAvatar: NSImage {
-        let theme = AppThemeStore.current
-        if let cached = assistantAvatars[theme] { return cached }
-        let symbol = NSImage(systemSymbolName: "sparkle", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 10, weight: .semibold).applying(.init(paletteColors: [DeskPalette.ns.accent])))
-        let image = NSImage(size: NSSize(width: 20, height: 20), flipped: false) { rect in
-            DeskPalette.ns.accentWash.setFill()
-            NSBezierPath(ovalIn: rect).fill()
-            if let symbol {
-                let size = symbol.size
-                symbol.draw(in: NSRect(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2, width: size.width, height: size.height))
-            }
-            return true
-        }
-        assistantAvatars[theme] = image
-        return image
     }
 
     private static var activityIcons: [AppTheme: NSImage] = [:]
@@ -1564,6 +1536,16 @@ public struct NativeTranscript: NSViewRepresentable {
         let image = NSImage(systemSymbolName: "wrench.and.screwdriver", accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 11, weight: .medium).applying(.init(paletteColors: [DeskPalette.ns.accent])))
         if let image { activityIcons[theme] = image }
+        return image
+    }
+
+    private static var activityCollapsedIcons: [AppTheme: NSImage] = [:]
+    static var activityIconCollapsed: NSImage? {
+        let theme = AppThemeStore.current
+        if let cached = activityCollapsedIcons[theme] { return cached }
+        let image = NSImage(systemSymbolName: "wrench.and.screwdriver", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .regular).applying(.init(paletteColors: [DeskPalette.ns.muted])))
+        if let image { activityCollapsedIcons[theme] = image }
         return image
     }
 
@@ -1652,27 +1634,11 @@ public struct NativeTranscript: NSViewRepresentable {
         text.enumerateAttribute(.responseHeader, in: range) { value, headerRange, _ in
             guard value != nil else { return }
             let header = paragraph.mutableCopy() as! NSMutableParagraphStyle
-            header.paragraphSpacingBefore = 8
-            header.minimumLineHeight = 24
-            header.paragraphSpacing = outgoing ? 6 : 16
+            header.paragraphSpacingBefore = outgoing ? 0 : 4
+            header.minimumLineHeight = 18
+            header.lineSpacing = 0
+            header.paragraphSpacing = outgoing ? 4 : 6
             text.addAttribute(.paragraphStyle, value: header, range: headerRange)
-        }
-        // The metrics pill's fill reaches 8 pt past its text; the indent keeps it on the column's edge.
-        text.enumerateAttribute(.metricsPill, in: range) { value, pillRange, _ in
-            guard value != nil, let pill = (text.attribute(.paragraphStyle, at: pillRange.location, effectiveRange: nil) as? NSParagraphStyle)?
-                .mutableCopy() as? NSMutableParagraphStyle else { return }
-            pill.firstLineHeadIndent += 8; pill.headIndent += 8; pill.paragraphSpacingBefore = 2; pill.lineSpacing = 0; pill.minimumLineHeight = 20
-            let string = text.string as NSString
-            let line = string.paragraphRange(for: pillRange)
-            text.addAttribute(.paragraphStyle, value: pill, range: line)
-            // The pill sits right under the author line.
-            guard line.location > range.location else { return }
-            let author = string.paragraphRange(for: NSRange(location: line.location - 1, length: 0))
-            guard text.attribute(.responseHeader, at: author.location, effectiveRange: nil) != nil,
-                  let style = (text.attribute(.paragraphStyle, at: author.location, effectiveRange: nil) as? NSParagraphStyle)?
-                    .mutableCopy() as? NSMutableParagraphStyle else { return }
-            style.paragraphSpacing = 2; style.lineSpacing = 0
-            text.addAttribute(.paragraphStyle, value: style, range: author)
         }
         text.enumerateAttribute(.messageCopy, in: range) { value, copyRange, _ in
             guard value != nil else { return }
@@ -2142,10 +2108,7 @@ extension NSAttributedString.Key {
     static let noticeBadge = NSAttributedString.Key("ContextDeskNoticeBadge")
     /// The wash a badge is filled with; badges without it are neutral.
     static let badgeTint = NSAttributedString.Key("ContextDeskBadgeTint")
-    /// The "worked for" line of an answer, drawn as a capsule.
-    static let metricsPill = NSAttributedString.Key("ContextDeskMetricsPill")
-    /// The turn's changed-files row next to the metrics pill; opens the diff viewer.
-    /// A tool-call group drawn as a card; `activityStep` marks the first character of each listed call.
+    /// An expanded tool-call group or plan drawn as a card; `activityStep` marks the first character of each listed call.
     static let activityCard = NSAttributedString.Key("ContextDeskActivityCard")
     static let activityStep = NSAttributedString.Key("ContextDeskActivityStep")
     static let quoteCard = NSAttributedString.Key("ContextDeskQuoteCard")
@@ -2213,7 +2176,7 @@ final class BubbleLayoutManager: NSLayoutManager {
             let rect = NSRect(x: origin.x + inset + 2, y: origin.y + top,
                               width: max(1, width - inset - 4), height: bounds.maxY + Self.bubbleOverhang - top)
             guard rect.intersects(dirtyRect) else { return }
-            let path = Self.bubblePath(rect, radius: 20, tail: 6)
+            let path = NSBezierPath(roundedRect: rect, xRadius: 16, yRadius: 16)
             DeskPalette.ns.outgoingBubble.setFill()
             path.fill()
             if DeskPalette.ns.isDark {
@@ -2222,18 +2185,6 @@ final class BubbleLayoutManager: NSLayoutManager {
                 path.stroke()
             }
         }
-    }
-    /// A rounded rect in flipped coordinates whose bottom-trailing corner, the bubble's tail, is tighter.
-    static func bubblePath(_ rect: NSRect, radius: CGFloat, tail: CGFloat) -> NSBezierPath {
-        let r = min(radius, rect.height / 2, rect.width / 2), t = min(tail, r)
-        let path = NSBezierPath()
-        path.move(to: NSPoint(x: rect.minX + r, y: rect.minY))
-        path.appendArc(from: NSPoint(x: rect.maxX, y: rect.minY), to: NSPoint(x: rect.maxX, y: rect.maxY), radius: r)
-        path.appendArc(from: NSPoint(x: rect.maxX, y: rect.maxY), to: NSPoint(x: rect.minX, y: rect.maxY), radius: t)
-        path.appendArc(from: NSPoint(x: rect.minX, y: rect.maxY), to: NSPoint(x: rect.minX, y: rect.minY), radius: r)
-        path.appendArc(from: NSPoint(x: rect.minX, y: rect.minY), to: NSPoint(x: rect.maxX, y: rect.minY), radius: r)
-        path.close()
-        return path
     }
     /// Top of the first and bottom of the last line fragment holding `glyphs`, as `boundingRect` reports them, from two
     /// lookups instead of a walk over every line in between.
@@ -2347,11 +2298,6 @@ final class BubbleLayoutManager: NSLayoutManager {
             (wash ?? DeskPalette.ns.subtle).setFill()
             NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10).fill()
         }
-        storage.enumerateAttribute(.metricsPill, in: characters) { value, range, _ in
-            guard value != nil else { return }
-            DeskPalette.ns.subtle.setFill()
-            fillRuns(range, in: storage, container: container, origin: origin, pad: 8, rise: 3, radius: nil)
-        }
         let whole = NSRange(location: 0, length: storage.length)
         let padding = container.lineFragmentPadding
         // Only the part of a long card near the drawn area is filled; its rounded ends lie beyond the clip.
@@ -2382,7 +2328,7 @@ final class BubbleLayoutManager: NSLayoutManager {
             let last = lineFragmentRect(forGlyphAt: max(lines.location, NSMaxRange(lines) - 1), effectiveRange: nil)
             let left = origin.x + padding, width = max(1, container.containerSize.width - 2 * padding - 4)
             let rect = NSRect(x: left, y: origin.y + first.minY, width: width, height: last.maxY - first.minY).insetBy(dx: 0.5, dy: 0.5)
-            let shape = NSBezierPath(roundedRect: rect, xRadius: 12, yRadius: 12)
+            let shape = NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10)
             DeskPalette.ns.surface.setFill(); shape.fill()
             DeskPalette.ns.border.setStroke(); shape.lineWidth = 1; shape.stroke()
             storage.enumerateAttribute(.changesRow, in: NSIntersectionRange(full, characters)) { row, rowRange, _ in
@@ -2398,14 +2344,15 @@ final class BubbleLayoutManager: NSLayoutManager {
             _ = storage.attribute(.activityCard, at: range.location, longestEffectiveRange: &full, in: whole)
             let extent = textExtent(from: full.location, to: lastVisible(in: full, of: storage), in: storage)
             let left = origin.x + padding, width = max(1, container.containerSize.width - 2 * padding)
-            let rect = NSRect(x: left, y: origin.y + extent.top - 7, width: width, height: extent.bottom - extent.top + 14)
-            DeskPalette.ns.subtle.setFill()
-            NSBezierPath(roundedRect: rect, xRadius: 12, yRadius: 12).fill()
+            let rect = NSRect(x: left, y: origin.y + extent.top - 7, width: width, height: extent.bottom - extent.top + 14).insetBy(dx: 0.5, dy: 0.5)
+            let shape = NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10)
+            DeskPalette.ns.surface.setFill(); shape.fill()
+            DeskPalette.ns.border.setStroke(); shape.lineWidth = 1; shape.stroke()
             Self.stepRule.setFill()
             storage.enumerateAttribute(.activityStep, in: NSIntersectionRange(full, characters)) { step, stepRange, _ in
                 guard step != nil else { return }
                 let top = textExtent(from: stepRange.location, to: stepRange.location, in: storage).top
-                NSRect(x: left, y: origin.y + top - 5, width: width, height: 1).fill()
+                NSRect(x: left + 1, y: origin.y + top - 5, width: width - 2, height: 1).fill()
             }
         }
         storage.enumerateAttribute(.quoteCard, in: characters) { value, range, _ in

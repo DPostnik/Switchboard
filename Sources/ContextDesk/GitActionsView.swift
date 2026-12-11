@@ -104,7 +104,7 @@ struct GitActionsChip: View {
                         GitBranchBadge(status: status, maxNameWidth: 160)
                     }
                 }
-                .menuStyle(.button).buttonStyle(ChipButtonStyle()).menuIndicator(.hidden).fixedSize()
+                .menuStyle(.button).buttonStyle(QuietFooterButtonStyle()).menuIndicator(.hidden).fixedSize()
                 .pointingHandCursor()
                 .disabled(running != nil)
                 .help([worktree.map { WorktreeText.tooltip($0) }, GitBranchText.summary(status)].compactMap { $0 }.joined(separator: "\n"))
@@ -112,8 +112,8 @@ struct GitActionsChip: View {
             } else if let worktree {
                 // The worktree folder is gone or not read yet: its recorded branch.
                 Label(WorktreeText.name(worktree), systemImage: WorktreeText.symbol)
-                    .font(.ui(.callout)).foregroundStyle(.secondary).lineLimit(1)
-                    .padding(.horizontal, .ui(9)).frame(height: .ui(28))
+                    .font(.ui(.caption)).foregroundStyle(DeskPalette.muted).lineLimit(1)
+                    .padding(.horizontal, .ui(5)).frame(height: .ui(22))
                     .help(WorktreeText.tooltip(worktree))
             }
         }

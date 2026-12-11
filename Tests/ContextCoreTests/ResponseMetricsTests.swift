@@ -12,7 +12,7 @@ import ContextTranscript
         "startedAt": .number(100), "completedAt": .number(168), "durationMs": .number(67_500)
     ]), fallback: old))
     #expect(timing.label(language: .english) == "Worked for 1m 7s")
-    #expect(timing.label(language: .russian) == "Время работы: 1 мин 7 с")
+    #expect(timing.label(language: .russian) == "Работал 1 мин 7 с")
     #expect(timing.completedAt == Date(timeIntervalSince1970: 168))
     #expect(CodexDecoding.responseTiming(.object(["startedAt": .number(100)])) == nil)
     #expect(CodexDecoding.responseTiming(.null, fallback: old) == old)
@@ -85,7 +85,7 @@ import ContextTranscript
         TranscriptItem(id: "u2", kind: "user", text: "Следующий вопрос"),
         TranscriptItem(id: "next", kind: "assistant", text: "Следующий ответ")]
     view.update(items: items, conversationID: "t", followOutput: false)
-    #expect(view.transcript.string.components(separatedBy: "Codex\n").count - 1 == 2)
+    #expect(!view.transcript.string.contains("Codex\n"))
     let rendered = view.transcript.string as NSString
     #expect(rendered.range(of: timing.label()).location < rendered.range(of: "Начинаю проверку.").location)
     #expect(view.transcript.string.components(separatedBy: timing.label()).count - 1 == 1)

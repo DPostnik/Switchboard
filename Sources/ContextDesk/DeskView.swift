@@ -382,17 +382,19 @@ struct DeskView: View {
             }.animation(DeskMotion.standard(reduceMotion), value: model.error)
                 .animation(DeskMotion.standard(reduceMotion), value: model.warning)
                 .navigationTitle(detailTitle)
-                .navigationSubtitle(detailSubtitle)
                 .toolbarBackground(DeskPalette.canvas, for: .windowToolbar)
-                .modifier(ZoomedWindowTitle(title: detailTitle, subtitle: detailSubtitle))
+                .modifier(ToolbarBreadcrumbTitle(project: detailBreadcrumbProject, title: detailTitle, note: detailBreadcrumbNote))
     }
     private var detailTitle: String {
         model.showingArchive ? L10n.text("Архив", "Archive") : model.showingAttention ? L10n.text("Ждёт тебя", "Needs you") : model.showingJobs ? L10n.text("Расписание", "Schedule") : (model.selectedChat?.title ?? L10n.text("Новый чат", "New chat"))
     }
-    private var detailSubtitle: String {
-        guard !(model.showingArchive || model.showingJobs || model.showingAttention) else { return "" }
-        let web = model.selectedChat?.startedOnWeb == true ? L10n.text("начат в веб-клиенте", "started in the web client") : nil
-        return [model.selectedProject?.name, web].compactMap { $0 }.joined(separator: " · ")
+    private var detailBreadcrumbProject: String? {
+        guard !(model.showingArchive || model.showingJobs || model.showingAttention) else { return nil }
+        return model.selectedProject?.name
+    }
+    private var detailBreadcrumbNote: String? {
+        guard !(model.showingArchive || model.showingJobs || model.showingAttention) else { return nil }
+        return model.selectedChat?.startedOnWeb == true ? L10n.text("начат в веб-клиенте", "started in the web client") : nil
     }
     private func adjacentProjectMove(_ project: Project, offset: Int) -> (() -> Void)? {
         let projects = model.state.visibleProjects
@@ -431,94 +433,101 @@ struct DeskView: View {
             L10n.text("Чаты в работе", "Running chats") + "\n" + runningChats.joined(separator: "\n")
         let details = [activityDetails, entry.missing ? ProjectMenu.folderMissingHelp : nil, model.projectHeaderDetails(project.path)]
             .compactMap { $0 }
+        let projectRowID = "project:\(project.id)"
+        let projectMenuOpen = list.menuRowID == projectRowID
+        let projectBase: Color = list.pressedRowID == projectRowID || snapshot.projectID == project.id && snapshot.chatID == nil && !snapshot.pageOpen ? DeskPalette.selection
+            : projectMenuOpen ? DeskPalette.rowHover : Color.clear
         VStack(spacing: 0) {
-            HStack(spacing: .ui(2)) {
-                ProjectHeader(project: project, expanded: isExpanded, activate: {
-                    withAnimation(sidebarAnimation) {
-                        if isExpanded {
-                            expandedProjects.remove(project.id)
-                            if !appliedSearch.isEmpty { collapsedSearchProjects.insert(project.id) }
-                            model.selectProject(project.id)
-                        } else {
-                            // Reset on opening so collapsing keeps the full content height.
-                            visibleChatCounts[project.id] = nil
-                            expandedProjects.insert(project.id)
-                            collapsedSearchProjects.remove(project.id)
-                            model.selectProject(project.id)
-                        }
+            ProjectHeader(project: project, expanded: isExpanded, activate: {
+                withAnimation(sidebarAnimation) {
+                    if isExpanded {
+                        expandedProjects.remove(project.id)
+                        if !appliedSearch.isEmpty { collapsedSearchProjects.insert(project.id) }
+                        model.selectProject(project.id)
+                    } else {
+                        // Reset on opening so collapsing keeps the full content height.
+                        visibleChatCounts[project.id] = nil
+                        expandedProjects.insert(project.id)
+                        collapsedSearchProjects.remove(project.id)
+                        model.selectProject(project.id)
                     }
-                }, move: { sourceID in
-                    model.moveProject(sourceID, to: project.id)
-                }, targeted: { targeted in
-                    if targeted { dropTargetProjectID = project.id }
-                    else if dropTargetProjectID == project.id { dropTargetProjectID = nil }
-                }, actions: { projectActions(project) }, reorder: { projectReorderActions(project) },
-                   menuShown: menuShown("project:\(project.id)"),
-                   hovered: hover("project:\(project.id)"), pressed: press("project:\(project.id)"),
-                   details: details.isEmpty ? nil : details.joined(separator: "\n")) {
-                    HStack(spacing: .ui(9)) {
-                        Image(systemName: "chevron.right")
-                            .font(.ui(.caption).weight(.semibold))
-                            .rotationEffect(.degrees(isExpanded ? 90 : 0))
-                            // This label lives in its own hosting view, so the outer withAnimation does not reach it.
-                            .animation(sidebarAnimation, value: isExpanded)
-                            .frame(width: .ui(10), height: .ui(16))
-                            .foregroundStyle(.secondary)
-                        Image(systemName: snapshot.projectID == project.id ? "folder.fill" : "folder")
-                        ProjectTitleLayout {
-                            Text(project.name).fontWeight(.semibold).lineLimit(1)
-                            if let git = model.gitStatus.status(for: project.path) {
+                }
+            }, move: { sourceID in
+                model.moveProject(sourceID, to: project.id)
+            }, targeted: { targeted in
+                if targeted { dropTargetProjectID = project.id }
+                else if dropTargetProjectID == project.id { dropTargetProjectID = nil }
+            }, actions: { projectActions(project) }, reorder: { projectReorderActions(project) },
+               menuShown: menuShown(projectRowID),
+               hovered: hover(projectRowID), pressed: press(projectRowID),
+               details: details.isEmpty ? nil : details.joined(separator: "\n")) {
+                HStack(spacing: .ui(9)) {
+                    Image(systemName: "chevron.right")
+                        .font(.ui(.caption).weight(.semibold))
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                        // This label lives in its own hosting view, so the outer withAnimation does not reach it.
+                        .animation(sidebarAnimation, value: isExpanded)
+                        .frame(width: .ui(10), height: .ui(16))
+                        .foregroundStyle(.secondary)
+                    Image(systemName: snapshot.projectID == project.id ? "folder.fill" : "folder")
+                    ProjectTitleLayout {
+                        Text(project.name).fontWeight(.semibold).lineLimit(1)
+                        if let git = model.gitStatus.status(for: project.path) {
+                            SidebarHideOnHover(hover: rowHover, rowID: projectRowID, forceHidden: projectMenuOpen) {
                                 HStack(spacing: .ui(5)) {
                                     GitBranchBadge(status: git)
                                     if let pr = model.pullRequestStatus(folder: project.path) { PullRequestBadge(status: pr) }
                                 }.font(.ui(.caption))
                             }
                         }
-                        if entry.missing {
-                            // The header view owns the tooltip (`details`); the label only draws.
-                            Image(systemName: "exclamationmark.triangle.fill").font(.ui(.caption)).foregroundStyle(DeskPalette.attention)
-                        }
-                        if entry.waiting {
-                            Circle().fill(DeskPalette.attention).frame(width: .ui(7), height: .ui(7))
-                                .help(L10n.text("Есть чаты, которые ждут действия или перезапуска", "Chats are waiting for action or a restart"))
-                                .accessibilityLabel(L10n.text("Есть чаты, которые ждут действия или перезапуска", "Chats are waiting for action or a restart"))
-                        } else if entry.unread {
-                            Circle().fill(DeskPalette.unread).frame(width: .ui(7), height: .ui(7))
-                                .help(L10n.text("Есть непрочитанные ответы", "Unread responses"))
-                                .accessibilityLabel(L10n.text("Есть непрочитанные ответы", "Unread responses"))
-                        }
-                        if !runningChats.isEmpty {
-                            ProgressView().uiSmallSpinner().accessibilityHidden(true)
-                        }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, .ui(8)).padding(.vertical, .ui(4))
-                    .contentShape(Rectangle())
+                    if entry.missing {
+                        // The header view owns the tooltip (`details`); the label only draws.
+                        Image(systemName: "exclamationmark.triangle.fill").font(.ui(.caption)).foregroundStyle(DeskPalette.attention)
+                    }
+                    if entry.waiting {
+                        Circle().fill(DeskPalette.attention).frame(width: .ui(7), height: .ui(7))
+                            .help(L10n.text("Есть чаты, которые ждут действия или перезапуска", "Chats are waiting for action or a restart"))
+                            .accessibilityLabel(L10n.text("Есть чаты, которые ждут действия или перезапуска", "Chats are waiting for action or a restart"))
+                    } else if entry.unread {
+                        Circle().fill(DeskPalette.unread).frame(width: .ui(7), height: .ui(7))
+                            .help(L10n.text("Есть непрочитанные ответы", "Unread responses"))
+                            .accessibilityLabel(L10n.text("Есть непрочитанные ответы", "Unread responses"))
+                    }
+                    if !runningChats.isEmpty {
+                        ProgressView().uiSmallSpinner().accessibilityHidden(true)
+                    }
                 }
-                .frame(height: .ui(32))
-
-                HStack(spacing: .ui(2)) {
-                    SidebarMenuButton(actions: { projectActions(project) }, menuShown: menuShown("project:\(project.id)")) {
-                        Image(systemName: "ellipsis").frame(width: .ui(28), height: .ui(28)).contentShape(Rectangle())
-                    }
-                    .fixedSize()
-                    .help(L10n.text("Действия проекта", "Project actions"))
-                    .accessibilityLabel(L10n.text("Действия проекта: \(project.name)", "Project actions: \(project.name)"))
-
-                    Button { startChat(in: project) } label: {
-                        Image(systemName: "square.and.pencil").frame(width: .ui(28), height: .ui(28)).contentShape(Rectangle())
-                    }
-                    .buttonStyle(PointerButtonStyle(base: .plain))
-                    .help(L10n.text("Новый чат в проекте", "New chat in project"))
-                    .accessibilityLabel(L10n.text("Новый чат в проекте \(project.name)", "New chat in \(project.name)"))
-                }
-                .onHover(perform: hover("project:\(project.id)#tools"))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, .ui(8)).padding(.vertical, .ui(4))
+                .contentShape(Rectangle())
             }
-            .padding(.trailing, .ui(4))
             .frame(height: .ui(32))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(list.dropTargetProjectID == project.id || list.menuRowID == "project:\(project.id)" ? DeskPalette.accent : .clear, lineWidth: 2).allowsHitTesting(false))
-            .background(SidebarRowBackground(hover: rowHover, rowID: "project:\(project.id)", base: list.pressedRowID == "project:\(project.id)" || snapshot.projectID == project.id && snapshot.chatID == nil && !snapshot.pageOpen ? DeskPalette.selection
-                        : list.menuRowID == "project:\(project.id)" ? DeskPalette.rowHover : Color.clear))
+            .overlay(alignment: .trailing) {
+                SidebarShowOnHover(hover: rowHover, rowID: projectRowID, forceShown: projectMenuOpen,
+                                   backdrop: projectBase == .clear ? DeskPalette.rowHover : projectBase) {
+                    HStack(spacing: .ui(2)) {
+                        SidebarMenuButton(actions: { projectActions(project) }, menuShown: menuShown(projectRowID)) {
+                            Image(systemName: "ellipsis").frame(width: .ui(26), height: .ui(26)).contentShape(Rectangle())
+                        }
+                        .fixedSize()
+                        .help(L10n.text("Действия проекта", "Project actions"))
+                        .accessibilityLabel(L10n.text("Действия проекта: \(project.name)", "Project actions: \(project.name)"))
+
+                        Button { startChat(in: project) } label: {
+                            Image(systemName: "square.and.pencil").frame(width: .ui(26), height: .ui(26)).contentShape(Rectangle())
+                        }
+                        .buttonStyle(PointerButtonStyle(base: .plain))
+                        .help(L10n.text("Новый чат в проекте", "New chat in project"))
+                        .accessibilityLabel(L10n.text("Новый чат в проекте \(project.name)", "New chat in \(project.name)"))
+                    }
+                    .padding(.trailing, .ui(4))
+                    .onHover(perform: hover(projectRowID + "#tools"))
+                }
+            }
+            .frame(height: .ui(32))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(list.dropTargetProjectID == project.id || projectMenuOpen ? DeskPalette.accent : .clear, lineWidth: 2).allowsHitTesting(false))
+            .background(SidebarRowBackground(hover: rowHover, rowID: projectRowID, base: projectBase))
 
             SidebarDisclosure(isExpanded: isExpanded, animation: sidebarAnimation) {
                 VStack(alignment: .leading, spacing: .ui(4)) {
@@ -643,9 +652,10 @@ struct DeskView: View {
     private func chatEntry(_ row: SidebarChatRow, favorite: Bool, _ snapshot: SidebarSnapshot, _ list: SidebarListState) -> some View {
         let chat = row.chat
         let rowID = (favorite ? "favorite:" : "chat:") + chat.id
+        let active = chatSelected(chat, favorite: favorite, snapshot, list)
         return Group {
             if favorite {
-                chatLabel(row, favorite: true, list)
+                chatLabel(row, favorite: true, active: active, list)
                     .accessibilityHidden(true)
                     .overlay {
                         ChatRow(chat: chat, enabled: !row.changing, activate: {
@@ -655,7 +665,7 @@ struct DeskView: View {
                     }
             } else {
                 // Measure and render the same label; the native overlay only handles interaction.
-                chatLabel(row, favorite: false, list)
+                chatLabel(row, favorite: false, active: active, list)
                     .accessibilityHidden(true) // The overlay exposes the row as one accessible button.
                     .overlay {
                         ChatRow(chat: chat, enabled: !row.changing, activate: {
@@ -677,7 +687,7 @@ struct DeskView: View {
         .background(SidebarRowBackground(hover: rowHover, rowID: rowID,
                                          base: list.pressedRowID == rowID ? DeskPalette.selection
                                             : chatBackground(chat, favorite: favorite, highlighted: list.menuRowID == rowID, snapshot, list),
-                                         marked: chatSelected(chat, favorite: favorite, snapshot, list)))
+                                         elevated: active))
         .disabled(row.changing)
     }
 
@@ -689,10 +699,9 @@ struct DeskView: View {
     }
     private func chatBackground(_ chat: Chat, favorite: Bool, highlighted: Bool, _ snapshot: SidebarSnapshot, _ list: SidebarListState) -> Color {
         if !favorite && list.selection.contains(chat.id) { return DeskPalette.accentWash }
-        if snapshot.chatID == chat.id && !snapshot.pageOpen { return DeskPalette.selection }
         return highlighted ? DeskPalette.rowHover : .clear
     }
-    /// The open chat's row carries the moss bar at its leading edge; a multi-selected row shows its check instead.
+    /// The open chat's row renders as an elevated surface card; a multi-selected row shows its check instead.
     private func chatSelected(_ chat: Chat, favorite: Bool, _ snapshot: SidebarSnapshot, _ list: SidebarListState) -> Bool {
         snapshot.chatID == chat.id && !snapshot.pageOpen && (favorite || !list.selection.contains(chat.id))
     }
@@ -741,7 +750,7 @@ struct DeskView: View {
         .padding(.horizontal, .ui(12))
     }
 
-    private func chatLabel(_ row: SidebarChatRow, favorite: Bool, _ list: SidebarListState) -> some View {
+    private func chatLabel(_ row: SidebarChatRow, favorite: Bool, active: Bool, _ list: SidebarListState) -> some View {
             let chat = row.chat
             return HStack(spacing: .ui(8)) {
                 if !favorite && list.selection.contains(chat.id) {
@@ -753,14 +762,16 @@ struct DeskView: View {
                 } else {
                     // The provider's mark holds the place of the selection check, so selecting a row does not shift its title.
                     let connection = chat.nativeSession?.connection
-                    AgentMark(profile: model.profile(connection), size: .ui(12))
-                        .foregroundStyle(.secondary)
+                    AgentMark(profile: model.profile(connection), size: .ui(12), tinted: active)
+                        .foregroundStyle(active ? DeskPalette.ink : DeskPalette.muted)
                         .frame(width: .ui(16))
                 }
                 VStack(alignment: .leading, spacing: .ui(3)) {
                     ChatRowTitle(title: chat.title, branch: favorite || row.busy ? nil
                                  : model.gitStatus.branchChange(for: chat, projectPath: row.workingDirectory)?.from,
                                  worktreeBranch: chat.worktree.map { model.gitStatus.status(for: $0.workingDirectory)?.displayName ?? WorktreeText.name($0) })
+                        .fontWeight(active ? .medium : .regular)
+                        .foregroundStyle(active ? DeskPalette.ink : DeskPalette.inkSoft)
                     if favorite, let name = row.projectName {
                         Text(name).font(.ui(.caption2)).foregroundStyle(.secondary).lineLimit(1)
                             .help(row.projectPath ?? "")
@@ -807,7 +818,7 @@ struct DeskView: View {
                     Image(systemName: "hourglass").font(.ui(.caption)).foregroundStyle(.secondary)
                         .help(notice).accessibilityLabel(notice)
                 }
-            }.font(.ui(.callout)).padding(.horizontal, .ui(16)).padding(.vertical, .ui(4))
+            }.font(.ui(.callout)).padding(.horizontal, .ui(12)).padding(.vertical, .ui(6))
                 .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
     }
 
@@ -1119,6 +1130,7 @@ struct ChatView: View {
     @State private var composerHeight: CGFloat = 22
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var handoff: ContextHandoff?
+    @State private var showingJob = false
     @State private var fileDropTargeted = false
     @StateObject private var dropWatchdog = DropTargetWatchdog()
     /// Files opened from answers in the preview pane, with back/forward history.
@@ -1272,41 +1284,18 @@ struct ChatView: View {
                         .padding(.horizontal, 16).padding(.top, 6)
                         .accessibilityLabel(model.roleApproximationNotice)
                 }
-                HStack(spacing: 2) {
-                    ScrollView(.horizontal) {
-                        HStack(spacing: 2) {
-                            ChipMenu(title: model.roleSelection.flatMap { model.roleCatalog.role($0)?.title } ?? model.projectRoleTitle,
-                                     systemImage: model.accessMode == .fullAccess ? "lock.open" : "lock",
-                                     badges: RoleAddOn.allCases.filter(model.currentAddOns.contains).map(\.symbol)) {
-                                Picker(L10n.text("Роль", "Role"), selection: Binding(get: { model.roleSelection }, set: { model.selectRole($0) })) {
-                                    Text(model.projectRoleTitle).tag(Optional<String>.none)
-                                    ForEach(model.roleCatalog.interactive) { role in Text(role.title).tag(Optional(role.id)) }
-                                }.pickerStyle(.inline).labelsHidden()
-                                Section(L10n.text("Добавить к роли", "Add to the role")) {
-                                    ForEach(RoleAddOn.allCases) { addOn in
-                                        Toggle(isOn: Binding(get: { model.currentAddOns.contains(addOn) }, set: { _ in model.toggleAddOn(addOn) })) {
-                                            Label(addOn.title, systemImage: addOn.symbol)
-                                        }.help(addOn.summary)
-                                    }
-                                }
-                            }.disabled(model.busy || model.sending)
-                                .help(model.currentRole.summary + " " + L10n.text("Роль этого чата; применяется со следующего сообщения. Роль по умолчанию задаётся в настройках проекта.", "This chat’s role; applies from the next message. The default role is set in the project settings."))
-                            ModelChip(model: model)
-                            GitActionsChip(model: model, folder: model.composerGitFolder, worktree: model.selectedChat?.worktree)
-                            if model.chatID == nil, let project = model.selectedProject, model.gitStatus.status(for: project.path) != nil {
-                                NewChatWorkspaceChip(model: model, project: project)
-                            }
-                            ComposerPullRequestChip(model: model)
-                        }
+                HStack(spacing: .ui(6)) {
+                    if model.roleSelection != nil || !model.currentAddOns.isEmpty {
+                        OverriddenRoleChip(model: model)
                     }
-                    .scrollIndicators(.hidden)
-                    ChatContextRing(activity: model.activity, chatID: model.chatID, agentName: model.currentAgentName)
+                    Spacer(minLength: .ui(8))
+                    ModelChip(model: model)
                     if dictationEnabled {
                         DictationControl(controller: dictation, composer: model.composer, project: model.selectedProject?.name,
                                          branch: model.gitStatus.status(for: model.composerGitFolder)?.branch)
                     }
                     SendControl(model: model, composer: model.composer, reduceMotion: reduceMotion)
-                }.padding(.horizontal, .ui(8)).padding(.bottom, .ui(8))
+                }.padding(.horizontal, .ui(10)).padding(.bottom, .ui(10))
             }.background(RoundedRectangle(cornerRadius: 20).fill(DeskPalette.surface)
                     .shadow(color: DeskPalette.shadow, radius: DeskPalette.isDark ? 16 : 10, y: 4))
                 .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(DeskPalette.borderStrong, lineWidth: 1)
@@ -1320,20 +1309,7 @@ struct ChatView: View {
                         .alignmentGuide(.top) { $0[.bottom] + 6 }
                 }
                 .frame(maxWidth: columnWidth).padding(.horizontal, .ui(24)).padding(.top, .ui(10))
-                .padding(.bottom, showsComposerFooter ? 0 : .ui(14))
-            }
-            // Only a non-direct route or an unavailable one leaves anything to say below the composer.
-            if showsComposerFooter {
-                HStack(spacing: .ui(12)) {
-                    if model.currentRoute != .direct {
-                        Text(model.routeTitle(model.currentRoute)).help(model.routeMessage(model.currentRoute))
-                    }
-                    if !model.routeIsAvailable(model.currentRoute) {
-                        Text(L10n.text("Недоступен", "Unavailable")).foregroundStyle(DeskPalette.attention)
-                    }
-                    Spacer()
-                }.font(.ui(.caption2)).foregroundStyle(.secondary).padding(.horizontal, .ui(12))
-                    .frame(maxWidth: columnWidth).padding(.horizontal, .ui(24)).padding(.top, .ui(8)).padding(.bottom, .ui(12))
+            composerContextBar
             }
         }
         .animation(DeskMotion.standard(reduceMotion), value: model.currentAction?.id)
@@ -1383,29 +1359,47 @@ struct ChatView: View {
                         }
                             .id(session.nativeID)
                     }
-                    if !chat.isScheduledRecord {
-                        ChatJobButton(model: model, chatID: chat.id)
-                    }
-                    if !model.preparingHandoff, !chat.isScheduledRecord {
-                        Button { Task { await model.continueInNewChat(chat) } } label: {
-                            Label(L10n.text("Продолжить в новом чате", "Continue in a new chat"), systemImage: "arrowshape.turn.up.right")
-                        }.pointingHandCursor().help(L10n.text("Перенести контекст и отправить первое сообщение в новом чате", "Hand off context and send the first message in a new chat"))
-                            .disabled(model.loadingChat || model.creatingHandoff || model.isBusy(threadID: chat.id))
-                    }
-                    if !model.preparingHandoff {
-                        Button {
-                            Task {
-                                if let prepared = await model.prepareHandoff(chat), model.chatID == chat.id {
-                                    handoff = prepared
+                    if !chat.isScheduledRecord || !model.preparingHandoff {
+                        let job = model.state.chats.first { $0.id == chat.id }?.job
+                        let jobActive = job?.isActive == true
+                        Menu {
+                            if !chat.isScheduledRecord {
+                                Button { showingJob = true } label: {
+                                    Label(jobActive ? L10n.text("Задача чата (активна)…", "Chat job (active)…")
+                                                    : L10n.text("Задача чата…", "Chat job…"),
+                                          systemImage: jobActive ? "flag.fill" : "flag")
                                 }
                             }
+                            if !model.preparingHandoff {
+                                if !chat.isScheduledRecord {
+                                    Divider()
+                                    Button { Task { await model.continueInNewChat(chat) } } label: {
+                                        Label(L10n.text("Продолжить в новом чате", "Continue in a new chat"),
+                                              systemImage: "arrowshape.turn.up.right")
+                                    }
+                                    .disabled(model.loadingChat || model.creatingHandoff || model.isBusy(threadID: chat.id))
+                                }
+                                Button {
+                                    Task {
+                                        if let prepared = await model.prepareHandoff(chat), model.chatID == chat.id {
+                                            handoff = prepared
+                                        }
+                                    }
+                                } label: {
+                                    Label(chat.isScheduledRecord ? L10n.text("Передать контекст…", "Hand off context…")
+                                                                 : L10n.text("Настроить передачу контекста…", "Edit context handoff…"),
+                                          systemImage: chat.isScheduledRecord ? "arrowshape.turn.up.right" : "square.and.pencil")
+                                }
+                                .disabled(model.loadingChat || model.creatingHandoff || model.isBusy(threadID: chat.id))
+                            }
                         } label: {
-                            Label(chat.isScheduledRecord ? L10n.text("Передать контекст…", "Hand off context…") : L10n.text("Настроить передачу контекста…", "Edit context handoff…"),
-                                  systemImage: chat.isScheduledRecord ? "arrowshape.turn.up.right" : "square.and.pencil")
-                        }.pointingHandCursor().help(chat.isScheduledRecord
-                            ? L10n.text("Передать контекст в новый чат", "Hand off context to a new chat")
-                            : L10n.text("Открыть редактор передачи контекста", "Open the context handoff editor"))
-                            .disabled(model.loadingChat || model.creatingHandoff || model.isBusy(threadID: chat.id))
+                            Label(L10n.text("Ещё", "More"), systemImage: "ellipsis.circle")
+                        }
+                        .menuStyle(.borderlessButton).fixedSize().pointingHandCursor()
+                        .help(L10n.text("Задача и передача контекста", "Job and context handoff"))
+                        .popover(isPresented: $showingJob, arrowEdge: .bottom) {
+                            ChatJobPanel(model: model, chatID: chat.id, transcript: model.transcript)
+                        }
                     }
                 } else if model.state.browserEnabled == true, model.isRegistered(model.currentAgent), let project = model.selectedProject,
                           model.newChatWorkspaces[project.id] == nil { // A worktree chat starts with its own browser profile.
@@ -1457,7 +1451,7 @@ struct ChatView: View {
         // The column appears by itself once the chat has files, so its lists follow the transcript; the update is
         // throttled and parses only changed messages.
         .onChange(of: model.chatID, initial: true) { _, _ in refreshChatFiles(immediately: true) }
-        .onChange(of: model.chatID) { _, _ in skillSuggestions.reset(); dictation.cancel() }
+        .onChange(of: model.chatID) { _, _ in skillSuggestions.reset(); dictation.cancel(); showingJob = false }
         .onChange(of: model.currentAgent, initial: true) { _, agent in
             skillSuggestions.setEngine(SkillSuggestions.syntax(for: agent.agent))
         }
@@ -1477,6 +1471,49 @@ struct ChatView: View {
         }
         .onChange(of: preview.expanded) { _, expanded in model.documentExpanded = expanded }
         .onDisappear { model.documentExpanded = false }
+    }
+
+    /// Quiet context bar under the composer card: workspace (new chats), default role, route note, context usage, branch and PR.
+    private var composerContextBar: some View {
+        HStack(spacing: .ui(8)) {
+            HStack(spacing: .ui(6)) {
+                if model.chatID == nil, let project = model.selectedProject, model.gitStatus.status(for: project.path) != nil {
+                    NewChatWorkspaceChip(model: model, project: project)
+                }
+                if model.roleSelection == nil && model.currentAddOns.isEmpty {
+                    QuietFooterMenu(title: model.projectRoleTitle,
+                                    systemImage: model.accessMode == .fullAccess ? "lock.open" : "lock") {
+                        ChatRoleMenuContent(model: model)
+                    }
+                    .disabled(model.busy || model.sending)
+                    .help(model.currentRole.summary + " " + L10n.text("Роль по умолчанию для этого проекта; нажми, чтобы изменить для чата.",
+                                                                      "Default role for this project; click to override for this chat."))
+                }
+                if showsComposerFooter {
+                    if model.currentRoute != .direct {
+                        Text(model.routeTitle(model.currentRoute))
+                            .font(.ui(.caption)).foregroundStyle(DeskPalette.muted)
+                            .lineLimit(1)
+                            .help(model.routeMessage(model.currentRoute))
+                    }
+                    if !model.routeIsAvailable(model.currentRoute) {
+                        Text(L10n.text("Недоступен", "Unavailable"))
+                            .font(.ui(.caption)).foregroundStyle(DeskPalette.attention).lineLimit(1)
+                    }
+                }
+            }
+            Spacer(minLength: .ui(4))
+            HStack(spacing: .ui(6)) {
+                if model.chatID != nil {
+                    ChatContextRing(activity: model.activity, chatID: model.chatID, agentName: model.currentAgentName)
+                }
+                GitActionsChip(model: model, folder: model.composerGitFolder, worktree: model.selectedChat?.worktree)
+                ComposerPullRequestChip(model: model)
+            }
+        }
+        .padding(.horizontal, .ui(4))
+        .frame(maxWidth: columnWidth)
+        .padding(.horizontal, .ui(24)).padding(.top, .ui(6)).padding(.bottom, .ui(10))
     }
 
     /// Images go to the viewer over the window (with the chat's other images), other files to the side preview.
@@ -1624,7 +1661,7 @@ private struct SendControl: View {
                 .background(stops || model.canSend ? DeskPalette.primaryAction : DeskPalette.selection, in: Circle())
         }.buttonStyle(RoundControlStyle())
             .keyboardShortcut(stops ? nil : KeyboardShortcut(.return, modifiers: .command))
-            .disabled(!stops && !model.canSend).padding(.leading, .ui(6))
+            .disabled(!stops && !model.canSend)
             .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: stops)
             .animation(.easeOut(duration: 0.12), value: model.canSend)
             .help(stops ? L10n.text("Остановить ответ", "Stop response") : model.busy ? L10n.text("Добавить в очередь · Enter. Shift+Enter — новая строка", "Add to queue · Enter. Shift+Enter for a new line") : L10n.text("Отправить · Enter. Shift+Enter — новая строка", "Send · Enter. Shift+Enter for a new line"))
@@ -1658,7 +1695,7 @@ struct MessageRow: View {
                 } label: { Label(copied ? L10n.text("Скопировано", "Copied") : L10n.text("Копировать", "Copy"), systemImage: copied ? "checkmark" : "doc.on.doc").font(.ui(.caption2)) }
                     .buttonStyle(PointerButtonStyle(base: .plain)).foregroundStyle(.secondary)
             }.padding(item.kind == "user" ? 16 : 0)
-                .background(item.kind == "user" ? Color(nsColor: DeskPalette.outgoingBubble) : .clear, in: RoundedRectangle(cornerRadius: 20))
+                .background(item.kind == "user" ? Color(nsColor: DeskPalette.outgoingBubble) : .clear, in: RoundedRectangle(cornerRadius: 16))
             if item.kind != "user" { Spacer(minLength: 0) }
         }
     }

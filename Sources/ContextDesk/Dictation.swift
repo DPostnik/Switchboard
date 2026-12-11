@@ -111,24 +111,29 @@ import SwiftUI
     }
 }
 
-/// The composer's microphone button: press to dictate, press again to stop. A write to the composer that did not
+/// The composer's microphone button (Variant B): a calm round ghost circle at rest with a soft hover fill;
+/// while recording, a calm problem-wash circle with a rounded stop square. A write to the composer that did not
 /// come from the editor (a send, another chat's draft) ends the dictation.
 struct DictationControl: View {
     @ObservedObject var controller: DictationController
     @ObservedObject var composer: ComposerState
     let project: String?
     let branch: String?
+    @State private var hovering = false
 
     var body: some View {
         let recording = controller.phase == .recording, waiting = controller.phase == .starting || controller.phase == .finishing
         Button { controller.toggle(project: project, branch: branch) } label: {
-            Image(systemName: recording ? "mic.fill" : "mic")
-                .font(.ui(size: 14))
+            Image(systemName: recording ? "stop.fill" : "mic")
+                .font(recording ? .ui(size: 10.5) : .ui(size: 14))
+                .contentTransition(.symbolEffect(.replace))
                 .frame(width: .ui(32), height: .ui(32))
-                .foregroundStyle(recording ? DeskPalette.primaryActionForeground : Color.secondary)
-                .background(recording ? DeskPalette.problem : Color.clear, in: Circle())
+                .foregroundStyle(recording ? DeskPalette.problem : (hovering ? DeskPalette.ink : DeskPalette.muted))
+                .background(recording ? DeskPalette.problemWash : (hovering ? DeskPalette.subtle : Color.clear), in: Circle())
+                .overlay(Circle().strokeBorder(recording ? DeskPalette.problem.opacity(0.24) : Color.clear, lineWidth: 1))
                 .opacity(waiting ? 0.5 : 1)
         }.buttonStyle(RoundControlStyle())
+            .onHover { hovering = $0 }
             // shortcut: Fn + Space is off at the user's request (2026-12-06); restore
             // `.background(DictationShortcut { controller.toggle(project: project, branch: branch) })`
             // and the help text when the user asks to turn it back on.

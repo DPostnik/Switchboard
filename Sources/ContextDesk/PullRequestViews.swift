@@ -71,7 +71,7 @@ struct ComposerPullRequestChip: View {
                 }
                 showing.toggle()
             } label: { PullRequestBadge(status: status) }
-                .buttonStyle(ChipButtonStyle()).fixedSize().pointingHandCursor()
+                .buttonStyle(QuietFooterButtonStyle()).fixedSize().pointingHandCursor()
                 .help(PullRequestText.summary(status))
                 .background(ScreenFrameReader(probe: anchor))
                 .popover(isPresented: $showing, arrowEdge: edge) {

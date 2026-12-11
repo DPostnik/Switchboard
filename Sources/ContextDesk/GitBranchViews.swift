@@ -39,7 +39,7 @@ enum GitBranchText {
     }
 }
 
-/// Branch name (middle-truncated), a dot for uncommitted changes and ↑/↓ against the upstream.
+/// Branch name (middle-truncated) and ↑/↓ against the upstream.
 /// When space is short the ↑/↓ counts go first (they stay in the tooltip), then the name truncates.
 struct GitBranchBadge: View {
     let status: GitStatus
@@ -61,9 +61,6 @@ struct GitBranchBadge: View {
             Image(systemName: GitBranchText.symbol).imageScale(.small)
             CappedWidth(limit: .ui(maxNameWidth)) {
                 Text(status.displayName).lineLimit(1).truncationMode(.middle)
-            }
-            if status.hasChanges {
-                Circle().fill(DeskPalette.attention).frame(width: .ui(5), height: .ui(5))
             }
             if let aheadBehind { Text(aheadBehind).monospacedDigit().lineLimit(1).fixedSize() }
         }
@@ -118,7 +115,7 @@ struct ProjectTitleLayout: Layout {
 }
 
 /// A chat row's title; when the chat works in its own worktree, or last worked on another branch than the
-/// project's current one, the title keeps one line and that branch appears under it, so the row height does not change.
+/// project's current one, the title keeps one line and that branch appears under it.
 struct ChatRowTitle: View {
     let title: String
     let branch: String?
@@ -137,10 +134,10 @@ struct ChatRowTitle: View {
                     .font(.ui(.caption2)).foregroundStyle(.secondary)
                 }
             } else {
-                Text(title).lineLimit(2, reservesSpace: true)
+                Text(title).lineLimit(2)
             }
         }
-        .frame(height: .ui(32), alignment: .leading)
+        .frame(minHeight: .ui(20), alignment: .leading)
     }
 }
 

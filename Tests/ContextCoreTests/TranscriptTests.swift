@@ -76,10 +76,15 @@ import ContextCore
     view.layoutSubtreeIfNeeded()
     let storage = try #require(view.transcript.textStorage)
     let user = try #require(storage.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
-    let assistantIndex = (storage.string as NSString).range(of: "Codex\n").location
+    let assistantIndex = (storage.string as NSString).range(of: "Твои сообщения").location
+    #expect(assistantIndex != NSNotFound)
     let assistant = try #require(storage.attribute(.paragraphStyle, at: assistantIndex, effectiveRange: nil) as? NSParagraphStyle)
     #expect(user.headIndent > assistant.headIndent)
     #expect(assistant.tailIndent == -4)
+    // Collapsed actions are a quiet line without a card background; the card appears only when expanded.
+    let collapsedActionIndex = (storage.string as NSString).range(of: "Действия Codex").location
+    #expect(collapsedActionIndex != NSNotFound)
+    #expect(storage.attribute(NSAttributedString.Key("ContextDeskActivityCard"), at: collapsedActionIndex, effectiveRange: nil) == nil)
     _ = view.textView(view.transcript, clickedOnLink: "contextdesk-action:tool", at: 0)
     let actionIndex = (storage.string as NSString).range(of: "1. Проверяю").location
     #expect(storage.attribute(.foregroundColor, at: actionIndex, effectiveRange: nil) as? NSColor == DeskPalette.ns.accent)
@@ -642,7 +647,7 @@ private struct TranscriptOrLoading: View {
     let store = AppStore(file: folder.appendingPathComponent("state.sqlite"))
     let timing = ResponseTiming(startedAt: Date(timeIntervalSince1970: 100), completedAt: Date(timeIntervalSince1970: 167))
     #expect(timing.label(language: .english) == "Worked for 1m 7s")
-    #expect(timing.label(language: .russian) == "Время работы: 1 мин 7 с")
+    #expect(timing.label(language: .russian) == "Работал 1 мин 7 с")
     #expect(ResponseTiming(startedAt: nil, completedAt: Date()).label(language: .english) == "Work finished")
     try await store.saveTiming(threadID: "t", turnID: "one", timing: timing)
     try await store.saveTiming(threadID: "t", turnID: "two", timing: timing)
@@ -660,17 +665,22 @@ private struct TranscriptOrLoading: View {
     #expect(try await store.loadTimings(threadID: "t").isEmpty)
 }
 
-@Test @MainActor func timedAnswerRendersWithMetricsPillAndFullWidth() throws {
+@Test @MainActor func timedAnswerRendersWithQuietTimingHeaderAndFullWidth() throws {
     let view = TranscriptScrollView()
     view.frame = NSRect(x: 0, y: 0, width: 760, height: 400)
     let timing = ResponseTiming(startedAt: Date(timeIntervalSince1970: 100), completedAt: Date(timeIntervalSince1970: 167))
     view.update(items: [TranscriptItem(id: "a", kind: "assistant", text: "Готово. Ответ отделён от действий тонкой границей.\n\nDone. The answer has a clear header.", timing: timing)], conversationID: "t", followOutput: false)
     view.layoutSubtreeIfNeeded()
-    #expect(view.transcript.string.contains(timing.label()))
-    #expect(view.transcript.string.contains(L10n.date(timing.completedAt)))
+    #expect(view.transcript.string.contains(timing.label() + " ›"))
+    #expect(!view.transcript.string.contains("Codex\n"))
     let storage = try #require(view.transcript.textStorage)
     let timingIndex = (storage.string as NSString).range(of: timing.label()).location
-    #expect(storage.attribute(NSAttributedString.Key("ContextDeskMetricsPill"), at: timingIndex, effectiveRange: nil) as? Bool == true)
+    #expect(timingIndex != NSNotFound)
+    #expect(storage.attribute(.link, at: timingIndex, effectiveRange: nil) as? String == "contextdesk-metrics:a")
+    #expect(storage.attribute(NSAttributedString.Key("ContextDeskMetricsPill"), at: timingIndex, effectiveRange: nil) == nil)
+    _ = view.textView(view.transcript, clickedOnLink: "contextdesk-metrics:a", at: 0)
+    #expect(view.transcript.string.contains(timing.label() + " ▾"))
+    #expect(view.transcript.string.contains(L10n.date(timing.completedAt)))
     if let path = ProcessInfo.processInfo.environment["SWITCHBOARD_RENDER_PATH"] {
         view.drawsBackground = true
         view.backgroundColor = .windowBackgroundColor

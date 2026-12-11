@@ -406,7 +406,7 @@ extension ResponseTiming {
             return L10n.text("Работа завершена", "Work finished", language: language)
         }
         let duration = Self.duration(Int(elapsed), language: language)
-        return L10n.text("Время работы: \(duration)", "Worked for \(duration)", language: language)
+        return L10n.text("Работал \(duration)", "Worked for \(duration)", language: language)
     }
     /// Compact elapsed time shared by finished responses and the live working row.
     public static func duration(_ seconds: Int, language: AppLanguage = L10n.language) -> String {

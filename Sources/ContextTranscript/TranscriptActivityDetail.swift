@@ -90,8 +90,8 @@ extension TranscriptScrollView {
                               .toolTip: open ? L10n.text("Свернуть размышления", "Collapse thinking") : L10n.text("Показать размышления", "Show thinking")],
                              range: NSRange(location: 0, length: header.length))
         let headerStyle = NSMutableParagraphStyle()
-        headerStyle.firstLineHeadIndent = 12; headerStyle.headIndent = 12; headerStyle.tailIndent = -16
-        headerStyle.paragraphSpacingBefore = 2; headerStyle.paragraphSpacing = open ? 6 : 0
+        headerStyle.firstLineHeadIndent = 0; headerStyle.headIndent = 0; headerStyle.tailIndent = -4
+        headerStyle.paragraphSpacingBefore = 2; headerStyle.paragraphSpacing = open ? 6 : 2
         header.addAttribute(.paragraphStyle, value: headerStyle, range: NSRange(location: 0, length: header.length))
         result.append(header)
         guard open else { return }
@@ -99,7 +99,7 @@ extension TranscriptScrollView {
         let text = members.map(ActivityDetail.thinkingText).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }.joined(separator: "\n\n")
         let body = NSMutableParagraphStyle()
-        body.firstLineHeadIndent = 32; body.headIndent = 32; body.tailIndent = -16
+        body.firstLineHeadIndent = 20; body.headIndent = 20; body.tailIndent = -16
         body.lineSpacing = 2; body.paragraphSpacing = 4; body.lineBreakMode = .byWordWrapping
         let regular = NSFont.systemFont(ofSize: 12.5), bold = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
         for line in text.components(separatedBy: "\n") {

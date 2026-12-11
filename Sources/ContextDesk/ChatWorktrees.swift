@@ -174,7 +174,7 @@ struct NewChatWorkspaceChip: View {
 
     var body: some View {
         let selection = model.newChatWorkspaces[project.id]
-        ChipMenu(title: WorktreeText.choice(selection), systemImage: selection == nil ? "folder" : WorktreeText.symbol) {
+        QuietFooterMenu(title: WorktreeText.choice(selection), systemImage: selection == nil ? "folder" : WorktreeText.symbol) {
             option(nil)
             option(.newWorktree)
             if case .worktree(let pending) = selection, !existing.contains(pending) { option(.worktree(pending)) }

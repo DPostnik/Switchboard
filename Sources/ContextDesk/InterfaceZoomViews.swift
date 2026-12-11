@@ -43,15 +43,15 @@ struct InterfaceZoomSettings: View {
     }
 }
 
-/// The system toolbar title keeps its own font size, so a zoomed window shows its own title instead.
-/// The navigation title stays set for the Window menu and Mission Control. At 100% nothing changes.
-struct ZoomedWindowTitle: ViewModifier {
+/// Single-line breadcrumb (`project / chat title`, or the page title alone) in the detail toolbar.
+/// The navigation title stays set for the Window menu and Mission Control.
+struct ToolbarBreadcrumbTitle: ViewModifier {
+    let project: String?
     let title: String
-    let subtitle: String
+    let note: String?
+
     func body(content: Content) -> some View {
-        if InterfaceZoom.shared.isActualSize {
-            content
-        } else if #available(macOS 26, *) {
+        if #available(macOS 26, *) {
             content.toolbar(removing: .title).toolbar {
                 ToolbarItem(placement: .navigation) { label }.sharedBackgroundVisibility(.hidden)
                 // The system title stretched across the toolbar; keep the actions at the trailing edge.
@@ -63,13 +63,35 @@ struct ZoomedWindowTitle: ViewModifier {
             content
         }
     }
+
     private var label: some View {
         // The toolbar height is fixed, so the title stops growing at 140%.
         let scale = min(InterfaceZoom.shared.scale, 1.4)
-        return VStack(alignment: .leading, spacing: 0) {
-            Text(title).font(.system(size: (13 * scale).rounded(), weight: .bold)).lineLimit(1)
-            if !subtitle.isEmpty {
-                Text(subtitle).font(.system(size: (11 * scale).rounded())).foregroundStyle(.secondary).lineLimit(1)
+        let size = (13 * scale).rounded()
+        return HStack(spacing: (6 * scale).rounded()) {
+            if let project, !project.isEmpty {
+                Image(systemName: "folder")
+                    .font(.system(size: (11.5 * scale).rounded(), weight: .regular))
+                    .foregroundStyle(DeskPalette.muted)
+                Text(project)
+                    .font(.system(size: size, weight: .regular))
+                    .foregroundStyle(DeskPalette.muted)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Text("/")
+                    .font(.system(size: size, weight: .regular))
+                    .foregroundStyle(DeskPalette.muted.opacity(0.55))
+            }
+            Text(title)
+                .font(.system(size: size, weight: .semibold))
+                .foregroundStyle(DeskPalette.ink)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            if let note, !note.isEmpty {
+                Text("· " + note)
+                    .font(.system(size: (11.5 * scale).rounded()))
+                    .foregroundStyle(DeskPalette.muted)
+                    .lineLimit(1)
             }
         }
         .accessibilityElement(children: .combine)

@@ -158,24 +158,33 @@ public struct AgentInteraction: Identifiable, Sendable {
         public let options: [Option]
         public let secret: Bool
         public let required: Bool
+        /// Whether a field with `options` also accepts a free-form custom answer (e.g. Claude/Codex questions).
+        /// Closed schema enums (`enum`, `oneOf`, `boolean`) set this to `false`.
+        public let allowsCustomAnswer: Bool
         /// The agent's short label for the question (Claude and Codex "header"), as data; nil when none was sent.
         public let header: String?
-        public init(id: String, text: String, options: [Option], secret: Bool, required: Bool, header: String? = nil) {
+        public init(id: String, text: String, options: [Option], secret: Bool, required: Bool, header: String? = nil, allowsCustomAnswer: Bool = true) {
             self.id = id; self.text = text; self.options = options; self.secret = secret; self.required = required
+            self.allowsCustomAnswer = allowsCustomAnswer
             let trimmed = header?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             self.header = trimmed.isEmpty ? nil : trimmed
         }
-        /// One selectable answer. `label` is the value sent back; `description` and `preview` are agent text shown beside it, as data.
+        /// One selectable answer. `label` is shown to the user; `value` (defaulting to `label`) is sent back to the agent;
+        /// `description` and `preview` are optional agent text shown beside it, as data.
         public struct Option: Hashable, Sendable {
             public let label: String
+            public let value: String
             public let description: String?
             public let preview: String?
-            public init(label: String, description: String? = nil, preview: String? = nil) {
+            public init(label: String, value: String? = nil, description: String? = nil, preview: String? = nil) {
                 func trimmed(_ text: String?) -> String? {
                     let value = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     return value.isEmpty ? nil : value
                 }
-                self.label = label; self.description = trimmed(description); self.preview = trimmed(preview)
+                self.label = label
+                self.value = value ?? label
+                self.description = trimmed(description)
+                self.preview = trimmed(preview)
             }
         }
     }

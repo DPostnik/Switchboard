@@ -36,8 +36,7 @@ struct AgentMark: View {
     }
 }
 
-/// The provider of a new chat as one click: a segment per installed agent with its mark. The model menu stays open
-/// for the model alone, so switching the provider no longer closes it.
+/// The provider switcher inside the unified model popover for a new chat: one segment per installed agent.
 struct AgentToggle: View {
     @ObservedObject var model: DeskModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -48,8 +47,8 @@ struct AgentToggle: View {
         HStack(spacing: .ui(2)) {
             ForEach(model.selectableAgentIDs, id: \.self) { id in segment(id) }
         }
-        .padding(.ui(2))
-        .background(DeskPalette.subtle, in: Capsule())
+        .padding(.ui(3))
+        .background(DeskPalette.subtle, in: RoundedRectangle(cornerRadius: .ui(8)))
         .disabled(model.busy || model.sending)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(L10n.text("Провайдер нового чата", "Provider for the new chat"))
@@ -59,18 +58,25 @@ struct AgentToggle: View {
         let selected = model.currentAgent == id
         let name = model.agentName(id)
         return Button {
-            withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.82)) { model.selectAgent(id) }
+            withAnimation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.85)) { model.selectAgent(id) }
         } label: {
-            AgentMark(profile: model.profile(id), size: .ui(13), tinted: selected)
-                .foregroundStyle(selected ? DeskPalette.ink : DeskPalette.muted)
-                .frame(width: .ui(26), height: .ui(22))
-                .background {
-                    if selected {
-                        Capsule().fill(DeskPalette.canvas).shadow(color: DeskPalette.shadow, radius: 1.5, y: 0.5)
-                            .matchedGeometryEffect(id: "thumb", in: thumb)
-                    }
+            HStack(spacing: .ui(4)) {
+                AgentMark(profile: model.profile(id), size: .ui(11), tinted: selected)
+                Text(name).font(.ui(.caption).weight(selected ? .semibold : .regular)).lineLimit(1)
+            }
+            .foregroundStyle(selected ? DeskPalette.ink : DeskPalette.muted)
+            .padding(.horizontal, .ui(8)).frame(height: .ui(24))
+            .frame(maxWidth: .infinity)
+            .background {
+                if selected {
+                    RoundedRectangle(cornerRadius: .ui(6))
+                        .fill(DeskPalette.surface)
+                        .overlay(RoundedRectangle(cornerRadius: .ui(6)).strokeBorder(DeskPalette.border, lineWidth: 1))
+                        .shadow(color: DeskPalette.shadow, radius: 1.5, y: 0.5)
+                        .matchedGeometryEffect(id: "thumb", in: thumb)
                 }
-                .contentShape(Capsule())
+            }
+            .contentShape(RoundedRectangle(cornerRadius: .ui(6)))
         }
         .buttonStyle(PointerButtonStyle(base: .plain))
         .help(name)

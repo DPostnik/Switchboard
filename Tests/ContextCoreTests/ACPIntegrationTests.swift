@@ -1531,6 +1531,8 @@ func geminiLiveHandshakeWithoutSignIn() async throws {
     guard case .form(let msg, let fields) = parsed.kind else { Issue.record("Expected form"); return }
     #expect(msg == "Choose options")
     #expect(fields.count == 3)
+    #expect(fields.first { $0.id == "env" }?.allowsCustomAnswer == false)
+    #expect(fields.first { $0.id == "retries" }?.allowsCustomAnswer == true)
     #expect(parsed.encode(.answers(["dryRun": "true"])) == nil) // missing required "env"
     let accepted = try #require(parsed.encode(.answers(["env": "staging", "dryRun": "true", "retries": "3"])))
     #expect(accepted["action"].string == "accept")
@@ -1538,6 +1540,32 @@ func geminiLiveHandshakeWithoutSignIn() async throws {
     #expect(accepted["content"]["dryRun"].bool == true)
     #expect(accepted["content"]["retries"].int == 3)
     #expect(parsed.encode(.deny)?["action"].string == "decline")
+
+    // Named enum / oneOf options display human-readable labels without numeric prefixes while submitting wire values.
+    let namedParams: JSONValue = .object([
+        "sessionId": .string("s1"), "mode": .string("form"), "message": .string("Question"),
+        "requestedSchema": .object([
+            "type": .string("object"),
+            "required": .array([.string("q1")]),
+            "properties": .object([
+                "q1": .object([
+                    "type": .string("string"), "title": .string("Pick mic style"),
+                    "enum": .array([.string("1"), .string("2")]),
+                    "enumNames": .array([.string("Variant A"), .string("Variant B")])
+                ]),
+                "q1_notes": .object(["type": .string("string"), "title": .string("Optional notes")])
+            ])
+        ])
+    ])
+    let named = try #require(ACPElicitation.parse(namedParams))
+    guard case .form(_, let namedFields) = named.kind else { Issue.record("Expected named form"); return }
+    let q1 = try #require(namedFields.first { $0.id == "q1" })
+    #expect(q1.options == [.init(label: "Variant A", value: "1"), .init(label: "Variant B", value: "2")])
+    #expect(q1.allowsCustomAnswer == false)
+    #expect(namedFields.first { $0.id == "q1_notes" }?.allowsCustomAnswer == true)
+    #expect(named.encode(.answers(["q1": "2"]))?["content"]["q1"].string == "2")
+    #expect(named.encode(.answers(["q1": "Variant B", "q1_notes": "extra"]))?["content"]["q1"].string == "2")
+    #expect(named.encode(.answers(["q1": "Variant B", "q1_notes": "extra"]))?["content"]["q1_notes"].string == "extra")
 
     let urlParsed = try #require(ACPElicitation.parse(.object([
         "sessionId": .string("s1"), "mode": .string("url"), "message": .string("Sign in"),
