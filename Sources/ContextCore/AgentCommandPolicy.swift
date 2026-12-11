@@ -524,14 +524,32 @@ public struct AgentCommandPolicy: Sendable {
         case network(String)
     }
 
+    /// Whether one command head is a mediated Apple signing identity lookup (`security find-identity …`), invoked by bare
+    /// unquoted `security` with only harmless redirections. Under the external boundary with `apple-signing` enabled, nono's
+    /// `invocation_policy` already admits `find-identity` and refuses every other form; the role hook only stops blocking it.
+    public static func isSigningIdentityLookup(_ head: String) -> Bool {
+        guard let parsed = words(head),
+              let cleaned = withoutSafeRedirections(parsed),
+              cleaned.count >= 2,
+              let first = cleaned.first, first.text == "security", !first.quoted,
+              cleaned[1].text == "find-identity" else { return false }
+        return true
+    }
+
     public static func inspectRestriction(command: String, profile: AgentPermissionProfile, cwd: String?, boundary: Bool) -> CommandRestriction {
         let effective = profile.effective
-        let text = command.trimmingCharacters(in: .whitespacesAndNewlines) + " "
+        // Strip descriptor copies (`2>&1`, `>&2`) before segment splitting so `&` does not bisect a head like
+        // `security find-identity -v 2>&1 | head` into a dangling `2>` redirection.
+        let text = command.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: #"(^|\s)\d*>&\d+(?=\s|[;|&)]|$)"#, with: " ", options: .regularExpression) + " "
         let keychainItems = boundary && effective.shell == .on ? KeychainItemRule.usable(effective.commandSandbox?.keychainItems ?? []) : []
+        let signing = boundary && effective.shell == .on && effective.commandSandbox?.unsandboxed.contains("codesign") == true
         let heads = inspectedHeads(text)
         if let hit = effective.commandInspection.deny.first(where: { pattern in
             heads.contains { head in
-                (head.resolved + " ").hasPrefix(pattern) && !(pattern == "security " && KeychainItemRule.isItemRead(head.written, items: keychainItems))
+                (head.resolved + " ").hasPrefix(pattern)
+                    && !(pattern == "security " && (KeychainItemRule.isItemRead(head.written, items: keychainItems)
+                                                    || (signing && isSigningIdentityLookup(head.written))))
             }
         }) {
             return .deny(hit.trimmingCharacters(in: .whitespaces))

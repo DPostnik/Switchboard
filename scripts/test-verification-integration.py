@@ -429,6 +429,24 @@ class VerificationIntegrationTests(unittest.TestCase):
         self.assertEqual(batch['status'], 'failed')
         self.reject_publish(batch)
 
+    def test_install_stages_pending_bundle_when_live_app_supports_staged_swap(self):
+        self.restarts, self.clock = [], 1_900_000_000.0
+        first = self.built('first', 'a', needs_live=True)
+        second = self.built('second', 'b', needs_live=True)
+        self.install(first)
+        live_before = self.installed_build_info()
+        # Simulate live bundle running with SwitchboardStagedRestart support: install must NOT replace build/Switchboard.app.
+        with patch.object(project, 'bundle_running_and_supports_staged_swap', return_value=True):
+            result, _ = self.install(second, take_over=True, at=60)
+        self.assertEqual(result['state'], 'waiting_for_restart')
+        pending = self.repo / 'build/.pending/Switchboard.app'
+        self.assertEqual(result['staged_pending'], str(pending))
+        self.assertEqual(self.installed_build_info(), live_before)
+        self.assertEqual((pending / 'Contents/Resources/build-info.json').read_text(), self.archived_build_info(second))
+        attempt = json.loads((self.state / 'batches' / second['id'] / 'install-attempt.json').read_text())
+        self.assertEqual(attempt['state'], 'staged')
+        self.assertEqual(attempt['pending'], str(pending))
+
 
 if __name__ == '__main__':
     unittest.main()

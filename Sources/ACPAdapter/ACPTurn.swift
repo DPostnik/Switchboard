@@ -26,6 +26,22 @@ struct ACPTurn {
     private var tools: [String: ACPToolState] = [:]
     private var usedRecorded = Set<String>()
     private var compactionSummaries: [String: String] = [:]
+    /// The latest app-side permission refusal during this turn (`denyList`, `outsideBoundary`, `shellOff`, `network`,
+    /// `unattended`). Cleared as "silent" once the agent emits assistant text after it, so an agent that ends the turn
+    /// immediately on `reject_once` without replying (Antigravity 1.5.26) never looks like a clean silent completion.
+    struct AppRefusal: Equatable {
+        let reason: String
+        let target: String
+    }
+    private(set) var lastRefusal: AppRefusal?
+    private var hadAssistantTextAfterRefusal = false
+    /// Non-nil when an app-side refusal occurred and no assistant message followed it in this turn.
+    var silentRefusal: AppRefusal? { hadAssistantTextAfterRefusal ? nil : lastRefusal }
+
+    mutating func recordRefusal(reason: String, target: String) {
+        lastRefusal = AppRefusal(reason: reason, target: target)
+        hadAssistantTextAfterRefusal = false
+    }
 
     struct ACPToolState {
         var title: String
@@ -62,6 +78,7 @@ struct ACPTurn {
         case "agent_message_chunk":
             let text = Self.chunkText(update)
             guard !text.isEmpty else { return [] }
+            if lastRefusal != nil { hadAssistantTextAfterRefusal = true }
             var payloads = closeThought(at: now)
             let named = update["messageId"].string.map { id + ":assistant:" + $0 }
             if let current = message, named == nil || named == current.id {
@@ -145,7 +162,9 @@ struct ACPTurn {
         guard var state = tools[toolCallID], state.appStatus != status, !Self.status(state).isFinal || status == nil else { return [] }
         state.appStatus = status
         tools[toolCallID] = state
-        return [.item(callItem(toolCallID, state))]
+        let item = callItem(toolCallID, state)
+        store(item)
+        return [.item(item)]
     }
 
     private func callItem(_ toolCallID: String, _ state: ACPToolState) -> TranscriptItem {
@@ -163,8 +182,9 @@ struct ACPTurn {
         if let title = call.title, !title.isEmpty { state.title = title }
         if let kind = call.kind { state.kind = kind }
         if let status = call.status {
-            // The agent's own status replaces the app's, except that a refused call it then reports failed stays refused.
-            if !(state.appStatus == .rejected && status == "failed") { state.appStatus = nil }
+            // The agent's own status replaces the app's, except that a call refused by the app stays rejected through
+            // intermediate `in_progress`/`pending` and final `failed` updates (unless the agent actually completed it).
+            if !(state.appStatus == .rejected && status != "completed") { state.appStatus = nil }
             state.status = status
         }
         if let locations = call.locations { state.locations = locations }

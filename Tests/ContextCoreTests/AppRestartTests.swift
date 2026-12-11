@@ -190,3 +190,63 @@ import ContextCore
     #expect(model.queuedMessages.isEmpty)
     #expect(!model.hasDeliverableQueue)
 }
+
+@Test func restartHelperPromotesPendingBundleOnlyAfterOwnerExits() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    func makeBundle(at url: URL, marker: String) throws {
+        let macos = url.appendingPathComponent("Contents/MacOS", isDirectory: true)
+        try FileManager.default.createDirectory(at: macos, withIntermediateDirectories: true)
+        let exe = macos.appendingPathComponent("Switchboard")
+        try Data("#!/bin/sh\necho \(marker)\n".utf8).write(to: exe)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exe.path)
+        try Data(marker.utf8).write(to: url.appendingPathComponent("marker.txt"))
+    }
+
+    let live = root.appendingPathComponent("Switchboard.app", isDirectory: true)
+    let pending = AppRestartController.pendingBundleURL(for: live)
+    try makeBundle(at: live, marker: "old")
+    #expect(!AppRestartController.hasPendingBundle(for: live))
+
+    // A symlink at `.pending/Switchboard.app` is rejected by `hasPendingBundle`.
+    try FileManager.default.createDirectory(at: pending.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(at: pending, withDestinationURL: live)
+    #expect(!AppRestartController.hasPendingBundle(for: live))
+    try FileManager.default.removeItem(at: pending)
+
+    try makeBundle(at: pending, marker: "new")
+    #expect(AppRestartController.hasPendingBundle(for: live))
+
+    let owner = Process()
+    owner.executableURL = URL(fileURLWithPath: "/bin/sleep")
+    owner.arguments = ["1"]
+    try owner.run()
+
+    let reopenMarker = root.appendingPathComponent("reopened.txt")
+    let helper = Process()
+    helper.executableURL = URL(fileURLWithPath: "/bin/sh")
+    let script = AppRestartController.helperScript
+        .replacingOccurrences(of: "/usr/bin/open \"$2\"", with: "/usr/bin/touch \"\(reopenMarker.path)\"")
+    helper.arguments = ["-c", script, "test-promote", String(owner.processIdentifier), live.path, "swap-only"]
+    try helper.run()
+
+    // While owner is alive, live bundle stays untouched.
+    try await Task.sleep(for: .milliseconds(200))
+    if owner.isRunning {
+        #expect((try? String(contentsOf: live.appendingPathComponent("marker.txt"), encoding: .utf8)) == "old")
+    }
+    for _ in 0..<60 {
+        if !helper.isRunning { break }
+        try await Task.sleep(for: .milliseconds(100))
+    }
+    #expect(!helper.isRunning && helper.terminationStatus == 0)
+    #expect(try String(contentsOf: live.appendingPathComponent("marker.txt"), encoding: .utf8) == "new")
+    #expect(!FileManager.default.fileExists(atPath: pending.path))
+    // `swap-only` promotes without reopening the app.
+    #expect(!FileManager.default.fileExists(atPath: reopenMarker.path))
+    let replaced = try FileManager.default.contentsOfDirectory(at: root.appendingPathComponent(".replaced"), includingPropertiesForKeys: nil)
+    #expect(replaced.count == 1)
+    #expect(try String(contentsOf: replaced[0].appendingPathComponent("marker.txt"), encoding: .utf8) == "old")
+}

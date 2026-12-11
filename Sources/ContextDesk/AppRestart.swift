@@ -107,6 +107,8 @@ struct RestartContinuation: Codable, Equatable {
     private(set) var continuationTitles: [String: String] = [:]
 
     // Positional arguments keep bundle paths out of shell source. Never kill or reopen a live owner.
+    // When a verified build is staged beside the bundle (`<dir>/.pending/<name>`), promote it only after
+    // the running process exits so macOS never sees a live app's bundle replaced on disk.
     nonisolated static let helperScript = """
     count=0
     while /bin/kill -0 "$1" 2>/dev/null; do
@@ -114,8 +116,37 @@ struct RestartContinuation: Codable, Equatable {
         if [ "$count" -ge 120 ]; then exit 1; fi
         /bin/sleep 1
     done
-    /usr/bin/open "$2"
+    dir="$(/usr/bin/dirname "$2")"
+    name="$(/usr/bin/basename "$2")"
+    pending="$dir/.pending/$name"
+    if [ -d "$pending" ] && [ ! -L "$pending" ] && [ -x "$pending/Contents/MacOS/Switchboard" ]; then
+        replaced="$dir/.replaced"
+        backup="$replaced/Switchboard-$(/bin/date +%s)-$$.app"
+        /bin/mkdir -p "$replaced" || exit 1
+        if [ -e "$2" ] && ! /bin/mv "$2" "$backup"; then exit 1; fi
+        if ! /bin/mv "$pending" "$2"; then
+            if [ -e "$backup" ]; then /bin/mv "$backup" "$2"; fi
+            exit 1
+        fi
+    fi
+    if [ "${3:-open}" = "open" ]; then
+        /usr/bin/open "$2"
+    fi
     """
+
+    nonisolated static func pendingBundleURL(for bundle: URL) -> URL {
+        bundle.deletingLastPathComponent()
+            .appendingPathComponent(".pending", isDirectory: true)
+            .appendingPathComponent(bundle.lastPathComponent, isDirectory: true)
+    }
+
+    nonisolated static func hasPendingBundle(for bundle: URL) -> Bool {
+        guard bundle.pathExtension == "app" else { return false }
+        let pending = pendingBundleURL(for: bundle)
+        guard let values = try? pending.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+              values.isDirectory == true, values.isSymbolicLink != true else { return false }
+        return FileManager.default.isExecutableFile(atPath: pending.appendingPathComponent("Contents/MacOS/Switchboard").path)
+    }
 
     func start(delegate: AppDelegate) {
         self.delegate = delegate
@@ -176,19 +207,27 @@ struct RestartContinuation: Codable, Equatable {
         NSApplication.shared.terminate(nil)
     }
 
-    func launchHelper() throws {
+    func launchHelper(reopen: Bool = true) throws {
         let bundle = Bundle.main.bundleURL
         guard bundle.pathExtension == "app", FileManager.default.isExecutableFile(
             atPath: bundle.appendingPathComponent("Contents/MacOS/Switchboard").path) else { throw RestartFailure.unavailable }
         let helper = Process()
         helper.executableURL = URL(fileURLWithPath: "/bin/sh")
         helper.arguments = ["-c", Self.helperScript, "contextdesk-relaunch",
-                            String(ProcessInfo.processInfo.processIdentifier), bundle.path]
+                            String(ProcessInfo.processInfo.processIdentifier), bundle.path,
+                            reopen ? "open" : "swap-only"]
         helper.standardInput = FileHandle.nullDevice
         helper.standardOutput = FileHandle.nullDevice
         helper.standardError = FileHandle.nullDevice
         try helper.run()
-        timer?.invalidate(); timer = nil
+        if reopen { timer?.invalidate(); timer = nil }
+    }
+
+    /// Promotes a staged `.pending/Switchboard.app` after a manual quit (Cmd+Q) without reopening the app.
+    func launchPendingSwapOnQuit() {
+        guard Self.hasPendingBundle(for: Bundle.main.bundleURL) else { return }
+        do { try launchHelper(reopen: false) }
+        catch { AppLog.lifecycle.error("Pending bundle swap helper failed: \(error.localizedDescription, privacy: .public)") }
     }
 }
 

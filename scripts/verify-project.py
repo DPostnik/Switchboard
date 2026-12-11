@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Explicit persistent verification queue. Publication is a separate gated command."""
 import argparse
+import ctypes
 from datetime import datetime
 import fcntl
 import hashlib
@@ -8,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import plistlib
 import re
 import shutil
 import subprocess
@@ -388,8 +390,40 @@ def claim_install_lease(queue, batch_id, now, take_over=False, limit=INSTALL_LEA
                                        f'install {batch_id} --take-over (explicit, with the user)']))
 
 
+def running_executables():
+    """Real paths of all running executables via libproc (works under the external boundary where `ps` cannot run)."""
+    libproc = ctypes.CDLL('/usr/lib/libproc.dylib')
+    count = libproc.proc_listallpids(None, 0)
+    if count <= 0:
+        raise OSError('process list unavailable')
+    pids = (ctypes.c_int * (count + 256))()
+    count = libproc.proc_listallpids(pids, ctypes.sizeof(pids))
+    if count <= 0:
+        raise OSError('process list unavailable')
+    paths = set()
+    for pid in pids[:count]:
+        buffer = ctypes.create_string_buffer(4096)
+        if libproc.proc_pidpath(pid, buffer, len(buffer)) > 0:
+            paths.add(os.path.realpath(buffer.value.decode()))
+    return paths
+
+
+def bundle_running_and_supports_staged_swap(destination):
+    """True when `destination` is currently running and declares `SwitchboardStagedRestart` in its Info.plist."""
+    executable = destination / 'Contents/MacOS/Switchboard'
+    plist = destination / 'Contents/Info.plist'
+    if not executable.is_file() or not plist.is_file():
+        return False
+    try:
+        if plistlib.loads(plist.read_bytes()).get('SwitchboardStagedRestart') is not True:
+            return False
+        return os.path.realpath(executable) in running_executables()
+    except Exception:
+        return False
+
+
 def install_batch(queue, repo, state_dir, batch_id, take_over=False, now=time.time):
-    """Publish bundle locally once; retain old bundle for its running process."""
+    """Publish bundle locally once; stage beside a live bundle that promotes on exit, else retain old bundle."""
     with queue.executor():
         batch = queue.batch(batch_id)
         if not batch or batch['status'] not in ('verified', 'awaiting_live'):
@@ -424,25 +458,51 @@ def install_batch(queue, repo, state_dir, batch_id, take_over=False, now=time.ti
             if bundle_digest(stage) != archived['bundle_sha256']:
                 raise ValueError('staged bundle differs from verified archive')
             destination = build / 'Switchboard.app'
+            pending_dir = build / '.pending'
+            pending = pending_dir / 'Switchboard.app'
             backup = build / '.replaced' / ('Switchboard-' + str(time.time_ns()) + '.app')
-            # Durable lease before the bundle is replaced: a crash after this point still blocks other batches.
+            staged_for_restart = bundle_running_and_supports_staged_swap(destination)
+            # Durable lease before the bundle is staged or replaced: a crash after this point still blocks other batches.
             previous_lease = queue.record_install_lease(batch_id, now(), displaced)
-            try:
-                if destination.exists():
-                    backup.parent.mkdir(exist_ok=True)
-                    destination.rename(backup)
-                stage.rename(destination)
-            except BaseException:
-                if backup.exists():
-                    backup.rename(destination)
-                # The previous bundle is back in place (or was never moved), so its lease is too.
-                queue.restore_install_lease(previous_lease)
-                raise
-            stage.parent.rmdir()
-            record['state'] = 'installed'
-            record['installed_at'] = time.time()
-            record['destination'] = str(destination)
-            marker.write_text(json.dumps(record, indent=2))
+            if staged_for_restart:
+                pending_dir.mkdir(exist_ok=True)
+                stale_pending = pending_dir / ('.previous-' + str(time.time_ns()) + '.app')
+                try:
+                    if pending.exists() or pending.is_symlink():
+                        pending.rename(stale_pending)
+                    stage.rename(pending)
+                except BaseException:
+                    if stale_pending.exists() or stale_pending.is_symlink():
+                        stale_pending.rename(pending)
+                    queue.restore_install_lease(previous_lease)
+                    raise
+                if stale_pending.exists():
+                    shutil.rmtree(stale_pending, ignore_errors=True)
+                stage.parent.rmdir()
+                record['state'] = 'staged'
+                record['staged_at'] = time.time()
+                record['pending'] = str(pending)
+                record['destination'] = str(destination)
+                marker.write_text(json.dumps(record, indent=2))
+            else:
+                try:
+                    if destination.exists():
+                        backup.parent.mkdir(exist_ok=True)
+                        destination.rename(backup)
+                    stage.rename(destination)
+                except BaseException:
+                    if backup.exists():
+                        backup.rename(destination)
+                    # The previous bundle is back in place (or was never moved), so its lease is too.
+                    queue.restore_install_lease(previous_lease)
+                    raise
+                if pending.exists():
+                    shutil.rmtree(pending, ignore_errors=True)
+                stage.parent.rmdir()
+                record['state'] = 'installed'
+                record['installed_at'] = time.time()
+                record['destination'] = str(destination)
+                marker.write_text(json.dumps(record, indent=2))
         if displaced:
             note = (f"install: took over the install lease of batch {displaced['batch_id']} (installed "
                     f"{minutes(displaced['age_seconds'])} ago): "
@@ -451,7 +511,10 @@ def install_batch(queue, repo, state_dir, batch_id, take_over=False, now=time.ti
         result = request_restart(repo, directory / 'restart-attempt.json')
         if displaced:
             result['displaced'] = displaced
-        return {'state': 'waiting_for_restart', 'batch_id': batch_id, 'artifact': str(destination), 'next': 'confirm-live', **result}
+        response = {'state': 'waiting_for_restart', 'batch_id': batch_id, 'artifact': str(destination), 'next': 'confirm-live', **result}
+        if staged_for_restart:
+            response['staged_pending'] = str(pending)
+        return response
 
 
 RESTART_TOOL_STEP = ('Installed. The restart was not requested from here: under the external boundary the restart script '

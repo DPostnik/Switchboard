@@ -78,6 +78,8 @@ import UserNotifications
                     sender.reply(toApplicationShouldTerminate: false)
                     return
                 }
+            } else {
+                restart.launchPendingSwapOnQuit()
             }
             await model?.shutdown()
             // State changes and items that arrived while shutting down are still pending.

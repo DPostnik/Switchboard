@@ -31,8 +31,12 @@ for line in sys.stdin:
             selected = message['result']['outcome']
             status = 'completed' if selected.get('optionId') == 'yes' else 'failed'
             if selected.get('outcome') == 'cancelled': continue
+            if config.get('inProgressBeforeFail') and status == 'failed':
+                update(session, {'sessionUpdate': 'tool_call_update', 'toolCallId': tool, 'status': 'in_progress'})
             update(session, {'sessionUpdate': 'tool_call_update', 'toolCallId': tool, 'status': status,
                              'content': [{'type': 'content', 'content': {'type': 'text', 'text': 'wrote it' if status == 'completed' else 'refused'}}]})
+            if config.get('replyAfterReject') and status == 'failed':
+                update(session, {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'Continued without the refused command.'}})
             pending.pop(session, None); reply(prompt, {'stopReason': 'end_turn'})
         continue
     if method == 'initialize':
@@ -1660,4 +1664,78 @@ func geminiLiveHandshakeWithoutSignIn() async throws {
     let after = await model.remoteSnapshot(projects: [project.id.uuidString])
     #expect(after.chats.first(where: { $0.id == devCmd.chat })?.agent == RemoteModelOption.antigravityAgent)
     await model.shutdown()
+}
+
+@Test func acpSilentEndTurnAfterAppRefusalFailsWithLocalizedReasonAndPreservesRejectedStatus() async throws {
+    let fixture = try ACPFixture(["capabilities": ["loadSession": true, "sessionCapabilities": ["resume": [:]]],
+                                  "inProgressBeforeFail": true],
+                                 roleRequirements: AntigravityProfile.roleRequirements,
+                                 enforcedRules: [.commandInspection])
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let (adapter, events, reader, descriptor) = try await fixture.start()
+    defer { reader.cancel() }
+
+    let project = Project(path: fixture.project.path)
+    let developer = AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: project)
+    let session = try await adapter.prepare(fixture.request(descriptor, permissions: .profile(developer, root: fixture.project.path))).value()
+
+    _ = try await adapter.submit(fixture.request(descriptor, prompt: "exec:sudo ls", session: session,
+                                                 permissions: .profile(developer, root: fixture.project.path))).value()
+    try await waitFor { await events.completions().count == 1 }
+    let completion = try #require(await events.completions().first)
+    #expect(completion.status == .failed)
+    #expect(completion.hasError)
+    #expect(completion.stopReason == .refusal)
+    #expect(completion.error?.contains("denyList") == true)
+    #expect(completion.error?.contains("sudo ls") == true)
+    // Tool call stays `.rejected` even when the agent sends `in_progress` before `failed`.
+    #expect(await events.calls()["x1"]?.status == .rejected)
+    let savedTurns = try await adapter.history(session, context: descriptor.context).value()
+    #expect(savedTurns.last?.items.first(where: { $0.toolCall?.id == "x1" })?.toolCall?.status == .rejected)
+
+    // Both RU and EN copy name the reason and target.
+    let sample = ACPTurn.AppRefusal(reason: "denyList", target: "sudo ls")
+    let ru = ACPIntegration.refusalNotice(sample, language: .russian)
+    let en = ACPIntegration.refusalNotice(sample, language: .english)
+    #expect(ru.contains("denyList") && ru.contains("sudo ls") && ru != en)
+    #expect(en.contains("denyList") && en.contains("sudo ls"))
+    await adapter.disconnect()
+}
+
+@Test func acpRefusalFollowedByAssistantReplyStillCompletesNormally() async throws {
+    let fixture = try ACPFixture(["capabilities": ["loadSession": true, "sessionCapabilities": ["resume": [:]]],
+                                  "replyAfterReject": true],
+                                 roleRequirements: AntigravityProfile.roleRequirements,
+                                 enforcedRules: [.commandInspection])
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let (adapter, events, reader, descriptor) = try await fixture.start()
+    defer { reader.cancel() }
+
+    let project = Project(path: fixture.project.path)
+    let developer = AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: project)
+    let session = try await adapter.prepare(fixture.request(descriptor, permissions: .profile(developer, root: fixture.project.path))).value()
+
+    _ = try await adapter.submit(fixture.request(descriptor, prompt: "exec:sudo ls", session: session,
+                                                 permissions: .profile(developer, root: fixture.project.path))).value()
+    try await waitFor { await events.completions().count == 1 }
+    let completion = try #require(await events.completions().first)
+    #expect(completion.status == .completed && !completion.hasError && completion.error == nil)
+    #expect(await events.deltas().joined().contains("Continued without the refused command."))
+    await adapter.disconnect()
+}
+
+@Test func acpSigningIdentityLookupPassesUnderBoundaryWithAppleSigningOnly() {
+    var signingProject = Project(path: "/tmp/acp-signing-project")
+    signingProject.accessPresets = ["apple-signing"]
+    let signingDev = AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: signingProject)
+    let plainDev = AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: Project(path: "/tmp/acp-plain-project"))
+    let turn = ACPTurn(id: "t", cwd: signingProject.path, prompt: ACPTurn.userItem(turn: "t", text: "sign"), attended: true)
+    func cmd(_ text: String) -> ACPTurn.ACPToolState {
+        ACPTurn.ACPToolState(title: "Run command", kind: "execute", rawInput: .object(["CommandLine": .string(text)]), started: Date())
+    }
+    let lookup = "which xcodegen tuist swift; security find-identity -v -p codesigning 2>&1 | head -n 10"
+    #expect(ACPIntegration.decide(cmd(lookup), turn: turn, profile: signingDev, underBoundary: true) == .allow(reason: "boundary"))
+    #expect(ACPIntegration.decide(cmd("security dump-keychain"), turn: turn, profile: signingDev, underBoundary: true) == .deny(reason: "denyList"))
+    #expect(ACPIntegration.decide(cmd(lookup), turn: turn, profile: signingDev, underBoundary: false) == .deny(reason: "denyList"))
+    #expect(ACPIntegration.decide(cmd(lookup), turn: turn, profile: plainDev, underBoundary: true) == .deny(reason: "denyList"))
 }

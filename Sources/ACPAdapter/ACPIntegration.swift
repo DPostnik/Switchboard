@@ -490,6 +490,7 @@ public actor ACPIntegration: AgentIntegration {
             }
             // No `allow_once` option offered: never select `allow_always`; refuse when unattended, else ask.
             if !turn.attended {
+                turn.recordRefusal(reason: "unattended", target: Self.refusalTarget(state))
                 turns[session] = turn
                 mark(call, .rejected, session: session)
                 var denied = ACPTurn.capability(state, cwd: turn.cwd, decision: .denied, turn: turn.id)
@@ -500,6 +501,7 @@ public actor ACPIntegration: AgentIntegration {
             }
             askUser(id: id, session: session, call: call, tool: tool, state: state, turn: &turn, options: request.options, connection: connection, reason: nil)
         case .deny(let reason):
+            turn.recordRefusal(reason: reason, target: Self.refusalTarget(state))
             turns[session] = turn
             mark(call, .rejected, session: session)
             var denied = ACPTurn.capability(state, cwd: turn.cwd, decision: .denied, turn: turn.id)
@@ -623,6 +625,42 @@ public actor ACPIntegration: AgentIntegration {
 
     static func reject(_ options: [ACPPermissionOption]) -> JSONValue {
         options.first { $0.kind == "reject_once" }.map { ACPPermissionOutcome.selected($0.optionId) } ?? ACPPermissionOutcome.cancelled
+    }
+
+    static func refusalTarget(_ state: ACPTurn.ACPToolState) -> String {
+        let raw = state.kind == "execute" ? commandText(state) : (state.locations.first?.path ?? state.title)
+        return ActivityDetail.oneLine(raw, limit: 160)
+    }
+
+    /// User-visible RU/EN notice when an ACP agent ends a turn with `end_turn` right after an app-side permission
+    /// refusal without emitting any assistant reply (Antigravity 1.5.26 cancels the cascade on `reject_once`).
+    static func refusalNotice(_ refusal: ACPTurn.AppRefusal, language: AppLanguage = L10n.language) -> String {
+        switch refusal.reason {
+        case "denyList":
+            L10n.text("Ход остановлен после отказа роли (denyList): \(refusal.target). Команда запрещена ролью; при необходимости измени роль чата или попроси агента продолжить без неё.",
+                      "Turn stopped after a role refusal (denyList): \(refusal.target). The command is forbidden by the role; change the chat's role if needed or ask the agent to continue without it.",
+                      language: language)
+        case "outsideBoundary", "outsideRoots":
+            L10n.text("Ход остановлен после отказа границы (\(refusal.reason)): \(refusal.target). Действие выходит за разрешённые папки; при необходимости добавь папку в настройках проекта.",
+                      "Turn stopped after a boundary refusal (\(refusal.reason)): \(refusal.target). The action is outside the allowed folders; add the folder in project settings if needed.",
+                      language: language)
+        case "shellOff":
+            L10n.text("Ход остановлен после отказа роли (shellOff): \(refusal.target). В текущей роли выполнение команд отключено.",
+                      "Turn stopped after a role refusal (shellOff): \(refusal.target). Shell commands are disabled in the current role.",
+                      language: language)
+        case "network":
+            L10n.text("Ход остановлен после отказа роли (network): \(refusal.target). В текущей роли доступ к сети отключён.",
+                      "Turn stopped after a role refusal (network): \(refusal.target). Network access is disabled in the current role.",
+                      language: language)
+        case "unattended":
+            L10n.text("Ход остановлен после отказа без присмотра (unattended): \(refusal.target). Запуск не может ждать подтверждения.",
+                      "Turn stopped after an unattended refusal (unattended): \(refusal.target). The run cannot wait for approval.",
+                      language: language)
+        default:
+            L10n.text("Ход остановлен после отказа политики (\(refusal.reason)): \(refusal.target).",
+                      "Turn stopped after a policy refusal (\(refusal.reason)): \(refusal.target).",
+                      language: language)
+        }
     }
 
     /// Shows the app's state of a call of the session's running turn (nil returns to the agent's own status).
@@ -1205,7 +1243,12 @@ public actor ACPIntegration: AgentIntegration {
             }
             let stop = ACPStopReason.contract(reason)
             switch reason {
-            case ACPStopReason.endTurn: finish(id, outcome: .completed, error: nil, stopReason: stop)
+            case ACPStopReason.endTurn:
+                if let refusal = turns[id]?.silentRefusal {
+                    finish(id, outcome: .failed, error: Self.refusalNotice(refusal), stopReason: .refusal)
+                } else {
+                    finish(id, outcome: .completed, error: nil, stopReason: stop)
+                }
             case ACPStopReason.cancelled: finish(id, outcome: .cancelled, error: nil, stopReason: stop)
             case ACPStopReason.refusal:
                 finish(id, outcome: .failed, error: L10n.text("Агент отказался выполнять запрос.", "The agent refused the request."), stopReason: stop)

@@ -71,6 +71,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>CFBundleLocalizations</key><array><string>ru</string><string>en</string></array>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>SwitchboardStagedRestart</key><true/>
 <key>NSMicrophoneUsageDescription</key><string>Switchboard записывает голос только во время диктовки в поле сообщения. / Switchboard records your voice only while you dictate into the message field.</string>
 $accent_key
 <key>UTExportedTypeDeclarations</key><array><dict>
@@ -101,6 +102,7 @@ python3 - "$app" "$version ($build, $commit)" <<'PY'
 from pathlib import Path
 import ctypes
 import os
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -108,10 +110,12 @@ import time
 
 staged = Path(sys.argv[1])
 destination = Path('build/Switchboard.app')
-# A running app keeps its replaced bundle until it exits: system services (the
-# open panel among them) validate the host's code signature from disk and fail
-# once the executable is deleted, which hangs NSOpenPanel.runModal.
+# A running app keeps its replaced bundle until it exits: system services (actool,
+# the open panel, TCC) validate the host's code signature from disk and fail with
+# EPERM or hang once the running bundle is moved or overwritten in place.
 replaced = Path('build/.replaced')
+pending_dir = Path('build/.pending')
+pending = pending_dir / 'Switchboard.app'
 backup = replaced / f'Switchboard-{time.time_ns()}.app'
 
 def running_executables():
@@ -132,26 +136,57 @@ def running_executables():
             paths.add(os.path.realpath(buffer.value.decode()))
     return paths
 
-if destination.exists():
-    replaced.mkdir(parents=True, exist_ok=True)
-    destination.rename(backup)
-try:
-    staged.rename(destination)
-except BaseException:
-    if backup.exists():
-        backup.rename(destination)
-    raise
-if replaced.exists():
+def supports_staged_restart(bundle):
+    plist = bundle / 'Contents/Info.plist'
+    if not plist.is_file():
+        return False
     try:
-        in_use = running_executables()
-    except OSError as error:
-        # Without the process list nothing is removed: a running app must keep its replaced bundle.
-        print(f'Kept replaced bundles: {error}')
-        in_use = None
-    for bundle in (replaced.iterdir() if in_use is not None else []):
+        return plistlib.loads(plist.read_bytes()).get('SwitchboardStagedRestart') is True
+    except Exception:
+        return False
+
+try:
+    in_use = running_executables()
+except OSError as error:
+    print(f'Kept replaced bundles: {error}')
+    in_use = None
+
+dest_exec = destination / 'Contents/MacOS/Switchboard'
+if (in_use is not None and dest_exec.is_file()
+        and os.path.realpath(dest_exec) in in_use
+        and supports_staged_restart(destination)):
+    pending_dir.mkdir(parents=True, exist_ok=True)
+    stale_pending = pending_dir / f'.previous-{time.time_ns()}.app'
+    if pending.exists() or pending.is_symlink():
+        pending.rename(stale_pending)
+    try:
+        staged.rename(pending)
+    except BaseException:
+        if stale_pending.exists() or stale_pending.is_symlink():
+            stale_pending.rename(pending)
+        raise
+    if stale_pending.exists():
+        shutil.rmtree(stale_pending, ignore_errors=True)
+    print(f'Staged for restart: {pending.resolve()} (version {sys.argv[2]})')
+    print('Quit or restart the running app to promote and load this build.')
+else:
+    if destination.exists():
+        replaced.mkdir(parents=True, exist_ok=True)
+        destination.rename(backup)
+    try:
+        staged.rename(destination)
+    except BaseException:
+        if backup.exists():
+            backup.rename(destination)
+        raise
+    if pending.exists():
+        shutil.rmtree(pending, ignore_errors=True)
+    print(f'Updated: {destination.resolve()} (version {sys.argv[2]})')
+    print('Quit the running app with Cmd+Q and reopen it to load this build.')
+
+if replaced.exists() and in_use is not None:
+    for bundle in replaced.iterdir():
         prefix = os.path.realpath(bundle) + os.sep
         if not any(path.startswith(prefix) for path in in_use):
             shutil.rmtree(bundle, ignore_errors=True)
-print(f'Updated: {destination.resolve()} (version {sys.argv[2]})')
-print('Quit the running app with Cmd+Q and reopen it to load this build.')
 PY
