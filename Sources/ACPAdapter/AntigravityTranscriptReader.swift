@@ -332,7 +332,7 @@ struct AntigravityTranscriptReader: Sendable {
                 subagents[index].lastActivityAt = now
                 if subagents[index].report == nil, let range = body.range(of: "most recent response:") {
                     let resp = String(body[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !resp.isEmpty { subagents[index].report = ActivityDetail.oneLine(resp, limit: 240) }
+                    if !resp.isEmpty { subagents[index].report = Self.clip(resp, Self.textLimit * 4) }
                 }
                 return
             }
@@ -360,7 +360,7 @@ struct AntigravityTranscriptReader: Sendable {
             subagents[index].status = .completed
             subagents[index].endedAt = now
             subagents[index].lastActivityAt = now
-            if !body.isEmpty { subagents[index].report = ActivityDetail.oneLine(body, limit: 240) }
+            if !body.isEmpty { subagents[index].report = Self.clip(body, Self.textLimit * 4) }
         }
     }
 

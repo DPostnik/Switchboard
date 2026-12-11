@@ -331,12 +331,13 @@ private struct BackgroundTaskDetail: View {
                 SubagentStatusPill(status: task.status, stalled: false, waiting: false)
                 if task.status == .running {
                     let stopping = model.stoppingTasks.contains(DeskModel.stopKey(threadID: chatID, task: task.id))
-                    Button { Task { await model.stopBackgroundTasks(threadID: chatID, task: task.id) } } label: {
-                        Label(L10n.text("Остановить", "Stop"), systemImage: "stop.circle")
+                    SubagentStopButton(
+                        stopping: stopping,
+                        helpText: L10n.text("Остановить только эту задачу. Агент продолжит работу и узнает об остановке.",
+                                            "Stop only this task. The agent keeps working and learns that it was stopped.")
+                    ) {
+                        Task { await model.stopBackgroundTasks(threadID: chatID, task: task.id) }
                     }
-                    .controlSize(.small).disabled(stopping)
-                    .help(L10n.text("Остановить только эту задачу. Агент продолжит работу и узнает об остановке.",
-                                    "Stop only this task. The agent keeps working and learns that it was stopped."))
                 }
             }
             HStack(spacing: 6) {
@@ -505,12 +506,13 @@ private struct SubagentDetail: View {
                 SubagentStatusPill(status: agent.status, stalled: stalled, waiting: !waiting.isEmpty)
                 if agent.status == .running {
                     let stopping = model.stoppingTasks.contains(DeskModel.stopKey(threadID: chatID, task: agent.id))
-                    Button { Task { await model.stopBackgroundTasks(threadID: chatID, task: agent.id) } } label: {
-                        Label(L10n.text("Остановить", "Stop"), systemImage: "stop.circle")
+                    SubagentStopButton(
+                        stopping: stopping,
+                        helpText: L10n.text("Остановить только этого подагента. Основной агент продолжит работу.",
+                                            "Stop only this sub-agent. The main agent keeps working.")
+                    ) {
+                        Task { await model.stopBackgroundTasks(threadID: chatID, task: agent.id) }
                     }
-                    .controlSize(.small).disabled(stopping)
-                    .help(L10n.text("Остановить только этого подагента. Основной агент продолжит работу.",
-                                    "Stop only this sub-agent. The main agent keeps working."))
                 }
             }
             HStack(spacing: 8) {
@@ -701,7 +703,7 @@ private struct SubagentDetail: View {
                         .font(.ui(.caption2).weight(.medium)).foregroundStyle(.secondary)
                 }.buttonStyle(PointerButtonStyle(base: .plain))
             }
-            MessageText(text: report).font(.ui(.callout))
+            SubagentMarkdownText(text: report)
         }
         .padding(12).frame(maxWidth: .infinity, alignment: .leading)
         .background(DeskPalette.accentWash, in: RoundedRectangle(cornerRadius: 10))
@@ -713,13 +715,152 @@ private struct SubagentDetail: View {
     }
 }
 
+/// Compact pill button for stopping a running sub-agent or background task, matching `SubagentStatusPill` geometry.
+private struct SubagentStopButton: View {
+    let stopping: Bool
+    let helpText: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if stopping {
+                    ProgressView().controlSize(.mini).frame(width: 10, height: 10)
+                } else {
+                    Image(systemName: "stop.fill").font(.system(size: 8.5, weight: .semibold))
+                }
+                Text(stopping ? L10n.text("Остановка…", "Stopping…") : L10n.text("Остановить", "Stop"))
+                    .font(.ui(.caption).weight(.medium))
+            }
+            .foregroundStyle(stopping ? Color.secondary : DeskPalette.problemInk)
+            .padding(.horizontal, 9).padding(.vertical, 3.5)
+            .background(
+                Capsule().fill(stopping ? DeskPalette.subtle : (hovering ? DeskPalette.problemWash : DeskPalette.surface))
+            )
+            .overlay(
+                Capsule().stroke(stopping ? DeskPalette.border : (hovering ? DeskPalette.problem.opacity(0.45) : DeskPalette.borderStrong), lineWidth: 1)
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(stopping)
+        .onHover { hovering = $0 }
+        .pointingHandCursor()
+        .help(helpText)
+    }
+}
+
+/// Block-level + inline Markdown renderer for sub-agent messages and final reports using `MarkdownBlocks`.
+private struct SubagentMarkdownText: View {
+    let text: String
+
+    var body: some View {
+        let blocks = MarkdownBlocks.parse(text)
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
+                blockView(block, isFirst: index == 0)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .environment(\.openURL, OpenURLAction { url in
+            guard ["https", "http"].contains(url.scheme?.lowercased() ?? "") else { return .discarded }
+            return .systemAction
+        })
+    }
+
+    @ViewBuilder private func blockView(_ block: MarkdownBlock, isFirst: Bool) -> some View {
+        switch block {
+        case .heading(let level, let headingText):
+            inlineText(headingText)
+                .font(level <= 2 ? .ui(.callout).weight(.semibold) : .ui(.callout).weight(.medium))
+                .foregroundStyle(DeskPalette.ink)
+                .padding(.top, isFirst ? 0 : 4)
+        case .paragraph(let bodyText):
+            inlineText(bodyText)
+                .font(.ui(.callout))
+                .foregroundStyle(DeskPalette.ink)
+                .lineSpacing(3)
+        case .listItem(let item):
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(listMarker(item))
+                    .font(.ui(.callout))
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 12, alignment: .trailing)
+                inlineText(item.text)
+                    .font(.ui(.callout))
+                    .foregroundStyle(DeskPalette.ink)
+                    .lineSpacing(3)
+            }
+            .padding(.leading, CGFloat(max(0, item.depth)) * 14)
+        case .code(let code):
+            ScrollView(.horizontal) {
+                Text(code.text)
+                    .font(.ui(.caption, design: .monospaced))
+                    .foregroundStyle(DeskPalette.inkSoft)
+                    .textSelection(.enabled)
+                    .padding(10)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(DeskPalette.subtle, in: RoundedRectangle(cornerRadius: 6))
+        case .quote(let quoteText):
+            HStack(alignment: .top, spacing: 8) {
+                RoundedRectangle(cornerRadius: 1.5).fill(DeskPalette.borderStrong).frame(width: 3)
+                inlineText(quoteText)
+                    .font(.ui(.callout))
+                    .foregroundStyle(DeskPalette.inkSoft)
+                    .lineSpacing(3)
+            }
+            .padding(.vertical, 2)
+        case .rule:
+            Divider().padding(.vertical, 2)
+        case .callout(let callout):
+            VStack(alignment: .leading, spacing: 4) {
+                if let title = callout.title, !title.isEmpty {
+                    Text(title).font(.ui(.caption).weight(.semibold)).foregroundStyle(DeskPalette.accentDeep)
+                }
+                inlineText(callout.body).font(.ui(.callout)).foregroundStyle(DeskPalette.inkSoft)
+            }
+            .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+            .background(DeskPalette.subtle, in: RoundedRectangle(cornerRadius: 6))
+        case .details(let summary, let body):
+            VStack(alignment: .leading, spacing: 4) {
+                inlineText(summary).font(.ui(.callout).weight(.medium))
+                inlineText(body).font(.ui(.caption)).foregroundStyle(DeskPalette.inkSoft)
+            }
+        case .footnote(let label, let body):
+            inlineText("[\(label)] \(body)").font(.ui(.caption)).foregroundStyle(.secondary)
+        case .image(let alt, let source):
+            Text(alt.isEmpty ? source : alt).font(.ui(.caption)).foregroundStyle(.secondary)
+        case .table(let table):
+            Text(table.rows.map { $0.joined(separator: " | ") }.joined(separator: "\n"))
+                .font(.ui(.caption, design: .monospaced)).foregroundStyle(DeskPalette.inkSoft).textSelection(.enabled)
+        case .properties(let props):
+            Text(props.map { "\($0.name): \($0.values.joined(separator: ", "))" }.joined(separator: "\n"))
+                .font(.ui(.caption, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
+        }
+    }
+
+    private func listMarker(_ item: MarkdownListItem) -> String {
+        if let checked = item.checked { return checked ? "☑" : "☐" }
+        switch item.marker {
+        case .bullet: return "•"
+        case .ordered(let n): return "\(n)."
+        }
+    }
+
+    private func inlineText(_ source: String) -> some View {
+        let attributed = (try? AttributedString(markdown: source, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+            ?? AttributedString(source)
+        return Text(attributed).textSelection(.enabled)
+    }
+}
+
 /// Assistant message block rendered with Markdown inside the sub-agent timeline.
 private struct SubagentMessageBlock: View {
     let text: String
     var body: some View {
-        MessageText(text: text)
-            .font(.ui(.callout))
-            .frame(maxWidth: .infinity, alignment: .leading)
+        SubagentMarkdownText(text: text)
             .padding(.horizontal, 4).padding(.vertical, 2)
     }
 }

@@ -97,6 +97,7 @@ struct SubagentTimelineTests {
         let parentLines = [
             #"{"step_index":1,"type":"PLANNER_RESPONSE","model":"gemini-4-neon","tool_calls":[{"name":"invoke_subagent","args":{"Role":"\"Researcher\"","TypeName":"\"research\"","Prompt":"\"Inspect UI\""}}]}"#,
             #"{"step_index":2,"type":"GENERIC","content":"Created the following subagent:\n{\"conversationId\":\"child-1\"}"}"#,
+            #"{"step_index":3,"type":"SYSTEM_MESSAGE","content":"[Message] timestamp=2026-12-11T15:00:02Z sender=child-1 priority=HIGH content=## Overview\n\n- First bullet\n- Second bullet"}"#,
         ].joined(separator: "\n") + "\n"
         let childLines = [
             #"{"step_index":1,"type":"PLANNER_RESPONSE","model":"gemini-4-neon","input_tokens":500,"cache_read_tokens":200,"output_tokens":100,"response":"Checking SubagentsView.","tool_calls":[{"name":"read_file","args":{"Path":"\"/repo/Sources/SubagentsView.swift\""}}]}"#,
@@ -117,6 +118,7 @@ struct SubagentTimelineTests {
         #expect(sub.steps[0].kind == .text && sub.steps[0].text == "Checking SubagentsView.")
         #expect(sub.steps[1].kind == .tool && sub.steps[1].toolCall?.kind == .read && sub.steps[1].toolCall?.status == .completed)
         #expect(sub.steps[2].kind == .result && sub.steps[2].text.contains("struct SubagentsPanel"))
+        #expect(sub.report == "## Overview\n\n- First bullet\n- Second bullet")
         #expect(AntigravityTranscriptReader.subagentTranscriptURL(sessionTranscript: parentFile, subagentID: "../escape") == nil)
     }
 }
