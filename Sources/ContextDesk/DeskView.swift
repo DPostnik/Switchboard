@@ -770,7 +770,7 @@ struct DeskView: View {
                     ChatRowTitle(title: chat.title, branch: favorite || row.busy ? nil
                                  : model.gitStatus.branchChange(for: chat, projectPath: row.workingDirectory)?.from,
                                  worktreeBranch: chat.worktree.map { model.gitStatus.status(for: $0.workingDirectory)?.displayName ?? WorktreeText.name($0) })
-                        .fontWeight(active ? .medium : .regular)
+                        // Keep font weight constant across active/inactive states so selecting a chat never reflows title wrapping.
                         .foregroundStyle(active ? DeskPalette.ink : DeskPalette.inkSoft)
                     if favorite, let name = row.projectName {
                         Text(name).font(.ui(.caption2)).foregroundStyle(.secondary).lineLimit(1)
