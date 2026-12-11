@@ -21,6 +21,7 @@ struct AntigravityTranscriptReader: Sendable {
     private var lastModel: String?
     private var pendingCompaction: (step: Int, before: Int?)?
     private var pendingSubagents: [(role: String?, type: String?, prompt: String)] = []
+    private var pendingSubagentKills: [(all: Bool, ids: [String])] = []
     private var pendingCommands: [(command: String, summary: String?)] = []
     private(set) var subagents: [AgentSubagent] = []
     private(set) var backgroundTasks: [AgentBackgroundTask] = []
@@ -40,6 +41,7 @@ struct AntigravityTranscriptReader: Sendable {
         subagents.removeAll { $0.status != .running }
         backgroundTasks.removeAll { $0.status != .running }
         pendingSubagents.removeAll()
+        pendingSubagentKills.removeAll()
         pendingCommands.removeAll()
     }
 
@@ -124,6 +126,15 @@ struct AntigravityTranscriptReader: Sendable {
                     let type = unquote(args["TypeName"].string)
                     let prompt = unquote(args["Prompt"].string) ?? ""
                     pendingSubagents.append((role, type, prompt))
+                } else if name == "manage_subagents" {
+                    switch unquote(args["Action"].string)?.lowercased() {
+                    case "kill_all":
+                        pendingSubagentKills.append((all: true, ids: []))
+                    case "kill":
+                        pendingSubagentKills.append((all: false, ids: stringList(args["ConversationIds"])))
+                    default:
+                        break
+                    }
                 } else if name == "run_command" {
                     if let cmd = unquote(args["CommandLine"].string), !cmd.isEmpty {
                         pendingCommands.append((cmd, unquote(args["toolSummary"].string)))
@@ -158,8 +169,9 @@ struct AntigravityTranscriptReader: Sendable {
     }
 
     private mutating func parseGenericResult(_ content: String, at now: Date) {
-        if let range = content.range(of: "Created the following subagent:") {
-            let tail = String(content[range.upperBound...])
+        let body = Self.stripTimestamps(content)
+        if body.hasPrefix("Created the following subagent:") {
+            let tail = String(body.dropFirst("Created the following subagent:".count))
             if let id = extractJSONField("conversationId", from: tail) {
                 let meta = pendingSubagents.isEmpty ? nil : pendingSubagents.removeFirst()
                 upsertSubagent(id: id, title: meta?.role ?? L10n.text("Подагент", "Subagent"), type: meta?.type,
@@ -167,20 +179,59 @@ struct AntigravityTranscriptReader: Sendable {
             }
             return
         }
-        if let range = content.range(of: "active subagent(s):"),
-           let arrayStart = content[range.upperBound...].firstIndex(of: "["),
-           let arrayEnd = content[arrayStart...].lastIndex(of: "]"),
-           let data = String(content[arrayStart...arrayEnd]).data(using: .utf8),
+        if body.hasPrefix("You have no active subagent") || body.hasPrefix("No active subagent") {
+            stopRunningSubagents(at: now)
+            return
+        }
+        if (body.hasPrefix("You have ") || body.hasPrefix("active subagent(s):")),
+           let range = body.range(of: "active subagent(s):"),
+           let arrayStart = body[range.upperBound...].firstIndex(of: "["),
+           let arrayEnd = body[arrayStart...].lastIndex(of: "]"),
+           let data = String(body[arrayStart...arrayEnd]).data(using: .utf8),
            let list = try? JSONDecoder().decode([JSONValue].self, from: data) {
+            var listedIDs = Set<String>()
             for item in list {
                 guard let id = item["conversationId"].string, !id.isEmpty else { continue }
+                listedIDs.insert(id)
+                let existing = subagents.first { $0.id == id }?.status
+                let status = Self.subagentStatus(from: item["state"].string, fallback: existing ?? .running)
+                let activityAt = item["lastStepTime"].string.flatMap { try? Date($0, strategy: .iso8601) } ?? now
                 upsertSubagent(id: id, title: item["role"].string ?? L10n.text("Подагент", "Subagent"),
-                               type: item["type"].string, prompt: "", status: .running, at: now)
+                               type: item["type"].string, prompt: "", status: status, at: activityAt, endedAt: now)
+            }
+            for index in subagents.indices where subagents[index].status == .running && !listedIDs.contains(subagents[index].id) {
+                subagents[index].status = .stopped
+                subagents[index].endedAt = now
+                subagents[index].lastActivityAt = now
             }
             return
         }
-        if let range = content.range(of: "Tool is running as a background task with task id:") {
-            let rest = content[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        if body.hasPrefix("Successfully killed ") && body.contains("subagent") {
+            let request = pendingSubagentKills.isEmpty ? nil : pendingSubagentKills.removeFirst()
+            if let request {
+                if request.all || request.ids.isEmpty {
+                    stopRunningSubagents(at: now)
+                } else {
+                    stopRunningSubagents(ids: Set(request.ids), at: now)
+                }
+            } else if let rolesLine = lineValue(after: "Killed roles:", in: body) {
+                let roles = Set(rolesLine.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+                var matched = false
+                for index in subagents.indices where subagents[index].status == .running && roles.contains(subagents[index].title) {
+                    subagents[index].status = .stopped
+                    subagents[index].endedAt = now
+                    subagents[index].lastActivityAt = now
+                    matched = true
+                }
+                if !matched { stopRunningSubagents(at: now) }
+            } else {
+                stopRunningSubagents(at: now)
+            }
+            return
+        }
+        if body.hasPrefix("Tool is running as a background task with task id:") {
+            let rest = body.dropFirst("Tool is running as a background task with task id:".count)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
             let id = rest.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).first.map(String.init) ?? ""
             if !id.isEmpty {
                 let meta = pendingCommands.isEmpty ? nil : pendingCommands.removeFirst()
@@ -189,8 +240,8 @@ struct AntigravityTranscriptReader: Sendable {
             }
             return
         }
-        if content.contains("Task: ") && content.contains("Status: ") {
-            if let id = lineValue(after: "Task: ", in: content), let rawStatus = lineValue(after: "Status: ", in: content) {
+        if body.hasPrefix("Task: ") && body.contains("Status: ") {
+            if let id = lineValue(after: "Task: ", in: body), let rawStatus = lineValue(after: "Status: ", in: body) {
                 let status: AgentSubagent.Status = switch rawStatus.uppercased() {
                 case "RUNNING": .running
                 case "COMPLETED", "DONE": .completed
@@ -201,6 +252,41 @@ struct AntigravityTranscriptReader: Sendable {
                 upsertTask(id: id, title: id, command: nil, status: status, report: nil, at: now)
             }
         }
+    }
+
+    private mutating func stopRunningSubagents(ids: Set<String>? = nil, at now: Date) {
+        for index in subagents.indices where subagents[index].status == .running {
+            if let ids, !ids.contains(subagents[index].id) { continue }
+            subagents[index].status = .stopped
+            subagents[index].endedAt = now
+            subagents[index].lastActivityAt = now
+        }
+    }
+
+    private static func subagentStatus(from rawState: String?, fallback: AgentSubagent.Status) -> AgentSubagent.Status {
+        guard let state = rawState?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !state.isEmpty else {
+            return fallback
+        }
+        switch state {
+        case "running", "working", "active", "pending", "starting": return .running
+        case "idle", "waiting", "completed", "done": return .completed
+        case "failed", "error": return .failed
+        case "killed", "stopped", "cancelled", "canceled": return .stopped
+        default: return fallback
+        }
+    }
+
+    private static func stripTimestamps(_ content: String) -> String {
+        var lines = content.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)[...]
+        while let first = lines.first {
+            let trimmed = first.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || trimmed.hasPrefix("Created At:") || trimmed.hasPrefix("Completed At:") {
+                lines.removeFirst()
+            } else {
+                break
+            }
+        }
+        return lines.joined(separator: "\n")
     }
 
     private mutating func parseSystemMessage(_ content: String, at now: Date) {
@@ -219,10 +305,37 @@ struct AntigravityTranscriptReader: Sendable {
         if let taskRange = body.range(of: "Task id \""),
            let endQuote = body[taskRange.upperBound...].firstIndex(of: "\"") {
             let taskID = String(body[taskRange.upperBound..<endQuote])
-            let failed = body.contains("Command exited with code ") && !body.contains("Command exited with code 0.")
+            let canceled = body.contains("was canceled") || body.contains("was cancelled") || body.contains("was killed")
+            let failed = !canceled && body.contains("Command exited with code ") && !body.contains("Command exited with code 0.")
+            let status: AgentSubagent.Status = canceled ? .stopped : (failed ? .failed : .completed)
             let summary = Self.formatTaskReport(body)
-            upsertTask(id: taskID, title: taskID, command: nil, status: failed ? .failed : .completed, report: summary, at: now)
+            upsertTask(id: taskID, title: taskID, command: nil, status: status, report: summary, at: now)
             return
+        }
+        if body.hasPrefix("Subagent "), let id = tokenValue(after: "Subagent ", in: body),
+           let index = subagents.firstIndex(where: { $0.id == id }) {
+            if body.contains(" has gone idle") || body.contains(" has finished") || body.contains(" has completed") {
+                if subagents[index].status == .running { subagents[index].status = .completed }
+                subagents[index].endedAt = subagents[index].endedAt ?? now
+                subagents[index].lastActivityAt = now
+                if subagents[index].report == nil, let range = body.range(of: "most recent response:") {
+                    let resp = String(body[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !resp.isEmpty { subagents[index].report = ActivityDetail.oneLine(resp, limit: 240) }
+                }
+                return
+            }
+            if body.contains(" has failed") {
+                subagents[index].status = .failed
+                subagents[index].endedAt = subagents[index].endedAt ?? now
+                subagents[index].lastActivityAt = now
+                return
+            }
+            if body.contains(" was killed") || body.contains(" has been stopped") {
+                subagents[index].status = .stopped
+                subagents[index].endedAt = subagents[index].endedAt ?? now
+                subagents[index].lastActivityAt = now
+                return
+            }
         }
         if let sender, let index = backgroundTasks.firstIndex(where: { $0.id == sender }) {
             let failed = body.contains("Command exited with code ") && !body.contains("Command exited with code 0.")
@@ -240,17 +353,18 @@ struct AntigravityTranscriptReader: Sendable {
     }
 
     private mutating func upsertSubagent(id: String, title: String, type: String?, prompt: String,
-                                         status: AgentSubagent.Status, at now: Date) {
+                                         status: AgentSubagent.Status, at now: Date, endedAt: Date? = nil) {
+        let stopTime = endedAt ?? now
         if let index = subagents.firstIndex(where: { $0.id == id }) {
             subagents[index].status = status
             subagents[index].lastActivityAt = now
-            if status != .running { subagents[index].endedAt = subagents[index].endedAt ?? now }
+            subagents[index].endedAt = status == .running ? nil : (subagents[index].endedAt ?? stopTime)
             if !title.isEmpty, subagents[index].title.isEmpty { subagents[index].title = title }
             if let type, !type.isEmpty, subagents[index].type == nil { subagents[index].type = type }
         } else {
             subagents.append(AgentSubagent(id: id, title: ActivityDetail.oneLine(title, limit: 120), type: type,
                                            prompt: String(prompt.prefix(500)), background: true, depth: 1,
-                                           status: status, startedAt: now, endedAt: status == .running ? nil : now,
+                                           status: status, startedAt: now, endedAt: status == .running ? nil : stopTime,
                                            lastActivityAt: now))
         }
     }
@@ -317,6 +431,18 @@ struct AntigravityTranscriptReader: Sendable {
         if raw.hasPrefix("\""), raw.hasSuffix("\""),
            let decoded = try? JSONDecoder().decode(String.self, from: Data(raw.utf8)) { return decoded }
         return raw
+    }
+
+    private func stringList(_ value: JSONValue) -> [String] {
+        let array = value.array
+        if !array.isEmpty {
+            return array.compactMap { unquote($0.string) }.filter { !$0.isEmpty }
+        }
+        if let raw = value.string, let data = raw.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode([String].self, from: data) {
+            return decoded.filter { !$0.isEmpty }
+        }
+        return []
     }
 
     private func extractJSONField(_ key: String, from text: String) -> String? {

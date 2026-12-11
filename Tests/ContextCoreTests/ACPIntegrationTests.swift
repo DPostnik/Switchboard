@@ -1455,6 +1455,64 @@ func geminiLiveHandshakeWithoutSignIn() async throws {
     #expect(AntigravityTranscriptReader.readTaskOutput(sessionTranscript: file, taskID: "../escape") == nil)
 }
 
+@Test func antigravityTranscriptReaderHonorsSubagentListStateIdleNoticeAndKills() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ag-subagent-life-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let file = dir.appendingPathComponent("transcript.jsonl")
+
+    var reader = AntigravityTranscriptReader(url: file, startAtEnd: false)
+    let phase1 = [
+        #"{"step_index":1,"type":"PLANNER_RESPONSE","model":"gemini-4-neon","tool_calls":[{"name":"invoke_subagent","args":{"Role":"\"History\"","TypeName":"\"research\"","Prompt":"\"a\""}},{"name":"invoke_subagent","args":{"Role":"\"Contracts\"","TypeName":"\"research\"","Prompt":"\"b\""}},{"name":"invoke_subagent","args":{"Role":"\"Codebase\"","TypeName":"\"research\"","Prompt":"\"c\""}}]}"#,
+        #"{"step_index":2,"type":"GENERIC","content":"Created At: 2026-12-11T09:40:42+01:00\nCompleted At: 2026-12-11T09:40:55+01:00\nCreated the following subagent:\n{\"conversationId\":\"sub-hist\"}"}"#,
+        #"{"step_index":3,"type":"GENERIC","content":"Created At: 2026-12-11T09:40:46+01:00\nCompleted At: 2026-12-11T09:40:55+01:00\nCreated the following subagent:\n{\"conversationId\":\"sub-contracts\"}"}"#,
+        #"{"step_index":4,"type":"GENERIC","content":"Created At: 2026-12-11T09:40:50+01:00\nCompleted At: 2026-12-11T09:40:55+01:00\nCreated the following subagent:\n{\"conversationId\":\"sub-code\"}"}"#,
+        // First subagent delivers report; second goes idle via system notice.
+        #"{"step_index":5,"type":"SYSTEM_MESSAGE","content":"[Message] timestamp=2026-12-11T08:46:06Z sender=sub-hist priority=HIGH content=History done."}"#,
+        #"{"step_index":6,"type":"SYSTEM_MESSAGE","content":"[Message] timestamp=2026-12-11T08:46:53Z sender=system priority=HIGH content=Subagent sub-contracts has gone idle. This was the subagent's most recent response: Contracts done."}"#,
+        // manage_subagents(list) reports first two as idle and third as running.
+        #"{"step_index":7,"type":"GENERIC","content":"Created At: 2026-12-11T09:48:08+01:00\nCompleted At: 2026-12-11T09:48:08+01:00\nYou have 3 active subagent(s):\n[{\"role\":\"History\",\"type\":\"research\",\"conversationId\":\"sub-hist\",\"state\":\"idle\",\"lastStepTime\":\"2026-12-11T08:46:48Z\"},{\"role\":\"Contracts\",\"type\":\"research\",\"conversationId\":\"sub-contracts\",\"state\":\"idle\",\"lastStepTime\":\"2026-12-11T08:46:40Z\"},{\"role\":\"Codebase\",\"type\":\"research\",\"conversationId\":\"sub-code\",\"state\":\"running\",\"lastStepTime\":\"2026-12-11T08:46:30Z\"}]"}"#,
+        // Quoted tool output mentioning active subagent(s) must not create phantom entries.
+        #"{"step_index":8,"type":"GENERIC","content":"Created At: 2026-12-11T09:48:10+01:00\nCompleted At: 2026-12-11T09:48:10+01:00\nCommand exited with code 0.\nYou have 1 active subagent(s):\n[{\"role\":\"Ghost\",\"conversationId\":\"sub-ghost\",\"state\":\"running\"}]"}"#
+    ].joined(separator: "\n") + "\n"
+    try Data(phase1.utf8).write(to: file)
+
+    _ = reader.poll(turnID: "turn-1")
+    let byID1 = Dictionary(uniqueKeysWithValues: reader.subagents.map { ($0.id, $0) })
+    #expect(byID1.count == 3)
+    #expect(byID1["sub-hist"]?.status == .completed)
+    #expect(byID1["sub-contracts"]?.status == .completed)
+    #expect(byID1["sub-contracts"]?.report == "Contracts done.")
+    #expect(byID1["sub-code"]?.status == .running)
+    #expect(byID1["sub-ghost"] == nil)
+
+    // Spawn a 4th subagent, kill only sub-code via targeted kill, then kill_all for the remaining running one.
+    let handle = try FileHandle(forWritingTo: file)
+    try handle.seekToEnd()
+    let phase2 = [
+        #"{"step_index":9,"type":"PLANNER_RESPONSE","model":"gemini-4-neon","tool_calls":[{"name":"invoke_subagent","args":{"Role":"\"Extra\"","TypeName":"\"research\"","Prompt":"\"d\""}}]}"#,
+        #"{"step_index":10,"type":"GENERIC","content":"Created At: 2026-12-11T09:50:00+01:00\nCompleted At: 2026-12-11T09:50:01+01:00\nCreated the following subagent:\n{\"conversationId\":\"sub-extra\"}"}"#,
+        #"{"step_index":11,"type":"PLANNER_RESPONSE","model":"gemini-4-neon","tool_calls":[{"name":"manage_subagents","args":{"Action":"\"kill\"","ConversationIds":["sub-code"]}}]}"#,
+        #"{"step_index":12,"type":"GENERIC","content":"Created At: 2026-12-11T09:51:00+01:00\nCompleted At: 2026-12-11T09:51:00+01:00\nSuccessfully killed 1 subagent(s) and their descendants.\nKilled roles: Codebase"}"#
+    ].joined(separator: "\n") + "\n"
+    try handle.write(contentsOf: Data(phase2.utf8))
+    _ = reader.poll(turnID: "turn-1")
+    let byID2 = Dictionary(uniqueKeysWithValues: reader.subagents.map { ($0.id, $0) })
+    #expect(byID2["sub-code"]?.status == .stopped)
+    #expect(byID2["sub-extra"]?.status == .running)
+
+    let phase3 = [
+        #"{"step_index":13,"type":"PLANNER_RESPONSE","model":"gemini-4-neon","tool_calls":[{"name":"manage_subagents","args":{"Action":"\"kill_all\""}}]}"#,
+        #"{"step_index":14,"type":"GENERIC","content":"Created At: 2026-12-11T09:56:02+01:00\nCompleted At: 2026-12-11T09:56:02+01:00\nSuccessfully killed 1 subagent(s) and their descendants.\nKilled roles: Extra"}"#
+    ].joined(separator: "\n") + "\n"
+    try handle.write(contentsOf: Data(phase3.utf8))
+    try handle.close()
+
+    _ = reader.poll(turnID: "turn-1")
+    #expect(reader.subagents.allSatisfy { $0.status != .running })
+    #expect(reader.subagents.first { $0.id == "sub-extra" }?.status == .stopped)
+}
+
 @Test func acpElicitationFormLinkAndValidation() throws {
     let formParams: JSONValue = .object([
         "sessionId": .string("s1"), "mode": .string("form"), "message": .string("Choose options"),
