@@ -400,8 +400,8 @@ private func call(_ id: Int, _ name: String, _ arguments: [String: Any]) -> [Str
         call(4, "search_chats", ["query": "форм", "since": "2026-10-29", "until": "2026-10-29"]),
         call(5, "search_chats", ["query": "форм", "project": "switch", "archived": "active"]),
         call(6, "search_chats", ["since": "2026-10-28"]),
-        call(7, "chat_outline", ["chat_id": "old"]),
-        call(8, "read_messages", ["chat_id": "old", "start": 28, "count": 5]),
+        call(7, "chat_outline", ["chat_id": "switchboard-chat:old"]),
+        call(8, "read_messages", ["chat_id": "switchboard-chat:old", "start": 28, "count": 5, "max_chars": 100]),
         call(9, "search_chats", ["since": "yesterday"]),
         call(10, "list_chats", [:]),
     ], arguments: arguments)

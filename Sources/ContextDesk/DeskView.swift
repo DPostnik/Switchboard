@@ -620,18 +620,13 @@ struct DeskView: View {
                 .separator
             ]
         }
-        var agents = [
+        let agents = [
             // Typed as `switchboard-chat:<ID>`, so an agent tells a chat ID from session, turn and job IDs.
             SidebarMenuAction(title: L10n.text("Скопировать ID чата", "Copy chat ID")) { copyToPasteboard(ChatReference.link(chat)) },
             SidebarMenuAction(title: L10n.text("Скопировать ссылку на чат для агента", "Copy chat reference for an agent")) {
                 copyToPasteboard(ChatReference.text(chat, projectPath: model.state.projects.first { $0.id == chat.projectID }?.path))
             },
         ]
-        if model.traits(chat.nativeSession?.connection).contains(.chatDirectory) {
-            agents.append(SidebarMenuAction(title: chat.chatDirectoryAccess == true
-                ? L10n.text("Закрыть доступ к другим чатам", "Remove access to other chats")
-                : L10n.text("Дать доступ к другим чатам", "Give access to other chats")) { model.toggleChatDirectory(chat.id) })
-        }
         actions.append(.submenu(L10n.text("Для агентов", "For agents"), agents))
         return actions
     }

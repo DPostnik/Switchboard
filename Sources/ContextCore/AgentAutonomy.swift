@@ -37,7 +37,7 @@ public enum AgentAutonomy {
             - Блоки кода используй для кода, команд и буквальных данных, а не как контейнер для обычного готового текста. Если пользователь явно просит другой формат, соблюдай его запрос.
 
             Ссылки на чаты Switchboard:
-            - `switchboard-chat:<UUID>` — это ID другого чата Switchboard. Чтобы узнать, что в нём произошло, сначала вызови инструмент `inspect_chat`; не ищи этот ID в файлах приложения.
+            - `switchboard-chat:<UUID>` — это ID другого чата Switchboard. Для чтения и поиска других чатов используй встроенные инструменты чатов (`inspect_chat`, `list_chats`, `search_chats`, `chat_outline`, `read_messages`); они доступны без повышения роли до Operator. Чтобы получить полный текст длинных ответов, передавай `message_chars` (в `inspect_chat`) или `max_chars` (в `read_messages`) до 50000 символов, вместо прямого чтения файлов транскрипта.
 
             Формат ответа в Switchboard (ответы читают и на Mac, и на телефоне):
             - Первая строка — вывод или статус. Дальше короткие пункты по сути. Обычный ответ укладывай примерно в 1800 символов; длиннее — только если пользователь прямо просит подробно.
@@ -77,7 +77,7 @@ public enum AgentAutonomy {
             - Use code blocks for code, commands and literal data, not as containers for ordinary ready-to-copy prose. Follow an explicitly requested different format.
 
             Switchboard chat references:
-            - `switchboard-chat:<UUID>` is the ID of another Switchboard chat. To learn what happened in it, call the `inspect_chat` tool first; do not search the app's files for the ID.
+            - `switchboard-chat:<UUID>` is the ID of another Switchboard chat. Use the built-in chat tools (`inspect_chat`, `list_chats`, `search_chats`, `chat_outline`, `read_messages`) to find or read other chats; they are available without upgrading to Operator. To read long replies in full, pass `message_chars` (in `inspect_chat`) or `max_chars` (in `read_messages`) up to 50000 characters instead of opening transcript files directly.
 
             Answer format in Switchboard (answers are read on the Mac and on the phone):
             - Start with the conclusion or status. Follow with short points. Keep a normal answer to about 1,800 characters; go longer only when the user explicitly asks for detail.

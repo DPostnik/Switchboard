@@ -1,10 +1,9 @@
 import Foundation
 import AgentContract
 
-/// What a "master" chat may read about the other chats (plan Phase 5): a snapshot file the app rewrites every
-/// scheduler tick and a small stdio MCP server (`ChatDirectoryRuntime/server.py`) that answers `list_chats` and
-/// `read_chat` from it. Read-only. The server is attached only to chats the user opted in, and the file exists
-/// only while at least one chat has that access.
+/// Read-only access to other Switchboard chats: a snapshot file the app rewrites every scheduler tick and a small
+/// stdio MCP server (`ChatDirectoryRuntime/server.py`) that answers `list_chats`, `read_chat`, search tools and
+/// `inspect_chat`. Attached to every interactive chat whose agent supports `.chatDirectory` (user decision 2026-12-11).
 public enum ChatDirectory {
     public static let serverName = "switchboard_chats"
     public static let fileName = "chat-directory.json"

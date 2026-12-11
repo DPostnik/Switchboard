@@ -2479,8 +2479,10 @@ private struct ChatRunState: Equatable {
         scheduleQueue(threadID: id)
         return true
     }
-    /// The chat directory server's command line (Codex and Claude): all tools for a chat the user opted
-    /// in; only `inspect_chat` over the chats the user named in this chat's messages otherwise; nothing without either.
+    /// The chat directory server's command line (Claude, Codex and Antigravity): every interactive chat gets
+    /// read-only access to other chats (`list_chats`, `read_chat`, `search_chats`, `chat_outline`, `read_messages`,
+    /// `inspect_chat`) without per-chat permission; diagnostics, host tools, mobile install and cross-review keep
+    /// their existing role and project gates.
     func chatDirectoryArguments(for id: String, script: URL? = Bundle.main.resourceURL?.appendingPathComponent("ChatDirectoryRuntime/server.py")) -> [String]? {
         guard let chat = state.chats.first(where: { $0.id == id }), traits(chat.nativeSession?.connection).contains(.chatDirectory),
               let script, FileManager.default.fileExists(atPath: script.path) else { return nil }
@@ -2493,9 +2495,6 @@ private struct ChatRunState: Equatable {
         let mobile = permissions.map(ChatDirectory.mobileInstallationAllowed) ?? false
         if !hasReviewBackgroundWork(id) { revokedReviewArguments[id] = nil }
         let review = crossReviews[id]?.arguments ?? revokedReviewArguments[id] ?? []
-        guard chat.chatDirectoryAccess == true else {
-            return scopedChatDirectoryArguments(id: id, script: script, diagnostics: diagnostics, host: host, mobile: mobile, review: review)
-        }
         return ChatDirectory.serverArguments(script: script.path, snapshot: chatDirectoryFile.path, chat: id, index: chatSearchIndexFile.path,
                                              recipe: chat.chatSearch == true ? chatSearchRecipe.path : nil, root: root, diagnosticsProject: diagnostics, host: host,
                                              mobileInstall: mobile) + review
@@ -2508,17 +2507,9 @@ private struct ChatRunState: Equatable {
               FileManager.default.fileExists(atPath: script.path) else { return nil }
         let diagnostics = permissions.shell == .off ? nil : projectPath
         let host = diagnostics.flatMap { ChatDirectory.hostApplication(bundle: hostBundle.bundle, executable: hostBundle.executable, project: $0) }
-        return scopedChatDirectoryArguments(id: id, script: script, diagnostics: diagnostics, host: host,
-                                            mobile: ChatDirectory.mobileInstallationAllowed(permissions), review: crossReviews[id]?.arguments ?? [])
-    }
-    private func scopedChatDirectoryArguments(id: String, script: URL, diagnostics: String?, host: ChatDirectory.HostApplication?, mobile: Bool,
-                                              review: [String]) -> [String]? {
-        if !ChatReferences.load(chat: id).isEmpty, let references = ChatReferences.file(chat: id) {
-            return ChatDirectory.serverArguments(script: script.path, snapshot: nil, chat: id, root: Locations.root.path,
-                                                 references: references.path, diagnosticsProject: diagnostics, host: host, mobileInstall: mobile) + review
-        }
-        guard diagnostics != nil || !review.isEmpty else { return nil }
-        return ChatDirectory.serverArguments(script: script.path, snapshot: nil, chat: id, diagnosticsProject: diagnostics, host: host, mobileInstall: mobile) + review
+        return ChatDirectory.serverArguments(script: script.path, snapshot: chatDirectoryFile.path, chat: id, index: chatSearchIndexFile.path,
+                                             root: Locations.root.path, diagnosticsProject: diagnostics, host: host,
+                                             mobileInstall: ChatDirectory.mobileInstallationAllowed(permissions)) + (crossReviews[id]?.arguments ?? [])
     }
     /// Remembers the chats the user names in a message to this chat (`switchboard-chat:<ID>`, a chat ID or its agent
     /// session ID), so this chat may inspect them. IDs of unknown chats are ignored.
@@ -2542,17 +2533,10 @@ private struct ChatRunState: Equatable {
     var chatDirectoryFile: URL { Locations.root.appendingPathComponent(ChatDirectory.fileName) }
     /// Chats named while the chat's CLI ran background work; recorded with its next message.
     private var deferredChatReferences: [String: [String]] = [:]
-    /// Gives or takes a chat's access to the other chats; it applies from the chat's next message.
-    func toggleChatDirectory(_ id: String) {
-        guard let index = state.chats.firstIndex(where: { $0.id == id }) else { return }
-        state.chats[index].chatDirectoryAccess = state.chats[index].chatDirectoryAccess == true ? nil : true
-        persist()
-        Task { await refreshChatDirectory() }
-    }
-    /// Rewrites the snapshot the chat directory server reads; removes it when no chat has access.
+    /// Rewrites the snapshot the chat directory server reads; removes it when no active chat exists.
     func refreshChatDirectory(now: Date = Date()) async {
         let file = chatDirectoryFile
-        guard state.chats.contains(where: { $0.chatDirectoryAccess == true && !$0.isArchived }) else {
+        guard state.chats.contains(where: { !$0.isArchived && !$0.isScheduledRecord }) else {
             directoryHistoryCache.removeAll()
             try? FileManager.default.removeItem(at: file); return
         }

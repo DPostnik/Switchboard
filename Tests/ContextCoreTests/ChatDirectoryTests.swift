@@ -80,7 +80,7 @@ private func text(_ reply: [String: Any]?) -> [String: Any] {
     #expect(ChatDirectory.Message(role: "user", text: String(repeating: "x", count: 2000)).text.count == ChatDirectory.messageLimit + 1)
 }
 
-@Test @MainActor func chatDirectorySnapshotExistsOnlyWhileAChatHasAccess() async throws {
+@Test @MainActor func chatDirectorySnapshotExistsForActiveChatsAndAllRolesCanRead() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
@@ -92,21 +92,16 @@ private func text(_ reply: [String: Any]?) -> [String: Any] {
     model.state.projects = [project]; model.state.chats = [master, other]
     try? FileManager.default.removeItem(at: model.chatDirectoryFile)
     await model.refreshChatDirectory()
-    #expect(!FileManager.default.fileExists(atPath: model.chatDirectoryFile.path))
-    let diagnosticsOnly = try #require(model.chatDirectoryArguments(for: master.id, script: directoryServer))
-    #expect(diagnosticsOnly.contains("--diagnostics-project"))
-    #expect(!diagnosticsOnly.contains("--root") && !diagnosticsOnly.contains("--snapshot"))
-    model.state.chats[0].roleID = AgentRoleID.reader
-    #expect(model.chatDirectoryArguments(for: master.id, script: directoryServer) == nil)
-    model.state.chats[0].roleID = nil
-    model.toggleChatDirectory(master.id)
-    #expect(model.state.chats.first?.chatDirectoryAccess == true)
-    await model.refreshChatDirectory()
     let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
     let snapshot = try decoder.decode(ChatDirectory.Snapshot.self, from: Data(contentsOf: model.chatDirectoryFile))
     let entry = try #require(snapshot.chats.first { $0.id == other.id })
     #expect(entry.state == "unread" && entry.detail == "Batch sent." && entry.agent == "Codex")
-    model.toggleChatDirectory(master.id)
+    let full = try #require(model.chatDirectoryArguments(for: master.id, script: directoryServer))
+    #expect(full.contains("--diagnostics-project") && full.contains("--root") && full.contains("--snapshot") && full.contains("--index") && !full.contains("--references"))
+    model.state.chats[0].roleID = AgentRoleID.reader
+    let readerArgs = try #require(model.chatDirectoryArguments(for: master.id, script: directoryServer))
+    #expect(!readerArgs.contains("--diagnostics-project") && readerArgs.contains("--root") && readerArgs.contains("--snapshot") && readerArgs.contains("--index"))
+    model.state.chats[0].archived = true; model.state.chats[1].archived = true
     await model.refreshChatDirectory()
     #expect(!FileManager.default.fileExists(atPath: model.chatDirectoryFile.path))
 }
@@ -207,7 +202,7 @@ private func writeState(_ rows: [String: Any], to url: URL) throws {
     #expect(ChatReferences.load(chat: "own", root: root).isEmpty && ChatEventLog.events(chat: "own", root: root).isEmpty)
 }
 
-@Test(arguments: [AgentConnectionID.appClaude, .originalCodex]) @MainActor func namingAChatAttachesOnlyInspectChat(connection: AgentConnectionID) throws {
+@Test(arguments: [AgentConnectionID.appClaude, .originalCodex]) @MainActor func allChatsGetFullReadAccessWithoutPerChatPermission(connection: AgentConnectionID) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
@@ -218,26 +213,54 @@ private func writeState(_ rows: [String: Any], to url: URL) throws {
     model.state.projects = [project]; model.state.chats = [caller, other]
     defer { ChatReferences.remove(chat: caller.id) }
     ChatReferences.remove(chat: caller.id)
-    let diagnosticsOnly = try #require(model.chatDirectoryArguments(for: caller.id, script: directoryServer))
-    #expect(diagnosticsOnly.contains("--diagnostics-project"))
-    #expect(!diagnosticsOnly.contains("--root") && !diagnosticsOnly.contains("--references") && !diagnosticsOnly.contains("--index") && !diagnosticsOnly.contains("--snapshot"))
+    let base = try #require(model.chatDirectoryArguments(for: caller.id, script: directoryServer))
+    #expect(base.contains("--diagnostics-project") && base.contains("--root") && base.contains("--snapshot") && base.contains("--index") && !base.contains("--references"))
     model.noteChatReferences(chatID: caller.id, text: "Why did " + UUID().uuidString + " and our own " + caller.id + " stop?")
-    #expect(model.chatDirectoryArguments(for: caller.id, script: directoryServer) == diagnosticsOnly)
-    // The agent session ID names its chat too.
+    #expect(model.chatDirectoryArguments(for: caller.id, script: directoryServer) == base)
+    // Naming another chat does not change the tool scope (no worker restart needed).
     model.noteChatReferences(chatID: caller.id, text: "session " + (other.nativeSession?.nativeID ?? ""))
     #expect(ChatReferences.load(chat: caller.id) == [other.id])
-    // A web client chat is named by its UUID without the `web:` prefix.
     var web = Chat(session: .init(connection: .appClaude, nativeID: UUID().uuidString), projectID: project.id, title: "Web", model: "claude")
     web.id = WebChats.prefix + UUID().uuidString.lowercased()
     model.state.chats.append(web)
     #expect(web.startedOnWeb && !other.startedOnWeb)
     model.noteChatReferences(chatID: caller.id, text: "switchboard-chat:" + web.id)
     #expect(ChatReferences.load(chat: caller.id) == [other.id, web.id])
-    let args = try #require(model.chatDirectoryArguments(for: caller.id, script: directoryServer))
-    #expect(args.contains("--references") && args.contains("--root") && !args.contains("--snapshot") && !args.contains("--index"))
-    model.toggleChatDirectory(caller.id)
-    let full = try #require(model.chatDirectoryArguments(for: caller.id, script: directoryServer))
-    #expect(full.contains("--snapshot") && full.contains("--root") && !full.contains("--references"))
+    #expect(model.chatDirectoryArguments(for: caller.id, script: directoryServer) == base)
+}
+
+@Test func inspectChatReturnsFullMessagesUpToMessageCharsWhileKeepingToolNoiseShort() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let target = UUID().uuidString, session = UUID().uuidString, project = UUID().uuidString
+    try writeState([
+        "app": ["projects": [["id": project, "name": "switchboard", "path": "/p"]],
+                "chats": [["id": target, "title": "Review", "projectID": project, "updated": 815_741_411,
+                           "nativeSession": ["nativeID": session, "connection": ["agent": "claude-code", "id": "c"]]]]],
+    ], to: root.appendingPathComponent("metadata.sqlite"))
+    let folder = root.appendingPathComponent("claude/projects/-p")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let longReply = "Heading\n\n" + String(repeating: "a", count: 5500) + "\nTAIL_MARKER"
+    let longTool = String(repeating: "t", count: 900)
+    let lines: [[String: Any]] = [
+        ["type": "user", "timestamp": "2026-11-07T10:50:11Z", "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": "t1", "content": longTool]]]],
+        ["type": "assistant", "timestamp": "2026-11-07T10:51:32Z", "message": ["content": [["type": "text", "text": longReply]]]],
+    ]
+    try lines.map { String(decoding: try JSONSerialization.data(withJSONObject: $0), as: UTF8.self) }.joined(separator: "\n")
+        .write(to: folder.appendingPathComponent(session + ".jsonl"), atomically: true, encoding: .utf8)
+    let args = ["--chat", UUID().uuidString, "--root", root.path]
+    let replies = try serve([
+        ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "inspect_chat", "arguments": ["id": "switchboard-chat:" + target]]],
+        ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["name": "inspect_chat", "arguments": ["id": "switchboard-chat:" + target, "message_chars": 10000]]],
+    ], arguments: args)
+    let defaultEvents = try #require(text(replies[1])["transcript_events"] as? [[String: Any]])
+    #expect((defaultEvents[0]["text"] as? String)?.count == 401)
+    #expect(defaultEvents[1]["truncated"] as? Bool == true && defaultEvents[1]["total_chars"] as? Int == longReply.count)
+    #expect((defaultEvents[1]["text"] as? String)?.hasPrefix("Heading\n\n") == true)
+    let fullEvents = try #require(text(replies[2])["transcript_events"] as? [[String: Any]])
+    #expect((fullEvents[0]["text"] as? String)?.count == 401)
+    #expect(fullEvents[1]["truncated"] == nil && (fullEvents[1]["text"] as? String) == longReply)
 }
 
 @Test func projectDiagnosticsRejectsExtraArgumentsAndHasNoChatAccess() throws {
@@ -273,7 +296,7 @@ func reservedChatToolScopeMatchesItsFirstSend(connection: AgentConnectionID) thr
     let initial = try #require(model.initialChatDirectoryArguments(id: caller.id, agent: connection, projectPath: root.path, permissions: permissions, script: directoryServer))
     model.state.chats.append(caller)
     #expect(initial == model.chatDirectoryArguments(for: caller.id, script: directoryServer))
-    #expect(initial.contains("--references") && !initial.contains("--snapshot"))
+    #expect(initial.contains("--snapshot") && initial.contains("--index") && initial.contains("--root") && !initial.contains("--references"))
 }
 
 /// A fake running app: `<project>/build/Switchboard.app` with an executable fixture.
@@ -337,10 +360,10 @@ private func isError(_ reply: [String: Any]?) -> Bool { (reply?["result"] as? [S
     let otherArguments = try #require(model.chatDirectoryArguments(for: other.id, script: directoryServer))
     #expect(otherArguments.contains("--diagnostics-project") && !otherArguments.contains("--host-app"))
     model.state.chats[0].roleID = AgentRoleID.reader
-    #expect(model.chatDirectoryArguments(for: chat.id, script: directoryServer) == nil)
+    let readerArgs = try #require(model.chatDirectoryArguments(for: chat.id, script: directoryServer))
+    #expect(!readerArgs.contains("--diagnostics-project") && !readerArgs.contains("--host-app"))
     model.state.chats[0].roleID = nil
-    // Chat access and references keep the host tools beside the other tools.
-    model.toggleChatDirectory(chat.id)
+    // Host tools stay beside the chat directory tools.
     #expect(try #require(model.chatDirectoryArguments(for: chat.id, script: directoryServer)).contains("--host-app"))
 }
 
