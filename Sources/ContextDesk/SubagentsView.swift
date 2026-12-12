@@ -4,10 +4,11 @@ import ContextCore
 import AgentContract
 import ContextTranscript
 
-/// Compact line above the composer: what the chat's sub-agents and background commands are doing, with a live preview on click.
+/// Compact composer-aligned strip above the composer: what the chat's sub-agents and background commands are doing, with a live preview on click.
 struct SubagentsBar: View {
     @ObservedObject var model: DeskModel
     let chatID: String
+    let columnWidth: CGFloat
     @State private var showing = false
     @State private var requestedSelection: String?
 
@@ -18,41 +19,75 @@ struct SubagentsBar: View {
         let waiting = Self.waiting(tasks)
         if !agents.isEmpty || !tasks.isEmpty {
             let summary = Self.summary(agents, stalled: stalled, tasks: tasks)
-            HStack(spacing: 8) {
+            let hasRunning = agents.contains { $0.status == .running } || tasks.contains { $0.status == .running }
+            let hasStalled = agents.contains { $0.status == .running && stalled.contains($0.id) }
+            let hasFailed = agents.contains { $0.status == .failed } || tasks.contains { $0.status == .failed }
+            HStack(spacing: .ui(8)) {
                 Button { open(selecting: nil) } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: agents.isEmpty ? "terminal" : "person.2").foregroundStyle(.secondary)
-                        Text(summary).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                    HStack(spacing: .ui(6)) {
+                        leadingIcon(agentsEmpty: agents.isEmpty, running: hasRunning, stalled: hasStalled, failed: hasFailed)
+                        Text(summary)
+                            .foregroundStyle(hasRunning ? DeskPalette.inkSoft : .secondary)
+                            .lineLimit(1).truncationMode(.tail)
                     }.contentShape(Rectangle())
-                }.buttonStyle(PointerButtonStyle(base: .plain))
-                ForEach(agents.prefix(4)) { agent in
-                    Button { open(selecting: agent.id) } label: {
-                        chip(agent.title) { SubagentStatusIcon(status: agent.status, stalled: stalled.contains(agent.id), waiting: waiting.contains(agent.id)) }
-                    }.buttonStyle(PointerButtonStyle(base: .plain))
                 }
-                ForEach(tasks.prefix(max(0, 4 - agents.count))) { task in
-                    Button { open(selecting: task.id) } label: {
-                        chip(task.title) { SubagentStatusIcon(status: task.status) }
-                    }.buttonStyle(PointerButtonStyle(base: .plain))
+                .buttonStyle(PointerButtonStyle(base: .plain))
+                .layoutPriority(1)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: .ui(6)) {
+                        ForEach(agents.prefix(4)) { agent in
+                            Button { open(selecting: agent.id) } label: {
+                                chip(agent.title) { SubagentStatusIcon(status: agent.status, stalled: stalled.contains(agent.id), waiting: waiting.contains(agent.id)) }
+                            }.buttonStyle(PointerButtonStyle(base: .plain))
+                        }
+                        ForEach(tasks.prefix(max(0, 4 - agents.count))) { task in
+                            Button { open(selecting: task.id) } label: {
+                                chip(task.title) { SubagentStatusIcon(status: task.status) }
+                            }.buttonStyle(PointerButtonStyle(base: .plain))
+                        }
+                        if agents.count + tasks.count > 4 {
+                            Button { open(selecting: nil) } label: {
+                                Text("+\(agents.count + tasks.count - 4)")
+                                    .font(.ui(.caption).weight(.medium)).foregroundStyle(.secondary)
+                                    .padding(.horizontal, .ui(6)).padding(.vertical, .ui(3))
+                                    .background(DeskPalette.subtle, in: Capsule())
+                            }.buttonStyle(PointerButtonStyle(base: .plain))
+                        }
+                    }
                 }
-                if agents.count + tasks.count > 4 {
-                    Button { open(selecting: nil) } label: {
-                        Text("+\(agents.count + tasks.count - 4)").foregroundStyle(.secondary)
-                    }.buttonStyle(PointerButtonStyle(base: .plain))
-                }
-                Spacer(minLength: 0)
                 Button { open(selecting: nil) } label: {
-                    Text(L10n.text("Показать", "Show")).fixedSize().fontWeight(.medium).foregroundStyle(DeskPalette.accentDeep)
+                    HStack(spacing: .ui(3)) {
+                        Text(L10n.text("Показать", "Show")).fontWeight(.medium)
+                        Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+                    }
+                    .fixedSize()
+                    .foregroundStyle(DeskPalette.accentDeep)
                 }.buttonStyle(PointerButtonStyle(base: .plain))
             }
             .font(.ui(.callout))
+            .padding(.horizontal, .ui(10)).padding(.vertical, .ui(6))
+            .background(DeskPalette.surface, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(DeskPalette.border, lineWidth: 1))
             .help(L10n.text("Посмотреть, чем заняты подагенты и фоновые задачи", "See what the sub-agents and background tasks are doing"))
             .accessibilityLabel(summary)
             .popover(isPresented: $showing, arrowEdge: .top) {
                 SubagentsPanel(model: model, chatID: chatID, initialSelection: requestedSelection)
                     .deskPopoverSurface(background: DeskPalette.canvas)
             }
-            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 24).padding(.vertical, 6)
+            .frame(maxWidth: columnWidth, alignment: .leading)
+            .padding(.horizontal, .ui(24)).padding(.vertical, .ui(4))
+        }
+    }
+
+    @ViewBuilder
+    private func leadingIcon(agentsEmpty: Bool, running: Bool, stalled: Bool, failed: Bool) -> some View {
+        if stalled {
+            Image(systemName: "exclamationmark.circle").foregroundStyle(DeskPalette.attention)
+        } else if running {
+            ProgressView().controlSize(.mini).frame(width: 12, height: 12)
+        } else {
+            Image(systemName: agentsEmpty ? "terminal" : "person.2")
+                .foregroundStyle(failed ? DeskPalette.problem : .secondary)
         }
     }
 
