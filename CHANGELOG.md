@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Added the response completion timestamp (`00:18` for today, abbreviated date + time for earlier days, with full date tooltip) on the bottom footer row of assistant messages beside the hover copy icon (`NativeTranscript`, `L10n.shortTimestamp`), while keeping the `Worked for … ›` timing toggle at the top of the turn.
+
 - Fixed non-Codex chat action group labels showing `"Codex actions"` / `"Действия Codex"` in Antigravity and Gemini chats: `DeskModel.receive(.item)` and `openChat` history reloads now stamp the connection's agent name on items without an explicit `agentName`, `LocalHistory.agentName(for:)` maps Antigravity, Gemini, Claude, and unknown non-Codex agents when reading or saving snapshots, `finishScheduledRecord` stamps status notes, and `NativeTranscript` preserves `agentName` on grouped action summary rows.
 
 - Aligned the sub-agents and background tasks strip (`SubagentsBar`) above the composer to the centered composer column (`columnWidth`), framed it as a compact `DeskPalette.surface` tray with a subtle border, live running/stalled leading status indicator, horizontally scrollable chips, and a compact `Show ›` button.

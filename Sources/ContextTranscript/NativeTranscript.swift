@@ -1343,7 +1343,7 @@ public struct NativeTranscript: NSViewRepresentable {
                     item.text = L10n.text("Сжатие контекста: завершение не подтверждено", "Context compaction: completion unconfirmed")
                 }
                 if item.kind == "assistant" {
-                    item.timing = showedAuthor ? nil : responseTiming
+                    item.timing = (!showedAuthor || item.id == finalAnswer?.id) ? responseTiming : nil
                     item.showsAuthor = !showedAuthor
                     item.showsCopyControl = item.id == finalAnswer?.id
                     showedAuthor = true
@@ -1444,7 +1444,7 @@ public struct NativeTranscript: NSViewRepresentable {
                 ])
                 result.append(header)
             }
-            if let timing = item.timing {
+            if item.showsAuthor, let timing = item.timing {
                 let open = expandedMetrics.contains(item.id)
                 let attributes: [NSAttributedString.Key: Any] = [
                     .font: NSFont.systemFont(ofSize: 12), .foregroundColor: DeskPalette.ns.muted,
@@ -1480,6 +1480,14 @@ public struct NativeTranscript: NSViewRepresentable {
         }
         if (item.kind == "user" || item.kind == "assistant"), item.showsCopyControl, !item.text.isEmpty {
             if !result.string.hasSuffix("\n") { result.append(NSAttributedString(string: "\n")) }
+            if item.kind == "assistant", let timing = item.timing {
+                result.append(NSAttributedString(string: L10n.shortTimestamp(timing.completedAt) + "  ", attributes: [
+                    .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular),
+                    .foregroundColor: DeskPalette.ns.muted,
+                    .messageCopy: true,
+                    .toolTip: L10n.date(timing.completedAt)
+                ]))
+            }
             let feedback = copyFeedback.flatMap { $0.id == item.id && $0.block == nil ? $0.succeeded : nil }
             result.append(copyControl(feedback: feedback,
                                       description: L10n.text("Скопировать полный текст сообщения", "Copy the full message text"),
