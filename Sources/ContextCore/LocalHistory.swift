@@ -9,6 +9,7 @@ public enum LocalHistory {
         let items = turns.flatMap { turn in
             var entries = turn.items
             for index in entries.indices { entries[index].turnID = turn.id }
+            Self.applyAgentName(to: &entries, agent: source.connection.agent)
             ResponseTiming.apply(turn.timing(fallback: timings[turn.id ?? ""]), to: &entries)
             return entries
         }
@@ -31,11 +32,31 @@ public enum LocalHistory {
                                        capturedAt: capturedAt, completeness: completeness, items: normalized)
     }
 
+    public static func agentName(for agent: AgentID) -> String {
+        switch agent.rawValue {
+        case AgentID.codex.rawValue: "Codex"
+        case AgentID.claudeCode.rawValue: "Claude"
+        case "antigravity": "Antigravity"
+        case "gemini-cli": "Gemini"
+        default: agent.rawValue
+        }
+    }
+
+    public static func applyAgentName(to entries: inout [TranscriptItem], agent: AgentID, name: String? = nil) {
+        guard agent != .codex else { return }
+        let resolved = (name?.isEmpty == false ? name : nil) ?? agentName(for: agent)
+        for index in entries.indices where entries[index].agentName == nil {
+            entries[index].agentName = resolved
+        }
+    }
+
     public static func items(_ snapshot: AgentTranscriptSnapshot) -> [TranscriptItem] {
         snapshot.items.map { entry in
             var item = entry.presentation ?? TranscriptItem(id: entry.id, kind: entry.kind.rawValue, text: entry.text)
             item.id = entry.id; item.text = entry.text
-            if item.agentName == nil && snapshot.source.connection.agent == .claudeCode { item.agentName = "Claude" }
+            if item.agentName == nil && snapshot.source.connection.agent != .codex {
+                item.agentName = Self.agentName(for: snapshot.source.connection.agent)
+            }
             return item
         }
     }
@@ -60,7 +81,7 @@ public enum LocalHistory {
 }
 
 extension TranscriptItem {
-    /// Agent items recorded before agent names were stored come from the original Codex connection; Claude history
+    /// Agent items recorded before agent names were stored come from the original Codex connection; non-Codex history
     /// is named when it is read (`LocalHistory.items`). Newer items always carry their agent's name.
     public static let legacyAgentName = "Codex"
     /// The name shown over an agent's message or actions.

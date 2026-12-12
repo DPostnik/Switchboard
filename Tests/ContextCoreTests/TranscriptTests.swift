@@ -884,16 +884,39 @@ private struct TranscriptOrLoading: View {
     #expect(controls().isEmpty)
 }
 
-@Test @MainActor func claudeTranscriptPreservesAgentInLiveAndPortableHistory() {
-    let source = AgentSessionReference(connection: .appClaude, nativeID: "fixture")
-    let snapshot = AgentTranscriptSnapshot(conversation: ConversationID("claude"), source: source,
-        revision: "r1", capturedAt: Date(), completeness: .partial,
-        items: [.init(id: "assistant", kind: .assistant, text: "Claude answer"), .init(id: "tool", kind: .activity, text: "Read file")])
-    let items = LocalHistory.items(snapshot)
-    #expect(items.allSatisfy { $0.agentName == "Claude" })
+@Test @MainActor func claudeTranscriptPreservesAgentInLiveAndPortableHistory() async {
+    let cases: [(AgentConnectionID, String)] = [
+        (.appClaude, "Claude"),
+        (AgentIntegrationFactory.antigravityProfile.connection, "Antigravity"),
+        (AgentIntegrationFactory.geminiProfile.connection, "Gemini"),
+        (AgentConnectionID(agent: AgentID(rawValue: "other"), id: UUID()), "other"),
+    ]
+    for (connection, expected) in cases {
+        let source = AgentSessionReference(connection: connection, nativeID: "fixture")
+        let snapshot = AgentTranscriptSnapshot(conversation: ConversationID(expected), source: source,
+            revision: "r1", capturedAt: Date(), completeness: .partial,
+            items: [.init(id: "assistant", kind: .assistant, text: "\(expected) answer"),
+                    .init(id: "tool", kind: .activity, text: "Read file")])
+        let items = LocalHistory.items(snapshot)
+        #expect(items.allSatisfy { $0.agentName == expected })
+        let view = TranscriptScrollView()
+        view.update(items: items, conversationID: expected, followOutput: false)
+        #expect(view.transcript.string.contains(expected))
+        #expect(!view.transcript.string.contains("Codex"))
+    }
+    // Live items emitted without an explicit agentName (ACP adapters) inherit the connection's name.
+    let antigravity = AgentIntegrationFactory.antigravityProfile.connection
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let model = DeskModel(store: AppStore(file: folder.appendingPathComponent("state.sqlite")), summaryResources: nil)
+    let session = AgentSessionReference(connection: antigravity, nativeID: "native-1")
+    let chat = Chat(session: session, projectID: UUID(), title: "Antigravity", model: "gemini-4-neon")
+    model.state.chats = [chat]; model.chatID = chat.id
+    let activity = TranscriptItem(id: "t1:tool:1", kind: "activity", text: "ls -la")
+    await model.receive(AgentEvent(session: session, payload: .item(activity)), from: antigravity)
+    #expect(model.items.last?.agentName == "Antigravity")
     let view = TranscriptScrollView()
-    view.update(items: items, conversationID: "claude", followOutput: false)
-    #expect(view.transcript.string.contains("Claude"))
+    view.update(items: model.items, conversationID: chat.id, followOutput: false)
+    #expect(view.transcript.string.contains("Действия Antigravity · 1") || view.transcript.string.contains("Antigravity actions · 1"))
     #expect(!view.transcript.string.contains("Codex"))
 }
 

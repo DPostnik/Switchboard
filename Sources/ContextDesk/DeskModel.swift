@@ -1447,9 +1447,11 @@ private struct ChatRunState: Equatable {
                 let timings = try await self.store.loadTimings(threadID: chat.id)
                 guard !Task.isCancelled, self.selectionGeneration == generation else { return }
                 guard self.historyEventRevisions[chat.id, default: 0] == eventRevision else { return }
+                let speaker = self.agentName(session.connection)
                 var loaded = turns.flatMap { turn in
                     var entries = turn.items
                     for index in entries.indices { entries[index].turnID = turn.id }
+                    LocalHistory.applyAgentName(to: &entries, agent: session.connection.agent, name: speaker)
                     ResponseTiming.apply(turn.timing(fallback: timings[turn.id ?? ""]), to: &entries)
                     return entries
                 }
@@ -4044,7 +4046,9 @@ private struct ChatRunState: Equatable {
             }
             refreshDockBadge()
             if completion.hasError { error = completion.error ?? L10n.text("Задача завершилась с ошибкой", "The task failed") }
-        case .item(let item):
+        case .item(let incoming):
+            var item = incoming
+            if item.agentName == nil, !name.isEmpty { item.agentName = name }
             if let thread {
                 historyEventRevisions[thread, default: 0] += 1
                 invalidateCachedTranscript(thread)
@@ -4241,7 +4245,8 @@ private struct ChatRunState: Equatable {
                 TranscriptItem.merge(answer, into: &entries)
             }
             if status != .completed {
-                var note = TranscriptItem(id: "status:" + turn, kind: "activity", text: status.title); note.turnID = turn
+                var note = TranscriptItem(id: "status:" + turn, kind: "activity", text: status.title)
+                note.turnID = turn; note.agentName = agentName(session.connection)
                 TranscriptItem.merge(note, into: &entries)
             }
             let snapshot = try LocalHistory.snapshot(conversation: chat.conversationID, source: session, items: entries, completeness: .complete)

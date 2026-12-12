@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Fixed non-Codex chat action group labels showing `"Codex actions"` / `"Действия Codex"` in Antigravity and Gemini chats: `DeskModel.receive(.item)` and `openChat` history reloads now stamp the connection's agent name on items without an explicit `agentName`, `LocalHistory.agentName(for:)` maps Antigravity, Gemini, Claude, and unknown non-Codex agents when reading or saving snapshots, `finishScheduledRecord` stamps status notes, and `NativeTranscript` preserves `agentName` on grouped action summary rows.
+
 - Aligned the sub-agents and background tasks strip (`SubagentsBar`) above the composer to the centered composer column (`columnWidth`), framed it as a compact `DeskPalette.surface` tray with a subtle border, live running/stalled leading status indicator, horizontally scrollable chips, and a compact `Show ›` button.
 
 - Aligned the `Servers:` bar above the composer (`ChatServersBar`) to the centered composer column (`columnWidth` with matching inner/outer horizontal padding), and tracked running sub-agents and background tasks (`ChatActivityStore`) in both sidebar project headers and chat rows (as well as Notch Island, restart readiness, and Antigravity worker idle checks) so Antigravity chats running background commands or sub-agents while the main turn is idle show active progress indicators.

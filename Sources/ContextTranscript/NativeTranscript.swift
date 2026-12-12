@@ -1360,8 +1360,10 @@ public struct NativeTranscript: NSViewRepresentable {
                 let count = activitySteps(actions).count
                 let summary = L10n.text("Действия \(first.speakerName) · \(count)", "\(first.speakerName) actions · \(count)")
                 groups[first.id] = actions
-                result.append(TranscriptItem(id: first.id, kind: "activity",
-                                             text: actions.map(activityKey).joined(separator: "\n"), phase: summary))
+                var row = TranscriptItem(id: first.id, kind: "activity",
+                                         text: actions.map(activityKey).joined(separator: "\n"), phase: summary)
+                row.agentName = first.agentName
+                result.append(row)
             }
             if !cardPlaced, let card { result.append(card) }
             segment.removeAll()
