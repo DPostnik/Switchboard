@@ -3342,9 +3342,7 @@ private struct ChatRunState: Equatable {
         let newChatModels = ordered.flatMap(\.1)
         // The phone's preselected model for a project's new chat: the project default, else the app's.
         func defaultModel(_ project: UUID) -> String {
-            guard let (lead, options) = ordered.first, traits(lead).contains(.catalogModels) else {
-                return ordered.first.flatMap { projectModelChoice($0.0, project: project).model } ?? state.model
-            }
+            guard let (lead, options) = ordered.first else { return state.model }
             let configured = resolvedDefaultModel(lead, project: project)
             return options.contains(where: { $0.id == configured }) ? configured : options.first?.id ?? state.model
         }
@@ -3481,7 +3479,7 @@ private struct ChatRunState: Equatable {
         let options = command.settings?.options
         // The command carries only a model ID; the Mac resolves its agent (the first registered one that offers the model).
         // Older phones without options mean the agent whose chats the phone configures.
-        let agent = options.map { option in agentIDs.first { remoteNewChatModels($0).contains { $0.id == option.model } } } ?? remoteSettingsAgent
+        let agent = options.map { option in agentIDs.first { remoteReady($0) && remoteNewChatModels($0).contains { $0.id == option.model } } } ?? remoteSettingsAgent
         guard let agent, remoteReady(agent), let client = client(agent) else { throw RemoteFailure.invalidCommand }
         let model: String, effort: String, route = newChatRoute(agent)
         if traits(agent).contains(.catalogModels), let options {
@@ -3495,7 +3493,9 @@ private struct ChatRunState: Equatable {
         let role = explicitRole ?? project.chatRole(roleCatalog)
         let explicitAddOns = try remoteAddOns(options, allowed: remoteAllowedAddOns(project: project))
         // Persist the stable app ID before sending. Native identity never comes from the phone.
-        let permissions = role.profile(for: project, addOns: explicitAddOns ?? Self.projectAddOns(project), sharedRoots: sharedRoots)
+        // Include staged remote attachment grants before session creation so `deliver` keeps the same worker scope.
+        let basePermissions = role.profile(for: project, addOns: explicitAddOns ?? Self.projectAddOns(project), sharedRoots: sharedRoots)
+        let permissions = RemoteAttachmentInbox.access(basePermissions, project: project.id, projectPath: project.path, chat: command.chat)
         if let support = agentState(agent).descriptor?.permissions, !support.unmet(permissions).isEmpty {
             throw RemoteFailure.invalidCommand
         }

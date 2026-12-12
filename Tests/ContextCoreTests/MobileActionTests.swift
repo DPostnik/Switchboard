@@ -289,3 +289,76 @@ import Testing
         }
     }
 }
+
+@Test @MainActor func remoteChatCreationWithStagedAttachmentKeepsSameCodexWorkerWithoutRolloutResume() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let executable = folder.appendingPathComponent("engine.py")
+    try Data(#"""
+    #!\#(fixturePython)
+    import json, os, pathlib, sys
+    root = pathlib.Path(os.environ['CODEX_HOME'])
+    calls = root / 'calls.jsonl'
+    for line in sys.stdin:
+        request = json.loads(line)
+        if 'method' not in request or 'id' not in request: continue
+        method = request['method']
+        params = request.get('params', {})
+        tid = params.get('threadId', '')
+        with calls.open('a') as log:
+            log.write(json.dumps({'method': method, 'pid': os.getpid(), 'threadId': tid}) + '\n')
+        if method == 'initialize':
+            result = {'userAgent': 'codex/0.158.0-alpha.2.1 fixture'}
+        elif method == 'thread/start':
+            result = {'thread': {'id': 'fresh-thread'}}
+        elif method == 'thread/resume':
+            if not (root / ('rollout-' + tid)).exists():
+                print(json.dumps({'id': request['id'], 'error': {'code': -32600, 'message': 'no rollout found for thread id ' + tid}}), flush=True)
+                continue
+            result = {'thread': {'id': tid}}
+        elif method == 'thread/unsubscribe':
+            result = {'status': 'unsubscribed'}
+        elif method == 'thread/loaded/list':
+            result = {'data': []}
+        elif method == 'turn/start':
+            (root / ('rollout-' + tid)).touch()
+            result = {'turn': {'id': 'remote-turn'}}
+        else:
+            result = {}
+        print(json.dumps({'id': request['id'], 'result': result}), flush=True)
+    """#.utf8).write(to: executable)
+    try installFixtureExecutable(at: executable)
+    let wire = CodexConnection()
+    let fixtureClient = CodexClient(transport: wire)
+    try await fixtureClient.start(executable: executable, home: folder)
+    let integration = CodexIntegration(client: fixtureClient)
+    let store = AppStore(file: folder.appendingPathComponent("state.sqlite"))
+    let model = DeskModel(connection: integration, store: store, summaryExecutable: executable, summaryHome: folder)
+    var project = Project(path: folder.path)
+    project.defaultChatAccessMode = .standard
+    model.state.projects = [project]; model.connected = true; model.authenticated = true
+    model.state.model = "fixture-model"
+    model.codexModels = [AgentModelInfo(id: "fixture-model", displayName: "Model A", defaultEffort: "medium")]
+    let command = RemoteCommand.newWebChat(owner: UUID().uuidString, device: UUID().uuidString,
+                                           project: project.id.uuidString, text: "Transcribe recording",
+                                           options: RemoteChatOptions(model: "fixture-model"))
+    let inbox = RemoteAttachmentInbox.folder(project: project.id, chat: command.chat)
+    try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: inbox) }
+    do {
+        #expect(try await model.executeRemote(command) == "submitted")
+        let calls = try String(contentsOf: folder.appendingPathComponent("calls.jsonl"), encoding: .utf8)
+            .split(separator: "\n")
+            .map { try JSONDecoder().decode(JSONValue.self, from: Data($0.utf8)) }
+        let starts = calls.filter { $0["method"].string == "thread/start" }
+        let resumes = calls.filter { $0["method"].string == "thread/resume" }
+        let turns = calls.filter { $0["method"].string == "turn/start" }
+        #expect(starts.count == 1 && resumes.isEmpty && turns.count == 1)
+        #expect(starts.first?["pid"].int == turns.first?["pid"].int)
+        await model.shutdown()
+    } catch {
+        await model.shutdown()
+        throw error
+    }
+}

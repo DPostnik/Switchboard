@@ -1648,6 +1648,12 @@ func geminiLiveHandshakeWithoutSignIn() async throws {
     #expect(!offered.isEmpty && offered.allSatisfy { $0.agent == RemoteModelOption.antigravityAgent })
     #expect(RemoteModelOption.agentTitle(RemoteModelOption.antigravityAgent) == "Antigravity")
 
+    // Default model follows the lead Antigravity agent instead of falling back to Codex's legacy `state.model`.
+    model.state.defaultConnection = AntigravityProfile.connection
+    model.state.model = "legacy-codex-model"
+    let defaultSnap = await model.remoteSnapshot(projects: [project.id.uuidString])
+    #expect(defaultSnap.projects.first?.settings?.options.model == offered.first?.id)
+
     // Reader role does not satisfy Antigravity's requirements -> rejected without creating a chat.
     let readerCmd = RemoteCommand.newChat(owner: UUID().uuidString, device: UUID().uuidString,
                                           project: project.id.uuidString, text: "hello",
@@ -1655,10 +1661,13 @@ func geminiLiveHandshakeWithoutSignIn() async throws {
     await #expect(throws: RemoteFailure.self) { _ = try await model.executeRemote(readerCmd) }
     #expect(!model.state.chats.contains { $0.id == readerCmd.chat })
 
-    // Developer role succeeds and publishes agent = "antigravity".
-    let devCmd = RemoteCommand.newChat(owner: UUID().uuidString, device: UUID().uuidString,
-                                       project: project.id.uuidString, text: "hello",
-                                       options: RemoteChatOptions(model: "fast", role: AgentRoleID.developer))
+    // Developer role succeeds with a staged remote attachment inbox and publishes agent = "antigravity".
+    let devCmd = RemoteCommand.newWebChat(owner: UUID().uuidString, device: UUID().uuidString,
+                                          project: project.id.uuidString, text: "hello",
+                                          options: RemoteChatOptions(model: "fast", role: AgentRoleID.developer))
+    let inbox = RemoteAttachmentInbox.folder(project: project.id, chat: devCmd.chat)
+    try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: inbox) }
     let outcome = try await model.executeRemote(devCmd)
     #expect(outcome == "submitted")
     let after = await model.remoteSnapshot(projects: [project.id.uuidString])

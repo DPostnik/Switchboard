@@ -61,7 +61,7 @@ enum RemoteAttachmentInbox {
         let fm = FileManager.default
         if fm.fileExists(atPath: URL(fileURLWithPath: projectPath).appendingPathComponent("scripts/transcript-job").path),
            let files = try? fm.contentsOfDirectory(at: receipts, includingPropertiesForKeys: nil) {
-            for file in files {
+            for file in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
                 guard let data = try? Data(contentsOf: file), let receipt = try? JSONDecoder().decode(Receipt.self, from: data),
                       receipt.digest.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil else { continue }
                 let job = journalRoot(projectPath).appendingPathComponent(receipt.digest)
