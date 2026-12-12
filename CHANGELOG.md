@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Updated shared Switchboard chat instructions (`AgentAutonomy.instructions`, RU/EN) so agents ask clarifying questions in plain chat text with numbered options and a recommended choice instead of interactive question cards or forms (`ask_question`, `AskUserQuestion`, `requestUserInput`).
+
 - Replaced the legacy moss-green bundle `AccentColor` (`#5C7A4F`) with light/dark cobalt-indigo palette variants (`#4358D6` light / `#5E6AD2` dark) for native macOS `NSMenu` highlights, focus rings, and text selection, and converted `DeskSelect` dropdowns to theme-reactive popovers (`DeskPopoverSurface`) so selected and hovered options dynamically follow Swiss Zinc, Nordic Mist, and Midnight Slate.
 
 - Completed full-app theme coverage across Swiss Zinc, Nordic Mist, and Midnight Slate: replaced macOS system-styled Settings `TabView`, grouped `Form` sections, and `GroupBox` containers with themed `DeskSettingsCard` / `DeskSettingsPage` chrome and window background sync (`DeskWindowBackground`); replaced unthemed native `Picker` dropdowns and segmented controls with themed `DeskSelect`, `DeskLabeledSelect`, and `DeskSegmentedControl` controls across Settings, Project Settings, Archive, Jobs, Account Limits, Handoff, Chrome Cookie Import, and Git PR sheets; unified sheets, popovers, and auxiliary windows (`ProjectVerificationWindow`, `TurnChangesWindow`, `ChatChangesWindow`, `TranscriptTableWindow`, `TranscriptTextWindow`) with live theme updates; and switched remaining AppKit text/drag/border colors (`MessageComposer`, `ComposerDictation`, `TranscriptMarkdown`, `NativeTranscript`, `ProjectHeader`, `ComposerAttachmentsBar`) to `DeskPalette` tokens.

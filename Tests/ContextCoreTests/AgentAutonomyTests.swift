@@ -77,3 +77,15 @@ import ClaudeAdapter
     #expect(ru.contains("общую очередь проверок") && ru.contains("разрешение публикации"))
     #expect(en.contains("shared verification queue") && en.contains("publication authorization"))
 }
+
+@Test func clarifyingQuestionsPreferPlainChatTextOverQuestionCards() {
+    let ru = AgentAutonomy.instructions(language: .russian)
+    let en = AgentAutonomy.instructions(language: .english)
+    for text in [ru, en] {
+        for tool in ["ask_question", "AskUserQuestion", "requestUserInput"] {
+            #expect(text.contains(tool), "\(tool)")
+        }
+    }
+    #expect(ru.contains("обычным текстом в чате") && ru.contains("пронумерованные варианты ответа"))
+    #expect(en.contains("plain text in the chat") && en.contains("numbered options"))
+}
