@@ -21,9 +21,12 @@ const roles = [
 const settings = (model = 'claude-opus', role = 'developer'): RemoteChatSettings => ({
   options: { model, access: 'standard', role }, projectAccess: 'standard', canEdit: true, projectRole: 'developer', roles,
 })
-const project = (id: string, name: string, search: boolean): RemoteProject => ({
-  id, name, canCreateChat: true, models, newChatModels: models, settings: settings(), canUseWeb: true, canSearchChats: search,
+const project = (id: string, name: string, search: boolean, attachmentVersion?: number): RemoteProject => ({
+  id, name, canCreateChat: true, models, newChatModels: models, settings: settings(), canUseWeb: true, canSearchChats: search, attachmentVersion,
 })
+
+// Small 64x40 PNG gradient placeholder so preview mode renders a real message image card.
+const sampleImageData = 'iVBORw0KGgoAAAANSUhEUgAAAEAAAAAoCAIAAADBrGu+AAAA20lEQVR4nNXCiUYDAACA4f9xkiTJJEmSmZmZmZmZmZmZmZmZSZIkSZKkB+hetaN73ff1Wj3H//kYCO6qMxjaU2covK/OcORAnZHooTqjsSN1xuLH6gQSLXXGkyfqTKRO1ZlMn6kzlWmrM53tqDOT66ozm++pEyycqxMqXqgTLl2qEylfqROtXKsTq96oE6/dqpOo99VJNu7USTXv1UnPPaiTmX9UJ7vwpE5u8Vmd/NKLOoXlV3WKK2/qlFbf1SmvfahTWf9Up7rxpU5t81ud+taPOo3tX3WaO3/q/++MW9N1mdf2AAAAAElFTkSuQmCC'
 
 const ago = (seconds: number) => new Date(Date.now() - seconds * 1000).toISOString()
 
@@ -75,11 +78,15 @@ The first one is already open in the browser.`
 const chats: RemoteChat[] = [
   {
     id: 'web:44444444-4444-4444-8444-444444444444', project: switchboard, title: 'Редизайн веб-клиента под нативное приложение', running: true, turn: 'turn-1',
-    runningSince: ago(95), activity: 'Reading Sources/ContextTranscript/DeskPalette.swift',
+    runningSince: ago(95), activity: 'Reading Sources/ContextTranscript/DeskPalette.swift', supportsPhotos: true,
     messages: [
       { id: 'm1', role: 'user', text: 'Приведи веб-отображение в порядок в соответствии с нативным macOS-приложением. Сайт открывают в основном с Windows.' },
-      { id: 'm2', role: 'assistant', text: 'Сначала изучу палитру `DeskPalette`, боковую панель и ленту сообщений, потом перенесу размеры и цвета в CSS.\n\nПлан:\n\n- цвета и шрифты из кода приложения;\n- светлая и тёмная темы;\n- режим предпросмотра на тестовых данных.' },
+      {
+        id: 'm2', role: 'assistant', text: 'Сначала изучу палитру `DeskPalette`, боковую панель и ленту сообщений, потом перенесу размеры и цвета в CSS.\n\nПлан:\n\n- цвета и шрифты из кода приложения;\n- светлая и тёмная темы;\n- режим предпросмотра на тестовых данных.',
+        images: [{ id: 'a'.repeat(64) + '.png', name: 'composer-preview.png', mimeType: 'image/png', data: sampleImageData }],
+      },
     ],
+    audioJobs: [{ id: 'job-preview-1', stage: 'request-started', path: 'notes/2026-12-12-voice-memo.m4a' }],
     approvals: [], settings: settings(), web: true, webMessages: 2, canQueue: true, canInterrupt: true,
   },
   {
@@ -149,7 +156,7 @@ const chats: RemoteChat[] = [
 
 export const previewDevice: RemoteDevice = {
   id: deviceID, owner: previewOwner, name: 'MacBook Pro', seen: ago(20), projects: [switchboard, wiki], revision: 1,
-  snapshot: { version: 1, projects: [project(switchboard, 'switchboard', true), project(wiki, 'super-wiki', false)], chats },
+  snapshot: { version: 1, projects: [project(switchboard, 'switchboard', true, 1), project(wiki, 'super-wiki', false)], chats },
 }
 
 export function previewState(): EngineState {

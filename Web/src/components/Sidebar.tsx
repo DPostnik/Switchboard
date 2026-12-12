@@ -10,6 +10,8 @@ import { pendingCreations } from './selectors'
 import { useNow } from './useNow'
 import type { View } from './Workspace'
 import { store, stored } from './storage'
+import type { ThemeController } from './theme'
+import { ThemePicker } from './ThemePicker'
 
 const connectionText: Record<Connection, StringKey> = {
   connecting: 'connConnecting', syncing: 'connSyncing', connected: 'connConnected', retrying: 'connRetrying',
@@ -26,6 +28,9 @@ interface Props {
   onChooseDevice: (id: string) => void
   onSignOut: () => void
   onToggleLanguage: () => void
+  theme: ThemeController
+  narrow: boolean
+  onCloseDrawer: () => void
   hidden: boolean
 }
 
@@ -41,7 +46,7 @@ function readExpansion(): Record<string, boolean> {
 }
 
 /** The Mac app's sidebar: title, the Mac, page rows, projects with their browser chats, and the bottom dock. */
-export function Sidebar({ state, device, selectedProject, onSelectProject, view, onView, onChooseDevice, onSignOut, onToggleLanguage, hidden }: Props) {
+export function Sidebar({ state, device, selectedProject, onSelectProject, view, onView, onChooseDevice, onSignOut, onToggleLanguage, theme, narrow, onCloseDrawer, hidden }: Props) {
   const now = useNow(60_000)
   const [expansion, setExpansion] = useState(readExpansion)
   const projects = device?.snapshot.projects ?? []
@@ -62,7 +67,14 @@ export function Sidebar({ state, device, selectedProject, onSelectProject, view,
 
   return (
     <aside className="sidebar" id="sidebar" aria-hidden={hidden || undefined} inert={hidden || undefined}>
-      <div className="sidebar-title">{s('appName')}</div>
+      <div className="sidebar-head">
+        <div className="sidebar-title">{s('appName')}</div>
+        {narrow && (
+          <button type="button" className="icon-button" onClick={onCloseDrawer} aria-label={s('closeSidebar')} title={s('closeSidebar')}>
+            <Icon name="close" size={16} />
+          </button>
+        )}
+      </div>
       {device && <MacCard state={state} device={device} onChooseDevice={onChooseDevice} />}
       <nav className="sidebar-pages">
         <button type="button" className={'nav-row' + (view.kind === 'new' ? ' selected' : '')} disabled={!canCreate}
@@ -94,6 +106,7 @@ export function Sidebar({ state, device, selectedProject, onSelectProject, view,
         })}
       </div>
       <div className="sidebar-dock">
+        <ThemePicker theme={theme} variant="dock" />
         <button type="button" className="dock-button" onClick={onToggleLanguage} title={s('languageToggleHint')} aria-label={s('languageToggleHint')}>
           <Icon name="globe" />
           <span>{s('languageToggle')}</span>

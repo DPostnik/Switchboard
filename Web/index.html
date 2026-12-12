@@ -2,11 +2,27 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#fcfcfd" />
     <meta name="referrer" content="no-referrer" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <title>Switchboard</title>
+    <script>
+      (function () {
+        try {
+          var pref = localStorage.getItem('switchboard.theme') || 'system';
+          var dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var theme = pref === 'swiss-zinc' || pref === 'nordic-mist' || pref === 'midnight-slate'
+            ? pref
+            : (pref === 'dark' ? 'midnight-slate' : pref === 'light' ? 'swiss-zinc' : (dark ? 'midnight-slate' : 'swiss-zinc'));
+          document.documentElement.dataset.theme = theme;
+          document.documentElement.style.colorScheme = theme === 'midnight-slate' ? 'dark' : 'light';
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.content = theme === 'midnight-slate' ? '#0d0f14' : theme === 'nordic-mist' ? '#fcfdff' : '#fcfcfd';
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

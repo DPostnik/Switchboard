@@ -188,7 +188,17 @@ function OpenChat({ engine, state, device, chat, onOpen }: { engine: EngineLike;
                 onImageLoad={() => { const element = scroller.current; if (element && atBottom.current) element.scrollTop = element.scrollHeight }}
                 author={message.role !== 'user' && (index === 0 || messages[index - 1].role === 'user') ? author : null} />
             ))}
-            {chat.audioJobs?.map(job => <p key={job.id} className="transcript-note">{jobStage(job.stage)} · {job.path ?? job.id.slice(0, 12)}</p>)}
+            {chat.audioJobs && chat.audioJobs.length > 0 && (
+              <div className="job-list">
+                {chat.audioJobs.map((job) => (
+                  <div key={job.id} className="job-pill" role="status">
+                    <Icon name="audio" size={14} className="job-pill-icon" />
+                    <span className="job-pill-stage">{jobStage(job.stage)}</span>
+                    <span className="job-pill-path ellipsis" title={job.path ?? job.id}>{job.path ?? job.id.slice(0, 12)}</span>
+                  </div>
+                ))}
+              </div>
+            )}
             {restoreErrors.map((error, index) => <p key={index} className="transcript-note error">{error}</p>)}
             {chat.running && <WorkingRow chat={chat} />}
           </div>

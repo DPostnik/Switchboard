@@ -2,8 +2,10 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { useState, type FormEvent } from 'react'
 import { s } from '../i18n/strings'
 import { LanguageToggle } from './LanguageToggle'
+import type { ThemeController } from './theme'
+import { ThemePicker } from './ThemePicker'
 
-export function SignIn({ client, onToggleLanguage }: { client: SupabaseClient; onToggleLanguage: () => void }) {
+export function SignIn({ client, theme, onToggleLanguage }: { client: SupabaseClient; theme: ThemeController; onToggleLanguage: () => void }) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
@@ -31,7 +33,10 @@ export function SignIn({ client, onToggleLanguage }: { client: SupabaseClient; o
       <form className="card narrow sign-in" onSubmit={submit}>
         <div className="card-top">
           <h1>{s('signInTitle')}</h1>
-          <LanguageToggle onToggle={onToggleLanguage} />
+          <div className="card-controls">
+            <ThemePicker theme={theme} variant="card" />
+            <LanguageToggle onToggle={onToggleLanguage} />
+          </div>
         </div>
         <p className="card-lead">{s('signInLead')}</p>
         <label className="field">

@@ -11,6 +11,7 @@ import { NewChatForm } from './NewChatForm'
 import { SearchForm } from './SearchForm'
 import { Sidebar } from './Sidebar'
 import { store, stored } from './storage'
+import type { ThemeController } from './theme'
 import { ShellContext, Toolbar } from './Toolbar'
 import { formatRelative } from './format'
 import { useMediaQuery } from './useMediaQuery'
@@ -46,11 +47,12 @@ interface Props {
   client: SupabaseClient
   owner: string
   lang: Language
+  theme: ThemeController
   onToggleLanguage: () => void
 }
 
 /** The signed-in workspace: one sync engine for the tab. */
-export function Workspace({ client, owner, lang, onToggleLanguage }: Props) {
+export function Workspace({ client, owner, lang, theme, onToggleLanguage }: Props) {
   const engine = useMemo(() => new Engine(client, owner), [client, owner])
   useEffect(() => {
     engine.start()
@@ -63,7 +65,7 @@ export function Workspace({ client, owner, lang, onToggleLanguage }: Props) {
     // which share the owner account.
     await client.auth.signOut({ scope: 'local' })
   }
-  return <WorkspaceShell engine={engine} lang={lang} onToggleLanguage={onToggleLanguage} onSignOut={signOut} />
+  return <WorkspaceShell engine={engine} lang={lang} theme={theme} onToggleLanguage={onToggleLanguage} onSignOut={signOut} />
 }
 
 /** Narrow windows show the sidebar as a drawer over the content. */
@@ -72,12 +74,13 @@ const narrowQuery = '(max-width: 900px)'
 interface ShellProps {
   engine: EngineLike
   lang: Language
+  theme: ThemeController
   onToggleLanguage: () => void
   onSignOut: () => void
 }
 
 /** Sidebar and content, as in the Mac app's main window. */
-export function WorkspaceShell({ engine, lang, onToggleLanguage, onSignOut }: ShellProps) {
+export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOut }: ShellProps) {
   const state = useSyncExternalStore(engine.subscribe, engine.getState)
   const narrow = useMediaQuery(narrowQuery)
   const [sidebarHidden, setSidebarHidden] = useState(() => stored('switchboard.sidebar') === 'hidden')
@@ -171,7 +174,7 @@ export function WorkspaceShell({ engine, lang, onToggleLanguage, onSignOut }: Sh
     <ShellContext.Provider value={shell}>
       <div className={className} data-lang={lang}>
         <Sidebar state={state} device={device} selectedProject={view.kind === 'new' ? draftProject?.id ?? '' : selectedProject} onSelectProject={selectSidebarProject} view={view} onView={setView}
-          onChooseDevice={chooseDevice} onSignOut={onSignOut} onToggleLanguage={onToggleLanguage} hidden={!sidebarVisible} />
+          onChooseDevice={chooseDevice} onSignOut={onSignOut} onToggleLanguage={onToggleLanguage} theme={theme} narrow={narrow} onCloseDrawer={() => setDrawerOpen(false)} hidden={!sidebarVisible} />
         {narrow && drawerOpen && <div className="scrim" onClick={() => setDrawerOpen(false)} aria-hidden="true" />}
         <main className="main">
           {reach === 'server' ? (

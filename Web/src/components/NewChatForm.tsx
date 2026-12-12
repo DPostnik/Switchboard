@@ -6,8 +6,7 @@ import { creationKey } from '../protocol/receipts'
 import { agentTitle, newChatModels, newChatRoles } from '../protocol/snapshot'
 import type { RemoteDevice, RemoteProject } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
-import { OriginalAttachment, useOriginalAttachment } from './OriginalAttachment'
-import { usePhotoAttachments } from './usePhotoAttachments'
+import { AttachmentBar } from './AttachmentBar'
 import { useAutosize } from './Composer'
 import { DeliveryNotice } from './Dock'
 import { EmptyState } from './EmptyState'
@@ -15,6 +14,7 @@ import type { EngineLike } from './engineLike'
 import { Icon, type IconName } from './Icon'
 import { submitOnEnter } from './keys'
 import { Toolbar } from './Toolbar'
+import { useAttachments } from './useAttachments'
 
 interface Props {
   engine: EngineLike
@@ -41,24 +41,27 @@ export function NewChatForm({ engine, state, device, projects, project, onSelect
   const role = roles.some((value) => value.id === roleChoice) ? roleChoice : defaultRole ?? ''
   const key = project ? creationKey(device.id, project.id) : ''
   const blocked = key ? engine.isBlocked(key) : true
-  const original = useOriginalAttachment(key)
-  const { photos, setPhotos, loadingPhotos, photoError, draggingPhotos, picker, addPhotos, onPaste, clearSent } =
-    usePhotoAttachments(key, Boolean(project && model), () => !key || engine.isBlocked(key))
-  const hasContent = text.trim() !== '' || photos.length > 0 || Boolean(original.file)
+  const canOriginal = Boolean(project && model && project.attachmentVersion === 1)
+  const attachments = useAttachments(
+    key,
+    { canPhotos: Boolean(project && model), canOriginal },
+    () => !key || engine.isBlocked(key),
+  )
+  const hasContent = text.trim() !== '' || attachments.hasAttachments
   const tooLong = utf8Length(text) > limits.textBytes
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    if (!project || !model || !hasContent || blocked || loadingPhotos || tooLong) return
-    const sentPhotos = photos
+    if (!project || !model || !hasContent || blocked || attachments.loading || tooLong) return
+    const sentPhotos = attachments.photos
+    const sentOriginal = attachments.original
     const command = await engine.perform((owner) => {
       const value = commands.create({ owner, device: device.id, project: project.id }, text, { model, role: role || null })
       if (sentPhotos.length) value.photos = sentPhotos
       return value
-    }, project.attachmentVersion === 1 ? original.upload : undefined)
+    }, attachments.upload)
     if (command) {
-      original.choose(null)
-      clearSent(sentPhotos)
+      attachments.clearSent(sentPhotos, sentOriginal)
       setText('')
       onOpen(command.chat)
     }
@@ -72,41 +75,102 @@ export function NewChatForm({ engine, state, device, projects, project, onSelect
     )
   }
   const sending = state.inFlight.has(key)
+  const attachLabel = attachments.loading
+    ? s('preparingPhotos')
+    : canOriginal ? s('attachFiles') : s('attachPhotos')
+
   return (
     <FormPage title={s('newChatTitle')} subtitle={project?.name} onCancel={onCancel}>
-      <EmptyState icon="bubbles" title={s('newChatHeadline')}
-        text={project ? t(`Первое сообщение создаст новый чат в папке «${project.name}»`, `Your first message will create a new chat in “${project.name}”`) : undefined} />
-      <form className={'dock' + (draggingPhotos ? ' dragging-photos' : '')} onSubmit={submit} onKeyDown={cancelOnEscape(onCancel)}>
-        {draggingPhotos && <div className="photo-drop-hint" role="status">{s('dropPhotos')}</div>}
-        {photoError && <div role="alert" className="composer-note bad">{s(photoError)}</div>}
-        {project?.attachmentVersion === 1 && <OriginalAttachment value={original} disabled={blocked} />}
-        {photos.length > 0 && <div className="photo-strip">{photos.map(photo => <button type="button" key={photo.id} disabled={blocked || loadingPhotos} aria-label={s('removePhoto')} onClick={() => setPhotos(photos.filter(p => p.id !== photo.id))}><img src={'data:image/jpeg;base64,' + photo.data} alt={s('attachedPhoto')} /></button>)}</div>}
+      <EmptyState
+        icon="bubbles"
+        title={s('newChatHeadline')}
+        text={project ? t(`Первое сообщение создаст новый чат в папке «${project.name}»`, `Your first message will create a new chat in “${project.name}”`) : undefined}
+      />
+      <form className="dock" onSubmit={submit} onKeyDown={cancelOnEscape(onCancel)}>
+        {attachments.error && (
+          <div role="alert" className="composer-status bad">
+            <span className="ellipsis">{s(attachments.error)}</span>
+            <button type="button" className="icon-button small" onClick={attachments.clearError} aria-label={s('dismiss')} title={s('dismiss')}>
+              <Icon name="close" size={12} />
+            </button>
+          </div>
+        )}
         {models.length === 0 && <div className="composer-note bad">{s('noModels')}</div>}
         {tooLong && <div className="composer-note bad" role="alert">{s('textTooLong')}</div>}
         {key && <DeliveryNotice engine={engine} state={state} keyValue={key} />}
         {blocked && key && state.receipts.blocking(key) && <div className="composer-note">{s('creationPending')}</div>}
-        <div className="composer">
-          <textarea ref={field} className="composer-input" rows={1} value={text} placeholder={s('firstMessagePlaceholder')} aria-label={s('firstMessage')}
-            onPaste={onPaste} onChange={(event) => setText(event.target.value)} onKeyDown={submitOnEnter} autoFocus />
+        <div className={'composer' + (attachments.dragging ? ' dragging' : '')}>
+          {attachments.dragging && (
+            <div className="drop-overlay" role="status">
+              <Icon name="paperclip" size={18} />
+              <span>{s(canOriginal ? 'dropFiles' : 'dropPhotos')}</span>
+            </div>
+          )}
+          <AttachmentBar attachments={attachments} disabled={blocked} />
+          <textarea
+            ref={field}
+            className="composer-input"
+            rows={1}
+            value={text}
+            placeholder={s('firstMessagePlaceholder')}
+            aria-label={s('firstMessage')}
+            onPaste={attachments.onPaste}
+            onChange={(event) => setText(event.target.value)}
+            onKeyDown={submitOnEnter}
+            autoFocus
+          />
           <div className="composer-bar">
-            <input ref={picker} type="file" accept="image/*" multiple hidden onChange={event => { void addPhotos(Array.from(event.target.files ?? [])); event.target.value = '' }} />
-            <button type="button" className="chip-button" disabled={blocked || loadingPhotos || photos.length >= 4 || !model} onClick={() => picker.current?.click()}>{s(loadingPhotos ? 'preparingPhotos' : 'attachPhotos')}</button>
-            <ChipSelect icon="folder" label={s('project')} value={project?.id ?? ''} onChange={(value) => { onSelectProject(value); setModel(''); setRole('') }}>
-              {projects.map((value) => <option key={value.id} value={value.id}>{value.name}</option>)}
-            </ChipSelect>
-            {roles.length > 0 && (
-              <ChipSelect icon="lock" label={s('role')} value={role} onChange={setRole}>
-                {roles.map((value) => <option key={value.id} value={value.id}>{value.name}</option>)}
-              </ChipSelect>
+            {attachments.enabled && (
+              <>
+                <input
+                  ref={attachments.picker}
+                  type="file"
+                  accept={attachments.accept}
+                  multiple
+                  hidden
+                  onChange={(event) => {
+                    void attachments.addFiles(Array.from(event.target.files ?? []))
+                    event.target.value = ''
+                  }}
+                />
+                <button
+                  type="button"
+                  className="attach-button"
+                  disabled={blocked || attachments.loading || !attachments.canPickMore || !model}
+                  onClick={() => attachments.picker.current?.click()}
+                  aria-label={attachLabel}
+                  title={attachLabel}
+                >
+                  {attachments.loading ? <span className="spinner small" aria-hidden="true" /> : <Icon name="paperclip" size={16} />}
+                </button>
+              </>
             )}
-            <ChipSelect icon="sparkle" label={s('model')} value={model} onChange={setModel} disabled={models.length === 0}>
-              {models.map((value) => <option key={value.id} value={value.id}>{value.name} · {agentTitle(value)}</option>)}
-            </ChipSelect>
+            <div className="composer-chips">
+              <ChipSelect icon="folder" label={s('project')} value={project?.id ?? ''} onChange={(value) => { onSelectProject(value); setModel(''); setRole('') }}>
+                {projects.map((value) => <option key={value.id} value={value.id}>{value.name}</option>)}
+              </ChipSelect>
+              {roles.length > 0 && (
+                <ChipSelect icon="lock" label={s('role')} value={role} onChange={setRole}>
+                  {roles.map((value) => <option key={value.id} value={value.id}>{value.name}</option>)}
+                </ChipSelect>
+              )}
+              <ChipSelect icon="sparkle" label={s('model')} value={model} onChange={setModel} disabled={models.length === 0}>
+                {models.map((value) => <option key={value.id} value={value.id}>{value.name} · {agentTitle(value)}</option>)}
+              </ChipSelect>
+            </div>
             <span className="composer-spacer" />
-            <button type="submit" className="round-button" disabled={!model || !hasContent || blocked || loadingPhotos || tooLong}
-              aria-label={s('startChat')} title={s('startChat')} aria-busy={sending || undefined}>
-              <Icon name="arrowUp" size={15} />
-            </button>
+            <div className="composer-actions">
+              <button
+                type="submit"
+                className="round-button"
+                disabled={!model || !hasContent || blocked || attachments.loading || tooLong}
+                aria-label={s('startChat')}
+                title={s('startChat')}
+                aria-busy={sending || undefined}
+              >
+                <Icon name="arrowUp" size={15} />
+              </button>
+            </div>
           </div>
         </div>
       </form>

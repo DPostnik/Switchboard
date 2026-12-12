@@ -1,5 +1,6 @@
 // Dev-only stand-in for the sync engine: commands change the sample data in memory and never leave the page.
 import type { EngineLike } from '../components/engineLike'
+import type { AttachmentUpload } from '../protocol/attachment'
 import { validateCommand } from '../protocol/commands'
 import { receiptKey } from '../protocol/receipts'
 import type { RemoteChat, RemoteCommand, RemoteDevice } from '../protocol/types'
@@ -53,10 +54,11 @@ export class PreviewEngine implements EngineLike {
     return this.state.inFlight.has(key) || this.state.receipts.blocking(key) !== undefined
   }
 
-  async perform(make: (owner: string) => RemoteCommand): Promise<RemoteCommand | null> {
+  async perform(make: (owner: string) => RemoteCommand, upload?: AttachmentUpload): Promise<RemoteCommand | null> {
     const command = make(this.owner)
     const key = receiptKey(command)
     if (this.isBlocked(key)) return null
+    if (upload) command.attachment_ids = [crypto.randomUUID()]
     try {
       validateCommand(command)
     } catch {
@@ -64,13 +66,25 @@ export class PreviewEngine implements EngineLike {
       return null
     }
     this.set({ inFlight: new Set([...this.state.inFlight, key]) })
-    await new Promise((resolve) => setTimeout(resolve, 350))
+    if (upload) {
+      for (const fraction of [0.25, 0.6, 1]) {
+        upload.progress(fraction)
+        await new Promise((resolve) => setTimeout(resolve, 180))
+      }
+    } else {
+      await new Promise((resolve) => setTimeout(resolve, 350))
+    }
     const inFlight = new Set(this.state.inFlight)
     inFlight.delete(key)
     this.set({ inFlight, commands: [command, ...this.state.commands], own: new Set([...this.state.own, command.id]) })
     setTimeout(() => this.setStatus(command.id, 'claimed'), 700)
     setTimeout(() => this.apply(command), 1400)
     return command
+  }
+
+  async downloadOriginal(): Promise<Blob> {
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    return new Blob(['preview-original'], { type: 'image/png' })
   }
 
   /** What the Mac would do with the command, simulated on the sample data. */

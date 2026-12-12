@@ -1,24 +1,24 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
-import { OriginalAttachment, useOriginalAttachment } from './OriginalAttachment'
-import { usePhotoAttachments } from './usePhotoAttachments'
 import { s } from '../i18n/strings'
 import { commands, limits, utf8Length } from '../protocol/commands'
 import { chatKey } from '../protocol/receipts'
 import { findProject } from '../protocol/snapshot'
 import type { RemoteChat, RemoteCommand, RemoteDevice } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
+import { AttachmentBar } from './AttachmentBar'
 import type { EngineLike } from './engineLike'
 import { commandStatusText, statusTone } from './format'
 import { Icon } from './Icon'
 import { latestOwnCommand } from './selectors'
+import { useAttachments } from './useAttachments'
 
 /** Drafts survive switching chats within the tab. */
 const drafts = new Map<string, string>()
 
 type Action = 'send' | 'queue' | 'interrupt'
 
-/** Grows a text field with its content up to the Mac composer's cap. */
-export function useAutosize(field: RefObject<HTMLTextAreaElement | null>, value: string, max = 220): void {
+/** Grows a text field with its content up to the Mac composer's T3 Code cap (208 px). */
+export function useAutosize(field: RefObject<HTMLTextAreaElement | null>, value: string, max = 208): void {
   useLayoutEffect(() => {
     const element = field.current
     if (!element) return
@@ -37,55 +37,61 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
   }
   const capable = findProject(device, chat.project)?.attachmentVersion === 1
   const [delivery, setDelivery] = useState<string | null>(null)
+  const [dismissedDelivery, setDismissedDelivery] = useState<string | null>(null)
   useEffect(() => {
     let active = true
     setDelivery(null)
+    setDismissedDelivery(null)
     if (!capable || !engine.latestUpload) return
-    const refresh = () => { void engine.latestUpload!(device.id, chat.id).then(result => { if (active) setDelivery(result) }, () => {}) }
+    const refresh = () => { void engine.latestUpload!(device.id, chat.id).then((result) => { if (active) setDelivery(result) }, () => {}) }
     refresh()
     const timer = setInterval(refresh, 10000)
     return () => { active = false; clearInterval(timer) }
   }, [capable, chat.id, device.id, engine])
-  const original = useOriginalAttachment(key)
-  const { photos, setPhotos, loadingPhotos, photoError, draggingPhotos, picker, addPhotos, onPaste, clearSent } =
-    usePhotoAttachments(key, chat.supportsPhotos === true && !chat.readOnly, () => engine.isBlocked(key))
+
+  const attachments = useAttachments(
+    key,
+    { canPhotos: chat.supportsPhotos === true && !chat.readOnly, canOriginal: capable && !chat.readOnly },
+    () => engine.isBlocked(key),
+  )
+
   const input = useRef<HTMLTextAreaElement>(null)
   useEffect(() => {
     input.current?.focus()
   }, [key])
   useAutosize(input, draft)
 
-
   if (chat.readOnly) return <div className="banner neutral"><Icon name="lock" /><span>{s('readOnly')}</span></div>
 
   const blocked = engine.isBlocked(key)
   const sending = state.inFlight.has(key)
-  const hasText = draft.trim() !== '' || photos.length > 0 || Boolean(original.file)
+  const hasContent = draft.trim() !== '' || attachments.hasAttachments
   const tooLong = utf8Length(draft) > limits.textBytes
   const canQueue = chat.running && chat.canQueue === true
   const canInterrupt = chat.running && chat.canInterrupt === true && Boolean(chat.turn)
   const primary: Action | null = !chat.running ? 'send' : canQueue ? 'queue' : canInterrupt ? 'interrupt' : null
   // One round control, as on the Mac: stop while a response runs and nothing can be sent, otherwise send or queue.
-  const stops = chat.running && (!hasText || !primary)
+  const stops = chat.running && (!hasContent || !primary)
   const base = { owner: engine.owner, device: device.id, project: chat.project }
 
   const submit = async (action: Action) => {
     const text = draft
-    if (blocked || loadingPhotos || !hasText || tooLong) return
-    const sentPhotos = photos
+    if (blocked || attachments.loading || !hasContent || tooLong) return
+    const sentPhotos = attachments.photos
+    const sentOriginal = attachments.original
     const command = await engine.perform(() => {
       const build = () => {
-      switch (action) {
-        case 'queue': return commands.queue(base, chat.id, text)
-        case 'interrupt': return commands.interrupt(base, chat.id, chat.turn ?? '', text)
-        default: return commands.send(base, chat.id, text, chat.turn)
-      }
+        switch (action) {
+          case 'queue': return commands.queue(base, chat.id, text)
+          case 'interrupt': return commands.interrupt(base, chat.id, chat.turn ?? '', text)
+          default: return commands.send(base, chat.id, text, chat.turn)
+        }
       }
       const value = build()
       if (sentPhotos.length) value.photos = sentPhotos
       return value
-    }, capable ? original.upload : undefined)
-    if (command) { clearSent(sentPhotos); original.choose(null) }
+    }, attachments.upload)
+    if (command) attachments.clearSent(sentPhotos, sentOriginal)
     // The draft clears only after the queue holds the command, and only if unchanged meanwhile.
     if (command && (drafts.get(key) ?? '') === text) setDraft('')
   }
@@ -99,44 +105,107 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
 
   const hint = primary === 'queue' ? s('queueHint') : primary === 'interrupt' ? s('interruptHint') : s('sendHint')
   const sendLabel = primary === 'queue' ? s('queue') : primary === 'interrupt' ? s('interruptAndSend') : s('send')
+  const attachLabel = attachments.loading
+    ? s('preparingPhotos')
+    : attachments.canOriginal ? s('attachFiles') : s('attachPhotos')
+  const showDelivery = capable && delivery && ['ready', 'expired', 'failed'].includes(delivery) && dismissedDelivery !== delivery
+
   return (
-    <div className={"composer-area" + (draggingPhotos ? " dragging-photos" : "")}>
-      {draggingPhotos && <div className="photo-drop-hint" role="status">{s('dropPhotos')}</div>}
-      {findProject(device, chat.project)?.attachmentVersion === 1 && <OriginalAttachment value={original} disabled={blocked} />}
-      {capable && delivery && ['ready','expired','failed'].includes(delivery) && <p role="status">{s(delivery === 'ready' ? 'uploadStored' : delivery === 'expired' ? 'uploadExpired' : 'uploadFailed')}</p>}
+    <div className="composer-area">
+      {showDelivery && (
+        <div className={'composer-status ' + (delivery === 'ready' ? 'ok' : 'bad')} role="status">
+          <span className="ellipsis">{s(delivery === 'ready' ? 'uploadStored' : delivery === 'expired' ? 'uploadExpired' : 'uploadFailed')}</span>
+          <button type="button" className="icon-button small" onClick={() => setDismissedDelivery(delivery)} aria-label={s('dismiss')} title={s('dismiss')}>
+            <Icon name="close" size={12} />
+          </button>
+        </div>
+      )}
       <CommandLine state={state} device={device} chat={chat} />
-      {chat.running && !primary && hasText && <div className="composer-note">{s('busyNoQueue')}</div>}
+      {chat.running && !primary && hasContent && <div className="composer-note">{s('busyNoQueue')}</div>}
       {tooLong && <div className="composer-note bad" role="alert">{s('textTooLong')}</div>}
-      {photoError && <div role="alert" className="composer-note bad">{s(photoError)}</div>}
-      {photos.length > 0 && <div className="photo-strip">{photos.map(photo => <button type="button" key={photo.id} disabled={blocked || loadingPhotos} aria-label={s('removePhoto')} onClick={() => setPhotos(photos.filter(p => p.id !== photo.id))}><img src={'data:image/jpeg;base64,' + photo.data} alt={s('attachedPhoto')} /></button>)}</div>}
-      <div className="composer">
-        <textarea ref={input} className="composer-input" value={draft} rows={1}
+      {attachments.error && (
+        <div role="alert" className="composer-status bad">
+          <span className="ellipsis">{s(attachments.error)}</span>
+          <button type="button" className="icon-button small" onClick={attachments.clearError} aria-label={s('dismiss')} title={s('dismiss')}>
+            <Icon name="close" size={12} />
+          </button>
+        </div>
+      )}
+      <div className={'composer' + (attachments.dragging ? ' dragging' : '')}>
+        {attachments.dragging && (
+          <div className="drop-overlay" role="status">
+            <Icon name="paperclip" size={18} />
+            <span>{s(attachments.canOriginal ? 'dropFiles' : 'dropPhotos')}</span>
+          </div>
+        )}
+        <AttachmentBar attachments={attachments} disabled={blocked} />
+        <textarea
+          ref={input}
+          className="composer-input"
+          value={draft}
+          rows={1}
           placeholder={chat.running && primary ? s('queuePlaceholder') : s('messagePlaceholder')}
-          onPaste={onPaste}
-          onChange={(event) => setDraft(event.target.value)} onKeyDown={onKeyDown} disabled={blocked} aria-label={s('message')} />
+          onPaste={attachments.onPaste}
+          onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={onKeyDown}
+          disabled={blocked}
+          aria-label={s('message')}
+        />
         <div className="composer-bar">
-          {chat.supportsPhotos === true && <>
-            <input ref={picker} type="file" accept="image/*" multiple hidden onChange={event => { void addPhotos(Array.from(event.target.files ?? [])); event.target.value = '' }} />
-            <button type="button" className="chip-button" disabled={blocked || loadingPhotos || photos.length >= 4} onClick={() => picker.current?.click()}>{s(loadingPhotos ? 'preparingPhotos' : 'attachPhotos')}</button>
-          </>}
-          <ChatChips device={device} chat={chat} />
+          {attachments.enabled && (
+            <>
+              <input
+                ref={attachments.picker}
+                type="file"
+                accept={attachments.accept}
+                multiple
+                hidden
+                onChange={(event) => {
+                  void attachments.addFiles(Array.from(event.target.files ?? []))
+                  event.target.value = ''
+                }}
+              />
+              <button
+                type="button"
+                className="attach-button"
+                disabled={blocked || attachments.loading || !attachments.canPickMore}
+                onClick={() => attachments.picker.current?.click()}
+                aria-label={attachLabel}
+                title={attachLabel}
+              >
+                {attachments.loading ? <span className="spinner small" aria-hidden="true" /> : <Icon name="paperclip" size={16} />}
+              </button>
+            </>
+          )}
+          <div className="composer-chips">
+            <ChatChips device={device} chat={chat} />
+          </div>
           <span className="composer-spacer" />
-          {canInterrupt && canQueue && hasText && (
-            <button type="button" className="chip-button" onClick={() => void submit('interrupt')} disabled={blocked || loadingPhotos || tooLong}>
-              <Icon name="interrupt" size={13} />
-              <span>{s('interruptAndSend')}</span>
-            </button>
-          )}
-          {stops ? (
-            <button type="button" className="round-button" onClick={stop} disabled={blocked} aria-label={s('stopResponse')} title={s('stopResponse')}>
-              <Icon name="stop" size={11} />
-            </button>
-          ) : (
-            <button type="button" className="round-button" onClick={() => primary && void submit(primary)} disabled={blocked || loadingPhotos || !hasText || tooLong || !primary}
-              aria-label={sendLabel} title={hint} aria-busy={sending || undefined}>
-              <Icon name="arrowUp" size={15} />
-            </button>
-          )}
+          <div className="composer-actions">
+            {canInterrupt && canQueue && hasContent && (
+              <button type="button" className="chip-button" onClick={() => void submit('interrupt')} disabled={blocked || attachments.loading || tooLong}>
+                <Icon name="interrupt" size={13} />
+                <span className="chip-label-desktop">{s('interruptAndSend')}</span>
+              </button>
+            )}
+            {stops ? (
+              <button type="button" className="round-button stop-button" onClick={stop} disabled={blocked} aria-label={s('stopResponse')} title={s('stopResponse')}>
+                <Icon name="stop" size={11} />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="round-button"
+                onClick={() => primary && void submit(primary)}
+                disabled={blocked || attachments.loading || !hasContent || tooLong || !primary}
+                aria-label={sendLabel}
+                title={hint}
+                aria-busy={sending || undefined}
+              >
+                <Icon name="arrowUp" size={15} />
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>
