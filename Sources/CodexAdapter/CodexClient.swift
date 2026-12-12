@@ -455,19 +455,29 @@ public actor CodexClient {
         ]))
     }
     public func setArchived(_ archived: Bool, session: AgentSessionReference) async throws {
-        _ = try await transport.request(archived ? "thread/archive" : "thread/unarchive",
-                                       params: .object(["threadId": .string(try nativeID(session))]))
+        let id = try nativeID(session)
+        do {
+            _ = try await transport.request(archived ? "thread/archive" : "thread/unarchive",
+                                            params: .object(["threadId": .string(id)]))
+        } catch let failure as ClientFailure where Self.isMissingRollout(failure, threadID: id, archived: archived) {
+            // Codex confirms there is no persisted rollout for this thread (including an unused new or web chat).
+            // Match only this thread's exact response; transport failures and other errors still fail closed.
+        }
         if archived { sessionGuidance[session] = nil }
     }
     public func delete(_ session: AgentSessionReference) async throws {
         let id = try nativeID(session)
         do {
             _ = try await transport.request("thread/delete", params: .object(["threadId": .string(id)]))
-        } catch let failure as ClientFailure where failure.message == "no rollout found for thread id \(id)" {
+        } catch let failure as ClientFailure where Self.isMissingRollout(failure, threadID: id, archived: true) {
             // Codex confirms there is no persisted thread to delete (including an unused new chat).
             // Match only this thread's exact response; transport failures and other errors still fail closed.
         }
         sessionGuidance[session] = nil
+    }
+    private static func isMissingRollout(_ failure: ClientFailure, threadID: String, archived: Bool) -> Bool {
+        if failure.message == "no rollout found for thread id \(threadID)" { return true }
+        return !archived && failure.message == "no archived rollout found for thread id \(threadID)"
     }
     public func history(_ session: AgentSessionReference) async throws -> [CodexHistoryTurn] {
         let turns = try await read(session)["turns"].array

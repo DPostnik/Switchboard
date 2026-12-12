@@ -13,7 +13,7 @@ enum RestartFailure: LocalizedError {
 /// Only IDs travel: agent session IDs from a CLI request, or the Switchboard chat ID the app gave the chat directory
 /// server (`request_app_restart`). The app maps them to its own chats and never accepts text from the request.
 struct RestartContinuation: Codable, Equatable {
-    static let claudeSessionKey = "claudeSession", codexThreadKey = "codexThread"
+    static let claudeSessionKey = "claudeSession", codexThreadKey = "codexThread", antigravityConversationKey = "antigravityConversation"
     /// A Switchboard chat ID; sent by the app-owned `request_app_restart` tool (ChatDirectoryRuntime/server.py).
     static let chatKey = "chat"
     static let maximumAge: TimeInterval = 600

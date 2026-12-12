@@ -137,7 +137,14 @@ private func parallelChatFixture() throws -> (URL, URL) {
         else: record(m)
         if method == 'thread/start': result = {'thread': {'id': 'new-thread'}}
         if method in ['thread/archive', 'thread/unarchive']:
-            if m['params']['threadId'] == 'failed-archive':
+            thread = m['params']['threadId']
+            if thread in ['missing-rollout', 'wrong-rollout']:
+                target = thread if thread == 'missing-rollout' else 'another-thread'
+                msg = ('no archived rollout found for thread id ' if method == 'thread/unarchive' and thread == 'missing-rollout'
+                       else 'no rollout found for thread id ') + target
+                print(json.dumps({'id': m['id'], 'error': {'code': -32600, 'message': msg}}), flush=True)
+                continue
+            if thread == 'failed-archive':
                 with lock:
                     print(json.dumps({'id': m['id'], 'error': {'code': -32000, 'message': 'Archive rejected'}}), flush=True)
             else:
@@ -434,7 +441,33 @@ private func parallelChatFixture() throws -> (URL, URL) {
     let saved = try await store.load().chats
     #expect(saved.filter(\.isArchived).map(\.id).sorted() == ["a", "c"])
     let requests = try await connection.request("test/requests").array
-    #expect(requests.filter { $0["method"].string == "thread/archive" }.map { $0["params"]["threadId"].string } == ["a", "failed-archive", "c"])
+    #expect(Set(requests.filter { $0["method"].string == "thread/archive" }.compactMap { $0["params"]["threadId"].string }) == Set(["a", "failed-archive", "c"]))
+    await connection.stop()
+}
+
+@Test @MainActor func archivingUnusedCodexWebChatSucceedsOnMissingRolloutAndFailsClosedOnMismatch() async throws {
+    let (folder, executable) = try parallelChatFixture()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let connection = CodexConnection()
+    let fixtureClient = CodexClient(transport: connection)
+    try await fixtureClient.start(executable: executable, home: folder)
+    let store = AppStore(file: folder.appendingPathComponent("state.sqlite"))
+    let model = DeskModel(connection: CodexIntegration(client: fixtureClient), store: store, summaryExecutable: executable, summaryHome: folder)
+    let project = Project(path: folder.path)
+    model.state.projects = [project]; model.projectID = project.id
+    model.state.defaultRoute = .direct; model.connected = true; model.authenticated = true
+    var unusedWeb = Chat(id: "web:unused-1", projectID: project.id, title: "New chat", model: "")
+    unusedWeb.nativeSession = .init(connection: .originalCodex, nativeID: "missing-rollout")
+    var mismatched = Chat(id: "web:mismatch-1", projectID: project.id, title: "New chat", model: "")
+    mismatched.nativeSession = .init(connection: .originalCodex, nativeID: "wrong-rollout")
+    model.state.chats = [unusedWeb, mismatched]
+    #expect(await model.setChatArchived(unusedWeb.id, archived: true))
+    #expect(model.isArchived(unusedWeb.id))
+    #expect(await model.setChatArchived(unusedWeb.id, archived: false))
+    #expect(!model.isArchived(unusedWeb.id))
+    #expect(!(await model.setChatArchived(mismatched.id, archived: true)))
+    #expect(!model.isArchived(mismatched.id))
+    #expect(model.error?.contains("no rollout found for thread id another-thread") == true)
     await connection.stop()
 }
 

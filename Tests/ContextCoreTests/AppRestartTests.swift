@@ -70,18 +70,27 @@ import ContextCore
     let project = UUID()
     let claude = Chat(session: .init(connection: .appClaude, nativeID: "claude-1"), projectID: project, title: "c", model: "")
     let codex = Chat(session: .init(connection: .originalCodex, nativeID: "thread-1"), projectID: project, title: "x", model: "")
+    let antigravity = Chat(session: .init(connection: AgentIntegrationFactory.antigravityProfile.connection, nativeID: "ag-1"), projectID: project, title: "g", model: "")
     var archived = Chat(session: .init(connection: .appClaude, nativeID: "claude-2"), projectID: project, title: "a", model: "")
     archived.archived = true
-    let chats = [claude, codex, archived]
+    var archivedAntigravity = Chat(session: .init(connection: AgentIntegrationFactory.antigravityProfile.connection, nativeID: "ag-2"), projectID: project, title: "ga", model: "")
+    archivedAntigravity.archived = true
+    let chats = [claude, codex, antigravity, archived, archivedAntigravity]
     let info = RestartContinuation.requesterInfo(environment: ["CLAUDE_CODE_SESSION_ID": "claude-1", "CODEX_THREAD_ID": "", "PATH": "/bin"])
     #expect(info == [RestartContinuation.claudeSessionKey: "claude-1"])
     #expect(RestartContinuation.chatID(requestedBy: info, in: chats) == claude.id)
     #expect(RestartContinuation.chatID(requestedBy: [RestartContinuation.codexThreadKey: "thread-1"], in: chats) == codex.id)
+    let agInfo = RestartContinuation.requesterInfo(environment: ["ANTIGRAVITY_CONVERSATION_ID": "ag-1"])
+    #expect(agInfo == [RestartContinuation.antigravityConversationKey: "ag-1"])
+    #expect(RestartContinuation.chatID(requestedBy: agInfo, in: chats) == antigravity.id)
     // A session ID never matches a chat of the other agent, an archived chat or an unknown session.
     #expect(RestartContinuation.chatID(requestedBy: [RestartContinuation.codexThreadKey: "claude-1"], in: chats) == nil)
+    #expect(RestartContinuation.chatID(requestedBy: [RestartContinuation.antigravityConversationKey: "claude-1"], in: chats) == nil)
     #expect(RestartContinuation.chatID(requestedBy: [RestartContinuation.claudeSessionKey: "claude-2"], in: chats) == nil)
+    #expect(RestartContinuation.chatID(requestedBy: [RestartContinuation.antigravityConversationKey: "ag-2"], in: chats) == nil)
     #expect(RestartContinuation.chatID(requestedBy: nil, in: chats) == nil)
     #expect(RestartContinuation.requesterInfo(environment: ["CLAUDE_CODE_SESSION_ID": String(repeating: "a", count: 129)]).isEmpty)
+    #expect(RestartContinuation.requesterInfo(environment: ["ANTIGRAVITY_CONVERSATION_ID": String(repeating: "a", count: 129)]).isEmpty)
     // The app-owned restart tool names the chat by its Switchboard ID; unknown, archived and oversized IDs continue nothing.
     #expect(RestartContinuation.chatID(requestedBy: [RestartContinuation.chatKey: codex.id], in: chats) == codex.id)
     #expect(RestartContinuation.chatID(requestedBy: [RestartContinuation.chatKey: archived.id], in: chats) == nil)
