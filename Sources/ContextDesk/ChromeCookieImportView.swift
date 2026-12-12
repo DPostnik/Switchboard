@@ -37,9 +37,12 @@ struct ChromeCookieImportView: View {
             if loading {
                 ProgressView(L10n.text("Поиск профилей…", "Finding profiles…"))
             } else if !profiles.isEmpty {
-                Picker(L10n.text("Профиль Chrome", "Chrome profile"), selection: $selection) {
-                    ForEach(profiles) { profile in Text("\(profile.name) (\(profile.id))").tag(profile.id) }
-                }.disabled(importing)
+                DeskLabeledSelect(
+                    title: L10n.text("Профиль Chrome", "Chrome profile"),
+                    selection: $selection,
+                    options: profiles.map { DeskSelectOption(value: $0.id, title: "\($0.name) (\($0.id))") }
+                )
+                .disabled(importing)
             }
             Text(L10n.text("Импорт заменит совпадающие cookies. Некоторые сайты потребуют входа заново. Пароли и файлы авторизации Codex / Claude Code не переносятся.",
                            "Import replaces matching cookies. Some sites will require signing in again. Passwords and Codex / Claude Code authentication files are not transferred."))
@@ -61,16 +64,21 @@ struct ChromeCookieImportView: View {
             if let automaticPolicy {
                 HStack {
                     Text(L10n.text("Разрешено в этом чате: ", "Enabled in this chat: ") + siteLabel(automaticPolicy) + " · " + automaticPolicy.profile).font(.ui(.callout))
-                    Button(L10n.text("Отключить", "Disable")) { saveAutomaticPolicy(enabled: false, shared: false) }.disabled(importing)
+                    Button(L10n.text("Отключить", "Disable")) { saveAutomaticPolicy(enabled: false, shared: false) }
+                        .buttonStyle(DeskButtonStyle(compact: true))
+                        .disabled(importing)
                 }
             }
             if let sharedPolicy {
                 HStack {
                     Text(L10n.text("Разрешено во всех чатах: ", "Enabled in every chat: ") + siteLabel(sharedPolicy) + " · " + sharedPolicy.profile).font(.ui(.callout))
-                    Button(L10n.text("Отключить", "Disable")) { saveAutomaticPolicy(enabled: false, shared: true) }.disabled(importing)
+                    Button(L10n.text("Отключить", "Disable")) { saveAutomaticPolicy(enabled: false, shared: true) }
+                        .buttonStyle(DeskButtonStyle(compact: true))
+                        .disabled(importing)
                 }
             }
             Button(L10n.text("Разрешить импорт агенту", "Enable agent import")) { saveAutomaticPolicy(enabled: true, shared: automaticAllChats) }
+                .buttonStyle(DeskButtonStyle(compact: true))
                 .disabled(importing || loading || selection.isEmpty)
             Divider()
             Text(L10n.text("Перенос IndexedDB (для одного сайта)", "IndexedDB transfer (one site)")).font(.ui(.headline))
@@ -83,16 +91,21 @@ struct ChromeCookieImportView: View {
             if let indexedDBPolicy {
                 HStack {
                     Text(L10n.text("Разрешено в этом чате: ", "Enabled in this chat: ") + indexedDBPolicy.site + " · " + indexedDBPolicy.profile).font(.ui(.callout))
-                    Button(L10n.text("Отключить", "Disable")) { saveIndexedDBConsent(enabled: false, shared: false) }.disabled(importing)
+                    Button(L10n.text("Отключить", "Disable")) { saveIndexedDBConsent(enabled: false, shared: false) }
+                        .buttonStyle(DeskButtonStyle(compact: true))
+                        .disabled(importing)
                 }
             }
             if let indexedDBShared {
                 HStack {
                     Text(L10n.text("Разрешено во всех чатах: ", "Enabled in every chat: ") + indexedDBShared.site + " · " + indexedDBShared.profile).font(.ui(.callout))
-                    Button(L10n.text("Отключить", "Disable")) { saveIndexedDBConsent(enabled: false, shared: true) }.disabled(importing)
+                    Button(L10n.text("Отключить", "Disable")) { saveIndexedDBConsent(enabled: false, shared: true) }
+                        .buttonStyle(DeskButtonStyle(compact: true))
+                        .disabled(importing)
                 }
             }
             Button(L10n.text("Разрешить перенос IndexedDB", "Enable IndexedDB transfer")) { saveIndexedDBConsent(enabled: true, shared: indexedDBAllChats) }
+                .buttonStyle(DeskButtonStyle(compact: true))
                 .disabled(importing || loading || selection.isEmpty)
             if let receipt, result == nil {
                 Text(L10n.text("Последний импорт: ", "Last import: ") + receipt.date.formatted(date: .abbreviated, time: .shortened) + " · " +
@@ -106,19 +119,23 @@ struct ChromeCookieImportView: View {
                     .textSelection(.enabled)
             }
             if let error { Text(error).foregroundStyle(DeskPalette.problem).textSelection(.enabled) }
-            HStack {
+            HStack(spacing: .ui(8)) {
                 Button(L10n.text("Обновить профили", "Refresh profiles")) { loadProfiles() }
+                    .buttonStyle(DeskButtonStyle(compact: true))
                     .disabled(loading || importing)
                 Spacer()
                 if importing { ProgressView().uiSmallSpinner() }
-                Button(L10n.text("Закрыть", "Close")) { dismiss() }.disabled(importing)
+                Button(L10n.text("Закрыть", "Close")) { dismiss() }
+                    .buttonStyle(DeskButtonStyle(kind: .secondary))
+                    .disabled(importing)
                     .keyboardShortcut(.cancelAction)
                 Button(L10n.text("Импортировать", "Import")) { start() }
-                    .buttonStyle(.borderedProminent).tint(DeskPalette.accent)
+                    .buttonStyle(DeskButtonStyle(kind: .primary))
                     .disabled(importing || loading || selection.isEmpty || result != nil)
             }
         }
         .padding(24).frame(width: 560)
+        .deskSheetSurface()
         .interactiveDismissDisabled(importing)
         .onAppear { loadProfiles() }
     }

@@ -28,14 +28,14 @@ struct InterfaceZoomMenu: View {
 struct InterfaceZoomSettings: View {
     private let zoom = InterfaceZoom.shared
     var body: some View {
-        Section(L10n.text("Масштаб интерфейса", "Interface scale")) {
-            Picker(L10n.text("Размер текста и интерфейса", "Text and interface size"),
-                   selection: Binding(get: { zoom.scale }, set: { zoom.set($0) })) {
-                ForEach(InterfaceZoom.steps, id: \.self) { step in
-                    Text(step == 1 ? L10n.text("100% (стандарт)", "100% (default)") : "\(Int((step * 100).rounded()))%").tag(step)
+        DeskSettingsCard(L10n.text("Масштаб интерфейса", "Interface scale")) {
+            DeskLabeledSelect(
+                title: L10n.text("Размер текста и интерфейса", "Text and interface size"),
+                selection: Binding(get: { zoom.scale }, set: { zoom.set($0) }),
+                options: InterfaceZoom.steps.map { step in
+                    DeskSelectOption(value: step, title: step == 1 ? L10n.text("100% (стандарт)", "100% (default)") : "\(Int((step * 100).rounded()))%")
                 }
-            }
-            .pointingHandCursor()
+            )
             Text(L10n.text("Для 4K-монитора 24–27″ обычно подходит 125–160%. Горячие клавиши: ⌘= увеличить, ⌘− уменьшить, ⌘0 — 100%.",
                            "For a 24–27″ 4K monitor, 125–160% usually works well. Shortcuts: ⌘= zoom in, ⌘− zoom out, ⌘0 back to 100%."))
                 .font(.ui(.caption)).foregroundStyle(.secondary)

@@ -1,5 +1,6 @@
 import AppKit
 import ContextCore
+import ContextTranscript
 import SwiftUI
 
 /// The release identity of the running app: the semantic version from `VERSION` and the commit count
@@ -65,7 +66,7 @@ struct AboutSettings: View {
     @State private var copied = false
 
     var body: some View {
-        Section(L10n.text("О приложении", "About")) {
+        DeskSettingsCard(L10n.text("О приложении", "About")) {
             LabeledContent(L10n.text("Версия", "Version"), value: app.label)
             if let commit = app.commit {
                 LabeledContent(L10n.text("Коммит", "Commit"), value: app.dirty
@@ -75,16 +76,18 @@ struct AboutSettings: View {
             if let builtAt = app.builtAt {
                 LabeledContent(L10n.text("Собрано", "Built"), value: AppVersion.formatted(builtAt, language: L10n.language))
             }
-            HStack {
+            HStack(spacing: .ui(8)) {
                 Button(L10n.text("История изменений", "Changelog")) {
                     NSWorkspace.shared.open(URL(string: "\(AppVersion.repository)/blob/main/CHANGELOG.md")!)
                 }
+                .buttonStyle(DeskButtonStyle(compact: true))
                 Button(copied ? L10n.text("Скопировано", "Copied") : L10n.text("Скопировать версию", "Copy version")) {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(app.report(), forType: .string)
                     copied = true
                     Task { try? await Task.sleep(for: .seconds(2)); copied = false }
                 }
+                .buttonStyle(DeskButtonStyle(compact: true))
             }
             Text(L10n.text("Версия приложения и номер сборки (число коммитов) также видны в меню Switchboard → О программе.",
                            "The app version and build number (commit count) are also shown in Switchboard → About."))

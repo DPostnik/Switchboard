@@ -148,9 +148,10 @@ import IOKit.ps
 struct KeepAwakeSettings: View {
     @ObservedObject var controller: KeepAwake
     var body: some View {
-        Section(L10n.text("Сон Mac", "Mac sleep")) {
+        DeskSettingsCard(L10n.text("Сон Mac", "Mac sleep")) {
             Toggle(L10n.text("Не давать Mac засыпать", "Keep Mac awake"),
                    isOn: Binding(get: { controller.enabled }, set: { controller.setEnabled($0) }))
+                .toggleStyle(.switch)
             Text(L10n.text(
                 "Пока Switchboard запущен и Mac подключён к питанию от сети, он не засыпает от бездействия, даже если окно закрыто. На батарее защита автоматически приостанавливается, чтобы не разряжать ноутбук. Экран может гаснуть; закрытие крышки и ручной сон по-прежнему работают.",
                 "While Switchboard is running on external power, your Mac stays awake when idle, even with the window closed. On battery power, sleep prevention pauses automatically to avoid battery drain. The display can sleep; closing the lid and manual sleep still work."))
@@ -158,6 +159,7 @@ struct KeepAwakeSettings: View {
             if let error = controller.error {
                 Text(error).font(.ui(.caption)).foregroundStyle(DeskPalette.problem)
                 Button(L10n.text("Повторить", "Retry")) { controller.setEnabled(controller.enabled) }
+                    .buttonStyle(DeskButtonStyle(compact: true))
             } else if controller.enabled && controller.onBattery {
                 Text(L10n.text("Приостановлено на батарее", "Paused on battery"))
                     .font(.ui(.caption)).foregroundStyle(.secondary)

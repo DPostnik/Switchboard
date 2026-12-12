@@ -38,7 +38,7 @@ final class TableBox: NSObject {
     let width: CGFloat
     private var copyIndex = 0
     private var blockCounter = 0
-    private let body: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 14), .foregroundColor: NSColor.labelColor]
+    private let body: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 14), .foregroundColor: DeskPalette.ns.ink]
 
     init(view: TranscriptScrollView, item: TranscriptItem, options: TranscriptLinks.Options, width: CGFloat) {
         self.view = view; self.item = item; self.options = options; self.width = width
@@ -328,7 +328,7 @@ final class TableBox: NSObject {
 
         // Body: highlighted, optionally numbered, diff lines tinted.
         let text = shown.joined(separator: "\n")
-        let codeText = NSMutableAttributedString(string: text, attributes: [.font: bodyFont, .foregroundColor: NSColor.labelColor])
+        let codeText = NSMutableAttributedString(string: text, attributes: [.font: bodyFont, .foregroundColor: DeskPalette.ns.ink])
         if code.isDiff {
             var location = 0
             for line in shown {
@@ -700,7 +700,7 @@ final class TableBox: NSObject {
         return "\(item.id)#\(kind)\(blockCounter)"
     }
 
-    private func inline(_ text: String, font: NSFont = .systemFont(ofSize: 14), color: NSColor = .labelColor) -> NSAttributedString {
+    private func inline(_ text: String, font: NSFont = .systemFont(ofSize: 14), color: NSColor = DeskPalette.ns.ink) -> NSAttributedString {
         TranscriptLinks.render(text, attributes: [.font: font, .foregroundColor: color], options: options)
     }
 

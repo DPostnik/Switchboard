@@ -147,6 +147,7 @@ struct AgentCatalogInstallRows: View {
         let operation = catalog.operations[link.id], record = catalog.records[link.id], installed = model.agentState(id).installed
         if !installed {
             Button(L10n.text("Установить \(productName)", "Install \(productName)")) { Task { await model.installCatalogAgent(id) } }
+                .buttonStyle(DeskButtonStyle(kind: .primary, compact: true))
                 .disabled(operation != nil || model.anyBusy)
         }
         if let record {
@@ -155,12 +156,15 @@ struct AgentCatalogInstallRows: View {
                 Text(L10n.text("Контрольная сумма архива не указана в каталоге.", "The catalog gives no checksum for this archive."))
                     .font(.ui(.caption)).foregroundStyle(.secondary)
             }
-            HStack {
+            HStack(spacing: .ui(8)) {
                 if let update = catalog.offeredUpdate(link) {
                     Button(L10n.text("Обновить до \(update.available)", "Update to \(update.available)")) { Task { await model.installCatalogAgent(id) } }
+                        .buttonStyle(DeskButtonStyle(kind: .primary, compact: true))
                         .disabled(operation != nil || model.anyBusy)
                 }
                 Button(L10n.text("Удалить", "Remove"), role: .destructive) { Task { await model.removeCatalogAgent(id) } }
+                    .buttonStyle(DeskButtonStyle(compact: true))
+                    .foregroundStyle(DeskPalette.problem)
                     .disabled(operation != nil || model.anyBusy)
             }
             if let update = catalog.updates[link.id], catalog.offeredUpdate(link) == nil {
@@ -191,7 +195,7 @@ struct AgentCatalogSection: View {
     @State private var expanded = false
 
     var body: some View {
-        Section {
+        DeskSettingsCard {
             HStack {
                 if let snapshot = catalog.snapshot {
                     Text(L10n.text("Обновлён \(snapshot.fetchedAt.formatted(date: .abbreviated, time: .shortened))",
@@ -202,14 +206,19 @@ struct AgentCatalogSection: View {
                 }
                 Spacer()
                 if catalog.refreshing { ProgressView().controlSize(.small) }
-                Button(L10n.text("Обновить", "Refresh")) { Task { await catalog.refresh(force: true) } }.disabled(catalog.refreshing)
+                Button(L10n.text("Обновить", "Refresh")) { Task { await catalog.refresh(force: true) } }
+                    .buttonStyle(DeskButtonStyle(compact: true))
+                    .disabled(catalog.refreshing)
             }
             if let error = catalog.refreshError {
                 Label(error, systemImage: "wifi.exclamationmark").font(.ui(.caption)).foregroundStyle(.secondary)
             }
             if let entries = catalog.snapshot?.catalog.entries, !entries.isEmpty {
                 DisclosureGroup(L10n.text("Агенты: \(entries.count)", "Agents: \(entries.count)"), isExpanded: $expanded) {
-                    ForEach(entries) { entry in row(entry) }
+                    VStack(alignment: .leading, spacing: .ui(8)) {
+                        ForEach(entries) { entry in row(entry) }
+                    }
+                    .padding(.top, .ui(6))
                 }
             }
             Text(L10n.text("Каталог загружается только по кнопке «Обновить», при установке и при открытии настроек раз в сутки, если что-то установлено из него. Установка других агентов из списка появится позже.",

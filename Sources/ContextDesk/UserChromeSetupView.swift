@@ -39,7 +39,9 @@ struct UserChromeSetupView: View {
                     Text(L10n.text("Обнови файлы здесь, затем нажми значок перезагрузки у Switchboard на chrome://extensions в нужном профиле Chrome.",
                                    "Update the files here, then click Reload for Switchboard at chrome://extensions in the Chrome profile you want."))
                         .font(.ui(.callout)).foregroundStyle(.secondary)
-                    Button(L10n.text("Обновить компоненты", "Update components")) { install() }.disabled(busy)
+                    Button(L10n.text("Обновить компоненты", "Update components")) { install() }
+                        .buttonStyle(DeskButtonStyle(compact: true))
+                        .disabled(busy)
                 }
                 profileList
                 connectionSetup
@@ -65,6 +67,7 @@ struct UserChromeSetupView: View {
                             Text("\(name(profile)) · \(profile.id)")
                         }
                         Button(L10n.text("Проверить снова", "Check again")) { perform { try await refresh() } }
+                            .buttonStyle(DeskButtonStyle(compact: true))
                             .disabled(busy || refreshing)
                     }.font(.ui(.caption)).foregroundStyle(.secondary).textSelection(.enabled).padding(.top, 8)
                 }
@@ -118,7 +121,9 @@ struct UserChromeSetupView: View {
                                     notice = L10n.text("Выбран профиль \(name(profile)).", "Selected profile \(name(profile)).")
                                     try await refresh()
                                 }
-                            }.disabled(busy || !profile.connected)
+                            }
+                            .buttonStyle(DeskButtonStyle(compact: true))
+                            .disabled(busy || !profile.connected)
                         }
                     }
                 }
@@ -150,6 +155,7 @@ struct UserChromeSetupView: View {
                     .onSubmit { findProfile() }
                     .disabled(busy || !currentComponents)
             Button(L10n.text("Найти Chrome", "Find Chrome")) { findProfile() }
+                    .buttonStyle(DeskButtonStyle(compact: true))
                     .disabled(pairingCode.count != 6 || busy || !currentComponents)
             if let candidate {
                 Label(L10n.text("Найден профиль: \(name(candidate))", "Profile found: \(name(candidate))"), systemImage: "person.crop.circle")
@@ -163,7 +169,9 @@ struct UserChromeSetupView: View {
                         notice = L10n.text("Профиль подключён. Теперь разреши «Мой Chrome» в нужном чате.",
                                            "Profile connected. Now allow My Chrome in the chat that needs it.")
                     }
-                }.buttonStyle(.borderedProminent).disabled(busy || !currentComponents)
+                }
+                .buttonStyle(DeskButtonStyle(kind: .primary, compact: true))
+                .disabled(busy || !currentComponents)
             }
             if profiles.contains(where: \.paired) {
                 Text(L10n.text("Уже подключённый профиль выбирается в списке выше. Повторный код не нужен.",

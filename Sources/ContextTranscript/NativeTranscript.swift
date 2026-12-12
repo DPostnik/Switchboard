@@ -1468,7 +1468,7 @@ public struct NativeTranscript: NSViewRepresentable {
                 let isCode = index % 2 == 1
                 let font = isCode ? NSFont.monospacedSystemFont(ofSize: 12, weight: .regular) : NSFont.systemFont(ofSize: 14)
                 let attributes: [NSAttributedString.Key: Any] = [
-                    .font: font, .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph
+                    .font: font, .foregroundColor: DeskPalette.ns.ink, .paragraphStyle: paragraph
                 ]
                 // Code and tool output stay literal, including link-like text; image paths a user pasted show as chips.
                 result.append(isCode ? NSAttributedString(string: block, attributes: attributes)

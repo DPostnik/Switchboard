@@ -43,7 +43,7 @@ private struct ComposerAttachmentTile: View {
                 }
             }
             .frame(width: 56, height: 56).clipShape(RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(nsColor: .separatorColor), lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(DeskPalette.border, lineWidth: 1))
             .overlay(alignment: .bottomLeading) {
                 Text("\(number)").font(.system(size: 10, weight: .semibold)).monospacedDigit()
                     .foregroundStyle(.white).padding(.horizontal, 5).padding(.vertical, 1)

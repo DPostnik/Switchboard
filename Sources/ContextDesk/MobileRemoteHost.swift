@@ -696,13 +696,14 @@ struct MobileRemoteSettings: View {
     @ObservedObject var model: DeskModel
     @State private var confirmingDelete = false
     var body: some View {
-        Section(L10n.text("Мобильный доступ · Supabase", "Mobile access · Supabase")) {
+        DeskSettingsCard(L10n.text("Мобильный доступ · Supabase", "Mobile access · Supabase")) {
             Group {
             Toggle(L10n.text("Принимать оригиналы файлов", "Accept original files"), isOn: $host.attachmentsEnabled)
-            TextField("Supabase URL", text: $host.url)
-            SecureField(L10n.text("Публичный ключ", "Public key"), text: $host.key)
-            TextField(L10n.text("Почта Supabase", "Supabase email"), text: $host.email)
-            SecureField(L10n.text("Пароль Supabase", "Supabase password"), text: $host.password)
+                .toggleStyle(.switch)
+            TextField("Supabase URL", text: $host.url).textFieldStyle(.roundedBorder)
+            SecureField(L10n.text("Публичный ключ", "Public key"), text: $host.key).textFieldStyle(.roundedBorder)
+            TextField(L10n.text("Почта Supabase", "Supabase email"), text: $host.email).textFieldStyle(.roundedBorder)
+            SecureField(L10n.text("Пароль Supabase", "Supabase password"), text: $host.password).textFieldStyle(.roundedBorder)
             }.disabled(host.enabled || host.transitioning)
             Text(L10n.text("Если Связка ключей на Mac запрашивает доступ для Switchboard, выберите «Разрешать всегда», чтобы сохранить разрешение. После обновления приложения macOS может запросить его снова.", "If Keychain on your Mac asks to allow Switchboard access, choose Always Allow to save permission. macOS may ask again after an app update."))
                 .font(.ui(.caption)).foregroundStyle(.secondary)
@@ -719,33 +720,45 @@ struct MobileRemoteSettings: View {
             Text(L10n.text("На питании от сети Mac не засыпает автоматически. Закрытая крышка, принудительный сон и Cmd+Q могут прервать доступ.", "On external power, the Mac stays awake during idle time. Closing the lid, forced sleep and Cmd+Q can interrupt access."))
                 .font(.ui(.caption)).foregroundStyle(.secondary)
             Toggle(L10n.text("Включать доступ при запуске приложения", "Enable access when the app launches"), isOn: $host.autoEnable)
+                .toggleStyle(.switch)
             Toggle(L10n.text("Редкие обновления, пока телефон не используется", "Infrequent updates while the phone is not in use"), isOn: $host.quietPublishing)
+                .toggleStyle(.switch)
             if host.quietPublishing {
-                Picker(L10n.text("Интервал без телефона", "Interval without the phone"), selection: $host.quietIntervalMinutes) {
-                    ForEach(MobileRemoteHost.quietIntervalChoices, id: \.self) { minutes in
-                        Text(L10n.text("\(minutes) мин", "\(minutes) min")).tag(minutes)
+                DeskLabeledSelect(
+                    title: L10n.text("Интервал без телефона", "Interval without the phone"),
+                    selection: $host.quietIntervalMinutes,
+                    options: MobileRemoteHost.quietIntervalChoices.map { minutes in
+                        DeskSelectOption(value: minutes, title: L10n.text("\(minutes) мин", "\(minutes) min"))
                     }
-                }
+                )
             }
             Text(L10n.text("Пока телефон подключён и ещё час после этого изменения уходят в облако не реже раза в секунду. В остальное время накопленные изменения отправляются одним обновлением раз в выбранный интервал. Появление телефона или команда с него отправляют обновление сразу.",
                            "While the phone is connected, and for an hour afterwards, changes reach the cloud at least once a second. The rest of the time the accumulated changes go out as one update per chosen interval. A phone that appears, or a command it sends, triggers an update at once."))
                 .font(.ui(.caption)).foregroundStyle(.secondary)
             Text(L10n.text("Если доступ был включён, он восстановится после запуска или перезапуска приложения, и сохранённые команды будут обработаны. Кнопка «Выключить доступ» отменяет это до следующего ручного включения.", "If access was on, it comes back after the app launches or restarts, and saved commands are processed. Disable access keeps it off until you enable it again."))
                 .font(.ui(.caption)).foregroundStyle(.secondary)
-            if host.enabled {
-                Button(L10n.text("Выключить доступ", "Disable access")) { Task { await host.turnOff() } }
-            } else {
-                Button(L10n.text("Включить и обработать очередь", "Enable and process queue")) { Task { await host.enable(model: model) } }.disabled(host.projects.isEmpty || host.transitioning)
-            }
-            Button(L10n.text("Удалить облачную копию и очередь", "Delete cloud copy and queue"), role: .destructive) { confirmingDelete = true }
-                .confirmationDialog(L10n.text("Удалить облачную копию и очередь?", "Delete the cloud copy and queue?"),
-                                    isPresented: $confirmingDelete, titleVisibility: .visible) {
-                    Button(L10n.text("Удалить", "Delete"), role: .destructive) { Task { await host.forgetCloudCopy() } }
-                    Button(L10n.text("Отмена", "Cancel"), role: .cancel) {}
-                } message: {
-                    Text(L10n.text("Доступ с телефона выключится, а команды в очереди будут потеряны. Потом нужно будет снова войти в Supabase.",
-                                   "Phone access stops and queued commands are lost. You will need to sign in to Supabase again."))
+            HStack(spacing: .ui(8)) {
+                if host.enabled {
+                    Button(L10n.text("Выключить доступ", "Disable access")) { Task { await host.turnOff() } }
+                        .buttonStyle(DeskButtonStyle(compact: true))
+                } else {
+                    Button(L10n.text("Включить и обработать очередь", "Enable and process queue")) { Task { await host.enable(model: model) } }
+                        .buttonStyle(DeskButtonStyle(kind: .primary, compact: true))
+                        .disabled(host.projects.isEmpty || host.transitioning)
                 }
+                Button(L10n.text("Удалить облачную копию и очередь", "Delete cloud copy and queue"), role: .destructive) { confirmingDelete = true }
+                    .buttonStyle(DeskButtonStyle(compact: true))
+                    .foregroundStyle(DeskPalette.problem)
+                    .confirmationDialog(L10n.text("Удалить облачную копию и очередь?", "Delete the cloud copy and queue?"),
+                                        isPresented: $confirmingDelete, titleVisibility: .visible) {
+                        Button(L10n.text("Удалить", "Delete"), role: .destructive) { Task { await host.forgetCloudCopy() } }
+                        Button(L10n.text("Отмена", "Cancel"), role: .cancel) {}
+                    } message: {
+                        Text(L10n.text("Доступ с телефона выключится, а команды в очереди будут потеряны. Потом нужно будет снова войти в Supabase.",
+                                       "Phone access stops and queued commands are lost. You will need to sign in to Supabase again."))
+                    }
+            }
+            Divider()
             MobilePushSettings(host: host, push: host.push)
             if !host.status.isEmpty {
                 Text(host.status).font(.ui(.caption)).foregroundStyle(host.statusFailed ? DeskPalette.problem : Color.primary).textSelection(.enabled)
@@ -761,22 +774,30 @@ struct MobilePushSettings: View {
     @State private var choosingKey = false
     var body: some View {
         Group {
-            Text(L10n.text("Уведомления на iPhone", "iPhone notifications")).font(.headline)
+            Text(L10n.text("Уведомления на iPhone", "iPhone notifications")).font(.ui(.headline))
             Toggle(L10n.text("Отправлять уведомления", "Send notifications"), isOn: $host.pushEnabled)
-            TextField("Key ID", text: $host.pushKeyID)
-            TextField("Team ID", text: $host.pushTeamID)
-            Button(L10n.text("Выбрать файл .p8…", "Choose .p8 file…")) { choosingKey = true }
-                .fileImporter(isPresented: $choosingKey, allowedContentTypes: [UTType(filenameExtension: "p8") ?? .data]) { result in
-                    do {
-                        let url = try result.get()
-                        if let id = APNsCredentials.keyID(fileName: url.lastPathComponent) { host.pushKeyID = id }
-                        try push.importKey(url, keyID: host.pushKeyID, teamID: host.pushTeamID)
-                        host.configurePush()
-                    } catch { push.report(error) }
+                .toggleStyle(.switch)
+            TextField("Key ID", text: $host.pushKeyID).textFieldStyle(.roundedBorder)
+            TextField("Team ID", text: $host.pushTeamID).textFieldStyle(.roundedBorder)
+            HStack(spacing: .ui(8)) {
+                Button(L10n.text("Выбрать файл .p8…", "Choose .p8 file…")) { choosingKey = true }
+                    .buttonStyle(DeskButtonStyle(compact: true))
+                    .fileImporter(isPresented: $choosingKey, allowedContentTypes: [UTType(filenameExtension: "p8") ?? .data]) { result in
+                        do {
+                            let url = try result.get()
+                            if let id = APNsCredentials.keyID(fileName: url.lastPathComponent) { host.pushKeyID = id }
+                            try push.importKey(url, keyID: host.pushKeyID, teamID: host.pushTeamID)
+                            host.configurePush()
+                        } catch { push.report(error) }
+                    }
+                if push.hasKey {
+                    Button(L10n.text("Удалить ключ", "Remove key"), role: .destructive) { push.removeKey() }
+                        .buttonStyle(DeskButtonStyle(compact: true))
+                        .foregroundStyle(DeskPalette.problem)
                 }
+            }
             if push.hasKey {
-                Text(L10n.text("Ключ хранится в Связке ключей Mac.", "Key is stored in the Mac Keychain.")).font(.ui(.caption))
-                Button(L10n.text("Удалить ключ", "Remove key"), role: .destructive) { push.removeKey() }
+                Text(L10n.text("Ключ хранится в Связке ключей Mac.", "Key is stored in the Mac Keychain.")).font(.ui(.caption)).foregroundStyle(.secondary)
             }
             Toggle(L10n.text("Только пока я отошёл от Mac", "Only while I am away from the Mac"), isOn: $host.pushOnlyAway)
             Toggle(L10n.text("Включать название чата и текст", "Include chat title and text"), isOn: $host.pushDetail)

@@ -13,8 +13,8 @@ struct PermissionsLedgerView: View {
     @State private var issue: String?
 
     var body: some View {
-        Form {
-            Section(L10n.text("Роли", "Roles")) {
+        DeskSettingsPage {
+            DeskSettingsCard(L10n.text("Роли", "Roles")) {
                 ForEach(model.roleCatalog.all) { role in
                     VStack(alignment: .leading, spacing: 2) {
                         Text(role.title).font(.ui(.body))
@@ -25,7 +25,7 @@ struct PermissionsLedgerView: View {
                                "A chat's role is chosen in the composer; project defaults and folders outside the project are in the project menu under Project settings…"))
                     .font(.ui(.caption)).foregroundStyle(.secondary)
             }
-            Section(L10n.text("Журнал за 7 дней", "Last 7 days")) {
+            DeskSettingsCard(L10n.text("Журнал за 7 дней", "Last 7 days")) {
                 if let issue { Text(issue).font(.ui(.caption)).foregroundStyle(DeskPalette.problem) }
                 LabeledContent(L10n.text("Запросы, переданные пользователю", "Requests presented to the user")) {
                     Text("\(interruptions)")
@@ -38,7 +38,7 @@ struct PermissionsLedgerView: View {
                     LabeledContent(entry.key) { Text("\(entry.count)") }
                 }
             }
-            Section(L10n.text("Последние решения", "Recent decisions")) {
+            DeskSettingsCard(L10n.text("Последние решения", "Recent decisions")) {
                 ForEach(Array(recent.prefix(100).enumerated()), id: \.offset) { _, decision in
                     HStack {
                         Text(decision.date, style: .time).foregroundStyle(.secondary).frame(width: 60, alignment: .leading)
@@ -53,7 +53,6 @@ struct PermissionsLedgerView: View {
                 }
             }
         }
-        .formStyle(.grouped)
         .task { await load() }
     }
 

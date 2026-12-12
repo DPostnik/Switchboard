@@ -68,6 +68,7 @@ import ContextTranscript
         }
         .padding(.ui(14))
         .frame(width: .ui(380))
+        .deskPopoverSurface()
     }
 
     private func tabRow(_ tab: UserChromeControl.ManagedTab) -> some View {
@@ -91,6 +92,7 @@ import ContextTranscript
                    : L10n.text("Освободить", "Release")) {
                 monitor.release(tab)
             }
+            .buttonStyle(DeskButtonStyle(compact: true))
             .disabled(monitor.releasing != nil || monitor.unconfirmed.contains(tab.id))
             .help(L10n.text("Остановить управление и оставить вкладку открытой", "Stop control and keep the tab open"))
             .accessibilityLabel(L10n.text("Освободить вкладку \(title)", "Release tab \(title)"))

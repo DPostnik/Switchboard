@@ -125,6 +125,7 @@ struct ProjectSettingsView: View {
             .background(DeskPalette.canvas)
         }
         .frame(width: 760, height: 520)
+        .deskSheetSurface()
         .onAppear(perform: loadBrowserProfiles)
     }
 
@@ -177,10 +178,11 @@ struct ProjectSettingsView: View {
             Divider()
             row(L10n.text("Задания по расписанию", "Scheduled jobs use"),
                 L10n.text("Роль для заданий этого проекта", "Role for jobs of this project")) {
-                Picker(L10n.text("Задания по расписанию", "Scheduled jobs use"), selection: $jobRole) {
-                    ForEach(model.roleCatalog.scheduled) { role in Text(role.title).tag(role.id) }
-                }
-                .labelsHidden().pickerStyle(.menu).fixedSize().pointingHandCursor()
+                DeskSelect(
+                    title: L10n.text("Задания по расписанию", "Scheduled jobs use"),
+                    selection: $jobRole,
+                    options: model.roleCatalog.scheduled.map { DeskSelectOption(value: $0.id, title: $0.title) }
+                )
             }
             if let role = model.roleCatalog.role(jobRole) {
                 hint(role.summary)
@@ -227,20 +229,22 @@ struct ProjectSettingsView: View {
                 VStack(alignment: .leading, spacing: .ui(8)) {
                     Text(model.agentName(agent)).font(.ui(.callout).weight(.semibold))
                     row(L10n.text("Модель", "Model"), L10n.text("Для новых чатов проекта", "For the project's new chats")) {
-                        Picker(L10n.text("Модель", "Model"), selection: choice(agent, \.model)) {
-                            Text(L10n.text("Как во всех проектах: ", "As in all projects: ") + modelTitle(agent, model.resolvedDefaultModel(agent))).tag("")
-                            ForEach(modelOptions(agent)) { Text($0.title).tag($0.id) }
-                        }
-                        .labelsHidden().pickerStyle(.menu).fixedSize().pointingHandCursor()
+                        DeskSelect(
+                            title: L10n.text("Модель", "Model"),
+                            selection: choice(agent, \.model),
+                            options: [DeskSelectOption(value: "", title: L10n.text("Как во всех проектах: ", "As in all projects: ") + modelTitle(agent, model.resolvedDefaultModel(agent)))]
+                                + modelOptions(agent).map { DeskSelectOption(value: $0.id, title: $0.title) }
+                        )
                     }
                     let efforts = effortOptions(agent)
                     if !efforts.isEmpty {
                         row(L10n.text("Рассуждение", "Reasoning"), L10n.text("Для новых чатов проекта", "For the project's new chats")) {
-                            Picker(L10n.text("Рассуждение", "Reasoning"), selection: choice(agent, \.effort)) {
-                                Text(L10n.text("Как во всех проектах: ", "As in all projects: ") + effortTitle(agent, model.resolvedDefaultEffort(agent))).tag("")
-                                ForEach(efforts) { Text($0.title).tag($0.id) }
-                            }
-                            .labelsHidden().pickerStyle(.menu).fixedSize().pointingHandCursor()
+                            DeskSelect(
+                                title: L10n.text("Рассуждение", "Reasoning"),
+                                selection: choice(agent, \.effort),
+                                options: [DeskSelectOption(value: "", title: L10n.text("Как во всех проектах: ", "As in all projects: ") + effortTitle(agent, model.resolvedDefaultEffort(agent)))]
+                                    + efforts.map { DeskSelectOption(value: $0.id, title: $0.title) }
+                            )
                         }
                     }
                 }
@@ -388,6 +392,7 @@ struct ProjectSettingsView: View {
                 TextField(L10n.text("Сервис", "Service"), text: $newKeychainService).textFieldStyle(.roundedBorder)
                 TextField(L10n.text("Учётная запись (необязательно)", "Account (optional)"), text: $newKeychainAccount).textFieldStyle(.roundedBorder)
                 Button(L10n.text("Добавить", "Add")) { addKeychainItem() }
+                    .buttonStyle(DeskButtonStyle(compact: true))
                     .disabled(newKeychainService.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             if let keychainIssue { Text(keychainIssue).font(.ui(.caption)).foregroundStyle(DeskPalette.problem) }
@@ -434,6 +439,7 @@ struct ProjectSettingsView: View {
                 TextField(L10n.text("Сервис Keychain", "Keychain service"), text: $newProxyService).textFieldStyle(.roundedBorder)
                 TextField(L10n.text("Учётная запись (необяз.)", "Account (optional)"), text: $newProxyAccount).textFieldStyle(.roundedBorder)
                 Button(L10n.text("Добавить", "Add")) { addProxyCredential() }
+                    .buttonStyle(DeskButtonStyle(compact: true))
                     .disabled(newProxyName.trimmingCharacters(in: .whitespaces).isEmpty || newProxyUpstream.trimmingCharacters(in: .whitespaces).isEmpty || newProxyService.trimmingCharacters(in: .whitespaces).isEmpty || newProxyEnvVar.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             if let proxyIssue { Text(proxyIssue).font(.ui(.caption)).foregroundStyle(DeskPalette.problem) }

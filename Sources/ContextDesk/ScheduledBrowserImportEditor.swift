@@ -16,17 +16,24 @@ struct ScheduledBrowserImportEditor: View {
             Text(L10n.text("Разрешение сохраняется у задания и применяется к каждому новому запуску. Агент сам импортирует cookies при отсутствии входа. Обычный Chrome можно не закрывать; Связка ключей может потребовать подтверждения.",
                            "Permission is saved with the task and applied to every new run. The agent imports cookies when sign-in is missing. Regular Chrome can stay open; Keychain may require confirmation."))
                 .font(.ui(.caption)).foregroundStyle(.secondary)
-            Picker(L10n.text("Профиль Chrome", "Chrome profile"), selection: $selection) {
-                ForEach(profiles) { Text($0.name + " (" + $0.id + ")").tag($0.id) }
-            }
+            DeskLabeledSelect(
+                title: L10n.text("Профиль Chrome", "Chrome profile"),
+                selection: $selection,
+                options: profiles.map { DeskSelectOption(value: $0.id, title: $0.name + " (" + $0.id + ")") }
+            )
             Toggle(L10n.text("Любой сайт", "Any site"), isOn: $anySite)
-            if !anySite { TextField(L10n.text("Домен сайта", "Site domain"), text: $site) }
-            HStack {
+                .toggleStyle(.switch)
+            if !anySite { TextField(L10n.text("Домен сайта", "Site domain"), text: $site).textFieldStyle(.roundedBorder) }
+            HStack(spacing: .ui(8)) {
                 Button(L10n.text("Разрешить для всех запусков", "Allow for every run")) {
                     do { policy = try ChromeSessionImportPolicy(profile: selection, site: anySite ? ChromeSessionImportPolicy.anySite : site); error = nil }
                     catch { self.error = L10n.text("Проверь домен сайта и профиль Chrome.", "Check the site domain and Chrome profile.") }
-                }.disabled(profiles.isEmpty)
-                Button(L10n.text("Отключить", "Disable")) { policy = nil }.disabled(policy == nil)
+                }
+                .buttonStyle(DeskButtonStyle(compact: true))
+                .disabled(profiles.isEmpty)
+                Button(L10n.text("Отключить", "Disable")) { policy = nil }
+                    .buttonStyle(DeskButtonStyle(compact: true))
+                    .disabled(policy == nil)
             }
             if let policy {
                 Text(L10n.text("Разрешено после сохранения задания: ", "Allowed when the task is saved: ") + (policy.coversAnySite ? L10n.text("любой сайт", "any site") : policy.site) + " · " + policy.profile).font(.ui(.caption))

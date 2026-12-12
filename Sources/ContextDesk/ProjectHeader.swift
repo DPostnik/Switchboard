@@ -228,10 +228,14 @@ class SidebarRowView: NSView, NSDraggingSource {
         let item = NSDraggingItem(pasteboardWriter: payload)
         let image = NSImage(size: bounds.size)
         image.lockFocus()
-        NSColor.windowBackgroundColor.setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
+        DeskPalette.ns.surface.setFill()
+        let path = NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8)
+        path.fill()
+        DeskPalette.ns.borderStrong.setStroke()
+        path.lineWidth = 1
+        path.stroke()
         (title as NSString).draw(at: NSPoint(x: 12, y: max(0, bounds.midY - 8)),
-                                withAttributes: [.font: NSFont.systemFont(ofSize: InterfaceZoom.shared.scaled(13)), .foregroundColor: NSColor.labelColor])
+                                withAttributes: [.font: NSFont.systemFont(ofSize: InterfaceZoom.shared.scaled(13)), .foregroundColor: DeskPalette.ns.ink])
         image.unlockFocus()
         item.setDraggingFrame(bounds, contents: image)
         beginDraggingSession(with: [item], event: event, source: self)

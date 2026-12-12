@@ -76,6 +76,7 @@ struct ComposerPullRequestChip: View {
                 .background(ScreenFrameReader(probe: anchor))
                 .popover(isPresented: $showing, arrowEdge: edge) {
                     FixedHeightPopover(height: height, maxHeight: maxHeight) { panel }
+                        .deskPopoverSurface()
                 }
         }
     }

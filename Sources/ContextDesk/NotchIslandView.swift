@@ -1,6 +1,7 @@
 import QuartzCore
 import SwiftUI
 import ContextCore
+import ContextTranscript
 
 /// The black island drawn over the notch: a status strip at rest, the chats and settings when open.
 struct NotchIslandView: View {
@@ -430,16 +431,19 @@ struct NotchIslandSettings: View {
         stored.flatMap { try? JSONDecoder().decode(NotchPreferences.self, from: $0) } ?? NotchPreferences()
     }
     var body: some View {
-        Section(L10n.text("Остров в нотче", "Notch island")) {
+        DeskSettingsCard(L10n.text("Остров в нотче", "Notch island")) {
             Toggle(L10n.text("Показывать остров над нотчем", "Show the island over the notch"),
                    isOn: Binding(get: { preferences.enabled }, set: { NotchIslandController.setEnabled($0) }))
+                .toggleStyle(.switch)
             Toggle(L10n.text("Прятать, когда агенты не работают", "Hide when no agent is working"), isOn: binding(\.autoHide))
+                .toggleStyle(.switch)
                 .disabled(!preferences.enabled)
             Toggle(L10n.text("Звук, когда агент закончил или ждёт ответа", "Sound when an agent finishes or needs you"), isOn: binding(\.sound))
+                .toggleStyle(.switch)
                 .disabled(!preferences.enabled)
             Text(L10n.text("Только на встроенном экране MacBook. Выключенный остров не тратит память и процессор. Пока запущено приложение Fringe, нотч показывает оно, а остров скрыт.",
                            "Built-in MacBook display only. When off, the island uses no memory or CPU. While the Fringe app runs, it owns the notch and the island stays hidden."))
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.ui(.caption)).foregroundStyle(.secondary)
         }
     }
     private func binding(_ key: WritableKeyPath<NotchPreferences, Bool>) -> Binding<Bool> {

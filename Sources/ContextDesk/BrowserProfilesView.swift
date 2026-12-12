@@ -31,24 +31,29 @@ struct BrowserProfilesView: View {
                     .font(.ui(.callout)).foregroundStyle(.secondary)
                 if owned {
                     HStack {
-                        TextField(L10n.text("Название профиля", "Profile name"), text: $name)
+                        TextField(L10n.text("Название профиля", "Profile name"), text: $name).textFieldStyle(.roundedBorder)
                         Button(L10n.text("Сохранить название", "Save name")) { perform(.rename(name)) }
+                            .buttonStyle(DeskButtonStyle(compact: true))
                     }
-                    HStack {
+                    HStack(spacing: .ui(8)) {
                         if current.state == .human {
                             Button(L10n.text("Вернуть управление чату", "Return control to chat")) { perform(.returnControl) }
+                                .buttonStyle(DeskButtonStyle(compact: true))
                         } else if current.state == .active {
                             Button(L10n.text("Взять управление вручную", "Take manual control")) { perform(.takeControl) }
+                                .buttonStyle(DeskButtonStyle(compact: true))
                         }
                         Button(L10n.text("Освободить профиль", "Release profile")) { perform(.release) }
+                            .buttonStyle(DeskButtonStyle(compact: true))
                             .disabled(current.name == nil)
                     }
                 }
             } else {
                 Text(L10n.text("Профиль будет зарегистрирован при первом действии ниже.", "The profile will be registered on your first action below."))
                 HStack {
-                    TextField(L10n.text("Название профиля", "Profile name"), text: $name)
+                    TextField(L10n.text("Название профиля", "Profile name"), text: $name).textFieldStyle(.roundedBorder)
                     Button(L10n.text("Сохранить профиль", "Save profile")) { perform(.rename(name)) }
+                        .buttonStyle(DeskButtonStyle(compact: true))
                 }
             }
             Divider()
@@ -69,21 +74,26 @@ struct BrowserProfilesView: View {
                             }
                             Spacer()
                             Button(L10n.text("Выбрать", "Select")) { perform(.select(profile.id)) }
+                                .buttonStyle(DeskButtonStyle(compact: true))
                                 .disabled(profile.owner != nil && !BrowserProfileStore().owns(profile, session: reference))
                         }
                     }
                 }
             }.frame(maxHeight: 190)
             Button(L10n.text("Новый отдельный профиль", "New separate profile")) { perform(.select(nil)) }
+                .buttonStyle(DeskButtonStyle(compact: true))
             if let error { Text(error).foregroundStyle(DeskPalette.problem).textSelection(.enabled) }
-            HStack {
+            HStack(spacing: .ui(8)) {
                 Button(L10n.text("Обновить", "Refresh")) { reload() }
+                    .buttonStyle(DeskButtonStyle(compact: true))
                 Spacer()
                 if operating { ProgressView().uiSmallSpinner() }
-                Button(L10n.text("Закрыть", "Close")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(L10n.text("Закрыть", "Close")) { dismiss() }
+                    .buttonStyle(DeskButtonStyle(kind: .secondary))
+                    .keyboardShortcut(.cancelAction)
             }
         }
-        .padding(24).frame(width: 590).disabled(operating)
+        .padding(24).frame(width: 590).deskSheetSurface().disabled(operating)
         .interactiveDismissDisabled(operating)
         .onAppear { reload() }
     }
@@ -122,7 +132,10 @@ struct NewChatBrowserProfilePicker: View {
     @State private var profiles: [BrowserProfile] = []
     @State private var error: String?
     var body: some View {
-        Menu {
+        QuietFooterMenu(
+            title: selection.flatMap { id in profiles.first { $0.id == id }?.name } ?? L10n.text("Отдельный браузер", "Separate browser"),
+            systemImage: "globe"
+        ) {
             Button(L10n.text("Новый отдельный профиль", "New separate profile")) { selection = nil }
             ForEach(profiles) { profile in
                 Button((profile.name ?? "") + " · " + String(profile.id.uuidString.prefix(8)) +
@@ -133,10 +146,7 @@ struct NewChatBrowserProfilePicker: View {
             Button(L10n.text("Обновить профили", "Refresh profiles")) { reload() }
             Text(L10n.text("Для одного нового чата. Занятый профиль сначала освободи в его чате.",
                            "For one new chat. Release an occupied profile in its owning chat first."))
-        } label: {
-            Label(selection.flatMap { id in profiles.first { $0.id == id }?.name } ?? L10n.text("Отдельный браузер", "Separate browser"), systemImage: "globe")
         }
-        .menuStyle(.borderlessButton).fixedSize().pointingHandCursor()
         .onAppear { reload() }
         .onChange(of: project) { _, _ in reload() }
         .onChange(of: connection) { _, _ in reload() }

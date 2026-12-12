@@ -693,6 +693,7 @@ private struct ChatChangesView: View {
             .frame(minWidth: 360, maxWidth: .infinity)
         }
         .background(DeskPalette.canvas)
+        .background(DeskWindowBackground())
         .tint(DeskPalette.accent)
         .preferredColorScheme(AppThemeStore.shared.theme.colorScheme)
     }

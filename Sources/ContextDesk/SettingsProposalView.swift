@@ -50,6 +50,7 @@ struct SettingsProposalView: View {
             .background(DeskPalette.canvas)
         }
         .frame(width: 620, height: 520)
+        .deskSheetSurface()
     }
 }
 

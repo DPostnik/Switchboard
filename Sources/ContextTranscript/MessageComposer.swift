@@ -111,8 +111,8 @@ public struct MessageComposer: NSViewRepresentable {
         editor.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         editor.isRichText = false; editor.drawsBackground = false
         editor.font = .systemFont(ofSize: fontSize)
-        editor.textColor = .labelColor
-        editor.insertionPointColor = .labelColor
+        editor.textColor = DeskPalette.ns.ink
+        editor.insertionPointColor = DeskPalette.ns.ink
         editor.textContainerInset = NSSize(width: 0, height: 2)
         editor.isVerticallyResizable = true; editor.isHorizontallyResizable = false
         editor.autoresizingMask = [.width]
@@ -136,6 +136,8 @@ public struct MessageComposer: NSViewRepresentable {
         if editor.font?.pointSize != fontSize { editor.font = .systemFont(ofSize: fontSize); editor.reportContentHeight() }
         if context.coordinator.theme != theme {
             context.coordinator.theme = theme
+            editor.textColor = DeskPalette.ns.ink
+            editor.insertionPointColor = DeskPalette.ns.ink
             editor.needsDisplay = true
         }
         if editor.string != state.text {

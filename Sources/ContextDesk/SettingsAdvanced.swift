@@ -46,22 +46,23 @@ struct AdvancedSettings: View {
             .padding(8)
             .frame(width: 210)
             .frame(maxHeight: .infinity)
-            .background(DeskPalette.sidebar, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .padding(.vertical, 12).padding(.leading, 12)
+            .background(DeskPalette.sidebar)
+            DeskPalette.border.frame(width: 1)
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .background(DeskPalette.canvas)
     }
 
     @ViewBuilder private var content: some View {
         switch panel {
-        case .plugins: Form { PluginSettings(model: model) }.formStyle(.grouped)
-        case .mobile: Form { MobileRemoteSettings(host: model.mobileRemote, model: model) }.formStyle(.grouped)
+        case .plugins: DeskSettingsPage { PluginSettings(model: model) }
+        case .mobile: DeskSettingsPage { MobileRemoteSettings(host: model.mobileRemote, model: model) }
         case .permissions: PermissionsLedgerView(model: model)
-        case .folders: Form { SharedRootsSettings(model: model) }.formStyle(.grouped)
-        case .processes: Form { OrphanProcessSettings(controller: model.orphanProcesses) }.formStyle(.grouped)
-        case .data: Form { DataSettings() }.formStyle(.grouped)
-        case .about: Form { AboutSettings() }.formStyle(.grouped)
+        case .folders: DeskSettingsPage { SharedRootsSettings(model: model) }
+        case .processes: DeskSettingsPage { OrphanProcessSettings(controller: model.orphanProcesses) }
+        case .data: DeskSettingsPage { DataSettings() }
+        case .about: DeskSettingsPage { AboutSettings() }
         }
     }
 }
@@ -88,6 +89,7 @@ private struct AdvancedPanelRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
+        .pointingHandCursor()
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
@@ -96,18 +98,22 @@ private struct AdvancedPanelRow: View {
 struct PluginSettings: View {
     @ObservedObject var model: DeskModel
     var body: some View {
-        Section(L10n.text("Плагины", "Plugins")) {
+        DeskSettingsCard(L10n.text("Плагины", "Plugins")) {
             Text(L10n.text("Плагины дополнительно обрабатывают запросы Codex. Они необязательны: выбери «Без плагина», чтобы работать напрямую.", "Plugins add processing to Codex requests. They are optional: choose No plugin to work directly."))
                 .font(.ui(.callout)).foregroundStyle(.secondary)
-            Picker(L10n.text("Для новых чатов", "For new chats"), selection: Binding(get: { model.defaultRoute }, set: { model.selectDefaultRoute($0) })) {
-                ForEach(model.availableRoutes, id: \.self) { route in
-                    Text(model.routeTitle(route)).tag(route).disabled(model.routeCompatibilityIssue(route) != nil)
+            DeskLabeledSelect(
+                title: L10n.text("Для новых чатов", "For new chats"),
+                selection: Binding(get: { model.defaultRoute }, set: { model.selectDefaultRoute($0) }),
+                options: model.availableRoutes.map { route in
+                    DeskSelectOption(value: route, title: model.routeTitle(route), disabled: model.routeCompatibilityIssue(route) != nil)
                 }
-            }.pointingHandCursor()
+            )
             Text(model.routeMessage(model.defaultRoute)).font(.ui(.callout)).foregroundStyle(.secondary)
             Button(model.connecting ? L10n.text("Подключение…", "Connecting…") : L10n.text("Применить выбор", "Apply selection")) {
                 Task { if let host = model.optimizerHost { await model.connect(host) } }
-            }.disabled(model.anyBusy || model.connecting)
+            }
+            .buttonStyle(DeskButtonStyle(compact: true))
+            .disabled(model.anyBusy || model.connecting)
             Text(L10n.text("Переподключает Codex, чтобы запустить выбранные плагины. Дождись завершения текущих задач. Существующие чаты сохраняют свой выбор плагина.", "Reconnects Codex to start the selected plugins. Wait for current tasks to finish. Existing chats keep their plugin selection."))
                 .font(.ui(.caption)).foregroundStyle(.secondary)
             if model.plugins.isEmpty {
@@ -129,12 +135,17 @@ struct PluginSettings: View {
                 }
             }
             ForEach(model.pluginIssues, id: \.self) { Text($0).font(.ui(.caption)).foregroundStyle(DeskPalette.attention) }
-            Button(L10n.text("Обновить список", "Refresh list")) { model.refreshPlugins() }.disabled(model.anyBusy || model.connecting)
-            Button(L10n.text("Открыть папку плагинов", "Open plugins folder")) {
-                do {
-                    try FileManager.default.createDirectory(at: model.pluginDirectory, withIntermediateDirectories: true)
-                    NSWorkspace.shared.open(model.pluginDirectory)
-                } catch { model.error = error.localizedDescription }
+            HStack(spacing: .ui(8)) {
+                Button(L10n.text("Обновить список", "Refresh list")) { model.refreshPlugins() }
+                    .buttonStyle(DeskButtonStyle(compact: true))
+                    .disabled(model.anyBusy || model.connecting)
+                Button(L10n.text("Открыть папку плагинов", "Open plugins folder")) {
+                    do {
+                        try FileManager.default.createDirectory(at: model.pluginDirectory, withIntermediateDirectories: true)
+                        NSWorkspace.shared.open(model.pluginDirectory)
+                    } catch { model.error = error.localizedDescription }
+                }
+                .buttonStyle(DeskButtonStyle(compact: true))
             }
             Text(L10n.text("Установи плагин с помощью его установщика, затем нажми «Обновить список».", "Use the plugin's installer, then click Refresh list."))
                 .font(.ui(.caption)).foregroundStyle(.secondary)
@@ -145,10 +156,11 @@ struct PluginSettings: View {
 /// Settings → Advanced → Data. The archive opens from the sidebar.
 struct DataSettings: View {
     var body: some View {
-        Section(L10n.text("Данные", "Data")) {
+        DeskSettingsCard(L10n.text("Данные", "Data")) {
             Text(L10n.text("Разговоры и настройки этого приложения хранятся отдельно от текущего Codex.", "This app’s conversations and settings are stored separately from your existing Codex setup."))
                 .font(.ui(.callout)).foregroundStyle(.secondary)
             Button(L10n.text("Открыть папку данных", "Open data folder")) { NSWorkspace.shared.open(Locations.root) }
+                .buttonStyle(DeskButtonStyle(compact: true))
         }
     }
 }

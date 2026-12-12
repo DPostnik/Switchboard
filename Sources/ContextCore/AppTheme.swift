@@ -42,6 +42,8 @@ public enum AppTheme: String, CaseIterable, Identifiable, Sendable {
 @MainActor @Observable public final class AppThemeStore {
     public static let shared = AppThemeStore(defaults: .standard, syncGlobal: true)
     public static let preferenceKey = "appTheme"
+    /// Posted on the main actor whenever the shared store switches to a different theme.
+    public static let didChangeNotification = Notification.Name("SwitchboardAppThemeDidChange")
 
     public private(set) var theme: AppTheme
     @ObservationIgnored private let defaults: UserDefaults
@@ -78,6 +80,9 @@ public enum AppTheme: String, CaseIterable, Identifiable, Sendable {
         theme = value
         defaults.set(value.rawValue, forKey: Self.preferenceKey)
         onThemeChange?(value)
+        if syncGlobal {
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
     }
 
     public func cycle() { set(theme.next) }

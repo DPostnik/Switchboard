@@ -50,6 +50,7 @@ struct SubagentsBar: View {
             .accessibilityLabel(summary)
             .popover(isPresented: $showing, arrowEdge: .top) {
                 SubagentsPanel(model: model, chatID: chatID, initialSelection: requestedSelection)
+                    .deskPopoverSurface(background: DeskPalette.canvas)
             }
             .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 24).padding(.vertical, 6)
         }

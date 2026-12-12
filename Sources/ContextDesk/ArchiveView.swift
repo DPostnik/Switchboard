@@ -151,15 +151,23 @@ struct ArchiveView: View {
                         textMatches = (query, matches); matchesRevision &+= 1
                     }
                 projectChips(listing)
-                Picker(L10n.text("Модель для сводок", "Archive summary model"), selection: Binding(
-                    get: { model.state.archiveSummariesUseCodex == true },
-                    set: { model.setArchiveSummaryCodex($0) }
-                )) {
-                    Text(L10n.text("Модель архивного чата", "Archived chat’s model")).tag(false)
-                    Text("GPT-6.2 Sol (Codex)").tag(true)
+                HStack(spacing: .ui(8)) {
+                    Text(L10n.text("Модель для сводок", "Archive summary model"))
+                        .font(.ui(.callout))
+                        .foregroundStyle(DeskPalette.muted)
+                    DeskSelect(
+                        title: L10n.text("Модель для сводок", "Archive summary model"),
+                        selection: Binding(
+                            get: { model.state.archiveSummariesUseCodex == true },
+                            set: { model.setArchiveSummaryCodex($0) }
+                        ),
+                        options: [
+                            DeskSelectOption(value: false, title: L10n.text("Модель архивного чата", "Archived chat’s model")),
+                            DeskSelectOption(value: true, title: "GPT-6.2 Sol (Codex)")
+                        ]
+                    )
                 }
-                .pickerStyle(.menu)
-                .fixedSize()
+                .padding(.horizontal)
                 .help(L10n.text("Выбор действует на следующие сводки. При выборе Codex фрагменты переписки будут отправлены в аккаунт Codex.",
                                 "Applies to upcoming summaries. Choosing Codex sends conversation excerpts to your Codex account."))
                 Toggle(L10n.text("Автоархивация через 1 ч", "Auto-archive after 1h"), isOn: Binding(
@@ -518,7 +526,7 @@ private struct ArchiveSummaryDetail: View {
                 }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
             }
             Button(L10n.text("Открыть исходный чат", "Open source conversation"), action: openSource).buttonStyle(DeskButtonStyle())
-        }.padding(24).frame(width: 640, height: 580)
+        }.padding(24).frame(width: 640, height: 580).deskSheetSurface()
     }
 
     @ViewBuilder private func lines(_ label: String, _ values: [String]) -> some View {

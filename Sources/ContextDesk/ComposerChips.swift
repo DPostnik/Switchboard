@@ -141,7 +141,9 @@ struct ContextRing: View {
                 .help(Self.help(usage, cache: cache))
                 .accessibilityLabel(Self.summary(usage, cache: cache))
         }
-        .popover(isPresented: $showingDetails) { UsageDetail(usage: usage, agentName: agentName).padding(20).frame(width: 330) }
+        .popover(isPresented: $showingDetails) {
+            UsageDetail(usage: usage, agentName: agentName).padding(20).frame(width: 330).deskPopoverSurface()
+        }
     }
 
     /// Percentage text ("6%"), as in the details; nil until the window is known.

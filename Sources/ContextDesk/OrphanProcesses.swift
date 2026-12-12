@@ -55,11 +55,13 @@ import SwiftUI
 struct OrphanProcessSettings: View {
     @ObservedObject var controller: OrphanProcessController
     var body: some View {
-        Section(L10n.text("Процессы чатов", "Chat processes")) {
+        DeskSettingsCard(L10n.text("Процессы чатов", "Chat processes")) {
             LabeledContent(L10n.text("Процессов завершённых чатов", "Processes of finished chats"), value: String(controller.count))
             Button(controller.sweeping ? L10n.text("Завершаем…", "Terminating…") : Self.terminateTitle(controller.count)) {
                 Task { await controller.sweepNow() }
-            }.disabled(controller.sweeping || controller.count == 0)
+            }
+            .buttonStyle(DeskButtonStyle(compact: true))
+            .disabled(controller.sweeping || controller.count == 0)
             Text(L10n.text(
                 "Фоновые команды агента могут пережить завершение чата. Switchboard помечает процессы каждого чата и останавливает оставшиеся при завершении чата, при выходе из приложения и раз в 5 минут. Браузеры Chrome for Testing и выполняющиеся задания не затрагиваются.",
                 "Background commands started by an agent can outlive their chat. Switchboard labels each chat's processes and stops the leftovers when the chat ends, when the app quits and every 5 minutes. Chrome for Testing browsers and running scheduled tasks are left alone."))

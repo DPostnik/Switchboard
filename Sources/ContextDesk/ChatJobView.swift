@@ -20,6 +20,7 @@ struct ChatJobPanel: View {
             }
         }
         .padding(18).frame(width: 360, alignment: .leading)
+        .deskPopoverSurface()
     }
 
     // MARK: Open job

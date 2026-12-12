@@ -8,6 +8,9 @@ import ContextCore
     private let table: MarkdownTable
     private let rows: [[String]]
     private var window: NSWindow?
+    private weak var tableView: NSTableView?
+    private weak var scrollView: NSScrollView?
+    private var themeObserver: NSObjectProtocol?
 
     static func show(_ table: MarkdownTable, relativeTo parent: NSWindow?) {
         let controller = TranscriptTableWindow(table)
@@ -23,11 +26,11 @@ import ContextCore
 
     private func present(relativeTo parent: NSWindow?) {
         let tableView = NSTableView()
-        tableView.usesAlternatingRowBackgroundColors = true
+        tableView.usesAlternatingRowBackgroundColors = false
         tableView.columnAutoresizingStyle = .noColumnAutoresizing
         tableView.allowsColumnReordering = false
         tableView.style = .fullWidth
-        tableView.gridStyleMask = [.solidVerticalGridLineMask]
+        tableView.gridStyleMask = [.solidVerticalGridLineMask, .solidHorizontalGridLineMask]
         tableView.usesAutomaticRowHeights = true
         let header = rows.first ?? []
         let alignments = table.displayAlignments
@@ -47,6 +50,7 @@ import ContextCore
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
         scroll.autohidesScrollers = true
+        scroll.drawsBackground = true
         let width = min(1200, max(480, tableView.tableColumns.reduce(0) { $0 + $1.width } + 40))
         let height = min(720, max(240, CGFloat(rows.count) * 26 + 60))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height),
@@ -61,7 +65,22 @@ import ContextCore
             window.setFrameOrigin(NSPoint(x: frame.midX - width / 2, y: frame.midY - height / 2))
         } else { window.center() }
         self.window = window
+        self.tableView = tableView
+        self.scrollView = scroll
+        applyTheme()
+        themeObserver = NotificationCenter.default.addObserver(forName: AppThemeStore.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.applyTheme() }
+        }
         window.makeKeyAndOrderFront(nil)
+    }
+
+    private func applyTheme() {
+        window?.appearance = AppThemeStore.shared.theme.nsAppearance
+        window?.backgroundColor = DeskPalette.ns.canvas
+        scrollView?.backgroundColor = DeskPalette.ns.canvas
+        tableView?.backgroundColor = DeskPalette.ns.canvas
+        tableView?.gridColor = DeskPalette.ns.border
+        tableView?.reloadData()
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { max(0, rows.count - 1) }
@@ -72,6 +91,7 @@ import ContextCore
         let field = NSTextField(wrappingLabelWithString: column < values.count ? values[column] : "")
         field.isSelectable = true
         field.font = .systemFont(ofSize: 13)
+        field.textColor = DeskPalette.ns.ink
         let alignments = table.displayAlignments
         if alignments.indices.contains(column) {
             switch alignments[column] {
@@ -84,6 +104,7 @@ import ContextCore
     }
 
     func windowWillClose(_ notification: Notification) {
+        if let themeObserver { NotificationCenter.default.removeObserver(themeObserver); self.themeObserver = nil }
         Self.open.removeAll { $0 === self }
     }
 

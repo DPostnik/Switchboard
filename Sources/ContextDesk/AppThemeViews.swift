@@ -1,6 +1,286 @@
+import AppKit
 import ContextCore
 import ContextTranscript
 import SwiftUI
+
+/// Keeps the enclosing `NSWindow`'s background colour and AppKit appearance aligned with the active theme,
+/// preventing system grey/charcoal from bleeding into titlebars, sheets, and overscroll margins.
+struct DeskWindowBackground: NSViewRepresentable {
+    let theme = AppThemeStore.shared.theme
+    var color: NSColor? = nil
+
+    func makeNSView(context: Context) -> NSView {
+        let view = ObserverView()
+        view.apply = { [theme, color] window in
+            window.appearance = theme.nsAppearance
+            window.backgroundColor = color ?? DeskPalette.ns.canvas
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        let targetColor = color ?? DeskPalette.ns.canvas
+        if let observer = nsView as? ObserverView {
+            observer.apply = { [theme] window in
+                window.appearance = theme.nsAppearance
+                window.backgroundColor = targetColor
+            }
+        }
+        if let window = nsView.window {
+            window.appearance = theme.nsAppearance
+            window.backgroundColor = targetColor
+        }
+    }
+
+    private final class ObserverView: NSView {
+        var apply: ((NSWindow) -> Void)?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window { apply?(window) }
+        }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+}
+
+/// Applies the active theme's colour scheme, accent tint, and elevated surface background to a popover.
+struct DeskPopoverSurface: ViewModifier {
+    var background: Color? = nil
+
+    func body(content: Content) -> some View {
+        let fill = background ?? DeskPalette.surface
+        content
+            .background(fill)
+            .presentationBackground(fill)
+            .tint(DeskPalette.accent)
+            .preferredColorScheme(AppThemeStore.shared.theme.colorScheme)
+            .environment(\.locale, L10n.locale)
+    }
+}
+
+/// Applies the active theme's colour scheme, accent tint, canvas background, and sheet window chrome to a sheet.
+struct DeskSheetSurface: ViewModifier {
+    var background: Color? = nil
+
+    func body(content: Content) -> some View {
+        let fill = background ?? DeskPalette.canvas
+        content
+            .background(fill)
+            .background(DeskWindowBackground())
+            .tint(DeskPalette.accent)
+            .preferredColorScheme(AppThemeStore.shared.theme.colorScheme)
+            .environment(\.locale, L10n.locale)
+    }
+}
+
+extension View {
+    func deskPopoverSurface(background: Color? = nil) -> some View {
+        modifier(DeskPopoverSurface(background: background))
+    }
+
+    func deskSheetSurface(background: Color? = nil) -> some View {
+        modifier(DeskSheetSurface(background: background))
+    }
+}
+
+/// One choice inside `DeskSelect`.
+struct DeskSelectOption<Value: Hashable>: Identifiable {
+    let value: Value
+    let title: String
+    var disabled: Bool = false
+
+    var id: Value { value }
+}
+
+/// Themed dropdown select replacing native `Picker(.menu)` / `NSPopUpButton`, which ignores SwiftUI tint and
+/// keeps macOS system bevel/accent styling across themes.
+struct DeskSelect<Selection: Hashable>: View {
+    let title: String
+    @Binding var selection: Selection
+    let options: [DeskSelectOption<Selection>]
+    var fullWidth: Bool = false
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var hovering = false
+
+    private var currentTitle: String {
+        options.first { $0.value == selection }?.title ?? ""
+    }
+
+    var body: some View {
+        Menu {
+            ForEach(options) { option in
+                Button {
+                    selection = option.value
+                } label: {
+                    if option.value == selection {
+                        Label(option.title, systemImage: "checkmark")
+                    } else {
+                        Text(option.title)
+                    }
+                }
+                .disabled(option.disabled)
+            }
+        } label: {
+            HStack(spacing: .ui(6)) {
+                Text(currentTitle)
+                    .font(.ui(.callout))
+                    .foregroundStyle(isEnabled ? DeskPalette.ink : DeskPalette.muted)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if fullWidth { Spacer(minLength: .ui(6)) }
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.ui(size: 9.5, weight: .semibold))
+                    .foregroundStyle(DeskPalette.muted)
+            }
+            .padding(.horizontal, .ui(10))
+            .frame(minHeight: .ui(28))
+            .frame(maxWidth: fullWidth ? .infinity : nil, alignment: .leading)
+            .background(hovering && isEnabled ? DeskPalette.rowHover : DeskPalette.surface,
+                        in: RoundedRectangle(cornerRadius: .ui(8), style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: .ui(8), style: .continuous)
+                .strokeBorder(hovering && isEnabled ? DeskPalette.borderStrong : DeskPalette.border, lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: .ui(8), style: .continuous))
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize(horizontal: !fullWidth, vertical: true)
+        .onHover { hovering = $0 }
+        .pointingHandCursor()
+        .accessibilityLabel(title)
+        .accessibilityValue(currentTitle)
+    }
+}
+
+/// Settings/form row pairing a leading label with a right-aligned themed `DeskSelect`.
+struct DeskLabeledSelect<Selection: Hashable>: View {
+    let title: String
+    @Binding var selection: Selection
+    let options: [DeskSelectOption<Selection>]
+    var selectWidth: CGFloat? = nil
+
+    var body: some View {
+        HStack(alignment: .center, spacing: .ui(12)) {
+            Text(title)
+                .font(.ui(.body))
+                .foregroundStyle(DeskPalette.ink)
+            Spacer(minLength: .ui(12))
+            DeskSelect(title: title, selection: $selection, options: options, fullWidth: selectWidth != nil)
+                .frame(width: selectWidth)
+        }
+    }
+}
+
+/// Themed segmented control replacing native `Picker(.segmented)` / `NSSegmentedControl`.
+struct DeskSegmentedControl<Selection: Hashable>: View {
+    let title: String
+    @Binding var selection: Selection
+    let options: [DeskSelectOption<Selection>]
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var thumb
+
+    var body: some View {
+        HStack(spacing: .ui(2)) {
+            ForEach(options) { option in
+                let selected = option.value == selection
+                Button {
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.85)) {
+                        selection = option.value
+                    }
+                } label: {
+                    Text(option.title)
+                        .font(.ui(.callout).weight(selected ? .semibold : .regular))
+                        .foregroundStyle(selected ? DeskPalette.ink : DeskPalette.muted)
+                        .lineLimit(1)
+                        .padding(.horizontal, .ui(10))
+                        .frame(height: .ui(26))
+                        .frame(maxWidth: .infinity)
+                        .background {
+                            if selected {
+                                RoundedRectangle(cornerRadius: .ui(6), style: .continuous)
+                                    .fill(DeskPalette.surface)
+                                    .overlay(RoundedRectangle(cornerRadius: .ui(6), style: .continuous)
+                                        .strokeBorder(DeskPalette.border, lineWidth: 1))
+                                    .shadow(color: DeskPalette.shadow, radius: 1.5, y: 0.5)
+                                    .matchedGeometryEffect(id: "thumb", in: thumb)
+                            }
+                        }
+                        .contentShape(RoundedRectangle(cornerRadius: .ui(6), style: .continuous))
+                }
+                .buttonStyle(PointerButtonStyle(base: .plain))
+                .disabled(option.disabled)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(.ui(3))
+        .background(DeskPalette.subtle, in: RoundedRectangle(cornerRadius: .ui(8), style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(title)
+    }
+}
+
+/// Themed section card used across Settings and modal forms in place of system-grey `Form.formStyle(.grouped)` and `GroupBox`.
+struct DeskSettingsCard<Header: View, Content: View>: View {
+    private let header: Header
+    private let hasHeader: Bool
+    private let content: Content
+
+    init(@ViewBuilder content: () -> Content, @ViewBuilder header: () -> Header) {
+        self.header = header()
+        self.hasHeader = true
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: .ui(8)) {
+            if hasHeader {
+                header
+                    .font(.ui(.callout).weight(.semibold))
+                    .foregroundStyle(DeskPalette.inkSoft)
+                    .padding(.horizontal, .ui(4))
+            }
+            VStack(alignment: .leading, spacing: .ui(10)) {
+                content
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.ui(14))
+            .background(DeskPalette.surface, in: RoundedRectangle(cornerRadius: .ui(12), style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: .ui(12), style: .continuous)
+                .strokeBorder(DeskPalette.border, lineWidth: 1))
+        }
+    }
+}
+
+extension DeskSettingsCard where Header == Text {
+    init(_ title: String, @ViewBuilder content: () -> Content) {
+        self.header = Text(title)
+        self.hasHeader = !title.isEmpty
+        self.content = content()
+    }
+}
+
+extension DeskSettingsCard where Header == EmptyView {
+    init(@ViewBuilder content: () -> Content) {
+        self.header = EmptyView()
+        self.hasHeader = false
+        self.content = content()
+    }
+}
+
+/// Scrollable Settings page container on `DeskPalette.canvas`.
+struct DeskSettingsPage<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: .ui(16)) {
+                content
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.ui(20))
+        }
+        .background(DeskPalette.canvas)
+    }
+}
 
 /// Three small palette circles (canvas, sidebar, primary action) identifying a theme at a glance.
 struct AppThemeSwatches: View {
@@ -70,7 +350,7 @@ struct SidebarThemeButton: View {
             }
             .padding(8)
             .frame(width: 240)
-            .preferredColorScheme(store.theme.colorScheme)
+            .deskPopoverSurface()
         }
     }
 }
@@ -118,7 +398,7 @@ struct AppThemeSettings: View {
     private let store = AppThemeStore.shared
 
     var body: some View {
-        Section(L10n.text("Тема оформления", "Appearance")) {
+        DeskSettingsCard(L10n.text("Тема оформления", "Appearance")) {
             HStack(spacing: 10) {
                 ForEach(AppTheme.allCases) { theme in
                     ThemeChoiceCard(theme: theme, selected: store.theme == theme) {

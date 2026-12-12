@@ -63,7 +63,7 @@ struct SharedRootsSettings: View {
     @State private var refusal: String?
 
     var body: some View {
-        Section(L10n.text("Папки для всех проектов", "Folders for every project")) {
+        DeskSettingsCard(L10n.text("Папки для всех проектов", "Folders for every project")) {
             Text(L10n.text("Применяются как папка проекта к ролям, которые принимают дополнительные папки (Разработчик и операторы), и никогда — к Редактору и Читателю; задания по расписанию получают их в том виде, как они заданы здесь.",
                            "Applied like a project folder to roles that accept extra folders (Developer and operators), never to Editor or Reader; scheduled jobs get them as set here."))
                 .font(.ui(.callout)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

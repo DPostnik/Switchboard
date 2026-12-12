@@ -138,6 +138,7 @@ struct ModelChip: View {
                 // A popover rather than a menu: choosing a provider, model or level keeps it open; outside click or Escape closes it.
                 .popover(isPresented: $showing, arrowEdge: edge) {
                     FixedHeightPopover(height: height, maxHeight: maxHeight) { panel(previousExpanded: previousExpanded) }
+                        .deskPopoverSurface()
                 }
                 .onChange(of: model.currentAgent) { _, _ in
                     previousExpanded = currentIsPrevious

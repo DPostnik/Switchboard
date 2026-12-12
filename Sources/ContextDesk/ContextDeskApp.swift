@@ -205,10 +205,12 @@ private struct MainWindowContent: View {
             }
         }
             .buttonStyle(PointerButtonStyle(base: .automatic))
+            .tint(DeskPalette.accent)
             .modifier(InterfaceZoomed())
             .preferredColorScheme(AppThemeStore.shared.theme.colorScheme)
             .environment(\.locale, L10n.locale)
             .frame(minWidth: 900, minHeight: 620)
+            .background(DeskWindowBackground())
             .background(MainWindowPlacer())
             .modifier(MainWindowOpener(delegate: delegate))
             .task {
@@ -244,11 +246,15 @@ private struct SettingsContent: View {
         Group {
             if !menu.ready { StartupLoadingView() }
             else { SettingsView(model: model, keepAwake: keepAwake) }
-        }.buttonStyle(PointerButtonStyle(base: .automatic))
+        }
+            .buttonStyle(PointerButtonStyle(base: .automatic))
             .tint(DeskPalette.accent)
             .modifier(InterfaceZoomed())
             .preferredColorScheme(AppThemeStore.shared.theme.colorScheme)
-            .environment(\.locale, L10n.locale).frame(width: 760).padding(20)
+            .environment(\.locale, L10n.locale)
+            .frame(width: 780, height: 640)
+            .background(DeskPalette.canvas)
+            .background(DeskWindowBackground())
     }
 }
 

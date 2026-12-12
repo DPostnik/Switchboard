@@ -346,8 +346,9 @@ struct GitCommitSheet: View {
                 if generating { skipDraft() }
                 message = value
             }))
-            .font(.ui(.body).monospaced()).frame(height: .ui(110))
-            .overlay(RoundedRectangle(cornerRadius: 6).stroke(DeskPalette.selection))
+            .font(.ui(.body).monospaced()).scrollContentBackground(.hidden).padding(.ui(6)).frame(height: .ui(110))
+            .background(DeskPalette.surface, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(DeskPalette.borderStrong))
             .disabled(committed || running)
             GitDraftStatus(generating: generating, note: note, canGenerate: generator != nil && !committed && !running && !selected.isEmpty,
                            skip: skipDraft, generate: startDraft)
@@ -363,14 +364,19 @@ struct GitCommitSheet: View {
             ForEach(Array(output.enumerated()), id: \.offset) { _, entry in
                 GitOutputText(text: entry.text).foregroundStyle(entry.failed ? DeskPalette.problemInk : Color.primary)
             }
-            HStack {
+            HStack(spacing: .ui(8)) {
                 Spacer()
                 if finished || committed {
-                    Button(L10n.text("Закрыть", "Close")) { dismiss() }.keyboardShortcut(.defaultAction).disabled(running)
+                    Button(L10n.text("Закрыть", "Close")) { dismiss() }
+                        .buttonStyle(DeskButtonStyle(kind: .primary))
+                        .keyboardShortcut(.defaultAction).disabled(running)
                 } else {
-                    Button(L10n.text("Отмена", "Cancel")) { dismiss() }.keyboardShortcut(.cancelAction).disabled(running)
+                    Button(L10n.text("Отмена", "Cancel")) { dismiss() }
+                        .buttonStyle(DeskButtonStyle(kind: .secondary))
+                        .keyboardShortcut(.cancelAction).disabled(running)
                     if running { ProgressView().uiSmallSpinner() }
                     Button(action.title) { Task { await run() } }
+                        .buttonStyle(DeskButtonStyle(kind: .primary))
                         .keyboardShortcut(.defaultAction)
                         .disabled(running || selected.isEmpty || message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                                   || (needsConfirmation && !confirmedDefaultBranch) || model.gitFolderBusy(folder))
@@ -379,6 +385,7 @@ struct GitCommitSheet: View {
         }
         .font(.ui(.callout))
         .padding(.ui(24)).frame(width: .ui(640), height: .ui(640))
+        .deskSheetSurface()
         .interactiveDismissDisabled(running)
         .task {
             generator = model.gitDraftGenerator(folder: folder)
@@ -391,25 +398,35 @@ struct GitCommitSheet: View {
     }
 
     private var fileList: some View {
-        VStack(alignment: .leading, spacing: .ui(4)) {
-            HStack {
-                Button(L10n.text("Выбрать все", "Select all")) { excluded = [] }.controlSize(.small)
-                Button(L10n.text("Снять все", "Select none")) { excluded = Set(state.files.map(\.id)) }.controlSize(.small)
+        VStack(alignment: .leading, spacing: .ui(6)) {
+            HStack(spacing: .ui(6)) {
+                Button(L10n.text("Выбрать все", "Select all")) { excluded = [] }
+                    .buttonStyle(DeskButtonStyle(compact: true))
+                Button(L10n.text("Снять все", "Select none")) { excluded = Set(state.files.map(\.id)) }
+                    .buttonStyle(DeskButtonStyle(compact: true))
             }
             .disabled(committed || running)
-            List(state.files) { file in
-                Toggle(isOn: Binding(get: { !excluded.contains(file.id) }, set: { included in
-                    if included { excluded.remove(file.id) } else { excluded.insert(file.id) }
-                })) {
-                    HStack(spacing: .ui(6)) {
-                        Text(file.code).font(.ui(.caption).monospaced()).foregroundStyle(.secondary).frame(width: .ui(14))
-                        Text(file.originalPath.map { "\($0) → \(file.path)" } ?? file.path)
-                            .lineLimit(1).truncationMode(.middle)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: .ui(4)) {
+                    ForEach(state.files) { file in
+                        Toggle(isOn: Binding(get: { !excluded.contains(file.id) }, set: { included in
+                            if included { excluded.remove(file.id) } else { excluded.insert(file.id) }
+                        })) {
+                            HStack(spacing: .ui(6)) {
+                                Text(file.code).font(.ui(.caption).monospaced()).foregroundStyle(.secondary).frame(width: .ui(14))
+                                Text(file.originalPath.map { "\($0) → \(file.path)" } ?? file.path)
+                                    .lineLimit(1).truncationMode(.middle)
+                            }
+                        }
+                        .toggleStyle(.checkbox).disabled(committed || running)
                     }
                 }
-                .toggleStyle(.checkbox).disabled(committed || running)
+                .padding(.ui(10))
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .listStyle(.bordered).frame(minHeight: .ui(120), maxHeight: .ui(200))
+            .frame(minHeight: .ui(120), maxHeight: .ui(200))
+            .background(DeskPalette.surface, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(DeskPalette.border))
         }
     }
 
@@ -491,11 +508,18 @@ struct GitPullRequestSheet: View {
             Text(L10n.text("Создать PR", "Create pull request")).font(.ui(.title2).bold())
             HStack(spacing: .ui(8)) {
                 if branches.isEmpty {
-                    TextField(L10n.text("Базовая ветка", "Base branch"), text: $base).frame(width: .ui(200))
+                    TextField(L10n.text("Базовая ветка", "Base branch"), text: $base)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: .ui(200))
                 } else {
-                    Picker(L10n.text("Базовая ветка", "Base branch"), selection: $base) {
-                        ForEach(branches, id: \.self) { Text($0).tag($0) }
-                    }.frame(maxWidth: .ui(280))
+                    Text(L10n.text("Базовая ветка", "Base branch"))
+                        .foregroundStyle(DeskPalette.muted)
+                    DeskSelect(
+                        title: L10n.text("Базовая ветка", "Base branch"),
+                        selection: $base,
+                        options: branches.map { DeskSelectOption(value: $0, title: $0) }
+                    )
+                    .frame(maxWidth: .ui(220), alignment: .leading)
                 }
                 Text("← \(head)").foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 Spacer()
@@ -506,13 +530,15 @@ struct GitPullRequestSheet: View {
                 if generating { skipDraft() }
                 title = value
             }))
+            .textFieldStyle(.roundedBorder)
             .disabled(created || running)
             TextEditor(text: Binding(get: { text }, set: { value in
                 if generating { skipDraft() }
                 text = value
             }))
-            .font(.ui(.body).monospaced())
-            .overlay(RoundedRectangle(cornerRadius: 6).stroke(DeskPalette.selection))
+            .font(.ui(.body).monospaced()).scrollContentBackground(.hidden).padding(.ui(6))
+            .background(DeskPalette.surface, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(DeskPalette.borderStrong))
             .disabled(created || running)
             GitDraftStatus(generating: generating, note: note, canGenerate: generator != nil && !created && !running && !base.isEmpty,
                            skip: skipDraft, generate: startDraft)
@@ -522,19 +548,25 @@ struct GitPullRequestSheet: View {
                         Text(address).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
                         Spacer()
                         Button(L10n.text("Открыть", "Open")) { NSWorkspace.shared.open(link) }
+                            .buttonStyle(DeskButtonStyle(compact: true))
                     }
                 } else if !outcome.output.isEmpty {
                     GitOutputText(text: outcome.output).foregroundStyle(outcome.succeeded ? Color.primary : DeskPalette.problemInk)
                 }
             }
-            HStack {
+            HStack(spacing: .ui(8)) {
                 Spacer()
                 if created {
-                    Button(L10n.text("Закрыть", "Close")) { dismiss() }.keyboardShortcut(.defaultAction)
+                    Button(L10n.text("Закрыть", "Close")) { dismiss() }
+                        .buttonStyle(DeskButtonStyle(kind: .primary))
+                        .keyboardShortcut(.defaultAction)
                 } else {
-                    Button(L10n.text("Отмена", "Cancel")) { dismiss() }.keyboardShortcut(.cancelAction).disabled(running)
+                    Button(L10n.text("Отмена", "Cancel")) { dismiss() }
+                        .buttonStyle(DeskButtonStyle(kind: .secondary))
+                        .keyboardShortcut(.cancelAction).disabled(running)
                     if running { ProgressView().uiSmallSpinner() }
                     Button(L10n.text("Создать PR", "Create pull request")) { Task { await create() } }
+                        .buttonStyle(DeskButtonStyle(kind: .primary))
                         .disabled(running || base.isEmpty || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                                   || base == head || model.gitFolderBusy(folder))
                 }
@@ -542,6 +574,7 @@ struct GitPullRequestSheet: View {
         }
         .font(.ui(.callout))
         .padding(.ui(24)).frame(width: .ui(680), height: .ui(640))
+        .deskSheetSurface()
         .interactiveDismissDisabled(running)
         .task { await prepare() }
         .onDisappear { skipDraft() }

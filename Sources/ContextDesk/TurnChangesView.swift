@@ -245,6 +245,7 @@ struct TurnChangesView: View {
             }
         }
         .background(DeskPalette.canvas)
+        .background(DeskWindowBackground())
         .tint(DeskPalette.accent)
         .preferredColorScheme(AppThemeStore.shared.theme.colorScheme)
         .task { await viewer.load() }
@@ -285,6 +286,7 @@ struct TurnChangesView: View {
             if viewer.preparing || viewer.restoring { ProgressView().controlSize(.small) }
             if !viewer.comments.isEmpty {
                 Button(L10n.text("Перейти к сообщению", "Go to message")) { goToMessage() }
+                    .buttonStyle(DeskButtonStyle(compact: true))
             }
             if let file = selectedFile, file.status != .deleted {
                 let path = viewer.absolutePath(file.path)
@@ -292,6 +294,7 @@ struct TurnChangesView: View {
                 Button(EditorLauncher.openTitle) {
                     EditorLauncher.open(path, line: firstChangedLine)
                 }
+                .buttonStyle(DeskButtonStyle(compact: true))
                 .disabled(!exists)
                 .help(exists ? L10n.text("Открыть файл на первом изменении", "Open the file at its first change")
                              : EditorLauncher.missingFileHelp)
@@ -330,41 +333,52 @@ struct TurnChangesView: View {
     }
 
     private var fileList: some View {
-        List(viewer.files, selection: $viewer.selection) { file in
-            HStack(spacing: 8) {
-                Text(Self.badge(file.status))
-                    .font(.system(size: 11, weight: .bold, design: .monospaced))
-                    .foregroundStyle(Self.tint(file.status))
-                    .frame(width: 14)
-                    .help(Self.statusTitle(file.status))
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(URL(fileURLWithPath: file.path).lastPathComponent).font(.system(size: 12.5)).lineLimit(1)
-                    let folder = (file.path as NSString).deletingLastPathComponent
-                    if let old = file.oldPath {
-                        Text(L10n.text("из ", "from ") + old).font(.system(size: 11)).foregroundStyle(DeskPalette.muted)
-                            .lineLimit(1).truncationMode(.middle)
-                    } else if !folder.isEmpty {
-                        Text(folder).font(.system(size: 11)).foregroundStyle(DeskPalette.muted).lineLimit(1).truncationMode(.middle)
+        ScrollView {
+            LazyVStack(spacing: 1) {
+                ForEach(viewer.files) { file in
+                    let selected = viewer.selection == file.path
+                    Button { viewer.selection = file.path } label: {
+                        HStack(spacing: 8) {
+                            Text(Self.badge(file.status))
+                                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                .foregroundStyle(Self.tint(file.status))
+                                .frame(width: 14)
+                                .help(Self.statusTitle(file.status))
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(URL(fileURLWithPath: file.path).lastPathComponent)
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(DeskPalette.ink)
+                                    .lineLimit(1)
+                                let folder = (file.path as NSString).deletingLastPathComponent
+                                if let old = file.oldPath {
+                                    Text(L10n.text("из ", "from ") + old).font(.system(size: 11)).foregroundStyle(DeskPalette.muted)
+                                        .lineLimit(1).truncationMode(.middle)
+                                } else if !folder.isEmpty {
+                                    Text(folder).font(.system(size: 11)).foregroundStyle(DeskPalette.muted).lineLimit(1).truncationMode(.middle)
+                                }
+                            }
+                            Spacer(minLength: 4)
+                            if file.isBinary {
+                                Text(L10n.text("двоичный", "binary")).font(.system(size: 11)).foregroundStyle(DeskPalette.muted)
+                            } else {
+                                Text("+\(file.added ?? 0)").font(.system(size: 11).monospacedDigit()).foregroundStyle(DeskPalette.diffAddText)
+                                Text("−\(file.removed ?? 0)").font(.system(size: 11).monospacedDigit()).foregroundStyle(DeskPalette.diffDel)
+                            }
+                        }
+                        .padding(.horizontal, 8).padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(selected ? DeskPalette.selection : .clear, in: RoundedRectangle(cornerRadius: 7))
+                        .contentShape(Rectangle())
                     }
-                }
-                Spacer(minLength: 4)
-                if file.isBinary {
-                    Text(L10n.text("двоичный", "binary")).font(.system(size: 11)).foregroundStyle(DeskPalette.muted)
-                } else {
-                    Text("+\(file.added ?? 0)").font(.system(size: 11).monospacedDigit()).foregroundStyle(DeskPalette.diffAddText)
-                    Text("−\(file.removed ?? 0)").font(.system(size: 11).monospacedDigit()).foregroundStyle(DeskPalette.diffDel)
+                    .buttonStyle(.plain)
+                    .pointingHandCursor()
+                    .contextMenu { fileMenu(file) }
+                    .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
-            .padding(.vertical, 2)
-            .tag(file.path)
+            .padding(8)
         }
-        // One menu for the list instead of one per row: row menus are built with every row's body.
-        .contextMenu(forSelectionType: String.self) { paths in
-            if paths.count == 1, let path = paths.first, let file = viewer.files.first(where: { $0.path == path }) {
-                fileMenu(file)
-            }
-        }
-        .listStyle(.sidebar)
+        .background(DeskPalette.sidebar)
     }
 
     @ViewBuilder private func fileMenu(_ file: GitCheckpoints.FileChange) -> some View {
@@ -477,6 +491,7 @@ private struct RestoreButton: View {
         Button(L10n.text("Вернуть файлы к началу хода", "Restore files to before this turn")) {
             Task { await viewer.prepareRestore() }
         }
+        .buttonStyle(DeskButtonStyle(compact: true))
         .disabled(blocked || viewer.loading || viewer.files.isEmpty || viewer.preparing || viewer.restoring)
         .help(blocked ? L10n.text("Недоступно, пока в этом проекте работает чат.", "Unavailable while a chat in this project is running.")
                       : L10n.text("Возвращает только файлы этого хода; разговор не меняется.", "Restores only this turn's files; the conversation is unchanged."))
@@ -618,10 +633,11 @@ private struct DiffCommentEditor: View {
                     .font(.system(size: 11)).foregroundStyle(DeskPalette.muted)
                 Spacer()
                 Button(L10n.text("Отмена", "Cancel")) { viewer.clearLineSelection() }
+                    .buttonStyle(DeskButtonStyle(kind: .secondary, compact: true))
                     .keyboardShortcut(.cancelAction)
                 Button(L10n.text("Добавить в сообщение", "Add to message")) { viewer.addComment(lines: lines, model: model) }
+                    .buttonStyle(DeskButtonStyle(kind: .primary, compact: true))
                     .keyboardShortcut(.return, modifiers: .command)
-                    .buttonStyle(.borderedProminent)
                     .disabled(viewer.commentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .help("⌘↩")
             }

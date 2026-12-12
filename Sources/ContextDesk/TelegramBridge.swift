@@ -72,8 +72,9 @@ import ContextTranscript
 struct TelegramSettings: View {
     @ObservedObject var bridge: TelegramBridge
     var body: some View {
-        Section("Telegram") {
+        DeskSettingsCard("Telegram") {
             Toggle(L10n.text("Сообщать в Telegram, когда чат ждёт меня", "Tell me on Telegram when a chat waits for me"), isOn: $bridge.enabled)
+                .toggleStyle(.switch)
             if bridge.enabled {
                 Stepper(value: $bridge.delayMinutes, in: 0...60) {
                     Text(L10n.text("Задержка: \(bridge.delayMinutes) мин", "Delay: \(bridge.delayMinutes) min"))
@@ -86,6 +87,8 @@ struct TelegramSettings: View {
                 DisclosureGroup(L10n.text("Дополнительно", "Advanced")) {
                     TextField(L10n.text("Скрипт уведомителя", "Notifier script"), text: $bridge.script)
                         .font(.system(.body, design: .monospaced))
+                        .textFieldStyle(.roundedBorder)
+                        .padding(.top, 6)
                 }
             }
             Text(L10n.text("Через твой бот telegram-agent-notifier. Сообщение уходит, если чат ждёт одобрения или ответа либо ход завершился ошибкой и это длится дольше задержки; когда ожидание заканчивается, неотправленное сообщение отменяется. В сообщении название чата и суть запроса, без переписки. Ответ через Reply приходит в этот чат: подходящий вопрос получает ответ, иначе текст встаёт в очередь чата. Одобрять действия из Telegram нельзя.",

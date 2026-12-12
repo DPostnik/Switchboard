@@ -413,173 +413,228 @@ struct JobEditor: View {
             Text(L10n.text("Настройка задания", "Task setup")).font(.ui(.title2).bold())
             Text(L10n.text("Выбери исполнителя, инструкции и время запуска.", "Choose an agent, instructions and run time.")).font(.ui(.callout)).foregroundStyle(.secondary)
             Divider()
-            Form {
-                Section(L10n.text("Основное", "Basics")) {
-                TextField(L10n.text("Название", "Name"), text: $job.name)
-                Picker(L10n.text("Исполнитель", "Agent"), selection: $job.engine) {
-                    ForEach(model.agentIDs.compactMap { model.profile($0) }.filter { $0.scheduledJobs || $0.engine == job.engine }, id: \.engine) {
-                        Text($0.productName).tag($0.engine)
-                    }
-                }
-                    .onChange(of: job.engine) { _, engine in
-                        let agent = model.connection(for: engine)
-                        let catalog = model.modelCatalog(agent)
-                        // A session-models agent starts from its built-in default once a session listed that model.
-                        let session = agent.flatMap { model.traits($0).contains(.sessionModels) ? $0 : nil }
-                        job.model = catalog?.defaultModel ?? session.map { model.defaultModelSetting($0) } ?? ""
-                        job.effort = catalog?.defaultEffort.id ?? session.flatMap { model.profile($0)?.sessionDefault?.effort } ?? ""
-                        job.route = .direct; job.acceptsExternalPolicy = nil; job.browserSessionImport = nil
-                    }
-                Picker(L10n.text("Проект", "Project"), selection: $job.projectID) {
-                    Text(L10n.text("Выбери проект", "Choose a project")).tag(nil as UUID?)
-                    ForEach(model.state.projects) { Text($0.name).tag(Optional($0.id)) }
-                }
-                Picker(L10n.text("Роль", "Role"), selection: $job.roleID) {
-                    Text(L10n.text("Как у проекта", "Project default")).tag(nil as String?)
-                    ForEach(model.roleCatalog.scheduled) { role in Text(role.title).tag(Optional(role.id)) }
-                }
-                if let project = model.state.projects.first(where: { $0.id == job.projectID }) {
-                    let role = job.role(project: project, catalog: model.roleCatalog)
-                    Text(L10n.text("Запуски пойдут с ролью «\(role.title)»: \(role.summary) Роль не поднимается выше роли проекта для заданий.", "Runs use the \(role.title) role: \(role.summary) Never above the project's job role.")).font(.ui(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-                if !catalogModels {
-                    Picker(L10n.text("Модель", "Model"), selection: $job.model) {
-                        Text(L10n.text("По умолчанию", "Default")).tag("")
-                        ForEach(listedModels, id: \.id) { entry in
-                            Text(entry.displayName).tag(entry.id)
+            ScrollView {
+                VStack(alignment: .leading, spacing: .ui(14)) {
+                    DeskSettingsCard(L10n.text("Основное", "Basics")) {
+                        TextField(L10n.text("Название", "Name"), text: $job.name)
+                            .textFieldStyle(.roundedBorder)
+                        DeskLabeledSelect(
+                            title: L10n.text("Исполнитель", "Agent"),
+                            selection: $job.engine,
+                            options: model.agentIDs.compactMap { model.profile($0) }
+                                .filter { $0.scheduledJobs || $0.engine == job.engine }
+                                .map { DeskSelectOption(value: $0.engine, title: $0.productName) }
+                        )
+                        .onChange(of: job.engine) { _, engine in
+                            let agent = model.connection(for: engine)
+                            let catalog = model.modelCatalog(agent)
+                            // A session-models agent starts from its built-in default once a session listed that model.
+                            let session = agent.flatMap { model.traits($0).contains(.sessionModels) ? $0 : nil }
+                            job.model = catalog?.defaultModel ?? session.map { model.defaultModelSetting($0) } ?? ""
+                            job.effort = catalog?.defaultEffort.id ?? session.flatMap { model.profile($0)?.sessionDefault?.effort } ?? ""
+                            job.route = .direct; job.acceptsExternalPolicy = nil; job.browserSessionImport = nil
                         }
-                        if !job.model.isEmpty, !listedModels.contains(where: { $0.id == job.model }) {
-                            Text(job.model).tag(job.model)
+                        DeskLabeledSelect(
+                            title: L10n.text("Проект", "Project"),
+                            selection: $job.projectID,
+                            options: [DeskSelectOption(value: nil as UUID?, title: L10n.text("Выбери проект", "Choose a project"))]
+                                + model.state.projects.map { DeskSelectOption(value: Optional($0.id), title: $0.name) }
+                        )
+                        DeskLabeledSelect(
+                            title: L10n.text("Роль", "Role"),
+                            selection: $job.roleID,
+                            options: [DeskSelectOption(value: nil as String?, title: L10n.text("Как у проекта", "Project default"))]
+                                + model.roleCatalog.scheduled.map { DeskSelectOption(value: Optional($0.id), title: $0.title) }
+                        )
+                        if let project = model.state.projects.first(where: { $0.id == job.projectID }) {
+                            let role = job.role(project: project, catalog: model.roleCatalog)
+                            Text(L10n.text("Запуски пойдут с ролью «\(role.title)»: \(role.summary) Роль не поднимается выше роли проекта для заданий.", "Runs use the \(role.title) role: \(role.summary) Never above the project's job role.")).font(.ui(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
-                    }.pickerStyle(.menu)
-                } else {
-                    HStack {
-                        TextField(L10n.text("Модель", "Model"), text: $job.model, prompt: Text(L10n.text("По умолчанию", "Default")))
-                            Menu(L10n.text("Выбрать", "Choose")) {
-                                Button(L10n.text("Как в CLI", "CLI default")) { job.model = "" }
-                                Divider()
-                                ForEach(catalog?.current ?? []) { entry in
-                                    Button(entry.menuTitle) { job.model = entry.id }
-                                }
-                                Menu(L10n.text("Предыдущие поколения", "Previous generations")) {
-                                    ForEach(catalog?.previous ?? []) { entry in
+                        if !catalogModels {
+                            let extra = (!job.model.isEmpty && !listedModels.contains(where: { $0.id == job.model }))
+                                ? [DeskSelectOption(value: job.model, title: job.model)] : []
+                            DeskLabeledSelect(
+                                title: L10n.text("Модель", "Model"),
+                                selection: $job.model,
+                                options: [DeskSelectOption(value: "", title: L10n.text("По умолчанию", "Default"))]
+                                    + listedModels.map { DeskSelectOption(value: $0.id, title: $0.displayName) }
+                                    + extra
+                            )
+                        } else {
+                            HStack {
+                                TextField(L10n.text("Модель", "Model"), text: $job.model, prompt: Text(L10n.text("По умолчанию", "Default")))
+                                    .textFieldStyle(.roundedBorder)
+                                Menu {
+                                    Button(L10n.text("Как в CLI", "CLI default")) { job.model = "" }
+                                    Divider()
+                                    ForEach(catalog?.current ?? []) { entry in
                                         Button(entry.menuTitle) { job.model = entry.id }
                                     }
+                                    Menu(L10n.text("Предыдущие поколения", "Previous generations")) {
+                                        ForEach(catalog?.previous ?? []) { entry in
+                                            Button(entry.menuTitle) { job.model = entry.id }
+                                        }
+                                    }
+                                } label: {
+                                    HStack(spacing: .ui(5)) {
+                                        Text(L10n.text("Выбрать", "Choose"))
+                                        Image(systemName: "chevron.up.chevron.down").font(.ui(size: 9.5, weight: .semibold)).foregroundStyle(DeskPalette.muted)
+                                    }
+                                    .font(.ui(.callout)).foregroundStyle(DeskPalette.ink)
+                                    .padding(.horizontal, .ui(10)).frame(minHeight: .ui(28))
+                                    .background(DeskPalette.subtle, in: RoundedRectangle(cornerRadius: .ui(8), style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: .ui(8), style: .continuous).strokeBorder(DeskPalette.border, lineWidth: 1))
                                 }
-                            }.fixedSize()
-                    }
-                }
-                }
-                Section(L10n.text("Инструкции и исполнитель", "Instructions and agent")) {
-                Menu(L10n.text("Использовать рутину", "Use routine")) {
-                    ForEach(model.routines) { routine in
-                        Button(routine.name) {
-                            do {
-                                let invocation = RoutineInvocation(definition: routine)
-                                job.prompt = try invocation.prompt(); job.routine = invocation
-                            } catch { validation = error.localizedDescription }
+                                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().pointingHandCursor()
+                            }
                         }
                     }
-                }
-                if let routine = job.routine {
-                    Text(L10n.text("Сохранённая версия рутины", "Frozen routine revision") + ": \(routine.definition.name) · \(routine.definition.revision.uuidString)").font(.ui(.caption)).textSelection(.enabled)
-                    TextField(L10n.text("Входные данные этого задания", "Input for this task"), text: Binding(get: { job.routine?.input ?? "" }, set: { value in
-                        job.routine?.input = value
-                        do { job.prompt = try job.routine?.prompt() ?? ""; validation = nil }
-                        catch { job.prompt = ""; validation = error.localizedDescription }
-                    }), axis: .vertical)
-                    if let issue = model.routineIssue(job) { Text(issue).foregroundStyle(DeskPalette.attention).font(.ui(.caption)) }
-                    Button(L10n.text("Преобразовать в обычные инструкции", "Convert to plain instructions")) { job.routine = nil }
-                }
-                if optimizerPlugins {
-                    Picker(L10n.text("Маршрут", "Route"), selection: $job.route) { ForEach(model.availableRoutes, id: \.self) { route in
-                        Text(model.routeTitle(route)).tag(route).disabled(model.routeCompatibilityIssue(route) != nil)
-                    } }
-                }
-                Picker(L10n.text("Рассуждение", "Reasoning effort"), selection: $job.effort) {
-                    Text(L10n.text("По умолчанию", "Default")).tag("")
-                    ForEach(effortLevels, id: \.id) { level in
-                        Text(level.title).tag(level.id)
-                    }
-                    if !job.effort.isEmpty, !effortLevels.contains(where: { $0.id == job.effort }) {
-                        Text(job.effort).tag(job.effort)
-                    }
-                }.pickerStyle(.menu)
-                ScheduledBrowserImportEditor(policy: $job.browserSessionImport)
-                if catalogModels {
-                    if job.route != .direct {
-                        Text(model.routeCompatibilityIssue(job.route, agent: job.engine.agentID) ?? "").foregroundStyle(DeskPalette.attention).font(.ui(.caption))
-                        Button(L10n.text("Работать напрямую", "Work directly")) { job.route = .direct }
-                    }
-                    Text(L10n.text("Claude работает в профиле Claude приложения, как обычный чат: каждый запуск появляется чатом, который можно продолжить. Разрешения задаёт режим доступа проекта; при полном доступе действия коннекторов claude.ai (Gmail, Calendar…) выполняются без подтверждения. Нужен вход по подписке Claude в настройках.", "Claude runs in the app's Claude profile like a regular chat: each run appears as a chat you can continue. The project's access mode sets permissions; with full access, claude.ai connector actions (Gmail, Calendar…) run without approval. Requires signing in with your Claude subscription in settings.")).font(.ui(.caption)).frame(maxWidth: 460, alignment: .leading).fixedSize(horizontal: false, vertical: true)
-                }
-                }
-                Section(L10n.text("Проверка перед запуском", "Pre-run check")) {
-                    TextField(L10n.text("Команда", "Command"), text: Binding(get: { job.precondition?.command ?? "" }, set: { value in
-                        job.precondition = value.isEmpty ? nil : JobPrecondition(command: value, timeout: job.precondition?.timeout ?? 60)
-                    }), prompt: Text(verbatim: "python3 scripts/new-mail.py"), axis: .vertical)
-                        .font(.system(.body, design: .monospaced))
-                    if job.precondition != nil {
-                        Stepper(value: Binding(get: { job.precondition?.timeout ?? 60 }, set: { job.precondition?.timeout = $0 }),
-                                in: 5...JobPrecondition.maximumTimeout, step: 5) {
-                            Text(L10n.text("Лимит времени: \(Int(job.precondition?.timeout ?? 60)) с", "Time limit: \(Int(job.precondition?.timeout ?? 60)) s"))
+                    DeskSettingsCard(L10n.text("Инструкции и исполнитель", "Instructions and agent")) {
+                        Menu {
+                            ForEach(model.routines) { routine in
+                                Button(routine.name) {
+                                    do {
+                                        let invocation = RoutineInvocation(definition: routine)
+                                        job.prompt = try invocation.prompt(); job.routine = invocation
+                                    } catch { validation = error.localizedDescription }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: .ui(5)) {
+                                Text(L10n.text("Использовать рутину", "Use routine"))
+                                Image(systemName: "chevron.up.chevron.down").font(.ui(size: 9.5, weight: .semibold)).foregroundStyle(DeskPalette.muted)
+                            }
+                            .font(.ui(.callout)).foregroundStyle(DeskPalette.ink)
+                            .padding(.horizontal, .ui(10)).frame(minHeight: .ui(28))
+                            .background(DeskPalette.subtle, in: RoundedRectangle(cornerRadius: .ui(8), style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: .ui(8), style: .continuous).strokeBorder(DeskPalette.border, lineWidth: 1))
+                        }
+                        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().pointingHandCursor()
+                        if let routine = job.routine {
+                            Text(L10n.text("Сохранённая версия рутины", "Frozen routine revision") + ": \(routine.definition.name) · \(routine.definition.revision.uuidString)").font(.ui(.caption)).textSelection(.enabled)
+                            TextField(L10n.text("Входные данные этого задания", "Input for this task"), text: Binding(get: { job.routine?.input ?? "" }, set: { value in
+                                job.routine?.input = value
+                                do { job.prompt = try job.routine?.prompt() ?? ""; validation = nil }
+                                catch { job.prompt = ""; validation = error.localizedDescription }
+                            }), axis: .vertical)
+                                .textFieldStyle(.roundedBorder)
+                            if let issue = model.routineIssue(job) { Text(issue).foregroundStyle(DeskPalette.attention).font(.ui(.caption)) }
+                            Button(L10n.text("Преобразовать в обычные инструкции", "Convert to plain instructions")) { job.routine = nil }
+                                .buttonStyle(DeskButtonStyle(compact: true))
+                        }
+                        if optimizerPlugins {
+                            DeskLabeledSelect(
+                                title: L10n.text("Маршрут", "Route"),
+                                selection: $job.route,
+                                options: model.availableRoutes.map { route in
+                                    DeskSelectOption(value: route, title: model.routeTitle(route), disabled: model.routeCompatibilityIssue(route) != nil)
+                                }
+                            )
+                        }
+                        let extraEffort = (!job.effort.isEmpty && !effortLevels.contains(where: { $0.id == job.effort }))
+                            ? [DeskSelectOption(value: job.effort, title: job.effort)] : []
+                        DeskLabeledSelect(
+                            title: L10n.text("Рассуждение", "Reasoning effort"),
+                            selection: $job.effort,
+                            options: [DeskSelectOption(value: "", title: L10n.text("По умолчанию", "Default"))]
+                                + effortLevels.map { DeskSelectOption(value: $0.id, title: $0.title) }
+                                + extraEffort
+                        )
+                        Divider()
+                        ScheduledBrowserImportEditor(policy: $job.browserSessionImport)
+                        if catalogModels {
+                            if job.route != .direct {
+                                Text(model.routeCompatibilityIssue(job.route, agent: job.engine.agentID) ?? "").foregroundStyle(DeskPalette.attention).font(.ui(.caption))
+                                Button(L10n.text("Работать напрямую", "Work directly")) { job.route = .direct }
+                                    .buttonStyle(DeskButtonStyle(compact: true))
+                            }
+                            Text(L10n.text("Claude работает в профиле Claude приложения, как обычный чат: каждый запуск появляется чатом, который можно продолжить. Разрешения задаёт режим доступа проекта; при полном доступе действия коннекторов claude.ai (Gmail, Calendar…) выполняются без подтверждения. Нужен вход по подписке Claude в настройках.", "Claude runs in the app's Claude profile like a regular chat: each run appears as a chat you can continue. The project's access mode sets permissions; with full access, claude.ai connector actions (Gmail, Calendar…) run without approval. Requires signing in with your Claude subscription in settings.")).font(.ui(.caption)).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                    Text(L10n.text("Необязательно. Команда выполняется в папке проекта перед каждым запуском, без модели и без подтверждения. Код 0: агент запускается, а вывод команды добавляется к заданию. Код 1: запуск пропускается («нового нет»), лимиты не тратятся. Другой код или превышение лимита времени: запуск помечается как требующий внимания. Агенты не могут задать или изменить эту команду.", "Optional. The command runs in the project folder before each run, without a model and without approval. Exit 0: the agent starts and the command's output is added to the instructions. Exit 1: the run is skipped (\"nothing new\") and uses no limits. Any other exit or the time limit: the run is marked as needing attention. Agents cannot set or change this command."))
-                        .font(.ui(.caption)).foregroundStyle(.secondary).frame(maxWidth: 460, alignment: .leading).fixedSize(horizontal: false, vertical: true)
-                }
-                Section(L10n.text("Расписание", "Schedule")) {
-                Picker(L10n.text("Расписание", "Schedule"), selection: $mode) {
-                    Text(L10n.text("Повторять", "Repeat")).tag("rule")
-                    Text(L10n.text("Однократно", "Once")).tag("once")
-                    Text(L10n.text("Вручную", "Manual")).tag("manual")
-                }.onChange(of: mode) { _, value in
-                    if value == "once" { job.schedule.once = Date().addingTimeInterval(3600) }
-                    else { job.schedule.once = nil }
-                    if value == "manual" { job.schedule.rule = ""; job.enabled = false }
-                    if value == "rule" && job.schedule.rule.isEmpty { job.schedule.rule = "FREQ=DAILY;BYHOUR=9;BYMINUTE=0" }
-                }
-                if mode == "once" {
-                    DatePicker(L10n.text("Дата и время", "Date and time"), selection: Binding(get: { job.schedule.once ?? Date() }, set: { job.schedule.once = $0 })).environment(\.timeZone, TimeZone(identifier: job.schedule.timeZone) ?? .current)
-                } else if mode == "rule" {
-                    HStack {
-                        Button(L10n.text("Каждый час", "Hourly")) { job.schedule.rule = "FREQ=HOURLY;INTERVAL=1" }
-                        Button(L10n.text("Ежедневно", "Daily")) { job.schedule.rule = "FREQ=DAILY;BYHOUR=9;BYMINUTE=0" }
-                        Button(L10n.text("Будни", "Weekdays")) { job.schedule.rule = "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9;BYMINUTE=0" }
-                    }
-                    if simpleDailyTime {
-                        DatePicker(L10n.text("Время запуска", "Run at"), selection: scheduleTime, displayedComponents: .hourAndMinute)
-                            .environment(\.timeZone, TimeZone(identifier: job.schedule.timeZone) ?? .current)
-                    }
-                    if intervalFrequency != nil {
-                        Stepper(value: scheduleInterval, in: 1...1440) {
-                            Text(intervalFrequency == "HOURLY"
-                                 ? L10n.text("Каждые \(scheduleInterval.wrappedValue) ч.", "Every \(scheduleInterval.wrappedValue) hr")
-                                 : L10n.text("Каждые \(scheduleInterval.wrappedValue) мин.", "Every \(scheduleInterval.wrappedValue) min"))
+                    DeskSettingsCard(L10n.text("Проверка перед запуском", "Pre-run check")) {
+                        TextField(L10n.text("Команда", "Command"), text: Binding(get: { job.precondition?.command ?? "" }, set: { value in
+                            job.precondition = value.isEmpty ? nil : JobPrecondition(command: value, timeout: job.precondition?.timeout ?? 60)
+                        }), prompt: Text(verbatim: "python3 scripts/new-mail.py"), axis: .vertical)
+                            .font(.system(.body, design: .monospaced))
+                            .textFieldStyle(.roundedBorder)
+                        if job.precondition != nil {
+                            Stepper(value: Binding(get: { job.precondition?.timeout ?? 60 }, set: { job.precondition?.timeout = $0 }),
+                                    in: 5...JobPrecondition.maximumTimeout, step: 5) {
+                                Text(L10n.text("Лимит времени: \(Int(job.precondition?.timeout ?? 60)) с", "Time limit: \(Int(job.precondition?.timeout ?? 60)) s"))
+                            }
                         }
+                        Text(L10n.text("Необязательно. Команда выполняется в папке проекта перед каждым запуском, без модели и без подтверждения. Код 0: агент запускается, а вывод команды добавляется к заданию. Код 1: запуск пропускается («нового нет»), лимиты не тратятся. Другой код или превышение лимита времени: запуск помечается как требующий внимания. Агенты не могут задать или изменить эту команду.", "Optional. The command runs in the project folder before each run, without a model and without approval. Exit 0: the agent starts and the command's output is added to the instructions. Exit 1: the run is skipped (\"nothing new\") and uses no limits. Any other exit or the time limit: the run is marked as needing attention. Agents cannot set or change this command."))
+                            .font(.ui(.caption)).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
                     }
-                    DisclosureGroup(L10n.text("Точное правило расписания", "Exact schedule rule")) {
-                        TextField("RRULE", text: $job.schedule.rule)
-                        Text(L10n.text("Минуты: FREQ=MINUTELY;INTERVAL=15. Дни недели: MO,TU,WE,TH,FR,SA,SU. Можно указать несколько часов через запятую.", "Minutes: FREQ=MINUTELY;INTERVAL=15. Weekdays: MO,TU,WE,TH,FR,SA,SU. Multiple hours can be separated by commas.")).font(.ui(.caption)).foregroundStyle(.secondary)
+                    DeskSettingsCard(L10n.text("Расписание", "Schedule")) {
+                        DeskLabeledSelect(
+                            title: L10n.text("Расписание", "Schedule"),
+                            selection: $mode,
+                            options: [
+                                DeskSelectOption(value: "rule", title: L10n.text("Повторять", "Repeat")),
+                                DeskSelectOption(value: "once", title: L10n.text("Однократно", "Once")),
+                                DeskSelectOption(value: "manual", title: L10n.text("Вручную", "Manual"))
+                            ]
+                        )
+                        .onChange(of: mode) { _, value in
+                            if value == "once" { job.schedule.once = Date().addingTimeInterval(3600) }
+                            else { job.schedule.once = nil }
+                            if value == "manual" { job.schedule.rule = ""; job.enabled = false }
+                            if value == "rule" && job.schedule.rule.isEmpty { job.schedule.rule = "FREQ=DAILY;BYHOUR=9;BYMINUTE=0" }
+                        }
+                        if mode == "once" {
+                            DatePicker(L10n.text("Дата и время", "Date and time"), selection: Binding(get: { job.schedule.once ?? Date() }, set: { job.schedule.once = $0 })).environment(\.timeZone, TimeZone(identifier: job.schedule.timeZone) ?? .current)
+                        } else if mode == "rule" {
+                            HStack(spacing: .ui(8)) {
+                                Button(L10n.text("Каждый час", "Hourly")) { job.schedule.rule = "FREQ=HOURLY;INTERVAL=1" }
+                                Button(L10n.text("Ежедневно", "Daily")) { job.schedule.rule = "FREQ=DAILY;BYHOUR=9;BYMINUTE=0" }
+                                Button(L10n.text("Будни", "Weekdays")) { job.schedule.rule = "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9;BYMINUTE=0" }
+                            }
+                            .buttonStyle(DeskButtonStyle(compact: true))
+                            if simpleDailyTime {
+                                DatePicker(L10n.text("Время запуска", "Run at"), selection: scheduleTime, displayedComponents: .hourAndMinute)
+                                    .environment(\.timeZone, TimeZone(identifier: job.schedule.timeZone) ?? .current)
+                            }
+                            if intervalFrequency != nil {
+                                Stepper(value: scheduleInterval, in: 1...1440) {
+                                    Text(intervalFrequency == "HOURLY"
+                                         ? L10n.text("Каждые \(scheduleInterval.wrappedValue) ч.", "Every \(scheduleInterval.wrappedValue) hr")
+                                         : L10n.text("Каждые \(scheduleInterval.wrappedValue) мин.", "Every \(scheduleInterval.wrappedValue) min"))
+                                }
+                            }
+                            DisclosureGroup(L10n.text("Точное правило расписания", "Exact schedule rule")) {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    TextField("RRULE", text: $job.schedule.rule).textFieldStyle(.roundedBorder)
+                                    Text(L10n.text("Минуты: FREQ=MINUTELY;INTERVAL=15. Дни недели: MO,TU,WE,TH,FR,SA,SU. Можно указать несколько часов через запятую.", "Minutes: FREQ=MINUTELY;INTERVAL=15. Weekdays: MO,TU,WE,TH,FR,SA,SU. Multiple hours can be separated by commas.")).font(.ui(.caption)).foregroundStyle(.secondary)
+                                }.padding(.top, 6)
+                            }
+                        }
+                        TextField(L10n.text("Часовой пояс", "Time zone"), text: $job.schedule.timeZone)
+                            .textFieldStyle(.roundedBorder)
+                        if job.source != nil {
+                            Text(L10n.text("Импорт переносит только инструкции. История исходного чата, рабочие деревья и разрешения не переносятся. Проверь проект, модель, время и часовой пояс. Перед включением отключи исходное расписание.", "Import transfers instructions only. Source chat history, worktrees and permissions are not transferred. Review the project, model, time and time zone. Disable the original schedule before enabling this one.")).font(.ui(.caption))
+                            Toggle(L10n.text("Исходное расписание отключено", "I disabled the original schedule"), isOn: $job.sourceDisabled)
+                                .toggleStyle(.switch)
+                        }
+                        Toggle(L10n.text("Включить расписание", "Enable schedule"), isOn: $job.enabled)
+                            .toggleStyle(.switch)
+                            .disabled(mode == "manual")
+                    }
+                    DeskSettingsCard {
+                        RoutineTextField(label: L10n.text("Инструкции", "Instructions"), text: $job.prompt).disabled(job.routine != nil)
                     }
                 }
-                TextField(L10n.text("Часовой пояс", "Time zone"), text: $job.schedule.timeZone)
-                if job.source != nil {
-                    Text(L10n.text("Импорт переносит только инструкции. История исходного чата, рабочие деревья и разрешения не переносятся. Проверь проект, модель, время и часовой пояс. Перед включением отключи исходное расписание.", "Import transfers instructions only. Source chat history, worktrees and permissions are not transferred. Review the project, model, time and time zone. Disable the original schedule before enabling this one.")).font(.ui(.caption))
-                    Toggle(L10n.text("Исходное расписание отключено", "I disabled the original schedule"), isOn: $job.sourceDisabled)
-                }
-                Toggle(L10n.text("Включить расписание", "Enable schedule"), isOn: $job.enabled).disabled(mode == "manual")
-                }
-                Section {
-                    RoutineTextField(label: L10n.text("Инструкции", "Instructions"), text: $job.prompt).disabled(job.routine != nil)
-                }
-            }.formStyle(.grouped).disabled(saving)
+                .padding(.vertical, 2)
+            }
+            .disabled(saving)
             if let validation { Text(validation).foregroundStyle(DeskPalette.problem).font(.ui(.caption)) }
             Divider()
-            HStack {
+            HStack(spacing: .ui(8)) {
                 if saving { ProgressView().uiSmallSpinner() }
                 Spacer()
-                Button(L10n.text("Отмена", "Cancel")) { dismiss() }.disabled(saving).keyboardShortcut(.cancelAction)
+                Button(L10n.text("Отмена", "Cancel")) { dismiss() }
+                    .buttonStyle(DeskButtonStyle(kind: .secondary))
+                    .disabled(saving).keyboardShortcut(.cancelAction)
                 Button(L10n.text("Сохранить", "Save")) {
                     do {
                         try job.validate()
@@ -587,10 +642,12 @@ struct JobEditor: View {
                         saving = true
                         Task { if await model.saveJob(job) { dismiss() } else { validation = model.error }; saving = false }
                     } catch { validation = error.localizedDescription }
-                }.keyboardShortcut(.defaultAction).disabled(saving)
+                }
+                .buttonStyle(DeskButtonStyle(kind: .primary))
+                .keyboardShortcut(.defaultAction).disabled(saving)
             }
-        }.padding(24).frame(width: 720, height: 740).background(DeskPalette.canvas)
-            .buttonStyle(DeskButtonStyle()).interactiveDismissDisabled(saving).task { await model.loadRoutines() }
+        }.padding(24).frame(width: 720, height: 740).deskSheetSurface()
+            .interactiveDismissDisabled(saving).task { await model.loadRoutines() }
 
     }
     private var ruleFields: [String: String] {

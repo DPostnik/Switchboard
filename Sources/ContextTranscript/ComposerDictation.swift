@@ -46,7 +46,7 @@ import AppKit
             anchor = NSMaxRange(written); pendingLength = 0
         } else {
             pendingLength = written.length
-            editor.layoutManager?.addTemporaryAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, forCharacterRange: written)
+            editor.layoutManager?.addTemporaryAttribute(.foregroundColor, value: DeskPalette.ns.muted, forCharacterRange: written)
         }
         if follows { editor.setSelectedRange(NSRange(location: NSMaxRange(written), length: 0)) }
         editor.didChangeText()

@@ -32,9 +32,13 @@ struct AccountLimitsView: View {
                 Button { dismiss() } label: { Image(systemName: "xmark") }
                     .buttonStyle(PointerButtonStyle(base: .plain)).help(L10n.text("Закрыть", "Close")).keyboardShortcut(.cancelAction)
             }
-            Picker(L10n.text("Провайдер", "Provider"), selection: Binding(get: { selected }, set: { agent = $0 })) {
-                ForEach(model.selectableAgentIDs, id: \.self) { id in Text(model.profile(id)?.productName ?? model.agentName(id)).tag(id) }
-            }.pickerStyle(.segmented).labelsHidden().pointingHandCursor()
+            DeskSegmentedControl(
+                title: L10n.text("Провайдер", "Provider"),
+                selection: Binding(get: { selected }, set: { agent = $0 }),
+                options: model.selectableAgentIDs.map { id in
+                    DeskSelectOption(value: id, title: model.profile(id)?.productName ?? model.agentName(id))
+                }
+            )
             Text(profile?.accountCopy.limitsScope() ?? "")
                 .font(.ui(.callout)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             // A fixed height from the first frame: AppKit places the popover only when it is shown,
@@ -46,10 +50,11 @@ struct AccountLimitsView: View {
                 Spacer()
                 if refreshing && limits != nil { ProgressView().uiSmallSpinner() }
                 Button(L10n.text("Обновить", "Refresh")) { Task { await refresh() } }
+                    .buttonStyle(DeskButtonStyle(compact: true))
                     .disabled(refreshing || !connected || !authenticated)
             }
         }.padding(24).frame(width: 480)
-            .buttonStyle(PointerButtonStyle(base: .automatic))
+            .deskPopoverSurface()
             .task(id: selected) { await refresh() }
     }
 

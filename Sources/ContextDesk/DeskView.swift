@@ -969,21 +969,26 @@ enum DeskMotion {
 struct DeskButtonStyle: ButtonStyle {
     enum Kind { case secondary, primary, wash, text }
     var kind: Kind = .secondary
-    func makeBody(configuration: Configuration) -> some View { StyledBody(configuration: configuration, kind: kind) }
+    var compact: Bool = false
+    func makeBody(configuration: Configuration) -> some View { StyledBody(configuration: configuration, kind: kind, compact: compact) }
 
     private struct StyledBody: View {
         let configuration: ButtonStyleConfiguration
         let kind: Kind
+        let compact: Bool
         @Environment(\.isEnabled) private var isEnabled
         @State private var hovering = false
 
         var body: some View {
+            let radius: CGFloat = compact ? 8 : 10
             Group {
                 // Secondary keeps the foreground its caller sets.
                 if let foreground { configuration.label.foregroundStyle(foreground) } else { configuration.label }
-            }.font(.ui(.callout).weight(.medium)).padding(.horizontal, .ui(kind == .text ? 8 : 14)).padding(.vertical, .ui(10))
-                .background(fill)
-                .contentShape(RoundedRectangle(cornerRadius: 10))
+            }.font(.ui(.callout).weight(.medium))
+                .padding(.horizontal, .ui(kind == .text ? (compact ? 6 : 8) : (compact ? 11 : 14)))
+                .padding(.vertical, .ui(compact ? 6 : 10))
+                .background(fill(radius: radius))
+                .contentShape(RoundedRectangle(cornerRadius: radius))
                 .onHover { hovering = $0 }
                 .pointingHandCursor()
         }
@@ -995,8 +1000,8 @@ struct DeskButtonStyle: ButtonStyle {
             case .wash, .text: isEnabled ? DeskPalette.accentDeep : .secondary
             }
         }
-        private var fill: some View {
-            let shape = RoundedRectangle(cornerRadius: 10)
+        private func fill(radius: CGFloat) -> some View {
+            let shape = RoundedRectangle(cornerRadius: radius)
             let (base, tone, amount): (Color, Color, Double) = switch kind {
             case .secondary: (configuration.isPressed ? DeskPalette.selection : hovered ? DeskPalette.rowHover : DeskPalette.subtle, .clear, 0)
             case .primary: isEnabled ? (DeskPalette.primaryAction, DeskPalette.primaryActionHover, configuration.isPressed ? 1 : hovered ? 0.65 : 0) : (DeskPalette.selection, .clear, 0)
@@ -1874,44 +1879,70 @@ struct JobDetail: View {
 }
 
 struct SettingsView: View {
+    enum Tab: String, CaseIterable, Identifiable {
+        case general, notifications, accounts, browser, advanced
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .general: L10n.text("Основные", "General")
+            case .notifications: L10n.text("Уведомления", "Notifications")
+            case .accounts: L10n.text("Аккаунты", "Accounts")
+            case .browser: L10n.text("Браузер", "Browser")
+            case .advanced: L10n.text("Дополнительно", "Advanced")
+            }
+        }
+        var icon: String {
+            switch self {
+            case .general: "gearshape"
+            case .notifications: "bell.badge"
+            case .accounts: "person.crop.circle"
+            case .browser: "globe"
+            case .advanced: "slider.horizontal.3"
+            }
+        }
+    }
+
     @ObservedObject var model: DeskModel
     let keepAwake: KeepAwake
     @ObservedObject private var browserApply = BrowserSettingApply.shared
     @AppStorage(AppLanguage.preferenceKey) private var selectedLanguage = L10n.language.rawValue
     @AppStorage("parallelBrowserLimit") private var parallelBrowserLimit = 2
-    @State private var selectedTab = "general"
+    @State private var selectedTab: Tab = .general
 
     var body: some View {
-        TabView(selection: $selectedTab) {
-            generalSettings
-                .tabItem { Label(L10n.text("Основные", "General"), systemImage: "gearshape") }
-                .tag("general")
-            notificationSettings
-                .tabItem { Label(L10n.text("Уведомления", "Notifications"), systemImage: "bell.badge") }
-                .tag("notifications")
-            accountsSettings
-                .tabItem { Label(L10n.text("Аккаунты", "Accounts"), systemImage: "person.crop.circle") }
-                .tag("accounts")
-            browserSettings
-                .tabItem { Label(L10n.text("Браузер", "Browser"), systemImage: "globe") }
-                .tag("browser")
-            AdvancedSettings(model: model)
-                .tabItem { Label(L10n.text("Дополнительно", "Advanced"), systemImage: "slider.horizontal.3") }
-                .tag("advanced")
+        VStack(spacing: 0) {
+            HStack(spacing: .ui(6)) {
+                ForEach(Tab.allCases) { tab in
+                    SettingsTabButton(tab: tab, selected: selectedTab == tab) { selectedTab = tab }
+                }
+            }
+            .padding(.horizontal, .ui(16)).padding(.vertical, .ui(10))
+            .frame(maxWidth: .infinity)
+            .background(DeskPalette.sidebar)
+            DeskPalette.border.frame(height: 1)
+            Group {
+                switch selectedTab {
+                case .general: generalSettings
+                case .notifications: notificationSettings
+                case .accounts: accountsSettings
+                case .browser: browserSettings
+                case .advanced: AdvancedSettings(model: model)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(height: 600)
+        .background(DeskPalette.canvas)
         .disclosureGroupStyle(PointerDisclosureStyle())
     }
 
     private var generalSettings: some View {
-        Form {
-            Section("Язык / Language") {
-                Picker(L10n.text("Язык интерфейса", "Interface language"), selection: $selectedLanguage) {
-                    ForEach(AppLanguage.allCases, id: \.rawValue) { language in
-                        Text(language.nativeName).tag(language.rawValue)
-                    }
-                }
-                .pointingHandCursor()
+        DeskSettingsPage {
+            DeskSettingsCard("Язык / Language") {
+                DeskLabeledSelect(
+                    title: L10n.text("Язык интерфейса", "Interface language"),
+                    selection: $selectedLanguage,
+                    options: AppLanguage.allCases.map { DeskSelectOption(value: $0.rawValue, title: $0.nativeName) }
+                )
                 .onChange(of: selectedLanguage) { _, value in
                     (AppLanguage(rawValue: value) ?? .russian).save()
                 }
@@ -1930,18 +1961,19 @@ struct SettingsView: View {
             MainWindowScreenSettings()
             NotchIslandSettings()
             KeepAwakeSettings(controller: keepAwake)
-        }.formStyle(.grouped)
+        }
     }
 
     private var notificationSettings: some View {
-        Form {
-            Section(L10n.text("Уведомления macOS", "macOS notifications")) {
+        DeskSettingsPage {
+            DeskSettingsCard(L10n.text("Уведомления macOS", "macOS notifications")) {
                 Text(model.notificationStatus).font(.ui(.callout))
                 Button(L10n.text("Разрешить уведомления", "Allow notifications")) { Task { await model.enableNotifications() } }
+                    .buttonStyle(DeskButtonStyle(compact: true))
             }
             TelegramSettings(bridge: model.telegram)
-            Section(L10n.text("Звук", "Sound")) {
-                Button { selectedTab = "general" } label: {
+            DeskSettingsCard(L10n.text("Звук", "Sound")) {
+                Button { selectedTab = .general } label: {
                     Label(L10n.text("Звук, когда агент закончил или ждёт ответа, включается у острова в нотче: Основные → Остров в нотче.",
                                     "The sound when an agent finishes or needs you belongs to the notch island: General → Notch island."),
                           systemImage: "speaker.wave.2")
@@ -1949,8 +1981,9 @@ struct SettingsView: View {
                         .multilineTextAlignment(.leading)
                 }
                 .buttonStyle(.plain)
+                .pointingHandCursor()
             }
-        }.formStyle(.grouped)
+        }
     }
 
     /// One registered agent's account. A shared engine signs in through a browser page (or a flow the agent runs itself)
@@ -1959,11 +1992,12 @@ struct SettingsView: View {
     @ViewBuilder private func accountSection(_ id: AgentConnectionID) -> some View {
         if let profile = model.profile(id) {
             let agent = model.agentState(id), copy = profile.accountCopy
-            Section {
+            DeskSettingsCard {
                 if let installation = profile.installation, !agent.installed {
                     Label(installation.missing(), systemImage: "exclamationmark.circle").font(.ui(.callout))
                     Text(installation.hint()).font(.ui(.caption)).foregroundStyle(.secondary).textSelection(.enabled)
                     Button(L10n.text("Проверить снова", "Check again")) { model.refreshInstallations() }
+                        .buttonStyle(DeskButtonStyle(compact: true))
                 } else if profile.traits.contains(.sharedEngine) {
                     if let issue = agent.versionIssue {
                         Label(issue, systemImage: "exclamationmark.triangle").textSelection(.enabled)
@@ -1971,28 +2005,50 @@ struct SettingsView: View {
                         LabeledContent(L10n.text("Аккаунт", "Account"), value: agent.signingIn
                             ? L10n.text("Ждёт входа в браузере…", "Waiting for sign-in in the browser…") : agent.accountLabel)
                         if let note = copy.note { Text(note()).font(.ui(.caption)).foregroundStyle(.secondary) }
-                        if agent.authenticated {
-                            if agent.canSignOut { Button(copy.signOut()) { Task { await model.logout(id) } }.disabled(model.anyBusy) }
-                            else {
-                                Text(L10n.text("\(profile.productName) не предлагает выход из аккаунта.", "\(profile.productName) offers no sign-out."))
-                                    .font(.ui(.caption)).foregroundStyle(.secondary)
+                        HStack(spacing: .ui(8)) {
+                            if agent.authenticated {
+                                if agent.canSignOut {
+                                    Button(copy.signOut()) { Task { await model.logout(id) } }
+                                        .buttonStyle(DeskButtonStyle(compact: true))
+                                        .disabled(model.anyBusy)
+                                } else {
+                                    Text(L10n.text("\(profile.productName) не предлагает выход из аккаунта.", "\(profile.productName) offers no sign-out."))
+                                        .font(.ui(.caption)).foregroundStyle(.secondary)
+                                }
+                            } else {
+                                // An agent that connects on first use connects on the way to signing in.
+                                Button(copy.signIn()) { Task { await model.login(id) } }
+                                    .buttonStyle(DeskButtonStyle(kind: .primary, compact: true))
+                                    .disabled(agent.signingIn || agent.connecting || (!agent.connected && profile.traits.contains(.connectsAtLaunch)))
                             }
-                        } else {
-                            // An agent that connects on first use connects on the way to signing in.
-                            Button(copy.signIn()) { Task { await model.login(id) } }
-                                .disabled(agent.signingIn || agent.connecting || (!agent.connected && profile.traits.contains(.connectsAtLaunch)))
+                            Button(L10n.text("Переподключить \(profile.name)", "Reconnect \(profile.name)")) { Task { await model.connect(id) } }
+                                .buttonStyle(DeskButtonStyle(compact: true))
+                                .disabled(agent.connecting || agent.signingIn || model.anyBusy)
                         }
                     }
-                    Button(L10n.text("Переподключить \(profile.name)", "Reconnect \(profile.name)")) { Task { await model.connect(id) } }
-                        .disabled(agent.connecting || agent.signingIn || model.anyBusy)
+                    if agent.versionIssue != nil {
+                        Button(L10n.text("Переподключить \(profile.name)", "Reconnect \(profile.name)")) { Task { await model.connect(id) } }
+                            .buttonStyle(DeskButtonStyle(compact: true))
+                            .disabled(agent.connecting || agent.signingIn || model.anyBusy)
+                    }
                 } else {
                     Text(agent.authenticated ? L10n.text("Вход выполнен", "Signed in") : L10n.text("Вход не выполнен", "Not signed in"))
                     if let note = copy.note { Text(note()).font(.ui(.caption)).foregroundStyle(.secondary) }
-                    Button(copy.signIn()) { Task { await model.login(id) } }.disabled(model.anyBusy || agent.connecting)
-                    Button(L10n.text("Проверить вход", "Check sign-in")) {
-                        Task { if model.agentState(id).connected { await model.refreshAccount(id) } else { await model.connect(id) } }
-                    }.disabled(agent.connecting)
-                    if agent.authenticated { Button(copy.signOut()) { Task { await model.logout(id) } }.disabled(model.anyBusy) }
+                    HStack(spacing: .ui(8)) {
+                        Button(copy.signIn()) { Task { await model.login(id) } }
+                            .buttonStyle(DeskButtonStyle(kind: agent.authenticated ? .secondary : .primary, compact: true))
+                            .disabled(model.anyBusy || agent.connecting)
+                        Button(L10n.text("Проверить вход", "Check sign-in")) {
+                            Task { if model.agentState(id).connected { await model.refreshAccount(id) } else { await model.connect(id) } }
+                        }
+                        .buttonStyle(DeskButtonStyle(compact: true))
+                        .disabled(agent.connecting)
+                        if agent.authenticated {
+                            Button(copy.signOut()) { Task { await model.logout(id) } }
+                                .buttonStyle(DeskButtonStyle(compact: true))
+                                .disabled(model.anyBusy)
+                        }
+                    }
                 }
                 if let link = profile.installation?.catalog {
                     AgentCatalogInstallRows(model: model, catalog: model.agentCatalog, id: id, link: link, productName: profile.productName)
@@ -2005,42 +2061,42 @@ struct SettingsView: View {
     }
 
     private var accountsSettings: some View {
-        Form {
+        DeskSettingsPage {
             ForEach(model.accountAgentIDs, id: \.self) { id in accountSection(id) }
             AgentCatalogSection(catalog: model.agentCatalog,
                                 linkedIDs: Set(model.agentIDs.compactMap { model.profile($0)?.installation?.catalog?.id }))
             if let catalog = model.modelCatalog(model.firstAgent(with: .catalogModels)) {
-                Section(L10n.text("Советник Claude", "Claude advisor")) {
-                    Picker(L10n.text("Советник", "Advisor"), selection: Binding(get: { model.state.claudeAdvisor ?? "" }, set: { model.selectClaudeAdvisor($0) })) {
-                        ForEach(catalog.advisors, id: \.id) { Text($0.title).tag($0.id) }
-                    }
+                DeskSettingsCard(L10n.text("Советник Claude", "Claude advisor")) {
+                    DeskLabeledSelect(
+                        title: L10n.text("Советник", "Advisor"),
+                        selection: Binding(get: { model.state.claudeAdvisor ?? "" }, set: { model.selectClaudeAdvisor($0) }),
+                        options: catalog.advisors.map { DeskSelectOption(value: $0.id, title: $0.title) }
+                    )
                     Text(L10n.text("Более сильная модель, с которой Claude советуется перед выбором подхода, при повторяющейся ошибке и перед завершением; только для чатов и задач на более слабой модели (Sonnet и Haiku получают Opus, Opus — только Fable). Советы расходуют лимиты подписки, Fable может списывать кредиты; действует со следующего сообщения.",
                                    "A stronger model Claude consults before choosing an approach, on a recurring error and before finishing; only for chats and jobs on a weaker model (Sonnet and Haiku get Opus, Opus gets only Fable). Advice counts toward subscription limits, Fable may use credits; takes effect from the next message."))
                         .font(.ui(.caption)).foregroundStyle(.secondary)
                 }
             }
-        }.formStyle(.grouped)
-            // A CLI installed or removed since launch shows up here; catalog updates are checked at most once a day.
-            .onAppear { model.refreshInstallations() }
-            .task { await model.agentCatalog.checkForUpdatesIfDue() }
+        }
+        // A CLI installed or removed since launch shows up here; catalog updates are checked at most once a day.
+        .onAppear { model.refreshInstallations() }
+        .task { await model.agentCatalog.checkForUpdatesIfDue() }
     }
 
     private var browserSettings: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: .ui(20)) {
-            GroupBox(L10n.text("Мой Chrome", "My Chrome")) {
-                VStack(alignment: .leading, spacing: .ui(16)) {
+        DeskSettingsPage {
+            DeskSettingsCard(L10n.text("Мой Chrome", "My Chrome")) {
                 Toggle(L10n.text("Разрешить подключение моего Chrome", "Allow my Chrome to connect"),
                        isOn: Binding(get: { model.state.userChromeEnabled != false }, set: { model.selectUserChromeEnabled($0) }))
+                    .toggleStyle(.switch)
                 UserChromeSetupView(enabled: model.state.userChromeEnabled != false)
-                }.frame(maxWidth: .infinity, alignment: .leading).padding(.ui(12))
             }
-            GroupBox(L10n.text("Браузер агента", "Agent browser")) {
-                VStack(alignment: .leading, spacing: .ui(12)) {
+            DeskSettingsCard(L10n.text("Браузер агента", "Agent browser")) {
                 Toggle(L10n.text("Включить отдельный браузер для агентов", "Enable a separate browser for agents"),
                        isOn: Binding(get: { model.state.browserEnabled == true }, set: {
                            model.selectBrowserEnabled($0); browserApply.schedule(model: model)
                        }))
+                    .toggleStyle(.switch)
                 Text(L10n.text("Отдельный Chrome со своим профилем для каждого чата. Войти на сайты можно вручную или импортировать входы через меню браузера чата.",
                                "A separate Chrome with its own profile for each chat. Sign in manually or import sign-ins through the chat’s browser menu."))
                     .font(.ui(.callout)).foregroundStyle(.secondary)
@@ -2053,13 +2109,14 @@ struct SettingsView: View {
                 }
                 DisclosureGroup(L10n.text("Дополнительные настройки", "Advanced settings")) {
                     VStack(alignment: .leading, spacing: 10) {
-                        Picker(L10n.text("Одновременно открытых браузеров", "Simultaneously open browsers"),
-                               selection: Binding(get: { parallelBrowserLimit }, set: {
-                                   guard $0 != parallelBrowserLimit else { return }
-                                   parallelBrowserLimit = $0; browserApply.schedule(model: model)
-                               })) {
-                            ForEach(1...8, id: \.self) { Text(String($0)).tag($0) }
-                        }
+                        DeskLabeledSelect(
+                            title: L10n.text("Одновременно открытых браузеров", "Simultaneously open browsers"),
+                            selection: Binding(get: { parallelBrowserLimit }, set: {
+                                guard $0 != parallelBrowserLimit else { return }
+                                parallelBrowserLimit = $0; browserApply.schedule(model: model)
+                            }),
+                            options: (1...8).map { DeskSelectOption(value: $0, title: String($0)) }
+                        )
                         Text(L10n.text("По умолчанию — 2. При достижении лимита закрой неиспользуемый браузер. Приложение не закрывает его автоматически.",
                                        "Default: 2. At the limit, close an unused browser. The app does not close it automatically."))
                             .font(.ui(.caption)).foregroundStyle(.secondary)
@@ -2071,24 +2128,53 @@ struct SettingsView: View {
                                 NSWorkspace.shared.open(resources.appendingPathComponent("BrowserRuntime/README.md"))
                             }
                         }
+                        .buttonStyle(DeskButtonStyle(compact: true))
                     }.padding(.top, 8)
                 }
-                }.frame(maxWidth: .infinity, alignment: .leading).padding(.ui(12))
             }
-            DisclosureGroup(L10n.text("Совместимость", "Compatibility")) {
-                VStack(alignment: .leading, spacing: .ui(10)) {
+            DeskSettingsCard(L10n.text("Совместимость", "Compatibility")) {
                 Text(L10n.text("Codex и чаты Claude под внешней границей используют расширение Switchboard. Чаты Claude без внешней границы используют Claude in Chrome.",
                                "Codex and Claude chats under the external boundary use the Switchboard extension. Claude chats outside the boundary use Claude in Chrome."))
                     .font(.ui(.caption)).foregroundStyle(.secondary)
                 Text(L10n.text("Изменения применяются, когда чаты свободны. Выполненные действия не повторяются.",
                                "Changes apply when chats are idle. Completed actions are not replayed."))
                     .font(.ui(.caption)).foregroundStyle(.secondary)
-                }.padding(.top, .ui(8))
             }
-            }
-            .font(.ui(.body))
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.ui(20))
         }
+    }
+}
+
+private struct SettingsTabButton: View {
+    let tab: SettingsView.Tab
+    let selected: Bool
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: .ui(6)) {
+                Image(systemName: tab.icon)
+                    .font(.ui(size: 12, weight: .medium))
+                    .foregroundStyle(selected ? DeskPalette.accentDeep : DeskPalette.muted)
+                Text(tab.title)
+                    .font(.ui(.callout).weight(selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? DeskPalette.ink : DeskPalette.inkSoft)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, .ui(11)).padding(.vertical, .ui(6))
+            .background(
+                selected ? DeskPalette.surface : hovered ? DeskPalette.rowHover : .clear,
+                in: RoundedRectangle(cornerRadius: .ui(8), style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: .ui(8), style: .continuous)
+                    .strokeBorder(selected ? DeskPalette.border : .clear, lineWidth: 1)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: .ui(8), style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .pointingHandCursor()
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

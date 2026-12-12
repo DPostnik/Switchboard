@@ -105,5 +105,28 @@ import Testing
         let darkLinkIndex = (darkStorage.string as NSString).range(of: "ссылку").location
         let darkLinkColor = darkStorage.attribute(.foregroundColor, at: darkLinkIndex, effectiveRange: nil) as? NSColor
         #expect(darkLinkColor == DeskThemeNS.palette(for: .midnightSlate).accentDeep)
+        let darkBodyIndex = (darkStorage.string as NSString).range(of: "Проверь").location
+        #expect(darkBodyIndex != NSNotFound)
+        let darkBodyColor = darkStorage.attribute(.foregroundColor, at: darkBodyIndex, effectiveRange: nil) as? NSColor
+        #expect(darkBodyColor == DeskThemeNS.palette(for: .midnightSlate).ink)
+    }
+
+    @Test func sharedThemeSwitchPostsNotificationOnlyOnChange() {
+        let original = AppThemeStore.shared.theme
+        defer { AppThemeStore.shared.set(original) }
+
+        AppThemeStore.shared.set(.swissZinc)
+        var count = 0
+        let token = NotificationCenter.default.addObserver(forName: AppThemeStore.didChangeNotification, object: AppThemeStore.shared, queue: nil) { _ in
+            count += 1
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+
+        AppThemeStore.shared.set(.swissZinc)
+        #expect(count == 0)
+        AppThemeStore.shared.set(.nordicMist)
+        #expect(count == 1)
+        AppThemeStore.shared.set(.midnightSlate)
+        #expect(count == 2)
     }
 }

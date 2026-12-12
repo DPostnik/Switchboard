@@ -6,6 +6,9 @@ import ContextCore
 @MainActor final class TranscriptTextWindow: NSObject, NSWindowDelegate {
     private static var open: [TranscriptTextWindow] = []
     private var window: NSWindow?
+    private weak var textView: NSTextView?
+    private weak var scrollView: NSScrollView?
+    private var themeObserver: NSObjectProtocol?
 
     static func show(_ text: String, relativeTo parent: NSWindow?) {
         let controller = TranscriptTextWindow()
@@ -18,6 +21,7 @@ import ContextCore
         let scroll = NSTextView.scrollableTextView()
         scroll.hasHorizontalScroller = true
         scroll.autohidesScrollers = true
+        scroll.drawsBackground = true
         guard let textView = scroll.documentView as? NSTextView else { return }
         textView.isEditable = false
         textView.isSelectable = true
@@ -43,10 +47,26 @@ import ContextCore
             window.setFrameOrigin(NSPoint(x: frame.midX - width / 2, y: frame.midY - height / 2))
         } else { window.center() }
         self.window = window
+        self.textView = textView
+        self.scrollView = scroll
+        applyTheme()
+        themeObserver = NotificationCenter.default.addObserver(forName: AppThemeStore.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.applyTheme() }
+        }
         window.makeKeyAndOrderFront(nil)
     }
 
+    private func applyTheme() {
+        window?.appearance = AppThemeStore.shared.theme.nsAppearance
+        window?.backgroundColor = DeskPalette.ns.canvas
+        scrollView?.backgroundColor = DeskPalette.ns.canvas
+        textView?.backgroundColor = DeskPalette.ns.canvas
+        textView?.textColor = DeskPalette.ns.ink
+        textView?.needsDisplay = true
+    }
+
     func windowWillClose(_ notification: Notification) {
+        if let themeObserver { NotificationCenter.default.removeObserver(themeObserver); self.themeObserver = nil }
         Self.open.removeAll { $0 === self }
     }
 }
