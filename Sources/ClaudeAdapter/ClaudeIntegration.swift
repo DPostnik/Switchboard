@@ -941,8 +941,10 @@ public actor ClaudeIntegration: AgentIntegration {
             if let command = commands[id], !command.started, !interrupted.contains(id),
                command.queued || value["origin"]["kind"].string != nil { return }
             let outcome: AgentExecutionOutcome = interrupted.contains(id) ? .cancelled : value["is_error"].bool == true ? .failed : .completed
-            // Background tasks live in this CLI, which resumes the agent itself when they finish; a stopped turn ends them.
-            let keep = !interrupted.contains(id) && !(backgroundTasks[id] ?? []).isEmpty
+            // Background tasks live in this CLI and can outlive an interrupted main turn; keep the CLI alive
+            // whenever background tasks remain so running sub-agents continue while the user interrupts or
+            // sends a new message in the main chat.
+            let keep = !(backgroundTasks[id] ?? []).isEmpty
             // A clean turn keeps its process warm; errors and interrupts restart from native history. So does a clean turn
             // the CLI ran unseen: closing it would drop the notifications still queued in it.
             let park = !keep && outcome == .completed

@@ -54,6 +54,7 @@ enum ChatRowSelection { case toggle, extend }
 struct SidebarMenuAction {
     let title: String
     var systemImage: String? = nil
+    var state: NSControl.StateValue = .off
     var enabled = true
     var help: String? = nil
     var children: [SidebarMenuAction] = []
@@ -179,6 +180,7 @@ private final class SidebarMenuActionItem: NSMenuItem {
         super.init(title: action.title, action: #selector(invoke), keyEquivalent: "")
         target = self
         isEnabled = action.enabled
+        state = action.state
         image = action.systemImage.flatMap { SidebarMenuAction.symbol($0) }
         toolTip = action.help
     }

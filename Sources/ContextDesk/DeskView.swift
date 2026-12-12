@@ -604,6 +604,8 @@ struct DeskView: View {
         }
         actions += [
             SidebarMenuAction(title: chat.isPinned ? L10n.text("Открепить из избранного", "Unpin from favorites") : L10n.text("Закрепить в избранном", "Pin to favorites")) { model.toggleChatPin(chat.id) },
+            SidebarMenuAction(title: L10n.text("Не архивировать автоматически", "Keep from auto-archiving"),
+                              state: chat.isProtectedFromAutoArchive ? .on : .off) { model.toggleChatKeepActive(chat.id) },
             SidebarMenuAction(title: L10n.text("Переименовать…", "Rename…")) { renaming = chat; newTitle = chat.title },
             SidebarMenuAction(title: chat.isArchived ? L10n.text("Восстановить из архива", "Restore from archive") : L10n.text("Архивировать", "Archive"), enabled: model.canDeleteChat(chat.id)) {
                 Task {
@@ -786,6 +788,11 @@ struct DeskView: View {
                 if chat.isPinned {
                     Image(systemName: "pin.fill").font(.ui(.caption2)).foregroundStyle(.secondary)
                         .accessibilityLabel(L10n.text("В избранном", "In favorites"))
+                }
+                if chat.isProtectedFromAutoArchive {
+                    Image(systemName: "lock.fill").font(.ui(.caption2)).foregroundStyle(.secondary)
+                        .help(L10n.text("Защищён от автоархивации", "Protected from auto-archiving"))
+                        .accessibilityLabel(L10n.text("Не архивировать автоматически", "Keep from auto-archiving"))
                 }
                 Spacer(minLength: 0)
                 // Amber: the chat waits for the user or for the app restart. Moss: an unread response.

@@ -297,6 +297,11 @@ private struct ChatRunState: Equatable {
     @Published private(set) var preparingHandoff = false
     @Published private(set) var handoffProgress = ""
     private var handoffPreparation: (id: UUID, task: Task<ContextHandoff, any Error>)?
+    /// Periodic hourly pass that archives inactive chats (`AutoArchive.swift`).
+    var autoArchiveTask: Task<Void, Never>?
+    var autoArchiveInitialDelay: Duration = .seconds(120)
+    var autoArchiveInterval: Duration = .seconds(3600)
+    var autoArchiveInactivityThreshold: TimeInterval = 3600
     /// One-time launch pass that reduces the tool bodies of archived chats (`ActivityCleanup.swift`).
     var activityCleanupTask: Task<Void, Never>?
     /// The launch pass starts after this delay and, while any chat runs or sends, pauses before each chat so live turns
@@ -711,6 +716,7 @@ private struct ChatRunState: Equatable {
         await startScheduler(); step("scheduler")
         startActivityCleanup()
         if Bundle.main.bundleURL.pathExtension == "app" {
+            startAutoArchiveClock()
             Task { await mobileRemote.restoreOnLaunch(model: self) } // Network sign-in must not hold up boot.
         }
         startLimitResumeClock()
@@ -3744,6 +3750,7 @@ private struct ChatRunState: Equatable {
         step("mobile remote"); await mobileRemote.disable()
         for slot in slots.values { slot.historyBackfillTask?.cancel() }
         activityCleanupTask?.cancel()
+        autoArchiveTask?.cancel(); autoArchiveTask = nil
         openChatHistoryTask?.cancel(); openChatHistoryTask = nil
         for task in historyRefreshTasks.values { task.cancel() }
         let archiveWorkers = Array(summaryWorkers.values)

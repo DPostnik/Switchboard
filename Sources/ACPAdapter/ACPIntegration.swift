@@ -264,6 +264,7 @@ public actor ACPIntegration: AgentIntegration {
 
     private func isWorkerIdle(_ session: String) -> Bool {
         turns[session] == nil && !busy.contains(session) && !permissions.values.contains { $0.session == session }
+            && transcriptReaders[session]?.reader.subagents.contains(where: { $0.status == .running }) != true
     }
 
     private func parkWorkerIfIdle(_ session: String) async {

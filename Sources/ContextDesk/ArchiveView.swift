@@ -162,6 +162,14 @@ struct ArchiveView: View {
                 .fixedSize()
                 .help(L10n.text("Выбор действует на следующие сводки. При выборе Codex фрагменты переписки будут отправлены в аккаунт Codex.",
                                 "Applies to upcoming summaries. Choosing Codex sends conversation excerpts to your Codex account."))
+                Toggle(L10n.text("Автоархивация через 1 ч", "Auto-archive after 1h"), isOn: Binding(
+                    get: { model.state.isAutoArchiveEnabled },
+                    set: { model.setAutoArchiveEnabled($0) }
+                ))
+                .toggleStyle(.checkbox)
+                .fixedSize()
+                .help(L10n.text("Раз в час архивирует чаты, неактивные более 1 часа (кроме отмеченных «Не архивировать автоматически», занятых и ожидающих ответа).",
+                                "Archives chats inactive for more than 1 hour every hour (skipping chats marked “Keep from auto-archiving”, busy, or waiting for action)."))
                 if model.hasWaitingArchiveSummaries {
                     Button(L10n.text("Отменить очередь сводок…", "Cancel summary queue…")) {
                         confirmingSummaryCancellation = true

@@ -214,6 +214,9 @@ public struct Chat: Identifiable, Codable, Hashable, Sendable {
     public var sidebarOrder: Int?
     public var pinned: Bool?
     public var isPinned: Bool { pinned == true }
+    /// When true, the hourly auto-archive pass skips this chat regardless of inactivity.
+    public var keepActive: Bool?
+    public var isProtectedFromAutoArchive: Bool { keepActive == true }
     public var archived: Bool?
     public var isArchived: Bool { archived == true }
     /// True once the agent's own history file was reduced to headlines and metadata (`ActivityRetention`), so the
@@ -297,6 +300,9 @@ public struct SavedState: Codable, Sendable {
     public var claudeModel: String?
     /// Explicit archive-only opt-in. Absent keeps the archived chat's own agent and model.
     public var archiveSummariesUseCodex: Bool?
+    /// Absent means on: Switchboard checks hourly and archives chats inactive for more than 1 hour.
+    public var autoArchiveInactiveChats: Bool?
+    public var isAutoArchiveEnabled: Bool { autoArchiveInactiveChats != false }
     /// Default model of new chats for agents whose models come from their sessions (Gemini CLI), by agent ID; absent or
     /// empty keeps the agent's own default. `model` stays the setting of the first agent with listed models.
     public var agentModels: [String: String]?
@@ -368,6 +374,12 @@ public struct SavedState: Codable, Sendable {
     @discardableResult public mutating func toggleChatPin(_ id: String) -> Bool {
         guard let index = chats.firstIndex(where: { $0.id == id }) else { return false }
         chats[index].pinned = !chats[index].isPinned
+        return true
+    }
+
+    @discardableResult public mutating func toggleChatKeepActive(_ id: String) -> Bool {
+        guard let index = chats.firstIndex(where: { $0.id == id }) else { return false }
+        chats[index].keepActive = chats[index].isProtectedFromAutoArchive ? nil : true
         return true
     }
 }

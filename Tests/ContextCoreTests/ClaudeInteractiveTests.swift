@@ -11,6 +11,9 @@ private actor ClaudeEvents {
         for event in values { if case .completed(let result) = event.payload { return result.status } }
         return nil
     }
+    func completions() -> [AgentExecutionOutcome] {
+        values.compactMap { if case .completed(let result) = $0.payload { return result.status }; return nil }
+    }
     func completionCount() -> Int {
         values.filter { if case .completed = $0.payload { return true }; return false }.count
     }
@@ -243,6 +246,11 @@ private func interactiveFixture(_ root: URL) throws -> URL {
                 out({'type':'system','subtype':'task_started','session_id':sid,'task_id':'a1b2','tool_use_id':'call-send','description':'Worker','subagent_type':'general-purpose','task_type':'local_agent'})
                 out({'type':'control_request','request_id':'send-'+prompt[5:],'request':{'subtype':'hook_callback','callback_id':'switchboard-send','tool_use_id':'t-send',
                      'input':{'hook_event_name':'PreToolUse','tool_name':'SendMessage','tool_input':{'to':prompt[5:],'message':'news'},'session_id':sid,'cwd':os.getcwd()}}})
+                continue
+            if prompt=='background-wait':
+                tasks('b1')
+                out({'type':'system','subtype':'task_started','session_id':sid,'task_id':'b1','tool_use_id':'call1','description':'Check sources','subagent_type':'general-purpose','is_backgrounded':True,'task_type':'local_agent','prompt':'Look'})
+                out({'type':'assistant','session_id':sid,'message':{'id':'launched-'+sid,'content':[{'type':'text','text':'launched'}]}})
                 continue
             if prompt.startswith('background'):
                 tasks('b1')
@@ -1736,6 +1744,34 @@ private func completedClaudeSession(_ adapter: ClaudeIntegration, binary: URL, h
     try await waitFor { await events.completionCount() == 3 }
     // A new user message starts a fresh round: finished sub-agents leave the preview.
     #expect(await events.subagents().last == [])
+    #expect(try String(contentsOf: home.appendingPathComponent("launches"), encoding: .utf8).split(separator: "\n").count == 1)
+    #expect(await events.diagnostics().isEmpty)
+    await adapter.disconnect()
+}
+
+@Test func claudeInterruptDuringBackgroundTasksKeepsSubagentsAliveForNextMessage() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let binary = try interactiveFixture(root), home = root.appendingPathComponent("home")
+    let adapter = ClaudeIntegration(), events = ClaudeEvents()
+    let reader = Task { for await event in adapter.events { await events.append(event) } }
+    defer { reader.cancel() }
+    let descriptor = try await adapter.connect(.init(executable: binary, home: home)).value()
+    let session = try await adapter.prepare(interactiveRequest(context: descriptor.context, root: root)).value()
+    let handle = try await adapter.submit(interactiveRequest(context: descriptor.context, root: root, session: session, prompt: "background-wait")).value()
+    try await waitFor { await events.subagents().last?.first?.status == .running }
+    // Interrupting the main turn must keep the CLI and its running background sub-agent alive.
+    guard case .success(.requested) = await adapter.cancel(handle) else { Issue.record("cancel failed"); return }
+    try await waitFor { await events.completionCount() == 1 }
+    #expect(await events.completion() == .cancelled)
+    #expect(await events.subagents().last?.first?.status == .running)
+    #expect(await events.background().last == 1)
+    // Pushing a new message into the main chat reuses the same CLI process while the sub-agent stays running.
+    _ = try await adapter.prepare(interactiveRequest(context: descriptor.context, root: root, session: session)).value()
+    _ = try await adapter.submit(interactiveRequest(context: descriptor.context, root: root, session: session, prompt: "follow-up")).value()
+    try await waitFor { await events.completionCount() == 2 }
+    #expect(await events.completions() == [.cancelled, .completed])
+    #expect(await events.subagents().last?.first?.status == .running)
     #expect(try String(contentsOf: home.appendingPathComponent("launches"), encoding: .utf8).split(separator: "\n").count == 1)
     #expect(await events.diagnostics().isEmpty)
     await adapter.disconnect()

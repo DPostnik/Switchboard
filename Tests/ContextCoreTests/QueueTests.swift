@@ -471,6 +471,49 @@ private func parallelChatFixture() throws -> (URL, URL) {
     await connection.stop()
 }
 
+@Test @MainActor func autoArchiveArchivesStaleChatsAndRespectsKeepActiveAndActiveWork() async throws {
+    let (folder, executable) = try parallelChatFixture()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let connection = CodexConnection()
+    let fixtureClient = CodexClient(transport: connection)
+    try await fixtureClient.start(executable: executable, home: folder)
+    let store = AppStore(file: folder.appendingPathComponent("state.sqlite"))
+    let model = DeskModel(connection: CodexIntegration(client: fixtureClient), store: store, summaryExecutable: executable, summaryHome: folder)
+    let project = Project(path: folder.path)
+    model.state.projects = [project]; model.projectID = project.id
+    model.state.defaultRoute = .direct; model.connected = true; model.authenticated = true
+    let now = Date()
+    let twoHoursAgo = now.addingTimeInterval(-7200)
+    let thirtyMinAgo = now.addingTimeInterval(-1800)
+    var stale = Chat(id: "stale", projectID: project.id, title: "Stale", model: ""); stale.updated = twoHoursAgo
+    var protectedChat = Chat(id: "protected", projectID: project.id, title: "Protected", model: ""); protectedChat.updated = twoHoursAgo
+    var fresh = Chat(id: "fresh", projectID: project.id, title: "Fresh", model: ""); fresh.updated = thirtyMinAgo
+    var busyChat = Chat(id: "busy", projectID: project.id, title: "Busy", model: ""); busyChat.updated = twoHoursAgo
+    var typingChat = Chat(id: "typing", projectID: project.id, title: "Typing", model: ""); typingChat.updated = twoHoursAgo
+    var queuedChat = Chat(id: "queued", projectID: project.id, title: "Queued", model: ""); queuedChat.updated = twoHoursAgo
+    model.state.chats = [stale, protectedChat, fresh, busyChat, typingChat, queuedChat]
+    model.toggleChatKeepActive(protectedChat.id)
+    #expect(model.state.chats.first { $0.id == protectedChat.id }?.isProtectedFromAutoArchive == true)
+    model.chatID = busyChat.id; model.draft = "slow"
+    await model.send()
+    model.chatID = typingChat.id; model.draft = "unsent draft"
+    model.state.queuedMessages = [QueuedMessage(id: "q1", threadID: queuedChat.id, projectID: project.id, text: "Later", model: "", effort: "")]
+    let archived = await model.runAutoArchivePass(now: now)
+    #expect(archived == ["stale"])
+    #expect(model.isArchived("stale"))
+    #expect(!model.isArchived("protected"))
+    #expect(!model.isArchived("fresh"))
+    #expect(!model.isArchived("busy"))
+    #expect(!model.isArchived("typing"))
+    #expect(!model.isArchived("queued"))
+    // Turning the setting off skips even stale, unprotected chats.
+    model.setAutoArchiveEnabled(false)
+    model.toggleChatKeepActive(protectedChat.id)
+    #expect(await model.runAutoArchivePass(now: now).isEmpty)
+    #expect(!model.isArchived("protected"))
+    await connection.stop()
+}
+
 @Test @MainActor func messagesSentWhileTheAppQuitsAreHeldAndReleasedOnTheNextLaunch() async throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
