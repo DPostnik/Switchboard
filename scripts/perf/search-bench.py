@@ -72,17 +72,20 @@ def build_ui_probe(source: Path, scratch: Path, output: Path):
     sdk = sdk_path()
     run(['xcrun', 'swift', 'build', '--package-path', source, '--scratch-path', scratch, '--sdk', sdk,
          '-c', 'release', '-Xswiftc', '-enable-testing', '--build-tests'])
-    # Xcode's SwiftPM backend emits the testable app objects separately (as in profile-transcript.py).
     release = scratch / 'out/Products/Release'
-    intermediate = scratch / 'out/Intermediates.noindex/ContextDesk.build/Release'
-    objects = list(intermediate.glob('ContextDesk--*-testable-t.build/Objects-normal/*/*.o'))
-    if objects:
-        objects += [release / (name + '.o') for name in UI_MODULES[1:]]
+    if (release / 'ContextDesk.o').is_file():
+        objects = [release / (name + '.o') for name in UI_MODULES]
         include = release
     else:
-        release = scratch / 'release'
-        objects = [p for name in UI_MODULES for p in (release / (name + '.build')).glob('*.o')]
-        include = release / 'Modules'
+        intermediate = scratch / 'out/Intermediates.noindex/ContextDesk.build/Release'
+        objects = list(intermediate.glob('ContextDesk--*-testable-t.build/Objects-normal/*/*.o'))
+        if objects:
+            objects += [release / (name + '.o') for name in UI_MODULES[1:]]
+            include = release
+        else:
+            release = scratch / 'release'
+            objects = [p for name in UI_MODULES for p in (release / (name + '.build')).glob('*.o')]
+            include = release / 'Modules'
     if not objects or not all(p.is_file() for p in objects):
         raise RuntimeError('Release object layout unavailable; no UI measurement was made.')
     executable = scratch / 'SearchUIProbe'

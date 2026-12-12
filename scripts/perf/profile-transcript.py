@@ -30,20 +30,24 @@ def main():
     sdk = info['sdk']
     run(['xcrun', 'swift', 'test', '--sdk', sdk, '-c', 'release', '--disable-xctest',
          '--force-resolved-versions', '--filter', '^$'])
-    # Xcode's SwiftPM backend emits testable executable objects separately.
     release = ROOT / '.build/out/Products/Release'
-    intermediate = ROOT / '.build/out/Intermediates.noindex/ContextDesk.build/Release'
-    objects = list(intermediate.glob('ContextDesk--*-testable-t.build/Objects-normal/*/*.o'))
-    if objects:
-        objects += [release / (name + '.o') for name in MODULES if name != 'ContextDesk']
+    if (release / 'ContextDesk.o').is_file():
+        objects = [release / (name + '.o') for name in MODULES]
         includes = [release]
     else:
-        # Standard SwiftPM backend.
-        bin_path = subprocess.check_output(['xcrun', 'swift', 'build', '--sdk', sdk, '-c', 'release', '--show-bin-path'],
-                                           cwd=ROOT, text=True).strip()
-        release = Path(bin_path)
-        objects = [p for name in MODULES for p in (release / (name + '.build')).glob('*.o')]
-        includes = [release / 'Modules']
+        # Legacy layout when ContextDesk was an executable target.
+        intermediate = ROOT / '.build/out/Intermediates.noindex/ContextDesk.build/Release'
+        objects = list(intermediate.glob('ContextDesk--*-testable-t.build/Objects-normal/*/*.o'))
+        if objects:
+            objects += [release / (name + '.o') for name in MODULES if name != 'ContextDesk']
+            includes = [release]
+        else:
+            # Standard SwiftPM backend.
+            bin_path = subprocess.check_output(['xcrun', 'swift', 'build', '--sdk', sdk, '-c', 'release', '--show-bin-path'],
+                                               cwd=ROOT, text=True).strip()
+            release = Path(bin_path)
+            objects = [p for name in MODULES for p in (release / (name + '.build')).glob('*.o')]
+            includes = [release / 'Modules']
     if not objects or not all(p.is_file() for p in objects):
         raise RuntimeError('Release object layout unavailable; no measurement was made.')
     with tempfile.TemporaryDirectory(prefix='context-desk-cpu-') as directory:

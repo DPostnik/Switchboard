@@ -5,7 +5,7 @@ let package = Package(
     name: "ContextDesk",
     platforms: [.macOS(.v14)],
     products: [
-        .executable(name: "ContextDesk", targets: ["ContextDesk"]),
+        .executable(name: "ContextDesk", targets: ["ContextDeskMain"]),
         .executable(name: "context-probe", targets: ["ContextProbe"])
     ],
     dependencies: [.package(url: "https://github.com/dduan/TOMLDecoder.git", exact: "0.4.5")],
@@ -20,7 +20,8 @@ let package = Package(
         // Generic Agent Client Protocol v1 client (Gemini CLI first); imported only by the app's AgentIntegrationFactory.
         .target(name: "ACPAdapter", dependencies: ["AgentContract", "ContextCore"]),
         .target(name: "ContextTranscript", dependencies: ["ContextCore"]),
-        .executableTarget(name: "ContextDesk", dependencies: ["ContextCore", "ContextTranscript", "CodexAdapter", "ClaudeAdapter", "ACPAdapter", "FringeProtocol"]),
+        .target(name: "ContextDesk", dependencies: ["ContextCore", "ContextTranscript", "CodexAdapter", "ClaudeAdapter", "ACPAdapter", "FringeProtocol"]),
+        .executableTarget(name: "ContextDeskMain", dependencies: ["ContextDesk"]),
         .executableTarget(name: "ContextProbe", dependencies: ["ContextCore", "CodexAdapter"]),
         .testTarget(name: "ContextCoreTests", dependencies: ["AgentContract", "ContextCore", "CodexAdapter", "ClaudeAdapter", "ACPAdapter", "ContextTranscript", "ContextDesk", "FringeProtocol"])
     ]

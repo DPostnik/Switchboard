@@ -51,10 +51,13 @@ def run_logged(args, verbose, log):
     process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
     shown = 0
     failed = set()
+    no_tests = False
     for line in process.stdout:
         log.write(line)
         if match := FAILED_TEST.search(line):
             failed.add(match[1])
+        if 'No matching test cases were run' in line or 'Test run with 0 tests' in line:
+            no_tests = True
         if verbose:
             print(line, end='', flush=True)
         elif SHOWN.search(line):
@@ -68,6 +71,7 @@ def run_logged(args, verbose, log):
         error = subprocess.CalledProcessError(process.returncode, args)
         error.failed_tests = failed
         raise error
+    return not no_tests
 
 
 def run_tests(execute, command, filters, serial=False):
@@ -89,9 +93,12 @@ def run_tests(execute, command, filters, serial=False):
         failed = sorted(getattr(error, 'failed_tests', ()))
         if serial or not failed or len(failed) > RETRY_LIMIT:
             raise
+        original = error
     print(f'Retrying {len(failed)} failed test(s) once, serially: {", ".join(failed)}', flush=True)
-    retry = ['--filter', r'\.(?:' + '|'.join(failed) + r')\(', '--no-parallel']
-    execute(command + retry)
+    # Top-level tests use `Module.test()`, while tests inside a @Suite use `Module.Suite/test()`.
+    retry = ['--filter', r'[./](?:' + '|'.join(failed) + r')\(', '--no-parallel']
+    if execute(command + retry) is False:
+        raise original
     print(f'FLAKY (failed in parallel, passed serially): {", ".join(failed)}. '
           'Not a regression in the tested code; do not rerun the suite. Report it.', flush=True)
 
@@ -239,7 +246,11 @@ def main():
             bin_path = capture([swift, 'build', '--sdk', sdk, '-c', configuration, '--show-bin-path'] + index_flags + shared)
             clone(Path(bin_path) / 'ContextDesk', OUT / 'ContextDesk')
         else:
-            command = [swift, 'test', '--sdk', sdk, '--disable-xctest', '--force-resolved-versions'] + index_flags + test_swiftpm_flags
+            # Build only ContextCoreTests (with the same compiler/linker flags as the debug app build) so
+            # swift test shares library objects with build-app.sh and does not compile context-probe or ContextDeskMain.
+            build_tests = [swift, 'build', '--sdk', sdk, '--target', 'ContextCoreTests', '--force-resolved-versions'] + index_flags + test_swiftpm_flags
+            execute(build_tests)
+            command = [swift, 'test', '--sdk', sdk, '--skip-build', '--disable-xctest', '--force-resolved-versions'] + index_flags + test_swiftpm_flags
             # Full-suite checks cover process fixtures with fixed deadlines; execute those serially.
             run_tests(execute, command, filters, serial=not filters)
     else:
@@ -257,25 +268,21 @@ def main():
             work = Path(tmp)
             base = [compiler] + macro_flags + ['-sdk', sdk, '-swift-version', '6', '-target', target, '-parse-as-library', '-I', work, '-I', ROOT / 'Sources/CSQLite', '-L', work]
             base += ['-O'] if args.task == 'build' and args.release else ['-Onone', '-enable-testing']
-            modules = [('AgentContract', 'Sources/AgentContract'), ('FringeProtocol', 'Sources/FringeProtocol'), ('TOMLDecoder', '.build/checkouts/TOMLDecoder/Sources/TOMLDecoder'), ('ContextCore', 'Sources/ContextCore'), ('CodexAdapter', 'Sources/CodexAdapter'), ('ClaudeAdapter', 'Sources/ClaudeAdapter'), ('ContextTranscript', 'Sources/ContextTranscript')]
-            if args.task == 'test':
-                # The app does not link ACPAdapter yet; only the tests use it.
-                modules += [('ACPAdapter', 'Sources/ACPAdapter'), ('ContextDesk', 'Sources/ContextDesk')]
+            modules = [('AgentContract', 'Sources/AgentContract'), ('FringeProtocol', 'Sources/FringeProtocol'), ('TOMLDecoder', '.build/checkouts/TOMLDecoder/Sources/TOMLDecoder'), ('ContextCore', 'Sources/ContextCore'), ('CodexAdapter', 'Sources/CodexAdapter'), ('ClaudeAdapter', 'Sources/ClaudeAdapter'), ('ACPAdapter', 'Sources/ACPAdapter'), ('ContextTranscript', 'Sources/ContextTranscript'), ('ContextDesk', 'Sources/ContextDesk')]
             for name, folder in modules:
                 if args.task == 'build' or args.verbose:
                     print(f'Compiling {name}', flush=True)
-                flags = ['-Xfrontend', '-entry-point-function-name', '-Xfrontend', 'ContextDesk_main'] if name == 'ContextDesk' else []
-                execute(base + flags + ['-emit-library', '-static', '-emit-module', '-module-name', name, '-emit-module-path', work / (name + '.swiftmodule'), '-o', work / ('lib' + name + '.a')] + sources(folder))
-            libraries = ['-lClaudeAdapter', '-lCodexAdapter', '-lContextTranscript', '-lContextCore', '-lTOMLDecoder', '-lAgentContract', '-lFringeProtocol']
+                execute(base + ['-emit-library', '-static', '-emit-module', '-module-name', name, '-emit-module-path', work / (name + '.swiftmodule'), '-o', work / ('lib' + name + '.a')] + sources(folder))
+            libraries = ['-lContextDesk', '-lACPAdapter', '-lClaudeAdapter', '-lCodexAdapter', '-lContextTranscript', '-lContextCore', '-lTOMLDecoder', '-lAgentContract', '-lFringeProtocol']
             if args.task == 'build':
-                run(base + ['-module-name', 'ContextDesk'] + sources('Sources/ContextDesk') + libraries + ['-o', work / 'ContextDesk'])
+                run(base + ['-module-name', 'ContextDeskMain'] + sources('Sources/ContextDeskMain') + libraries + ['-o', work / 'ContextDesk'])
                 clone(work / 'ContextDesk', OUT / 'ContextDesk')
             else:
                 runner = work / 'Runner.swift'
                 # New Testing releases also expose a CInt-returning overload. Keep
                 # the process-exiting entry point, including its failing exit status.
                 runner.write_text('import Testing\n@main struct Runner { static func main() async { let _: Never = await Testing.__swiftPMEntryPoint() } }\n')
-                execute(base + test_flags + ['-module-name', 'ContextCoreTests'] + sources('Tests/ContextCoreTests') + [runner, '-lContextDesk', '-lACPAdapter'] + libraries + ['-o', work / 'Tests'])
+                execute(base + test_flags + ['-module-name', 'ContextCoreTests'] + sources('Tests/ContextCoreTests') + [runner] + libraries + ['-o', work / 'Tests'])
                 run_tests(execute, [work / 'Tests'], filters, serial=not filters)
     if args.task == 'build':
         digest = hashlib.sha256()

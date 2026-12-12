@@ -89,10 +89,14 @@ def main():
         release = Path(subprocess.check_output(['xcrun', 'swift', 'build', '--sdk', sdk, '-c', 'release', '--scratch-path', scratch,
                                                 '--show-bin-path'], cwd=source, text=True).strip())
         if (release / 'ContextCore.o').is_file():
-            # Xcode's SwiftPM backend: one prelinked object per library, the executable's objects separately.
-            app = scratch / 'out/Intermediates.noindex/ContextDesk.build/Release/ContextDesk-p.build/Objects-normal/arm64'
-            objects = [release / (name + '.o') for name in MODULES if name != 'ContextDesk'] + sorted(app.glob('*.o'))
-            includes = [release, app]
+            if (release / 'ContextDesk.o').is_file():
+                objects = [release / (name + '.o') for name in MODULES]
+                includes = [release]
+            else:
+                # Legacy layout when ContextDesk was an executable target.
+                app = scratch / 'out/Intermediates.noindex/ContextDesk.build/Release/ContextDesk-p.build/Objects-normal/arm64'
+                objects = [release / (name + '.o') for name in MODULES if name != 'ContextDesk'] + sorted(app.glob('*.o'))
+                includes = [release, app]
         else:
             objects = [p for name in MODULES for p in (release / (name + '.build')).glob('*.o')]
             includes = [release / 'Modules']

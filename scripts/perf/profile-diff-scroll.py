@@ -42,16 +42,20 @@ def build(sdk):
     run(['xcrun', 'swift', 'build', '--sdk', sdk, '-c', 'release', '--scratch-path', SCRATCH, '--build-tests',
          '-Xswiftc', '-enable-testing'])
     release = SCRATCH / 'release'
-    intermediate = SCRATCH / 'out/Intermediates.noindex/ContextDesk.build/Release'
-    testable = sorted(intermediate.glob('ContextDesk--*-testable-t.build/Objects-normal/*/*.o'))
-    if testable:
-        # Xcode build-system backend: one merged object per library module, the app module's testable objects apart.
-        objects = testable + [release / (name + '.o') for name in MODULES if name != 'ContextDesk']
+    if (release / 'ContextDesk.o').is_file():
+        objects = [release / (name + '.o') for name in MODULES]
         include = release
     else:
-        # Classic SwiftPM backend.
-        objects = [p for name in MODULES for p in sorted((release / (name + '.build')).glob('*.o'))]
-        include = release / 'Modules'
+        intermediate = SCRATCH / 'out/Intermediates.noindex/ContextDesk.build/Release'
+        testable = sorted(intermediate.glob('ContextDesk--*-testable-t.build/Objects-normal/*/*.o'))
+        if testable:
+            # Xcode build-system backend: one merged object per library module, the app module's testable objects apart.
+            objects = testable + [release / (name + '.o') for name in MODULES if name != 'ContextDesk']
+            include = release
+        else:
+            # Classic SwiftPM backend.
+            objects = [p for name in MODULES for p in sorted((release / (name + '.build')).glob('*.o'))]
+            include = release / 'Modules'
     if not objects or not all(p.is_file() for p in objects):
         raise RuntimeError('Release object layout unavailable under ' + str(SCRATCH))
     executable = SCRATCH / 'DiffScrollProbe'

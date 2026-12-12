@@ -63,9 +63,13 @@ def build(args):
     release = Path(subprocess.check_output(['xcrun', 'swift', 'build', '--sdk', sdk, '-c', 'release', '--scratch-path', scratch,
                                             '--show-bin-path'], cwd=source, text=True).strip())
     if (release / 'ContextCore.o').is_file():
-        app = scratch / 'out/Intermediates.noindex/ContextDesk.build/Release/ContextDesk-p.build/Objects-normal/arm64'
-        objects = [release / (name + '.o') for name in scroll.MODULES if name != 'ContextDesk'] + sorted(app.glob('*.o'))
-        includes = [release, app]
+        if (release / 'ContextDesk.o').is_file():
+            objects = [release / (name + '.o') for name in scroll.MODULES]
+            includes = [release]
+        else:
+            app = scratch / 'out/Intermediates.noindex/ContextDesk.build/Release/ContextDesk-p.build/Objects-normal/arm64'
+            objects = [release / (name + '.o') for name in scroll.MODULES if name != 'ContextDesk'] + sorted(app.glob('*.o'))
+            includes = [release, app]
     else:
         objects = [p for name in scroll.MODULES for p in (release / (name + '.build')).glob('*.o')]
         includes = [release / 'Modules']
