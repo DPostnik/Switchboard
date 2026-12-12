@@ -91,8 +91,8 @@ struct DeskSelectOption<Value: Hashable>: Identifiable {
     var id: Value { value }
 }
 
-/// Themed dropdown select replacing native `Picker(.menu)` / `NSPopUpButton`, which ignores SwiftUI tint and
-/// keeps macOS system bevel/accent styling across themes.
+/// Themed dropdown select replacing native `Picker(.menu)` / `NSPopUpButton` and `NSMenu`, which ignore
+/// dynamic per-theme palettes and tint hover highlights with the static bundle accent colour.
 struct DeskSelect<Selection: Hashable>: View {
     let title: String
     @Binding var selection: Selection
@@ -100,25 +100,15 @@ struct DeskSelect<Selection: Hashable>: View {
     var fullWidth: Bool = false
     @Environment(\.isEnabled) private var isEnabled
     @State private var hovering = false
+    @State private var showing = false
 
     private var currentTitle: String {
         options.first { $0.value == selection }?.title ?? ""
     }
 
     var body: some View {
-        Menu {
-            ForEach(options) { option in
-                Button {
-                    selection = option.value
-                } label: {
-                    if option.value == selection {
-                        Label(option.title, systemImage: "checkmark")
-                    } else {
-                        Text(option.title)
-                    }
-                }
-                .disabled(option.disabled)
-            }
+        Button {
+            showing.toggle()
         } label: {
             HStack(spacing: .ui(6)) {
                 Text(currentTitle)
@@ -134,20 +124,85 @@ struct DeskSelect<Selection: Hashable>: View {
             .padding(.horizontal, .ui(10))
             .frame(minHeight: .ui(28))
             .frame(maxWidth: fullWidth ? .infinity : nil, alignment: .leading)
-            .background(hovering && isEnabled ? DeskPalette.rowHover : DeskPalette.surface,
+            .background((hovering || showing) && isEnabled ? DeskPalette.rowHover : DeskPalette.surface,
                         in: RoundedRectangle(cornerRadius: .ui(8), style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: .ui(8), style: .continuous)
-                .strokeBorder(hovering && isEnabled ? DeskPalette.borderStrong : DeskPalette.border, lineWidth: 1))
+                .strokeBorder((hovering || showing) && isEnabled ? DeskPalette.borderStrong : DeskPalette.border, lineWidth: 1))
             .contentShape(RoundedRectangle(cornerRadius: .ui(8), style: .continuous))
         }
-        .menuStyle(.button)
         .buttonStyle(.plain)
-        .menuIndicator(.hidden)
         .fixedSize(horizontal: !fullWidth, vertical: true)
         .onHover { hovering = $0 }
         .pointingHandCursor()
+        .popover(isPresented: $showing, arrowEdge: .bottom) {
+            popoverList
+                .padding(.ui(6))
+                .frame(minWidth: .ui(168), maxWidth: .ui(320))
+                .deskPopoverSurface()
+        }
         .accessibilityLabel(title)
         .accessibilityValue(currentTitle)
+    }
+
+    @ViewBuilder private var popoverList: some View {
+        let rows = VStack(alignment: .leading, spacing: .ui(2)) {
+            ForEach(options) { option in
+                DeskSelectRow(
+                    title: option.title,
+                    selected: option.value == selection,
+                    disabled: option.disabled
+                ) {
+                    selection = option.value
+                    showing = false
+                }
+            }
+        }
+        if options.count > 9 {
+            ScrollView { rows }
+                .frame(maxHeight: .ui(280))
+        } else {
+            rows
+        }
+    }
+}
+
+private struct DeskSelectRow: View {
+    let title: String
+    let selected: Bool
+    let disabled: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: .ui(8)) {
+                Image(systemName: "checkmark")
+                    .font(.ui(size: 11, weight: .semibold))
+                    .foregroundStyle(DeskPalette.accentDeep)
+                    .frame(width: .ui(13))
+                    .opacity(selected ? 1 : 0)
+                Text(title)
+                    .font(.ui(.callout).weight(selected ? .semibold : .regular))
+                    .foregroundStyle(disabled ? DeskPalette.muted : DeskPalette.ink)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: .ui(6))
+            }
+            .padding(.horizontal, .ui(8))
+            .padding(.vertical, .ui(5))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                disabled ? .clear : selected ? DeskPalette.accentWash : hovering ? DeskPalette.rowHover : .clear,
+                in: RoundedRectangle(cornerRadius: .ui(7), style: .continuous)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: .ui(7), style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.55 : 1)
+        .onHover { hovering = $0 }
+        .pointingHandCursor()
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 

@@ -22,7 +22,7 @@ record.update(version=version, build=int(build), commit=commit, dirty=dirty == '
 json.dump(record, open(target, 'w'), indent=2)
 PY
 cp Assets/AppIcon/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
-# The moss app accent (NSAccentColorName) tints native focus rings, list selection and text selection.
+# The app accent (NSAccentColorName) tints native menu highlights, focus rings, list selection and text selection.
 # actool ships only with Xcode; without it the app keeps the system accent.
 accent_key=""
 if xcrun --find actool >/dev/null 2>&1; then

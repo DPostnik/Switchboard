@@ -129,4 +129,23 @@ import Testing
         AppThemeStore.shared.set(.midnightSlate)
         #expect(count == 2)
     }
+
+    @Test func bundleAccentAssetProvidesCurrentLightAndDarkColors() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let url = root.appendingPathComponent("Assets/Accent.xcassets/AccentColor.colorset/Contents.json")
+        let data = try Data(contentsOf: url)
+        let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let colors = try #require(json["colors"] as? [[String: Any]])
+        #expect(colors.count >= 2)
+        for entry in colors {
+            let color = try #require(entry["color"] as? [String: Any])
+            let components = try #require(color["components"] as? [String: String])
+            // Must not regress to the legacy Sage moss green (#5C7A4F).
+            let hex = "\(components["red"] ?? ""):\(components["green"] ?? ""):\(components["blue"] ?? "")".uppercased()
+            #expect(hex != "0X5C:0X7A:0X4F")
+        }
+    }
 }
