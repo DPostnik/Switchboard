@@ -13,6 +13,7 @@ import type { EngineLike } from './engineLike'
 import { commandStatusText, formatDate, formatElapsed, formatRelative, statusTone } from './format'
 import { Icon } from './Icon'
 import { MessageImages } from './MessageImages'
+import { ProviderIcon, providerOf, type ProviderKind } from './ProviderIcon'
 import { copyText, renderMarkdown, type ChatLinkRender } from './markdown'
 import { pendingCreations } from './selectors'
 import { Toolbar } from './Toolbar'
@@ -79,15 +80,16 @@ export function ChatView({ engine, state, device, chatID, onOpen }: Props) {
   return <OpenChat engine={engine} state={state} device={device} chat={chat} onOpen={onOpen} />
 }
 
-/** The agent's display name from the chat's model, as the author line of the Mac transcript. */
-function agentName(device: RemoteDevice, chat: RemoteChat): string {
-  if (chat.agent === 'claude' || chat.agent === 'antigravity' || chat.agent === 'codex') {
-    return agentTitle({ agent: chat.agent })
-  }
+/** The agent's display name and provider mark from the chat's model, as the author line of the Mac transcript. */
+function agentIdentity(device: RemoteDevice, chat: RemoteChat): { name: string; provider: ProviderKind } {
   const project = findProject(device, chat.project)
   const id = chat.settings?.options.model
   const model = id ? [...(project?.models ?? []), ...(project?.newChatModels ?? [])].find((value) => value.id === id) : undefined
-  return model ? agentTitle(model) : s('agent')
+  const provider = providerOf({ agent: chat.agent ?? model?.agent, id, name: model?.name })
+  if (chat.agent === 'claude' || chat.agent === 'antigravity' || chat.agent === 'gemini' || chat.agent === 'codex') {
+    return { name: agentTitle({ agent: chat.agent }), provider }
+  }
+  return { name: model ? agentTitle(model) : s('agent'), provider }
 }
 
 function OpenChat({ engine, state, device, chat, onOpen }: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat; onOpen: (id: string) => void }) {
@@ -101,7 +103,7 @@ function OpenChat({ engine, state, device, chat, onOpen }: { engine: EngineLike;
     lastActive ? formatRelative(lastActive) : null,
     expiry ? t(`в облаке до ${formatDate(expiry)}`, `in the cloud until ${formatDate(expiry)}`) : null,
   ].filter(Boolean).join(' · ')
-  const author = agentName(device, chat)
+  const { name: author, provider: authorProvider } = agentIdentity(device, chat)
 
   // Archive-search answers: "Open in browser" for each found chat.
   const [restoring, setRestoring] = useState<Record<string, string>>({})
@@ -186,7 +188,8 @@ function OpenChat({ engine, state, device, chat, onOpen }: { engine: EngineLike;
             {messages.map((message, index) => (
               <Message key={message.id} message={message} links={linkRender} original={project?.attachmentVersion === 1 && engine.downloadOriginal ? id => engine.downloadOriginal!(device.id, chat.project, chat.id, id) : undefined}
                 onImageLoad={() => { const element = scroller.current; if (element && atBottom.current) element.scrollTop = element.scrollHeight }}
-                author={message.role !== 'user' && (index === 0 || messages[index - 1].role === 'user') ? author : null} />
+                author={message.role !== 'user' && (index === 0 || messages[index - 1].role === 'user') ? author : null}
+                authorProvider={authorProvider} />
             ))}
             {chat.audioJobs && chat.audioJobs.length > 0 && (
               <div className="job-list">
@@ -229,7 +232,7 @@ function WorkingRow({ chat }: { chat: RemoteChat }) {
   )
 }
 
-function Message({ message, links = null, author = null, onImageLoad, original }: { original?: (id: string) => Promise<Blob>; message: TranscriptMessage; links?: ChatLinkRender | null; author?: string | null; onImageLoad?: () => void }) {
+function Message({ message, links = null, author = null, authorProvider = 'openai', onImageLoad, original }: { original?: (id: string) => Promise<Blob>; message: TranscriptMessage; links?: ChatLinkRender | null; author?: string | null; authorProvider?: ProviderKind; onImageLoad?: () => void }) {
   const user = message.role === 'user'
   // Link and copy labels change with the restore state and the language; the HTML is rebuilt when they do.
   const labels = links ? collectLabels(message.text, links).join('|') : ''
@@ -247,7 +250,7 @@ function Message({ message, links = null, author = null, onImageLoad, original }
       <h3 className="sr-only">{user ? s('you') : author ?? s('agent')}</h3>
       {author && (
         <div className="author" aria-hidden="true">
-          <span className="author-badge"><Icon name="sparkle" size={11} /></span>
+          <span className="author-badge"><ProviderIcon provider={authorProvider} size={12} tinted /></span>
           <span className="author-name">{author}</span>
         </div>
       )}

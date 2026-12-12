@@ -3,11 +3,12 @@ import { t } from '../i18n'
 import { s } from '../i18n/strings'
 import { commands, limits, utf8Length } from '../protocol/commands'
 import { creationKey } from '../protocol/receipts'
-import { agentTitle, newChatModels, newChatRoles } from '../protocol/snapshot'
+import { newChatModels, newChatRoles } from '../protocol/snapshot'
 import type { RemoteDevice, RemoteProject } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
 import { AttachmentBar } from './AttachmentBar'
 import { useAutosize } from './Composer'
+import { ModelMenu, RoleMenu } from './ComposerMenus'
 import { DeliveryNotice } from './Dock'
 import { EmptyState } from './EmptyState'
 import type { EngineLike } from './engineLike'
@@ -22,13 +23,12 @@ interface Props {
   device: RemoteDevice
   projects: RemoteProject[]
   project: RemoteProject | undefined
-  onSelectProject: (id: string) => void
   onOpen: (chat: string) => void
   onCancel: () => void
 }
 
-/** A new chat as the Mac app starts one: an empty transcript with a greeting, and the composer with its chips. */
-export function NewChatForm({ engine, state, device, projects, project, onSelectProject, onOpen, onCancel }: Props) {
+/** A new chat as the Mac app starts one: an empty transcript with a greeting, and the composer with role & model menus. */
+export function NewChatForm({ engine, state, device, projects, project, onOpen, onCancel }: Props) {
   const models = newChatModels(project)
   const { roles, defaultRole } = newChatRoles(project)
   const [modelChoice, setModel] = useState('')
@@ -146,17 +146,10 @@ export function NewChatForm({ engine, state, device, projects, project, onSelect
               </>
             )}
             <div className="composer-chips">
-              <ChipSelect icon="folder" label={s('project')} value={project?.id ?? ''} onChange={(value) => { onSelectProject(value); setModel(''); setRole('') }}>
-                {projects.map((value) => <option key={value.id} value={value.id}>{value.name}</option>)}
-              </ChipSelect>
               {roles.length > 0 && (
-                <ChipSelect icon="lock" label={s('role')} value={role} onChange={setRole}>
-                  {roles.map((value) => <option key={value.id} value={value.id}>{value.name}</option>)}
-                </ChipSelect>
+                <RoleMenu roles={roles} value={role} onChange={setRole} disabled={blocked} />
               )}
-              <ChipSelect icon="sparkle" label={s('model')} value={model} onChange={setModel} disabled={models.length === 0}>
-                {models.map((value) => <option key={value.id} value={value.id}>{value.name} · {agentTitle(value)}</option>)}
-              </ChipSelect>
+              <ModelMenu models={models} value={model} onChange={setModel} disabled={blocked || models.length === 0} />
             </div>
             <span className="composer-spacer" />
             <div className="composer-actions">
@@ -199,7 +192,7 @@ export function FormPage({ title, subtitle, onCancel, children }: { title: strin
   )
 }
 
-/** A native select drawn as a composer chip: icon, current value, chevron. */
+/** A native select drawn as a composer chip: used by archive search for project selection. */
 export function ChipSelect({ icon, label, value, onChange, disabled = false, children }: { icon: IconName; label: string; value: string; onChange: (value: string) => void; disabled?: boolean; children: ReactNode }) {
   return (
     <label className={'chip chip-select' + (disabled ? ' disabled' : '')} title={label}>

@@ -87,10 +87,27 @@ describe('project choices', () => {
     expect(agentTitle({ agent: 'antigravity' })).toBe('Antigravity')
   })
 
-  it('defaults the role to the project role', () => {
+  it('defaults the role to the project role and narrows standard catalogs to developer and operator', () => {
     const settings = { options: { model: 'm' }, projectAccess: 'standard' as const, canEdit: true, projectRole: 'dev', roles: [{ id: 'read', name: 'Read' }, { id: 'dev', name: 'Dev' }] }
     expect(newChatRoles({ id: 'p', name: 'P', settings }).defaultRole).toBe('dev')
     expect(newChatRoles({ id: 'p', name: 'P' })).toEqual({ roles: [], defaultRole: null })
+
+    const fullCatalog = {
+      options: { model: 'm' },
+      projectAccess: 'standard' as const,
+      canEdit: true,
+      projectRole: 'reader',
+      roles: [
+        { id: 'reader', name: 'Reader' },
+        { id: 'editor', name: 'Editor' },
+        { id: 'developer', name: 'Developer' },
+        { id: 'operator', name: 'Operator' },
+      ],
+    }
+    expect(newChatRoles({ id: 'p', name: 'P', settings: fullCatalog })).toEqual({
+      roles: [{ id: 'developer', name: 'Developer' }, { id: 'operator', name: 'Operator' }],
+      defaultRole: 'developer',
+    })
   })
 })
 

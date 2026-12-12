@@ -152,7 +152,7 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
   let main
   if (!state.synced) main = <Page title={s('appName')}><EmptyState icon="desktop" title={state.error ? tx(state.error) : s('waitingForData')} busy={!state.error} /></Page>
   else if (!device) main = <Page title={s('appName')}><EmptyState icon="desktop" title={s('noMacs')} /></Page>
-  else if (view.kind === 'new') main = <NewChatForm key={device.id + '|' + draftStart} engine={engine} state={state} device={device} projects={newChatProjects} project={draftProject} onSelectProject={chooseProject} onOpen={(id) => setView({ kind: 'chat', id })} onCancel={() => setView({ kind: 'none' })} />
+  else if (view.kind === 'new') main = <NewChatForm key={device.id + '|' + draftStart} engine={engine} state={state} device={device} projects={newChatProjects} project={draftProject} onOpen={(id) => setView({ kind: 'chat', id })} onCancel={() => setView({ kind: 'none' })} />
   else if (view.kind === 'search') main = <SearchForm engine={engine} state={state} device={device} initialProject={selectedProject} onOpen={(id) => setView({ kind: 'chat', id })} onCancel={() => setView({ kind: 'none' })} />
   else if (view.kind === 'chat') main = <ChatView key={device.id + '|' + view.id} engine={engine} state={state} device={device} chatID={view.id} onOpen={(id) => setView({ kind: 'chat', id })} />
   else {

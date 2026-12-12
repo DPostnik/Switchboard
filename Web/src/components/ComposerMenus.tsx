@@ -1,0 +1,243 @@
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { s } from '../i18n/strings'
+import { agentTitle } from '../protocol/snapshot'
+import type { RemoteModelOption, RemoteRoleOption } from '../protocol/types'
+import { Icon } from './Icon'
+import { ProviderIcon, providerOf, type ProviderKind } from './ProviderIcon'
+
+function usePopoverDismiss(open: boolean, root: React.RefObject<HTMLDivElement | null>, trigger: React.RefObject<HTMLButtonElement | null>, close: () => void) {
+  useEffect(() => {
+    if (!open) return
+    const onPointerDown = (event: PointerEvent) => {
+      if (root.current && !root.current.contains(event.target as Node)) close()
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      close()
+      trigger.current?.focus()
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      window.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [open, root, trigger, close])
+}
+
+function Chevron() {
+  return (
+    <svg className="chip-chevron" width="9" height="9" viewBox="0 0 8 8" aria-hidden="true">
+      <path d="M1.5 3 4 5.5 6.5 3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+/** Compact role picker popover (Developer / Operator), mirroring the Mac app's role menu. */
+export function RoleMenu({
+  roles,
+  value,
+  onChange,
+  disabled = false,
+}: {
+  roles: readonly RemoteRoleOption[]
+  value: string
+  onChange: (id: string) => void
+  disabled?: boolean
+}) {
+  const [open, setOpen] = useState(false)
+  const root = useRef<HTMLDivElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const menuID = useId()
+  usePopoverDismiss(open, root, trigger, () => setOpen(false))
+
+  const active = roles.find((item) => item.id === value) ?? roles[0]
+  if (!active) return null
+  const isOperator = active.id === 'operator'
+
+  const summaryOf = (id: string): string | null => {
+    if (id === 'developer') return s('roleDeveloperSummary')
+    if (id === 'operator') return s('roleOperatorSummary')
+    return null
+  }
+
+  return (
+    <div className="composer-menu" ref={root}>
+      <button
+        ref={trigger}
+        type="button"
+        className={'chip chip-button composer-menu-trigger' + (isOperator ? ' is-elevated' : '') + (open ? ' open' : '')}
+        disabled={disabled}
+        onClick={() => setOpen((shown) => !shown)}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? menuID : undefined}
+        aria-label={`${s('role')}: ${active.name}`}
+        title={s('role')}
+      >
+        <Icon name={isOperator ? 'lockOpen' : 'lock'} size={13} />
+        <span className="ellipsis">{active.name}</span>
+        <Chevron />
+      </button>
+      {open && (
+        <div className="composer-popover composer-popover-role" id={menuID} role="menu" aria-label={s('role')}>
+          <div className="composer-popover-head">{s('role')}</div>
+          {roles.map((item) => {
+            const selected = item.id === active.id
+            const elevated = item.id === 'operator'
+            const summary = summaryOf(item.id)
+            return (
+              <button
+                key={item.id}
+                type="button"
+                role="menuitemradio"
+                aria-checked={selected}
+                className={'composer-menu-row' + (selected ? ' selected' : '') + (elevated ? ' elevated' : '')}
+                onClick={() => {
+                  onChange(item.id)
+                  setOpen(false)
+                  trigger.current?.focus()
+                }}
+              >
+                <Icon name={elevated ? 'lockOpen' : 'lock'} size={14} className="composer-menu-row-icon" />
+                <span className="composer-menu-row-text">
+                  <span className="composer-menu-row-title">{item.name}</span>
+                  {summary && <span className="composer-menu-row-summary">{summary}</span>}
+                </span>
+                {selected && <Icon name="check" size={13} className="composer-menu-row-check" />}
+              </button>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}
+
+export interface ProviderGroup {
+  key: string
+  title: string
+  provider: ProviderKind
+  models: RemoteModelOption[]
+}
+
+/** Groups published models by their agent connection for the native-style segmented provider switcher. */
+export function groupModelsByProvider(models: readonly RemoteModelOption[]): ProviderGroup[] {
+  const byKey = new Map<string, ProviderGroup>()
+  for (const model of models) {
+    const key = model.agent ? model.agent.toLowerCase() : providerOf(model)
+    let group = byKey.get(key)
+    if (!group) {
+      group = {
+        key,
+        title: model.agent ? agentTitle(model) : (key === 'claude' ? 'Claude' : key === 'gemini' ? 'Gemini' : 'Codex'),
+        provider: providerOf(model),
+        models: [],
+      }
+      byKey.set(key, group)
+    }
+    group.models.push(model)
+  }
+  return Array.from(byKey.values())
+}
+
+/** Unified model & provider popover mirroring Switchboard's native ModelChip + AgentToggle. */
+export function ModelMenu({
+  models,
+  value,
+  onChange,
+  disabled = false,
+}: {
+  models: readonly RemoteModelOption[]
+  value: string
+  onChange: (id: string) => void
+  disabled?: boolean
+}) {
+  const [open, setOpen] = useState(false)
+  const root = useRef<HTMLDivElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const menuID = useId()
+  usePopoverDismiss(open, root, trigger, () => setOpen(false))
+
+  const groups = useMemo(() => groupModelsByProvider(models), [models])
+  const activeModel = models.find((item) => item.id === value) ?? models[0]
+  const activeGroup = groups.find((group) => group.models.some((item) => item.id === activeModel?.id)) ?? groups[0]
+  const activeProvider: ProviderKind = activeModel ? providerOf(activeModel) : 'openai'
+
+  return (
+    <div className="composer-menu" ref={root}>
+      <button
+        ref={trigger}
+        type="button"
+        className={'chip chip-button composer-menu-trigger composer-model-trigger' + (open ? ' open' : '')}
+        disabled={disabled || models.length === 0}
+        onClick={() => setOpen((shown) => !shown)}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? menuID : undefined}
+        aria-label={`${s('model')}: ${activeModel?.name ?? s('model')}`}
+        title={activeModel ? `${activeModel.name} · ${activeGroup?.title ?? ''}` : s('model')}
+      >
+        <ProviderIcon provider={activeProvider} size={13} tinted />
+        <span className="ellipsis">{activeModel?.name ?? s('model')}</span>
+        <Chevron />
+      </button>
+      {open && activeGroup && (
+        <div className="composer-popover composer-popover-model" id={menuID} role="menu" aria-label={s('model')}>
+          {groups.length > 1 && (
+            <>
+              <div className="provider-toggle" role="tablist" aria-label={s('provider')}>
+                {groups.map((group) => {
+                  const selected = group.key === activeGroup.key
+                  return (
+                    <button
+                      key={group.key}
+                      type="button"
+                      role="tab"
+                      aria-selected={selected}
+                      className={'provider-segment' + (selected ? ' selected' : '')}
+                      onClick={() => {
+                        if (!selected && group.models[0]) onChange(group.models[0].id)
+                      }}
+                    >
+                      <ProviderIcon provider={group.provider} size={12} tinted={selected} />
+                      <span className="ellipsis">{group.title}</span>
+                    </button>
+                  )
+                })}
+              </div>
+              <div className="composer-popover-divider" role="separator" />
+            </>
+          )}
+          <div className="composer-popover-head">{activeGroup.title}</div>
+          <div className="composer-popover-list">
+            {activeGroup.models.map((item) => {
+              const selected = item.id === activeModel?.id
+              const itemProvider = providerOf(item)
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={selected}
+                  className={'composer-menu-row' + (selected ? ' selected' : '')}
+                  onClick={() => {
+                    onChange(item.id)
+                    setOpen(false)
+                    trigger.current?.focus()
+                  }}
+                >
+                  <ProviderIcon provider={itemProvider} size={13} tinted={selected} className="composer-menu-row-icon" />
+                  <span className="composer-menu-row-title ellipsis">{item.name}</span>
+                  {selected && <Icon name="check" size={13} className="composer-menu-row-check" />}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

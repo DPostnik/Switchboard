@@ -187,7 +187,10 @@ export const strings = {
   // New chat and archive search
   newChatTitle: ['Новый чат', 'New chat'],
   model: ['Модель', 'Model'],
+  provider: ['Провайдер', 'Provider'],
   role: ['Роль', 'Role'],
+  roleDeveloperSummary: ['Работа в границах проекта', 'Project sandbox boundaries'],
+  roleOperatorSummary: ['Полный доступ на Mac', 'Full access on Mac'],
   firstMessage: ['Первое сообщение', 'First message'],
   firstMessagePlaceholder: ['Что нужно сделать?', 'What should the agent do?'],
   startChat: ['Начать чат', 'Start chat'],

@@ -67,12 +67,17 @@ export function newChatModels(project: RemoteProject | undefined): RemoteModelOp
 export function agentTitle(model: Pick<RemoteModelOption, 'agent'>): string {
   if (model.agent === 'claude') return 'Claude'
   if (model.agent === 'antigravity') return 'Antigravity'
+  if (model.agent === 'gemini') return 'Gemini'
   return 'Codex'
 }
 
-/** Roles a new chat may use (never above the project's default) and the default one. */
+const composerRoleIDs = new Set(['developer', 'operator'])
+
+/** Roles offered in the web composer: Developer and Operator when available, otherwise the project's full list. */
 export function newChatRoles(project: RemoteProject | undefined): { roles: { id: string; name: string }[]; defaultRole: string | null } {
-  const roles = project?.settings?.roles ?? []
+  const allRoles = project?.settings?.roles ?? []
+  const focused = allRoles.filter((role) => composerRoleIDs.has(role.id))
+  const roles = focused.length > 0 ? focused : allRoles
   const preferred = project?.settings?.projectRole ?? null
   const defaultRole = preferred && roles.some((role) => role.id === preferred) ? preferred : roles[0]?.id ?? preferred
   return { roles, defaultRole: defaultRole ?? null }

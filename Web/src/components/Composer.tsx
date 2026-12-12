@@ -9,6 +9,7 @@ import { AttachmentBar } from './AttachmentBar'
 import type { EngineLike } from './engineLike'
 import { commandStatusText, statusTone } from './format'
 import { Icon } from './Icon'
+import { ProviderIcon, providerOf } from './ProviderIcon'
 import { latestOwnCommand } from './selectors'
 import { useAttachments } from './useAttachments'
 
@@ -221,19 +222,20 @@ function ChatChips({ device, chat }: { device: RemoteDevice; chat: RemoteChat })
   const model = [...(project?.models ?? []), ...(project?.newChatModels ?? [])].find((value) => value.id === modelID)
   const roleID = settings.options.role ?? settings.projectRole
   const role = (settings.roles ?? []).find((value) => value.id === roleID)
-  const full = (settings.options.access ?? settings.projectAccess) === 'fullAccess'
+  const full = (settings.options.access ?? settings.projectAccess) === 'fullAccess' || roleID === 'operator'
+  const provider = providerOf({ agent: chat.agent ?? model?.agent, id: modelID, name: model?.name })
   const hint = s('chipReadOnly')
   return (
     <>
       {role && (
-        <span className="chip" title={(full ? s('accessFull') : s('accessStandard')) + ' · ' + hint}>
+        <span className={'chip' + (full ? ' is-elevated' : '')} title={(full ? s('accessFull') : s('accessStandard')) + ' · ' + hint}>
           <Icon name={full ? 'lockOpen' : 'lock'} size={13} label={full ? s('accessFull') : s('accessStandard')} />
           <span className="ellipsis">{role.name}</span>
         </span>
       )}
       {modelID && (
-        <span className="chip" title={hint}>
-          <Icon name="sparkle" size={12} />
+        <span className="chip chip-model" title={hint}>
+          <ProviderIcon provider={provider} size={13} tinted />
           <span className="ellipsis">{model?.name ?? modelID}</span>
         </span>
       )}

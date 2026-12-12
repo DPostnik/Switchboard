@@ -9,17 +9,20 @@ const switchboard = '22222222-2222-4222-8222-222222222222'
 const wiki = '33333333-3333-4333-8333-333333333333'
 
 const models = [
+  { id: 'gemini-4-neon', name: 'Gemini 4 Neon', agent: 'antigravity' },
+  { id: 'gemini-3-pro', name: 'Gemini 3 Pro', agent: 'antigravity' },
   { id: 'claude-opus', name: 'Opus 5.5 · High', agent: 'claude' },
   { id: 'claude-sonnet', name: 'Sonnet 5', agent: 'claude' },
-  { id: 'gpt-codex', name: 'GPT-5.5 Codex', agent: null },
+  { id: 'gpt-codex', name: 'GPT-5.5 Codex', agent: 'codex' },
 ]
 const roles = [
+  { id: 'reader', name: 'Reader' },
+  { id: 'editor', name: 'Editor' },
   { id: 'developer', name: 'Developer' },
-  { id: 'reviewer', name: 'Reviewer' },
-  { id: 'reader', name: 'Read-only' },
+  { id: 'operator', name: 'Operator' },
 ]
-const settings = (model = 'claude-opus', role = 'developer'): RemoteChatSettings => ({
-  options: { model, access: 'standard', role }, projectAccess: 'standard', canEdit: true, projectRole: 'developer', roles,
+const settings = (model = 'gemini-4-neon', role = 'developer'): RemoteChatSettings => ({
+  options: { model, access: role === 'operator' ? 'fullAccess' : 'standard', role }, projectAccess: 'standard', canEdit: true, projectRole: 'developer', roles,
 })
 const project = (id: string, name: string, search: boolean, attachmentVersion?: number): RemoteProject => ({
   id, name, canCreateChat: true, models, newChatModels: models, settings: settings(), canUseWeb: true, canSearchChats: search, attachmentVersion,
@@ -117,7 +120,7 @@ const chats: RemoteChat[] = [
         ],
       }],
     }],
-    settings: settings('claude-sonnet', 'reviewer'), web: true, webMessages: 2,
+    settings: settings('claude-sonnet', 'operator'), web: true, webMessages: 2,
   },
   {
     id: 'web:77777777-7777-4777-8777-777777777777', project: wiki, title: 'Разбор очереди сообщений', running: true, turn: 'turn-4', runningSince: ago(3725),
