@@ -16,6 +16,9 @@ struct ACPSessionRecord: Codable {
     /// Agent-reported title (`session_info_update`), kept for the app once the contract carries it.
     var title: String?
     var configOptions: [ACPConfigOption]?
+    /// SHA-256 digest of the Switchboard instructions last delivered to this session (at `session/new` via
+    /// `_meta.antigravity.systemPrompt.append` or in a resumed turn's `session/prompt` block).
+    var systemPromptDigest: String?
 }
 
 /// `<home>/switchboard-sessions/<sha256 of the session ID>.json`, one file per session, owner-only.

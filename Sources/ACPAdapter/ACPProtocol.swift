@@ -93,7 +93,10 @@ struct ACPAgentCapabilities: Decodable, Equatable, Sendable {
     var promptCapabilities = Prompt()
     var sessionCapabilities = Session()
     var auth = Auth()
-    enum CodingKeys: String, CodingKey { case loadSession, promptCapabilities, sessionCapabilities, auth }
+    /// Antigravity 1.5.26 advertises `_meta.antigravity.systemPrompt.append: true` when `session/new`, `session/resume`
+    /// and `session/load` accept appended system instructions via `_meta.antigravity.systemPrompt.append`.
+    var supportsAntigravitySystemPromptAppend = false
+    enum CodingKeys: String, CodingKey { case loadSession, promptCapabilities, sessionCapabilities, auth, meta = "_meta" }
     init() {}
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -101,6 +104,8 @@ struct ACPAgentCapabilities: Decodable, Equatable, Sendable {
         promptCapabilities = c.lenient(Prompt.self, .promptCapabilities) ?? Prompt()
         sessionCapabilities = c.lenient(Session.self, .sessionCapabilities) ?? Session()
         auth = c.lenient(Auth.self, .auth) ?? Auth()
+        let meta = c.lenient(JSONValue.self, .meta)
+        supportsAntigravitySystemPromptAppend = meta?["antigravity"]["systemPrompt"]["append"].bool == true
     }
 }
 
@@ -148,6 +153,14 @@ struct ACPSessionRequest: Encodable, Sendable {
     var cwd: String
     /// App-owned MCP servers attached to this session (channel 3).
     var mcpServers: [ACPMCPServer] = []
+    /// Optional ACP `_meta` payload (e.g. Antigravity's `_meta.antigravity.systemPrompt.append`).
+    var meta: JSONValue? = nil
+    enum CodingKeys: String, CodingKey { case sessionId, cwd, mcpServers, meta = "_meta" }
+
+    static func antigravitySystemPromptMeta(_ text: String?) -> JSONValue? {
+        guard let text, !text.isEmpty else { return nil }
+        return .object(["antigravity": .object(["systemPrompt": .object(["append": .string(text)])])])
+    }
 }
 
 struct ACPConfigOption: Codable, Equatable, Sendable {

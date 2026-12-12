@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Fixed Antigravity chats not knowing how to propose project access changes (`$SWITCHBOARD_SETTINGS_PROPOSALS`) after a sandbox refusal: `ACPAdapter` now detects `_meta.antigravity.systemPrompt.append` from `initialize`, appends Switchboard's autonomy guidance (`AgentAutonomy.instructions`) plus settings-proposal instructions (`SettingsProposalInbox.instructions`, under the external boundary only) on `session/new`/`session/resume`/`session/load`, and delivers a one-shot `<switchboard-instructions>` update block on resumed or role-switched turns where Antigravity `1.5.26` does not refresh earlier prompt sections, matching Claude and Codex.
+
 - Updated shared Switchboard chat instructions (`AgentAutonomy.instructions`, RU/EN) so agents ask clarifying questions in plain chat text with numbered options and a recommended choice instead of interactive question cards or forms (`ask_question`, `AskUserQuestion`, `requestUserInput`).
 
 - Replaced the legacy moss-green bundle `AccentColor` (`#5C7A4F`) with light/dark cobalt-indigo palette variants (`#4358D6` light / `#5E6AD2` dark) for native macOS `NSMenu` highlights, focus rings, and text selection, and converted `DeskSelect` dropdowns to theme-reactive popovers (`DeskPopoverSurface`) so selected and hovered options dynamically follow Swiss Zinc, Nordic Mist, and Midnight Slate.

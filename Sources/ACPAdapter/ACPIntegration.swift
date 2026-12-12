@@ -45,6 +45,8 @@ public actor ACPIntegration: AgentIntegration {
     private var live = Set<String>()
     /// App-owned MCP servers attached to each live session; a change triggers re-attach or worker replacement.
     private var sessionMCP: [String: [String: ExternalSandboxServer]] = [:]
+    /// App-owned system instructions appended to each live session via `_meta.antigravity.systemPrompt.append`.
+    private var sessionSystemPrompt: [String: String] = [:]
     private var turns: [String: ACPTurn] = [:]
     private var handles: [String: AgentExecutionHandle] = [:]
     private var busy = Set<String>()
@@ -225,7 +227,7 @@ public actor ACPIntegration: AgentIntegration {
         reader?.cancel(); reader = nil
         home = nil; resources = nil; browserResources = nil; userChromeEnabled = false; engine = nil; executable = nil
         capabilities = ACPAgentCapabilities(); authMethods = []; authenticated = false
-        records.removeAll(); replaying.removeAll(); lastUpdate.removeAll(); sessionProfiles.removeAll(); commands.removeAll(); sessionMCP.removeAll()
+        records.removeAll(); replaying.removeAll(); lastUpdate.removeAll(); sessionProfiles.removeAll(); commands.removeAll(); sessionMCP.removeAll(); sessionSystemPrompt.removeAll()
         loggedBoundaryReasons.removeAll(); boundaryNotices.removeAll()
         context = AgentContext(connection: profile.connection, accountRevision: UUID())
     }
@@ -258,6 +260,7 @@ public actor ACPIntegration: AgentIntegration {
         worker.reader.cancel()
         live.remove(session)
         sessionMCP.removeValue(forKey: session)
+        sessionSystemPrompt.removeValue(forKey: session)
         resolvePermissions(session: session)
         await worker.connection.stop()
     }
@@ -318,7 +321,7 @@ public actor ACPIntegration: AgentIntegration {
         for id in Array(turns.keys) { finish(id, outcome: .uncertain, error: error) }
         for id in Array(permissions.keys) { permissions[id] = nil; sink.yield(.init(session: nil, payload: .resolved(id))) }
         for id in Array(elicitations.keys) { elicitations[id] = nil; sink.yield(.init(session: nil, payload: .resolved(id))) }
-        live.removeAll(); busy.removeAll(); sessionMCP.removeAll(); transcriptReaders.removeAll(); generatedImageBaselines.removeAll()
+        live.removeAll(); busy.removeAll(); sessionMCP.removeAll(); sessionSystemPrompt.removeAll(); transcriptReaders.removeAll(); generatedImageBaselines.removeAll()
     }
 
     private func lostWorker(session: String, connection: ACPConnection, reason: String?) {
@@ -330,6 +333,7 @@ public actor ACPIntegration: AgentIntegration {
         }
         live.remove(session)
         sessionMCP.removeValue(forKey: session)
+        sessionSystemPrompt.removeValue(forKey: session)
         prompts = prompts.filter { $0.key.connection != key }
         unclaimed = unclaimed.filter { $0.key.connection != key }
         let message = reason ?? L10n.text("Процесс этого чата отключился. Результат действия неизвестен; повторной отправки не было.",
@@ -1054,7 +1058,8 @@ public actor ACPIntegration: AgentIntegration {
                 target = primary
             }
             let mcp = try Self.mcpServers(servers: servers, plan: decision.launch?.plan)
-            let raw = try await target.request("session/new", params: ACPCodec.encode(ACPSessionRequest(cwd: request.projectPath, mcpServers: mcp)),
+            let (systemPrompt, meta) = sessionSystemPromptMeta(underBoundary: decision.launch != nil)
+            let raw = try await target.request("session/new", params: ACPCodec.encode(ACPSessionRequest(cwd: request.projectPath, mcpServers: mcp, meta: meta)),
                                                timeout: profile.sessionTimeout)
             let response = try ACPCodec.decode(ACPNewSessionResponse.self, from: raw)
             guard self.transport === primary, context == epoch else {
@@ -1062,7 +1067,8 @@ public actor ACPIntegration: AgentIntegration {
                 return .rejected(.staleContext)
             }
             if let browserGrant { try profiles.acknowledge(browserGrant, session: reference(response.sessionId)) }
-            let record = ACPSessionRecord(id: response.sessionId, cwd: request.projectPath)
+            let record = ACPSessionRecord(id: response.sessionId, cwd: request.projectPath,
+                                          systemPromptDigest: systemPrompt.map { SummarySource.hash(Data($0.utf8)) })
             records[record.id] = record
             if let options = ACPConfigOption.session(raw) { setOptions(options, session: record.id) }
             try ACPSessionStore(home: home).save(records[record.id] ?? record)
@@ -1080,6 +1086,7 @@ public actor ACPIntegration: AgentIntegration {
             }
             live.insert(record.id)
             sessionMCP[record.id] = servers
+            sessionSystemPrompt[record.id] = systemPrompt
             if !authenticated { await setAuthenticated(true, rotate: false) }
             return .success(reference(record.id))
         } catch let error as ACPTransportError {
@@ -1131,16 +1138,21 @@ public actor ACPIntegration: AgentIntegration {
             let servers = sessionServers(permissions: intent, scheduled: request.kind == .scheduled,
                                          browserGrant: browserGrant, userChromeGrant: request.userChromeGrant,
                                          chatDirectory: request.chatDirectory)
-            if live.contains(id), sessionMCP[id] != servers { live.remove(id) }
-            try await attach(id, cwd: record.cwd, transport: active, servers: servers, plan: workers[id]?.plan)
+            let (systemPrompt, meta) = sessionSystemPromptMeta(underBoundary: workers[id] != nil)
+            if live.contains(id), sessionMCP[id] != servers || sessionSystemPrompt[id] != systemPrompt { live.remove(id) }
+            try await attach(id, cwd: record.cwd, transport: active, servers: servers, plan: workers[id]?.plan,
+                             systemPrompt: systemPrompt, meta: meta)
             if let browserGrant { try profiles.acknowledge(browserGrant, session: reference(id)) }
             try await configure(id, model: request.model, transport: active)
             guard self.transport === primary, (workers[id]?.connection ?? primary) === active,
                   context == request.model.context, turns[id] == nil else { return .rejected(.staleContext) }
+            let currentDigest = systemPrompt.map { SummarySource.hash(Data($0.utf8)) }
+            let needsPromptInstructions = systemPrompt != nil && record.systemPromptDigest != currentDigest
             let turn = request.id.uuidString
             let prompt = ACPTurn.userItem(turn: turn, text: request.prompt)
             record = records[id] ?? record
             record.active = turn; record.current = [prompt]
+            if needsPromptInstructions { record.systemPromptDigest = currentDigest }
             records[id] = record
             try store.save(record) // Durable uncertain claim, including the prompt, before a byte of the turn is sent.
             if let profile = intent.profile { sessionProfiles[id] = profile } else { sessionProfiles[id] = nil }
@@ -1157,6 +1169,9 @@ public actor ACPIntegration: AgentIntegration {
             if let title = records[id]?.title, !title.isEmpty { sink.yield(.init(session: session, payload: .sessionTitle(title))) }
             delivered = true
             var promptBlocks: [ACPContentBlock] = [.text(request.prompt)]
+            if needsPromptInstructions, let systemPrompt {
+                promptBlocks.append(.text(Self.resumedInstructionsBlock(systemPrompt)))
+            }
             if profile.agent == AntigravityProfile.agent {
                 promptBlocks.append(.text(AgentModelContext.instructions(model: request.model.model, provider: .antigravity,
                                                                          useSubagents: request.useSubagents)))
@@ -1180,12 +1195,37 @@ public actor ACPIntegration: AgentIntegration {
         }
     }
 
+    static let instructionsOpeningMarker = "<switchboard-instructions>"
+    static let instructionsClosingMarker = "</switchboard-instructions>"
+
+    /// App-owned instructions appended via `_meta.antigravity.systemPrompt.append` when the server advertises support.
+    /// Includes settings-proposal instructions only under the external boundary, where `$SWITCHBOARD_SETTINGS_PROPOSALS`
+    /// points to this chat's writable inbox folder.
+    static func systemPromptAppend(boundary: Bool, language: AppLanguage = L10n.language) -> String {
+        var parts = [AgentAutonomy.instructions(language: language)]
+        if boundary { parts.append(SettingsProposalInbox.instructions(language: language)) }
+        return parts.joined(separator: "\n\n")
+    }
+
+    /// Delivered once on a resumed turn when `ACPSessionRecord.systemPromptDigest` is missing (pre-existing sessions) or
+    /// changed (boundary mode switch): Antigravity 1.5.26 merges `_meta.antigravity.systemPrompt.append` into
+    /// `sessionCustomAgent` on `session/new`, while `session/resume` only sets `TurnOverlay` and keeps earlier prompt sections.
+    static func resumedInstructionsBlock(_ instructions: String) -> String {
+        instructionsOpeningMarker + "\n" + instructions + "\n" + instructionsClosingMarker
+    }
+
+    private func sessionSystemPromptMeta(underBoundary: Bool) -> (prompt: String?, meta: JSONValue?) {
+        guard capabilities.supportsAntigravitySystemPromptAppend else { return (nil, nil) }
+        let text = Self.systemPromptAppend(boundary: underBoundary)
+        return (text, ACPSessionRequest.antigravitySystemPromptMeta(text))
+    }
+
     /// Makes a stored session usable in the running process. Never sends work; a failure leaves the session idle.
     private func attach(_ id: String, cwd: String, transport: ACPConnection, servers: [String: ExternalSandboxServer],
-                        plan: ExternalSandboxPlan?) async throws {
+                        plan: ExternalSandboxPlan?, systemPrompt: String?, meta: JSONValue?) async throws {
         guard !live.contains(id) else { return }
         let mcp = try Self.mcpServers(servers: servers, plan: plan)
-        let params = try ACPCodec.encode(ACPSessionRequest(sessionId: id, cwd: cwd, mcpServers: mcp))
+        let params = try ACPCodec.encode(ACPSessionRequest(sessionId: id, cwd: cwd, mcpServers: mcp, meta: meta))
         if capabilities.sessionCapabilities.resume != nil {
             let raw = try await transport.request("session/resume", params: params, timeout: profile.sessionTimeout)
             if let options = ACPConfigOption.session(raw) { setOptions(options, session: id) }
@@ -1208,6 +1248,7 @@ public actor ACPIntegration: AgentIntegration {
         guard (workers[id]?.connection ?? self.transport) === transport else { throw ACPTransportError.closed }
         live.insert(id)
         sessionMCP[id] = servers
+        sessionSystemPrompt[id] = systemPrompt
     }
 
     /// Selects the requested model and effort through the session's config options before the prompt. An empty model keeps

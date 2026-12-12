@@ -1214,3 +1214,22 @@ Antigravity (`AntigravityProfile`, updated 2026-12-08, user decision: external b
     assistant text after an app-side refusal and finishes the turn as `.failed` (`stopReason: .refusal`) with a localized
     RU/EN explanation naming the reason and target; `ACPTurn` also preserves `.rejected` through intermediate `in_progress`
     and final `failed` updates. No grant, ledger reason or retry policy changes.
+- App-owned system instructions on Antigravity (2026-12-12, channel 1/4 instruction parity):
+  - Verified on installed `Antigravity ACP Server 1.5.26`: `initialize` advertises `_meta.antigravity.systemPrompt.append: true`;
+    `handleSessionNew` (`session/new`) merges `params._meta.antigravity.systemPrompt.append` into `sessionCustomAgent`
+    (`PromptSectionCustomizationConfig.AppendPromptSections`, title `acp_system_prompt`), whereas `handleSessionLoad`
+    (`session/resume`, `session/load`) only sets `TurnOverlay` and does not update an existing conversation's materialized
+    prompt sections (verified live in session `e93b1085`: `TurnOverlay` updated `mcp.sock`, while `acp_system_prompt` remained
+    absent on resume).
+  - Before, Antigravity workers under `nono` received `$SWITCHBOARD_SETTINGS_PROPOSALS` and the writable inbox grant, but
+    `ACPAdapter` never delivered `AgentAutonomy.instructions()` or `SettingsProposalInbox.instructions()`, so Antigravity chats
+    did not know how to propose project settings (`addFolders`, `addPresets`, `addKeychainItems`, etc.) after a boundary refusal
+    (seen live in `switchboard-chat:467F54F0-BD38-4669-B1AC-1CA5E51834D7`, project `fringe`).
+  - Now `ACPAgentCapabilities` decodes `_meta.antigravity.systemPrompt.append`, `ACPIntegration` sends
+    `_meta.antigravity.systemPrompt.append` on `session/new`, `session/resume`, and `session/load` whenever advertised
+    (`AgentAutonomy.instructions()` always, plus `SettingsProposalInbox.instructions()` only under the external boundary),
+    and `ACPSessionRecord.systemPromptDigest` tracks the last delivered instruction digest. New chats receive instructions
+    natively via `session/new` without extra `session/prompt` blocks; pre-existing resumed sessions (`systemPromptDigest == nil`)
+    and sessions whose boundary mode changes also receive one `<switchboard-instructions>` block on the next turn's
+    `session/prompt` (mirroring Codex 0.167.0's resumed-context delivery). Servers without the capability (e.g. Gemini CLI)
+    receive no `_meta` field or extra block. No new grant, role, approval, ledger reason or retry policy changes.

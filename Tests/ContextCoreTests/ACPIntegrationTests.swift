@@ -1748,3 +1748,114 @@ func geminiLiveHandshakeWithoutSignIn() async throws {
     #expect(ACPIntegration.decide(cmd(lookup), turn: turn, profile: signingDev, underBoundary: false) == .deny(reason: "denyList"))
     #expect(ACPIntegration.decide(cmd(lookup), turn: turn, profile: plainDev, underBoundary: true) == .deny(reason: "denyList"))
 }
+
+@Test func acpSystemPromptAppendUsesMetaWhenAdvertisedAndIncludesProposalsOnlyUnderBoundary() async throws {
+    // 1. Bilingual unit check: autonomy always, settings proposals only under the external boundary.
+    for lang in [AppLanguage.russian, .english] {
+        let underBoundary = ACPIntegration.systemPromptAppend(boundary: true, language: lang)
+        let outsideBoundary = ACPIntegration.systemPromptAppend(boundary: false, language: lang)
+        #expect(underBoundary.contains(AgentAutonomy.instructions(language: lang)))
+        #expect(underBoundary.contains(SettingsProposalInbox.instructions(language: lang)))
+        #expect(outsideBoundary.contains(AgentAutonomy.instructions(language: lang)))
+        #expect(!outsideBoundary.contains(SettingsProposalInbox.instructions(language: lang)))
+    }
+
+    // 2. Server advertising `_meta.antigravity.systemPrompt.append: true` (Antigravity 1.5.26 wire shape).
+    let fixture = try ACPFixture(["capabilities": ["loadSession": true,
+                                                   "sessionCapabilities": ["resume": [:]],
+                                                   "_meta": ["antigravity": ["systemPrompt": ["append": true]]]],
+                                  "uniqueSessions": true],
+                                 roleRequirements: AntigravityProfile.roleRequirements,
+                                 enforcedRules: [.commandInspection],
+                                 supportsExternalBoundary: true)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+
+    let fakeNono = fixture.root.appendingPathComponent("fake-nono")
+    try """
+    #!\(fixturePython)
+    import os, sys
+    args = sys.argv[1:]
+    cmd = args[args.index('--') + 1:]
+    os.execv(cmd[0], cmd)
+    """.write(to: fakeNono, atomically: true, encoding: .utf8)
+    try installFixtureExecutable(at: fakeNono)
+
+    let resources = fixture.root.appendingPathComponent("Resources", isDirectory: true)
+    let relayDir = resources.appendingPathComponent("SandboxRuntime", isDirectory: true)
+    try FileManager.default.createDirectory(at: relayDir, withIntermediateDirectories: true)
+    try Data("# relay\n".utf8).write(to: relayDir.appendingPathComponent("mcp_relay.py"))
+    try Data("import signal, sys, time\nsignal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\nprint('ready', flush=True)\ntime.sleep(300)\n".utf8)
+        .write(to: relayDir.appendingPathComponent("mcp_host.py"))
+
+    let helper = ExternalSandboxHelper(executable: fakeNono, version: "0.83.0-test")
+    let (adapter, events, reader, descriptor) = try await fixture.start(resources: resources, boundaryHelper: { .success(helper) })
+    defer { reader.cancel() }
+
+    let project = Project(path: fixture.project.path)
+    let developer = AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: project)
+    let operatorProfile = AgentRoleCatalog.preset(AgentRoleID.fullOperator).profile
+
+    // Developer under boundary: `session/new` carries autonomy + settings proposals; first turn does NOT duplicate them in `session/prompt`.
+    let session = try await adapter.prepare(fixture.request(descriptor, permissions: .profile(developer, root: fixture.project.path))).value()
+    let newReq = try #require(fixture.received().first { $0["method"].string == "session/new" })
+    let newAppend = try #require(newReq["params"]["_meta"]["antigravity"]["systemPrompt"]["append"].string)
+    #expect(newAppend == ACPIntegration.systemPromptAppend(boundary: true))
+    #expect(newAppend.contains(SettingsProposalInbox.environmentKey))
+
+    _ = try await adapter.submit(fixture.request(descriptor, prompt: "turn-1", session: session, permissions: .profile(developer, root: fixture.project.path))).value()
+    try await waitFor { await events.completions().count == 1 }
+    let firstPromptBlocks = try #require(fixture.received().last { $0["method"].string == "session/prompt" })["params"]["prompt"].array.compactMap { $0["text"].string }
+    #expect(firstPromptBlocks == ["turn-1"])
+
+    // Operator (off boundary -> primary): `session/resume` carries autonomy only, and `session/prompt` delivers the updated instructions once.
+    _ = try await adapter.submit(fixture.request(descriptor, prompt: "hi", session: session, permissions: .profile(operatorProfile, root: fixture.project.path))).value()
+    try await waitFor { await events.completions().count == 2 }
+    let resumes = fixture.received().filter { $0["method"].string == "session/resume" }
+    let operatorAppend = try #require(resumes.last?["params"]["_meta"]["antigravity"]["systemPrompt"]["append"].string)
+    #expect(operatorAppend == ACPIntegration.systemPromptAppend(boundary: false))
+    #expect(!operatorAppend.contains(SettingsProposalInbox.instructions()))
+    let operatorPromptBlocks = try #require(fixture.received().last { $0["method"].string == "session/prompt" })["params"]["prompt"].array.compactMap { $0["text"].string }
+    #expect(operatorPromptBlocks == ["hi", ACPIntegration.resumedInstructionsBlock(ACPIntegration.systemPromptAppend(boundary: false))])
+
+    // Second turn in Operator does NOT repeat the instructions block.
+    _ = try await adapter.submit(fixture.request(descriptor, prompt: "hi-2", session: session, permissions: .profile(operatorProfile, root: fixture.project.path))).value()
+    try await waitFor { await events.completions().count == 3 }
+    let operatorPromptBlocks2 = try #require(fixture.received().last { $0["method"].string == "session/prompt" })["params"]["prompt"].array.compactMap { $0["text"].string }
+    #expect(operatorPromptBlocks2 == ["hi-2"])
+
+    // Back to Developer under boundary: `session/resume` and `session/prompt` deliver settings-proposal instructions once.
+    _ = try await adapter.submit(fixture.request(descriptor, prompt: "again", session: session, permissions: .profile(developer, root: fixture.project.path))).value()
+    try await waitFor { await events.completions().count == 4 }
+    let boundaryResume = try #require(fixture.received().last { $0["method"].string == "session/resume" })
+    let boundaryAppend = try #require(boundaryResume["params"]["_meta"]["antigravity"]["systemPrompt"]["append"].string)
+    #expect(boundaryAppend == ACPIntegration.systemPromptAppend(boundary: true))
+    let boundaryPromptBlocks = try #require(fixture.received().last { $0["method"].string == "session/prompt" })["params"]["prompt"].array.compactMap { $0["text"].string }
+    #expect(boundaryPromptBlocks == ["again", ACPIntegration.resumedInstructionsBlock(ACPIntegration.systemPromptAppend(boundary: true))])
+
+    // Pre-existing session record (missing `systemPromptDigest`, created before this update) delivers instructions once on resume.
+    var legacy = try ACPSessionStore(home: fixture.home).load(session.nativeID)
+    legacy.systemPromptDigest = nil
+    try ACPSessionStore(home: fixture.home).save(legacy)
+    await adapter.disconnect()
+    let (resumedAdapter, resumedEvents, resumedReader, resumedDesc) = try await fixture.start(resources: resources, boundaryHelper: { .success(helper) })
+    defer { resumedReader.cancel() }
+    _ = try await resumedAdapter.submit(fixture.request(resumedDesc, prompt: "legacy-resume", session: session, permissions: .profile(developer, root: fixture.project.path))).value()
+    try await waitFor { await resumedEvents.completions().count == 1 }
+    let legacyBlocks = try #require(fixture.received().last { $0["method"].string == "session/prompt" })["params"]["prompt"].array.compactMap { $0["text"].string }
+    #expect(legacyBlocks == ["legacy-resume", ACPIntegration.resumedInstructionsBlock(ACPIntegration.systemPromptAppend(boundary: true))])
+    _ = try await resumedAdapter.submit(fixture.request(resumedDesc, prompt: "legacy-next", session: session, permissions: .profile(developer, root: fixture.project.path))).value()
+    try await waitFor { await resumedEvents.completions().count == 2 }
+    let legacyNextBlocks = try #require(fixture.received().last { $0["method"].string == "session/prompt" })["params"]["prompt"].array.compactMap { $0["text"].string }
+    #expect(legacyNextBlocks == ["legacy-next"])
+    await resumedAdapter.disconnect()
+
+    // 3. Negative check: a server without `_meta.antigravity.systemPrompt.append` receives no `_meta` field.
+    let plainFixture = try ACPFixture(["capabilities": ["loadSession": true, "sessionCapabilities": ["resume": [:]]]])
+    defer { try? FileManager.default.removeItem(at: plainFixture.root) }
+    let (plainAdapter, _, plainReader, plainDesc) = try await plainFixture.start()
+    defer { plainReader.cancel() }
+    _ = try await plainAdapter.prepare(plainFixture.request(plainDesc)).value()
+    let plainNew = try #require(plainFixture.received().first { $0["method"].string == "session/new" })
+    #expect(plainNew["params"]["_meta"] == .null)
+    await plainAdapter.disconnect()
+}
