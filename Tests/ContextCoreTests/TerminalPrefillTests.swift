@@ -24,8 +24,14 @@ import ContextCore
     }
 
     let process = Process()
-    process.executableURL = URL(fileURLWithPath: "/bin/zsh")
-    process.arguments = ["-f", directory.appendingPathComponent(TerminalPrefill.launcherName).path]
+    // Detach from any controlling TTY: interactive `zsh -il` opens /dev/tty for ZLE when one exists,
+    // blocking forever on terminal input instead of reading the piped test commands below.
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+    process.arguments = [
+        "-I", "-c",
+        "import subprocess, sys; sys.exit(subprocess.call(sys.argv[1:], start_new_session=True))",
+        "/bin/zsh", "-f", directory.appendingPathComponent(TerminalPrefill.launcherName).path,
+    ]
     // Terminal's own startup script (/etc/zshrc_Apple_Terminal) runs as in a real Terminal window.
     process.environment = ["HOME": home.path, "PATH": "/usr/bin:/bin", "TERM": "dumb",
                            "TERM_PROGRAM": "Apple_Terminal", "TERM_SESSION_ID": "prefill-test"]

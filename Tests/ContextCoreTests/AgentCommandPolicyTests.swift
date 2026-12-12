@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 import AgentContract
-import ContextCore
+@testable import ContextCore
 import CodexAdapter
 import ClaudeAdapter
 
@@ -56,9 +56,12 @@ private func commandPolicyProfile() -> AgentPermissionProfile {
 
 @Test func commandPolicyNeverTreatsFilterOptionsAsBlanketGrants() {
     let policy = AgentCommandPolicy(commandPolicyProfile())
+    // `$TMPDIR/…` is a temporary path only while the variable itself points into temporary storage (see CommandSandboxTests).
+    let tmpdirIsTemporary = AgentCommandPolicy.isTemporary((ProcessInfo.processInfo.environment["TMPDIR"] ?? "") + "/probe.log")
     for command in ["gh pr list | tail -15", "gh pr list | grep -E 'open|closed' | grep -v closed",
                     "zsh scripts/test.sh > \"$TMPDIR/test.log\" 2>&1; code=$?; tail -15 \"$TMPDIR/test.log\"; exit $code"] {
-        #expect(policy.trusts(command), "\(command)")
+        let expected = !command.contains("$TMPDIR") || tmpdirIsTemporary
+        #expect(policy.trusts(command) == expected, "\(command)")
     }
     for command in ["gh pr list | sort --output=/outside", "gh pr list | grep -f/outside", "gh pr list | grep --file=/outside",
                     "gh pr list | sort --compress-program=sh", "gh pr list | wc --files0-from=/outside",
@@ -121,6 +124,7 @@ private func projectPolicy() -> AgentCommandPolicy {
 
 @Test func commandPolicyTrustsProjectBoundShapes() throws {
     let policy = projectPolicy(), cwd = "/Users/me/app"
+    let tmpdirIsTemporary = AgentCommandPolicy.isTemporary((ProcessInfo.processInfo.environment["TMPDIR"] ?? "") + "/probe.log")
     for command in ["cd /Users/me/app && zsh scripts/test.sh --changed > \"$TMPDIR/t.log\" 2>&1; code=$?; grep -E 'error|failed' \"$TMPDIR/t.log\"; exit $code",
                     "cd \"$(git rev-parse --show-toplevel)\" && zsh scripts/build-app.sh",
                     "cd \"$(pwd)\" && zsh scripts/test.sh", "cd $(pwd) && zsh scripts/test.sh", "cd /Users/me/app/ && zsh scripts/test.sh",
@@ -131,8 +135,13 @@ private func projectPolicy() -> AgentCommandPolicy {
                     "zsh scripts/test.sh > /tmp/a3.log 2>&1 && wc -l /tmp/a3.log", "gh pr list > /tmp/a3.log || grep -c failed /tmp/a3.log",
                     "gh pr list > /tmp/a3.log; grep -e error /tmp/a3.log; tail -5 /tmp/a3.log", "gh pr list | cat", "gh pr list | sed -n 1,5p",
                     "true; date +%s; date -u '+%Y-%m-%d'; pwd; printf '%s\\n' start; gh pr list"] {
-        #expect(policy.trusts(command, cwd: cwd), "\(command)")
-        #expect(policy.trustRejection(command, cwd: cwd) == nil, "\(command)")
+        if command.contains("$TMPDIR") && !tmpdirIsTemporary {
+            #expect(!policy.trusts(command, cwd: cwd), "\(command)")
+            #expect(policy.trustRejection(command, cwd: cwd) == "redirection", "\(command)")
+        } else {
+            #expect(policy.trusts(command, cwd: cwd), "\(command)")
+            #expect(policy.trustRejection(command, cwd: cwd) == nil, "\(command)")
+        }
     }
     // `~`, trailing slashes and symbolic links canonicalize to the session directory.
     #expect(policy.trusts("cd ~/a3-project/ && zsh scripts/test.sh", cwd: NSHomeDirectory() + "/a3-project"))

@@ -1380,16 +1380,20 @@ func claudeBashUnderTheSandboxFollowsTheCLIFlag(_ command: String, _ flag: Bool,
                                                                            "Sub-agents: 1 waiting for background tasks · Background tasks: 1 running"))
     await model.receive(.init(session: claude.nativeSession, payload: .backgroundTasks([command])))
     #expect(model.backgroundTasks[claude.id] == [command] && model.backgroundTasks[codex.id] == nil)
-    // A running sub-agent holds a restart even before the background wait is reported; a finished one does not.
+    // Running sub-agents or background tasks hold a restart even before the background wait is reported; finished ones do not.
     await model.receive(.init(session: claude.nativeSession, payload: .completed(.init(id: "claude-turn", status: .completed, hasError: false, error: nil,
         history: AgentHistoryTurn(id: "claude-turn", items: [], startedAt: nil, completedAt: nil, duration: nil, isComplete: true)))))
     #expect(model.backgroundWorkChatIDs == [claude.id] && !model.readyForRestart)
     #expect(model.restartBlockers.contains(L10n.text("Ждёт фоновые задачи: ", "Waiting for background tasks: ") + "Claude"))
     var finished = subagent; finished.status = .completed
     await model.receive(.init(session: claude.nativeSession, payload: .subagents([finished])))
+    #expect(model.backgroundWorkChatIDs == [claude.id] && !model.readyForRestart)
+    var finishedCommand = command; finishedCommand.status = .completed
+    await model.receive(.init(session: claude.nativeSession, payload: .backgroundTasks([finishedCommand])))
     #expect(model.backgroundWorkChatIDs.isEmpty)
     await model.receive(.init(session: claude.nativeSession, payload: .subagents([])))
-    #expect(model.subagents.isEmpty)
+    await model.receive(.init(session: claude.nativeSession, payload: .backgroundTasks([])))
+    #expect(model.subagents.isEmpty && model.backgroundTasks.isEmpty)
     await model.receive(.init(session: claude.nativeSession, payload: .started(turn: "claude-turn-2")))
     await model.receive(.init(session: codex.nativeSession, payload: .started(turn: "codex-turn")))
     await model.receive(.init(session: nil, payload: .disconnected))
