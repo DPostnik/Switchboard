@@ -66,3 +66,57 @@ import ContextCore
         history: AgentHistoryTurn(id: "t", items: [], startedAt: nil, completedAt: nil, duration: nil, isComplete: true)))))
     #expect(project(a.id)?.runningChatTitles == [])
 }
+
+@MainActor @Test func sidebarTracksIdleChatSubagentsAndBackgroundTasks() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = DeskModel(pluginDirectory: root)
+    let project = Project(path: "/tmp/switchboard")
+    let chat = Chat(id: "ag-chat", projectID: project.id, title: "Repository Access Issue Investigation", model: "")
+    let other = Chat(id: "other-chat", projectID: project.id, title: "Other", model: "")
+    model.state.projects = [project]
+    model.state.chats = [chat, other]
+
+    let session = try #require(chat.nativeSession)
+    let collapsed = SidebarListing(search: "Other", expanded: [], collapsedInSearch: [project.id], pageSize: 1)
+    let before = model.sidebarSnapshot(collapsed)
+    let projectBefore = try #require(before.projects.first)
+    #expect(projectBefore.activeChatTitles(activity: model.activity) == [])
+    #expect(model.activity.runningBackgroundSummary(for: chat.id) == nil)
+    #expect(model.backgroundWorkChatIDs.isEmpty)
+
+    // Antigravity background task running while main turn is idle:
+    // SidebarSnapshot stays equal (Observation updates the view directly), while project & chat activity report it.
+    let taskStart = Date(timeIntervalSince1970: 1_700_000_000)
+    let runningTask = AgentBackgroundTask(id: "task-1", kind: .shell, title: "python3 scripts/verify-project.py run", status: .running, startedAt: taskStart)
+    await model.receive(.init(session: session, payload: .backgroundTasks([runningTask])))
+    let duringTask = model.sidebarSnapshot(collapsed)
+    #expect(duringTask == before)
+    let projectDuringTask = try #require(duringTask.projects.first)
+    #expect(projectDuringTask.activeChatTitles(activity: model.activity) == [chat.title])
+    #expect(model.activity.activeBackgroundCount(for: chat.id) == 1)
+    #expect(model.activity.runningBackgroundSummary(for: chat.id)?.isEmpty == false)
+    #expect(model.backgroundWorkChatIDs == [chat.id])
+
+    let notchDuringTask = NotchIslandController.snapshot(model: model)
+    #expect(notchDuringTask.working.contains(chat.id))
+    #expect(notchDuringTask.ordered.first(where: { $0.id == chat.id })?.since == taskStart)
+
+    // Add a running sub-agent alongside the background task.
+    let agentStart = taskStart.addingTimeInterval(-10)
+    let runningAgent = AgentSubagent(id: "sub-1", title: "Researcher", type: "research", prompt: "Inspect", background: true, depth: 1, status: .running, startedAt: agentStart)
+    await model.receive(.init(session: session, payload: .subagents([runningAgent])))
+    #expect(model.activity.activeBackgroundCount(for: chat.id) == 2)
+    #expect(model.activity.earliestRunningBackgroundStart(for: chat.id) == agentStart)
+    #expect(projectDuringTask.activeChatTitles(activity: model.activity) == [chat.title])
+
+    // Both complete -> activity clears cleanly.
+    var doneTask = runningTask; doneTask.status = .completed; doneTask.endedAt = Date()
+    var doneAgent = runningAgent; doneAgent.status = .completed; doneAgent.endedAt = Date()
+    await model.receive(.init(session: session, payload: .backgroundTasks([doneTask])))
+    await model.receive(.init(session: session, payload: .subagents([doneAgent])))
+    #expect(projectDuringTask.activeChatTitles(activity: model.activity) == [])
+    #expect(model.activity.runningBackgroundSummary(for: chat.id) == nil)
+    #expect(model.backgroundWorkChatIDs.isEmpty)
+    #expect(!NotchIslandController.snapshot(model: model).working.contains(chat.id))
+}

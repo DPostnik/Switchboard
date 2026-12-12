@@ -158,8 +158,7 @@ private struct ChatRunState: Equatable {
     private var revokedReviewArguments: [String: [String]] = [:]
 
     private func hasReviewBackgroundWork(_ id: String) -> Bool {
-        backgroundWaits[id] != nil || subagents[id]?.contains { $0.status == .running } == true
-            || backgroundTasks[id]?.contains { $0.status == .running } == true
+        activity.hasBackgroundActivity(for: id)
     }
 
     private func stopCrossReview(_ id: String) {
@@ -1546,7 +1545,7 @@ private struct ChatRunState: Equatable {
     private func handoffMustWait(_ chat: Chat) -> Bool {
         pending.contains { $0.threadID == chat.id } || settingsProposalsByChat[chat.id] != nil
             || queuedMessages.contains { $0.threadID == chat.id } || chat.limitResume != nil || chat.job?.status == .cancelled
-            || backgroundWaits[chat.id] != nil || subagents[chat.id]?.contains { $0.status == .running } == true
+            || activity.hasBackgroundActivity(for: chat.id)
     }
 
     private func handoffDestination(for source: Chat) throws -> HandoffDestination {
@@ -2526,7 +2525,7 @@ private struct ChatRunState: Equatable {
         }.filter { $0 != chatID }
         // The first reference adds the server to the launch, which restarts a live CLI and would end its background
         // tasks and sub-agents; it waits for a message sent while none run.
-        let backgroundWork = backgroundWaits[chatID] != nil || subagents[chatID]?.contains { $0.status == .running } == true
+        let backgroundWork = activity.hasBackgroundActivity(for: chatID)
         if backgroundWork, ChatReferences.load(chat: chatID).isEmpty {
             if !named.isEmpty { deferredChatReferences[chatID, default: []] += named }
             return

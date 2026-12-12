@@ -19,6 +19,13 @@ struct SidebarChatRow: Equatable, Identifiable {
     let projectPath: String?
 }
 
+/// Minimal chat identity carried by `SidebarProjectRow` so the project header can track live background
+/// activity from `ChatActivityStore` without rebuilding `SidebarSnapshot`.
+struct SidebarProjectChat: Equatable {
+    let id: String
+    let title: String
+}
+
 /// A project of the sidebar list with its shown chat rows.
 struct SidebarProjectRow: Equatable, Identifiable {
     let project: Project
@@ -30,11 +37,19 @@ struct SidebarProjectRow: Equatable, Identifiable {
     let rows: [SidebarChatRow]
     let hasChats: Bool
     let runningChatTitles: [String]
+    let runningChatIDs: Set<String>
+    let projectChats: [SidebarProjectChat]
     /// A chat waits for an action or for the app restart (amber dot).
     let waiting: Bool
     let unread: Bool
     /// The project's folder is gone (`DeskModel.projectFolderMissing`).
     let missing: Bool
+
+    /// Titles of chats in this project that are actively working: either running a main turn (`runningChatIDs`)
+    /// or running sub-agents, background tasks, or background waits in `activity`.
+    @MainActor func activeChatTitles(activity: ChatActivityStore) -> [String] {
+        projectChats.filter { runningChatIDs.contains($0.id) || activity.hasBackgroundActivity(for: $0.id) }.map(\.title)
+    }
 }
 
 /// Everything the sidebar's project and chat list reads from the model, as values. `DeskView` builds it on each
@@ -97,9 +112,12 @@ extension DeskModel {
         let byProject = activeChatsByProject
         snapshot.projects = listed.sections.map { section in
             let chats = byProject[section.project.id] ?? []
+            let busyChats = chats.filter { isBusy(threadID: $0.id) }
             return SidebarProjectRow(project: section.project, expanded: section.expanded, limit: section.limit, total: section.chats.count,
                                      rows: section.chats.prefix(section.limit).map { row($0, favorite: false) }, hasChats: !chats.isEmpty,
-                                     runningChatTitles: chats.filter { isBusy(threadID: $0.id) }.map(\.title),
+                                     runningChatTitles: busyChats.map(\.title),
+                                     runningChatIDs: Set(busyChats.map(\.id)),
+                                     projectChats: chats.map { SidebarProjectChat(id: $0.id, title: $0.title) },
                                      waiting: chats.contains { pendingChats.contains($0.id) || restartWaiting.contains($0.id) },
                                      unread: chats.contains(where: \.hasUnreadResponse), missing: projectFolderMissing(section.project))
         }

@@ -428,7 +428,7 @@ struct DeskView: View {
         let project = entry.project
         let isExpanded = entry.expanded
         let sidebarAnimation = DeskMotion.standard(list.reduceMotion)
-        let runningChats = entry.runningChatTitles
+        let runningChats = entry.activeChatTitles(activity: model.activity)
         let activityDetails = runningChats.isEmpty ? nil :
             L10n.text("Чаты в работе", "Running chats") + "\n" + runningChats.joined(separator: "\n")
         let details = [activityDetails, entry.missing ? ProjectMenu.folderMissingHelp : nil, model.projectHeaderDetails(project.path)]
@@ -816,7 +816,10 @@ struct DeskView: View {
                 }
                 if row.busy { ProgressView().uiSmallSpinner() }
                 // Read from the Observation store here: a changed count renders the list without a model publication.
-                else if let notice = model.activity.backgroundWaits[chat.id].map(DeskModel.backgroundWaitText) {
+                else if let summary = model.activity.runningBackgroundSummary(for: chat.id) {
+                    ProgressView().uiSmallSpinner()
+                        .help(summary).accessibilityLabel(summary)
+                } else if let notice = model.activity.backgroundWaits[chat.id].map(DeskModel.backgroundWaitText) {
                     Image(systemName: "hourglass").font(.ui(.caption)).foregroundStyle(.secondary)
                         .help(notice).accessibilityLabel(notice)
                 }
@@ -1230,7 +1233,7 @@ struct ChatView: View {
             }
             if let chat = model.selectedChat { SubagentsBar(model: model, chatID: chat.id) }
             if let chat = model.selectedChat {
-                ChatServersBar(label: chat.nativeSession?.nativeID, folder: model.selectedWorkingDirectory)
+                ChatServersBar(label: chat.nativeSession?.nativeID, folder: model.selectedWorkingDirectory, columnWidth: columnWidth)
             }
             if let chat = model.selectedChat, let notice = model.backgroundWaitNotice(chat.id) {
                 HStack(alignment: .firstTextBaseline, spacing: .ui(12)) {

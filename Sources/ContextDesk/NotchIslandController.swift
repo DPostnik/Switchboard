@@ -178,14 +178,14 @@ import ContextCore
         var chats: [NotchChat] = [], working: Set<String> = []
         for chat in model.state.chats where !chat.isArchived && !chat.isScheduledRecord {
             let busy = model.isBusy(threadID: chat.id)
-            let backgroundTasks = busy ? 0 : (model.backgroundWaits[chat.id] ?? 0)
+            let backgroundTasks = busy ? 0 : model.activity.activeBackgroundCount(for: chat.id)
             let running = busy || backgroundTasks > 0
             if running { working.insert(chat.id) }
             guard let phase = NotchChat.phase(running: running, waiting: waitingChats.contains(chat.id), unread: chat.hasUnreadResponse) else { continue }
             var activity = model.runActivity(threadID: chat.id)
             if backgroundTasks > 0 {
-                activity.status = backgroundWaitActivity(tasks: backgroundTasks)
-                activity.since = model.subagents[chat.id]?.filter { $0.status == .running }.map(\.startedAt).min()
+                activity.status = model.activity.runningBackgroundSummary(for: chat.id) ?? backgroundWaitActivity(tasks: backgroundTasks)
+                activity.since = model.activity.earliestRunningBackgroundStart(for: chat.id)
             }
             chats.append(NotchChat(id: chat.id, title: chat.title, project: projects[chat.projectID] ?? "",
                                    phase: phase, activity: activity.status, since: activity.since, updated: chat.updated))

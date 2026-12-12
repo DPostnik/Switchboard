@@ -46,6 +46,41 @@ import ContextCore
     func replaceBackgroundTasks(_ value: [String: [AgentBackgroundTask]]) { replace(\.backgroundTasks, with: value, "backgroundTasks") }
     func replaceStalledSubagents(_ value: [String: Set<String>]) { replace(\.stalledSubagents, with: value, "stalledSubagents") }
 
+    /// Number of active background items (running sub-agents, running background tasks, or explicit background waits)
+    /// for a chat. Shared by the sidebar, notch island, restart readiness, and background-work checks.
+    func activeBackgroundCount(for chatID: String) -> Int {
+        let runningSubagents = subagents[chatID]?.filter { $0.status == .running }.count ?? 0
+        let runningTasks = backgroundTasks[chatID]?.filter { $0.status == .running }.count ?? 0
+        let explicitWait = backgroundWaits[chatID] ?? 0
+        return max(explicitWait, runningSubagents + runningTasks)
+    }
+
+    func hasBackgroundActivity(for chatID: String) -> Bool {
+        activeBackgroundCount(for: chatID) > 0
+    }
+
+    /// Localized summary of running sub-agents and background tasks for a chat, or `nil` when none are running.
+    func runningBackgroundSummary(for chatID: String) -> String? {
+        let runningAgents = (subagents[chatID] ?? []).filter { $0.status == .running }
+        let runningTasks = (backgroundTasks[chatID] ?? []).filter { $0.status == .running }
+        guard !runningAgents.isEmpty || !runningTasks.isEmpty else { return nil }
+        return SubagentsBar.summary(runningAgents, stalled: stalledSubagents[chatID] ?? [], tasks: runningTasks)
+    }
+
+    /// Earliest start time among running sub-agents and background tasks of a chat.
+    func earliestRunningBackgroundStart(for chatID: String) -> Date? {
+        let agentStarts = (subagents[chatID] ?? []).filter { $0.status == .running }.map(\.startedAt)
+        let taskStarts = (backgroundTasks[chatID] ?? []).filter { $0.status == .running }.map(\.startedAt)
+        return (agentStarts + taskStarts).min()
+    }
+
+    /// All chat IDs currently running background work (explicit waits, running sub-agents, or running background tasks).
+    var backgroundWorkChatIDs: Set<String> {
+        Set(backgroundWaits.keys)
+            .union(subagents.filter { $0.value.contains { $0.status == .running } }.keys)
+            .union(backgroundTasks.filter { $0.value.contains { $0.status == .running } }.keys)
+    }
+
     /// Forgets the live run state of these chats (their engine reset); usage stays.
     func clearRuns(_ ids: some Sequence<String>) {
         for id in ids {

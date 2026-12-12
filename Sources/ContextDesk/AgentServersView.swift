@@ -59,6 +59,7 @@ struct ChatServersBar: View {
     /// The chat's agent session ID, which labels its processes.
     let label: String?
     let folder: String?
+    let columnWidth: CGFloat
 
     var body: some View {
         let servers = AgentServers.servers(monitor.servers, chat: label, folder: folder)
@@ -72,7 +73,9 @@ struct ChatServersBar: View {
                     }
                 }
                 .font(.ui(.callout))
-                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 24).padding(.vertical, 6)
+                .padding(.horizontal, .ui(8))
+                .frame(maxWidth: columnWidth, alignment: .leading)
+                .padding(.horizontal, .ui(24)).padding(.vertical, .ui(6))
                 .transition(.opacity)
             }
         }

@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Aligned the `Servers:` bar above the composer (`ChatServersBar`) to the centered composer column (`columnWidth` with matching inner/outer horizontal padding), and tracked running sub-agents and background tasks (`ChatActivityStore`) in both sidebar project headers and chat rows (as well as Notch Island, restart readiness, and Antigravity worker idle checks) so Antigravity chats running background commands or sub-agents while the main turn is idle show active progress indicators.
+
 - Fixed Antigravity chats not knowing how to propose project access changes (`$SWITCHBOARD_SETTINGS_PROPOSALS`) after a sandbox refusal: `ACPAdapter` now detects `_meta.antigravity.systemPrompt.append` from `initialize`, appends Switchboard's autonomy guidance (`AgentAutonomy.instructions`) plus settings-proposal instructions (`SettingsProposalInbox.instructions`, under the external boundary only) on `session/new`/`session/resume`/`session/load`, and delivers a one-shot `<switchboard-instructions>` update block on resumed or role-switched turns where Antigravity `1.5.26` does not refresh earlier prompt sections, matching Claude and Codex.
 
 - Updated shared Switchboard chat instructions (`AgentAutonomy.instructions`, RU/EN) so agents ask clarifying questions in plain chat text with numbered options and a recommended choice instead of interactive question cards or forms (`ask_question`, `AskUserQuestion`, `requestUserInput`).
