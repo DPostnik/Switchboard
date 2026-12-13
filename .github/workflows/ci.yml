@@ -1,0 +1,293 @@
+name: CI
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches:
+      - '**'
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      full_tests:
+        description: 'Run full Swift test suite instead of changed-only'
+        type: boolean
+        default: true
+      upload_app:
+        description: 'Upload ad-hoc signed Switchboard.app artifact (retention 2 days)'
+        type: boolean
+        default: true
+
+# Share one concurrency group between `push` and `pull_request` on the same branch so an open PR
+# never consumes two macOS runner slots for one commit; include repo name so forks cannot collide with main.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  web:
+    name: Web tests & build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: Web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: Web/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Run web tests
+        run: npm test
+      - name: Build web client
+        run: npm run build
+
+  macos:
+    name: macOS headless tests & app build
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history is required for build number (`git rev-list --count HEAD`),
+          # merge-base calculation for `--changed`, and deterministic file mtimes.
+          fetch-depth: 0
+
+      - name: Configure toolchain and CI mode
+        id: env
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config --global init.defaultBranch main
+          # Prevent Swift Build / XCBuild from invalidating cached build.db entries when VM inodes change.
+          defaults write com.apple.dt.XCBuild IgnoreFileSystemDeviceInodeChanges -bool YES || true
+
+          # Prefer the latest installed Xcode 27.x (e.g. Xcode 27.2 / Swift 6.4.2, matching local Mac).
+          latest_xcode="$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V -r | head -n 1 || true)"
+          if [[ -n "$latest_xcode" && -d "$latest_xcode/Contents/Developer" ]]; then
+            echo "Selecting $latest_xcode"
+            echo "DEVELOPER_DIR=$latest_xcode/Contents/Developer" >> "$GITHUB_ENV"
+            export DEVELOPER_DIR="$latest_xcode/Contents/Developer"
+          fi
+          sdk_ver="$(xcrun --show-sdk-version 2>/dev/null || echo 0)"
+
+          echo "=== Selected toolchain ==="
+          sw_vers
+          uname -m
+          xcode-select -p
+          xcodebuild -version
+          xcrun swiftc --version
+          echo "SDK: $sdk_ver"
+          /usr/bin/python3 --version
+
+          swift_key="$(printf '%s\n%s\n%s\n' "$(xcrun swiftc --version)" "$sdk_ver" "$(uname -m)" | shasum -a 256 | cut -c1-12)"
+          echo "swift_key=$swift_key" >> "$GITHUB_OUTPUT"
+
+          # Ensure origin/main exists for merge-base comparisons on working branches.
+          if ! git rev-parse --verify origin/main >/dev/null 2>&1; then
+            git fetch --no-tags origin main:refs/remotes/origin/main || true
+          fi
+
+          base_rev=""
+          if git rev-parse --verify origin/main >/dev/null 2>&1; then
+            base_rev="$(git merge-base origin/main HEAD 2>/dev/null || true)"
+          fi
+          echo "base_rev=$base_rev" >> "$GITHUB_OUTPUT"
+
+          test_mode="changed"
+          if [[ "${{ github.event_name }}" == "pull_request" ]] \
+             || [[ "${{ github.ref }}" == "refs/heads/main" ]] \
+             || [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.full_tests }}" != "false" ]] \
+             || [[ -z "$base_rev" ]]; then
+            test_mode="full"
+          elif git diff-tree --no-commit-id --name-only -r HEAD -- .github/workflows/ | grep -q .; then
+            # Run the full suite whenever the pushed commit modifies CI workflows.
+            test_mode="full"
+          fi
+          echo "test_mode=$test_mode" >> "$GITHUB_OUTPUT"
+
+          # Upload ad-hoc .app artifact only on explicit manual workflow_dispatch (0 MB used on regular runs).
+          upload_app="false"
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.upload_app }}" != "false" ]]; then
+            upload_app="true"
+          fi
+          echo "upload_app=$upload_app" >> "$GITHUB_OUTPUT"
+
+          run_browser_tests="false"
+          if [[ "$test_mode" == "full" ]] \
+             || git diff --name-only "$base_rev" HEAD -- BrowserRuntime/ | grep -q .; then
+            run_browser_tests="true"
+          fi
+          echo "run_browser_tests=$run_browser_tests" >> "$GITHUB_OUTPUT"
+          echo "CI mode: test_mode=$test_mode upload_app=$upload_app run_browser_tests=$run_browser_tests base_rev=${base_rev:-none} swift_key=$swift_key"
+
+      - name: Restore deterministic git mtimes
+        shell: python3 {0}
+        run: |
+          import os, subprocess
+
+          # Set each tracked file's mtime to its last commit timestamp so SwiftPM/llbuild
+          # sees stable timestamps across fresh runners when .build cache is restored.
+          tracked = set(subprocess.check_output(['git', 'ls-files', '-z']).decode('utf-8', 'surrogateescape').split('\0'))
+          tracked.discard('')
+          remaining = set(tracked)
+          proc = subprocess.Popen(
+              ['git', 'log', '--pretty=format:__TIME__:%ct', '--name-only', '--no-renames', '-z'],
+              stdout=subprocess.PIPE,
+          )
+          raw = proc.stdout.read()
+          proc.wait()
+          current_ts = None
+          updated = 0
+          for token in raw.split(b'\0'):
+              if not token:
+                  continue
+              text = token.decode('utf-8', 'surrogateescape').lstrip('\n')
+              if text.startswith('__TIME__:'):
+                  parts = text.split('\n', 1)
+                  current_ts = int(parts[0].split(':', 1)[1])
+                  if len(parts) == 2 and parts[1]:
+                      path = parts[1]
+                      if path in remaining and os.path.exists(path):
+                          os.utime(path, (current_ts, current_ts))
+                          remaining.remove(path)
+                          updated += 1
+              elif current_ts is not None and text in remaining:
+                  if os.path.exists(text):
+                      os.utime(text, (current_ts, current_ts))
+                      remaining.remove(text)
+                      updated += 1
+              if not remaining:
+                  break
+          print(f'Restored git mtimes for {updated}/{len(tracked)} tracked files')
+
+      - name: Cache SwiftPM dependencies and nono archive
+        id: cache-deps
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .build/checkouts
+            .build/repositories
+            .build/nono-cache
+          key: deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Package.resolved', 'NonoRuntime/runtime.lock.json') }}
+          restore-keys: |
+            deps-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Restore SwiftPM debug build cache
+        id: cache-build
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .build/out
+            .build/arm64-apple-macosx/debug
+            .build/build.db
+            .build/debug.yaml
+            .build/manifest.pif
+            .build/plugin-tools.yaml
+            .build/workspace-state.json
+          key: swift-debug-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.env.outputs.swift_key }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-${{ hashFiles('Sources/**/*.swift', 'Tests/**/*.swift') }}
+          restore-keys: |
+            swift-debug-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.env.outputs.swift_key }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-
+
+      - name: Stage pinned nono helper for tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/prepare-nono.py .build/nono
+
+      - name: Run fast headless Python test suites
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B scripts/test-prepare-nono.py
+          python3 -B scripts/test-mobile-install-tool.py
+          python3 -B scripts/test-verification.py
+
+      - name: Run Swift tests and contract checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          start=$SECONDS
+          if [[ "${{ steps.env.outputs.test_mode }}" == "full" ]]; then
+            zsh scripts/test.sh
+          else
+            zsh scripts/test.sh --changed --base "${{ steps.env.outputs.base_rev }}"
+          fi
+          elapsed=$((SECONDS - start))
+          echo "Swift test step finished in ${elapsed}s"
+          if [[ -f .build/local-build/test-last.log ]]; then
+            compiled="$(grep -c 'Compiling ' .build/local-build/test-last.log || true)"
+            echo "SwiftPM compile steps logged: $compiled"
+            grep -E 'Build complete!|Build of target:|Test run with' .build/local-build/test-last.log | tail -n 10 || true
+          fi
+
+      - name: Print Swift test failure log
+        if: failure()
+        shell: bash
+        run: |
+          if [[ -f .build/local-build/test-last.log ]]; then
+            echo "=== Errors and test failures in .build/local-build/test-last.log ==="
+            grep -n -B 4 -A 14 -E 'error:|✘|Expectation failed|recorded an issue' .build/local-build/test-last.log | sed -E $'s/\x1b\\[[0-9;]*m//g' | head -n 200 || true
+            echo "=== Tail of .build/local-build/test-last.log ==="
+            tail -n 60 .build/local-build/test-last.log | sed -E $'s/\x1b\\[[0-9;]*m//g'
+          fi
+
+      - name: Run BrowserRuntime headless Python test suite
+        if: steps.env.outputs.run_browser_tests == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B -m unittest discover -s BrowserRuntime -p 'test_*.py'
+
+      - name: Build and ad-hoc sign Switchboard.app
+        shell: bash
+        env:
+          SWITCHBOARD_SIGN_IDENTITY: "-"
+        run: |
+          set -euo pipefail
+          start=$SECONDS
+          zsh scripts/build-app.sh
+          elapsed=$((SECONDS - start))
+          echo "App build step finished in ${elapsed}s"
+          cat build/Switchboard.app/Contents/Resources/build-info.json
+          du -sh build/Switchboard.app
+
+      # Save SwiftPM debug cache only on main (or when no prior cache existed yet) so working-branch
+      # pushes stay fast and never evict main's baseline cache from the 10 GB repository quota.
+      - name: Save SwiftPM debug build cache
+        if: steps.cache-build.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || steps.cache-build.outputs.cache-matched-key == '')
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .build/out
+            .build/arm64-apple-macosx/debug
+            .build/build.db
+            .build/debug.yaml
+            .build/manifest.pif
+            .build/plugin-tools.yaml
+            .build/workspace-state.json
+          key: ${{ steps.cache-build.outputs.cache-primary-key }}
+
+      - name: Package Switchboard.app
+        if: steps.env.outputs.upload_app == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ditto -c -k --sequesterRsrc --keepParent build/Switchboard.app build/Switchboard.app.zip
+          ls -lh build/Switchboard.app.zip
+
+      - name: Upload Switchboard.app artifact
+        if: steps.env.outputs.upload_app == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Switchboard-app-macos
+          path: build/Switchboard.app.zip
+          retention-days: 2
+          compression-level: 0
+          if-no-files-found: error

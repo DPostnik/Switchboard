@@ -246,9 +246,9 @@ def main():
             bin_path = capture([swift, 'build', '--sdk', sdk, '-c', configuration, '--show-bin-path'] + index_flags + shared)
             clone(Path(bin_path) / 'ContextDesk', OUT / 'ContextDesk')
         else:
-            # Build only ContextCoreTests (with the same compiler/linker flags as the debug app build) so
-            # swift test shares library objects with build-app.sh and does not compile context-probe or ContextDeskMain.
-            build_tests = [swift, 'build', '--sdk', sdk, '--target', 'ContextCoreTests', '--force-resolved-versions'] + index_flags + test_swiftpm_flags
+            # Build the test bundle (with the same compiler/linker flags as the debug app build) so
+            # swift test links ContextDeskPackageTests.xctest and shares objects with build-app.sh.
+            build_tests = [swift, 'build', '--sdk', sdk, '--build-tests', '--force-resolved-versions'] + index_flags + test_swiftpm_flags
             execute(build_tests)
             command = [swift, 'test', '--sdk', sdk, '--skip-build', '--disable-xctest', '--force-resolved-versions'] + index_flags + test_swiftpm_flags
             # Full-suite checks cover process fixtures with fixed deadlines; execute those serially.
