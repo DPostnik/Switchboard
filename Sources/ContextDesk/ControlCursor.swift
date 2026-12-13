@@ -25,22 +25,43 @@ private struct ControlPointerModifier: ViewModifier {
 /// Apply the cursor only to the disclosure's clickable header, not its selectable text.
 struct PointerDisclosureStyle: DisclosureGroupStyle {
     func makeBody(configuration: Configuration) -> some View {
-        VStack(alignment: .leading) {
-            Button { configuration.isExpanded.toggle() } label: {
-                HStack {
-                    Image(systemName: configuration.isExpanded ? "chevron.down" : "chevron.right")
-                        .font(.ui(.caption))
+        PointerDisclosureBody(configuration: configuration)
+    }
+}
+
+private struct PointerDisclosureBody: View {
+    let configuration: DisclosureGroupStyleConfiguration
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0)) {
+                    configuration.isExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: .ui(6)) {
+                    Image(systemName: "chevron.right")
+                        .font(.ui(.caption).weight(.medium))
+                        .foregroundStyle(DeskPalette.muted)
+                        .rotationEffect(.degrees(configuration.isExpanded ? 90 : 0))
+                        .animation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0), value: configuration.isExpanded)
                     configuration.label
                     Spacer(minLength: 0)
                 }
                 .frame(maxWidth: .infinity, minHeight: .ui(32), alignment: .leading)
                 .contentShape(Rectangle())
-            }.buttonStyle(PointerButtonStyle(base: .plain))
-                .accessibilityValue(configuration.isExpanded
-                    ? L10n.text("Развёрнуто", "Expanded")
-                    : L10n.text("Свёрнуто", "Collapsed"))
-            if configuration.isExpanded { configuration.content }
+            }
+            .buttonStyle(PointerButtonStyle(base: .plain))
+            .accessibilityValue(configuration.isExpanded
+                ? L10n.text("Развёрнуто", "Expanded")
+                : L10n.text("Свёрнуто", "Collapsed"))
+            if configuration.isExpanded {
+                configuration.content
+                    .transition(reduceMotion ? .identity : .opacity.combined(with: .move(edge: .top)))
+            }
         }
+        .clipped()
     }
 }
 

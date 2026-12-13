@@ -25,10 +25,13 @@ struct JobsView: View {
     @State private var projectFilter: UUID?
     @State private var statusFilter: StatusFilter = .all
     @State private var showingSources = false
+    @State private var activeSectionExpanded = true
+    @State private var pausedSectionExpanded = true
     @State private var promptExpanded = false
     /// History entries rendered so far; "Show more" adds a page, switching tasks resets it.
     @State private var historyLimit = JobsView.historyPage
     static let historyPage = 40
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var visibleJobs: [ManagedJob] {
         model.jobLedger.jobs.filter { job in
@@ -140,7 +143,11 @@ struct JobsView: View {
                 Button { showingRoutines = true } label: {
                     Label(L10n.text("Библиотека шаблонов…", "Template library…"), systemImage: "books.vertical")
                 }
-                Button { showingSources.toggle() } label: {
+                Button {
+                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0)) {
+                        showingSources.toggle()
+                    }
+                } label: {
                     if showingSources {
                         Label(L10n.text("Вернуться к рутинам", "Back to routines"), systemImage: "repeat")
                     } else {
@@ -190,7 +197,9 @@ struct JobsView: View {
                 if showingSources {
                     HStack(spacing: .ui(6)) {
                         Button {
-                            showingSources = false
+                            withAnimation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0)) {
+                                showingSources = false
+                            }
                         } label: {
                             Label(L10n.text("К рутинам", "Routines"), systemImage: "chevron.left")
                         }
@@ -200,6 +209,7 @@ struct JobsView: View {
                             .font(.ui(.caption).weight(.medium))
                             .foregroundStyle(DeskPalette.muted)
                     }
+                    .transition(reduceMotion ? .identity : .opacity.combined(with: .move(edge: .top)))
                 } else {
                     DeskSegmentedControl(
                         title: L10n.text("Статус рутин", "Routine status"),
@@ -218,36 +228,65 @@ struct JobsView: View {
                 }
             }
             .padding(.ui(10))
+            .animation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0), value: showingSources)
 
-            List(selection: $model.selectedScheduledJobID) {
-                if showingSources {
-                    Section(L10n.text("Доступны для импорта", "Available to import")) {
-                        ForEach(filteredSources) { job in
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(job.name).font(.ui(.callout).weight(.medium)).lineLimit(1)
-                                Text(job.engine.title).font(.ui(.caption)).foregroundStyle(.secondary)
+            ScrollView {
+                VStack(alignment: .leading, spacing: .ui(8)) {
+                    if showingSources {
+                        if !filteredSources.isEmpty {
+                            Text(L10n.text("Доступны для импорта", "Available to import"))
+                                .font(.ui(.caption).weight(.semibold))
+                                .foregroundStyle(DeskPalette.muted)
+                                .padding(.horizontal, .ui(8)).padding(.top, .ui(2))
+                            VStack(alignment: .leading, spacing: .ui(2)) {
+                                ForEach(filteredSources) { source in
+                                    let rowID = "source:" + source.id
+                                    RoutineSidebarRowButton(selected: selection == rowID) {
+                                        selectRow(rowID)
+                                    } content: {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(source.name)
+                                                .font(.ui(.callout).weight(.medium))
+                                                .foregroundStyle(DeskPalette.ink)
+                                                .lineLimit(1)
+                                            Text(source.engine.title)
+                                                .font(.ui(.caption))
+                                                .foregroundStyle(DeskPalette.muted)
+                                        }
+                                    }
+                                }
                             }
-                            .padding(.vertical, 3)
-                            .tag("source:" + job.id)
+                        }
+                    } else if statusFilter == .all {
+                        if !enabledVisibleJobs.isEmpty {
+                            RoutineSidebarSection(
+                                title: L10n.text("Активные (\(enabledVisibleJobs.count))", "Active (\(enabledVisibleJobs.count))"),
+                                expanded: $activeSectionExpanded
+                            ) {
+                                ForEach(enabledVisibleJobs) { job in routineRowButton(job) }
+                            }
+                        }
+                        if !pausedVisibleJobs.isEmpty {
+                            RoutineSidebarSection(
+                                title: L10n.text("На паузе (\(pausedVisibleJobs.count))", "Paused (\(pausedVisibleJobs.count))"),
+                                expanded: $pausedSectionExpanded
+                            ) {
+                                ForEach(pausedVisibleJobs) { job in routineRowButton(job) }
+                            }
+                        }
+                    } else {
+                        VStack(alignment: .leading, spacing: .ui(2)) {
+                            ForEach(visibleJobs) { job in routineRowButton(job) }
                         }
                     }
-                } else if statusFilter == .all {
-                    if !enabledVisibleJobs.isEmpty {
-                        Section(L10n.text("Активные (\(enabledVisibleJobs.count))", "Active (\(enabledVisibleJobs.count))")) {
-                            ForEach(enabledVisibleJobs) { job in sidebarRow(job).tag(job.id.uuidString) }
-                        }
-                    }
-                    if !pausedVisibleJobs.isEmpty {
-                        Section(L10n.text("На паузе (\(pausedVisibleJobs.count))", "Paused (\(pausedVisibleJobs.count))")) {
-                            ForEach(pausedVisibleJobs) { job in sidebarRow(job).tag(job.id.uuidString) }
-                        }
-                    }
-                } else {
-                    ForEach(visibleJobs) { job in sidebarRow(job).tag(job.id.uuidString) }
                 }
+                .padding(.horizontal, .ui(8)).padding(.vertical, .ui(6))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0), value: statusFilter)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0), value: showingSources)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0), value: projectFilter)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: search)
             }
-            .listStyle(.sidebar)
-            .scrollContentBackground(.hidden)
             .overlay {
                 if visibleIDs.isEmpty {
                     Text(emptyListText)
@@ -255,8 +294,43 @@ struct JobsView: View {
                         .foregroundStyle(DeskPalette.muted)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, .ui(16))
+                        .transition(reduceMotion ? .identity : .opacity)
                 }
             }
+        }
+    }
+
+    private func selectRow(_ id: String) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+            model.selectedScheduledJobID = id
+        }
+    }
+
+    private func routineRowButton(_ job: ManagedJob) -> some View {
+        let active = activeRun(for: job)
+        let blocker = runBlocker(job, active: active != nil)
+        let manualOnly = job.schedule.rule.isEmpty && job.schedule.once == nil
+        return RoutineSidebarRowButton(selected: selection == job.id.uuidString) {
+            selectRow(job.id.uuidString)
+        } content: {
+            sidebarRow(job)
+        }
+        .contextMenu {
+            Button(L10n.text("Запустить сейчас", "Run now")) {
+                Task { await model.launchJob(job.id) }
+            }
+            .disabled(blocker != nil)
+            if !manualOnly {
+                Button(job.enabled ? L10n.text("Поставить на паузу", "Pause") : L10n.text("Включить", "Enable")) {
+                    Task { await model.toggleJob(job) }
+                }
+                .disabled(active != nil || !model.schedulerReady)
+            }
+            Button(L10n.text("Изменить", "Edit")) { editing = job }
+                .disabled(active != nil || !model.schedulerReady)
+            Divider()
+            Button(L10n.text("Удалить рутину", "Delete routine"), role: .destructive) { deleting = job }
+                .disabled(active != nil || !model.schedulerReady)
         }
     }
 
@@ -337,37 +411,44 @@ struct JobsView: View {
                 ProgressView().uiSmallSpinner()
             }
         }
-        .padding(.vertical, .ui(4))
     }
 
     // MARK: Detail area
 
     @ViewBuilder private var detailArea: some View {
-        if let job = model.jobLedger.jobs.first(where: { $0.id.uuidString == selection }) {
-            managedDetail(job)
-        } else if let source = model.jobs.first(where: { "source:" + $0.id == selection }) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: .ui(12)) {
-                    Text(L10n.text("Импорт создаёт отдельную рутину. Исходное расписание останется без изменений.",
-                                   "Import creates a separate routine. The original schedule stays unchanged."))
-                        .font(.ui(.caption)).foregroundStyle(.secondary)
-                    Spacer()
-                    Button(L10n.text("Импортировать…", "Import…")) { editing = model.importedJob(source) }
-                        .buttonStyle(DeskButtonStyle(kind: .primary, compact: true))
-                        .disabled(!model.schedulerReady || source.prompt.isEmpty)
+        ZStack(alignment: .topLeading) {
+            if let job = model.jobLedger.jobs.first(where: { $0.id.uuidString == selection }) {
+                managedDetail(job)
+                    .id(job.id)
+                    .transition(reduceMotion ? .identity : .opacity)
+            } else if let source = model.jobs.first(where: { "source:" + $0.id == selection }) {
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: .ui(12)) {
+                        Text(L10n.text("Импорт создаёт отдельную рутину. Исходное расписание останется без изменений.",
+                                       "Import creates a separate routine. The original schedule stays unchanged."))
+                            .font(.ui(.caption)).foregroundStyle(.secondary)
+                        Spacer()
+                        Button(L10n.text("Импортировать…", "Import…")) { editing = model.importedJob(source) }
+                            .buttonStyle(DeskButtonStyle(kind: .primary, compact: true))
+                            .disabled(!model.schedulerReady || source.prompt.isEmpty)
+                    }
+                    .padding(.ui(16))
+                    DeskPalette.border.frame(height: 1)
+                    JobDetail(job: source)
                 }
-                .padding(.ui(16))
-                DeskPalette.border.frame(height: 1)
-                JobDetail(job: source)
+                .id("source:" + source.id)
+                .transition(reduceMotion ? .identity : .opacity)
+            } else {
+                EmptyState(
+                    icon: "repeat",
+                    title: L10n.text("Рутины", "Routines"),
+                    text: L10n.text("Создай рутину, чтобы агент выполнял повторяющуюся работу по расписанию или по кнопке.",
+                                    "Create a routine so an agent runs repeatable work on a schedule or on demand.")
+                )
+                .transition(reduceMotion ? .identity : .opacity)
             }
-        } else {
-            EmptyState(
-                icon: "repeat",
-                title: L10n.text("Рутины", "Routines"),
-                text: L10n.text("Создай рутину, чтобы агент выполнял повторяющуюся работу по расписанию или по кнопке.",
-                                "Create a routine so an agent runs repeatable work on a schedule or on demand.")
-            )
         }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: selection)
     }
 
     private func shortSchedule(_ job: ManagedJob) -> String {
@@ -433,7 +514,9 @@ struct JobsView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if isLongPrompt {
                         Button(promptExpanded ? L10n.text("Свернуть", "Show less") : L10n.text("Показать полностью", "Show all")) {
-                            promptExpanded.toggle()
+                            withAnimation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0)) {
+                                promptExpanded.toggle()
+                            }
                         }
                         .buttonStyle(DeskButtonStyle(kind: .text, compact: true))
                     }
@@ -772,6 +855,83 @@ struct JobsView: View {
     }
 }
 
+private struct RoutineSidebarRowButton<Content: View>: View {
+    let selected: Bool
+    let action: () -> Void
+    @ViewBuilder let content: Content
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            content
+                .padding(.horizontal, .ui(9)).padding(.vertical, .ui(5))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    selected ? DeskPalette.selection : hovering ? DeskPalette.rowHover : .clear,
+                    in: RoundedRectangle(cornerRadius: .ui(8), style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: .ui(8), style: .continuous)
+                        .strokeBorder(selected ? DeskPalette.border : .clear, lineWidth: 1)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: .ui(8), style: .continuous))
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovering)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: selected)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .pointingHandCursor()
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+private struct RoutineSidebarSection<Content: View>: View {
+    let title: String
+    @Binding var expanded: Bool
+    @ViewBuilder let content: Content
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovering = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: .ui(3)) {
+            Button {
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0)) {
+                    expanded.toggle()
+                }
+            } label: {
+                HStack(spacing: .ui(5)) {
+                    Image(systemName: "chevron.right")
+                        .font(.ui(size: 9.5, weight: .semibold))
+                        .foregroundStyle(DeskPalette.muted)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                        .animation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0), value: expanded)
+                    Text(title)
+                        .font(.ui(.caption).weight(.semibold))
+                        .foregroundStyle(hovering ? DeskPalette.ink : DeskPalette.muted)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, .ui(8)).padding(.vertical, .ui(4))
+                .background(hovering ? DeskPalette.rowHover : .clear, in: RoundedRectangle(cornerRadius: .ui(6), style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: .ui(6), style: .continuous))
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovering)
+            }
+            .buttonStyle(.plain)
+            .onHover { hovering = $0 }
+            .pointingHandCursor()
+            .accessibilityValue(expanded ? L10n.text("Развёрнуто", "Expanded") : L10n.text("Свёрнуто", "Collapsed"))
+
+            if expanded {
+                VStack(alignment: .leading, spacing: .ui(2)) {
+                    content
+                }
+                .transition(reduceMotion ? .identity : .opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .clipped()
+    }
+}
+
 private struct RoutineMetaBadge: Identifiable {
     let icon: String
     let text: String
@@ -861,6 +1021,7 @@ struct JobEditor: View {
     @State private var advancedExpanded: Bool
     @State private var browserImportExpanded = false
     @FocusState private var promptFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let isExisting: Bool
 
@@ -1072,7 +1233,11 @@ struct JobEditor: View {
                     HStack(spacing: .ui(4)) {
                         ForEach(Self.weekdays) { day in
                             let selected = activeWeekdays.contains(day.code)
-                            Button(day.shortTitle) { toggleWeekday(day.code) }
+                            Button(day.shortTitle) {
+                                withAnimation(reduceMotion ? nil : .snappy(duration: 0.2, extraBounce: 0)) {
+                                    toggleWeekday(day.code)
+                                }
+                            }
                                 .font(.ui(.caption).weight(selected ? .semibold : .regular))
                                 .foregroundStyle(selected ? DeskPalette.accentDeep : DeskPalette.muted)
                                 .frame(maxWidth: .infinity, minHeight: .ui(26))
@@ -1121,20 +1286,28 @@ struct JobEditor: View {
                     .toggleStyle(.switch)
             }
         }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0), value: mode)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.2, extraBounce: 0), value: job.schedule.rule)
     }
 
     private func presetButton(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
-        Button(title, action: action)
-            .font(.ui(.callout).weight(active ? .semibold : .regular))
-            .foregroundStyle(active ? DeskPalette.accentDeep : DeskPalette.inkSoft)
-            .padding(.horizontal, .ui(10)).padding(.vertical, .ui(5))
-            .background(active ? DeskPalette.accentWash : DeskPalette.subtle,
-                        in: RoundedRectangle(cornerRadius: .ui(8), style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: .ui(8), style: .continuous)
-                .strokeBorder(active ? DeskPalette.accent : DeskPalette.border, lineWidth: 1))
-            .buttonStyle(.plain)
-            .pointingHandCursor()
-            .accessibilityAddTraits(active ? .isSelected : [])
+        Button {
+            withAnimation(reduceMotion ? nil : .snappy(duration: 0.2, extraBounce: 0)) {
+                action()
+            }
+        } label: {
+            Text(title)
+                .font(.ui(.callout).weight(active ? .semibold : .regular))
+                .foregroundStyle(active ? DeskPalette.accentDeep : DeskPalette.inkSoft)
+                .padding(.horizontal, .ui(10)).padding(.vertical, .ui(5))
+                .background(active ? DeskPalette.accentWash : DeskPalette.subtle,
+                            in: RoundedRectangle(cornerRadius: .ui(8), style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: .ui(8), style: .continuous)
+                    .strokeBorder(active ? DeskPalette.accent : DeskPalette.border, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .pointingHandCursor()
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     // MARK: Advanced disclosure

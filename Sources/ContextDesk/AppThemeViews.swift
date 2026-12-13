@@ -99,6 +99,7 @@ struct DeskSelect<Selection: Hashable>: View {
     let options: [DeskSelectOption<Selection>]
     var fullWidth: Bool = false
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovering = false
     @State private var showing = false
 
@@ -108,7 +109,9 @@ struct DeskSelect<Selection: Hashable>: View {
 
     var body: some View {
         Button {
-            showing.toggle()
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                showing.toggle()
+            }
         } label: {
             HStack(spacing: .ui(6)) {
                 Text(currentTitle)
@@ -119,7 +122,8 @@ struct DeskSelect<Selection: Hashable>: View {
                 if fullWidth { Spacer(minLength: .ui(6)) }
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.ui(size: 9.5, weight: .semibold))
-                    .foregroundStyle(DeskPalette.muted)
+                    .foregroundStyle(showing ? DeskPalette.accentDeep : DeskPalette.muted)
+                    .scaleEffect(showing ? 1.06 : 1)
             }
             .padding(.horizontal, .ui(10))
             .frame(minHeight: .ui(28))
@@ -127,8 +131,10 @@ struct DeskSelect<Selection: Hashable>: View {
             .background((hovering || showing) && isEnabled ? DeskPalette.rowHover : DeskPalette.surface,
                         in: RoundedRectangle(cornerRadius: .ui(8), style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: .ui(8), style: .continuous)
-                .strokeBorder((hovering || showing) && isEnabled ? DeskPalette.borderStrong : DeskPalette.border, lineWidth: 1))
+                .strokeBorder(showing && isEnabled ? DeskPalette.accent : (hovering && isEnabled ? DeskPalette.borderStrong : DeskPalette.border), lineWidth: 1))
             .contentShape(RoundedRectangle(cornerRadius: .ui(8), style: .continuous))
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: hovering)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: showing)
         }
         .buttonStyle(.plain)
         .fixedSize(horizontal: !fullWidth, vertical: true)
@@ -171,6 +177,7 @@ private struct DeskSelectRow: View {
     let selected: Bool
     let disabled: Bool
     let action: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovering = false
 
     var body: some View {
@@ -196,6 +203,7 @@ private struct DeskSelectRow: View {
                 in: RoundedRectangle(cornerRadius: .ui(7), style: .continuous)
             )
             .contentShape(RoundedRectangle(cornerRadius: .ui(7), style: .continuous))
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovering)
         }
         .buttonStyle(.plain)
         .disabled(disabled)
