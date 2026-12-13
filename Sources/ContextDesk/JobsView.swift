@@ -28,9 +28,11 @@ struct JobsView: View {
     @State private var activeSectionExpanded = true
     @State private var pausedSectionExpanded = true
     @State private var promptExpanded = false
+    @State private var sidebarHover = SidebarHover()
     /// History entries rendered so far; "Show more" adds a page, switching tasks resets it.
-    @State private var historyLimit = JobsView.historyPage
-    static let historyPage = 40
+    @State private var historyLimit = JobsView.historyInitialPage
+    static let historyInitialPage = 15
+    static let historyPage = 25
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var visibleJobs: [ManagedJob] {
@@ -73,14 +75,19 @@ struct JobsView: View {
     }
 
     var body: some View {
+        let projectsByID = Dictionary(uniqueKeysWithValues: model.state.projects.map { ($0.id, $0) })
+        let effectiveSelection = selection.flatMap { visibleIDs.contains($0) ? $0 : nil } ?? visibleIDs.first
+        let selectedJob = model.jobLedger.jobs.first { $0.id.uuidString == effectiveSelection }
+        let runIndex = RoutineRunIndex(runs: model.jobLedger.runs, selectedJobID: selectedJob?.id)
+
         VStack(spacing: 0) {
             topBar
             DeskPalette.border.frame(height: 1)
             HSplitView {
-                sidebar
+                sidebar(effectiveSelection: effectiveSelection, projectsByID: projectsByID, runIndex: runIndex)
                     .background(DeskPalette.sidebar)
                     .frame(minWidth: 230, idealWidth: 270, maxWidth: 340)
-                detailArea
+                detailArea(selectedJob: selectedJob, effectiveSelection: effectiveSelection, projectsByID: projectsByID, runIndex: runIndex)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
@@ -186,7 +193,7 @@ struct JobsView: View {
 
     // MARK: Sidebar
 
-    private var sidebar: some View {
+    private func sidebar(effectiveSelection: String?, projectsByID: [UUID: Project], runIndex: RoutineRunIndex) -> some View {
         VStack(spacing: 0) {
             VStack(spacing: .ui(8)) {
                 DeskSearchField(
@@ -197,7 +204,7 @@ struct JobsView: View {
                 if showingSources {
                     HStack(spacing: .ui(6)) {
                         Button {
-                            withAnimation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0)) {
+                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
                                 showingSources = false
                             }
                         } label: {
@@ -209,7 +216,6 @@ struct JobsView: View {
                             .font(.ui(.caption).weight(.medium))
                             .foregroundStyle(DeskPalette.muted)
                     }
-                    .transition(reduceMotion ? .identity : .opacity.combined(with: .move(edge: .top)))
                 } else {
                     DeskSegmentedControl(
                         title: L10n.text("Статус рутин", "Routine status"),
@@ -228,31 +234,28 @@ struct JobsView: View {
                 }
             }
             .padding(.ui(10))
-            .animation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0), value: showingSources)
 
             ScrollView {
-                VStack(alignment: .leading, spacing: .ui(8)) {
+                LazyVStack(alignment: .leading, spacing: .ui(6)) {
                     if showingSources {
                         if !filteredSources.isEmpty {
                             Text(L10n.text("Доступны для импорта", "Available to import"))
                                 .font(.ui(.caption).weight(.semibold))
                                 .foregroundStyle(DeskPalette.muted)
                                 .padding(.horizontal, .ui(8)).padding(.top, .ui(2))
-                            VStack(alignment: .leading, spacing: .ui(2)) {
-                                ForEach(filteredSources) { source in
-                                    let rowID = "source:" + source.id
-                                    RoutineSidebarRowButton(selected: selection == rowID) {
-                                        selectRow(rowID)
-                                    } content: {
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(source.name)
-                                                .font(.ui(.callout).weight(.medium))
-                                                .foregroundStyle(DeskPalette.ink)
-                                                .lineLimit(1)
-                                            Text(source.engine.title)
-                                                .font(.ui(.caption))
-                                                .foregroundStyle(DeskPalette.muted)
-                                        }
+                            ForEach(filteredSources) { source in
+                                let rowID = "source:" + source.id
+                                RoutineSidebarRowButton(rowID: rowID, selected: effectiveSelection == rowID, hover: sidebarHover) {
+                                    model.selectedScheduledJobID = rowID
+                                } content: {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(source.name)
+                                            .font(.ui(.callout).weight(.medium))
+                                            .foregroundStyle(DeskPalette.ink)
+                                            .lineLimit(1)
+                                        Text(source.engine.title)
+                                            .font(.ui(.caption))
+                                            .foregroundStyle(DeskPalette.muted)
                                     }
                                 }
                             }
@@ -263,7 +266,9 @@ struct JobsView: View {
                                 title: L10n.text("Активные (\(enabledVisibleJobs.count))", "Active (\(enabledVisibleJobs.count))"),
                                 expanded: $activeSectionExpanded
                             ) {
-                                ForEach(enabledVisibleJobs) { job in routineRowButton(job) }
+                                ForEach(enabledVisibleJobs) { job in
+                                    routineRowButton(job, selected: effectiveSelection == job.id.uuidString, projectsByID: projectsByID, runIndex: runIndex)
+                                }
                             }
                         }
                         if !pausedVisibleJobs.isEmpty {
@@ -271,21 +276,19 @@ struct JobsView: View {
                                 title: L10n.text("На паузе (\(pausedVisibleJobs.count))", "Paused (\(pausedVisibleJobs.count))"),
                                 expanded: $pausedSectionExpanded
                             ) {
-                                ForEach(pausedVisibleJobs) { job in routineRowButton(job) }
+                                ForEach(pausedVisibleJobs) { job in
+                                    routineRowButton(job, selected: effectiveSelection == job.id.uuidString, projectsByID: projectsByID, runIndex: runIndex)
+                                }
                             }
                         }
                     } else {
-                        VStack(alignment: .leading, spacing: .ui(2)) {
-                            ForEach(visibleJobs) { job in routineRowButton(job) }
+                        ForEach(visibleJobs) { job in
+                            routineRowButton(job, selected: effectiveSelection == job.id.uuidString, projectsByID: projectsByID, runIndex: runIndex)
                         }
                     }
                 }
                 .padding(.horizontal, .ui(8)).padding(.vertical, .ui(6))
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .animation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0), value: statusFilter)
-                .animation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0), value: showingSources)
-                .animation(reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0), value: projectFilter)
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: search)
             }
             .overlay {
                 if visibleIDs.isEmpty {
@@ -294,43 +297,17 @@ struct JobsView: View {
                         .foregroundStyle(DeskPalette.muted)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, .ui(16))
-                        .transition(reduceMotion ? .identity : .opacity)
                 }
             }
         }
     }
 
-    private func selectRow(_ id: String) {
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
-            model.selectedScheduledJobID = id
-        }
-    }
-
-    private func routineRowButton(_ job: ManagedJob) -> some View {
-        let active = activeRun(for: job)
-        let blocker = runBlocker(job, active: active != nil)
-        let manualOnly = job.schedule.rule.isEmpty && job.schedule.once == nil
-        return RoutineSidebarRowButton(selected: selection == job.id.uuidString) {
-            selectRow(job.id.uuidString)
+    private func routineRowButton(_ job: ManagedJob, selected: Bool, projectsByID: [UUID: Project], runIndex: RoutineRunIndex) -> some View {
+        let rowID = job.id.uuidString
+        return RoutineSidebarRowButton(rowID: rowID, selected: selected, hover: sidebarHover) {
+            model.selectedScheduledJobID = rowID
         } content: {
-            sidebarRow(job)
-        }
-        .contextMenu {
-            Button(L10n.text("Запустить сейчас", "Run now")) {
-                Task { await model.launchJob(job.id) }
-            }
-            .disabled(blocker != nil)
-            if !manualOnly {
-                Button(job.enabled ? L10n.text("Поставить на паузу", "Pause") : L10n.text("Включить", "Enable")) {
-                    Task { await model.toggleJob(job) }
-                }
-                .disabled(active != nil || !model.schedulerReady)
-            }
-            Button(L10n.text("Изменить", "Edit")) { editing = job }
-                .disabled(active != nil || !model.schedulerReady)
-            Divider()
-            Button(L10n.text("Удалить рутину", "Delete routine"), role: .destructive) { deleting = job }
-                .disabled(active != nil || !model.schedulerReady)
+            sidebarRow(job, projectsByID: projectsByID, runIndex: runIndex)
         }
     }
 
@@ -344,18 +321,6 @@ struct JobsView: View {
         }
     }
 
-    private func latestRun(for job: ManagedJob) -> JobRun? {
-        model.jobLedger.runs.filter { $0.jobID == job.id }.max { $0.started < $1.started }
-    }
-
-    private func activeRun(for job: ManagedJob) -> JobRun? {
-        model.jobLedger.runs.first { $0.jobID == job.id && $0.status.active }
-    }
-
-    private func waitingRun(for job: ManagedJob) -> JobRun? {
-        model.jobLedger.runs.first { $0.jobID == job.id && $0.status == .waitingForQuota }
-    }
-
     private func statusDotColor(for job: ManagedJob, active: JobRun?, waiting: JobRun?, latest: JobRun?) -> Color {
         if active != nil { return DeskPalette.accent }
         if waiting != nil { return DeskPalette.attention }
@@ -364,11 +329,11 @@ struct JobsView: View {
         return job.enabled ? DeskPalette.positive : DeskPalette.muted.opacity(0.45)
     }
 
-    private func sidebarRow(_ job: ManagedJob) -> some View {
-        let active = activeRun(for: job)
-        let waiting = waitingRun(for: job)
-        let latest = latestRun(for: job)
-        let projectName = model.state.projects.first { $0.id == job.projectID }?.name
+    private func sidebarRow(_ job: ManagedJob, projectsByID: [UUID: Project], runIndex: RoutineRunIndex) -> some View {
+        let active = runIndex.activeByJob[job.id]
+        let waiting = runIndex.waitingByJob[job.id]
+        let latest = runIndex.latestByJob[job.id]
+        let projectName = job.projectID.flatMap { projectsByID[$0]?.name }
         let subtitleParts = [shortSchedule(job), projectFilter == nil ? projectName : nil].compactMap { $0 }
 
         return HStack(alignment: .center, spacing: .ui(8)) {
@@ -415,40 +380,32 @@ struct JobsView: View {
 
     // MARK: Detail area
 
-    @ViewBuilder private var detailArea: some View {
-        ZStack(alignment: .topLeading) {
-            if let job = model.jobLedger.jobs.first(where: { $0.id.uuidString == selection }) {
-                managedDetail(job)
-                    .id(job.id)
-                    .transition(reduceMotion ? .identity : .opacity)
-            } else if let source = model.jobs.first(where: { "source:" + $0.id == selection }) {
-                VStack(alignment: .leading, spacing: 0) {
-                    HStack(spacing: .ui(12)) {
-                        Text(L10n.text("Импорт создаёт отдельную рутину. Исходное расписание останется без изменений.",
-                                       "Import creates a separate routine. The original schedule stays unchanged."))
-                            .font(.ui(.caption)).foregroundStyle(.secondary)
-                        Spacer()
-                        Button(L10n.text("Импортировать…", "Import…")) { editing = model.importedJob(source) }
-                            .buttonStyle(DeskButtonStyle(kind: .primary, compact: true))
-                            .disabled(!model.schedulerReady || source.prompt.isEmpty)
-                    }
-                    .padding(.ui(16))
-                    DeskPalette.border.frame(height: 1)
-                    JobDetail(job: source)
+    @ViewBuilder private func detailArea(selectedJob: ManagedJob?, effectiveSelection: String?, projectsByID: [UUID: Project], runIndex: RoutineRunIndex) -> some View {
+        if let job = selectedJob {
+            managedDetail(job, projectsByID: projectsByID, runIndex: runIndex)
+        } else if let source = model.jobs.first(where: { "source:" + $0.id == effectiveSelection }) {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: .ui(12)) {
+                    Text(L10n.text("Импорт создаёт отдельную рутину. Исходное расписание останется без изменений.",
+                                   "Import creates a separate routine. The original schedule stays unchanged."))
+                        .font(.ui(.caption)).foregroundStyle(.secondary)
+                    Spacer()
+                    Button(L10n.text("Импортировать…", "Import…")) { editing = model.importedJob(source) }
+                        .buttonStyle(DeskButtonStyle(kind: .primary, compact: true))
+                        .disabled(!model.schedulerReady || source.prompt.isEmpty)
                 }
-                .id("source:" + source.id)
-                .transition(reduceMotion ? .identity : .opacity)
-            } else {
-                EmptyState(
-                    icon: "repeat",
-                    title: L10n.text("Рутины", "Routines"),
-                    text: L10n.text("Создай рутину, чтобы агент выполнял повторяющуюся работу по расписанию или по кнопке.",
-                                    "Create a routine so an agent runs repeatable work on a schedule or on demand.")
-                )
-                .transition(reduceMotion ? .identity : .opacity)
+                .padding(.ui(16))
+                DeskPalette.border.frame(height: 1)
+                JobDetail(job: source)
             }
+        } else {
+            EmptyState(
+                icon: "repeat",
+                title: L10n.text("Рутины", "Routines"),
+                text: L10n.text("Создай рутину, чтобы агент выполнял повторяющуюся работу по расписанию или по кнопке.",
+                                "Create a routine so an agent runs repeatable work on a schedule or on demand.")
+            )
         }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: selection)
     }
 
     private func shortSchedule(_ job: ManagedJob) -> String {
@@ -458,36 +415,43 @@ struct JobsView: View {
     }
 
     private func jobDate(_ date: Date, zone: String) -> String {
-        let formatter = DateFormatter(); formatter.locale = L10n.locale
-        formatter.dateStyle = .medium; formatter.timeStyle = .short; formatter.timeZone = TimeZone(identifier: zone)
-        return formatter.string(from: date)
+        RoutineDateCache.format(date, zone: zone)
     }
 
     /// Why "Run now" is unavailable, or nil when the task can start.
-    private func runBlocker(_ job: ManagedJob, active: Bool) -> String? {
+    private func runBlocker(_ job: ManagedJob, active: Bool, runIndex: RoutineRunIndex) -> String? {
         if active { return L10n.text("Рутина уже выполняется", "The routine is already running") }
-        if model.jobLedger.runs.contains(where: { $0.jobID == job.id && $0.status.blocksDuplicate }) {
+        if runIndex.blockingJobIDs.contains(job.id) {
             return L10n.text("Рутина ожидает восстановления лимита. Проверь лимит или отмени ожидание.",
                              "The routine is waiting for quota. Check quota or cancel the wait.")
         }
         if !model.schedulerReady { return L10n.text("Планировщик недоступен", "The scheduler is unavailable") }
         if let issue = model.routineIssue(job) { return issue }
-        if model.jobLedger.runs.filter({ $0.status.active }).count >= 3 {
+        if runIndex.activeCount >= 3 {
             return L10n.text("Уже выполняются три задания. Дождись, пока одно закончится.", "Three tasks are already running. Wait for one to finish.")
         }
         return nil
     }
 
-    private func managedDetail(_ job: ManagedJob) -> some View {
-        let active = activeRun(for: job)
-        let project = model.state.projects.first { $0.id == job.projectID }
-        let jobRuns = model.jobLedger.runs.filter { $0.jobID == job.id }.sorted { $0.started > $1.started }
+    private func managedDetail(_ job: ManagedJob, projectsByID: [UUID: Project], runIndex: RoutineRunIndex) -> some View {
+        let active = runIndex.activeByJob[job.id]
+        let waiting = runIndex.waitingByJob[job.id]
+        let project = job.projectID.flatMap { projectsByID[$0] }
+        let jobRuns = runIndex.selectedRuns
         let entries = RunHistoryEntry.group(jobRuns)
+        let visibleEntries = Array(entries.prefix(historyLimit))
+        let neededThreadIDs = Set(visibleEntries.compactMap { entry -> String? in
+            if case .run(let run) = entry { return run.threadID }
+            return nil
+        })
+        let chatsByID: [String: Chat] = neededThreadIDs.isEmpty ? [:] : model.state.chats.reduce(into: [:]) { result, chat in
+            if neededThreadIDs.contains(chat.id) { result[chat.id] = chat }
+        }
         let isLongPrompt = job.prompt.count > 260 || job.prompt.components(separatedBy: .newlines).count > 5
 
         return ScrollView {
             VStack(alignment: .leading, spacing: .ui(16)) {
-                detailHeader(job, active: active)
+                detailHeader(job, active: active, waiting: waiting, runIndex: runIndex)
 
                 if let issue = model.routineIssue(job) {
                     RoutineNotice(icon: "exclamationmark.triangle", text: issue)
@@ -514,7 +478,7 @@ struct JobsView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if isLongPrompt {
                         Button(promptExpanded ? L10n.text("Свернуть", "Show less") : L10n.text("Показать полностью", "Show all")) {
-                            withAnimation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0)) {
+                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
                                 promptExpanded.toggle()
                             }
                         }
@@ -540,10 +504,10 @@ struct JobsView: View {
                         RoutineNotice(icon: "clock", text: L10n.text("Запусков пока нет. Нажми «Запустить», чтобы проверить работу сразу.", "No runs yet. Click Run now to test it right away."))
                     } else {
                         LazyVStack(alignment: .leading, spacing: .ui(10)) {
-                            ForEach(entries.prefix(historyLimit)) { entry in
+                            ForEach(visibleEntries) { entry in
                                 switch entry {
                                 case .skipped(let runs): skippedSummary(runs, zone: job.schedule.timeZone)
-                                case .run(let run): runCard(run, job: job)
+                                case .run(let run): runCard(run, job: job, chat: run.threadID.flatMap { chatsByID[$0] })
                                 }
                             }
                             if entries.count > historyLimit {
@@ -561,38 +525,28 @@ struct JobsView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .onChange(of: job.id) { _, _ in
-            historyLimit = Self.historyPage
+            historyLimit = Self.historyInitialPage
             promptExpanded = false
         }
     }
 
-    private func detailHeader(_ job: ManagedJob, active: JobRun?) -> some View {
-        let blocker = runBlocker(job, active: active != nil)
+    private func detailHeader(_ job: ManagedJob, active: JobRun?, waiting: JobRun?, runIndex: RoutineRunIndex) -> some View {
+        let blocker = runBlocker(job, active: active != nil, runIndex: runIndex)
         let manualOnly = job.schedule.rule.isEmpty && job.schedule.once == nil
-        return ViewThatFits(in: .horizontal) {
-            HStack(alignment: .center, spacing: .ui(10)) {
-                detailTitle(job, active: active)
-                Spacer(minLength: .ui(12))
-                detailActionBar(job, active: active, blocker: blocker, manualOnly: manualOnly)
+        return HStack(alignment: .center, spacing: .ui(10)) {
+            HStack(spacing: .ui(8)) {
+                Text(job.name)
+                    .font(.ui(.title2).weight(.semibold))
+                    .foregroundStyle(DeskPalette.ink)
+                    .lineLimit(2)
+                if active != nil {
+                    statusPill(L10n.text("Выполняется", "Running"), tint: DeskPalette.accentDeep, fill: DeskPalette.accentWash)
+                } else if waiting != nil {
+                    statusPill(L10n.text("Ждёт лимит", "Waiting for quota"), tint: DeskPalette.attentionInk, fill: DeskPalette.attentionWash)
+                }
             }
-            VStack(alignment: .leading, spacing: .ui(10)) {
-                detailTitle(job, active: active)
-                detailActionBar(job, active: active, blocker: blocker, manualOnly: manualOnly)
-            }
-        }
-    }
-
-    private func detailTitle(_ job: ManagedJob, active: JobRun?) -> some View {
-        HStack(spacing: .ui(8)) {
-            Text(job.name)
-                .font(.ui(.title2).weight(.semibold))
-                .foregroundStyle(DeskPalette.ink)
-                .lineLimit(2)
-            if active != nil {
-                statusPill(L10n.text("Выполняется", "Running"), tint: DeskPalette.accentDeep, fill: DeskPalette.accentWash)
-            } else if waitingRun(for: job) != nil {
-                statusPill(L10n.text("Ждёт лимит", "Waiting for quota"), tint: DeskPalette.attentionInk, fill: DeskPalette.attentionWash)
-            }
+            Spacer(minLength: .ui(12))
+            detailActionBar(job, active: active, blocker: blocker, manualOnly: manualOnly)
         }
     }
 
@@ -649,15 +603,7 @@ struct JobsView: View {
         let modelDetail = [job.model, job.effort].filter { !$0.isEmpty }.joined(separator: " · ")
         let flags = summaryFlags(job, project: project)
         return DeskSettingsCard {
-            LazyVGrid(
-                columns: [
-                    GridItem(.flexible(minimum: 150), alignment: .topLeading),
-                    GridItem(.flexible(minimum: 130), alignment: .topLeading),
-                    GridItem(.flexible(minimum: 120), alignment: .topLeading)
-                ],
-                alignment: .leading,
-                spacing: .ui(12)
-            ) {
+            HStack(alignment: .top, spacing: .ui(20)) {
                 metaColumn(
                     label: L10n.text("Расписание", "Schedule"),
                     value: shortSchedule(job),
@@ -665,17 +611,20 @@ struct JobsView: View {
                         ? job.nextRun.map { L10n.text("Следующий: ", "Next: ") + jobDate($0, zone: job.schedule.timeZone) }
                         : (job.schedule.rule.isEmpty && job.schedule.once == nil ? nil : L10n.text("На паузе", "Paused"))
                 )
+                .frame(maxWidth: .infinity, alignment: .leading)
                 metaColumn(
                     label: L10n.text("Проект", "Project"),
                     value: project?.name ?? L10n.text("Недоступен", "Unavailable"),
                     detail: nil,
                     help: project?.path
                 )
+                .frame(maxWidth: .infinity, alignment: .leading)
                 metaColumn(
                     label: L10n.text("Агент", "Agent"),
                     value: job.engine.title,
                     detail: modelDetail.isEmpty ? nil : modelDetail
                 )
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             if !flags.isEmpty {
                 DeskPalette.border.frame(height: 1)
@@ -796,7 +745,7 @@ struct JobsView: View {
         }
     }
 
-    private func runCard(_ run: JobRun, job: ManagedJob) -> some View {
+    private func runCard(_ run: JobRun, job: ManagedJob, chat: Chat?) -> some View {
         let style = runBadgeStyle(run.status)
         let elapsed = run.finished.map { ChatJob.duration(max(0, $0.timeIntervalSince(run.started))) }
         return DeskSettingsCard {
@@ -816,7 +765,7 @@ struct JobsView: View {
                     Button(L10n.text("Остановить", "Stop")) { Task { await model.stopJob(run) } }
                         .buttonStyle(DeskButtonStyle(compact: true))
                 }
-                if let id = run.threadID, let chat = model.state.chats.first(where: { $0.id == id }) {
+                if let chat {
                     Button(L10n.text("Открыть чат", "Open chat")) { Task { await model.openChat(chat) } }
                         .buttonStyle(DeskButtonStyle(compact: true))
                 }
@@ -855,32 +804,82 @@ struct JobsView: View {
     }
 }
 
+/// Single-pass O(runs) index built once per render instead of scanning `jobLedger.runs` per sidebar row.
+private struct RoutineRunIndex {
+    var activeByJob: [UUID: JobRun] = [:]
+    var waitingByJob: [UUID: JobRun] = [:]
+    var latestByJob: [UUID: JobRun] = [:]
+    var blockingJobIDs: Set<UUID> = []
+    var activeCount = 0
+    var selectedRuns: [JobRun] = []
+
+    init(runs: [JobRun], selectedJobID: UUID?) {
+        for run in runs {
+            if run.status.active {
+                activeCount += 1
+                if activeByJob[run.jobID] == nil { activeByJob[run.jobID] = run }
+            }
+            if run.status == .waitingForQuota, waitingByJob[run.jobID] == nil {
+                waitingByJob[run.jobID] = run
+            }
+            if run.status.blocksDuplicate {
+                blockingJobIDs.insert(run.jobID)
+            }
+            if let existing = latestByJob[run.jobID] {
+                if run.started > existing.started { latestByJob[run.jobID] = run }
+            } else {
+                latestByJob[run.jobID] = run
+            }
+            if let selectedJobID, run.jobID == selectedJobID {
+                selectedRuns.append(run)
+            }
+        }
+        if selectedRuns.count > 1 {
+            selectedRuns.sort { $0.started > $1.started }
+        }
+    }
+}
+
+/// Caches `DateFormatter` instances per locale + time zone so scrolling and switching routines allocate zero formatters.
+@MainActor private enum RoutineDateCache {
+    private static var formatters: [String: DateFormatter] = [:]
+
+    static func format(_ date: Date, zone: String) -> String {
+        let locale = L10n.locale
+        let key = locale.identifier + "|" + zone
+        let formatter: DateFormatter
+        if let cached = formatters[key] {
+            formatter = cached
+        } else {
+            let created = DateFormatter()
+            created.locale = locale
+            created.dateStyle = .medium
+            created.timeStyle = .short
+            created.timeZone = TimeZone(identifier: zone)
+            formatters[key] = created
+            formatter = created
+        }
+        return formatter.string(from: date)
+    }
+}
+
 private struct RoutineSidebarRowButton<Content: View>: View {
+    let rowID: String
     let selected: Bool
+    let hover: SidebarHover
     let action: () -> Void
     @ViewBuilder let content: Content
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var hovering = false
 
     var body: some View {
         Button(action: action) {
             content
-                .padding(.horizontal, .ui(9)).padding(.vertical, .ui(5))
+                .padding(.horizontal, .ui(9)).padding(.vertical, .ui(6))
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    selected ? DeskPalette.selection : hovering ? DeskPalette.rowHover : .clear,
-                    in: RoundedRectangle(cornerRadius: .ui(8), style: .continuous)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: .ui(8), style: .continuous)
-                        .strokeBorder(selected ? DeskPalette.border : .clear, lineWidth: 1)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: .ui(8), style: .continuous))
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovering)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: selected)
+                .background(SidebarRowBackground(hover: hover, rowID: rowID, base: .clear, elevated: selected))
+                .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .buttonStyle(.plain)
-        .onHover { hovering = $0 }
+        .onHover { hover.set(rowID, inside: $0) }
         .pointingHandCursor()
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -891,12 +890,11 @@ private struct RoutineSidebarSection<Content: View>: View {
     @Binding var expanded: Bool
     @ViewBuilder let content: Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var hovering = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: .ui(3)) {
             Button {
-                withAnimation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0)) {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
                     expanded.toggle()
                 }
             } label: {
@@ -905,19 +903,15 @@ private struct RoutineSidebarSection<Content: View>: View {
                         .font(.ui(size: 9.5, weight: .semibold))
                         .foregroundStyle(DeskPalette.muted)
                         .rotationEffect(.degrees(expanded ? 90 : 0))
-                        .animation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0), value: expanded)
                     Text(title)
                         .font(.ui(.caption).weight(.semibold))
-                        .foregroundStyle(hovering ? DeskPalette.ink : DeskPalette.muted)
+                        .foregroundStyle(DeskPalette.muted)
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal, .ui(8)).padding(.vertical, .ui(4))
-                .background(hovering ? DeskPalette.rowHover : .clear, in: RoundedRectangle(cornerRadius: .ui(6), style: .continuous))
-                .contentShape(RoundedRectangle(cornerRadius: .ui(6), style: .continuous))
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovering)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .onHover { hovering = $0 }
             .pointingHandCursor()
             .accessibilityValue(expanded ? L10n.text("Развёрнуто", "Expanded") : L10n.text("Свёрнуто", "Collapsed"))
 
@@ -925,10 +919,9 @@ private struct RoutineSidebarSection<Content: View>: View {
                 VStack(alignment: .leading, spacing: .ui(2)) {
                     content
                 }
-                .transition(reduceMotion ? .identity : .opacity.combined(with: .move(edge: .top)))
+                .transition(reduceMotion ? .identity : .opacity)
             }
         }
-        .clipped()
     }
 }
 
@@ -942,16 +935,17 @@ private struct RoutineMetaBadge: Identifiable {
 private struct FlowMetaBadges: View {
     let items: [RoutineMetaBadge]
     var body: some View {
-        // Horizontal wrap via flexible adaptive grid keeps badges aligned and theme-safe.
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: .ui(6), alignment: .leading)], alignment: .leading, spacing: .ui(6)) {
-            ForEach(items) { item in
-                HStack(spacing: .ui(5)) {
-                    Image(systemName: item.icon).font(.ui(.caption2)).foregroundStyle(DeskPalette.muted)
-                    Text(item.text).font(.ui(.caption)).foregroundStyle(DeskPalette.inkSoft).lineLimit(1)
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: .ui(6)) {
+                ForEach(items) { item in
+                    HStack(spacing: .ui(5)) {
+                        Image(systemName: item.icon).font(.ui(.caption2)).foregroundStyle(DeskPalette.muted)
+                        Text(item.text).font(.ui(.caption)).foregroundStyle(DeskPalette.inkSoft).lineLimit(1)
+                    }
+                    .padding(.horizontal, .ui(8)).padding(.vertical, .ui(4))
+                    .background(DeskPalette.subtle, in: Capsule())
+                    .help(item.help)
                 }
-                .padding(.horizontal, .ui(8)).padding(.vertical, .ui(4))
-                .background(DeskPalette.subtle, in: Capsule())
-                .help(item.help)
             }
         }
     }

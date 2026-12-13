@@ -36,7 +36,7 @@ private struct PointerDisclosureBody: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0)) {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
                     configuration.isExpanded.toggle()
                 }
             } label: {
@@ -45,7 +45,6 @@ private struct PointerDisclosureBody: View {
                         .font(.ui(.caption).weight(.medium))
                         .foregroundStyle(DeskPalette.muted)
                         .rotationEffect(.degrees(configuration.isExpanded ? 90 : 0))
-                        .animation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0), value: configuration.isExpanded)
                     configuration.label
                     Spacer(minLength: 0)
                 }
@@ -58,10 +57,9 @@ private struct PointerDisclosureBody: View {
                 : L10n.text("Свёрнуто", "Collapsed"))
             if configuration.isExpanded {
                 configuration.content
-                    .transition(reduceMotion ? .identity : .opacity.combined(with: .move(edge: .top)))
+                    .transition(reduceMotion ? .identity : .opacity)
             }
         }
-        .clipped()
     }
 }
 
