@@ -92,6 +92,15 @@ import Testing
     try Data("malformed = [".utf8).write(to: file)
     #expect(ScheduledJobs.read(directory: root).first?.issue != nil)
     #expect(ScheduledJobs.readableSchedule("FREQ=HOURLY;BYMINUTE=30") == "FREQ=HOURLY;BYMINUTE=30")
+    #expect(ScheduledJobs.readableSchedule("FREQ=HOURLY;INTERVAL=1") == L10n.text("Каждый час", "Every hour"))
+    #expect(ScheduledJobs.readableSchedule("FREQ=MINUTELY;INTERVAL=15") == L10n.text("Каждые 15 мин.", "Every 15 min"))
+    #expect(ScheduledJobs.readableSchedule("FREQ=DAILY;BYHOUR=9;BYMINUTE=0") == L10n.text("Ежедневно в 09:00", "Daily at 09:00"))
+    #expect(ScheduledJobs.readableSchedule("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9;BYMINUTE=30") == L10n.text("По будням в 09:30", "Weekdays at 09:30"))
+    #expect(ScheduledJobs.readableSchedule("FREQ=WEEKLY;BYDAY=SA,SU;BYHOUR=10;BYMINUTE=0") == L10n.text("По выходным в 10:00", "Weekends at 10:00"))
+    #expect(ScheduledJobs.readableSchedule("FREQ=WEEKLY;BYDAY=MO,WE,FR;BYHOUR=8;BYMINUTE=15") == L10n.text("Пн, Ср, Пт в 08:15", "Mon, Wed, Fri at 08:15"))
+    #expect(ScheduledJobs.readableSchedule("FREQ=DAILY;BYHOUR=9,18;BYMINUTE=0") == L10n.text("Ежедневно в 09:00, 18:00", "Daily at 09:00, 18:00"))
+    #expect(ScheduledJobs.readableSchedule("FREQ=WEEKLY;BYHOUR=9;BYMINUTE=0") == "FREQ=WEEKLY;BYHOUR=9;BYMINUTE=0")
+    #expect(ScheduledJobs.readableSchedule("FREQ=DAILY;INTERVAL=2;BYHOUR=9;BYMINUTE=0") == "FREQ=DAILY;INTERVAL=2;BYHOUR=9;BYMINUTE=0")
 }
 
 @Test func compactionAppearsInTranscript() throws {

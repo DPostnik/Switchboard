@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Simplified the Routines screen and editor (`JobsView`, `JobEditor`, `ScheduledJobs.readableSchedule`): replaced raw RRULE strings with human-readable daily/weekday/custom-day schedules, added an All / Active / Paused segmented filter with grouped sidebar sections and status indicators, tucked Template Library and Old Schedules behind a top-bar overflow menu, unified the routine detail view into a compact summary strip, collapsible instructions, and immediately visible run history with inline enable/pause toggle and run durations, and reorganized the routine editor so Name, Instructions, Project/Agent, and Schedule (including clickable weekday pills) stay upfront while model, role, time zone, RRULE, pre-run check, browser sign-in recovery, template, and route live under a collapsed Advanced section.
+
 - Added per-routine auto-archive opt-out (`ManagedJob.keepChatsActive`) and automatic protection for chats with unresolved important messages (`attention.open`, including `BLOCKER:` replies and run problems) or open PR alerts (`pullRequests.openAlerts`): each scheduled task can now be configured in the job editor to keep future run chats active during hourly auto-archiving (shown with a lock icon in the routines list and settings card), while chats with open attention items are always skipped by auto-archiving until resolved.
 
 - Added the response completion date and time (`L10n.date`) on the bottom footer row of assistant messages beside the hover copy icon (`NativeTranscript`, `HoverTextAttachmentCell`), appearing on hover over the message while keeping the `Worked for … ›` timing toggle at the top of the turn.

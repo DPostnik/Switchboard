@@ -78,11 +78,59 @@ public enum ScheduledJobs {
             let pair = part.split(separator: "=", maxSplits: 1)
             if pair.count == 2 { result[String(pair[0])] = String(pair[1]) }
         }
-        let interval = fields["INTERVAL"] ?? "1"
+        let intervalText = fields["INTERVAL"] ?? "1"
         switch fields["FREQ"] {
-        case "HOURLY" where Set(fields.keys).isSubset(of: ["FREQ", "INTERVAL"]): return L10n.text("Каждые \(interval) ч.", "Every \(interval) hr")
-        case "MINUTELY" where Set(fields.keys).isSubset(of: ["FREQ", "INTERVAL"]): return L10n.text("Каждые \(interval) мин.", "Every \(interval) min")
-        default: return rule.isEmpty ? L10n.text("Расписание недоступно", "Schedule unavailable") : rule
+        case "HOURLY" where Set(fields.keys).isSubset(of: ["FREQ", "INTERVAL"]):
+            guard let interval = Int(intervalText), interval > 0 else { return rule }
+            return interval == 1
+                ? L10n.text("Каждый час", "Every hour")
+                : L10n.text("Каждые \(interval) ч.", "Every \(interval) hr")
+        case "MINUTELY" where Set(fields.keys).isSubset(of: ["FREQ", "INTERVAL"]):
+            guard let interval = Int(intervalText), interval > 0 else { return rule }
+            return interval == 1
+                ? L10n.text("Каждую минуту", "Every minute")
+                : L10n.text("Каждые \(interval) мин.", "Every \(interval) min")
+        case "DAILY", "WEEKLY":
+            guard intervalText == "1",
+                  Set(fields.keys).isSubset(of: ["FREQ", "INTERVAL", "BYHOUR", "BYMINUTE", "BYSECOND", "BYDAY"]),
+                  fields["BYSECOND"] == nil || fields["BYSECOND"] == "0",
+                  let hours = parseNumbers(fields["BYHOUR"], range: 0...23),
+                  let minutes = parseNumbers(fields["BYMINUTE"], range: 0...59)
+            else { return rule }
+            let times = hours.flatMap { h in minutes.map { m in String(format: "%02d:%02d", h, m) } }
+            guard !times.isEmpty, times.count <= 4 else { return rule }
+            let timeText = times.joined(separator: ", ")
+            let orderedDays: [(code: String, ru: String, en: String)] = [
+                ("MO", "Пн", "Mon"), ("TU", "Вт", "Tue"), ("WE", "Ср", "Wed"),
+                ("TH", "Чт", "Thu"), ("FR", "Пт", "Fri"), ("SA", "Сб", "Sat"), ("SU", "Вс", "Sun")
+            ]
+            let validCodes = Set(orderedDays.map(\.code))
+            let rawDays = fields["BYDAY"]?.split(separator: ",", omittingEmptySubsequences: false).map(String.init) ?? []
+            guard rawDays.allSatisfy(validCodes.contains),
+                  fields["FREQ"] != "WEEKLY" || !rawDays.isEmpty
+            else { return rule }
+            let daySet = Set(rawDays)
+            if daySet.isEmpty || daySet.count == 7 {
+                return L10n.text("Ежедневно в \(timeText)", "Daily at \(timeText)")
+            }
+            if daySet == ["MO", "TU", "WE", "TH", "FR"] {
+                return L10n.text("По будням в \(timeText)", "Weekdays at \(timeText)")
+            }
+            if daySet == ["SA", "SU"] {
+                return L10n.text("По выходным в \(timeText)", "Weekends at \(timeText)")
+            }
+            let dayLabels = orderedDays.filter { daySet.contains($0.code) }.map { L10n.text($0.ru, $0.en) }.joined(separator: ", ")
+            return L10n.text("\(dayLabels) в \(timeText)", "\(dayLabels) at \(timeText)")
+        default:
+            return rule.isEmpty ? L10n.text("Расписание недоступно", "Schedule unavailable") : rule
         }
+    }
+
+    private static func parseNumbers(_ raw: String?, range: ClosedRange<Int>) -> [Int]? {
+        guard let raw, !raw.isEmpty else { return nil }
+        let parts = raw.split(separator: ",", omittingEmptySubsequences: false)
+        let values = parts.compactMap { Int($0) }
+        guard !values.isEmpty, values.count == parts.count, values.allSatisfy(range.contains) else { return nil }
+        return Array(Set(values)).sorted()
     }
 }
