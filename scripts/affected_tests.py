@@ -34,6 +34,8 @@ PATH_TESTS = {
     'Sources/ContextDesk/AgentIntegrationFactory.swift': ['AgentRegistryTests'],
 }
 COMMON = {'body', 'init', 'main', 'description', 'hash', 'encode', 'decode', 'value', 'state', 'title', 'text', 'name', 'path', 'items', 'error', 'result', 'update', 'start', 'stop', 'reset', 'load', 'save', 'Self'}
+WORD_TOKEN = re.compile(r'\w+')
+MEMBER_TOKEN = re.compile(r'\.(\w+)|(?<![\w.])(\w+)\(')
 
 
 def git(*args):
@@ -51,11 +53,27 @@ def changed_files(base, paths=None):
 
 def changed_lines(base, path):
     """New-file line numbers touched by the diff; deletions map to their position."""
-    lines = set()
-    for match in re.finditer(r'^@@ -\S+ \+(\d+)(?:,(\d+))? @@', git('diff', '-U0', base, '--', path), re.M):
-        start, count = int(match[1]), int(match[2] or 1)
-        lines.update(range(start, start + max(count, 1)))
-    return lines
+    return changed_lines_map(base, [path]).get(path, set())
+
+
+def changed_lines_map(base, paths):
+    """Batched new-file line numbers touched by the diff across tracked files."""
+    if not paths:
+        return {}
+    result = {path: set() for path in paths}
+    current = None
+    diff = git('-c', 'core.quotePath=false', 'diff', '-U0', '--no-renames', '--no-ext-diff', base, '--', *paths)
+    for line in diff.splitlines():
+        if line.startswith('+++ b/'):
+            current = line[6:]
+        elif line.startswith('+++ '):
+            current = None
+        elif current in result and line.startswith('@@ '):
+            match = re.match(r'^@@ -\S+ \+(\d+)(?:,(\d+))? @@', line)
+            if match:
+                start, count = int(match[1]), int(match[2] or 1)
+                result[current].update(range(start, start + max(count, 1)))
+    return result
 
 
 def declarations(lines):
@@ -104,6 +122,8 @@ def select(base='HEAD', paths=None):
     selected = {Path(f).stem for f in files if f.startswith(str(TESTS) + '/') and f.endswith('.swift') and Path(f).exists()}
     names = set()
     tracked = set(git('ls-files').split())
+    tracked_swift = [f for f in files if Path(f).is_file() and f.startswith('Sources/') and f.endswith('.swift') and f in tracked]
+    diffs = changed_lines_map(base, tracked_swift)
     for f in files:
         for prefix, stems in PATH_TESTS.items():
             if f == prefix or (prefix.endswith('/') and f.startswith(prefix)):
@@ -111,7 +131,7 @@ def select(base='HEAD', paths=None):
         if not Path(f).is_file():
             continue
         if f.startswith('Sources/') and f.endswith('.swift'):
-            names |= touched_names(f, changed_lines(base, f) if f in tracked else None)
+            names |= touched_names(f, diffs[f] if f in diffs else None)
             stem = Path(f).stem + 'Tests'
             if (TESTS / (stem + '.swift')).exists():
                 selected.add(stem)
@@ -119,18 +139,38 @@ def select(base='HEAD', paths=None):
             # Resources (skills, browser runtime, plugins) are referenced by file name.
             names.add(Path(f).name)
     names = {n for n in names if len(n) >= 4 and n not in COMMON}
-    sources = {test.stem: test.read_text(errors='replace') for test in test_files}
-    for name in names:
-        if name[0].islower() and '.' not in name:
-            # Members are referenced as `.name` or called as `name(`.
-            pattern = re.compile(r'\.' + re.escape(name) + r'(?!\w)|(?<![\w.])' + re.escape(name) + r'\(')
-        else:
-            pattern = re.compile(r'(?<!\w)' + re.escape(name) + r'(?!\w)')
-        hits = {stem for stem, text in sources.items() if pattern.search(text)}
-        # A lowercase member found in most files is a generic word, not a dependency.
-        if name[0].islower() and len(hits) * 10 > len(test_files) * 4:
-            continue
-        selected |= hits
+    if names:
+        sources = {test.stem: test.read_text(errors='replace') for test in test_files}
+        word_names = {n for n in names if WORD_TOKEN.fullmatch(n)}
+        member_names = {n for n in word_names if n[0].islower()}
+        ident_names = word_names - member_names
+        member_hits = {n: set() for n in member_names}
+        ident_hits = {n: set() for n in ident_names}
+        for stem, text in sources.items():
+            if member_names:
+                for dot, call in MEMBER_TOKEN.findall(text):
+                    token = dot or call
+                    if token in member_hits:
+                        member_hits[token].add(stem)
+            if ident_names:
+                for token in set(WORD_TOKEN.findall(text)):
+                    if token in ident_hits:
+                        ident_hits[token].add(stem)
+        for name in names:
+            if name in member_hits:
+                hits = member_hits[name]
+            elif name in ident_hits:
+                hits = ident_hits[name]
+            else:
+                if name[0].islower() and '.' not in name:
+                    pattern = re.compile(r'\.' + re.escape(name) + r'(?!\w)|(?<![\w.])' + re.escape(name) + r'\(')
+                else:
+                    pattern = re.compile(r'(?<!\w)' + re.escape(name) + r'(?!\w)')
+                hits = {stem for stem, text in sources.items() if name in text and pattern.search(text)}
+            # A lowercase member found in most files is a generic word, not a dependency.
+            if name[0].islower() and len(hits) * 10 > len(test_files) * 4:
+                continue
+            selected |= hits
     if len(selected) * 10 >= len(test_files) * 7:
         return None, f'{len(selected)}/{len(test_files)} test files affected'
     return sorted(selected), f'{len(selected)}/{len(test_files)} test files affected'
