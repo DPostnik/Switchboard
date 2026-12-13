@@ -1480,19 +1480,24 @@ public struct NativeTranscript: NSViewRepresentable {
         }
         if (item.kind == "user" || item.kind == "assistant"), item.showsCopyControl, !item.text.isEmpty {
             if !result.string.hasSuffix("\n") { result.append(NSAttributedString(string: "\n")) }
-            if item.kind == "assistant", let timing = item.timing {
-                result.append(NSAttributedString(string: L10n.shortTimestamp(timing.completedAt) + "  ", attributes: [
-                    .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular),
-                    .foregroundColor: DeskPalette.ns.muted,
-                    .messageCopy: true,
-                    .toolTip: L10n.date(timing.completedAt)
-                ]))
-            }
             let feedback = copyFeedback.flatMap { $0.id == item.id && $0.block == nil ? $0.succeeded : nil }
             result.append(copyControl(feedback: feedback,
                                       description: L10n.text("Скопировать полный текст сообщения", "Copy the full message text"),
                                       hoverItemID: item.id,
                                       attributes: [.link: "contextdesk-copy:" + item.id, .messageCopy: true]))
+            if item.kind == "assistant", let timing = item.timing {
+                let stamp = L10n.date(timing.completedAt)
+                let cell = HoverTextAttachmentCell(text: "  " + stamp,
+                                                   font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular),
+                                                   color: DeskPalette.ns.muted)
+                let itemID = item.id
+                cell.isVisible = { [weak self] in self?.hoveredItemID == itemID }
+                let attachment = NSTextAttachment()
+                attachment.attachmentCell = cell
+                let timestamp = NSMutableAttributedString(attachment: attachment)
+                timestamp.addAttributes([.messageCopy: true, .toolTip: stamp], range: NSRange(location: 0, length: timestamp.length))
+                result.append(timestamp)
+            }
         }
         // Exactly one blank line between messages: rendered Markdown already ends its last paragraph.
         while result.string.hasSuffix("\n") { result.deleteCharacters(in: NSRange(location: result.length - 1, length: 1)) }
@@ -2107,6 +2112,31 @@ private final class HoverAttachmentCell: NSTextAttachmentCell {
         let size = image.size
         let rect = NSRect(x: cellFrame.midX - size.width / 2, y: cellFrame.midY - size.height / 2, width: size.width, height: size.height)
         image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+    }
+    override func draw(withFrame cellFrame: NSRect, in controlView: NSView?, characterIndex charIndex: Int, layoutManager: NSLayoutManager) {
+        draw(withFrame: cellFrame, in: controlView)
+    }
+}
+
+/// Draws a quiet label (such as a message timestamp) only while `isVisible`, without mutating text storage on hover.
+private final class HoverTextAttachmentCell: NSTextAttachmentCell {
+    let label: NSAttributedString
+    let baselineY: CGFloat
+    var isVisible: () -> Bool = { true }
+    init(text: String, font: NSFont, color: NSColor) {
+        self.label = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color])
+        self.baselineY = font.descender
+        super.init(textCell: text)
+    }
+    @available(*, unavailable) required init(coder: NSCoder) { fatalError() }
+    override func cellSize() -> NSSize {
+        let size = label.size()
+        return NSSize(width: ceil(size.width), height: ceil(size.height))
+    }
+    override func cellBaselineOffset() -> NSPoint { NSPoint(x: 0, y: baselineY) }
+    override func draw(withFrame cellFrame: NSRect, in controlView: NSView?) {
+        guard isVisible() else { return }
+        label.draw(at: cellFrame.origin)
     }
     override func draw(withFrame cellFrame: NSRect, in controlView: NSView?, characterIndex charIndex: Int, layoutManager: NSLayoutManager) {
         draw(withFrame: cellFrame, in: controlView)

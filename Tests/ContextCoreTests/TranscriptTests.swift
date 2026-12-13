@@ -666,24 +666,22 @@ private struct TranscriptOrLoading: View {
 }
 
 @Test @MainActor func timedAnswerRendersWithQuietTimingHeaderAndFullWidth() throws {
-    var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-    let sameDayNow = Date(timeIntervalSince1970: 1_765_585_000) // 2025-12-13 00:16:40 UTC
-    let sameDayDone = Date(timeIntervalSince1970: 1_765_585_100) // 2025-12-13 00:18:20 UTC
-    let priorDayDone = Date(timeIntervalSince1970: 1_765_498_700) // 2025-12-12 00:18:20 UTC
-    #expect(L10n.shortTimestamp(sameDayDone, relativeTo: sameDayNow, calendar: calendar, language: .russian)
-            == sameDayDone.formatted(Date.FormatStyle(date: .omitted, time: .shortened).locale(AppLanguage.russian.locale)))
-    #expect(L10n.shortTimestamp(sameDayDone, relativeTo: sameDayNow, calendar: calendar, language: .english)
-            == sameDayDone.formatted(Date.FormatStyle(date: .omitted, time: .shortened).locale(AppLanguage.english.locale)))
-    #expect(L10n.shortTimestamp(priorDayDone, relativeTo: sameDayNow, calendar: calendar, language: .russian)
-            == priorDayDone.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(AppLanguage.russian.locale)))
-    #expect(L10n.shortTimestamp(priorDayDone, relativeTo: sameDayNow, calendar: calendar, language: .english)
-            == priorDayDone.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(AppLanguage.english.locale)))
-
     let view = TranscriptScrollView()
     view.frame = NSRect(x: 0, y: 0, width: 760, height: 400)
     let timing = ResponseTiming(startedAt: Date(timeIntervalSince1970: 100), completedAt: Date(timeIntervalSince1970: 167))
-    let footerStamp = L10n.shortTimestamp(timing.completedAt)
+    let expectedStamp = L10n.date(timing.completedAt)
+    func footerTimestamps(in storage: NSTextStorage) -> [(range: NSRange, text: String)] {
+        var found: [(NSRange, String)] = []
+        storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+            guard let attachment = value as? NSTextAttachment,
+                  let cell = attachment.attachmentCell as? NSTextAttachmentCell,
+                  storage.attribute(NSAttributedString.Key("ContextDeskMessageCopy"), at: range.location, effectiveRange: nil) as? Bool == true,
+                  storage.attribute(.link, at: range.location, effectiveRange: nil) == nil else { return }
+            found.append((range, cell.stringValue))
+        }
+        return found
+    }
+
     view.update(items: [TranscriptItem(id: "a", kind: "assistant", text: "Готово. Ответ отделён от действий тонкой границей.\n\nDone. The answer has a clear header.", timing: timing)], conversationID: "t", followOutput: false)
     view.layoutSubtreeIfNeeded()
     #expect(view.transcript.string.contains(timing.label() + " ›"))
@@ -693,32 +691,37 @@ private struct TranscriptOrLoading: View {
     #expect(timingIndex != NSNotFound)
     #expect(storage.attribute(.link, at: timingIndex, effectiveRange: nil) as? String == "contextdesk-metrics:a")
     #expect(storage.attribute(NSAttributedString.Key("ContextDeskMetricsPill"), at: timingIndex, effectiveRange: nil) == nil)
-    // Footer row carries the completion timestamp beside the copy control, without making the timestamp a copy link.
-    let footerRange = (storage.string as NSString).range(of: footerStamp, options: .backwards)
-    #expect(footerRange.location != NSNotFound)
-    #expect(storage.attribute(NSAttributedString.Key("ContextDeskMessageCopy"), at: footerRange.location, effectiveRange: nil) as? Bool == true)
-    #expect(storage.attribute(.link, at: footerRange.location, effectiveRange: nil) == nil)
-    #expect(storage.attribute(.toolTip, at: footerRange.location, effectiveRange: nil) as? String == L10n.date(timing.completedAt))
+    // Footer row carries the hover-only date+time beside the copy control, without making the timestamp a copy link.
+    let stamps = footerTimestamps(in: storage)
+    #expect(stamps.count == 1)
+    #expect(stamps.first?.text == "  " + expectedStamp)
+    if let firstRange = stamps.first?.range {
+        #expect(storage.attribute(.toolTip, at: firstRange.location, effectiveRange: nil) as? String == expectedStamp)
+    }
     _ = view.textView(view.transcript, clickedOnLink: "contextdesk-metrics:a", at: 0)
     #expect(view.transcript.string.contains(timing.label() + " ▾"))
-    #expect(view.transcript.string.contains(L10n.date(timing.completedAt)))
+    #expect(view.transcript.string.contains(expectedStamp))
 
-    // Multi-part turn: timing header stays on the first assistant item, while the final answer carries the footer timestamp.
+    // Multi-part turn: timing header stays on the first assistant item, while the final answer carries the hover footer timestamp.
     var commentary = TranscriptItem(id: "c", kind: "assistant", text: "Проверяю файлы.", phase: "commentary")
     let tool = TranscriptItem(id: "act", kind: "activity", text: "Read\n{\"file_path\":\"a.swift\"}")
     var finalAnswer = TranscriptItem(id: "f", kind: "assistant", text: "Итоговый ответ.", phase: "final_answer", timing: timing)
     let multi = [TranscriptItem(id: "u", kind: "user", text: "Проверь"), commentary, tool, finalAnswer]
     view.update(items: multi, conversationID: "t-multi", followOutput: false)
+    let multiStorage = try #require(view.transcript.textStorage)
     let multiText = view.transcript.string
     #expect(multiText.components(separatedBy: timing.label() + " ›").count == 2)
-    #expect(multiText.contains("Итоговый ответ.\n" + footerStamp))
+    let multiStamps = footerTimestamps(in: multiStorage)
+    #expect(multiStamps.count == 1)
+    #expect(multiStamps.first?.text == "  " + expectedStamp)
 
     // Active turn: neither copy control nor footer timestamp appears before completion.
     commentary.timing = nil
     finalAnswer.timing = nil
     view.update(items: [TranscriptItem(id: "u", kind: "user", text: "Проверь"), commentary, finalAnswer],
                 conversationID: "t-active", followOutput: false, isWorking: true)
-    #expect(!view.transcript.string.contains(footerStamp))
+    let activeStorage = try #require(view.transcript.textStorage)
+    #expect(footerTimestamps(in: activeStorage).isEmpty)
     if let path = ProcessInfo.processInfo.environment["SWITCHBOARD_RENDER_PATH"] {
         view.drawsBackground = true
         view.backgroundColor = .windowBackgroundColor
@@ -766,9 +769,10 @@ private struct TranscriptOrLoading: View {
     #expect(copyLinks == ["contextdesk-copy:u", "contextdesk-copy:answer"])
     var icons = 0
     storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
-        // Code blocks carry their own copy control; count message controls only.
+        // Code blocks carry their own copy control; count message copy icons only (skip footer timestamp attachments).
         guard let attachment = value as? NSTextAttachment,
-              storage.attribute(NSAttributedString.Key("ContextDeskMessageCopy"), at: range.location, effectiveRange: nil) != nil else { return }
+              storage.attribute(NSAttributedString.Key("ContextDeskMessageCopy"), at: range.location, effectiveRange: nil) != nil,
+              (storage.attribute(.link, at: range.location, effectiveRange: nil) as? String)?.hasPrefix("contextdesk-copy:") == true else { return }
         // Message copy icons are drawn by a hover cell; they stay in place and clickable.
         #expect(attachment.image != nil || (attachment.attachmentCell as? NSCell)?.image != nil)
         #expect(storage.attribute(.toolTip, at: range.location, effectiveRange: nil) as? String ==

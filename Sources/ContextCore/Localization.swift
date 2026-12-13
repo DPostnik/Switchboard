@@ -39,14 +39,6 @@ public enum L10n {
     public static func date(_ date: Date) -> String {
         date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(locale))
     }
-
-    public static func shortTimestamp(_ date: Date, relativeTo now: Date = Date(), calendar: Calendar = .current,
-                                      language: AppLanguage = L10n.language) -> String {
-        let style = calendar.isDate(date, inSameDayAs: now)
-            ? Date.FormatStyle(date: .omitted, time: .shortened)
-            : Date.FormatStyle(date: .abbreviated, time: .shortened)
-        return date.formatted(style.locale(language.locale))
-    }
 }
 
 private final class LanguageBox: @unchecked Sendable {
