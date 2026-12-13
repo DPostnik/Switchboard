@@ -491,9 +491,12 @@ private func parallelChatFixture() throws -> (URL, URL) {
     var busyChat = Chat(id: "busy", projectID: project.id, title: "Busy", model: ""); busyChat.updated = twoHoursAgo
     var typingChat = Chat(id: "typing", projectID: project.id, title: "Typing", model: ""); typingChat.updated = twoHoursAgo
     var queuedChat = Chat(id: "queued", projectID: project.id, title: "Queued", model: ""); queuedChat.updated = twoHoursAgo
-    model.state.chats = [stale, protectedChat, fresh, busyChat, typingChat, queuedChat]
+    var attentionChat = Chat(id: "attention", projectID: project.id, title: "Attention", model: ""); attentionChat.updated = twoHoursAgo
+    model.state.chats = [stale, protectedChat, fresh, busyChat, typingChat, queuedChat, attentionChat]
     model.toggleChatKeepActive(protectedChat.id)
     #expect(model.state.chats.first { $0.id == protectedChat.id }?.isProtectedFromAutoArchive == true)
+    let blocker = AttentionItem(kind: .blocker, text: "Reply to recruiter", jobID: nil, jobName: "Gmail", runID: nil, threadID: attentionChat.id, now: twoHoursAgo)
+    model.attention.items = [blocker]
     model.chatID = busyChat.id; model.draft = "slow"
     await model.send()
     model.chatID = typingChat.id; model.draft = "unsent draft"
@@ -506,6 +509,13 @@ private func parallelChatFixture() throws -> (URL, URL) {
     #expect(!model.isArchived("busy"))
     #expect(!model.isArchived("typing"))
     #expect(!model.isArchived("queued"))
+    #expect(!model.isArchived("attention"))
+    // Resolving the open important message makes the stale chat eligible on the next pass.
+    let resolved = model.attention.resolve(blocker.id, now: now)
+    #expect(resolved)
+    let archivedAfterResolve = await model.runAutoArchivePass(now: now)
+    #expect(archivedAfterResolve == ["attention"])
+    #expect(model.isArchived("attention"))
     // Turning the setting off skips even stale, unprotected chats.
     model.setAutoArchiveEnabled(false)
     model.toggleChatKeepActive(protectedChat.id)

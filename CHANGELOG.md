@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Added per-routine auto-archive opt-out (`ManagedJob.keepChatsActive`) and automatic protection for chats with unresolved important messages (`attention.open`, including `BLOCKER:` replies and run problems) or open PR alerts (`pullRequests.openAlerts`): each scheduled task can now be configured in the job editor to keep future run chats active during hourly auto-archiving (shown with a lock icon in the routines list and settings card), while chats with open attention items are always skipped by auto-archiving until resolved.
+
 - Added the response completion date and time (`L10n.date`) on the bottom footer row of assistant messages beside the hover copy icon (`NativeTranscript`, `HoverTextAttachmentCell`), appearing on hover over the message while keeping the `Worked for … ›` timing toggle at the top of the turn.
 
 - Fixed non-Codex chat action group labels showing `"Codex actions"` / `"Действия Codex"` in Antigravity and Gemini chats: `DeskModel.receive(.item)` and `openChat` history reloads now stamp the connection's agent name on items without an explicit `agentName`, `LocalHistory.agentName(for:)` maps Antigravity, Gemini, Claude, and unknown non-Codex agents when reading or saving snapshots, `finishScheduledRecord` stamps status notes, and `NativeTranscript` preserves `agentName` on grouped action summary rows.

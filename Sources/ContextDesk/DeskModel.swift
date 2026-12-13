@@ -2723,7 +2723,7 @@ private struct ChatRunState: Equatable {
     /// `worktree` is the new chat's own worktree (only with `threadID == nil`); an existing chat keeps its own folder.
     func deliver(text: String, project: Project, threadID: String?, localID: String,
                          selectedModel: String, selectedEffort: String, scheduledRun: UUID? = nil, scheduledRoute: RequestRoute? = nil, scheduledBrowserImport: ChromeSessionImportPolicy? = nil,
-                         scheduledAgent: AgentConnectionID? = nil, scheduledRole: AgentRole? = nil, afterInterrupt: Bool = false,
+                         scheduledAgent: AgentConnectionID? = nil, scheduledRole: AgentRole? = nil, scheduledKeepActive: Bool = false, afterInterrupt: Bool = false,
                          worktree: ChatWorktree? = nil, handoffContext: AgentContext? = nil,
                          handoffPermissions: AgentPermissionProfile? = nil) async {
         var cleanupFence: String?
@@ -2869,7 +2869,10 @@ private struct ChatRunState: Equatable {
                 }
                 loadedThreads.insert(created)
                 chat.route = route
-                if let scheduledRun, let run = jobLedger.runs.first(where: { $0.id == scheduledRun }) { chat.title = run.name }
+                if let scheduledRun, let run = jobLedger.runs.first(where: { $0.id == scheduledRun }) {
+                    chat.title = run.name
+                    if scheduledKeepActive { chat.keepActive = true }
+                }
                 state.chats.append(chat)
                 try await store.save(state)
             }
@@ -3030,7 +3033,8 @@ private struct ChatRunState: Equatable {
             let prompt = try job.browserExecutionPrompt() + "\n\n" + AttentionMarkers.instructions()
             await deliver(text: prompt, project: project, threadID: nil, localID: "local-user:" + run.id.uuidString,
                           selectedModel: job.model, selectedEffort: job.effort, scheduledRun: run.id, scheduledRoute: job.route,
-                          scheduledBrowserImport: job.browserSessionImport, scheduledAgent: agent, scheduledRole: job.role(project: project, catalog: roleCatalog))
+                          scheduledBrowserImport: job.browserSessionImport, scheduledAgent: agent, scheduledRole: job.role(project: project, catalog: roleCatalog),
+                          scheduledKeepActive: job.keepsChatsFromAutoArchive)
         } catch {
             await finishJob(run.id, status: .blocked, output: error.localizedDescription)
         }
@@ -4210,6 +4214,7 @@ private struct ChatRunState: Equatable {
         guard !state.chats.contains(where: { $0.nativeSession == session }) else { throw ConversationIdentity.invalidStorage }
         var chat = Chat(session: session, projectID: project.id, title: run.name, model: job.model)
         chat.effort = job.effort; chat.route = .direct; chat.scheduledRecord = run.id
+        if job.keepsChatsFromAutoArchive { chat.keepActive = true }
         let role = job.role(project: project, catalog: roleCatalog)
         chat.accessMode = role.legacyAccessMode; chat.roleID = role.id; chat.inheritsProjectAccess = false
         state.chats.append(chat)

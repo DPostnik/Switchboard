@@ -176,8 +176,8 @@ struct ArchiveView: View {
                 ))
                 .toggleStyle(.checkbox)
                 .fixedSize()
-                .help(L10n.text("Раз в час архивирует чаты, неактивные более 1 часа (кроме отмеченных «Не архивировать автоматически», занятых и ожидающих ответа).",
-                                "Archives chats inactive for more than 1 hour every hour (skipping chats marked “Keep from auto-archiving”, busy, or waiting for action)."))
+                .help(L10n.text("Раз в час архивирует чаты, неактивные более 1 часа (кроме защищённых, занятых, ожидающих действия и с нерешёнными важными сообщениями).",
+                                "Archives chats inactive for more than 1 hour every hour (skipping protected chats, busy chats, chats waiting for action, and chats with unresolved important messages)."))
                 if model.hasWaitingArchiveSummaries {
                     Button(L10n.text("Отменить очередь сводок…", "Cancel summary queue…")) {
                         confirmingSummaryCancellation = true

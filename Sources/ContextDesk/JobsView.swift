@@ -87,7 +87,14 @@ struct JobsView: View {
                     Section("Switchboard") {
                         ForEach(visibleJobs) { job in
                             VStack(alignment: .leading, spacing: 6) {
-                                Text(job.name).font(.ui(.callout).weight(.medium))
+                                HStack(spacing: 5) {
+                                    Text(job.name).font(.ui(.callout).weight(.medium))
+                                    if job.keepsChatsFromAutoArchive {
+                                        Image(systemName: "lock.fill").font(.ui(.caption2)).foregroundStyle(.secondary)
+                                            .help(L10n.text("Новые чаты защищены от автоархивации", "New chats are protected from auto-archiving"))
+                                            .accessibilityLabel(L10n.text("Не архивировать чаты автоматически", "Keep run chats from auto-archiving"))
+                                    }
+                                }
                                 Text(job.engine.title + " · " + (job.enabled ? L10n.text("Включено", "Enabled") : L10n.text("Пауза", "Paused"))).font(.ui(.caption)).foregroundStyle(.secondary)
                                 Text(model.state.projects.first { $0.id == job.projectID }?.name ?? L10n.text("Проект недоступен", "Project unavailable"))
                                     .font(.ui(.caption)).foregroundStyle(.secondary)
@@ -275,6 +282,10 @@ struct JobsView: View {
                         Text(role.title + (model.runningProfile(role.profile, agent: model.connection(for: job.engine)).audit ? " · " + L10n.text("аудит", "audit") : "")).textSelection(.enabled)
                     }
                 }
+                LabeledContent(L10n.text("Автоархивация чатов", "Chat auto-archiving"),
+                               value: job.keepsChatsFromAutoArchive
+                                   ? L10n.text("Не архивировать автоматически", "Keep from auto-archiving")
+                                   : L10n.text("По общим настройкам", "Follow global setting"))
                 if !model.traits(model.connection(for: job.engine)).contains(.catalogModels) {
                     Text(L10n.text("Каждый запуск создаёт новый чат с ролью задания (не выше роли проекта для заданий).", "Each run creates a new chat with the job's role (never above the project's job role).")).font(.ui(.caption)).foregroundStyle(.secondary)
                 } else {
@@ -619,6 +630,12 @@ struct JobEditor: View {
                         Toggle(L10n.text("Включить расписание", "Enable schedule"), isOn: $job.enabled)
                             .toggleStyle(.switch)
                             .disabled(mode == "manual")
+                        Toggle(L10n.text("Не архивировать чаты автоматически", "Keep run chats from auto-archiving"),
+                               isOn: Binding(get: { job.keepsChatsFromAutoArchive }, set: { job.keepChatsActive = $0 ? true : nil }))
+                            .toggleStyle(.switch)
+                        Text(L10n.text("Новые чаты этого задания останутся активными при автоархивации. Чаты с открытыми важными сообщениями (BLOCKER и ошибки запуска) не архивируются автоматически в любом случае.",
+                                       "New chats created by this task stay active during auto-archiving. Chats with open important messages (BLOCKER and run problems) are never auto-archived either way."))
+                            .font(.ui(.caption)).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
                     }
                     DeskSettingsCard {
                         RoutineTextField(label: L10n.text("Инструкции", "Instructions"), text: $job.prompt).disabled(job.routine != nil)

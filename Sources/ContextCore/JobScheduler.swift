@@ -108,6 +108,9 @@ public struct ManagedJob: Identifiable, Codable, Equatable, Sendable {
     public var routine: RoutineInvocation?
     /// Command that decides whether a run starts; only the app's job editor sets it.
     public var precondition: JobPrecondition?
+    /// When true, chats created by future runs of this task start protected from hourly auto-archiving.
+    public var keepChatsActive: Bool?
+    public var keepsChatsFromAutoArchive: Bool { keepChatsActive == true }
     public init() {}
     public func validate() throws {
         try validateBrowserSessionImport()

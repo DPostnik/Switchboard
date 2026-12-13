@@ -13,12 +13,15 @@ extension DeskModel {
     }
 
     /// Active chats eligible for hourly auto-archiving: inactive longer than `autoArchiveInactivityThreshold`,
-    /// not marked "Keep from auto-archiving", and idle with no queued, pending, or background work.
+    /// not marked "Keep from auto-archiving", with no open important messages or PR alerts, and idle with no
+    /// queued, pending, or background work.
     func autoArchiveCandidates(now: Date = Date()) -> [String] {
         guard state.isAutoArchiveEnabled, !shuttingDown else { return [] }
         let busyBackground = backgroundWorkChatIDs
         let queued = Set(queuedMessages.map(\.threadID))
         let restartWaiting = Set(restartWaitingChatIDs)
+        let attentionThreads = Set(attention.open.compactMap(\.threadID))
+        let pullRequestAlertChats = Set(pullRequests.openAlerts.map(\.chatID))
         return state.chats.compactMap { chat in
             guard !chat.isArchived,
                   !chat.isProtectedFromAutoArchive,
@@ -29,6 +32,8 @@ extension DeskModel {
                   chat.limitResume == nil,
                   !restartWaiting.contains(chat.id),
                   settingsProposalsByChat[chat.id] == nil,
+                  !attentionThreads.contains(chat.id),
+                  !pullRequestAlertChats.contains(chat.id),
                   !(chat.id == chatID && composer.hasMessage) else { return nil }
             return chat.id
         }

@@ -88,6 +88,7 @@ private func makeRequest(_ runner: any AgentScheduledExecutor, root: URL) async 
     #expect(descriptor.validate(job.executionRequest(runID: UUID(), project: project, descriptor: descriptor)) == .routeUnavailable)
     let legacy = try JSONDecoder().decode(ManagedJob.self, from: JSONEncoder().encode(ManagedJob()))
     #expect(legacy.acceptsExternalPolicy == nil)
+    #expect(!legacy.keepsChatsFromAutoArchive)
 }
 
 @Test func claudeScheduledCancellationAfterSendIsUncertain() async throws {
@@ -172,7 +173,7 @@ private func makeRequest(_ runner: any AgentScheduledExecutor, root: URL) async 
     model.chatID = "visible"; model.draft = "keep draft"
     var job = ManagedJob(); job.name = "test"; job.prompt = "test"; job.engine = engine; job.projectID = project.id
     if engine == .codex { job.browserSessionImport = try .init(profile: "Default", site: "linkedin.com") }
-    job.acceptsExternalPolicy = true; job.enabled = true
+    job.acceptsExternalPolicy = true; job.enabled = true; job.keepChatsActive = true
     #expect(await model.saveJob(job))
     let next = try #require(model.jobLedger.jobs.first?.nextRun)
     admitClaudeExecutorFixture(model, engine: job.engine)
@@ -181,6 +182,7 @@ private func makeRequest(_ runner: any AgentScheduledExecutor, root: URL) async 
     if engine == .codex {
         let run = try #require(model.jobLedger.runs.first)
         #expect(run.status == .running)
+        #expect(model.state.chats.first { $0.id == run.threadID }?.isProtectedFromAutoArchive == true)
         #expect(model.jobExecutors[run.id] != nil)
         model.finishActiveTurn(threadID: run.threadID, turnID: "turn", status: .completed, hasError: false)
         for _ in 0..<100 {
@@ -194,6 +196,7 @@ private func makeRequest(_ runner: any AgentScheduledExecutor, root: URL) async 
         let chat = try #require(model.state.chats.first)
         #expect(model.state.chats.count == 1 && chat.scheduledRecord == run.id && run.threadID == chat.id)
         #expect(chat.title == "test" && chat.projectID == project.id && chat.nativeSession?.connection == .appClaude)
+        #expect(chat.isProtectedFromAutoArchive)
         let saved = try #require(try await model.store.loadTranscript(conversationID: chat.id))
         #expect(LocalHistory.items(saved).map(\.kind) == ["user", "assistant"])
         #expect(LocalHistory.items(saved).map(\.text) == ["test", "saved output"])
@@ -406,10 +409,29 @@ private func makeRequest(_ runner: any AgentScheduledExecutor, root: URL) async 
     // Stored next to the job ledger, so the user's own file is never touched by tests.
     #expect(try await AttentionStore(file: root.appendingPathComponent("attention.json")).load().open.map(\.id) == [item.id])
 
+    // While the blocker stays open, its chat is skipped by auto-archive; the superseded first run's chat is eligible.
+    let later = Date().addingTimeInterval(7200)
+    let blockerThread = try #require(item.threadID)
+    let supersededThread = try #require(model.state.chats.first { $0.id != blockerThread }?.id)
+    #expect(!model.autoArchiveCandidates(now: later).contains(blockerThread))
+    #expect(model.autoArchiveCandidates(now: later).contains(supersededThread))
+
     model.openAttention()
     #expect(model.showingAttention && !model.showingJobs)
     await model.resolveAttention(item.id)
     #expect(model.openAttentionCount == 0 && model.attention.resolved.map(\.id) == [item.id])
+    #expect(model.autoArchiveCandidates(now: later).contains(blockerThread))
+
+    // Enabling per-routine protection marks future runs' chats protected from auto-archiving.
+    job.keepChatsActive = true
+    #expect(await model.saveJob(job))
+    admitClaudeExecutorFixture(model, engine: job.engine)
+    await model.launchJob(job.id)
+    for task in Array(model.jobTasks.values) { await task.value }
+    let protectedRunThread = try #require(model.jobLedger.runs.first?.threadID)
+    #expect(model.state.chats.first { $0.id == protectedRunThread }?.isProtectedFromAutoArchive == true)
+    #expect(!model.autoArchiveCandidates(now: later).contains(protectedRunThread))
+
     model.newChat()
     #expect(!model.showingAttention)
 }
