@@ -261,6 +261,7 @@ public actor ACPIntegration: AgentIntegration {
         live.remove(session)
         sessionMCP.removeValue(forKey: session)
         sessionSystemPrompt.removeValue(forKey: session)
+        stopTranscriptTasks(session: session)
         resolvePermissions(session: session)
         await worker.connection.stop()
     }
@@ -320,6 +321,7 @@ public actor ACPIntegration: AgentIntegration {
                                         "The agent process ended. Review history before sending again; nothing was retried.")
         prompts.removeAll(); unclaimed.removeAll()
         for id in Array(turns.keys) { finish(id, outcome: .uncertain, error: error) }
+        for id in Array(transcriptReaders.keys) { stopTranscriptTasks(session: id) }
         for id in Array(permissions.keys) { permissions[id] = nil; sink.yield(.init(session: nil, payload: .resolved(id))) }
         for id in Array(elicitations.keys) { elicitations[id] = nil; sink.yield(.init(session: nil, payload: .resolved(id))) }
         live.removeAll(); busy.removeAll(); sessionMCP.removeAll(); sessionSystemPrompt.removeAll(); transcriptReaders.removeAll(); generatedImageBaselines.removeAll()
@@ -340,6 +342,7 @@ public actor ACPIntegration: AgentIntegration {
         let message = reason ?? L10n.text("Процесс этого чата отключился. Результат действия неизвестен; повторной отправки не было.",
                                           "This chat's process disconnected. The action outcome is unknown; nothing was resent.")
         if turns[session] != nil { finish(session, outcome: .uncertain, error: message) }
+        stopTranscriptTasks(session: session)
         resolvePermissions(session: session)
         sink.yield(.init(session: reference(session), payload: .diagnostic(message)))
     }
@@ -469,6 +472,16 @@ public actor ACPIntegration: AgentIntegration {
             turns[session] = turn
         }
         for payload in polled.payloads { sink.yield(.init(session: reference(session), payload: payload)) }
+    }
+
+    /// Marks still-running transcript subagents/tasks as stopped when a turn is cancelled or its worker dies.
+    private func stopTranscriptTasks(session: String, at now: Date = Date()) {
+        guard var entry = transcriptReaders[session] else { return }
+        let payloads = entry.reader.stopAllRunning(at: now)
+        transcriptReaders[session] = entry
+        guard !payloads.isEmpty else { return }
+        let ref = reference(session)
+        for payload in payloads { sink.yield(.init(session: ref, payload: payload)) }
     }
 
     private func permission(id: JSONValue, params: JSONValue, connection: ACPConnection) async {
@@ -1315,6 +1328,7 @@ public actor ACPIntegration: AgentIntegration {
 
     private func finish(_ id: String, outcome: AgentExecutionOutcome, error: String?, stopReason: AgentStopReason? = nil) {
         if let activeTurn = turns[id] { pollTranscript(session: id, turnID: activeTurn.id, at: Date(), force: true) }
+        if outcome == .cancelled || outcome == .uncertain { stopTranscriptTasks(session: id) }
         guard var turn = turns.removeValue(forKey: id) else { return }
         handles[id] = nil; sessionProfiles[id] = nil; finishedTurns.insert(turn.id)
         let session = reference(id)

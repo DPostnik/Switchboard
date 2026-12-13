@@ -175,7 +175,7 @@ public actor CodexIntegration: AgentIntegration {
         let epoch = await client.transport.accountEpoch
         return .success(AgentDescriptor(context: .init(connection: .originalCodex, accountRevision: epoch), identityMode: .appOwnedHome,
             capabilities: Set<AgentCapability>([.interactiveSessions, .scheduledExecution, .isolatedGeneration, .history, .archive, .streaming,
-                           .approvals, .userQuestions, .interruption, .authenticationManagement, .modelDiscovery,
+                           .approvals, .userQuestions, .interruption, .taskCancellation, .authenticationManagement, .modelDiscovery,
                            .usage, .accountLimits, .workflowRegistration]).union(browserProfilesEnabled ? [.browserProfiles] : []), permissions: permissionSupport, routes: routes, engine: engine))
     }
     public func disconnect() async {

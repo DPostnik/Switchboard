@@ -365,7 +365,7 @@ private struct BackgroundTaskDetail: View {
                 Text(task.title).font(.ui(.headline)).lineLimit(2).textSelection(.enabled)
                 Spacer(minLength: 0)
                 SubagentStatusPill(status: task.status, stalled: false, waiting: false)
-                if task.status == .running {
+                if task.status == .running && model.canStopBackgroundTasks(chatID) {
                     let stopping = model.stoppingTasks.contains(DeskModel.stopKey(threadID: chatID, task: task.id))
                     SubagentStopButton(
                         stopping: stopping,
@@ -540,7 +540,7 @@ private struct SubagentDetail: View {
                 Text(agent.title).font(.ui(.headline)).lineLimit(2).textSelection(.enabled)
                 Spacer(minLength: 0)
                 SubagentStatusPill(status: agent.status, stalled: stalled, waiting: !waiting.isEmpty)
-                if agent.status == .running {
+                if agent.status == .running && model.canStopBackgroundTasks(chatID) {
                     let stopping = model.stoppingTasks.contains(DeskModel.stopKey(threadID: chatID, task: agent.id))
                     SubagentStopButton(
                         stopping: stopping,

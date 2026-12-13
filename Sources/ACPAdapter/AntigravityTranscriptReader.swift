@@ -42,6 +42,32 @@ struct AntigravityTranscriptReader: Sendable {
         }
     }
 
+    /// Marks every still-running subagent and background task as stopped and emits updated snapshots when anything changed.
+    /// Used when the main turn is cancelled or the worker process ends before Antigravity flushes its cancellation notice.
+    mutating func stopAllRunning(at now: Date = Date()) -> [AgentEvent.Payload] {
+        for index in subagents.indices where subagents[index].status == .running {
+            subagents[index].status = .stopped
+            subagents[index].endedAt = subagents[index].endedAt ?? now
+            subagents[index].lastActivityAt = now
+            subagents[index].pendingTools.removeAll()
+            subagents[index].activity = nil
+        }
+        for index in backgroundTasks.indices where backgroundTasks[index].status == .running {
+            backgroundTasks[index].status = .stopped
+            backgroundTasks[index].endedAt = backgroundTasks[index].endedAt ?? now
+        }
+        var payloads: [AgentEvent.Payload] = []
+        if subagents != lastEmittedSubagents {
+            lastEmittedSubagents = subagents
+            payloads.append(.subagents(subagents))
+        }
+        if backgroundTasks != lastEmittedTasks {
+            lastEmittedTasks = backgroundTasks
+            payloads.append(.backgroundTasks(backgroundTasks))
+        }
+        return payloads
+    }
+
     /// Drops finished subagents/tasks from earlier turns while keeping still-running ones, byte offset and cumulative counters.
     mutating func beginTurn() {
         subagents.removeAll { $0.status != .running }

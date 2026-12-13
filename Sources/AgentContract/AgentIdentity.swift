@@ -64,7 +64,7 @@ public enum AgentIdentityMode: String, Codable, Sendable {
 
 public enum AgentCapability: String, Codable, CaseIterable, Sendable {
     case interactiveSessions, scheduledExecution, isolatedGeneration
-    case history, archive, streaming, approvals, userQuestions, interruption
+    case history, archive, streaming, approvals, userQuestions, interruption, taskCancellation
     case authenticationManagement, modelDiscovery, usage, accountLimits
     case toolRegistration, workflowRegistration
     case browserProfiles

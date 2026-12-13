@@ -1239,13 +1239,15 @@ struct ChatView: View {
                 HStack(alignment: .firstTextBaseline, spacing: .ui(12)) {
                     Label(notice, systemImage: "hourglass").foregroundStyle(.secondary)
                     Spacer(minLength: 0)
-                    Button { Task { await model.stopBackgroundTasks(threadID: chat.id) } } label: {
-                        Label(L10n.text("Остановить фоновые задачи", "Stop background tasks"), systemImage: "stop.circle")
+                    if model.canStopBackgroundTasks(chat.id) {
+                        Button { Task { await model.stopBackgroundTasks(threadID: chat.id) } } label: {
+                            Label(L10n.text("Остановить фоновые задачи", "Stop background tasks"), systemImage: "stop.circle")
+                        }
+                        .controlSize(.small).fixedSize()
+                        .disabled(model.stoppingTasks.contains(DeskModel.stopKey(threadID: chat.id, task: nil)))
+                        .help(L10n.text("Остановить все фоновые задачи и подагентов этого чата. Чат останется открытым.",
+                                        "Stop all background tasks and sub-agents of this chat. The chat stays open."))
                     }
-                    .controlSize(.small).fixedSize()
-                    .disabled(model.stoppingTasks.contains(DeskModel.stopKey(threadID: chat.id, task: nil)))
-                    .help(L10n.text("Остановить все фоновые задачи и подагентов этого чата. Чат останется открытым.",
-                                    "Stop all background tasks and sub-agents of this chat. The chat stays open."))
                 }
                 .font(.ui(.callout))
                 .frame(maxWidth: columnWidth, alignment: .leading).padding(.horizontal, .ui(24)).padding(.vertical, .ui(8))

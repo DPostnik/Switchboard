@@ -238,7 +238,7 @@ public protocol AgentIntegration: Sendable {
 extension AgentIntegration {
     public func releaseIdleWorkers() async {}
     public func stopTasks(_ task: String?, session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> {
-        .rejected(.unsupported(.interruption))
+        .rejected(.unsupported(.taskCancellation))
     }
     public func taskOutput(_ task: String, session: AgentSessionReference, context: AgentContext) async -> AgentResult<AgentTaskOutput> {
         .rejected(.unsupported(.streaming))

@@ -27,6 +27,9 @@ extension DeskModel {
     }
     func chatConnected(_ id: String) -> Bool { agentState(connectionOfChat(id)).connected }
     func chatAuthenticated(_ id: String) -> Bool { agentState(connectionOfChat(id)).authenticated }
+    func canStopBackgroundTasks(_ id: String) -> Bool {
+        agentState(connectionOfChat(id)).descriptor?.capabilities.contains(.taskCancellation) == true
+    }
     /// The selected chat's connection, else the agent chosen for new chats (while its CLI is present), else the first
     /// registered one.
     var currentAgent: AgentConnectionID {

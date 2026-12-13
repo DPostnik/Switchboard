@@ -271,6 +271,7 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     #expect(descriptor.engine == AgentEngineVersion(version: "1.0.0", verified: true))
     #expect(descriptor.identityMode == .appOwnedHome)
     #expect(descriptor.capabilities.isSuperset(of: [.interactiveSessions, .history, .streaming, .approvals, .interruption, .authenticationManagement]))
+    #expect(!descriptor.capabilities.contains(.taskCancellation))
     #expect(!descriptor.capabilities.contains(.modelDiscovery) && !descriptor.capabilities.contains(.isolatedGeneration))
     #expect(try await adapter.account().value().authenticated == false)
     guard case .success(.complete) = await adapter.authenticate(.beginSignIn) else { Issue.record("sign-in"); return }
@@ -1233,6 +1234,7 @@ func geminiLiveHandshakeWithoutSignIn() async throws {
     await model.interruptThread(chat.id)
     try await settle { !model.isBusy(threadID: chat.id) }
     #expect(model.error == nil)
+    #expect(!model.canStopBackgroundTasks(chat.id))
     #expect(fixture.methods().filter { $0 == "session/cancel" }.count == 1)
 
     // 2. "Interrupt and send" (`sendQueuedMessageNow`) cancels the running ACP turn and delivers the queued message.
@@ -1510,11 +1512,29 @@ func geminiLiveHandshakeWithoutSignIn() async throws {
         #"{"step_index":14,"type":"GENERIC","content":"Created At: 2026-12-11T09:56:02+01:00\nCompleted At: 2026-12-11T09:56:02+01:00\nSuccessfully killed 1 subagent(s) and their descendants.\nKilled roles: Extra"}"#
     ].joined(separator: "\n") + "\n"
     try handle.write(contentsOf: Data(phase3.utf8))
-    try handle.close()
 
     _ = reader.poll(turnID: "turn-1")
     #expect(reader.subagents.allSatisfy { $0.status != .running })
     #expect(reader.subagents.first { $0.id == "sub-extra" }?.status == .stopped)
+
+    // Cancelling the main turn before Antigravity flushes its cancellation SYSTEM_MESSAGE stops running subagents and tasks immediately.
+    let phase4 = [
+        #"{"step_index":15,"type":"PLANNER_RESPONSE","model":"gemini-4-neon","tool_calls":[{"name":"invoke_subagent","args":{"Role":"\"CancelMe\"","TypeName":"\"research\"","Prompt":"\"e\""}},{"name":"run_command","args":{"CommandLine":"\"sleep 60\"","toolSummary":"\"Long command\""}}]}"#,
+        #"{"step_index":16,"type":"GENERIC","content":"Created At: 2026-12-11T09:57:00+01:00\nCompleted At: 2026-12-11T09:57:01+01:00\nCreated the following subagent:\n{\"conversationId\":\"sub-cancel\"}"}"#,
+        #"{"step_index":17,"type":"GENERIC","content":"Created At: 2026-12-11T09:57:02+01:00\nCompleted At: 2026-12-11T09:57:02+01:00\nTool is running as a background task with task id: task-cancel"}"#
+    ].joined(separator: "\n") + "\n"
+    try handle.write(contentsOf: Data(phase4.utf8))
+    try handle.close()
+
+    _ = reader.poll(turnID: "turn-1")
+    #expect(reader.subagents.first { $0.id == "sub-cancel" }?.status == .running)
+    #expect(reader.backgroundTasks.first { $0.id == "task-cancel" }?.status == .running)
+
+    let stoppedPayloads = reader.stopAllRunning()
+    #expect(stoppedPayloads.count == 2)
+    #expect(reader.subagents.first { $0.id == "sub-cancel" }?.status == .stopped)
+    #expect(reader.backgroundTasks.first { $0.id == "task-cancel" }?.status == .stopped)
+    #expect(reader.stopAllRunning().isEmpty)
 }
 
 @Test func acpElicitationFormLinkAndValidation() throws {
