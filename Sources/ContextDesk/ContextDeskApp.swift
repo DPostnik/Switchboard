@@ -238,14 +238,39 @@ private struct MainWindowContent: View {
     }
 }
 
+@MainActor private final class SettingsWindowRef {
+    weak var window: NSWindow?
+}
+
 private struct SettingsContent: View {
     let model: DeskModel
     @ObservedObject var menu: AppMenuState
     let keepAwake: KeepAwake
+    @Environment(\.dismiss) private var dismiss
+    @State private var windowRef = SettingsWindowRef()
+
+    private func closeSettings() {
+        if let window = windowRef.window {
+            window.performClose(nil)
+        } else {
+            dismiss()
+        }
+    }
+
     var body: some View {
         Group {
-            if !menu.ready { StartupLoadingView() }
-            else { SettingsView(model: model, keepAwake: keepAwake) }
+            if !menu.ready {
+                StartupLoadingView()
+                    .background(
+                        Button("") { closeSettings() }
+                            .keyboardShortcut(.cancelAction)
+                            .opacity(0)
+                            .frame(width: 0, height: 0)
+                            .accessibilityHidden(true)
+                    )
+            } else {
+                SettingsView(model: model, keepAwake: keepAwake, onClose: closeSettings)
+            }
         }
             .buttonStyle(PointerButtonStyle(base: .automatic))
             .tint(DeskPalette.accent)
@@ -254,7 +279,14 @@ private struct SettingsContent: View {
             .environment(\.locale, L10n.locale)
             .frame(width: 780, height: 640)
             .background(DeskPalette.canvas)
-            .background(DeskWindowBackground())
+            .background(DeskWindowBackground { window in
+                windowRef.window = window
+                if !window.styleMask.contains(.closable) { window.styleMask.insert(.closable) }
+                if let closeButton = window.standardWindowButton(.closeButton) {
+                    closeButton.isHidden = false
+                    closeButton.isEnabled = true
+                }
+            })
     }
 }
 

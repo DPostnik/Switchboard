@@ -1907,8 +1907,18 @@ struct SettingsView: View {
         }
     }
 
+    enum EscapeAction: Equatable, Sendable {
+        case clearSearch
+        case closeSettings
+    }
+
+    nonisolated static func escapeAction(search: String) -> EscapeAction {
+        search.isEmpty ? .closeSettings : .clearSearch
+    }
+
     @ObservedObject var model: DeskModel
     let keepAwake: KeepAwake
+    var onClose: () -> Void = {}
     @ObservedObject private var browserApply = BrowserSettingApply.shared
     @AppStorage(AppLanguage.preferenceKey) private var selectedLanguage = L10n.language.rawValue
     @AppStorage("parallelBrowserLimit") private var parallelBrowserLimit = 2
@@ -1943,6 +1953,14 @@ struct SettingsView: View {
                             selectedTab = tab
                         }
                     }
+                    Spacer(minLength: .ui(4))
+                    Button(action: onClose) {
+                        Image(systemName: "xmark")
+                            .font(.ui(size: 12, weight: .semibold))
+                    }
+                    .buttonStyle(SidebarIconButtonStyle(width: .ui(28), height: .ui(28)))
+                    .help(L10n.text("Закрыть настройки (Esc)", "Close settings (Esc)"))
+                    .accessibilityLabel(L10n.text("Закрыть настройки", "Close settings"))
                 }
                 DeskSearchField(
                     prompt: L10n.text("Найти настройку: звук, папки, cookie, телефон…", "Search settings: sound, folders, cookie, phone…"),
@@ -1982,8 +2000,24 @@ struct SettingsView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(DeskPalette.canvas)
+        .background(
+            Button("") { handleEscape() }
+                .keyboardShortcut(.cancelAction)
+                .opacity(0)
+                .frame(width: 0, height: 0)
+                .accessibilityHidden(true)
+        )
         .disclosureGroupStyle(PointerDisclosureStyle())
         .onDisappear { highlightTask?.cancel() }
+    }
+
+    private func handleEscape() {
+        switch Self.escapeAction(search: search) {
+        case .clearSearch:
+            search = ""
+        case .closeSettings:
+            onClose()
+        }
     }
 
     private func jump(to target: AppSettingsTarget) {

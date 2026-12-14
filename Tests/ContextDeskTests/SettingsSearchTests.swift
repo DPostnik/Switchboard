@@ -1,3 +1,4 @@
+import Testing
 import XCTest
 @testable import ContextCore
 @testable import ContextDesk
@@ -93,5 +94,13 @@ final class SettingsSearchTests: XCTestCase {
         XCTAssertEqual(ProjectSandboxMetrics.expertRulesBadge(0, language: .english), "No rules")
         XCTAssertEqual(ProjectSandboxMetrics.expertRulesBadge(1, language: .english), "1 rule")
         XCTAssertEqual(ProjectSandboxMetrics.expertRulesBadge(4, language: .english), "4 rules")
+    }
+}
+
+@Suite struct SettingsSearchTestsEscapeSuite {
+    @Test func escapeClearsSearchBeforeClosing() {
+        #expect(SettingsView.escapeAction(search: "") == .closeSettings)
+        #expect(SettingsView.escapeAction(search: "звук") == .clearSearch)
+        #expect(SettingsView.escapeAction(search: " ") == .clearSearch)
     }
 }

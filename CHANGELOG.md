@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Added a Close (`×`) button and Escape-to-close handling to the App Settings window (`SettingsView`, `SettingsContent`, `DeskWindowBackground`), clearing the search query on the first Escape press when active and ensuring the native macOS window close button stays visible and enabled.
+
 - Fixed browser cookie import (`BrowserRuntime/server.py`, `RolePolicy`) rejecting per-chat or scheduled-task "Any site" (`*`) permissions under `--import-scope listed`, while continuing to ignore the app-wide "Any site" setting and keeping IndexedDB exact-site only; clarified the RU/EN refusal copy to cover both restricted roles (such as `routine-operator`) and unattended runs.
 
 - Fixed headless Chrome/Chromium PDF generation failing with `bootstrap_check_in … MachPortRendezvousServer: Permission denied (1100)` inside the external boundary (`nono`): when a project enables the `browsers` access set, `ExternalSandboxPlan` now emits a scoped Seatbelt `mach-register` rule for `*.MachPortRendezvousServer.<pid>` while keeping system Mach services and user browser data closed.
