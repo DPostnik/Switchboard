@@ -363,6 +363,7 @@ private struct ChatRunState: Equatable {
         syncedHistoryRevisions.removeValue(forKey: id)
     }
     @Published var pending: [PendingAction] = []
+    private var appApprovalContinuations: [UUID: CheckedContinuation<Bool, Never>] = [:]
     /// Chats that asked for the pending restart; mirrored from AppRestartController for the sidebar.
     @Published var restartWaitingChatIDs: [String] = []
     /// Thread ID -> context usage; lives in `activity`, so a usage report does not publish the model.
@@ -669,6 +670,11 @@ private struct ChatRunState: Equatable {
         if state.migrateAccessPresets() { persist() }
         if state.applyCodexSolDefault() { persist() }
         if state.applyCodexSol62Default() { persist() }
+        await MailBroker.shared.configure(account: state.mailAccount)
+        await MailBroker.shared.setWriteApprover { [weak self] request in
+            guard let self else { return false }
+            return await self.approveMailWrite(request)
+        }
         // Sign the cookie-import consent files once, when the signing key is first created (audit H2).
         do {
             let signed = try ChromeSessionImportPolicy.adoptExistingPolicies()
@@ -1748,11 +1754,12 @@ private struct ChatRunState: Equatable {
         let reservedID = UUID().uuidString
         let chromeGrant = try await UserChromeControl.shared.grant(chat: reservedID, projectRoot: workingDirectory,
             allowed: state.userChromeEnabled != false && permissions.effective.browser == .appAndUserChrome)
+        let mailGrant = try await MailBroker.shared.grant(chat: reservedID, connectors: permissions.effective.connectors, scheduled: false)
         if let destination { try validateHandoffSource(destination) }
         // Summary text is historical evidence. A referenced chat in that text does not confer inspection access.
         if destination == nil { noteChatReferences(chatID: reservedID, text: prompt) }
         let session = try await client.createSession(projectPath: workingDirectory, permissions: permissions,
-            model: selectedModel, route: route, context: descriptor.context, userChromeGrant: chromeGrant,
+            model: selectedModel, route: route, context: descriptor.context, userChromeGrant: chromeGrant, mailGrant: mailGrant,
             chatDirectory: initialChatDirectoryArguments(id: reservedID, agent: agent, projectPath: workingDirectory, permissions: permissions))
         var chat = Chat(session: session, projectID: project.id, title: title ?? String(handoff.goal.prefix(100)), model: selectedModel)
         chat.id = reservedID
@@ -2819,6 +2826,7 @@ private struct ChatRunState: Equatable {
             }
             let userChromeGrant = try await UserChromeControl.shared.grant(chat: reservedChatID, projectRoot: workingDirectory,
                 allowed: state.userChromeEnabled != false && scheduledRun == nil && access.effective.browser == .appAndUserChrome)
+            let mailGrant = try await MailBroker.shared.grant(chat: reservedChatID, connectors: access.effective.connectors, scheduled: scheduledRun != nil)
             if scheduledRun == nil && handoffContext == nil { noteChatReferences(chatID: reservedChatID, text: text) }
             var id = threadID
             if id == nil {
@@ -2828,6 +2836,7 @@ private struct ChatRunState: Equatable {
                 let session = try await client.createSession(projectPath: workingDirectory, permissions: access,
                                                                  model: selectedModel, route: route, browserProfile: browserProfile,
                                                                  kind: scheduledRun == nil ? .interactive : .scheduled, userChromeGrant: userChromeGrant,
+                                                                 mailGrant: mailGrant,
                                                                  chatDirectory: initialChatDirectoryArguments(id: reservedChatID, agent: newConnection, projectPath: workingDirectory, permissions: access))
                 if let browserProfile, newChatBrowserProfiles[project.id] == browserProfile.id {
                     newChatBrowserProfiles.removeValue(forKey: project.id)
@@ -2879,7 +2888,8 @@ private struct ChatRunState: Equatable {
             guard let id else { throw ClientFailure(L10n.text("Не выбран разговор", "No conversation selected")) }
             if !loadedThreads.contains(id), handoffContext == nil {
                 try await client.resume(sessionForChat(id), projectPath: workingDirectory, permissions: access, route: route,
-                                        kind: scheduledRun == nil ? .interactive : .scheduled, userChromeGrant: userChromeGrant)
+                                        kind: scheduledRun == nil ? .interactive : .scheduled, userChromeGrant: userChromeGrant,
+                                        mailGrant: mailGrant)
                 loadedThreads.insert(id)
             }
             if let scheduledRun {
@@ -2953,7 +2963,7 @@ private struct ChatRunState: Equatable {
                                                           advisor: modelCatalog(threadID.flatMap { connectionOfChat($0) } ?? newConnection)?.advisor(state.claudeAdvisor, selectedModel),
                                                           kind: scheduledRun == nil ? .interactive : .scheduled, conversation: ConversationID(id),
                                                           chatDirectory: chatDirectoryArguments(for: id), userChromeGrant: userChromeGrant,
-                                                          useSubagents: useSubagents)
+                                                          mailGrant: mailGrant, useSubagents: useSubagents)
             if threadID == nil && scheduledRun == nil {
                 generateChatTitle(id, firstMessage: text, model: selectedModel, route: route)
             }
@@ -3215,6 +3225,17 @@ private struct ChatRunState: Equatable {
     @discardableResult
     func answer(_ action: PendingAction, result: AgentInteractionResponse) async -> String? {
         guard pending.contains(where: { $0.id == action.id }) else { return nil }
+        if let continuation = appApprovalContinuations.removeValue(forKey: action.interaction.id) {
+            let approved: Bool = switch result {
+            case .allowOnce, .allowTurn, .allowChat: true
+            default: false
+            }
+            pending.removeAll { $0.id == action.id }
+            removeActionNotices([action])
+            refreshDockBadge()
+            continuation.resume(returning: approved)
+            return nil
+        }
         guard chatIsAvailable(action.threadID), chatConnected(action.threadID) else {
             return L10n.text("Чат сейчас не подключён, ответ не отправлен.", "The chat is not connected; the answer was not sent.")
         }
@@ -3512,9 +3533,10 @@ private struct ChatRunState: Equatable {
         }
         let chromeGrant = try await UserChromeControl.shared.grant(chat: command.chat, projectRoot: project.path,
             allowed: state.userChromeEnabled != false && permissions.effective.browser == .appAndUserChrome)
+        let mailGrant = try await MailBroker.shared.grant(chat: command.chat, connectors: permissions.effective.connectors, scheduled: false)
         noteChatReferences(chatID: command.chat, text: command.text)
         let session = try await client.createSession(projectPath: project.path, permissions: permissions,
-                                                     model: model, route: route, userChromeGrant: chromeGrant,
+                                                     model: model, route: route, userChromeGrant: chromeGrant, mailGrant: mailGrant,
                                                      chatDirectory: initialChatDirectoryArguments(id: command.chat, agent: agent, projectPath: project.path, permissions: permissions))
         guard !state.chats.contains(where: { $0.id == command.chat }),
               ConversationIdentity.appID(for: session.nativeID, in: state, connection: session.connection) == nil else { throw RemoteFailure.invalidCommand }
@@ -3777,7 +3799,10 @@ private struct ChatRunState: Equatable {
                 for worker in archiveWorkers { await worker.value }
             }
             if shutdownChrome { group.addTask { await UserChromeControl.shared.shutdownIfIdle() } }
+            group.addTask { await MailBroker.shared.shutdown() }
         }
+        for (_, continuation) in appApprovalContinuations { continuation.resume(returning: false) }
+        appApprovalContinuations.removeAll()
         let clientSlots = agentIDs.compactMap { slots[$0] }
         step("connections & plugins")
         await withTaskGroup(of: Void.self) { group in
@@ -3793,6 +3818,76 @@ private struct ChatRunState: Equatable {
         step("done")
     }
     func saveAgentChoice() { persist() }
+
+    func saveMailAccount(_ config: MailAccountConfig, password: String?) async {
+        state.mailAccount = config
+        if let password, !password.isEmpty {
+            _ = MailKeychain.save(password: password, account: config.normalizedEmail)
+        }
+        await MailBroker.shared.configure(account: config)
+        persist()
+    }
+
+    func removeMailPassword(for email: String) async {
+        _ = MailKeychain.delete(account: email)
+        await MailBroker.shared.configure(account: state.mailAccount)
+    }
+
+    private func approveMailWrite(_ request: MailWriteRequest) async -> Bool {
+        guard !shuttingDown,
+              let chat = chat(request.chatID),
+              let session = try? sessionForChat(request.chatID) else { return false }
+        let project = self.project(chat.projectID)
+        let roleID = project.map { chat.resolvedRole(in: $0, catalog: roleCatalog).id } ?? (chat.roleID ?? AgentRoleID.developer)
+        let agentName = session.connection.agent.rawValue
+        let reason = request.action == "draft"
+            ? L10n.text("Сохранить черновик письма", "Save email draft")
+            : L10n.text("Отправить письмо", "Send email")
+        var lines = [L10n.text("Кому: ", "To: ") + request.to.joined(separator: ", ")]
+        if !request.cc.isEmpty { lines.append(L10n.text("Копия: ", "Cc: ") + request.cc.joined(separator: ", ")) }
+        if !request.bcc.isEmpty { lines.append(L10n.text("Скрытая копия: ", "Bcc: ") + request.bcc.joined(separator: ", ")) }
+        lines.append(L10n.text("Тема: ", "Subject: ") + request.subject)
+        if !request.bodyPreview.isEmpty {
+            lines.append("")
+            lines.append(String(request.bodyPreview.prefix(400)))
+        }
+        let interaction = AgentInteraction(
+            id: UUID(),
+            session: session,
+            turn: runs[request.chatID]?.turnID,
+            kind: .approval(canAllow: true),
+            reason: reason,
+            details: lines.joined(separator: "\n"),
+            canAllowTurn: false,
+            auditSource: "switchboard_mail.\(request.action)",
+            origin: .tool,
+            canAllowChat: false
+        )
+        let action = PendingAction(interaction: interaction, threadID: request.chatID)
+        pending.append(action)
+        refreshDockBadge()
+        let approved = await withCheckedContinuation { continuation in
+            appApprovalContinuations[interaction.id] = continuation
+        }
+        let record = AgentCapabilityRecord(
+            tool: "switchboard_mail.mail_\(request.action)",
+            capability: .connectorWrite,
+            target: request.to.joined(separator: ", "),
+            decision: approved ? .allowed : .denied,
+            turn: runs[request.chatID]?.turnID,
+            reason: "connectorWrite"
+        )
+        await capabilityLedger.record(CapabilityDecision(
+            chatID: request.chatID,
+            runID: nil,
+            projectID: chat.projectID,
+            roleID: roleID,
+            agent: agentName,
+            record: record,
+            audit: true
+        ))
+        return approved
+    }
     /// The agent of new chats. One that does not connect at launch connects when it is chosen.
     func selectAgent(_ agent: AgentConnectionID) {
         guard chatID == nil, !sending, isRegistered(agent), agentState(agent).installed else { return }

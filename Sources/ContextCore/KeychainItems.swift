@@ -10,8 +10,8 @@ public enum KeychainItemRule {
     public static let maximumPerProject = 16
     public static let maximumPerChange = 8
     public static let maximumLength = 128
-    /// Services (case-insensitive prefixes) that are never granted: provider sign-ins, browser cookie keys and the APNs signing key.
-    public static let reserved = ["Claude Code-credentials", "Chrome Safe Storage", "Chromium Safe Storage", "Claude Safe Storage", "Switchboard.APNs"]
+    /// Services (case-insensitive prefixes) that are never granted: provider sign-ins, browser cookie keys, Mail and APNs keys.
+    public static let reserved = ["Claude Code-credentials", "Chrome Safe Storage", "Chromium Safe Storage", "Claude Safe Storage", "Switchboard.APNs", "Switchboard.Mail"]
 
     public enum Rejection: Error, Equatable, Sendable {
         case empty, tooLong, characters, reserved

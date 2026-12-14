@@ -34,6 +34,8 @@ else
 fi
 mkdir -p "$app/Contents/Resources/ChatDirectoryRuntime"
 cp ChatDirectoryRuntime/server.py "$app/Contents/Resources/ChatDirectoryRuntime/"
+mkdir -p "$app/Contents/Resources/MailRuntime"
+cp MailRuntime/server.py "$app/Contents/Resources/MailRuntime/"
 mkdir -p "$app/Contents/Resources/BrowserRuntime"
 cp BrowserRuntime/{server.py,broker.py,transport.py,chrome_host.py,profiles.py,cdp.py,page_input.py,install.py,cards.js,page_read.js,page_tree.js,runtime.lock.json,README.md} "$app/Contents/Resources/BrowserRuntime/"
 mkdir -p "$app/Contents/Resources/SandboxRuntime"
@@ -48,7 +50,7 @@ cp -R Skills "$app/Contents/Resources/Skills"
 cp -R .agents/skills/cross-review "$app/Contents/Resources/Skills/"
 # MCP servers run under /usr/bin/python3; a source it cannot read breaks every chat at startup.
 # Run each entry script: Python 3.9's file reader rejects some long non-ASCII lines that py_compile accepts.
-for script in ChatDirectoryRuntime/server.py BrowserRuntime/server.py BrowserRuntime/broker.py UserChromeRuntime/server.py SandboxRuntime/mcp_host.py; do
+for script in ChatDirectoryRuntime/server.py MailRuntime/server.py BrowserRuntime/server.py BrowserRuntime/broker.py UserChromeRuntime/server.py SandboxRuntime/mcp_host.py; do
   if ! /usr/bin/python3 -B "$app/Contents/Resources/$script" --help </dev/null >/dev/null; then
     echo "error: /usr/bin/python3 cannot start $script" >&2
     exit 1

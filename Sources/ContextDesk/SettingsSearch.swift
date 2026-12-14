@@ -354,6 +354,15 @@ enum AppSettingsCatalog {
                 keywords: ["папки", "folders", "shared roots", "roots", "директории", "каталоги", "доступ", "все проекты", "all projects"]
             ),
             .init(
+                id: "advanced.mail",
+                target: .init(tab: .advanced, advancedPanel: .mail, anchor: "advanced.mail"),
+                title: L10n.text("Почта (IMAP/SMTP)", "Mail (IMAP/SMTP)"),
+                subtitle: L10n.text("Почтовый коннектор для Gemini, Codex и Claude (пароль в Связке ключей)", "App-owned mail connector for Gemini, Codex and Claude (Keychain password)"),
+                location: "\(advanced) → \(AdvancedSettings.Panel.mail.title)",
+                icon: "envelope",
+                keywords: ["почта", "mail", "email", "gmail", "imap", "smtp", "коннектор", "connector", "письма", "app password", "пароль приложения"]
+            ),
+            .init(
                 id: "advanced.mobile",
                 target: .init(tab: .advanced, advancedPanel: .mobile, anchor: "advanced.mobile"),
                 title: L10n.text("Телефон и веб (мобильный доступ)", "Phone & web (mobile access)"),

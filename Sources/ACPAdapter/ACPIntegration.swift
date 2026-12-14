@@ -45,6 +45,7 @@ public actor ACPIntegration: AgentIntegration {
     private var live = Set<String>()
     /// App-owned MCP servers attached to each live session; a change triggers re-attach or worker replacement.
     private var sessionMCP: [String: [String: ExternalSandboxServer]] = [:]
+    private var sessionProjectMCP: [String: [ACPMCPServer]] = [:]
     /// App-owned system instructions appended to each live session via `_meta.antigravity.systemPrompt.append`.
     private var sessionSystemPrompt: [String: String] = [:]
     private var turns: [String: ACPTurn] = [:]
@@ -64,7 +65,9 @@ public actor ACPIntegration: AgentIntegration {
         let inboxFolder: String
         let browserAttached: Bool
         let userChromeGrant: AgentUserChromeGrant?
+        var mailGrant: AgentMailGrant? = nil
         let chatDirectory: [String]?
+        var projectServers: [ACPMCPServer] = []
     }
     private struct BoundaryWorker {
         let connection: ACPConnection
@@ -227,7 +230,7 @@ public actor ACPIntegration: AgentIntegration {
         reader?.cancel(); reader = nil
         home = nil; resources = nil; browserResources = nil; userChromeEnabled = false; engine = nil; executable = nil
         capabilities = ACPAgentCapabilities(); authMethods = []; authenticated = false
-        records.removeAll(); replaying.removeAll(); lastUpdate.removeAll(); sessionProfiles.removeAll(); commands.removeAll(); sessionMCP.removeAll(); sessionSystemPrompt.removeAll()
+        records.removeAll(); replaying.removeAll(); lastUpdate.removeAll(); sessionProfiles.removeAll(); commands.removeAll(); sessionMCP.removeAll(); sessionProjectMCP.removeAll(); sessionSystemPrompt.removeAll()
         loggedBoundaryReasons.removeAll(); boundaryNotices.removeAll()
         context = AgentContext(connection: profile.connection, accountRevision: UUID())
     }
@@ -260,6 +263,7 @@ public actor ACPIntegration: AgentIntegration {
         worker.reader.cancel()
         live.remove(session)
         sessionMCP.removeValue(forKey: session)
+        sessionProjectMCP.removeValue(forKey: session)
         sessionSystemPrompt.removeValue(forKey: session)
         stopTranscriptTasks(session: session)
         resolvePermissions(session: session)
@@ -324,7 +328,7 @@ public actor ACPIntegration: AgentIntegration {
         for id in Array(transcriptReaders.keys) { stopTranscriptTasks(session: id) }
         for id in Array(permissions.keys) { permissions[id] = nil; sink.yield(.init(session: nil, payload: .resolved(id))) }
         for id in Array(elicitations.keys) { elicitations[id] = nil; sink.yield(.init(session: nil, payload: .resolved(id))) }
-        live.removeAll(); busy.removeAll(); sessionMCP.removeAll(); sessionSystemPrompt.removeAll(); transcriptReaders.removeAll(); generatedImageBaselines.removeAll()
+        live.removeAll(); busy.removeAll(); sessionMCP.removeAll(); sessionProjectMCP.removeAll(); sessionSystemPrompt.removeAll(); transcriptReaders.removeAll(); generatedImageBaselines.removeAll()
     }
 
     private func lostWorker(session: String, connection: ACPConnection, reason: String?) {
@@ -336,6 +340,7 @@ public actor ACPIntegration: AgentIntegration {
         }
         live.remove(session)
         sessionMCP.removeValue(forKey: session)
+        sessionProjectMCP.removeValue(forKey: session)
         sessionSystemPrompt.removeValue(forKey: session)
         prompts = prompts.filter { $0.key.connection != key }
         unclaimed = unclaimed.filter { $0.key.connection != key }
@@ -825,28 +830,62 @@ public actor ACPIntegration: AgentIntegration {
         return ExternalSandboxServer(command: "/usr/bin/python3", arguments: ["-I"] + arguments)
     }
 
-    /// Encodes app-owned MCP servers for ACP `session/new`, `session/resume`, and `session/load`.
-    /// Under the external boundary (`plan != nil`), writes the real commands to `servers.json` for `ExternalSandboxHost`
-    /// and passes the `mcp_relay.py` commands into the sandboxed process.
-    static func mcpServers(servers: [String: ExternalSandboxServer], plan: ExternalSandboxPlan?) throws -> [ACPMCPServer] {
+    static func mailServer(permissions: AgentPermissionProfile, resources: URL?, grant: AgentMailGrant?) -> ExternalSandboxServer? {
+        guard permissions.effective.connectors != .off,
+              let args = MailBroker.serverArguments(resources: resources, grant: grant) else { return nil }
+        return ExternalSandboxServer(command: "/usr/bin/python3", arguments: args)
+    }
+
+    /// Approved project `.mcp.json` servers converted for ACP (channel 1, inside the boundary, never relayed).
+    static func projectMCPServers(projectPath: String, permissions: AgentPermissionProfile?) -> [ACPMCPServer] {
+        guard let approvals = permissions?.mcpServers, !approvals.isEmpty else { return [] }
+        let approved = ProjectMCPServers.approved(projectPath: projectPath, approvals: approvals)
+        return approved.keys.sorted().compactMap { name -> ACPMCPServer? in
+            guard let def = approved[name] else { return nil }
+            if let command = def["command"].string, !command.isEmpty {
+                let args = def["args"].array.compactMap(\.string)
+                let env = def["env"].object.sorted(by: { $0.key < $1.key }).compactMap { key, val -> ACPMCPServer.EnvVariable? in
+                    val.string.map { ACPMCPServer.EnvVariable(name: key, value: $0) }
+                }
+                return .stdio(name: name, command: command, args: args, env: env)
+            }
+            if let url = def["url"].string, !url.isEmpty {
+                let headers = def["headers"].object.sorted(by: { $0.key < $1.key }).compactMap { key, val -> ACPMCPServer.Header? in
+                    val.string.map { ACPMCPServer.Header(name: key, value: $0) }
+                }
+                return .http(name: name, url: url, headers: headers)
+            }
+            return nil
+        }
+    }
+
+    /// Encodes app-owned MCP servers (channel 3) plus approved project `.mcp.json` servers (channel 1)
+    /// for ACP `session/new`, `session/resume`, and `session/load`.
+    /// Under the external boundary (`plan != nil`), app-owned servers are written to `servers.json` for
+    /// `ExternalSandboxHost` and passed via `mcp_relay.py`; project servers stay direct inside the boundary.
+    static func mcpServers(servers: [String: ExternalSandboxServer], projectServers: [ACPMCPServer] = [],
+                           plan: ExternalSandboxPlan?) throws -> [ACPMCPServer] {
         let names = servers.keys.sorted()
+        let appEntries: [ACPMCPServer]
         if let plan {
             try plan.writeServers(servers)
-            return names.map { name in
+            appEntries = names.map { name in
                 let relay = plan.relayCommand(for: name)
-                return ACPMCPServer(name: name, command: relay.command, args: relay.arguments)
+                return .stdio(name: name, command: relay.command, args: relay.arguments)
+            }
+        } else {
+            appEntries = names.compactMap { name in
+                guard let server = servers[name] else { return nil }
+                let env = server.environment.sorted(by: { $0.key < $1.key }).map { ACPMCPServer.EnvVariable(name: $0.key, value: $0.value) }
+                return .stdio(name: name, command: server.command, args: server.arguments, env: env)
             }
         }
-        return names.compactMap { name in
-            guard let server = servers[name] else { return nil }
-            let env = server.environment.sorted(by: { $0.key < $1.key }).map { ACPMCPServer.EnvVariable(name: $0.key, value: $0.value) }
-            return ACPMCPServer(name: name, command: server.command, args: server.arguments, env: env)
-        }
+        return appEntries + projectServers
     }
 
     private func sessionServers(permissions: AgentPermissionIntent, scheduled: Bool,
                                 browserGrant: BrowserProfileGrant?, userChromeGrant: AgentUserChromeGrant?,
-                                chatDirectory: [String]?) -> [String: ExternalSandboxServer] {
+                                mailGrant: AgentMailGrant?, chatDirectory: [String]?) -> [String: ExternalSandboxServer] {
         var servers: [String: ExternalSandboxServer] = [:]
         if case .profile(let roleProfile, _) = permissions {
             if let browser = Self.browserServer(resources: browserResources, root: browserRoot, permissions: roleProfile,
@@ -856,6 +895,9 @@ public actor ACPIntegration: AgentIntegration {
             if let chrome = Self.userChromeServer(enabled: userChromeEnabled, permissions: roleProfile, scheduled: scheduled,
                                                   resources: resources, grant: userChromeGrant) {
                 servers[Self.userChromeServerName] = chrome
+            }
+            if let mail = Self.mailServer(permissions: roleProfile, resources: resources, grant: mailGrant) {
+                servers[MailBroker.serverName] = mail
             }
         }
         if let chats = Self.chatDirectoryServer(arguments: chatDirectory) {
@@ -987,7 +1029,8 @@ public actor ACPIntegration: AgentIntegration {
     /// Selects or replaces the connection serving `session` for `permissions`: keeps a warm worker when its compiled
     /// authority matches, replaces it on any settings or role change (invariant 10), and falls back to primary when ineligible.
     private func ensureTransport(for session: String, cwd: String, permissions: AgentPermissionIntent,
-                                 userChromeGrant: AgentUserChromeGrant?, chatDirectory: [String]?) async throws -> ACPConnection {
+                                 userChromeGrant: AgentUserChromeGrant?, mailGrant: AgentMailGrant?,
+                                 chatDirectory: [String]?, projectServers: [ACPMCPServer]) async throws -> ACPConnection {
         guard let primary = transport else { throw ACPTransportError.notConnected }
         guard profile.supportsExternalBoundary, boundaryHelper != nil else { return primary }
         let existingFolder = workers[session]?.scope.inboxFolder
@@ -997,7 +1040,9 @@ public actor ACPIntegration: AgentIntegration {
             let scope = BoundaryScope(project: cwd, permissions: roleProfile, authority: launch.plan.authority, inboxFolder: folder,
                                       browserAttached: browserResources != nil && roleProfile.effective.browser != .off,
                                       userChromeGrant: userChromeEnabled && roleProfile.effective.browser == .appAndUserChrome ? userChromeGrant : nil,
-                                      chatDirectory: chatDirectory)
+                                      mailGrant: roleProfile.effective.connectors != .off ? mailGrant : nil,
+                                      chatDirectory: chatDirectory,
+                                      projectServers: projectServers)
             if let current = workers[session], current.scope == scope, await current.connection.isRunning {
                 idleWorkers.removeValue(forKey: session)
                 return current.connection
@@ -1039,8 +1084,11 @@ public actor ACPIntegration: AgentIntegration {
             do {
                 let record = try load(session.nativeID)
                 guard record.cwd == request.projectPath else { return .rejected(.invalidInput) }
+                let roleProfile: AgentPermissionProfile? = if case .profile(let p, _) = intent { p } else { nil }
+                let projectServers = Self.projectMCPServers(projectPath: record.cwd, permissions: roleProfile)
                 _ = try await ensureTransport(for: session.nativeID, cwd: record.cwd, permissions: intent,
-                                              userChromeGrant: request.userChromeGrant, chatDirectory: request.chatDirectory)
+                                              userChromeGrant: request.userChromeGrant, mailGrant: request.mailGrant,
+                                              chatDirectory: request.chatDirectory, projectServers: projectServers)
                 return .success(session)
             } catch { return .failed(.init(delivery: .notSent, diagnostic: error.localizedDescription)) }
         }
@@ -1062,7 +1110,8 @@ public actor ACPIntegration: AgentIntegration {
             }
             let servers = sessionServers(permissions: intent, scheduled: request.kind == .scheduled,
                                          browserGrant: browserGrant, userChromeGrant: request.userChromeGrant,
-                                         chatDirectory: request.chatDirectory)
+                                         mailGrant: request.mailGrant, chatDirectory: request.chatDirectory)
+            let projectServers = Self.projectMCPServers(projectPath: request.projectPath, permissions: roleProfile)
             let target: ACPConnection
             if let launch = decision.launch {
                 let started = try await startBoundaryWorker(launch)
@@ -1071,7 +1120,7 @@ public actor ACPIntegration: AgentIntegration {
             } else {
                 target = primary
             }
-            let mcp = try Self.mcpServers(servers: servers, plan: decision.launch?.plan)
+            let mcp = try Self.mcpServers(servers: servers, projectServers: projectServers, plan: decision.launch?.plan)
             let (systemPrompt, meta) = sessionSystemPromptMeta(underBoundary: decision.launch != nil)
             let raw = try await target.request("session/new", params: ACPCodec.encode(ACPSessionRequest(cwd: request.projectPath, mcpServers: mcp, meta: meta)),
                                                timeout: profile.sessionTimeout)
@@ -1090,7 +1139,9 @@ public actor ACPIntegration: AgentIntegration {
                 let scope = BoundaryScope(project: request.projectPath, permissions: roleProfile, authority: launch.plan.authority, inboxFolder: folder,
                                           browserAttached: browserResources != nil && roleProfile.effective.browser != .off,
                                           userChromeGrant: userChromeEnabled && roleProfile.effective.browser == .appAndUserChrome ? request.userChromeGrant : nil,
-                                          chatDirectory: request.chatDirectory)
+                                          mailGrant: roleProfile.effective.connectors != .off ? request.mailGrant : nil,
+                                          chatDirectory: request.chatDirectory,
+                                          projectServers: projectServers)
                 bindWorker(startedWorker, session: record.id, scope: scope, plan: launch.plan, inbox: launch.settingsInbox)
                 if launch.settingsInbox != nil { SettingsProposalInbox.recordAuthor(folder: folder, session: record.id) }
                 noteFallback(nil, session: record.id)
@@ -1100,6 +1151,7 @@ public actor ACPIntegration: AgentIntegration {
             }
             live.insert(record.id)
             sessionMCP[record.id] = servers
+            sessionProjectMCP[record.id] = projectServers
             sessionSystemPrompt[record.id] = systemPrompt
             if !authenticated { await setAuthenticated(true, rotate: false) }
             return .success(reference(record.id))
@@ -1142,20 +1194,22 @@ public actor ACPIntegration: AgentIntegration {
                 record.active = nil; record.current = []
                 records[id] = record; try store.save(record)
             }
-            let active = try await ensureTransport(for: id, cwd: record.cwd, permissions: intent,
-                                                   userChromeGrant: request.userChromeGrant, chatDirectory: request.chatDirectory)
             let roleProfile: AgentPermissionProfile? = if case .profile(let p, _) = intent { p } else { nil }
+            let projectServers = Self.projectMCPServers(projectPath: record.cwd, permissions: roleProfile)
+            let active = try await ensureTransport(for: id, cwd: record.cwd, permissions: intent,
+                                                   userChromeGrant: request.userChromeGrant, mailGrant: request.mailGrant,
+                                                   chatDirectory: request.chatDirectory, projectServers: projectServers)
             let profiles = BrowserProfileStore(root: browserRoot)
             let browserGrant: BrowserProfileGrant? = if browserResources != nil, roleProfile?.effective.browser != .off {
                 try profiles.prepare(session: reference(id), project: record.cwd)
             } else { nil }
             let servers = sessionServers(permissions: intent, scheduled: request.kind == .scheduled,
                                          browserGrant: browserGrant, userChromeGrant: request.userChromeGrant,
-                                         chatDirectory: request.chatDirectory)
+                                         mailGrant: request.mailGrant, chatDirectory: request.chatDirectory)
             let (systemPrompt, meta) = sessionSystemPromptMeta(underBoundary: workers[id] != nil)
-            if live.contains(id), sessionMCP[id] != servers || sessionSystemPrompt[id] != systemPrompt { live.remove(id) }
-            try await attach(id, cwd: record.cwd, transport: active, servers: servers, plan: workers[id]?.plan,
-                             systemPrompt: systemPrompt, meta: meta)
+            if live.contains(id), sessionMCP[id] != servers || sessionProjectMCP[id] != projectServers || sessionSystemPrompt[id] != systemPrompt { live.remove(id) }
+            try await attach(id, cwd: record.cwd, transport: active, servers: servers, projectServers: projectServers,
+                             plan: workers[id]?.plan, systemPrompt: systemPrompt, meta: meta)
             if let browserGrant { try profiles.acknowledge(browserGrant, session: reference(id)) }
             try await configure(id, model: request.model, transport: active)
             guard self.transport === primary, (workers[id]?.connection ?? primary) === active,
@@ -1236,9 +1290,9 @@ public actor ACPIntegration: AgentIntegration {
 
     /// Makes a stored session usable in the running process. Never sends work; a failure leaves the session idle.
     private func attach(_ id: String, cwd: String, transport: ACPConnection, servers: [String: ExternalSandboxServer],
-                        plan: ExternalSandboxPlan?, systemPrompt: String?, meta: JSONValue?) async throws {
+                        projectServers: [ACPMCPServer], plan: ExternalSandboxPlan?, systemPrompt: String?, meta: JSONValue?) async throws {
         guard !live.contains(id) else { return }
-        let mcp = try Self.mcpServers(servers: servers, plan: plan)
+        let mcp = try Self.mcpServers(servers: servers, projectServers: projectServers, plan: plan)
         let params = try ACPCodec.encode(ACPSessionRequest(sessionId: id, cwd: cwd, mcpServers: mcp, meta: meta))
         if capabilities.sessionCapabilities.resume != nil {
             let raw = try await transport.request("session/resume", params: params, timeout: profile.sessionTimeout)
@@ -1262,6 +1316,7 @@ public actor ACPIntegration: AgentIntegration {
         guard (workers[id]?.connection ?? self.transport) === transport else { throw ACPTransportError.closed }
         live.insert(id)
         sessionMCP[id] = servers
+        sessionProjectMCP[id] = projectServers
         sessionSystemPrompt[id] = systemPrompt
     }
 

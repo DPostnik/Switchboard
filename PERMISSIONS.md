@@ -1235,3 +1235,19 @@ Antigravity (`AntigravityProfile`, updated 2026-12-08, user decision: external b
     and sessions whose boundary mode changes also receive one `<switchboard-instructions>` block on the next turn's
     `session/prompt` (mirroring Codex 0.167.0's resumed-context delivery). Servers without the capability (e.g. Gemini CLI)
     receive no `_meta` field or extra block. No new grant, role, approval, ledger reason or retry policy changes.
+- App-owned IMAP/SMTP mail connector (`switchboard_mail`, channel 3) and ACP `.mcp.json` support (channel 1) (2026-12-14):
+  - `MailRuntime/server.py` is bundled as an app-owned stdio MCP server (`switchboard_mail`) attached whenever a chat's
+    resolved role has `connectors != .off` (`.mail` add-on or preset role with connectors) and a mail account is enabled
+    in App Settings → Advanced → Mail (`SavedState.mailAccount`, App Password stored in macOS Keychain under
+    `Switchboard.Mail.v1`, reserved in `KeychainItemRule.reserved`). Under the external boundary (`nono`) it runs outside
+    the sandbox behind `mcp_relay.py` across Antigravity (ACP), Claude, and Codex; credentials are served in memory only
+    over Switchboard's owner-only Unix socket (`~/Library/Application Support/Switchboard/mail/b.sock`, mode `0600`) using
+    a per-chat capability file (`0600`) outside every agent-writable root (invariant 11).
+  - Read tools (`mail_mailboxes`, `mail_list`, `mail_search`, `mail_read`) run silently without marking messages read;
+    write tools (`mail_draft`, `mail_send`) are exposed only on interactive chats with `connectors == .askWrites` or `.all`
+    (`--allow-writes`) and always block on an app-side `PendingAction` approval card in Switchboard before touching
+    IMAP/SMTP, recording `connectorWrite` in `CapabilityLedger`. `switchboard_mail` is reserved in `ProjectMCPServers`.
+  - `ACPAdapter` (`ACPIntegration.projectMCPServers`) now also passes approved project `.mcp.json` servers (`stdio` and
+    `http`, matching `ProjectMCPServers.approved`) directly into ACP `session/new`/`session/resume`/`session/load`
+    (channel 1, inside the boundary, never relayed through `mcp_relay.py`), included in `BoundaryScope` so approval changes
+    replace the worker (invariant 10).

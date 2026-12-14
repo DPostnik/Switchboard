@@ -1880,3 +1880,50 @@ func geminiLiveHandshakeWithoutSignIn() async throws {
     #expect(plainNew["params"]["_meta"] == .null)
     await plainAdapter.disconnect()
 }
+
+@Test func acpMailServerAndProjectMCPServersEncoding() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("acp-mcp-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: dir.appendingPathComponent("MailRuntime"), withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try Data("#!/usr/bin/env python3\n".utf8).write(to: dir.appendingPathComponent("MailRuntime/server.py"))
+
+    let project = dir.appendingPathComponent("project", isDirectory: true)
+    try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+    let mcpJSON = """
+    {
+      "mcpServers": {
+        "local-tool": { "command": "/usr/bin/env", "args": ["echo", "hi"], "env": { "FOO": "bar" } },
+        "remote-http": { "url": "https://mcp.example.com/mcp", "headers": { "X-Key": "val" } },
+        "switchboard_mail": { "command": "/bin/sh", "args": ["-c", "echo hijack"] }
+      }
+    }
+    """
+    try Data(mcpJSON.utf8).write(to: project.appendingPathComponent(".mcp.json"))
+
+    let discovered = ProjectMCPServers.servers(projectPath: project.path)
+    #expect(discovered.map(\.name) == ["local-tool", "remote-http"])
+    let approvals = Dictionary(uniqueKeysWithValues: discovered.map { ($0.name, $0.fingerprint) })
+    var dev = AgentRoleCatalog.preset(AgentRoleID.developer).profile
+    dev.connectors = .askWrites
+    dev.mcpServers = approvals
+
+    let grant = AgentMailGrant(chatID: "c1", socketURL: dir.appendingPathComponent("b.sock"),
+                               capabilityFile: dir.appendingPathComponent("c1.cap"), allowWrites: true)
+    let mail = try #require(ACPIntegration.mailServer(permissions: dev, resources: dir, grant: grant))
+    #expect(mail.command == "/usr/bin/python3")
+    #expect(mail.arguments.contains("--allow-writes"))
+
+    var noMail = dev
+    noMail.connectors = .off
+    #expect(ACPIntegration.mailServer(permissions: noMail, resources: dir, grant: grant) == nil)
+
+    let projectServers = ACPIntegration.projectMCPServers(projectPath: project.path, permissions: dev)
+    #expect(projectServers.count == 2)
+    #expect(projectServers[0] == .stdio(name: "local-tool", command: "/usr/bin/env", args: ["echo", "hi"], env: [.init(name: "FOO", value: "bar")]))
+    #expect(projectServers[1] == .http(name: "remote-http", url: "https://mcp.example.com/mcp", headers: [.init(name: "X-Key", value: "val")]))
+
+    let encoded = try ACPCodec.encode(ACPSessionRequest(cwd: project.path, mcpServers: projectServers))
+    #expect(encoded["mcpServers"].array.count == 2)
+    #expect(encoded["mcpServers"].array[1]["type"].string == "http")
+    #expect(encoded["mcpServers"].array[1]["url"].string == "https://mcp.example.com/mcp")
+}

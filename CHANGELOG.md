@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Added an app-owned IMAP/SMTP mail connector (`switchboard_mail`, `MailRuntime/server.py`, `MailBroker`, Settings → Advanced → Mail) with Keychain-stored App Passwords and per-write Switchboard approval prompts for Gemini (Antigravity), Codex, and Claude chats with "Mail and connectors" enabled, plus approved project `.mcp.json` server support (`stdio` and `http`) in `ACPAdapter`.
+
 - Fixed a brief white strip at the top of the iPhone chat screen during navigation transitions (`MobileRoot`, `MobileChatView`) by keeping the navigation bar `.inline` with explicit `.toolbarBackground(.visible, for: .navigationBar)` and full-bleed `palette.canvas` background.
 
 - Simplified iPhone new-chat creation (`MobileNewChatView`) into a chat-first screen with a header project picker, auto-focused T3-style composer card, and 1-tap role/add-on and model menus (remembering the last used project), and hid empty projects without chats from the main chat list (`MobileChatList`) while keeping them selectable when starting a new chat.

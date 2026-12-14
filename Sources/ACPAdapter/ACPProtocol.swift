@@ -136,15 +136,35 @@ struct ACPInitializeResponse: Decodable, Sendable {
 
 // MARK: sessions
 
-struct ACPMCPServer: Encodable, Equatable, Sendable {
+enum ACPMCPServer: Encodable, Equatable, Sendable {
     struct EnvVariable: Encodable, Equatable, Sendable {
         var name: String
         var value: String
     }
-    var name: String
-    var command: String
-    var args: [String]
-    var env: [EnvVariable] = []
+    struct Header: Encodable, Equatable, Sendable {
+        var name: String
+        var value: String
+    }
+    case stdio(name: String, command: String, args: [String], env: [EnvVariable] = [])
+    case http(name: String, url: String, headers: [Header] = [])
+
+    private enum CodingKeys: String, CodingKey { case type, name, command, args, env, url, headers }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case let .stdio(name, command, args, env):
+            try container.encode(name, forKey: .name)
+            try container.encode(command, forKey: .command)
+            try container.encode(args, forKey: .args)
+            try container.encode(env, forKey: .env)
+        case let .http(name, url, headers):
+            try container.encode("http", forKey: .type)
+            try container.encode(name, forKey: .name)
+            try container.encode(url, forKey: .url)
+            try container.encode(headers, forKey: .headers)
+        }
+    }
 }
 
 struct ACPSessionRequest: Encodable, Sendable {

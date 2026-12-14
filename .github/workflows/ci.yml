@@ -208,6 +208,7 @@ jobs:
           python3 -B scripts/test-prepare-nono.py
           python3 -B scripts/test-mobile-install-tool.py
           python3 -B scripts/test-verification.py
+          python3 -B scripts/test-mail-runtime.py
 
       - name: Run Swift tests and contract checks
         shell: bash

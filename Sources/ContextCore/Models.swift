@@ -313,6 +313,8 @@ public struct SavedState: Codable, Sendable {
     public var browserEnabled: Bool?
     /// Absent means on: full-access Claude chats may use the user's Chrome via Claude in Chrome.
     public var userChromeEnabled: Bool?
+    /// App-owned IMAP/SMTP mail connector settings (password stays in Keychain under `Switchboard.Mail.v1`).
+    public var mailAccount: MailAccountConfig?
     public var defaultRoute: RequestRoute?
     public var queuedMessages: [QueuedMessage]?
     /// Custom roles; presets always exist.

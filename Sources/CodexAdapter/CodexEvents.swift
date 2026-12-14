@@ -219,7 +219,11 @@ enum CodexEventDecoder {
         case "fileChange": record = .init(tool: "fileChange", capability: .writeInProject, target: item["changes"].array.first?["path"].string, decision: .used, turn: turn)
         case "mcpToolCall":
             let server = item["server"].string ?? ""
-            record = .init(tool: String((server + "." + (item["tool"].string ?? "")).prefix(200)), capability: ["switchboard_browser", "switchboard_user_chrome"].contains(server) ? .browser : .other, decision: .used, turn: turn)
+            let toolName = item["tool"].string ?? ""
+            let capability: AgentCapabilityRecord.Capability = ["switchboard_browser", "switchboard_user_chrome"].contains(server)
+                ? .browser
+                : server == MailBroker.serverName ? (toolName == "mail_send" || toolName == "mail_draft" ? .connectorWrite : .connector) : .other
+            record = .init(tool: String((server + "." + toolName).prefix(200)), capability: capability, decision: .used, turn: turn)
         case "webSearch": record = .init(tool: "webSearch", capability: .network, target: item["query"].string, decision: .used, turn: turn)
         default: return nil
         }

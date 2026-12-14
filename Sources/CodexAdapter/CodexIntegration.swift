@@ -16,6 +16,7 @@ public actor CodexIntegration: AgentIntegration {
     private var observer: Task<Void, Never>?
     struct ChromeScope: Equatable {
         let grant: AgentUserChromeGrant?
+        var mailGrant: AgentMailGrant? = nil
         let project: String
         let permissions: AgentPermissionProfile
         let route: AgentRoute
@@ -338,7 +339,7 @@ public actor CodexIntegration: AgentIntegration {
         if let reason = descriptor.validate(request) { throw IntegrationRejection(reason) }
     }
     private func chromeScope(_ request: AgentExecutionRequest, boundary: ExternalSandboxLaunch?, inboxFolder: String) throws -> ChromeScope {
-        ChromeScope(grant: request.userChromeGrant, project: request.projectPath, permissions: try access(request.permissions),
+        ChromeScope(grant: request.userChromeGrant, mailGrant: request.mailGrant, project: request.projectPath, permissions: try access(request.permissions),
                     route: request.route, scheduled: request.kind == .scheduled, chatDirectory: request.chatDirectory,
                     projectSkills: projectSkills(request.projectPath)?.folder, boundaryAuthority: boundary?.plan.authority, inboxFolder: inboxFolder)
     }
@@ -517,7 +518,7 @@ public actor CodexIntegration: AgentIntegration {
             await bindChromeWorker(fresh, session: session, scope: scope)
             try await fresh.resume(session, projectPath: request.projectPath, permissions: scope.permissions,
                                    route: route(request.route), scheduled: scope.scheduled, userChromeGrant: request.userChromeGrant,
-                                   chatDirectory: request.chatDirectory)
+                                   mailGrant: request.mailGrant, chatDirectory: request.chatDirectory)
         } catch {
             if chromeWorkers[session] === fresh {
                 chromeWorkers[session] = nil; chromeScopes[session] = nil
@@ -550,7 +551,7 @@ public actor CodexIntegration: AgentIntegration {
                 do {
                     session = try await worker.createSession(projectPath: request.projectPath, permissions: access, model: request.model.model, route: route,
                                                              browserProfile: request.browserProfile, scheduled: request.kind == .scheduled,
-                                                             userChromeGrant: request.userChromeGrant, chatDirectory: request.chatDirectory)
+                                                             userChromeGrant: request.userChromeGrant, mailGrant: request.mailGrant, chatDirectory: request.chatDirectory)
                 } catch { await worker.stop(); throw error }
                 if decision.launch?.settingsInbox != nil { SettingsProposalInbox.recordAuthor(folder: folder, session: session.nativeID) }
                 await self.bindChromeWorker(worker, session: session, scope: try self.chromeScope(request, boundary: decision.launch, inboxFolder: folder))
@@ -580,7 +581,7 @@ public actor CodexIntegration: AgentIntegration {
                 }
                 let turn = try await self.worker(for: session).send(request.prompt, to: session, projectPath: request.projectPath,
                     permissions: self.access(request.permissions), model: request.model.model, effort: request.model.effort ?? "",
-                    userChromeGrant: request.userChromeGrant, useSubagents: request.useSubagents)
+                    userChromeGrant: request.userChromeGrant, mailGrant: request.mailGrant, useSubagents: request.useSubagents)
                 guard let turn, !turn.isEmpty else { throw ClientFailure(L10n.text("Не получен ID запуска", "No turn ID received")) }
                 self.turnContexts[session, default: [:]][turn] = request.model.context
                 // The turn's model and effort as the session's settings; no request is made for them.

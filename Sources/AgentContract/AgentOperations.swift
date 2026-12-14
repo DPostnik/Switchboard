@@ -12,6 +12,18 @@ public struct AgentUserChromeGrant: Sendable, Equatable {
     }
 }
 
+/// App-issued authority for one chat's app-owned Mail MCP server. No secret travels in argv or env.
+public struct AgentMailGrant: Sendable, Equatable {
+    public let chatID: String
+    public let socketURL: URL
+    public let capabilityFile: URL
+    public let allowWrites: Bool
+    public init(chatID: String, socketURL: URL, capabilityFile: URL, allowWrites: Bool) {
+        self.chatID = chatID; self.socketURL = socketURL
+        self.capabilityFile = capabilityFile; self.allowWrites = allowWrites
+    }
+}
+
 public struct AgentExecutionRequest: Sendable {
     /// App-generated correlation ID; it is NOT permission to replay a request.
     public let id: UUID
@@ -27,6 +39,7 @@ public struct AgentExecutionRequest: Sendable {
     /// Command line of the app's read-only chat directory MCP server; nil unless the user opted this chat in.
     public let chatDirectory: [String]?
     public let userChromeGrant: AgentUserChromeGrant?
+    public let mailGrant: AgentMailGrant?
     /// A chat's explicit delegation instruction. This does not control tool permissions.
     public let useSubagents: Bool?
 
@@ -37,12 +50,12 @@ public struct AgentExecutionRequest: Sendable {
     public init(id: UUID = UUID(), conversation: ConversationID, session: AgentSessionReference? = nil,
                 kind: Kind, prompt: String, projectPath: String, permissions: AgentPermissionIntent,
                 model: AgentModelSelection, route: AgentRoute, browserProfile: AgentBrowserProfile? = nil, chatDirectory: [String]? = nil,
-                userChromeGrant: AgentUserChromeGrant? = nil, useSubagents: Bool? = nil) {
+                userChromeGrant: AgentUserChromeGrant? = nil, mailGrant: AgentMailGrant? = nil, useSubagents: Bool? = nil) {
         self.id = id; self.conversation = conversation; self.session = session; self.kind = kind
         self.prompt = prompt; self.projectPath = projectPath; self.permissions = permissions
         self.model = model; self.route = route
         self.browserProfile = browserProfile; self.chatDirectory = chatDirectory; self.userChromeGrant = userChromeGrant
-        self.useSubagents = useSubagents
+        self.mailGrant = mailGrant; self.useSubagents = useSubagents
     }
 }
 

@@ -201,6 +201,7 @@ struct ClaudeLaunchPolicy: Equatable {
     /// Tools the app answers `can_use_tool` for; anything else is unsupported and denied.
     func permits(tool name: String) -> Bool {
         if name.hasPrefix(ClaudeIntegration.connectorToolPrefix) { return connectors }
+        if name.hasPrefix("mcp__" + MailBroker.serverName + "__") { return connectors }
         if name.hasPrefix("mcp__switchboard_browser__") { return profile.browser != .off }
         if name.hasPrefix("mcp__claude-in-chrome__") || name.hasPrefix("mcp__" + ClaudeIntegration.userChromeServerName + "__") { return userChrome }
         if name.hasPrefix("mcp__" + ChatDirectory.serverName + "__") { return true }
