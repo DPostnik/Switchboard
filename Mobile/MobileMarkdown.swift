@@ -37,38 +37,43 @@ struct MarkdownBlockView: View {
     let block: MarkdownBlock
     let depth: Int
     var secondary = false
+    @Environment(\.mobilePalette) private var palette
 
     var body: some View {
-        let color: UIColor = secondary ? .secondaryLabel : .label
+        let color: UIColor = secondary ? palette.uiInkSoft : palette.uiInk
         switch block {
         case .paragraph(let text):
-            SelectableText(text: MarkdownInline.uiKit(MarkdownInline.render(text), color: color))
+            SelectableText(text: MarkdownInline.uiKit(MarkdownInline.render(text, codeBackground: palette.code), color: color),
+                           linkColor: palette.uiAccentDeep)
         case .heading(let level, let text):
-            SelectableText(text: MarkdownInline.uiKit(MarkdownInline.render(text), style: level == 1 ? .title3 : level == 2 ? .headline : .subheadline,
-                                                      weight: .semibold, color: color))
+            SelectableText(text: MarkdownInline.uiKit(MarkdownInline.render(text, codeBackground: palette.code), style: level == 1 ? .title3 : level == 2 ? .headline : .subheadline,
+                                                      weight: .semibold, color: color),
+                           linkColor: palette.uiAccentDeep)
                 .padding(.top, 4)
                 .accessibilityAddTraits(.isHeader)
         case .listItem(let item):
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 if let checked = item.checked {
                     Image(systemName: checked ? "checkmark.square.fill" : "square")
-                        .foregroundStyle(checked ? Color.accentColor : .secondary)
+                        .foregroundStyle(checked ? palette.accentDeep : palette.muted)
                         .accessibilityLabel(checked ? L10n.text("Выполнено", "Done") : L10n.text("Не выполнено", "Not done"))
                 } else if case .ordered(let number) = item.marker {
-                    Text("\(number).").monospacedDigit().foregroundStyle(.secondary)
+                    Text("\(number).").monospacedDigit().foregroundStyle(palette.muted)
                 } else {
-                    Text(item.depth == 0 ? "•" : "◦").foregroundStyle(.secondary)
+                    Text(item.depth == 0 ? "•" : "◦").foregroundStyle(palette.muted)
                 }
-                SelectableText(text: MarkdownInline.uiKit(MarkdownInline.render(item.text), color: color))
+                SelectableText(text: MarkdownInline.uiKit(MarkdownInline.render(item.text, codeBackground: palette.code), color: color),
+                               linkColor: palette.uiAccentDeep)
             }.padding(.leading, CGFloat(min(item.depth, 4)) * 18)
         case .code(let code):
             CodeCard(code: code)
         case .quote(let text):
             HStack(alignment: .top, spacing: 10) {
-                RoundedRectangle(cornerRadius: 1.5).fill(Color.secondary.opacity(0.35)).frame(width: 3)
+                RoundedRectangle(cornerRadius: 1.5).fill(palette.quoteBar).frame(width: 3)
                 VStack(alignment: .leading, spacing: 6) {
-                    MarkdownMessageView(text: text, depth: depth + 1, secondary: true).foregroundStyle(.secondary)
+                    MarkdownMessageView(text: text, depth: depth + 1, secondary: true).foregroundStyle(palette.inkSoft)
                     CopyControl(title: L10n.text("Копировать", "Copy"), text: text, identifier: "copy-quote")
+                        .foregroundStyle(palette.muted)
                 }
             }.fixedSize(horizontal: false, vertical: true)
         case .callout(let callout):
@@ -76,22 +81,22 @@ struct MarkdownBlockView: View {
         case .table(let table):
             TableCard(table: table)
         case .rule:
-            Divider().padding(.vertical, 4)
+            Divider().overlay(palette.stepRule).padding(.vertical, 4)
         case .image(let alt, let source):
             let title = alt.isEmpty ? L10n.text("Изображение", "Image") : alt
             if let url = URL(string: source), ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
                 // Opening is the user's choice; the phone never fetches agent-chosen images itself.
-                Link(destination: url) { Label(title, systemImage: "photo") }.font(.subheadline)
+                Link(destination: url) { Label(title, systemImage: "photo") }.font(.subheadline).foregroundStyle(palette.accentDeep)
             } else {
                 Label(title + " · " + L10n.text("файл на Mac", "file on Mac"), systemImage: "photo")
-                    .font(.subheadline).foregroundStyle(.secondary)
+                    .font(.subheadline).foregroundStyle(palette.muted)
             }
         case .details(let summary, let body):
             DetailsBlock(summary: summary, text: body, depth: depth)
         case .footnote(let label, let text):
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(label + ".").foregroundStyle(.secondary)
-                Text(MarkdownInline.render(text))
+                Text(label + ".").foregroundStyle(palette.muted)
+                Text(MarkdownInline.render(text, codeBackground: palette.code)).foregroundStyle(palette.inkSoft)
             }.font(.caption)
         default:
             // Blocks added to the shared parser later (document metadata) are not part of chat answers.
@@ -125,7 +130,8 @@ private struct CalloutCard: View {
             if !callout.body.isEmpty { MarkdownMessageView(text: callout.body, depth: depth + 1) }
         }
         .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-        .background(style.color.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
+        .background(style.color.opacity(0.09), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(style.color.opacity(0.22), lineWidth: 1))
     }
     static func style(_ kind: MarkdownCallout.Kind) -> (title: String, icon: String, color: Color) {
         switch kind {
@@ -171,6 +177,7 @@ struct SelectableText: UIViewRepresentable {
     var detectsLinks = false
     /// Size to the text instead of the offered width, for bubbles.
     var hugsText = false
+    var linkColor: UIColor? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -186,12 +193,14 @@ struct SelectableText: UIViewRepresentable {
         view.dataDetectorTypes = detectsLinks ? .link : []
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.delegate = context.coordinator
+        if let linkColor { view.linkTextAttributes = [.foregroundColor: linkColor] }
         return view
     }
 
     func updateUIView(_ view: UITextView, context: Context) {
         context.coordinator.openURL = context.environment.openURL
         context.coordinator.quote = context.environment.quoteSelection
+        if let linkColor { view.linkTextAttributes = [.foregroundColor: linkColor] }
         // Reassigning equal text would drop the user's selection on every redraw.
         guard context.coordinator.shown != text else { return }
         context.coordinator.shown = text
@@ -253,32 +262,34 @@ struct CopyControl: View {
 struct CodeCard: View {
     let code: MarkdownCode
     @State private var expanded = false
+    @Environment(\.mobilePalette) private var palette
     static let collapseAbove = 30, collapsedLines = 20, numberedFrom = 10
 
     var body: some View {
-        let lines = MarkdownInline.highlightedLines(code)
+        let lines = MarkdownInline.highlightedLines(code, palette: palette)
         let collapsible = lines.count > Self.collapseAbove
         let shown = collapsible && !expanded ? Array(lines.prefix(Self.collapsedLines)) : lines
         let numbered = lines.count >= Self.numberedFrom
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(code.language.map { $0.lowercased() } ?? L10n.text("код", "code"))
-                    .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    .font(.caption.weight(.medium)).foregroundStyle(palette.muted)
                 Spacer()
                 CopyControl(title: code.isShell && code.copyText != code.text ? L10n.text("Копировать команды", "Copy commands") : L10n.text("Копировать", "Copy"),
                             text: code.copyText, identifier: "copy-code")
+                    .foregroundStyle(palette.muted)
             }.padding(.horizontal, 12).padding(.vertical, 7)
-            Divider()
+            Divider().overlay(palette.stepRule)
             ScrollView(.horizontal, showsIndicators: false) {
                 Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 0) {
                     ForEach(Array(shown.enumerated()), id: \.offset) { index, line in
                         GridRow {
                             if numbered {
-                                Text("\(index + 1)").foregroundStyle(.tertiary).gridColumnAlignment(.trailing)
+                                Text("\(index + 1)").foregroundStyle(palette.muted.opacity(0.75)).gridColumnAlignment(.trailing)
                                     .accessibilityHidden(true)
                             }
-                            Text(line.text).frame(maxWidth: .infinity, alignment: .leading)
-                                .background { Rectangle().fill(line.change.map { ($0 ? Color.green : Color.red).opacity(0.14) } ?? .clear) }
+                            Text(line.text).foregroundStyle(palette.ink).frame(maxWidth: .infinity, alignment: .leading)
+                                .background { Rectangle().fill(line.change.map { $0 ? palette.diffAddWash : palette.diffDelWash } ?? .clear) }
                         }
                     }
                 }
@@ -286,63 +297,67 @@ struct CodeCard: View {
                 .padding(12)
             }
             if collapsible {
-                Divider()
+                Divider().overlay(palette.stepRule)
                 Button { withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() } } label: {
                     Label(expanded ? L10n.text("Свернуть", "Collapse")
                                    : L10n.text("Показать ещё \(lines.count - Self.collapsedLines) строк", "Show \(lines.count - Self.collapsedLines) more lines"),
                           systemImage: expanded ? "chevron.up" : "chevron.down")
-                        .font(.caption.weight(.medium)).frame(maxWidth: .infinity).padding(.vertical, 8)
+                        .font(.caption.weight(.medium)).foregroundStyle(palette.accentDeep).frame(maxWidth: .infinity).padding(.vertical, 8)
                 }.buttonStyle(.borderless).accessibilityIdentifier("toggle-code")
             }
         }
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color(.separator).opacity(0.6), lineWidth: 0.5))
+        .background(palette.code, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.border, lineWidth: 1))
     }
 }
 
 struct TableCard: View {
     let table: MarkdownTable
+    @Environment(\.mobilePalette) private var palette
     var body: some View {
         let alignments = table.displayAlignments
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text(L10n.text("Таблица", "Table")).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                Text(L10n.text("Таблица", "Table")).font(.caption.weight(.medium)).foregroundStyle(palette.muted)
                 Spacer()
                 Menu {
                     Button("Markdown") { UIPasteboard.general.string = table.markdown }
                     Button(L10n.text("TSV (для таблиц)", "TSV (for spreadsheets)")) { UIPasteboard.general.string = table.tabSeparated }
                 } label: {
-                    Label(L10n.text("Копировать", "Copy"), systemImage: "doc.on.doc").font(.caption.weight(.medium))
+                    Label(L10n.text("Копировать", "Copy"), systemImage: "doc.on.doc").font(.caption.weight(.medium)).foregroundStyle(palette.muted)
                 }.accessibilityIdentifier("copy-table")
             }.padding(.horizontal, 12).padding(.vertical, 7)
-            Divider()
+            Divider().overlay(palette.stepRule)
             // A narrow table fills the card; a wide one scrolls sideways.
             ViewThatFits(in: .horizontal) {
                 grid(alignments).frame(maxWidth: .infinity)
                 ScrollView(.horizontal, showsIndicators: false) { grid(alignments) }
             }
         }
-        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 12))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color(.separator), lineWidth: 0.5))
+        .background(palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.border, lineWidth: 1))
     }
     private func grid(_ alignments: [MarkdownTable.Alignment]) -> some View {
-                Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
-                    ForEach(Array(table.rows.enumerated()), id: \.offset) { row, cells in
-                        GridRow {
-                            ForEach(Array(cells.enumerated()), id: \.offset) { column, cell in
-                                Text(MarkdownInline.render(cell))
-                                    .font(row == 0 ? .footnote.weight(.semibold) : .footnote).monospacedDigit()
-                                    .lineLimit(4)
-                                    .frame(maxWidth: 260, alignment: Self.alignment(column < alignments.count ? alignments[column] : .left))
-                                    .padding(.horizontal, 10).padding(.vertical, 7)
-                                    .frame(maxWidth: .infinity, alignment: Self.alignment(column < alignments.count ? alignments[column] : .left))
-                                    .background { Rectangle().fill(row == 0 ? Color(.tertiarySystemFill) : row.isMultiple(of: 2) ? Color(.quaternarySystemFill) : .clear) }
-                            }
-                        }
-                        if row == 0 { Divider() }
+        Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+            ForEach(Array(table.rows.enumerated()), id: \.offset) { row, cells in
+                GridRow {
+                    ForEach(Array(cells.enumerated()), id: \.offset) { column, cell in
+                        Text(MarkdownInline.render(cell, codeBackground: palette.code))
+                            .font(row == 0 ? .footnote.weight(.semibold) : .footnote).monospacedDigit()
+                            .foregroundStyle(row == 0 ? palette.ink : palette.inkSoft)
+                            .lineLimit(4)
+                            .frame(maxWidth: 260, alignment: Self.alignment(column < alignments.count ? alignments[column] : .left))
+                            .padding(.horizontal, 10).padding(.vertical, 7)
+                            .frame(maxWidth: .infinity, alignment: Self.alignment(column < alignments.count ? alignments[column] : .left))
+                            .background { Rectangle().fill(row == 0 ? palette.subtle : .clear) }
                     }
                 }
+                if row < table.rows.count - 1 {
+                    Divider().overlay(row == 0 ? palette.borderStrong : palette.stepRule)
+                }
+            }
+        }
     }
     static func alignment(_ value: MarkdownTable.Alignment) -> Alignment {
         switch value { case .left: .leading; case .center: .center; case .right: .trailing }
@@ -353,7 +368,7 @@ struct TableCard: View {
 enum MarkdownInline {
     static let copyScheme = "contextdesk-copy"
 
-    static func render(_ source: String) -> AttributedString {
+    static func render(_ source: String, codeBackground: Color = Color(.tertiarySystemFill)) -> AttributedString {
         let prepared = footnoteMarks(source)
         var text = (try? AttributedString(markdown: prepared, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
             ?? AttributedString(prepared)
@@ -361,7 +376,7 @@ enum MarkdownInline {
         for run in text.runs where run.inlinePresentationIntent?.contains(.code) == true {
             let value = String(text[run.range].characters)
             text[run.range].font = .system(.callout, design: .monospaced)
-            text[run.range].backgroundColor = Color(.tertiarySystemFill)
+            text[run.range].backgroundColor = codeBackground
             if looksLikePath(value), let url = copyURL(value) { text[run.range].link = url }
         }
         highlightMarks(&text)
@@ -395,8 +410,8 @@ enum MarkdownInline {
     }
 
     /// Literal text (user messages, files, approval details) for `SelectableText`.
-    static func uiKit(plain text: String, style: UIFont.TextStyle = .body, monospaced: Bool = false) -> NSAttributedString {
-        NSAttributedString(string: text, attributes: [.font: font(style, monospaced: monospaced), .foregroundColor: UIColor.label])
+    static func uiKit(plain text: String, style: UIFont.TextStyle = .body, monospaced: Bool = false, color: UIColor = .label) -> NSAttributedString {
+        NSAttributedString(string: text, attributes: [.font: font(style, monospaced: monospaced), .foregroundColor: color])
     }
 
     /// A Dynamic Type font: built at the default size, then scaled, so the text view follows size changes.
@@ -519,13 +534,13 @@ enum MarkdownInline {
     struct CodeLine { var text: AttributedString; var change: Bool? }
 
     /// Code split into highlighted lines; diff lines carry their change (true added, false removed).
-    static func highlightedLines(_ code: MarkdownCode) -> [CodeLine] {
+    static func highlightedLines(_ code: MarkdownCode, palette: MobilePalette = .swissZinc) -> [CodeLine] {
         let lines = code.text.components(separatedBy: "\n")
         var styled = AttributedString(code.text)
         if code.text.utf16.count <= SyntaxHighlighter.limit, !code.isDiff {
             for token in SyntaxHighlighter.tokens(in: code.text, language: code.language) {
                 guard let target = range(token.range, in: code.text, of: styled) else { continue }
-                styled[target].foregroundColor = color(token.kind)
+                styled[target].foregroundColor = color(token.kind, palette: palette)
             }
         }
         var result: [CodeLine] = []
@@ -542,16 +557,16 @@ enum MarkdownInline {
         return result
     }
 
-    private static func color(_ kind: SyntaxHighlighter.Kind) -> Color {
+    private static func color(_ kind: SyntaxHighlighter.Kind, palette: MobilePalette) -> Color {
         switch kind {
-        case .keyword: Color(.systemPink)
-        case .string: Color(.systemRed)
-        case .comment: Color(.secondaryLabel)
-        case .number: Color(.systemBlue)
-        case .type: Color(.systemTeal)
-        case .key: Color(.systemIndigo)
-        case .variable: Color(.systemPurple)
-        case .attribute: Color(.systemBrown)
+        case .keyword: palette.syntaxKeyword
+        case .string: palette.syntaxString
+        case .comment: palette.syntaxComment
+        case .number: palette.syntaxNumber
+        case .type: palette.syntaxType
+        case .key: palette.accentDeep
+        case .variable: palette.syntaxVariable
+        case .attribute: palette.syntaxAttribute
         }
     }
 }

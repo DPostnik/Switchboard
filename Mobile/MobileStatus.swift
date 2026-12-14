@@ -39,6 +39,18 @@ extension RemoteChat {
         let known = (project?.newChatModels ?? []) + (project?.models ?? [])
         return known.first { $0.id == model }?.agentTitle ?? "Codex"
     }
+
+    func providerKind(in project: RemoteProject?) -> MobileProviderKind? {
+        if let agent { return MobileProviderKind.resolve(agent: agent) }
+        if readOnly == true { return .claude }
+        guard let model = settings?.options.model else { return nil }
+        let known = (project?.newChatModels ?? []) + (project?.models ?? [])
+        if let option = known.first(where: { $0.id == model }) {
+            return MobileProviderKind.resolve(agent: option.agent, modelID: option.id, modelName: option.name)
+        }
+        return MobileProviderKind.resolve(modelID: model)
+    }
+
     var runningStart: Date? {
         guard running, let runningSince else { return nil }
         return ISO8601DateFormatter().date(from: runningSince)
@@ -50,17 +62,20 @@ struct ConnectionStatus: View {
     @ObservedObject var model: MobileModel
     let device: RemoteDevice
     var showsName = false
+    @Environment(\.mobilePalette) private var palette
+
     var body: some View {
         let server = model.connectionState == .connected
         let host = server && model.onlineMacs.contains(device.id.lowercased())
         let text = server ? (host ? L10n.text("Mac на связи", "Mac connected") : L10n.text("Mac недоступен", "Mac unavailable")) : model.connectionState.text
         HStack(spacing: 8) {
-            Circle().fill(host ? Color.green : .orange).frame(width: 8, height: 8).accessibilityHidden(true)
+            Circle().fill(host ? palette.positive : palette.attention).frame(width: 8, height: 8).accessibilityHidden(true)
             Text(showsName ? device.name + " · " + text : text)
-                .foregroundStyle(.primary)
+                .fontWeight(.medium)
+                .foregroundStyle(palette.ink)
             Spacer(minLength: 8)
             if let date = ISO8601DateFormatter().date(from: device.seen) {
-                Text(date, style: .relative).foregroundStyle(.secondary).monospacedDigit()
+                Text(date, style: .relative).foregroundStyle(palette.muted).monospacedDigit()
                     .accessibilityLabel(L10n.text("Последнее обновление данных", "Last data update") + ": " + date.formatted(.relative(presentation: .named).locale(L10n.locale)))
             }
         }
@@ -76,22 +91,27 @@ struct MacUnreachableNotice: View {
     @ObservedObject var model: MobileModel
     let device: RemoteDevice
     @State private var shown = false
+    @Environment(\.mobilePalette) private var palette
     static let grace: Duration = .seconds(5)
+
     var body: some View {
         let absent = model.connectionState == .connected && !model.onlineMacs.contains(device.id.lowercased())
         VStack(alignment: .leading, spacing: 4) {
             if absent && shown {
                 Label(L10n.text("Нет связи с Mac", "Cannot reach the Mac"), systemImage: "exclamationmark.triangle")
-                    .font(.subheadline.weight(.semibold)).foregroundStyle(.orange)
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(palette.attentionInk)
                 Text(L10n.text("Switchboard на Mac не отвечает: Mac спит или выключен, приложение закрыто, мобильный доступ выключен или у Mac нет сети. Новые команды подождут в облаке, и Mac обработает их, когда вернётся.",
                                "Switchboard on the Mac is not responding: the Mac is asleep or off, the app is closed, mobile access is off, or the Mac has no network. New commands wait in the cloud, and the Mac handles them when it is back."))
-                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(palette.inkSoft).fixedSize(horizontal: false, vertical: true)
             }
         }
         // Spacing lives here, so a hidden notice takes no room in its parent.
-        .padding(.top, absent && shown ? 6 : 0)
-        .font(.footnote)
+        .padding(absent && shown ? 10 : 0)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .background(absent && shown ? palette.attentionWash : .clear, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(absent && shown ? palette.attentionBorder : .clear, lineWidth: 1))
+        .padding(.top, absent && shown ? 8 : 0)
+        .font(.footnote)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("mac-unreachable")
         .task(id: absent) {
@@ -110,12 +130,14 @@ struct MobileDeliveryNotice: View {
     let key: MobileChatKey
     /// The receipt to explain; nil shows only errors.
     let receipt: RemoteCommand?
+    @Environment(\.mobilePalette) private var palette
+
     var body: some View {
         let error = model.chatErrors[key]
         if error != nil || receipt != nil {
             VStack(alignment: .leading, spacing: 10) {
                 if let error {
-                    Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.red)
+                    Label(error, systemImage: "exclamationmark.circle").foregroundStyle(palette.problemInk)
                         .accessibilityIdentifier("chat-error")
                 }
                 if let receipt {
@@ -125,15 +147,16 @@ struct MobileDeliveryNotice: View {
                                           : L10n.text("Доставка не подтверждена", "Delivery unconfirmed"),
                               systemImage: undelivered ? "icloud.slash" : "questionmark.circle")
                             .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(palette.attentionInk)
                         Text(!undelivered
                              ? L10n.text("Новые команды в этом чате ждут проверки. Проверь доставку; повторной отправки без тебя не будет.", "New commands in this chat wait for this check. Check delivery; nothing is resent without you.")
                              : model.canResend(receipt)
                              ? L10n.text("Mac её не получит. Отправь снова или сбрось её — другие чаты не затронуты.", "Your Mac will not receive it. Send it again or discard it; other chats are not affected.")
                              // After a relaunch the phone keeps only the text (photos are never stored), so it cannot resend.
                              : L10n.text("Mac её не получит. Сбрось её и напиши сообщение заново — другие чаты не затронуты.", "Your Mac will not receive it. Discard it and write the message again; other chats are not affected."))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(palette.inkSoft)
                         if !receipt.text.isEmpty {
-                            Text(receipt.text).lineLimit(2).foregroundStyle(.secondary).italic()
+                            Text(receipt.text).lineLimit(2).foregroundStyle(palette.muted).italic()
                         }
                     }
                     .accessibilityElement(children: .combine)
@@ -141,13 +164,13 @@ struct MobileDeliveryNotice: View {
                         if undelivered {
                             if model.canResend(receipt) {
                                 Button(L10n.text("Отправить снова", "Send again")) { Task { await model.resendUndelivered(receipt) } }
-                                    .buttonStyle(.borderedProminent).accessibilityIdentifier("resend-command")
+                                    .buttonStyle(.borderedProminent).tint(palette.primaryAction).accessibilityIdentifier("resend-command")
                             }
                             Button(L10n.text("Сбросить", "Discard"), role: .destructive) { model.discardUndelivered(receipt) }
                                 .buttonStyle(.bordered).accessibilityIdentifier("discard-command")
                         } else {
                             Button(L10n.text("Проверить доставку", "Check delivery")) { Task { await model.checkDelivery(receipt) } }
-                                .buttonStyle(.bordered).accessibilityIdentifier("check-delivery")
+                                .buttonStyle(.bordered).tint(palette.attention).accessibilityIdentifier("check-delivery")
                         }
                         if model.isSending(key) { ProgressView().controlSize(.small) }
                     }
@@ -158,7 +181,10 @@ struct MobileDeliveryNotice: View {
             .font(.footnote)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(12)
-            .background(Color.orange.opacity(receipt == nil ? 0 : 0.1), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .background(receipt != nil ? palette.attentionWash : palette.problemWash,
+                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(receipt != nil ? palette.attentionBorder : palette.problem.opacity(0.25), lineWidth: 1))
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("delivery-notice")
         }
@@ -168,11 +194,17 @@ struct MobileDeliveryNotice: View {
 /// Account and connection errors that belong to no chat.
 struct MobileAccountNotice: View {
     @ObservedObject var model: MobileModel
+    @Environment(\.mobilePalette) private var palette
+
     var body: some View {
         if !model.status.isEmpty {
             Label(model.status, systemImage: "exclamationmark.circle")
-                .font(.footnote).frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 16).padding(.vertical, 10).background(.bar)
+                .font(.footnote)
+                .foregroundStyle(palette.problemInk)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16).padding(.vertical, 10)
+                .background(palette.problemWash)
+                .overlay(alignment: .top) { Divider().overlay(palette.problem.opacity(0.25)) }
                 .accessibilityIdentifier("account-notice")
         }
     }

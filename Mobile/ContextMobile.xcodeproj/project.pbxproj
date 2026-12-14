@@ -61,6 +61,10 @@ AAAAG0000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourceco
 AAAAG0000000000000000002 = {isa = PBXBuildFile; fileRef = AAAAG0000000000000000001; };
 AAAAG0000000000000000003 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobilePushNotifications.swift; sourceTree = SOURCE_ROOT; };
 AAAAG0000000000000000004 = {isa = PBXBuildFile; fileRef = AAAAG0000000000000000003; };
+AAAAH0000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../Sources/ContextCore/AppTheme.swift; sourceTree = SOURCE_ROOT; };
+AAAAH0000000000000000002 = {isa = PBXBuildFile; fileRef = AAAAH0000000000000000001; };
+AAAAH0000000000000000003 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileTheme.swift; sourceTree = SOURCE_ROOT; };
+AAAAH0000000000000000004 = {isa = PBXBuildFile; fileRef = AAAAH0000000000000000003; };
 /* Begin PBXBuildFile section */
 		ABCDE0000000000000000001 = {isa = PBXBuildFile; fileRef = ABCDE0000000000000000002; };
 		59CFC907D5F4E60C0B46C6AC /* ../Sources/ContextCore/MobileRemote.swift in Sources */ = {isa = PBXBuildFile; fileRef = C23157AC2005C3BBBDA7D2C8 /* ../Sources/ContextCore/MobileRemote.swift */; };
@@ -170,6 +174,8 @@ AAAAF0000000000000000012,
 AAAFE0000000000000000002,
 AAAAG0000000000000000002,
 AAAAG0000000000000000004,
+AAAAH0000000000000000002,
+AAAAH0000000000000000004,
 				59CFC907D5F4E60C0B46C6AC /* ../Sources/ContextCore/MobileRemote.swift in Sources */,
 				D0FDF956FB34FEB9F0D65EA5 /* ../Sources/ContextCore/Localization.swift in Sources */,
 			);

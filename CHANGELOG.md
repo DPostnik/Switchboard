@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Refreshed the iPhone app (`Mobile/`) to match Switchboard on Mac and Web: added live theme switching across **System**, **Swiss Zinc**, **Nordic Mist**, and **Midnight Slate** (`MobileTheme`, `MobileSettings` Appearance section, and Sign-In toolbar menu), Switchboard's semantic surface/bubble/syntax/table palette (`MobilePalette`, cobalt-indigo `AccentColor`), Claude/OpenAI/Gemini vector provider marks (`MobileProviderIcon`), an elevated Sign-In card, and a unified `16 pt` T3-style composer card (`MobileComposer`).
+
 - Added in-chat role and model switching (`commands.configure`, `chatModels`, `chatRoles`), full approval scopes (`Allow for turn`, `Allow in chat`), styled popover pickers replacing the last native `<select>` controls (`ChoiceMenu` in archive search and Mac switcher), collapsed-project running spinners, and an in-page image lightbox (`MessageImages`) to the Web client.
 
 - Fixed the Web client's new-chat model selector (`ModelMenu`, `NewChatForm`) jumping to Antigravity when switching to the Claude family whenever both agents publish identical model IDs (such as `claude-opus-5-5`): `ModelMenu` and `NewChatForm` now track and match the selected provider group alongside the model ID (`resolveActiveModel`, `modelGroupKey`).

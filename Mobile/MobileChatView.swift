@@ -21,9 +21,12 @@ struct MobileChatView: View {
     @State private var shown = MobileChatView.page
     private static let page = 20
     @StateObject private var scrollController = TranscriptScrollController()
+    @Environment(\.mobilePalette) private var palette
+    private let themeStore = MobileThemeStore.shared
     private var draftKey: String { deviceID + ":" + chatID }
 
     var body: some View {
+        let pinnedScheme: ColorScheme? = themeStore.preference.fixedTheme.map { $0.isDark ? .dark : .light }
         if let device = model.devices.first(where: { $0.id == deviceID }), let chat = device.snapshot.chats.first(where: { $0.id == chatID }) {
             let project = device.snapshot.projects.first { $0.id == chat.project }
             VStack(spacing: 0) {
@@ -32,13 +35,13 @@ struct MobileChatView: View {
                         ConnectionStatus(model: model, device: device)
                         MacUnreachableNotice(model: model, device: device)
                     }
-                        .padding(.horizontal, 16).padding(.vertical, 8)
-                        .frame(maxWidth: .infinity).background(.bar)
+                    .padding(.horizontal, 16).padding(.vertical, 8)
+                    .frame(maxWidth: .infinity)
+                    .background(palette.surface)
+                    .overlay(alignment: .bottom) { Divider().overlay(palette.border) }
                 }
                 if project?.attachmentVersion == 1, let transfer {
-                    if transfer.state == "failed" { Text(L10n.text("Передача не удалась.", "Transfer failed.")) }
-                    else if transfer.state != "received" && transfer.expired { Text(L10n.text("Срок загрузки истёк.", "Upload expired.")) }
-                    else if transfer.state == "ready" { Text(L10n.text("Файл сохранён на сервере. Можно закрыть приложение.", "File stored on the server. You can close the app.")) }
+                    transferBanner(transfer)
                 }
                 transcript(device: device, chat: chat, project: project)
             }
@@ -57,7 +60,8 @@ struct MobileChatView: View {
                 model.closeFull(MobileChatKey(device: deviceID, chat: chatID))
                 if model.openPushChat == MobileChatKey(device: deviceID, chat: chatID) { model.setOpenPushChat(nil) }
             }
-            .background(Color(.systemBackground))
+            .background(palette.canvas)
+            .toolbarBackground(palette.canvas, for: .navigationBar)
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 MobileChatDock(model: model, device: device, chat: chat, project: project, writing: $writing,
                                cardLimit: max(150, screenHeight * 0.36),
@@ -72,11 +76,11 @@ struct MobileChatView: View {
             }
             .overlay {
                 if dropTargeted && chat.supportsPhotos == true && chat.readOnly != true {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.accentColor.opacity(0.08))
+                    RoundedRectangle(cornerRadius: 16, style: .continuous).fill(palette.accentWash)
                         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [8, 6])))
+                            .strokeBorder(palette.accentDeep, style: StrokeStyle(lineWidth: 2, dash: [8, 6])))
                         .overlay(Label(L10n.text("Отпусти, чтобы добавить фото", "Drop to add the photo"), systemImage: "photo.badge.plus")
-                            .font(.headline).foregroundStyle(Color.accentColor))
+                            .font(.headline).foregroundStyle(palette.accentDeep))
                         .padding(8).allowsHitTesting(false)
                 }
             }
@@ -85,9 +89,30 @@ struct MobileChatView: View {
             .toolbar {
                 ToolbarItem(placement: .principal) {
                     VStack(spacing: 1) {
-                        Text(chat.title).font(.headline).lineLimit(1)
-                        let subtitle = [project?.name, chat.agentTitle(in: project)].compactMap { $0 }.joined(separator: " · ")
-                        if !subtitle.isEmpty { Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                        Text(chat.title)
+                            .font(.headline)
+                            .foregroundStyle(palette.ink)
+                            .lineLimit(1)
+                        let agentTitle = chat.agentTitle(in: project)
+                        let provider = chat.providerKind(in: project)
+                        if project?.name != nil || agentTitle != nil {
+                            HStack(spacing: 4) {
+                                if let projectName = project?.name {
+                                    Text(projectName).lineLimit(1)
+                                }
+                                if project?.name != nil && agentTitle != nil {
+                                    Text("·")
+                                }
+                                if let provider {
+                                    MobileProviderIcon(provider: provider, size: 10, tinted: true)
+                                }
+                                if let agentTitle {
+                                    Text(agentTitle).lineLimit(1)
+                                }
+                            }
+                            .font(.caption)
+                            .foregroundStyle(palette.muted)
+                        }
                     }.accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -101,10 +126,16 @@ struct MobileChatView: View {
                 if let settings = chat.settings {
                     MobileChatSettingsView(model: model, deviceID: deviceID, chatID: chatID, expected: settings, options: settings.options,
                                            granted: project?.settings?.addOns?.map(\.id))
+                        .environment(\.mobilePalette, palette)
+                        .tint(palette.accent)
+                        .preferredColorScheme(pinnedScheme)
                 }
             }
             .sheet(item: $openedFile) { file in
                 MobileFileView(model: model, device: device, chat: chat, path: file.path)
+                    .environment(\.mobilePalette, palette)
+                    .tint(palette.accent)
+                    .preferredColorScheme(pinnedScheme)
             }
             #if targetEnvironment(simulator)
             .onAppear {
@@ -121,6 +152,24 @@ struct MobileChatView: View {
         } else {
             ContentUnavailableView(L10n.text("Чат недоступен", "Chat unavailable"), systemImage: "bubble.left",
                 description: Text(L10n.text("Проверь выбранные проекты на Mac.", "Check the selected projects on your Mac.")))
+                .background(palette.canvas)
+        }
+    }
+
+    @ViewBuilder private func transferBanner(_ transfer: RemoteTransferState) -> some View {
+        let info: (text: String, icon: String, isError: Bool)? =
+            transfer.state == "failed" ? (L10n.text("Передача не удалась.", "Transfer failed."), "exclamationmark.triangle", true)
+            : (transfer.state != "received" && transfer.expired) ? (L10n.text("Срок загрузки истёк.", "Upload expired."), "clock.badge.exclamationmark", true)
+            : transfer.state == "ready" ? (L10n.text("Файл сохранён на сервере. Можно закрыть приложение.", "File stored on the server. You can close the app."), "checkmark.icloud", false)
+            : nil
+        if let info {
+            Label(info.text, systemImage: info.icon)
+                .font(.footnote)
+                .foregroundStyle(info.isError ? palette.problemInk : palette.inkSoft)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16).padding(.vertical, 8)
+                .background(info.isError ? palette.problemWash : palette.subtle)
+                .overlay(alignment: .bottom) { Divider().overlay(palette.border) }
         }
     }
 
@@ -134,16 +183,27 @@ struct MobileChatView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
                         if all.count > shown {
-                            Button(L10n.text("Показать более ранние сообщения", "Show earlier messages")) {
+                            Button {
                                 let first = chat.messages.first?.id
                                 following = false; shown += Self.page
                                 // The added messages push the content down: stay at the message that was first.
                                 DispatchQueue.main.async { if let first { proxy.scrollTo(first, anchor: .top) } }
+                            } label: {
+                                Text(L10n.text("Показать более ранние сообщения", "Show earlier messages"))
+                                    .font(.footnote.weight(.medium))
+                                    .foregroundStyle(palette.accentDeep)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 7)
+                                    .background(palette.subtle, in: Capsule())
+                                    .overlay(Capsule().strokeBorder(palette.border, lineWidth: 1))
                             }
-                            .font(.footnote).frame(maxWidth: .infinity).padding(.top, 8).accessibilityIdentifier("show-earlier")
+                            .buttonStyle(.plain)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 10)
+                            .accessibilityIdentifier("show-earlier")
                         } else {
                             Text(L10n.text("Последние сообщения · полная история на Mac", "Recent messages · full history on Mac"))
-                                .font(.caption).foregroundStyle(.tertiary).frame(maxWidth: .infinity).padding(.top, 8)
+                                .font(.caption).foregroundStyle(palette.muted.opacity(0.85)).frame(maxWidth: .infinity).padding(.top, 10)
                         }
                         if chat.messages.isEmpty {
                             ContentUnavailableView(L10n.text("Пока нет сообщений", "No messages yet"), systemImage: "bubble.left.and.bubble.right",
@@ -168,23 +228,32 @@ struct MobileChatView: View {
                                 }
                             }
                             if message.id == lastUser, let status = sendStatus(lastCommand, chat: chat) {
-                                Text(status).font(.caption).foregroundStyle(.secondary)
+                                Text(status).font(.caption).foregroundStyle(palette.muted)
                                     .frame(maxWidth: .infinity, alignment: .trailing).padding(.top, -14)
                                     .accessibilityIdentifier("send-status")
                             }
                         }
                         ForEach(chat.audioJobs ?? []) { job in
-                            Text(job.label + " · " + (job.path ?? String(job.id.prefix(12)))).font(.caption).textSelection(.enabled)
+                            HStack(spacing: 6) {
+                                Image(systemName: "waveform").imageScale(.small).foregroundStyle(palette.accentDeep)
+                                Text(job.label + " · " + (job.path ?? String(job.id.prefix(12))))
+                                    .font(.caption)
+                                    .foregroundStyle(palette.inkSoft)
+                                    .textSelection(.enabled)
+                            }
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .background(palette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(palette.border, lineWidth: 1))
                         }
                         if lastUser == nil, let status = sendStatus(lastCommand, chat: chat) {
-                            Text(status).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .trailing)
+                            Text(status).font(.caption).foregroundStyle(palette.muted).frame(maxWidth: .infinity, alignment: .trailing)
                                 .accessibilityIdentifier("send-status")
                         }
                         // Queued messages waiting for the Mac are listed above the composer; their outcome shows here.
                         if let command = lastCommand, !["send", "create"].contains(command.kind), command.approval == nil,
                            !(["queue", "interrupt"].contains(command.kind) && ["pending", "claimed"].contains(command.status)) {
                             Text(command.kind == "configure" && command.status == "submitted" ? L10n.text("Настройки сохранены", "Settings saved") : MobileText.command(command.status, kind: command.kind))
-                                .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .trailing)
+                                .font(.caption).foregroundStyle(palette.muted).frame(maxWidth: .infinity, alignment: .trailing)
                                 .accessibilityIdentifier("command-status")
                         }
                         Color.clear.frame(height: 1).id("tail")
@@ -223,11 +292,15 @@ struct MobileChatView: View {
                             following = true
                             if !scrollController.jumpToBottom() { proxy.scrollTo("tail", anchor: .bottom) }
                         } label: {
-                            Image(systemName: "arrow.down").font(.headline).frame(width: 44, height: 44)
-                                .background(.regularMaterial, in: Circle())
-                                .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+                            Image(systemName: "arrow.down")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(palette.ink)
+                                .frame(width: 42, height: 42)
+                                .background(palette.surface, in: Circle())
+                                .overlay(Circle().strokeBorder(palette.borderStrong, lineWidth: 1))
+                                .shadow(color: palette.shadow, radius: 8, y: 3)
                         }
-                        .buttonStyle(.plain).foregroundStyle(.primary)
+                        .buttonStyle(.plain)
                         .padding(16).accessibilityLabel(L10n.text("К последнему сообщению", "Jump to latest message"))
                         .accessibilityIdentifier("jump-to-latest")
                     }
@@ -248,27 +321,31 @@ struct MobileChatView: View {
 struct MobileNewChatPending: View {
     @ObservedObject var model: MobileModel
     let command: RemoteCommand
+    @Environment(\.mobilePalette) private var palette
+
     var body: some View {
         let receipt = model.receipt(MobileChatKey(command))
         ScrollView {
             VStack(spacing: 14) {
-                if receipt == nil && ["pending", "claimed", "submitted"].contains(command.status) { ProgressView() }
-                else { Image(systemName: "bubble.left.and.text.bubble.right").font(.largeTitle).foregroundStyle(.secondary).accessibilityHidden(true) }
-                Text(L10n.text("Новый чат", "New chat")).font(.title2.weight(.semibold))
+                if receipt == nil && ["pending", "claimed", "submitted"].contains(command.status) { ProgressView().tint(palette.accentDeep) }
+                else { Image(systemName: "bubble.left.and.text.bubble.right").font(.largeTitle).foregroundStyle(palette.muted).accessibilityHidden(true) }
+                Text(L10n.text("Новый чат", "New chat")).font(.title2.weight(.semibold)).foregroundStyle(palette.ink)
                 Text(receipt == nil ? MobileText.command(command.status) : L10n.text("Доставка не подтверждена", "Delivery unconfirmed"))
-                    .foregroundStyle(.secondary).accessibilityIdentifier("new-chat-status")
+                    .foregroundStyle(palette.muted).accessibilityIdentifier("new-chat-status")
                 if !command.text.isEmpty {
-                    Text(command.text).font(.callout).padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    Text(command.text).font(.callout).foregroundStyle(palette.ink).padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(palette.outgoingBubble, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(palette.bubbleBorder, lineWidth: 1))
                 }
                 if receipt.map({ !model.isUndelivered($0) }) ?? true {
                     Text(L10n.text("Чат откроется после обновления с Mac. Команда не отправляется повторно.", "The chat opens when your Mac publishes it. The command is not sent again."))
-                        .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        .font(.footnote).foregroundStyle(palette.muted).multilineTextAlignment(.center)
                 }
                 MobileDeliveryNotice(model: model, key: MobileChatKey(command), receipt: receipt)
             }
             .padding(24).frame(maxWidth: .infinity)
         }
+        .background(palette.canvas)
         .navigationTitle(L10n.text("Новый чат", "New chat")).navigationBarTitleDisplayMode(.inline)
     }
 }
@@ -315,19 +392,24 @@ struct MessageBubble: View {
     /// Set when the Mac can send project files; otherwise path chips copy the path.
     var openFile: ((String) -> Void)?
     @State private var copiedPath = false
+    @Environment(\.mobilePalette) private var palette
+
     var body: some View {
         if message.role == "user" {
             // The user's words stay literal, like on the Mac.
             HStack(alignment: .top) {
-                Spacer(minLength: 56)
-                VStack(alignment: .trailing, spacing: 4) {
+                Spacer(minLength: 48)
+                VStack(alignment: .trailing, spacing: 5) {
                     // Long press selects a fragment; the selection menu copies, shares or quotes it.
-                    SelectableText(text: MarkdownInline.uiKit(plain: message.text), detectsLinks: true, hugsText: true)
+                    SelectableText(text: MarkdownInline.uiKit(plain: message.text, color: palette.uiInk),
+                                   detectsLinks: true, hugsText: true, linkColor: palette.uiAccentDeep)
                         .padding(.horizontal, 14).padding(.vertical, 10)
-                        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .background(palette.outgoingBubble, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(palette.bubbleBorder, lineWidth: 1))
                         .accessibilityIdentifier("message-text-" + message.id)
                     CopyControl(title: L10n.text("Копировать", "Copy"), text: message.text,
                                 identifier: "copy-message-" + message.id)
+                        .foregroundStyle(palette.muted)
                 }
             }.accessibilityElement(children: .contain).accessibilityIdentifier("message-" + message.id)
         } else {
@@ -335,9 +417,9 @@ struct MessageBubble: View {
                 MarkdownMessageView(text: message.text, identifier: "message-text-" + message.id)
                 if message.truncated == true {
                     Label(L10n.text("Сокращено · полный текст на Mac", "Shortened · full text on Mac"), systemImage: "scissors")
-                        .font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("message-truncated-" + message.id)
+                        .font(.caption).foregroundStyle(palette.muted).accessibilityIdentifier("message-truncated-" + message.id)
                 }
-                if showsActions { HStack(spacing: 20) {
+                if showsActions { HStack(spacing: 18) {
                     CopyControl(title: L10n.text("Копировать ответ", "Copy answer"), text: message.text, identifier: "copy-message-" + message.id)
                     ShareLink(item: message.text) { Label(L10n.text("Поделиться", "Share"), systemImage: "square.and.arrow.up").font(.caption.weight(.medium)) }
                     let links = Self.links(in: message.text)
@@ -346,8 +428,8 @@ struct MessageBubble: View {
                             .accessibilityIdentifier("message-links-" + message.id)
                     }
                     if copiedPath { Text(L10n.text("Путь скопирован", "Path copied")).font(.caption) }
-                }.labelStyle(.iconOnly).foregroundStyle(.secondary).buttonStyle(.borderless) }
-                else if copiedPath { Text(L10n.text("Путь скопирован", "Path copied")).font(.caption).foregroundStyle(.secondary) }
+                }.labelStyle(.iconOnly).foregroundStyle(palette.muted).buttonStyle(.borderless).padding(.top, 2) }
+                else if copiedPath { Text(L10n.text("Путь скопирован", "Path copied")).font(.caption).foregroundStyle(palette.muted) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .environment(\.openURL, OpenURLAction { url in
@@ -402,22 +484,46 @@ private struct MobileOriginalSlide: View {
     @State private var saving = false
     @State private var waiting = false
     @State private var failed = false
+    @Environment(\.mobilePalette) private var palette
+
     var body: some View {
-        VStack(alignment: .leading) {
+        VStack(alignment: .leading, spacing: 8) {
             if let data = Data(base64Encoded: image.data), let photo = UIImage(data: data) {
-                Image(uiImage: photo).resizable().scaledToFit().accessibilityLabel(image.name)
+                Image(uiImage: photo)
+                    .resizable()
+                    .scaledToFit()
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.border, lineWidth: 1))
+                    .accessibilityLabel(image.name)
             }
             if image.id.range(of: #"^[0-9a-f]{64}\.(png|jpe?g|webp)$"#, options: .regularExpression) != nil {
-                Button {
-                    Task {
-                        waiting = true; failed = false
-                        defer { waiting = false }
-                        do { document = SlideDocument(try await download()); saving = true }
-                        catch { failed = true }
+                HStack(spacing: 8) {
+                    Button {
+                        Task {
+                            waiting = true; failed = false
+                            defer { waiting = false }
+                            do { document = SlideDocument(try await download()); saving = true }
+                            catch { failed = true }
+                        }
+                    } label: {
+                        Label(image.name, systemImage: "square.and.arrow.down")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(palette.inkSoft)
+                            .lineLimit(1)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(palette.subtle, in: Capsule())
+                            .overlay(Capsule().strokeBorder(palette.border, lineWidth: 1))
                     }
-                } label: { Label(image.name, systemImage: "square.and.arrow.down") }.disabled(waiting)
-                if waiting { ProgressView() }
-                if failed { Text(L10n.text("Не удалось скачать оригинал.", "Could not download the original.")) }
+                    .buttonStyle(.plain)
+                    .disabled(waiting)
+                    if waiting { ProgressView().controlSize(.small) }
+                }
+                if failed {
+                    Text(L10n.text("Не удалось скачать оригинал.", "Could not download the original."))
+                        .font(.caption)
+                        .foregroundStyle(palette.problem)
+                }
             }
         }.fileExporter(isPresented: $saving, document: document, contentType: UTType(filenameExtension: (image.name as NSString).pathExtension) ?? .data,
                        defaultFilename: image.name) { _ in document = nil }

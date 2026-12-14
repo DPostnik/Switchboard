@@ -14,6 +14,7 @@ struct MobileFileView: View {
     @State private var failure: String?
     @State private var attempt = 0
     @State private var copied = false
+    @Environment(\.mobilePalette) private var palette
     private var status: String? { command.flatMap { id in model.commands.first { $0.id == id }?.status } }
 
     var body: some View {
@@ -23,6 +24,8 @@ struct MobileFileView: View {
                 else if let message = failure ?? file?.failure?.message() { failed(message) }
                 else { waiting }
             }
+            .background(palette.canvas)
+            .toolbarBackground(palette.canvas, for: .navigationBar)
             .navigationTitle(file?.name ?? (path as NSString).lastPathComponent).navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button(L10n.text("Готово", "Done")) { dismiss() } }
@@ -77,10 +80,10 @@ struct MobileFileView: View {
     @ViewBuilder private func content(_ file: RemoteFile) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 10) {
-                Text(file.path).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+                Text(file.path).font(.system(.caption, design: .monospaced)).foregroundStyle(palette.muted)
                     .lineLimit(2).truncationMode(.middle)
                 if let note = note(file) {
-                    Label(note, systemImage: "scissors").font(.caption).foregroundStyle(.secondary)
+                    Label(note, systemImage: "scissors").font(.caption).foregroundStyle(palette.muted)
                         .accessibilityIdentifier("file-truncated")
                 }
                 switch file.kind {
@@ -92,7 +95,8 @@ struct MobileFileView: View {
                 case .text:
                     let chunks = Self.chunks(file.text ?? "")
                     ForEach(Array(chunks.enumerated()), id: \.offset) { index, chunk in
-                        SelectableText(text: MarkdownInline.uiKit(plain: chunk, style: .footnote, monospaced: true))
+                        SelectableText(text: MarkdownInline.uiKit(plain: chunk, style: .footnote, monospaced: true, color: palette.uiInk),
+                                       linkColor: palette.uiAccentDeep)
                             .identified(index == 0 ? "file-content" : nil)
                     }
                 case .pages:
@@ -101,12 +105,12 @@ struct MobileFileView: View {
                         if let image = UIImage(data: data) {
                             Image(uiImage: image).resizable().scaledToFit()
                                 .background(Color.white)
-                                .clipShape(RoundedRectangle(cornerRadius: 6))
-                                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(.separator)))
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.border, lineWidth: 1))
                                 .accessibilityLabel(L10n.text("Страница \(index + 1)", "Page \(index + 1)"))
                                 .identified(index == 0 ? "file-content" : nil)
                             if pages.count > 1 {
-                                Text(L10n.text("Страница \(index + 1)", "Page \(index + 1)")).font(.caption2).foregroundStyle(.tertiary)
+                                Text(L10n.text("Страница \(index + 1)", "Page \(index + 1)")).font(.caption2).foregroundStyle(palette.muted)
                                     .frame(maxWidth: .infinity)
                             }
                         }

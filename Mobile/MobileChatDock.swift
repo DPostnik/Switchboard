@@ -13,6 +13,8 @@ struct MobileChatDock: View {
     var cardLimit: CGFloat = 260
     let openSettings: () -> Void
     let sent: () -> Void
+    @Environment(\.mobilePalette) private var palette
+
     var body: some View {
         let key = MobileChatKey(device: device.id, chat: chat.id)
         VStack(spacing: 10) {
@@ -33,8 +35,8 @@ struct MobileChatDock: View {
             MobileComposer(model: model, device: device, chat: chat, project: project, writing: writing, openSettings: openSettings, sent: sent)
         }
         .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 8)
-        .background(.bar)
-        .overlay(alignment: .top) { Divider().opacity(0.6) }
+        .background(palette.canvas)
+        .overlay(alignment: .top) { Divider().overlay(palette.border) }
     }
     /// The first request without an accepted reply; once all have one, the first, so its status stays visible.
     private var nextApproval: RemoteApproval? {
@@ -54,17 +56,19 @@ struct MobileChatDock: View {
 /// One line about what the agent is doing, with the turn's elapsed time.
 struct MobileActivityLine: View {
     let chat: RemoteChat
+    @Environment(\.mobilePalette) private var palette
     var body: some View {
         HStack(spacing: 8) {
-            ProgressView().controlSize(.small)
+            ProgressView().controlSize(.small).tint(palette.accentDeep)
             Text(chat.activity ?? L10n.text("Агент работает…", "Agent is working…"))
-                .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+                .lineLimit(1).truncationMode(.middle).foregroundStyle(palette.inkSoft)
             Spacer(minLength: 4)
             if let start = chat.runningStart {
-                Text(start, style: .timer).monospacedDigit().foregroundStyle(.tertiary).layoutPriority(1)
+                Text(start, style: .timer).monospacedDigit().foregroundStyle(palette.muted).layoutPriority(1)
             }
         }
         .font(.footnote)
+        .padding(.horizontal, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("running-activity")
@@ -80,16 +84,18 @@ struct MobileApprovalCard: View {
     let position: Int
     let total: Int
     @State private var detailsHeight: CGFloat = 0
+    @Environment(\.mobilePalette) private var palette
+
     var body: some View {
         let key = MobileChatKey(device: device.id, chat: chat.id)
         let response = model.approvalCommand(device: device.id, chat: chat.id, approval: approval.id)
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Label(L10n.text("Требуется подтверждение", "Approval required"), systemImage: "hand.raised.fill")
-                    .font(.subheadline.weight(.semibold)).foregroundStyle(.orange)
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(palette.attentionInk)
                 Spacer()
                 if total > 1 {
-                    Text(L10n.text("\(position) из \(total)", "\(position) of \(total)")).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                    Text(L10n.text("\(position) из \(total)", "\(position) of \(total)")).font(.caption).foregroundStyle(palette.muted).monospacedDigit()
                 }
             }
             .accessibilityElement(children: .combine)
@@ -101,28 +107,31 @@ struct MobileApprovalCard: View {
             .scrollBounceBehavior(.basedOnSize)
             .frame(height: min(max(detailsHeight, 18), 120))
             .padding(10)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(palette.border, lineWidth: 1))
             // Side by side while both labels fit on one line, otherwise stacked (large text sizes).
             // A custom layout: `ViewThatFits` with fixed-size labels here left the chat screen blank in the simulator.
             MobileApprovalButtonsLayout { buttons }
             .controlSize(.large)
             .disabled(model.isBlocked(key) || response.map { $0.status != "rejected" } == true)
             if let response {
-                Text(MobileText.command(response.status)).font(.caption).foregroundStyle(.secondary)
+                Text(MobileText.command(response.status)).font(.caption).foregroundStyle(palette.muted)
                     .accessibilityIdentifier("approval-status")
             }
             if !approval.canAllow {
                 Text(L10n.text("Подтвердить этот запрос с телефона нельзя. Проверь полные детали на Mac или отклони запрос.", "This request cannot be approved on your phone. Review the full details on your Mac or decline it."))
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(palette.muted)
             }
         }
         .padding(12)
-        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(palette.attentionWash, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(palette.attentionBorder, lineWidth: 1))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("approval-card")
     }
     private var details: some View {
-        SelectableText(text: MarkdownInline.uiKit(plain: approval.details, style: .footnote, monospaced: true))
+        SelectableText(text: MarkdownInline.uiKit(plain: approval.details, style: .footnote, monospaced: true, color: palette.uiInk),
+                       linkColor: palette.uiAccentDeep)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
     @ViewBuilder private var buttons: some View {
@@ -143,7 +152,7 @@ struct MobileApprovalCard: View {
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                 Task { _ = await model.send(device: device, chat: chat, kind: "allow", text: approval.projectSettings == true ? RemoteCommand.projectSettingsDecision : "", approval: approval.id) }
             } label: { Text(approval.projectSettings == true ? L10n.text("Применить настройки", "Apply settings") : L10n.text("Разрешить один раз", "Allow once")).multilineTextAlignment(.center).frame(maxWidth: .infinity) }
-                .buttonStyle(.borderedProminent).tint(.orange).accessibilityIdentifier("allow-approval")
+                .buttonStyle(.borderedProminent).tint(palette.attention).accessibilityIdentifier("allow-approval")
         }
     }
 }
@@ -154,7 +163,7 @@ extension MobileApprovalCard {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             Task { _ = await model.send(device: device, chat: chat, kind: "allow", text: scope, approval: approval.id) }
         } label: { Text(title).multilineTextAlignment(.center).padding(.horizontal, 6).frame(maxWidth: .infinity) }
-            .buttonStyle(.bordered).tint(.orange).accessibilityIdentifier(identifier)
+            .buttonStyle(.bordered).tint(palette.attention).accessibilityIdentifier(identifier)
     }
 }
 
@@ -212,6 +221,7 @@ struct MobileQuestionCard: View {
     @State private var typing: Set<String> = []
     @State private var contentHeight: CGFloat = 0
     @FocusState private var focused: String?
+    @Environment(\.mobilePalette) private var palette
 
     private var answers: [String: String] {
         var result: [String: String] = [:]
@@ -232,10 +242,10 @@ struct MobileQuestionCard: View {
             HStack {
                 Label(interaction.kindValue == .questions ? L10n.text("Вопрос агента", "Question from the agent") : L10n.text("Запрос инструмента", "Tool request"),
                       systemImage: interaction.kindValue == .questions ? "questionmark.bubble.fill" : "list.bullet.rectangle.portrait.fill")
-                    .font(.subheadline.weight(.semibold)).foregroundStyle(Color.indigo)
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(palette.accentDeep)
                 Spacer()
                 if total > 1 {
-                    Text(L10n.text("\(position) из \(total)", "\(position) of \(total)")).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                    Text(L10n.text("\(position) из \(total)", "\(position) of \(total)")).font(.caption).foregroundStyle(palette.muted).monospacedDigit()
                 }
             }
             .accessibilityElement(children: .combine)
@@ -249,7 +259,7 @@ struct MobileQuestionCard: View {
             .frame(height: min(max(contentHeight, 24), limit))
             if let message = interaction.macOnlyMessage {
                 Label(message, systemImage: "desktopcomputer")
-                    .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .font(.footnote).foregroundStyle(palette.muted).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("question-mac-only")
             }
             if interaction.canAnswer || interaction.canDecline {
@@ -258,12 +268,13 @@ struct MobileQuestionCard: View {
                     .disabled(locked)
             }
             if let response {
-                Text(MobileText.command(response.status, kind: response.kind)).font(.caption).foregroundStyle(.secondary)
+                Text(MobileText.command(response.status, kind: response.kind)).font(.caption).foregroundStyle(palette.muted)
                     .accessibilityIdentifier("question-status")
             }
         }
         .padding(12)
-        .background(Color.indigo.opacity(0.1), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(palette.accentWash, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(palette.borderStrong, lineWidth: 1))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("question-card")
     }
@@ -271,7 +282,7 @@ struct MobileQuestionCard: View {
     private var content: some View {
         VStack(alignment: .leading, spacing: 14) {
             if let message = interaction.message, !message.isEmpty {
-                Text(message).font(.subheadline).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                Text(message).font(.subheadline).foregroundStyle(palette.ink).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }
             ForEach(interaction.questions) { question in questionView(question) }
         }
@@ -281,36 +292,38 @@ struct MobileQuestionCard: View {
     @ViewBuilder private func questionView(_ question: RemoteQuestion) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             if let header = question.header, !header.isEmpty {
-                Text(header.uppercased()).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                Text(header.uppercased()).font(.caption2.weight(.semibold)).foregroundStyle(palette.muted)
             }
             HStack(alignment: .firstTextBaseline) {
-                Text(question.text).font(.subheadline.weight(.semibold)).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                Text(question.text).font(.subheadline.weight(.semibold)).foregroundStyle(palette.ink).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 if !question.required && interaction.canAnswer {
-                    Text(L10n.text("необязательно", "optional")).font(.caption).foregroundStyle(.tertiary)
+                    Text(L10n.text("необязательно", "optional")).font(.caption).foregroundStyle(palette.muted)
                 }
             }
             if interaction.canAnswer {
                 VStack(spacing: 0) {
                     ForEach(Array(question.options.enumerated()), id: \.offset) { index, option in
-                        if index > 0 { Divider().padding(.leading, 40) }
+                        if index > 0 { Divider().overlay(palette.border).padding(.leading, 40) }
                         optionRow(question, option, index: index)
                     }
                     if question.allowsOther {
-                        if !question.options.isEmpty { Divider().padding(.leading, 40) }
+                        if !question.options.isEmpty { Divider().overlay(palette.border).padding(.leading, 40) }
                         otherRow(question)
                     }
                 }
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .background(palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.border, lineWidth: 1))
                 if let preview = selectedOption(question)?.preview, !preview.isEmpty {
                     ScrollView(.horizontal) {
-                        Text(preview).font(.caption.monospaced()).fixedSize().padding(10).textSelection(.enabled)
+                        Text(preview).font(.caption.monospaced()).foregroundStyle(palette.ink).fixedSize().padding(10).textSelection(.enabled)
                     }
-                    .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .background(palette.code, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(palette.border, lineWidth: 1))
                     .accessibilityIdentifier("question-preview")
                 }
             } else if !question.options.isEmpty {
                 // Read-only: what the agent asks, so the user knows what waits on the Mac.
-                Text(question.options.map(\.label).joined(separator: " · ")).font(.footnote).foregroundStyle(.secondary)
+                Text(question.options.map(\.label).joined(separator: " · ")).font(.footnote).foregroundStyle(palette.muted)
             }
         }
     }
@@ -328,12 +341,12 @@ struct MobileQuestionCard: View {
         } label: {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                    .font(.title3).foregroundStyle(selected ? Color.indigo : Color(.tertiaryLabel))
+                    .font(.title3).foregroundStyle(selected ? palette.accentDeep : palette.muted.opacity(0.6))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(option.label).font(.body).foregroundStyle(.primary)
+                    Text(option.label).font(.body).foregroundStyle(palette.ink)
                     if let description = option.description, !description.isEmpty {
-                        Text(description).font(.footnote).foregroundStyle(.secondary)
+                        Text(description).font(.footnote).foregroundStyle(palette.muted)
                     }
                 }
                 .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
@@ -356,10 +369,11 @@ struct MobileQuestionCard: View {
         return HStack(alignment: .center, spacing: 12) {
             if !question.options.isEmpty {
                 Image(systemName: active ? "checkmark.circle.fill" : "circle")
-                    .font(.title3).foregroundStyle(active ? Color.indigo : Color(.tertiaryLabel))
+                    .font(.title3).foregroundStyle(active ? palette.accentDeep : palette.muted.opacity(0.6))
                     .accessibilityHidden(true)
             }
             TextField(question.options.isEmpty ? L10n.text("Ответ", "Answer") : L10n.text("Свой ответ", "Other answer"), text: field, axis: .vertical)
+                .foregroundStyle(palette.ink)
                 .lineLimit(1...4).focused($focused, equals: question.id)
                 .accessibilityIdentifier("question-other-" + question.id)
         }
@@ -384,7 +398,7 @@ struct MobileQuestionCard: View {
                 let answers = answers
                 Task { _ = await model.answer(device: device, chat: chat, interaction: interaction, answers: answers) }
             } label: { Text(L10n.text("Ответить", "Send answer")).multilineTextAlignment(.center).frame(maxWidth: .infinity) }
-                .buttonStyle(.borderedProminent).tint(.indigo)
+                .buttonStyle(.borderedProminent).tint(palette.primaryAction)
                 .disabled(!valid)
                 .accessibilityIdentifier("send-answer")
         }
@@ -397,7 +411,9 @@ struct MobileQueueList: View {
     @ObservedObject var model: MobileModel
     let device: RemoteDevice
     let chat: RemoteChat
+    @Environment(\.mobilePalette) private var palette
     private let shown = 3
+
     var body: some View {
         let queued = chat.queue ?? []
         let sending = model.unlistedQueueCommands(device: device.id, chat: chat)
@@ -414,31 +430,32 @@ struct MobileQueueList: View {
                     Spacer(minLength: 4)
                     if chat.queuePaused == true {
                         Label(L10n.text("Очередь на паузе на Mac", "Queue paused on the Mac"), systemImage: "pause.circle.fill")
-                            .foregroundStyle(.orange).accessibilityIdentifier("queue-paused")
+                            .foregroundStyle(palette.attention).accessibilityIdentifier("queue-paused")
                     }
                 }
-                .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                .font(.caption.weight(.semibold)).foregroundStyle(palette.muted)
                 .accessibilityElement(children: .combine)
                 ForEach(rows, id: \.id) { row in
                     HStack(spacing: 6) {
-                        Image(systemName: row.phone ? "iphone" : "desktopcomputer").imageScale(.small).foregroundStyle(.tertiary)
+                        Image(systemName: row.phone ? "iphone" : "desktopcomputer").imageScale(.small).foregroundStyle(palette.muted)
                             .accessibilityLabel(row.phone ? L10n.text("С телефона", "From the phone") : L10n.text("С Mac", "From the Mac"))
-                        Text(row.text).lineLimit(1).truncationMode(.tail)
+                        Text(row.text).foregroundStyle(palette.ink).lineLimit(1).truncationMode(.tail)
                         Spacer(minLength: 4)
-                        if let note = row.note { Text(note).foregroundStyle(.secondary).lineLimit(1).layoutPriority(1) }
+                        if let note = row.note { Text(note).foregroundStyle(palette.muted).lineLimit(1).layoutPriority(1) }
                     }
                     .font(.footnote)
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("queued-" + row.id)
                 }
                 if total > rows.count {
-                    Text(L10n.text("Ещё \(total - rows.count)", "+\(total - rows.count) more")).font(.caption).foregroundStyle(.secondary)
+                    Text(L10n.text("Ещё \(total - rows.count)", "+\(total - rows.count) more")).font(.caption).foregroundStyle(palette.muted)
                         .accessibilityIdentifier("queue-more")
                 }
             }
-            .padding(.horizontal, 12).padding(.vertical, 8)
+            .padding(.horizontal, 12).padding(.vertical, 9)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.border, lineWidth: 1))
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("queue-list")
         }

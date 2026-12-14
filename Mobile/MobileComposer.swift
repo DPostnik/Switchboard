@@ -3,13 +3,8 @@ import PhotosUI
 import ImageIO
 import UniformTypeIdentifiers
 
-/// The message composer of one chat: photo strip, settings chips, input and the trailing action.
-///
-/// Extension points for new controls:
-/// - `MobileComposerChips`: per-chat choices shown above the field (role or access, model).
-/// - `MobileComposerAction`: the trailing button (Send; while the agent works, Stop for an empty draft,
-///   otherwise Queue with Interrupt and send and Stop on a long press).
-/// Cards that need an answer before the next message (approvals, agent questions) go in `MobileChatDock`, above this view.
+/// The message composer of one chat, styled as a unified elevated card matching Switchboard on Mac and Web:
+/// photo/attachment strip, multi-line field, and a compact bottom bar with attachment, role/model chips, mic, and send.
 struct MobileComposer: View {
     @ObservedObject var model: MobileModel
     let device: RemoteDevice
@@ -21,12 +16,15 @@ struct MobileComposer: View {
     let sent: () -> Void
     @State private var photoSelection: [PhotosPickerItem] = []
     @State private var original: URL?
+    @State private var choosingFile = false
+    @State private var fileError: String?
     @State private var loadingPhotos = false
     @State private var photoError: String?
-    @ScaledMetric(relativeTo: .body) private var iconDiameter: CGFloat = 34
+    @ScaledMetric(relativeTo: .body) private var iconDiameter: CGFloat = 32
     /// The clipboard holds an image the user has not pasted here yet (a screenshot after "Copy and Delete").
     @State private var clipboardHasImage = false
     @State private var pastedChangeCount = -1
+    @Environment(\.mobilePalette) private var palette
 
     private var key: MobileChatKey { MobileChatKey(device: device.id, chat: chat.id) }
     private var draftKey: String { device.id + ":" + chat.id }
@@ -40,22 +38,24 @@ struct MobileComposer: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if !photos.isEmpty { photoStrip }
-            if loadingPhotos { ProgressView(L10n.text("Подготовка фото…", "Preparing photos…")).font(.caption) }
-            if let photoError { Text(photoError).font(.caption).foregroundStyle(.red) }
+        VStack(alignment: .leading, spacing: 6) {
+            if loadingPhotos { ProgressView(L10n.text("Подготовка фото…", "Preparing photos…")).font(.caption).foregroundStyle(palette.muted) }
+            if let photoError { Text(photoError).font(.caption).foregroundStyle(palette.problem) }
+            if let fileError { Text(fileError).font(.caption).foregroundStyle(palette.problem) }
             if chat.readOnly == true {
                 Label(RemoteChat.readOnlyNotice, systemImage: "clock.arrow.circlepath")
-                    .font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, 6).accessibilityIdentifier("read-only-notice")
+                    .font(.footnote).foregroundStyle(palette.muted).frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12).padding(.vertical, 10)
+                    .background(palette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.border, lineWidth: 1))
+                    .accessibilityIdentifier("read-only-notice")
             } else {
-                if project?.attachmentVersion == 1 { MobileOriginalPicker(file: $original).disabled(model.isBlocked(key)) }
-                MobileComposerChips(model: model, deviceID: device.id, chat: chat, project: project, openSettings: openSettings)
                 if clipboardHasImage && canAddPhotos {
                     // The system Paste button reads the clipboard without the "Allow Paste" prompt.
                     HStack(spacing: 8) {
                         Label(L10n.text("Фото в буфере обмена", "Photo on the clipboard"), systemImage: "photo.on.rectangle")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.caption).foregroundStyle(palette.muted)
+                        Spacer(minLength: 4)
                         PasteButton(supportedContentTypes: [.image]) { providers in
                             Task { @MainActor in
                                 pastedChangeCount = UIPasteboard.general.changeCount; clipboardHasImage = false
@@ -65,50 +65,109 @@ struct MobileComposer: View {
                         .labelStyle(.titleAndIcon).buttonBorderShape(.capsule).controlSize(.small)
                         .accessibilityIdentifier("paste-photo")
                     }
+                    .padding(.horizontal, 4)
                 }
                 if chat.running && hasContent && chat.canQueue == true && chat.canInterrupt == true && !model.isBlocked(key) {
                     Text(L10n.text("Удерживай «В очередь», чтобы прервать и отправить.", "Hold Queue to interrupt and send."))
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        .font(.caption).foregroundStyle(palette.muted).fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 4)
                         .accessibilityHidden(true)
                 }
                 if model.voiceKey == key, !model.voicePartial.isEmpty {
-                    Text(model.voicePartial).foregroundStyle(.secondary)
+                    Text(model.voicePartial)
+                        .font(.footnote)
+                        .foregroundStyle(palette.inkSoft)
+                        .padding(.horizontal, 4)
                 }
-                HStack(alignment: .bottom, spacing: 2) {
-                    PhotosPicker(selection: $photoSelection, maxSelectionCount: max(1, RemotePhoto.maximumCount - photos.count), matching: .images) {
-                        Image(systemName: "plus").font(.body.weight(.semibold))
-                            .frame(width: iconDiameter, height: iconDiameter)
-                            .background(Color(.tertiarySystemFill), in: Circle())
-                            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+
+                // Unified T3-style composer card
+                VStack(alignment: .leading, spacing: 6) {
+                    if !photos.isEmpty { photoStrip }
+                    if let original {
+                        HStack(spacing: 6) {
+                            Image(systemName: "doc.fill").imageScale(.small).foregroundStyle(palette.accentDeep)
+                            Text(original.lastPathComponent).font(.caption.weight(.medium)).foregroundStyle(palette.ink).lineLimit(1)
+                            Button { self.original = nil } label: {
+                                Image(systemName: "xmark.circle.fill").foregroundStyle(palette.muted)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(L10n.text("Убрать файл", "Remove file"))
+                        }
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .background(palette.subtle, in: Capsule())
+                        .overlay(Capsule().strokeBorder(palette.border, lineWidth: 1))
+                        .padding(.horizontal, 12).padding(.top, 8)
                     }
-                    .buttonStyle(.plain).foregroundStyle(.secondary)
-                    .accessibilityLabel(L10n.text("Добавить фото", "Add photos")).accessibilityIdentifier("add-photos")
-                    .disabled(loadingPhotos || photos.count >= RemotePhoto.maximumCount || chat.supportsPhotos != true)
+
                     TextField(L10n.text("Сообщение…", "Message…"), text: draft, axis: .vertical)
-                        .lineLimit(1...6).focused(writing)
-                        .padding(.horizontal, 14).padding(.vertical, 9)
-                        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Color(.separator).opacity(0.5), lineWidth: 0.5))
-                        .frame(minHeight: 44)
+                        .lineLimit(1...6)
+                        .focused(writing)
+                        .foregroundStyle(palette.ink)
+                        .padding(.horizontal, 14)
+                        .padding(.top, photos.isEmpty && original == nil ? 12 : 4)
+                        .padding(.bottom, 2)
+                        .frame(minHeight: 40)
                         .accessibilityIdentifier("message-input")
-                    Button {
-                        Task { await model.toggleVoice(device: device, chat: chat) }
-                    } label: {
-                        Image(systemName: model.voiceKey == key ? "stop.fill" : "mic.fill")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(model.voiceKey == key ? Color.white : Color.secondary)
-                            .frame(width: iconDiameter, height: iconDiameter)
-                            .background(model.voiceKey == key ? Color.red : Color(.tertiarySystemFill), in: Circle())
-                            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+
+                    HStack(alignment: .center, spacing: 2) {
+                        PhotosPicker(selection: $photoSelection, maxSelectionCount: max(1, RemotePhoto.maximumCount - photos.count), matching: .images) {
+                            Image(systemName: "plus").font(.subheadline.weight(.semibold))
+                                .foregroundStyle(palette.muted)
+                                .frame(width: iconDiameter, height: iconDiameter)
+                                .background(palette.subtle, in: Circle())
+                                .frame(minWidth: 40, minHeight: 40).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(L10n.text("Добавить фото", "Add photos")).accessibilityIdentifier("add-photos")
+                        .disabled(loadingPhotos || photos.count >= RemotePhoto.maximumCount || chat.supportsPhotos != true)
+
+                        if project?.attachmentVersion == 1 {
+                            Button { choosingFile = true } label: {
+                                Image(systemName: "paperclip").font(.subheadline.weight(.medium))
+                                    .foregroundStyle(palette.muted)
+                                    .frame(width: iconDiameter, height: iconDiameter)
+                                    .background(palette.subtle, in: Circle())
+                                    .frame(minWidth: 38, minHeight: 40).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(L10n.text("Выбрать из Файлов", "Choose from Files"))
+                            .accessibilityHint(L10n.text("Прикрепить оригинал изображения или аудиозапись", "Attach an original image or audio recording"))
+                        }
+
+                        MobileComposerChips(model: model, deviceID: device.id, chat: chat, project: project, openSettings: openSettings)
+
+                        Spacer(minLength: 2)
+
+                        Button {
+                            Task { await model.toggleVoice(device: device, chat: chat) }
+                        } label: {
+                            Image(systemName: model.voiceKey == key ? "stop.fill" : "mic")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(model.voiceKey == key ? Color.white : palette.muted)
+                                .frame(width: iconDiameter, height: iconDiameter)
+                                .background(model.voiceKey == key ? palette.problem : Color.clear, in: Circle())
+                                .frame(minWidth: 38, minHeight: 40).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(model.voiceKey == key ? L10n.text("Остановить диктовку", "Stop dictation") : L10n.text("Диктовать", "Dictate"))
+                        .disabled(!model.onlineMacs.contains(key.device))
+
+                        if model.voiceKey != key {
+                            MobileComposerAction(model: model, device: device, chat: chat, canSend: model.voiceKey == nil && !loadingPhotos && hasContent, send: submit(kind:))
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(model.voiceKey == key ? L10n.text("Остановить диктовку", "Stop dictation") : L10n.text("Диктовать", "Dictate"))
-                    .disabled(!model.onlineMacs.contains(key.device))
-                    if model.voiceKey != key {
-                        MobileComposerAction(model: model, device: device, chat: chat, canSend: model.voiceKey == nil && !loadingPhotos && hasContent, send: submit(kind:))
-                    }
+                    .padding(.horizontal, 6)
+                    .padding(.bottom, 6)
                 }
+                .background(palette.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(writing.wrappedValue ? palette.accentRing : palette.borderStrong, lineWidth: 1))
+                .shadow(color: palette.isDark ? .clear : palette.shadow, radius: 4, y: 1)
                 .disabled(model.isBlocked(key))
+                .fileImporter(isPresented: $choosingFile, allowedContentTypes: ["aac", "m4a", "mp3", "jpg", "png", "webp"].compactMap { UTType(filenameExtension: $0) }) { result in
+                    do { original = try result.get(); fileError = nil }
+                    catch { fileError = L10n.text("Не удалось открыть файл.", "Could not open the file.") }
+                }
             }
         }
         .onDisappear { if model.voiceKey == key { model.cancelVoice() } }
@@ -153,14 +212,15 @@ struct MobileComposer: View {
 
     private var photoStrip: some View {
         ScrollView(.horizontal) {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 ForEach(photos) { photo in
                     if let image = UIImage(data: photo.data) {
-                        Image(uiImage: image).resizable().scaledToFill().frame(width: 60, height: 60)
+                        Image(uiImage: image).resizable().scaledToFill().frame(width: 56, height: 56)
                             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(palette.border, lineWidth: 1))
                             .overlay(alignment: .topTrailing) {
                                 Button { model.photoDrafts[draftKey]?.removeAll { $0.id == photo.id } } label: {
-                                    Image(systemName: "xmark.circle.fill").symbolRenderingMode(.palette).foregroundStyle(.white, .black.opacity(0.7))
+                                    Image(systemName: "xmark.circle.fill").symbolRenderingMode(.palette).foregroundStyle(.white, .black.opacity(0.75))
                                 }
                                 .padding(2)
                                 .accessibilityLabel(L10n.text("Удалить фото", "Remove photo"))
@@ -169,10 +229,10 @@ struct MobileComposer: View {
                             .accessibilityLabel(L10n.text("Фото", "Photo"))
                     }
                 }
-            }.padding(.top, 2)
+            }.padding(.horizontal, 12).padding(.top, 10)
         }
         .scrollIndicators(.hidden)
-        .frame(height: 64)
+        .frame(height: 68)
         .disabled(model.isBlocked(key) || loadingPhotos)
     }
 
@@ -227,17 +287,19 @@ struct MobileComposer: View {
     }
 }
 
-/// Per-chat choices above the field. Each chip opens Chat settings.
+/// Per-chat choices inside the composer bar. Each chip opens Chat settings.
 struct MobileComposerChips: View {
     @ObservedObject var model: MobileModel
     let deviceID: String
     let chat: RemoteChat
     let project: RemoteProject?
     let openSettings: () -> Void
+
     var body: some View {
         if let settings = chat.settings {
             let access = settings.options.access ?? settings.projectAccess
             let modelName = project?.models?.first { $0.id == settings.options.model }?.name ?? settings.options.model
+            let provider = chat.providerKind(in: project)
             ScrollView(.horizontal) {
                 HStack(spacing: 6) {
                     if let roles = settings.roles, !roles.isEmpty {
@@ -256,7 +318,7 @@ struct MobileComposerChips: View {
                         }.accessibilityLabel(L10n.text("Доступ: ", "Access: ") + access.title).accessibilityIdentifier("chat-access-chip")
                     }
                     Button(action: openSettings) {
-                        ComposerChip(icon: "cpu", text: modelName.isEmpty ? L10n.text("Модель", "Model") : modelName)
+                        ComposerChip(icon: "cpu", provider: provider, text: modelName.isEmpty ? L10n.text("Модель", "Model") : modelName)
                     }.accessibilityLabel(L10n.text("Настройки чата", "Chat settings") + ": " + modelName).accessibilityIdentifier("chat-settings")
                     if model.pendingSettings(device: deviceID, chat: chat.id) {
                         ProgressView().controlSize(.mini)
@@ -272,20 +334,28 @@ struct MobileComposerChips: View {
 
 struct ComposerChip: View {
     let icon: String
+    var provider: MobileProviderKind? = nil
     let text: String
     /// Small symbols after the text, such as the role's add-ons.
     var badges: [String] = []
+    @Environment(\.mobilePalette) private var palette
+
     var body: some View {
         HStack(spacing: 4) {
-            Image(systemName: icon).imageScale(.small).accessibilityHidden(true)
+            if let provider {
+                MobileProviderIcon(provider: provider, size: 11, tinted: true)
+            } else {
+                Image(systemName: icon).imageScale(.small).accessibilityHidden(true)
+            }
             Text(text)
             ForEach(badges, id: \.self) { Image(systemName: $0).imageScale(.small).accessibilityHidden(true) }
         }
         .font(.caption.weight(.medium)).lineLimit(1)
-            .padding(.horizontal, 10).padding(.vertical, 5)
-            .background(Color(.tertiarySystemFill), in: Capsule())
-            .foregroundStyle(.secondary)
-            .contentShape(Capsule())
+        .padding(.horizontal, 9).padding(.vertical, 5)
+        .background(palette.subtle, in: Capsule())
+        .overlay(Capsule().strokeBorder(palette.border, lineWidth: 0.75))
+        .foregroundStyle(palette.inkSoft)
+        .contentShape(Capsule())
     }
 }
 
@@ -297,47 +367,60 @@ struct MobileComposerAction: View {
     let chat: RemoteChat
     let canSend: Bool
     let send: (String) -> Void
-    @ScaledMetric(relativeTo: .body) private var size: CGFloat = 34
+    @ScaledMetric(relativeTo: .body) private var size: CGFloat = 32
+    @Environment(\.mobilePalette) private var palette
+
     var body: some View {
         let key = MobileChatKey(device: device.id, chat: chat.id)
         let enabled = canSend && !model.pendingSettings(device: device.id, chat: chat.id)
         Group {
             if model.isSending(key) {
-                ProgressView().frame(width: size, height: size)
+                ProgressView().tint(palette.accentDeep).frame(width: size, height: size)
             } else if chat.running && enabled && chat.canQueue == true {
                 Menu { busyActions } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "text.line.last.and.arrowtriangle.forward").imageScale(.small)
                         Text(L10n.text("В очередь", "Queue")).lineLimit(1)
                     }
-                    .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
-                    .padding(.horizontal, 12).frame(minHeight: size)
-                    .background(Color.accentColor, in: Capsule())
+                    .font(.caption.weight(.semibold)).foregroundStyle(palette.primaryActionForeground)
+                    .padding(.horizontal, 11).frame(minHeight: size)
+                    .background(palette.primaryAction, in: Capsule())
                 } primaryAction: { send("queue") }
                 .accessibilityLabel(L10n.text("Добавить в очередь", "Add to queue"))
                 .accessibilityHint(chat.canInterrupt == true ? L10n.text("Удерживай, чтобы прервать и отправить или остановить агента", "Hold to interrupt and send or to stop the agent") : "")
                 .accessibilityIdentifier("queue-message")
             } else if chat.running && enabled && chat.canInterrupt == true {
                 Menu { busyActions } label: {
-                    Image(systemName: "bolt.circle.fill").font(.system(size: size)).symbolRenderingMode(.hierarchical).foregroundStyle(.orange)
+                    Image(systemName: "bolt.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.white)
+                        .frame(width: size, height: size)
+                        .background(palette.attention, in: Circle())
                 }
                 .accessibilityLabel(L10n.text("Действия с работающим чатом", "Working chat actions")).accessibilityIdentifier("busy-actions")
             } else if chat.running {
                 Button { Task { _ = await model.send(device: device, chat: chat, kind: "stop") } } label: {
-                    Image(systemName: "stop.circle.fill").font(.system(size: size)).symbolRenderingMode(.hierarchical).foregroundStyle(.red)
+                    Image(systemName: "stop.fill")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(Color.white)
+                        .frame(width: size, height: size)
+                        .background(palette.problem, in: Circle())
                 }
                 .accessibilityLabel(L10n.text("Остановить", "Stop")).accessibilityIdentifier("stop-agent")
             } else {
                 Button { send("send") } label: {
-                    Image(systemName: "arrow.up.circle.fill").font(.system(size: size))
-                        .foregroundStyle(enabled ? Color.accentColor : Color(.tertiaryLabel))
+                    Image(systemName: "arrow.up")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(enabled ? palette.primaryActionForeground : palette.muted)
+                        .frame(width: size, height: size)
+                        .background(enabled ? palette.primaryAction : palette.subtle, in: Circle())
                 }
                 .disabled(!enabled)
                 .accessibilityLabel(L10n.text("Отправить", "Send")).accessibilityIdentifier("send-message")
             }
         }
         .buttonStyle(.plain)
-        .frame(minWidth: 44, minHeight: 44)
+        .frame(minWidth: 40, minHeight: 40)
     }
     @ViewBuilder private var busyActions: some View {
         if chat.canInterrupt == true {
@@ -361,6 +444,7 @@ struct MobileOriginalPicker: View {
     @Binding var file: URL?
     @State private var choosing = false
     @State private var error: String?
+    @Environment(\.mobilePalette) private var palette
     var body: some View {
         VStack(alignment: .leading) {
             Button { choosing = true } label: {
@@ -371,7 +455,7 @@ struct MobileOriginalPicker: View {
             if let file {
                 Button { self.file = nil } label: { Label(file.lastPathComponent, systemImage: "xmark.circle") }
             }
-            if let error { Text(error).font(.caption).foregroundStyle(.red) }
+            if let error { Text(error).font(.caption).foregroundStyle(palette.problem) }
         }.fileImporter(isPresented: $choosing, allowedContentTypes: ["aac","m4a","mp3","jpg","png","webp"].compactMap { UTType(filenameExtension: $0) }) { result in
             do { file = try result.get(); error = nil }
             catch { self.error = L10n.text("Не удалось открыть файл.", "Could not open the file.") }
