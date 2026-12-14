@@ -8,14 +8,12 @@ import SwiftUI
 struct DeskWindowBackground: NSViewRepresentable {
     let theme = AppThemeStore.shared.theme
     var color: NSColor? = nil
-    var onWindow: ((NSWindow) -> Void)? = nil
 
     func makeNSView(context: Context) -> NSView {
         let view = ObserverView()
-        view.apply = { [theme, color, onWindow] window in
-            window.appearance = theme.nsAppearance
-            window.backgroundColor = color ?? DeskPalette.ns.canvas
-            onWindow?(window)
+        let targetColor = color ?? DeskPalette.ns.canvas
+        view.apply = { [theme, targetColor] window in
+            Self.apply(to: window, appearance: theme.nsAppearance, color: targetColor)
         }
         return view
     }
@@ -23,17 +21,18 @@ struct DeskWindowBackground: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {
         let targetColor = color ?? DeskPalette.ns.canvas
         if let observer = nsView as? ObserverView {
-            observer.apply = { [theme, onWindow] window in
-                window.appearance = theme.nsAppearance
-                window.backgroundColor = targetColor
-                onWindow?(window)
+            observer.apply = { [theme, targetColor] window in
+                Self.apply(to: window, appearance: theme.nsAppearance, color: targetColor)
             }
         }
         if let window = nsView.window {
-            window.appearance = theme.nsAppearance
-            window.backgroundColor = targetColor
-            onWindow?(window)
+            Self.apply(to: window, appearance: theme.nsAppearance, color: targetColor)
         }
+    }
+
+    @MainActor private static func apply(to window: NSWindow, appearance: NSAppearance?, color: NSColor) {
+        if window.appearance != appearance { window.appearance = appearance }
+        if window.backgroundColor != color { window.backgroundColor = color }
     }
 
     private final class ObserverView: NSView {

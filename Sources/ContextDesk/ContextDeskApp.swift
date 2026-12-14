@@ -242,6 +242,34 @@ private struct MainWindowContent: View {
     weak var window: NSWindow?
 }
 
+/// Captures the enclosing Settings `NSWindow` once on window attach without mutating AppKit state during SwiftUI updates.
+private struct SettingsWindowBridge: NSViewRepresentable {
+    let ref: SettingsWindowRef
+
+    func makeNSView(context: Context) -> NSView {
+        ObserverView(ref: ref)
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {}
+
+    private final class ObserverView: NSView {
+        let ref: SettingsWindowRef
+        init(ref: SettingsWindowRef) { self.ref = ref; super.init(frame: .zero) }
+        required init?(coder: NSCoder) { nil }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window else { return }
+            ref.window = window
+            if !window.styleMask.contains(.closable) { window.styleMask.insert(.closable) }
+            if let closeButton = window.standardWindowButton(.closeButton) {
+                if closeButton.isHidden { closeButton.isHidden = false }
+                if !closeButton.isEnabled { closeButton.isEnabled = true }
+            }
+        }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+}
+
 private struct SettingsContent: View {
     let model: DeskModel
     @ObservedObject var menu: AppMenuState
@@ -261,13 +289,6 @@ private struct SettingsContent: View {
         Group {
             if !menu.ready {
                 StartupLoadingView()
-                    .background(
-                        Button("") { closeSettings() }
-                            .keyboardShortcut(.cancelAction)
-                            .opacity(0)
-                            .frame(width: 0, height: 0)
-                            .accessibilityHidden(true)
-                    )
             } else {
                 SettingsView(model: model, keepAwake: keepAwake, onClose: closeSettings)
             }
@@ -279,14 +300,8 @@ private struct SettingsContent: View {
             .environment(\.locale, L10n.locale)
             .frame(width: 780, height: 640)
             .background(DeskPalette.canvas)
-            .background(DeskWindowBackground { window in
-                windowRef.window = window
-                if !window.styleMask.contains(.closable) { window.styleMask.insert(.closable) }
-                if let closeButton = window.standardWindowButton(.closeButton) {
-                    closeButton.isHidden = false
-                    closeButton.isEnabled = true
-                }
-            })
+            .background(DeskWindowBackground())
+            .background(SettingsWindowBridge(ref: windowRef))
     }
 }
 

@@ -1907,15 +1907,6 @@ struct SettingsView: View {
         }
     }
 
-    enum EscapeAction: Equatable, Sendable {
-        case clearSearch
-        case closeSettings
-    }
-
-    nonisolated static func escapeAction(search: String) -> EscapeAction {
-        search.isEmpty ? .closeSettings : .clearSearch
-    }
-
     @ObservedObject var model: DeskModel
     let keepAwake: KeepAwake
     var onClose: () -> Void = {}
@@ -1961,6 +1952,7 @@ struct SettingsView: View {
                     .buttonStyle(SidebarIconButtonStyle(width: .ui(28), height: .ui(28)))
                     .help(L10n.text("Закрыть настройки (Esc)", "Close settings (Esc)"))
                     .accessibilityLabel(L10n.text("Закрыть настройки", "Close settings"))
+                    .keyboardShortcut(.cancelAction)
                 }
                 DeskSearchField(
                     prompt: L10n.text("Найти настройку: звук, папки, cookie, телефон…", "Search settings: sound, folders, cookie, phone…"),
@@ -2000,24 +1992,8 @@ struct SettingsView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(DeskPalette.canvas)
-        .background(
-            Button("") { handleEscape() }
-                .keyboardShortcut(.cancelAction)
-                .opacity(0)
-                .frame(width: 0, height: 0)
-                .accessibilityHidden(true)
-        )
         .disclosureGroupStyle(PointerDisclosureStyle())
         .onDisappear { highlightTask?.cancel() }
-    }
-
-    private func handleEscape() {
-        switch Self.escapeAction(search: search) {
-        case .clearSearch:
-            search = ""
-        case .closeSettings:
-            onClose()
-        }
     }
 
     private func jump(to target: AppSettingsTarget) {

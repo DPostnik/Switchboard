@@ -4,7 +4,7 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
-- Added a Close (`×`) button and Escape-to-close handling to the App Settings window (`SettingsView`, `SettingsContent`, `DeskWindowBackground`), clearing the search query on the first Escape press when active and ensuring the native macOS window close button stays visible and enabled.
+- Added a Close (`×`) button with Escape-to-close (`.cancelAction`) to the App Settings window (`SettingsView`, `SettingsContent`, `SettingsWindowBridge`), ensured the native macOS window close button stays visible and enabled without mutating AppKit state during SwiftUI updates, and guarded `DeskWindowBackground` against redundant `NSWindow` appearance/background writes.
 
 - Fixed browser cookie import (`BrowserRuntime/server.py`, `RolePolicy`) rejecting per-chat or scheduled-task "Any site" (`*`) permissions under `--import-scope listed`, while continuing to ignore the app-wide "Any site" setting and keeping IndexedDB exact-site only; clarified the RU/EN refusal copy to cover both restricted roles (such as `routine-operator`) and unattended runs.
 
