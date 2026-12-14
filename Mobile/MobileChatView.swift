@@ -60,8 +60,9 @@ struct MobileChatView: View {
                 model.closeFull(MobileChatKey(device: deviceID, chat: chatID))
                 if model.openPushChat == MobileChatKey(device: deviceID, chat: chatID) { model.setOpenPushChat(nil) }
             }
-            .background(palette.canvas)
+            .background(palette.canvas.ignoresSafeArea())
             .toolbarBackground(palette.canvas, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 MobileChatDock(model: model, device: device, chat: chat, project: project, writing: $writing,
                                cardLimit: max(150, screenHeight * 0.36),

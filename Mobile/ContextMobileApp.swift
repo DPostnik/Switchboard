@@ -73,7 +73,9 @@ struct MobileRoot: View {
                 }
             }
             .navigationTitle(model.signedIn ? L10n.text("Чаты", "Chats") : "Switchboard")
-            .toolbarBackground(palette.isDark ? palette.sidebar : palette.canvas, for: .navigationBar)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(model.signedIn ? palette.sidebar : palette.canvas, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     if model.signedIn {

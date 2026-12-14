@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Fixed a brief white strip at the top of the iPhone chat screen during navigation transitions (`MobileRoot`, `MobileChatView`) by keeping the navigation bar `.inline` with explicit `.toolbarBackground(.visible, for: .navigationBar)` and full-bleed `palette.canvas` background.
+
 - Simplified iPhone new-chat creation (`MobileNewChatView`) into a chat-first screen with a header project picker, auto-focused T3-style composer card, and 1-tap role/add-on and model menus (remembering the last used project), and hid empty projects without chats from the main chat list (`MobileChatList`) while keeping them selectable when starting a new chat.
 
 - Refreshed the iPhone app (`Mobile/`) to match Switchboard on Mac and Web: added live theme switching across **System**, **Swiss Zinc**, **Nordic Mist**, and **Midnight Slate** (`MobileTheme`, `MobileSettings` Appearance section, and Sign-In toolbar menu), Switchboard's semantic surface/bubble/syntax/table palette (`MobilePalette`, cobalt-indigo `AccentColor`), Claude/OpenAI/Gemini vector provider marks (`MobileProviderIcon`), an elevated Sign-In card, and a unified `16 pt` T3-style composer card (`MobileComposer`).
