@@ -439,26 +439,3 @@ struct MobileComposerAction: View {
         }.accessibilityIdentifier("stop-agent-menu")
     }
 }
-
-struct MobileOriginalPicker: View {
-    @Binding var file: URL?
-    @State private var choosing = false
-    @State private var error: String?
-    @Environment(\.mobilePalette) private var palette
-    var body: some View {
-        VStack(alignment: .leading) {
-            Button { choosing = true } label: {
-                Label(L10n.text("Выбрать из Файлов", "Choose from Files"), systemImage: "folder")
-            }
-            .buttonStyle(.bordered)
-            .accessibilityHint(L10n.text("Прикрепить оригинал изображения или аудиозапись", "Attach an original image or audio recording"))
-            if let file {
-                Button { self.file = nil } label: { Label(file.lastPathComponent, systemImage: "xmark.circle") }
-            }
-            if let error { Text(error).font(.caption).foregroundStyle(palette.problem) }
-        }.fileImporter(isPresented: $choosing, allowedContentTypes: ["aac","m4a","mp3","jpg","png","webp"].compactMap { UTType(filenameExtension: $0) }) { result in
-            do { file = try result.get(); error = nil }
-            catch { self.error = L10n.text("Не удалось открыть файл.", "Could not open the file.") }
-        }
-    }
-}

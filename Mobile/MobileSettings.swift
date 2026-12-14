@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct MobileSettings: View {
     @ObservedObject var model: MobileModel
@@ -358,94 +359,420 @@ struct MobileNewChatView: View {
     @ObservedObject var model: MobileModel
     let created: (RemoteCommand) -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.mobilePalette) private var palette
     @State private var selection = ""
     @State private var original: URL?
+    @State private var choosingFile = false
+    @State private var fileError: String?
     @State private var message = ""
     @State private var options = RemoteChatOptions(model: "")
-    @Environment(\.mobilePalette) private var palette
+    @FocusState private var writing: Bool
+    @ScaledMetric(relativeTo: .body) private var actionSize: CGFloat = 32
+    private static let lastProjectKey = "mobileLastNewChatProject"
+
     private var choices: [(id: String, device: RemoteDevice, project: RemoteProject)] {
         model.devices.flatMap { device in device.snapshot.projects.map { (device.id + ":" + $0.id, device, $0) } }
     }
     private var choice: (id: String, device: RemoteDevice, project: RemoteProject)? { choices.first { $0.id == selection } }
     private var sending: Bool { choice.map { model.isSending(MobileModel.creationKey(device: $0.device.id, project: $0.project.id)) } ?? false }
+    private var multipleMacs: Bool { model.devices.count > 1 }
+
     var body: some View {
+        let current = choice
+        let settings = current?.project.settings
+        let models = current?.project.newChatModels ?? current?.project.models ?? []
+        let selectedModel = models.first { $0.id == options.model }
+        let provider = MobileProviderKind.resolve(agent: selectedModel?.agent, modelID: selectedModel?.id ?? options.model, modelName: selectedModel?.name)
+        let key = current.map { MobileModel.creationKey(device: $0.device.id, project: $0.project.id) }
+        let pending = current.flatMap { model.creationReceipt(device: $0.device.id, project: $0.project.id) }
+        let canSend = current.map { c in
+            c.project.canCreateChat == true
+            && (c.project.settings == nil || (c.project.settings?.canEdit == true && !options.model.isEmpty))
+            && !sending
+            && pending == nil
+            && (original != nil || !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        } ?? false
+
         NavigationStack {
-            Form {
-                Section {
-                    Picker(L10n.text("Проект", "Project"), selection: $selection) {
-                        ForEach(choices, id: \.id) { choice in
-                            Text(choice.project.name + " · " + choice.device.name).tag(choice.id)
-                        }
-                    }
-                    .listRowBackground(palette.surface)
-                    .accessibilityIdentifier("new-chat-project")
-                } header: {
-                    Text(L10n.text("Проект", "Project"))
-                } footer: {
-                    Text(L10n.text("Чат создаётся на Mac. Модель определяет агента — Codex или Claude. Выбранные модель и доступ сохраняются для этого чата.", "The chat is created on your Mac. The model determines the agent: Codex or Claude. Your model and access choices are saved for this chat."))
-                }
-                if let choice, let settings = choice.project.settings {
-                    MobileOptionsSection(options: $options, models: choice.project.newChatModels ?? choice.project.models ?? [], projectAccess: settings.projectAccess,
-                                         showsAccess: (settings.roles ?? []).isEmpty)
-                        .disabled(sending || !settings.canEdit)
-                    if MobileRoleSection.shows(settings) {
-                        MobileRoleSection(options: $options, settings: settings, followsProject: true)
-                            .disabled(sending || !settings.canEdit)
-                    }
-                }
-                if choice?.project.attachmentVersion == 1 {
-                    Section {
-                        MobileOriginalPicker(file: $original).disabled(sending)
-                            .listRowBackground(palette.surface)
-                    }
-                }
-                Section(L10n.text("Первое сообщение", "First message")) {
-                    TextField(L10n.text("Что нужно сделать?", "What would you like to do?"), text: $message, axis: .vertical)
-                        .foregroundStyle(palette.ink)
-                        .lineLimit(4...10).accessibilityIdentifier("new-chat-message")
-                        .listRowBackground(palette.surface)
-                }
-                if let choice {
-                    let key = MobileModel.creationKey(device: choice.device.id, project: choice.project.id)
-                    let pending = model.creationReceipt(device: choice.device.id, project: choice.project.id)
-                    Section {
-                        Button {
-                            Task {
-                                if let command = await model.createChat(device: choice.device, project: choice.project, text: message,
-                                    options: choice.project.settings == nil ? nil : options, original: original) { created(command) }
+            ScrollView {
+                VStack(spacing: 16) {
+                    Spacer(minLength: 28)
+
+                    VStack(spacing: 10) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .fill(palette.surface)
+                                .frame(width: 52, height: 52)
+                                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(palette.border, lineWidth: 1))
+                            if let provider {
+                                MobileProviderIcon(provider: provider, size: 22, tinted: true)
+                            } else {
+                                Image(systemName: "bubble.left.and.text.bubble.right")
+                                    .font(.title3.weight(.medium))
+                                    .foregroundStyle(palette.accentDeep)
                             }
-                        } label: {
-                            HStack { Text(L10n.text("Создать и отправить", "Create and send")).fontWeight(.semibold); Spacer(); if sending { ProgressView() } }
                         }
-                        .listRowBackground(palette.surface)
-                        .accessibilityIdentifier("create-chat")
-                            .disabled(choice.project.canCreateChat != true || (choice.project.settings != nil && (choice.project.settings?.canEdit != true || options.model.isEmpty)) || sending || pending != nil || (original == nil && message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
-                    } footer: {
-                        if choice.project.canCreateChat != true {
-                            Text(L10n.text("Обнови и открой Switchboard на Mac, подключи Codex или Claude и включи мобильный доступ.", "Update and open Switchboard on your Mac, connect Codex or Claude and enable mobile access."))
-                        } else if pending != nil {
-                            Text(L10n.text("Новый чат в этом проекте ещё не подтверждён. Разберись с ним, прежде чем создавать следующий.", "A new chat in this project is still unconfirmed. Resolve it before creating another one."))
+                        .accessibilityHidden(true)
+
+                        Text(current?.project.name ?? L10n.text("Новый чат", "New chat"))
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(palette.ink)
+                            .multilineTextAlignment(.center)
+
+                        if let agent = selectedModel?.agentTitle {
+                            Text(L10n.text("Агент: \(agent)", "Agent: \(agent)"))
+                                .font(.footnote)
+                                .foregroundStyle(palette.muted)
+                                .accessibilityIdentifier("chat-agent")
                         }
                     }
-                    // Creation errors are kept per project; the unconfirmed chat's own checks report in its chat.
-                    if model.chatErrors[key] != nil {
-                        Section { MobileDeliveryNotice(model: model, key: key, receipt: nil) }
-                            .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+
+                    if let settings, let roles = settings.roles, !roles.isEmpty,
+                       let chosen = roles.firstIndex(where: { $0.id == options.role }),
+                       let projectIndex = roles.firstIndex(where: { $0.id == settings.projectRole }),
+                       chosen > projectIndex {
+                        Label(L10n.text("Эта роль шире роли проекта. Она действует только для этого чата.",
+                                        "This role is wider than the project's role. It applies to this chat only."),
+                              systemImage: "exclamationmark.triangle")
+                            .font(.caption)
+                            .foregroundStyle(palette.attentionInk)
+                            .padding(.horizontal, 12).padding(.vertical, 8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(palette.attentionWash, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.attentionBorder, lineWidth: 1))
+                            .accessibilityIdentifier("chat-role-wider")
+                    }
+
+                    if let current, current.project.canCreateChat != true {
+                        Label(L10n.text("Обнови и открой Switchboard на Mac, подключи агента и включи мобильный доступ.",
+                                        "Update and open Switchboard on your Mac, connect an agent and enable mobile access."),
+                              systemImage: "desktopcomputer")
+                            .font(.footnote)
+                            .foregroundStyle(palette.muted)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.border, lineWidth: 1))
+                    } else if pending != nil {
+                        Label(L10n.text("Новый чат в этом проекте ещё не подтверждён. Разберись с ним, прежде чем создавать следующий.",
+                                        "A new chat in this project is still unconfirmed. Resolve it before creating another one."),
+                              systemImage: "exclamationmark.circle")
+                            .font(.footnote)
+                            .foregroundStyle(palette.attentionInk)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(palette.attentionWash, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.attentionBorder, lineWidth: 1))
+                    }
+
+                    if let key, model.chatErrors[key] != nil {
+                        MobileDeliveryNotice(model: model, key: key, receipt: nil)
                     }
                     if let pending {
-                        Section { MobileDeliveryNotice(model: model, key: MobileChatKey(pending), receipt: pending) }
-                            .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+                        MobileDeliveryNotice(model: model, key: MobileChatKey(pending), receipt: pending)
+                    }
+                }
+                .padding(.horizontal, 20)
+                .frame(maxWidth: .infinity)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .onTapGesture { writing = false }
+            .background(palette.canvas)
+            .toolbarBackground(palette.canvas, for: .navigationBar)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                newChatComposer(current: current, settings: settings, models: models, selectedModel: selectedModel, provider: provider, canSend: canSend)
+            }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L10n.text("Отмена", "Cancel")) { dismiss() }.disabled(sending)
+                }
+                ToolbarItem(placement: .principal) {
+                    projectMenu(current: current)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    if writing {
+                        Button { writing = false } label: { Image(systemName: "keyboard.chevron.compact.down") }
+                            .accessibilityLabel(L10n.text("Скрыть клавиатуру", "Hide keyboard"))
                     }
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(palette.sidebar)
-            .toolbarBackground(palette.sidebar, for: .navigationBar)
-            .navigationTitle(L10n.text("Новый чат", "New chat")).navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L10n.text("Отмена", "Cancel")) { dismiss() }.disabled(sending) } }
             .interactiveDismissDisabled(sending)
-            .onAppear { if selection.isEmpty { selection = choices.first(where: { $0.project.canCreateChat == true })?.id ?? choices.first?.id ?? "" } }
-            .onChange(of: selection) { _, _ in original = nil; options = choice?.project.settings?.options ?? RemoteChatOptions(model: "") }
+            .fileImporter(isPresented: $choosingFile, allowedContentTypes: ["aac", "m4a", "mp3", "jpg", "png", "webp"].compactMap { UTType(filenameExtension: $0) }) { result in
+                do { original = try result.get(); fileError = nil }
+                catch { fileError = L10n.text("Не удалось открыть файл.", "Could not open the file.") }
+            }
+            .onAppear {
+                if selection.isEmpty {
+                    let remembered = UserDefaults.standard.string(forKey: Self.lastProjectKey)
+                    if let remembered, choices.contains(where: { $0.id == remembered && $0.project.canCreateChat == true }) {
+                        selection = remembered
+                    } else {
+                        selection = choices.first(where: { $0.project.canCreateChat == true })?.id ?? choices.first?.id ?? ""
+                    }
+                }
+                if let current = choice, current.project.canCreateChat == true,
+                   model.creationReceipt(device: current.device.id, project: current.project.id) == nil {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { writing = true }
+                }
+            }
+            .onChange(of: selection) { _, newValue in
+                original = nil
+                fileError = nil
+                options = choice?.project.settings?.options ?? RemoteChatOptions(model: "")
+                if !newValue.isEmpty {
+                    UserDefaults.standard.set(newValue, forKey: Self.lastProjectKey)
+                }
+            }
         }
+    }
+
+    private func projectMenu(current: (id: String, device: RemoteDevice, project: RemoteProject)?) -> some View {
+        Menu {
+            ForEach(choices, id: \.id) { item in
+                Button {
+                    selection = item.id
+                } label: {
+                    let label = multipleMacs ? item.project.name + " · " + item.device.name : item.project.name
+                    if item.id == selection {
+                        Label(label, systemImage: "checkmark")
+                    } else {
+                        Text(label)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "folder").imageScale(.small).foregroundStyle(palette.muted)
+                Text(current?.project.name ?? L10n.text("Проект", "Project"))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(palette.ink)
+                    .lineLimit(1)
+                if choices.count > 1 {
+                    Image(systemName: "chevron.down")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(palette.muted)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(palette.subtle, in: Capsule())
+            .overlay(Capsule().strokeBorder(palette.border, lineWidth: 1))
+        }
+        .disabled(sending || choices.count <= 1)
+        .accessibilityIdentifier("new-chat-project")
+    }
+
+    private func newChatComposer(
+        current: (id: String, device: RemoteDevice, project: RemoteProject)?,
+        settings: RemoteChatSettings?,
+        models: [RemoteModelOption],
+        selectedModel: RemoteModelOption?,
+        provider: MobileProviderKind?,
+        canSend: Bool
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let fileError {
+                Text(fileError).font(.caption).foregroundStyle(palette.problem).padding(.horizontal, 4)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                if let original {
+                    HStack(spacing: 6) {
+                        Image(systemName: "doc.fill").imageScale(.small).foregroundStyle(palette.accentDeep)
+                        Text(original.lastPathComponent).font(.caption.weight(.medium)).foregroundStyle(palette.ink).lineLimit(1)
+                        Button { self.original = nil } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(palette.muted)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(L10n.text("Убрать файл", "Remove file"))
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(palette.subtle, in: Capsule())
+                    .overlay(Capsule().strokeBorder(palette.border, lineWidth: 1))
+                    .padding(.horizontal, 12).padding(.top, 10)
+                }
+
+                TextField(L10n.text("Что нужно сделать?", "What would you like to do?"), text: $message, axis: .vertical)
+                    .lineLimit(1...6)
+                    .focused($writing)
+                    .foregroundStyle(palette.ink)
+                    .padding(.horizontal, 14)
+                    .padding(.top, original == nil ? 12 : 4)
+                    .padding(.bottom, 2)
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("new-chat-message")
+
+                HStack(alignment: .center, spacing: 4) {
+                    if current?.project.attachmentVersion == 1 {
+                        Button { choosingFile = true } label: {
+                            Image(systemName: "paperclip").font(.subheadline.weight(.medium))
+                                .foregroundStyle(palette.muted)
+                                .frame(width: actionSize, height: actionSize)
+                                .background(palette.subtle, in: Circle())
+                                .frame(minWidth: 38, minHeight: 40).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(sending)
+                        .accessibilityLabel(L10n.text("Выбрать из Файлов", "Choose from Files"))
+                    }
+
+                    if let settings {
+                        ScrollView(.horizontal) {
+                            HStack(spacing: 6) {
+                                roleOrAccessMenu(settings: settings)
+                                modelMenu(models: models, selectedModel: selectedModel, provider: provider, canEdit: settings.canEdit)
+                            }
+                        }
+                        .scrollIndicators(.hidden)
+                    }
+
+                    Spacer(minLength: 2)
+
+                    Button {
+                        guard let current else { return }
+                        Task {
+                            if let command = await model.createChat(device: current.device, project: current.project, text: message,
+                                options: current.project.settings == nil ? nil : options, original: original) {
+                                writing = false
+                                created(command)
+                            }
+                        }
+                    } label: {
+                        Group {
+                            if sending {
+                                ProgressView().tint(palette.primaryActionForeground)
+                            } else {
+                                Image(systemName: "arrow.up").font(.subheadline.weight(.bold))
+                                    .foregroundStyle(canSend ? palette.primaryActionForeground : palette.muted)
+                            }
+                        }
+                        .frame(width: actionSize, height: actionSize)
+                        .background(canSend || sending ? palette.primaryAction : palette.subtle, in: Circle())
+                        .frame(minWidth: 40, minHeight: 40).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canSend)
+                    .accessibilityLabel(L10n.text("Создать и отправить", "Create and send"))
+                    .accessibilityIdentifier("create-chat")
+                }
+                .padding(.horizontal, 6)
+                .padding(.bottom, 6)
+            }
+            .background(palette.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(writing ? palette.accentRing : palette.borderStrong, lineWidth: 1))
+            .shadow(color: palette.isDark ? .clear : palette.shadow, radius: 4, y: 1)
+        }
+        .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 8)
+        .background(palette.canvas)
+        .overlay(alignment: .top) { Divider().overlay(palette.border) }
+    }
+
+    @ViewBuilder private func roleOrAccessMenu(settings: RemoteChatSettings) -> some View {
+        let roles = settings.roles ?? []
+        let locked = sending || !settings.canEdit
+        if !roles.isEmpty {
+            let roleID = options.role ?? settings.projectRole
+            let roleName = roles.first { $0.id == roleID }?.name ?? L10n.text("Роль", "Role")
+            let selectedAddOns = options.addOns ?? settings.projectAddOns ?? []
+            let activeAddOns = (settings.addOns ?? []).filter { selectedAddOns.contains($0.id) }
+            let addOnChoices = settings.addOnChoices(selected: selectedAddOns, granted: nil)
+            let access = options.access ?? settings.projectAccess
+            Menu {
+                Section(L10n.text("Роль", "Role")) {
+                    let projectName = roles.first { $0.id == settings.projectRole }?.name
+                    Button {
+                        options.role = nil
+                        options.access = options.role == settings.options.role ? settings.options.access : nil
+                    } label: {
+                        let title = projectName.map { $0 + " · " + L10n.text("по умолчанию", "default") } ?? L10n.text("По умолчанию проекта", "Project default")
+                        if options.role == nil { Label(title, systemImage: "checkmark") } else { Text(title) }
+                    }
+                    ForEach(roles) { role in
+                        Button {
+                            options.role = role.id
+                            options.access = options.role == settings.options.role ? settings.options.access : nil
+                        } label: {
+                            if options.role == role.id { Label(role.name, systemImage: "checkmark") } else { Text(role.name) }
+                        }
+                    }
+                }
+                if !addOnChoices.isEmpty {
+                    Section(L10n.text("Дополнения", "Add-ons")) {
+                        ForEach(addOnChoices) { choice in
+                            Button {
+                                let next = settings.addOns(selectedAddOns, setting: choice.id, on: !choice.isOn, granted: nil)
+                                options.addOns = Set(next) == Set(settings.projectAddOns ?? []) ? nil : next
+                            } label: {
+                                if choice.isOn {
+                                    Label(choice.option.name, systemImage: "checkmark")
+                                } else {
+                                    Text(choice.option.name)
+                                }
+                            }
+                            .disabled(!choice.isOn && !choice.canTurnOn)
+                        }
+                    }
+                }
+            } label: {
+                ComposerChip(icon: access == .fullAccess ? "lock.open" : "lock", text: roleName,
+                             badges: activeAddOns.map { $0.symbol ?? "puzzlepiece.extension" })
+            }
+            .disabled(locked)
+            .accessibilityIdentifier("chat-role")
+        } else {
+            let access = options.access ?? settings.projectAccess
+            Menu {
+                Button {
+                    options.access = nil
+                } label: {
+                    let title = L10n.text("По умолчанию проекта", "Project default") + ": " + settings.projectAccess.title
+                    if options.access == nil { Label(title, systemImage: "checkmark") } else { Text(title) }
+                }
+                ForEach(RemoteAccessMode.allCases, id: \.self) { mode in
+                    Button {
+                        options.access = mode
+                    } label: {
+                        if options.access == mode { Label(mode.title, systemImage: "checkmark") } else { Text(mode.title) }
+                    }
+                }
+            } label: {
+                ComposerChip(icon: access == .fullAccess ? "lock.open" : "lock", text: access.title)
+            }
+            .disabled(locked)
+            .accessibilityIdentifier("chat-access")
+        }
+    }
+
+    private func modelMenu(models: [RemoteModelOption], selectedModel: RemoteModelOption?, provider: MobileProviderKind?, canEdit: Bool) -> some View {
+        let agents = models.reduce(into: [String]()) { if !$0.contains($1.agentTitle) { $0.append($1.agentTitle) } }
+        let label = selectedModel?.name ?? (options.model.isEmpty ? L10n.text("Модель", "Model") : options.model)
+        return Menu {
+            if models.contains(where: { $0.agent != nil }) {
+                ForEach(agents, id: \.self) { agent in
+                    Section(agent) {
+                        ForEach(models.filter { $0.agentTitle == agent }) { item in
+                            Button {
+                                options.model = item.id
+                            } label: {
+                                if options.model == item.id { Label(item.name, systemImage: "checkmark") } else { Text(item.name) }
+                            }
+                        }
+                    }
+                }
+            } else {
+                ForEach(models) { item in
+                    Button {
+                        options.model = item.id
+                    } label: {
+                        if options.model == item.id { Label(item.name, systemImage: "checkmark") } else { Text(item.name) }
+                    }
+                }
+            }
+        } label: {
+            ComposerChip(icon: "cpu", provider: provider, text: label)
+        }
+        .disabled(sending || !canEdit || models.isEmpty)
+        .accessibilityIdentifier("chat-model")
     }
 }

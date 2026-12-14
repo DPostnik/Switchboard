@@ -69,10 +69,13 @@ struct MobileChatList: View {
             }
             ForEach(model.devices) { device in
                 ForEach(device.snapshot.projects) { project in
-                    MobileChatSection(id: device.id + ":" + project.id,
-                                      title: multipleMacs ? project.name + " · " + device.name : project.name,
-                                      entries: entries.filter { $0.device.id == device.id && $0.chat.project == project.id },
-                                      search: search, rowPrefix: "chat-row-", disclosureID: project.id, model: model)
+                    let projectEntries = entries.filter { $0.device.id == device.id && $0.chat.project == project.id }
+                    if !projectEntries.isEmpty {
+                        MobileChatSection(id: device.id + ":" + project.id,
+                                          title: multipleMacs ? project.name + " · " + device.name : project.name,
+                                          entries: projectEntries,
+                                          search: search, rowPrefix: "chat-row-", disclosureID: project.id, model: model)
+                    }
                 }
             }
         }
@@ -88,6 +91,9 @@ struct MobileChatList: View {
             } else if search.isEmpty && model.devices.allSatisfy({ $0.snapshot.projects.isEmpty }) {
                 ContentUnavailableView(L10n.text("Нет проектов", "No projects"), systemImage: "folder",
                     description: Text(L10n.text("Выбери проекты для телефона в настройках проекта на Mac → Телефон.", "Choose projects for the phone in each project's settings on your Mac → Phone.")))
+            } else if search.isEmpty && entries.isEmpty && creations.isEmpty {
+                ContentUnavailableView(L10n.text("Пока нет чатов", "No chats yet"), systemImage: "bubble.left.and.bubble.right",
+                    description: Text(L10n.text("Нажми на кнопку нового чата сверху, чтобы начать разговор.", "Tap the new chat button above to start a conversation.")))
             }
         }
     }
