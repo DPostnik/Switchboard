@@ -423,30 +423,62 @@ private struct NotchButtonStyle: ButtonStyle {
     }
 }
 
-/// Settings → General: the island can be switched off entirely, and it carries the same options as
-/// the island's own gear. Both read the stored preferences, so a change in one place shows in the other.
+/// Settings → General → Window & Mac: notch island visibility and auto-hide.
+/// Sound lives in Settings → Notifications → Sound; both stay synced via `NotchPreferences`.
 struct NotchIslandSettings: View {
     @AppStorage(NotchPreferences.defaultsKey) private var stored: Data?
     private var preferences: NotchPreferences {
         stored.flatMap { try? JSONDecoder().decode(NotchPreferences.self, from: $0) } ?? NotchPreferences()
     }
     var body: some View {
-        DeskSettingsCard(L10n.text("Остров в нотче", "Notch island")) {
+        VStack(alignment: .leading, spacing: .ui(8)) {
             Toggle(L10n.text("Показывать остров над нотчем", "Show the island over the notch"),
                    isOn: Binding(get: { preferences.enabled }, set: { NotchIslandController.setEnabled($0) }))
                 .toggleStyle(.switch)
-            Toggle(L10n.text("Прятать, когда агенты не работают", "Hide when no agent is working"), isOn: binding(\.autoHide))
-                .toggleStyle(.switch)
-                .disabled(!preferences.enabled)
-            Toggle(L10n.text("Звук, когда агент закончил или ждёт ответа", "Sound when an agent finishes or needs you"), isOn: binding(\.sound))
-                .toggleStyle(.switch)
-                .disabled(!preferences.enabled)
-            Text(L10n.text("Только на встроенном экране MacBook. Выключенный остров не тратит память и процессор. Пока запущено приложение Fringe, нотч показывает оно, а остров скрыт.",
-                           "Built-in MacBook display only. When off, the island uses no memory or CPU. While the Fringe app runs, it owns the notch and the island stays hidden."))
+            if preferences.enabled {
+                Toggle(L10n.text("Прятать, когда агенты не работают", "Hide when no agent is working"), isOn: binding(\.autoHide))
+                    .toggleStyle(.switch)
+            }
+            Text(L10n.text("Только на встроенном экране MacBook. Выключенный остров не расходует ресурсы; при запущенном Fringe скрывается автоматически.",
+                           "Built-in MacBook display only. Uses no resources when off; hides automatically while Fringe is running."))
                 .font(.ui(.caption)).foregroundStyle(.secondary)
         }
     }
     private func binding(_ key: WritableKeyPath<NotchPreferences, Bool>) -> Binding<Bool> {
         Binding(get: { preferences[keyPath: key] }, set: { value in NotchIslandController.updatePreferences { $0[keyPath: key] = value } })
+    }
+}
+
+/// Settings → Notifications → Sound: real toggle backed by `NotchPreferences.sound`.
+struct NotchSoundSettings: View {
+    @AppStorage(NotchPreferences.defaultsKey) private var stored: Data?
+    private var preferences: NotchPreferences {
+        stored.flatMap { try? JSONDecoder().decode(NotchPreferences.self, from: $0) } ?? NotchPreferences()
+    }
+    var body: some View {
+        DeskSettingsCard(L10n.text("Звук", "Sound")) {
+            Toggle(L10n.text("Звук, когда агент закончил или ждёт ответа", "Sound when an agent finishes or needs you"),
+                   isOn: Binding(get: { preferences.sound }, set: { value in
+                       NotchIslandController.updatePreferences { $0.sound = value }
+                   }))
+                .toggleStyle(.switch)
+                .disabled(!preferences.enabled)
+            if !preferences.enabled {
+                HStack(spacing: .ui(10)) {
+                    Text(L10n.text("Звуковые оповещения работают, когда включён остров в нотче.",
+                                   "Sound chimes play while the notch island is enabled."))
+                        .font(.ui(.caption)).foregroundStyle(.secondary)
+                    Spacer(minLength: .ui(8))
+                    Button(L10n.text("Включить остров", "Enable island")) {
+                        NotchIslandController.setEnabled(true)
+                    }
+                    .buttonStyle(DeskButtonStyle(compact: true))
+                }
+            } else {
+                Text(L10n.text("Короткий звуковой сигнал проигрывается, когда агент завершил ход или ждёт твоего решения.",
+                               "Plays a short chime when an agent finishes a turn or waits for your reply."))
+                    .font(.ui(.caption)).foregroundStyle(.secondary)
+            }
+        }
     }
 }

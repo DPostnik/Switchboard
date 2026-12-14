@@ -1884,7 +1884,7 @@ struct JobDetail: View {
 }
 
 struct SettingsView: View {
-    enum Tab: String, CaseIterable, Identifiable {
+    enum Tab: String, CaseIterable, Identifiable, Hashable, Sendable {
         case general, notifications, accounts, browser, advanced
         var id: String { rawValue }
         var title: String {
@@ -1913,12 +1913,44 @@ struct SettingsView: View {
     @AppStorage(AppLanguage.preferenceKey) private var selectedLanguage = L10n.language.rawValue
     @AppStorage("parallelBrowserLimit") private var parallelBrowserLimit = 2
     @State private var selectedTab: Tab = .general
+    @State private var advancedPanel: AdvancedSettings.Panel = .folders
+    @State private var search = ""
+    @State private var scrollTarget: String?
+    @State private var scrollTrigger = 0
+    @State private var highlightedAnchor: String?
+    @State private var highlightTask: Task<Void, Never>?
+    @State private var dictationExpandTrigger = 0
+    @State private var catalogExpandTrigger = 0
+    @State private var browserAdvancedExpanded = false
+
+    private var trimmedSearch: String {
+        search.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var searchResult: SettingsSearch.Result<AppSettingsTarget> {
+        SettingsSearch.match(AppSettingsCatalog.entries(), query: trimmedSearch)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: .ui(6)) {
-                ForEach(Tab.allCases) { tab in
-                    SettingsTabButton(tab: tab, selected: selectedTab == tab) { selectedTab = tab }
+            VStack(spacing: .ui(8)) {
+                HStack(spacing: .ui(6)) {
+                    ForEach(Tab.allCases) { tab in
+                        SettingsTabButton(tab: tab, selected: trimmedSearch.isEmpty && selectedTab == tab) {
+                            search = ""
+                            scrollTarget = nil
+                            highlightedAnchor = nil
+                            selectedTab = tab
+                        }
+                    }
+                }
+                DeskSearchField(
+                    prompt: L10n.text("Найти настройку: звук, папки, cookie, телефон…", "Search settings: sound, folders, cookie, phone…"),
+                    text: $search,
+                    clearable: true
+                )
+                .onSubmit {
+                    if let first = searchResult.local.first?.target { jump(to: first) }
                 }
             }
             .padding(.horizontal, .ui(16)).padding(.vertical, .ui(10))
@@ -1926,22 +1958,54 @@ struct SettingsView: View {
             .background(DeskPalette.sidebar)
             DeskPalette.border.frame(height: 1)
             Group {
-                switch selectedTab {
-                case .general: generalSettings
-                case .notifications: notificationSettings
-                case .accounts: accountsSettings
-                case .browser: browserSettings
-                case .advanced: AdvancedSettings(model: model)
+                if !trimmedSearch.isEmpty {
+                    SettingsSearchResultsList(query: trimmedSearch, result: searchResult) { target in
+                        jump(to: target)
+                    }
+                } else {
+                    switch selectedTab {
+                    case .general: generalSettings
+                    case .notifications: notificationSettings
+                    case .accounts: accountsSettings
+                    case .browser: browserSettings
+                    case .advanced:
+                        AdvancedSettings(
+                            model: model,
+                            panel: $advancedPanel,
+                            scrollTarget: scrollTarget,
+                            scrollTrigger: scrollTrigger,
+                            highlightedAnchor: highlightedAnchor
+                        )
+                    }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(DeskPalette.canvas)
         .disclosureGroupStyle(PointerDisclosureStyle())
+        .onDisappear { highlightTask?.cancel() }
+    }
+
+    private func jump(to target: AppSettingsTarget) {
+        search = ""
+        selectedTab = target.tab
+        if let panel = target.advancedPanel { advancedPanel = panel }
+        if target.expandSection == "dictation.details" { dictationExpandTrigger += 1 }
+        if target.expandSection == "accounts.catalog" { catalogExpandTrigger += 1 }
+        if target.expandSection == "browser.advanced" { browserAdvancedExpanded = true }
+        scrollTarget = target.anchor
+        scrollTrigger += 1
+        highlightedAnchor = target.anchor
+        highlightTask?.cancel()
+        highlightTask = Task {
+            try? await Task.sleep(for: .milliseconds(1800))
+            guard !Task.isCancelled else { return }
+            highlightedAnchor = nil
+        }
     }
 
     private var generalSettings: some View {
-        DeskSettingsPage {
+        DeskSettingsPage(scrollTo: scrollTarget, scrollTrigger: scrollTrigger) {
             DeskSettingsCard("Язык / Language") {
                 DeskLabeledSelect(
                     title: L10n.text("Язык интерфейса", "Interface language"),
@@ -1959,35 +2023,49 @@ struct SettingsView: View {
                         .font(.ui(.caption)).foregroundStyle(.secondary)
                 }
             }
-            AppThemeSettings()
-            InterfaceZoomSettings()
+            .settingsAnchor("general.language", highlighted: highlightedAnchor)
+
+            DeskSettingsCard(L10n.text("Оформление и масштаб", "Appearance & scale")) {
+                AppThemeSettings()
+                    .settingsAnchor("general.theme", highlighted: highlightedAnchor, cornerRadius: 10)
+                Divider()
+                InterfaceZoomSettings()
+                    .settingsAnchor("general.zoom", highlighted: highlightedAnchor, cornerRadius: 10)
+            }
+
             EditorPreferenceSettings()
-            DictationSettings()
-            MainWindowScreenSettings()
-            NotchIslandSettings()
-            KeepAwakeSettings(controller: keepAwake)
+                .settingsAnchor("general.editor", highlighted: highlightedAnchor)
+
+            DictationSettings(expandTrigger: dictationExpandTrigger)
+                .settingsAnchor("general.dictation", highlighted: highlightedAnchor)
+
+            DeskSettingsCard(L10n.text("Окно и Mac", "Window & Mac")) {
+                MainWindowScreenSettings()
+                    .settingsAnchor("general.window", highlighted: highlightedAnchor, cornerRadius: 8)
+                Divider()
+                NotchIslandSettings()
+                    .settingsAnchor("general.notch", highlighted: highlightedAnchor, cornerRadius: 8)
+                Divider()
+                KeepAwakeSettings(controller: keepAwake)
+                    .settingsAnchor("general.sleep", highlighted: highlightedAnchor, cornerRadius: 8)
+            }
         }
     }
 
     private var notificationSettings: some View {
-        DeskSettingsPage {
+        DeskSettingsPage(scrollTo: scrollTarget, scrollTrigger: scrollTrigger) {
             DeskSettingsCard(L10n.text("Уведомления macOS", "macOS notifications")) {
                 Text(model.notificationStatus).font(.ui(.callout))
                 Button(L10n.text("Разрешить уведомления", "Allow notifications")) { Task { await model.enableNotifications() } }
                     .buttonStyle(DeskButtonStyle(compact: true))
             }
+            .settingsAnchor("notifications.macos", highlighted: highlightedAnchor)
+
+            NotchSoundSettings()
+                .settingsAnchor("notifications.sound", highlighted: highlightedAnchor)
+
             TelegramSettings(bridge: model.telegram)
-            DeskSettingsCard(L10n.text("Звук", "Sound")) {
-                Button { selectedTab = .general } label: {
-                    Label(L10n.text("Звук, когда агент закончил или ждёт ответа, включается у острова в нотче: Основные → Остров в нотче.",
-                                    "The sound when an agent finishes or needs you belongs to the notch island: General → Notch island."),
-                          systemImage: "speaker.wave.2")
-                        .font(.ui(.callout)).foregroundStyle(.secondary)
-                        .multilineTextAlignment(.leading)
-                }
-                .buttonStyle(.plain)
-                .pointingHandCursor()
-            }
+                .settingsAnchor("notifications.telegram", highlighted: highlightedAnchor)
         }
     }
 
@@ -2066,10 +2144,15 @@ struct SettingsView: View {
     }
 
     private var accountsSettings: some View {
-        DeskSettingsPage {
-            ForEach(model.accountAgentIDs, id: \.self) { id in accountSection(id) }
-            AgentCatalogSection(catalog: model.agentCatalog,
-                                linkedIDs: Set(model.agentIDs.compactMap { model.profile($0)?.installation?.catalog?.id }))
+        DeskSettingsPage(scrollTo: scrollTarget, scrollTrigger: scrollTrigger) {
+            ForEach(Array(model.accountAgentIDs.enumerated()), id: \.element) { index, id in
+                if index == 0 {
+                    accountSection(id)
+                        .settingsAnchor("accounts.signin", highlighted: highlightedAnchor)
+                } else {
+                    accountSection(id)
+                }
+            }
             if let catalog = model.modelCatalog(model.firstAgent(with: .catalogModels)) {
                 DeskSettingsCard(L10n.text("Советник Claude", "Claude advisor")) {
                     DeskLabeledSelect(
@@ -2077,11 +2160,18 @@ struct SettingsView: View {
                         selection: Binding(get: { model.state.claudeAdvisor ?? "" }, set: { model.selectClaudeAdvisor($0) }),
                         options: catalog.advisors.map { DeskSelectOption(value: $0.id, title: $0.title) }
                     )
-                    Text(L10n.text("Более сильная модель, с которой Claude советуется перед выбором подхода, при повторяющейся ошибке и перед завершением; только для чатов и задач на более слабой модели (Sonnet и Haiku получают Opus, Opus — только Fable). Советы расходуют лимиты подписки, Fable может списывать кредиты; действует со следующего сообщения.",
-                                   "A stronger model Claude consults before choosing an approach, on a recurring error and before finishing; only for chats and jobs on a weaker model (Sonnet and Haiku get Opus, Opus gets only Fable). Advice counts toward subscription limits, Fable may use credits; takes effect from the next message."))
+                    Text(L10n.text("Более сильная модель, с которой Claude советуется в сложных местах и при повторяющихся ошибках (для Sonnet/Haiku — Opus, для Opus — Fable). Расходует лимит подписки и действует со следующего сообщения.",
+                                   "A stronger model Claude consults on difficult steps and recurring errors (Opus for Sonnet/Haiku, Fable for Opus). Counts toward subscription limits and applies from the next message."))
                         .font(.ui(.caption)).foregroundStyle(.secondary)
                 }
+                .settingsAnchor("accounts.advisor", highlighted: highlightedAnchor)
             }
+            AgentCatalogSection(
+                catalog: model.agentCatalog,
+                linkedIDs: Set(model.agentIDs.compactMap { model.profile($0)?.installation?.catalog?.id }),
+                expandTrigger: catalogExpandTrigger
+            )
+            .settingsAnchor("accounts.catalog", highlighted: highlightedAnchor)
         }
         // A CLI installed or removed since launch shows up here; catalog updates are checked at most once a day.
         .onAppear { model.refreshInstallations() }
@@ -2089,21 +2179,23 @@ struct SettingsView: View {
     }
 
     private var browserSettings: some View {
-        DeskSettingsPage {
+        DeskSettingsPage(scrollTo: scrollTarget, scrollTrigger: scrollTrigger) {
             DeskSettingsCard(L10n.text("Мой Chrome", "My Chrome")) {
                 Toggle(L10n.text("Разрешить подключение моего Chrome", "Allow my Chrome to connect"),
                        isOn: Binding(get: { model.state.userChromeEnabled != false }, set: { model.selectUserChromeEnabled($0) }))
                     .toggleStyle(.switch)
                 UserChromeSetupView(enabled: model.state.userChromeEnabled != false)
             }
+            .settingsAnchor("browser.mychrome", highlighted: highlightedAnchor)
+
             DeskSettingsCard(L10n.text("Браузер агента", "Agent browser")) {
                 Toggle(L10n.text("Включить отдельный браузер для агентов", "Enable a separate browser for agents"),
                        isOn: Binding(get: { model.state.browserEnabled == true }, set: {
                            model.selectBrowserEnabled($0); browserApply.schedule(model: model)
                        }))
                     .toggleStyle(.switch)
-                Text(L10n.text("Отдельный Chrome со своим профилем для каждого чата. Войти на сайты можно вручную или импортировать входы через меню браузера чата.",
-                               "A separate Chrome with its own profile for each chat. Sign in manually or import sign-ins through the chat’s browser menu."))
+                Text(L10n.text("Изолированный Chrome со своим профилем для каждого чата. Войти на сайты можно вручную или импортировать входы через меню браузера чата.",
+                               "An isolated Chrome with its own profile for each chat. Sign in manually or import sign-ins from the chat’s browser menu."))
                     .font(.ui(.callout)).foregroundStyle(.secondary)
                 if browserApply.pending {
                     Label(L10n.text("Применится, когда чаты освободятся", "Applies when chats are idle"), systemImage: "clock")
@@ -2112,7 +2204,7 @@ struct SettingsView: View {
                     Label(L10n.text("Подключение…", "Connecting…"), systemImage: "arrow.triangle.2.circlepath")
                         .font(.ui(.callout)).foregroundStyle(.secondary)
                 }
-                DisclosureGroup(L10n.text("Дополнительные настройки", "Advanced settings")) {
+                DisclosureGroup(L10n.text("Дополнительные настройки и совместимость", "Advanced settings & compatibility"), isExpanded: $browserAdvancedExpanded) {
                     VStack(alignment: .leading, spacing: 10) {
                         DeskLabeledSelect(
                             title: L10n.text("Одновременно открытых браузеров", "Simultaneously open browsers"),
@@ -2122,11 +2214,11 @@ struct SettingsView: View {
                             }),
                             options: (1...8).map { DeskSelectOption(value: $0, title: String($0)) }
                         )
-                        Text(L10n.text("По умолчанию — 2. При достижении лимита закрой неиспользуемый браузер. Приложение не закрывает его автоматически.",
-                                       "Default: 2. At the limit, close an unused browser. The app does not close it automatically."))
+                        Text(L10n.text("По умолчанию — 2. При достижении лимита закрой неиспользуемый браузер вручную.",
+                                       "Default: 2. When the limit is reached, close an unused browser manually."))
                             .font(.ui(.caption)).foregroundStyle(.secondary)
-                        Text(L10n.text("Управление работает через Chrome DevTools. Браузер открывается при первом обращении агента.",
-                                       "Control uses Chrome DevTools. The browser opens on the agent’s first request."))
+                        Text(L10n.text("Codex и изолированные чаты Claude используют расширение Switchboard; чаты Claude без изоляции — Claude in Chrome. Изменения применяются, когда чаты свободны.",
+                                       "Codex and sandboxed Claude chats use the Switchboard extension; unrestricted Claude chats use Claude in Chrome. Changes apply when chats are idle."))
                             .font(.ui(.caption)).foregroundStyle(.secondary)
                         Button(L10n.text("Техническая инструкция", "Technical instructions")) {
                             if let resources = Bundle.main.resourceURL {
@@ -2137,14 +2229,7 @@ struct SettingsView: View {
                     }.padding(.top, 8)
                 }
             }
-            DeskSettingsCard(L10n.text("Совместимость", "Compatibility")) {
-                Text(L10n.text("Codex и чаты Claude под внешней границей используют расширение Switchboard. Чаты Claude без внешней границы используют Claude in Chrome.",
-                               "Codex and Claude chats under the external boundary use the Switchboard extension. Claude chats outside the boundary use Claude in Chrome."))
-                    .font(.ui(.caption)).foregroundStyle(.secondary)
-                Text(L10n.text("Изменения применяются, когда чаты свободны. Выполненные действия не повторяются.",
-                               "Changes apply when chats are idle. Completed actions are not replayed."))
-                    .font(.ui(.caption)).foregroundStyle(.secondary)
-            }
+            .settingsAnchor("browser.agent", highlighted: highlightedAnchor)
         }
     }
 }

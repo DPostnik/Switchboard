@@ -8,9 +8,9 @@ import ContextTranscript
 /// phone visibility and approved MCP servers. Declared here by the user; an agent, a phone or a schedule-control
 /// request can never change them. Every edit applies on Save.
 struct ProjectSettingsView: View {
-    enum Pane: CaseIterable, Identifiable {
+    enum Pane: String, CaseIterable, Identifiable, Hashable, Sendable {
         case roles, model, sandbox, browser, phone, advanced
-        var id: Self { self }
+        var id: String { rawValue }
         var title: String {
             switch self {
             case .roles: L10n.text("Что можно агентам", "What agents may do")
@@ -18,7 +18,17 @@ struct ProjectSettingsView: View {
             case .sandbox: L10n.text("Песочница команд", "Command sandbox")
             case .browser: L10n.text("Браузер и вход", "Browser & sign-in")
             case .phone: L10n.text("Телефон", "Phone")
-            case .advanced: L10n.text("Дополнительно", "Advanced")
+            case .advanced: L10n.text("MCP-серверы", "MCP servers")
+            }
+        }
+        var icon: String {
+            switch self {
+            case .roles: "shield.lefthalf.filled"
+            case .model: "cpu"
+            case .sandbox: "lock.square"
+            case .browser: "globe"
+            case .phone: "iphone"
+            case .advanced: "puzzlepiece.extension"
             }
         }
     }
@@ -27,13 +37,21 @@ struct ProjectSettingsView: View {
     @ObservedObject private var phone: MobileRemoteHost
     let project: Project
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var section: Pane = .roles
+    @State private var search = ""
+    @State private var sidebarHover = SidebarHover()
+    @State private var scrollTarget: String?
+    @State private var scrollTrigger = 0
+    @State private var highlightedAnchor: String?
+    @State private var highlightTask: Task<Void, Never>?
     @State private var chatRole: String
     @State private var jobRole: String
     @State private var chatAddOns: Set<RoleAddOn>
     @State private var extraRoots: [AgentPermissionProfile.Root]
     @State private var foldersExpanded = false
     @State private var sandboxEnabled: Bool
+    @State private var expertSandboxExpanded = false
     @State private var accessPresets: Set<String>
     @State private var sandboxCommands: String
     @FocusState private var sandboxCommandsFocused: Bool
@@ -91,27 +109,56 @@ struct ProjectSettingsView: View {
         projectServers = ProjectMCPServers.servers(projectPath: project.path)
     }
 
+    private var trimmedSearch: String {
+        search.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var searchResult: SettingsSearch.Result<ProjectSettingsTarget> {
+        SettingsSearch.match(ProjectSettingsCatalog.entries(), query: trimmedSearch)
+    }
+
+    private var expertRuleCount: Int {
+        ProjectSandboxMetrics.expertRuleCount(
+            commandsText: sandboxCommands,
+            keychainCount: keychainItems.count,
+            proxyCount: proxyCredentials.count,
+            domainsText: allowedDomains
+        )
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 sectionList
-                ScrollView {
-                    VStack(alignment: .leading, spacing: .ui(14)) {
-                        Text(section.title).font(.ui(.title3).weight(.semibold)).foregroundStyle(DeskPalette.ink)
-                            .accessibilityAddTraits(.isHeader)
-                        switch section {
-                        case .roles: rolesPane
-                        case .model: modelPane
-                        case .sandbox: sandboxPane
-                        case .browser: browserPane
-                        case .phone: phonePane
-                        case .advanced: advancedPane
-                        }
+                DeskPalette.border.frame(width: 1)
+                if !trimmedSearch.isEmpty {
+                    SettingsSearchResultsList(query: trimmedSearch, result: searchResult) { target in
+                        jump(to: target)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, .ui(22)).padding(.vertical, .ui(20))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: .ui(14)) {
+                                Text(section.title).font(.ui(.title3).weight(.semibold)).foregroundStyle(DeskPalette.ink)
+                                    .accessibilityAddTraits(.isHeader)
+                                switch section {
+                                case .roles: rolesPane
+                                case .model: modelPane
+                                case .sandbox: sandboxPane
+                                case .browser: browserPane
+                                case .phone: phonePane
+                                case .advanced: advancedPane
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, .ui(22)).padding(.vertical, .ui(20))
+                        }
+                        .background(DeskPalette.canvas)
+                        .onAppear { performScroll(proxy) }
+                        .onChange(of: scrollTrigger) { _, _ in performScroll(proxy) }
+                    }
                 }
-                .background(DeskPalette.canvas)
             }
             Divider()
             HStack(spacing: .ui(8)) {
@@ -124,43 +171,92 @@ struct ProjectSettingsView: View {
             .padding(.horizontal, .ui(16)).padding(.vertical, .ui(12))
             .background(DeskPalette.canvas)
         }
-        .frame(width: 760, height: 520)
+        .frame(width: 780, height: 560)
         .deskSheetSurface()
+        .disclosureGroupStyle(PointerDisclosureStyle())
         .onAppear(perform: loadBrowserProfiles)
+        .onDisappear { highlightTask?.cancel() }
+    }
+
+    private func performScroll(_ proxy: ScrollViewProxy) {
+        guard let target = scrollTarget else { return }
+        DispatchQueue.main.async {
+            if reduceMotion {
+                proxy.scrollTo(target, anchor: .top)
+            } else {
+                withAnimation(.easeOut(duration: 0.16)) {
+                    proxy.scrollTo(target, anchor: .top)
+                }
+            }
+        }
+    }
+
+    private func jump(to target: ProjectSettingsTarget) {
+        search = ""
+        section = target.pane
+        if target.expandFolders { foldersExpanded = true }
+        if target.expandExpertSandbox { expertSandboxExpanded = true }
+        scrollTarget = target.anchor
+        scrollTrigger += 1
+        highlightedAnchor = target.anchor
+        highlightTask?.cancel()
+        highlightTask = Task {
+            try? await Task.sleep(for: .milliseconds(1800))
+            guard !Task.isCancelled else { return }
+            highlightedAnchor = nil
+        }
     }
 
     // MARK: Sections
 
     private var sectionList: some View {
-        VStack(alignment: .leading, spacing: .ui(2)) {
+        VStack(alignment: .leading, spacing: .ui(4)) {
             Text(project.name).font(.ui(.headline)).foregroundStyle(DeskPalette.ink).lineLimit(1).truncationMode(.middle)
                 .help(project.path)
-                .padding(.horizontal, .ui(10)).padding(.top, .ui(20)).padding(.bottom, .ui(12))
+                .padding(.horizontal, .ui(6)).padding(.top, .ui(18)).padding(.bottom, .ui(6))
                 .accessibilityAddTraits(.isHeader)
+            DeskSearchField(
+                prompt: L10n.text("Найти настройку…", "Find setting…"),
+                text: $search,
+                clearable: true
+            )
+            .onSubmit {
+                if let first = searchResult.local.first?.target { jump(to: first) }
+            }
+            .padding(.bottom, .ui(6))
             ForEach(Pane.allCases) { item in
-                SectionRow(title: item.title, selected: section == item) { section = item }
+                SectionRow(pane: item, selected: trimmedSearch.isEmpty && section == item, hover: sidebarHover) {
+                    search = ""
+                    scrollTarget = nil
+                    highlightedAnchor = nil
+                    section = item
+                }
             }
             Spacer()
         }
         .padding(.horizontal, .ui(10))
-        .frame(width: .ui(200), alignment: .leading)
+        .frame(width: .ui(224), alignment: .leading)
         .frame(maxHeight: .infinity)
         .background(DeskPalette.sidebar)
     }
 
     private var rolesPane: some View {
         VStack(alignment: .leading, spacing: .ui(14)) {
-            hint(L10n.text("Для новых чатов. Каждый чат может сменить роль чипом с замком.",
-                           "Default for new chats. Each chat can change it with the lock chip."))
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: .ui(10), alignment: .top), count: 3),
-                      alignment: .leading, spacing: .ui(10)) {
-                ForEach(model.roleCatalog.interactive) { role in
-                    RoleCard(title: role.title, summary: Self.shortSummary(role), detail: role.summary, selected: chatRole == role.id) {
-                        chatRole = role.id
+            VStack(alignment: .leading, spacing: .ui(10)) {
+                hint(L10n.text("Роль по умолчанию для новых чатов. В отдельном чате её можно сменить чипом с замком.",
+                               "Default role for new chats. Individual chats can change it via the lock chip."))
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: .ui(10), alignment: .top), count: 3),
+                          alignment: .leading, spacing: .ui(10)) {
+                    ForEach(model.roleCatalog.interactive) { role in
+                        RoleCard(title: role.title, summary: Self.shortSummary(role), detail: role.summary, selected: chatRole == role.id) {
+                            chatRole = role.id
+                        }
                     }
                 }
+                if let role = model.roleCatalog.role(chatRole) { hint(role.summary) }
             }
-            if let role = model.roleCatalog.role(chatRole) { hint(role.summary) }
+            .settingsAnchor("roles.chat", highlighted: highlightedAnchor, cornerRadius: 10)
+
             VStack(alignment: .leading, spacing: .ui(6)) {
                 ForEach(RoleAddOn.allCases) { addOn in
                     Toggle(isOn: Binding(get: { chatAddOns.contains(addOn) },
@@ -172,35 +268,49 @@ struct ProjectSettingsView: View {
                     }
                     .toggleStyle(.checkbox).pointingHandCursor()
                 }
+                hint(L10n.text("Добавляется к роли чатов проекта (кроме рутин по расписанию).",
+                               "Added to the project’s chat role (does not apply to scheduled routines)."))
             }
-            hint(L10n.text("Добавляется к роли чатов проекта, где галочки не меняли в чипе с замком. Задания по расписанию это не получают.",
-                           "Added to the role of the project's chats unless a chat changed it in the lock chip. Scheduled jobs do not get it."))
+            .settingsAnchor("roles.addons", highlighted: highlightedAnchor, cornerRadius: 10)
+
             Divider()
-            row(L10n.text("Задания по расписанию", "Scheduled jobs use"),
-                L10n.text("Роль для заданий этого проекта", "Role for jobs of this project")) {
-                DeskSelect(
-                    title: L10n.text("Задания по расписанию", "Scheduled jobs use"),
-                    selection: $jobRole,
-                    options: model.roleCatalog.scheduled.map { DeskSelectOption(value: $0.id, title: $0.title) }
-                )
-            }
-            if let role = model.roleCatalog.role(jobRole) {
-                hint(role.summary)
-                if role.profile.audit == true {
-                    hint(L10n.text("Под внешней границей (nono) ограничения роли действуют реально; режим аудита включается, только если граница недоступна.",
-                                   "Under the external boundary (nono) the role's restrictions are enforced; audit mode applies only when the boundary is unavailable."))
+            VStack(alignment: .leading, spacing: .ui(8)) {
+                row(L10n.text("Задания по расписанию", "Scheduled jobs use"),
+                    L10n.text("Роль для рутин этого проекта", "Role for routines in this project")) {
+                    DeskSelect(
+                        title: L10n.text("Задания по расписанию", "Scheduled jobs use"),
+                        selection: $jobRole,
+                        options: model.roleCatalog.scheduled.map { DeskSelectOption(value: $0.id, title: $0.title) }
+                    )
+                }
+                if let role = model.roleCatalog.role(jobRole) {
+                    hint(role.summary)
+                    if role.profile.audit == true {
+                        hint(L10n.text("Ограничения роли действуют реально; если системная изоляция недоступна, включается режим проверки без блокировки.",
+                                       "Role restrictions are enforced directly; if OS isolation is unavailable, check-only mode is used."))
+                    }
                 }
             }
+            .settingsAnchor("roles.jobs", highlighted: highlightedAnchor, cornerRadius: 10)
+
             Divider()
-            row(L10n.text("Папки вне проекта", "Folders outside the project"), foldersSummary) {
-                Button(foldersExpanded ? L10n.text("Готово", "Done") : L10n.text("Изменить…", "Edit…")) {
-                    foldersExpanded.toggle()
+            VStack(alignment: .leading, spacing: .ui(10)) {
+                row(L10n.text("Папки вне проекта", "Folders outside the project"), foldersSummary) {
+                    Button(foldersExpanded ? L10n.text("Готово", "Done") : L10n.text("Изменить…", "Edit…")) {
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                            foldersExpanded.toggle()
+                        }
+                    }
+                    .buttonStyle(DeskButtonStyle(kind: .secondary))
+                    .accessibilityLabel(foldersExpanded ? L10n.text("Скрыть папки вне проекта", "Hide folders outside the project")
+                                                        : L10n.text("Изменить папки вне проекта", "Edit folders outside the project"))
                 }
-                .buttonStyle(DeskButtonStyle(kind: .secondary))
-                .accessibilityLabel(foldersExpanded ? L10n.text("Скрыть папки вне проекта", "Hide folders outside the project")
-                                                    : L10n.text("Изменить папки вне проекта", "Edit folders outside the project"))
+                if foldersExpanded {
+                    folderEditor
+                        .transition(reduceMotion ? .identity : .opacity)
+                }
             }
-            if foldersExpanded { folderEditor }
+            .settingsAnchor("roles.folders", highlighted: highlightedAnchor, cornerRadius: 10)
         }
     }
 
@@ -253,6 +363,7 @@ struct ProjectSettingsView: View {
             hint(L10n.text("Умолчание для всех проектов задаётся в чипе модели: «Сделать по умолчанию во всех проектах».",
                            "The default for all projects is set in the model chip: Make default in all projects."))
         }
+        .settingsAnchor("model.default", highlighted: highlightedAnchor, cornerRadius: 10)
     }
 
     private func choice(_ agent: AgentConnectionID, _ field: WritableKeyPath<ModelChoice, String?>) -> Binding<String> {
@@ -299,26 +410,30 @@ struct ProjectSettingsView: View {
     private var sandboxPane: some View {
         VStack(alignment: .leading, spacing: .ui(14)) {
             Toggle(isOn: $sandboxEnabled) {
-                VStack(alignment: .leading, spacing: .ui(1)) {
-                    Text(L10n.text("Команды агента в песочнице", "Run agent commands in a sandbox")).font(.ui(.body)).foregroundStyle(DeskPalette.ink)
-                    Text(L10n.text("Для ролей с командами («Разработчик»). Команды видят папку проекта, папки вне проекта из раздела «Что можно агентам» и отмеченные наборы; остальная домашняя папка для них закрыта. Сейчас работает в чатах Claude.",
-                                   "For roles with commands (Developer). Commands see the project folder, the folders outside the project from What agents may do and the ticked sets; the rest of the home folder is closed to them. Works in Claude chats for now."))
+                VStack(alignment: .leading, spacing: .ui(2)) {
+                    Text(L10n.text("Запускать команды агента в песочнице", "Run agent commands in a sandbox")).font(.ui(.body)).foregroundStyle(DeskPalette.ink)
+                    Text(L10n.text("Команды видят только папку проекта, добавленные папки и отмеченные ниже наборы доступа; остальной Mac закрыт.",
+                                   "Commands see only the project folder, added folders, and ticked access sets below; the rest of your Mac stays closed."))
                         .font(.ui(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
             .toggleStyle(.switch)
+            .settingsAnchor("sandbox.toggle", highlighted: highlightedAnchor, cornerRadius: 10)
+
             Toggle(isOn: $developmentEnvFiles) {
-                VStack(alignment: .leading, spacing: .ui(1)) {
-                    Text(L10n.text("«Разработчик» читает dev-файлы .env", "Developer reads development .env files")).font(.ui(.body)).foregroundStyle(DeskPalette.ink)
-                    Text(L10n.text("Чтобы приложения проекта запускались: .env, .env.local, .env.development* и .env.test* в папке проекта, только чтение. Агент может увидеть эти ключи, а у роли есть сеть, поэтому храни в этих файлах только dev-ключи. Остальные .env.*, например .env.production, закрыты. Работает в чатах под внешней границей.",
-                                   "Lets the project's apps start: .env, .env.local, .env.development* and .env.test* in the project folder, read-only. The agent can see these keys and the role has network access, so keep only development keys in these files. Other .env.* files, such as .env.production, stay closed. Works in chats under the external boundary."))
+                VStack(alignment: .leading, spacing: .ui(2)) {
+                    Text(L10n.text("Разрешить «Разработчику» читать dev-файлы .env", "Allow Developer to read development .env files")).font(.ui(.body)).foregroundStyle(DeskPalette.ink)
+                    Text(L10n.text("Только чтение для .env, .env.local, .env.development* и .env.test* в папке проекта (чтобы приложения запускались). Храни там только dev-ключи; .env.production остаётся закрытым.",
+                                   "Read-only access to .env, .env.local, .env.development*, and .env.test* in the project folder so apps can start. Keep only dev keys there; .env.production stays closed."))
                         .font(.ui(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
             .toggleStyle(.switch).disabled(!sandboxEnabled)
+            .settingsAnchor("sandbox.env", highlighted: highlightedAnchor, cornerRadius: 10)
+
             Divider()
-            Text(L10n.text("Общие наборы доступа", "Shared access sets")).font(.ui(.callout).weight(.semibold))
             VStack(alignment: .leading, spacing: .ui(8)) {
+                Text(L10n.text("Наборы доступа", "Access sets")).font(.ui(.callout).weight(.semibold))
                 ForEach(AccessPresetCatalog.all) { preset in
                     Toggle(isOn: Binding(get: { accessPresets.contains(preset.id) },
                                          set: { if $0 { accessPresets.insert(preset.id) } else { accessPresets.remove(preset.id) } })) {
@@ -335,44 +450,88 @@ struct ProjectSettingsView: View {
                     .toggleStyle(.checkbox).pointingHandCursor()
                     .help(((preset.read + preset.write) + [project.grantOrigins?[GrantOrigin.presetKey(preset.id)]?.summary()].compactMap { $0 }).joined(separator: "\n"))
                 }
+                hint(L10n.text("Готовые наборы инструментов для сборок и CLI. Новый проект автоматически отмечает подходящие.",
+                               "Ready-made tool sets for builds and CLIs. New projects pre-select sets matching their files."))
             }
             .disabled(!sandboxEnabled)
-            hint(L10n.text("Наборы общие для всех проектов. Новый проект сразу получает те, что подходят его файлам.",
-                           "Sets are shared by every project. A new project starts with the ones its files suggest."))
+            .settingsAnchor("sandbox.presets", highlighted: highlightedAnchor, cornerRadius: 10)
+
             Divider()
-            VStack(alignment: .leading, spacing: .ui(6)) {
-                Text(L10n.text("Команды вне песочницы", "Commands outside the sandbox")).font(.ui(.callout).weight(.semibold))
-                TextEditor(text: $sandboxCommands)
-                    .font(.ui(.body).monospaced()).scrollContentBackground(.hidden).focused($sandboxCommandsFocused)
-                    .padding(.ui(6)).frame(minHeight: 70, maxHeight: 100)
-                    .modifier(DeskFieldChrome(focused: sandboxCommandsFocused))
-                    .accessibilityLabel(L10n.text("Команды вне песочницы", "Commands outside the sandbox"))
-                    .disabled(!sandboxEnabled)
-                hint(L10n.text("По одной в строке, начало команды: например zsh scripts/build-app.sh. В Claude эти команды получают доступ ко всему Mac без вопроса. Codex пока не поддерживает такие разрешения отдельно для проекта или чата и продолжает запрашивать подтверждение.",
-                               "One literal command prefix per line, for example zsh scripts/build-app.sh. In Claude these commands get access to the whole Mac without a prompt. Codex cannot yet apply these grants separately to a project or chat and still requests approval."))
+            VStack(alignment: .leading, spacing: .ui(4)) {
+                DisclosureGroup(isExpanded: $expertSandboxExpanded) {
+                    VStack(alignment: .leading, spacing: .ui(14)) {
+                        VStack(alignment: .leading, spacing: .ui(6)) {
+                            Text(L10n.text("Команды вне песочницы", "Commands outside the sandbox")).font(.ui(.callout).weight(.semibold))
+                            TextEditor(text: $sandboxCommands)
+                                .font(.ui(.body).monospaced()).scrollContentBackground(.hidden).focused($sandboxCommandsFocused)
+                                .padding(.ui(6)).frame(minHeight: 68, maxHeight: 100)
+                                .modifier(DeskFieldChrome(focused: sandboxCommandsFocused))
+                                .accessibilityLabel(L10n.text("Команды вне песочницы", "Commands outside the sandbox"))
+                                .disabled(!sandboxEnabled)
+                            hint(L10n.text("По одной команде в строке (начало команды, например zsh scripts/build-app.sh). В Claude эти команды получают полный доступ к Mac без вопроса; Codex всё равно запрашивает подтверждение.",
+                                           "One command prefix per line (for example zsh scripts/build-app.sh). In Claude these run with full Mac access without asking; Codex still prompts for approval."))
+                        }
+                        .settingsAnchor("sandbox.commands", highlighted: highlightedAnchor, cornerRadius: 10)
+
+                        Divider()
+                        keychainSection
+                            .disabled(!sandboxEnabled)
+                            .settingsAnchor("sandbox.keychain", highlighted: highlightedAnchor, cornerRadius: 10)
+
+                        Divider()
+                        proxyCredentialsSection
+                            .disabled(!sandboxEnabled)
+                            .settingsAnchor("sandbox.proxy", highlighted: highlightedAnchor, cornerRadius: 10)
+
+                        Divider()
+                        VStack(alignment: .leading, spacing: .ui(6)) {
+                            Text(L10n.text("Разрешённые домены сети (необязательно)", "Allowed network domains (optional)")).font(.ui(.callout).weight(.semibold))
+                            TextEditor(text: $allowedDomains)
+                                .font(.ui(.body).monospaced()).scrollContentBackground(.hidden).focused($allowedDomainsFocused)
+                                .padding(.ui(6)).frame(minHeight: 60, maxHeight: 100)
+                                .modifier(DeskFieldChrome(focused: allowedDomainsFocused))
+                                .accessibilityLabel(L10n.text("Разрешённые домены сети (необязательно)", "Allowed network domains (optional)"))
+                                .disabled(!sandboxEnabled)
+                            hint(L10n.text("По одному домену в строке, например github.com или *.npmjs.org. Пустой список оставляет сеть открытой для «Разработчика». Заполненный список пропускает только указанные домены и API модели (git работает с github.com).",
+                                           "One domain per line, such as github.com or *.npmjs.org. Empty keeps network open for Developer. When filled, only listed domains and the model API are allowed (git stays pinned to github.com)."))
+                        }
+                        .settingsAnchor("sandbox.domains", highlighted: highlightedAnchor, cornerRadius: 10)
+                    }
+                    .padding(.top, .ui(10))
+                } label: {
+                    HStack(spacing: .ui(8)) {
+                        VStack(alignment: .leading, spacing: .ui(2)) {
+                            HStack(spacing: .ui(8)) {
+                                Text(L10n.text("Экспертные настройки", "Expert settings"))
+                                    .font(.ui(.callout).weight(.semibold))
+                                    .foregroundStyle(DeskPalette.ink)
+                                Text(ProjectSandboxMetrics.expertRulesBadge(expertRuleCount))
+                                    .font(.ui(.caption).monospacedDigit())
+                                    .foregroundStyle(expertRuleCount > 0 ? DeskPalette.accentDeep : DeskPalette.muted)
+                                    .padding(.horizontal, .ui(7)).padding(.vertical, .ui(1))
+                                    .background(expertRuleCount > 0 ? DeskPalette.accentWash : DeskPalette.subtle, in: Capsule())
+                            }
+                            if !expertSandboxExpanded {
+                                Text(L10n.text("Команды вне песочницы, Связка ключей (Keychain), прокси-секреты и домены сети",
+                                               "Unsandboxed commands, Keychain items, proxy secrets, and network domains"))
+                                    .font(.ui(.caption))
+                                    .foregroundStyle(DeskPalette.muted)
+                                    .lineLimit(2)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
             }
-            Divider()
-            keychainSection.disabled(!sandboxEnabled)
-            Divider()
-            proxyCredentialsSection.disabled(!sandboxEnabled)
-            Divider()
-            VStack(alignment: .leading, spacing: .ui(6)) {
-                Text(L10n.text("Разрешённые домены сети (необязательно)", "Allowed network domains (optional)")).font(.ui(.callout).weight(.semibold))
-                TextEditor(text: $allowedDomains)
-                    .font(.ui(.body).monospaced()).scrollContentBackground(.hidden).focused($allowedDomainsFocused)
-                    .padding(.ui(6)).frame(minHeight: 60, maxHeight: 100)
-                    .modifier(DeskFieldChrome(focused: allowedDomainsFocused))
-                    .accessibilityLabel(L10n.text("Разрешённые домены сети (необязательно)", "Allowed network domains (optional)"))
-                    .disabled(!sandboxEnabled)
-                hint(L10n.text("По одному домену в строке, например github.com или *.npmjs.org. Пустой список оставляет сеть открытой для «Разработчика». Если список заполнен, под внешней границей (nono) прокси пропускает только эти домены и API модели провайдера; git push/fetch привязывается к github.com.",
-                               "One domain per line, for example github.com or *.npmjs.org. Empty keeps outbound network open for Developer. When filled, the external boundary (nono) proxy allows only these domains plus the provider's model API; mediated git push/fetch is pinned to github.com."))
-            }
+            .padding(.ui(12))
+            .background(DeskPalette.surface, in: RoundedRectangle(cornerRadius: .ui(10), style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: .ui(10), style: .continuous).strokeBorder(DeskPalette.border, lineWidth: 1))
         }
     }
 
     private var keychainSection: some View {
         VStack(alignment: .leading, spacing: .ui(6)) {
-            Text(L10n.text("Записи Связки ключей", "Keychain items")).font(.ui(.callout).weight(.semibold))
+            Text(L10n.text("Пароли из Связки ключей (Keychain)", "Keychain items")).font(.ui(.callout).weight(.semibold))
             ForEach(keychainItems, id: \.self) { item in
                 HStack(spacing: .ui(8)) {
                     Image(systemName: "key").foregroundStyle(DeskPalette.attention).accessibilityHidden(true)
@@ -396,8 +555,8 @@ struct ProjectSettingsView: View {
                     .disabled(newKeychainService.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             if let keychainIssue { Text(keychainIssue).font(.ui(.caption)).foregroundStyle(DeskPalette.problem) }
-            hint(L10n.text("Скрипты проекта читают только эти записи командой security find-generic-password -s <сервис> [-a <учётная запись>] -w. Секрет записи становится доступен агентам этого проекта; остальная Связка ключей закрыта. Работает в чатах под внешней границей.",
-                           "Project scripts read only these items with security find-generic-password -s <service> [-a <account>] -w. An item's secret becomes readable by this project's agents; the rest of the Keychain stays closed. Works in chats under the external boundary."))
+            hint(L10n.text("Скрипты проекта могут читать только эти записи командой security find-generic-password -s <сервис> [-a <учётная запись>] -w. Остальная Связка ключей остаётся закрытой.",
+                           "Project scripts can read only these entries via security find-generic-password -s <service> [-a <account>] -w. The rest of Keychain stays closed."))
         }
     }
 
@@ -415,7 +574,7 @@ struct ProjectSettingsView: View {
 
     private var proxyCredentialsSection: some View {
         VStack(alignment: .leading, spacing: .ui(6)) {
-            Text(L10n.text("Прокси-секреты (секрет не попадает в песочницу)", "Proxy credentials (secret never enters the sandbox)")).font(.ui(.callout).weight(.semibold))
+            Text(L10n.text("Секреты через защищённый прокси", "Secrets via protected proxy")).font(.ui(.callout).weight(.semibold))
             ForEach(proxyCredentials, id: \.name) { cred in
                 HStack(spacing: .ui(8)) {
                     Image(systemName: "shield.lefthalf.filled").foregroundStyle(DeskPalette.accentDeep).accessibilityHidden(true)
@@ -443,8 +602,8 @@ struct ProjectSettingsView: View {
                     .disabled(newProxyName.trimmingCharacters(in: .whitespaces).isEmpty || newProxyUpstream.trimmingCharacters(in: .whitespaces).isEmpty || newProxyService.trimmingCharacters(in: .whitespaces).isEmpty || newProxyEnvVar.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             if let proxyIssue { Text(proxyIssue).font(.ui(.caption)).foregroundStyle(DeskPalette.problem) }
-            hint(L10n.text("Внутрь песочницы передаётся только фантомный токен в переменной окружения; настоящий ключ из Keychain прокси nono подставляет на лету только для указанного HTTPS-хоста (включает --trust-proxy-ca).",
-                           "Only a phantom token is exposed in the environment variable inside the sandbox; nono's host-side proxy injects the real Keychain secret on the fly only for the configured HTTPS upstream (enables --trust-proxy-ca)."))
+            hint(L10n.text("Агент получает временную заглушку в переменной окружения вместо настоящего ключа. Реальный секрет из Связки ключей подставляется на лету только при запросе к указанному HTTPS-адресу.",
+                           "The agent sees only a temporary placeholder in the environment variable. The real Keychain secret is injected on the fly only for requests to the listed HTTPS host."))
         }
     }
 
@@ -473,9 +632,10 @@ struct ProjectSettingsView: View {
                     .padding(.ui(6)).frame(minHeight: 90, maxHeight: 120)
                     .modifier(DeskFieldChrome(focused: cookieSitesFocused))
                     .accessibilityLabel(L10n.text("Сайты для импорта cookie", "Cookie import sites"))
-                hint(L10n.text("По одному домену в строке, например linkedin.com; этот список использует только роль «Оператор рутин», чтобы импортировать сессию Chrome.",
-                               "One domain per line, for example linkedin.com; only the Routine operator role uses this list to import a Chrome session."))
+                hint(L10n.text("По одному домену в строке, например linkedin.com. Этот список использует роль «Оператор рутин» для импорта входа из Chrome.",
+                               "One domain per line, such as linkedin.com. Only the Routine operator role uses this list to import a Chrome sign-in."))
             }
+            .settingsAnchor("browser.cookies", highlighted: highlightedAnchor, cornerRadius: 10)
             Divider()
             VStack(alignment: .leading, spacing: .ui(6)) {
                 Text(L10n.text("Сохранённые профили браузера", "Saved browser profiles")).font(.ui(.callout).weight(.semibold))
@@ -497,8 +657,9 @@ struct ProjectSettingsView: View {
                     .background(DeskPalette.subtle, in: RoundedRectangle(cornerRadius: 8))
                     .accessibilityElement(children: .combine)
                 }
-                hint(L10n.text("Профиль выбирается в меню «Браузер» чата.", "Profiles are chosen from the chat's browser menu."))
+                hint(L10n.text("Профиль выбирается в меню «Браузер» чата.", "Profiles are chosen from the chat’s browser menu."))
             }
+            .settingsAnchor("browser.profiles", highlighted: highlightedAnchor, cornerRadius: 10)
         }
     }
 
@@ -507,22 +668,24 @@ struct ProjectSettingsView: View {
             Toggle(L10n.text("Показывать этот проект на телефоне", "Show this project on the phone"), isOn: $shownOnPhone)
                 .toggleStyle(.switch).disabled(!phone.configured || !phone.projectsEditable)
             if !phone.configured {
-                hint(L10n.text("Настрой мобильный доступ в Настройках → Дополнительно.", "Set up mobile access in Settings → Advanced."))
+                hint(L10n.text("Настрой доступ с телефона в Настройках приложения (⌘,) → Дополнительно → Телефон и веб.",
+                               "Set up phone access in App Settings (⌘,) → Advanced → Phone & web."))
             } else if !phone.projectsEditable {
-                hint(L10n.text("Мобильный доступ включён. Чтобы изменить список проектов на телефоне, выключи доступ в Настройках → Дополнительно.",
-                               "Mobile access is on. To change which projects the phone shows, turn access off in Settings → Advanced."))
+                hint(L10n.text("Доступ с телефона сейчас включён. Чтобы изменить список проектов, выключи его в Настройках приложения (⌘,) → Дополнительно → Телефон и веб.",
+                               "Phone access is currently on. To change which projects appear, turn it off in App Settings (⌘,) → Advanced → Phone & web."))
             } else {
                 hint(L10n.text("Названия, последние сообщения и запросы подтверждения чатов этого проекта передаются в Supabase.",
-                               "Names, recent messages and approval requests of this project's chats are sent to Supabase."))
+                               "Names, recent messages, and approval requests of this project’s chats are sent to Supabase."))
             }
         }
+        .settingsAnchor("phone.show", highlighted: highlightedAnchor, cornerRadius: 10)
     }
 
     private var advancedPane: some View {
         VStack(alignment: .leading, spacing: .ui(10)) {
             Text(L10n.text("MCP-серверы проекта", "Project MCP servers")).font(.ui(.callout).weight(.semibold))
             if projectServers.isEmpty {
-                hint(L10n.text("В файле .mcp.json проекта нет серверов.", "The project's .mcp.json file has no servers."))
+                hint(L10n.text("В файле .mcp.json проекта нет серверов.", "The project’s .mcp.json file has no servers."))
             }
             ForEach(projectServers, id: \.name) { server in
                 VStack(alignment: .leading, spacing: 2) {
@@ -540,8 +703,9 @@ struct ProjectSettingsView: View {
                 .background(DeskPalette.subtle, in: RoundedRectangle(cornerRadius: 8))
             }
             hint(L10n.text("Одобренные серверы запускаются в чатах Claude этого проекта от твоего имени, их инструменты работают без подтверждений. Одобряй только серверы, которым доверяешь.",
-                           "Approved servers start in this project's Claude chats as your user, and their tools run without prompts. Approve only servers you trust."))
+                           "Approved servers start in this project’s Claude chats as your user, and their tools run without prompts. Approve only servers you trust."))
         }
+        .settingsAnchor("mcp.servers", highlighted: highlightedAnchor, cornerRadius: 10)
     }
 
     // MARK: Pieces
@@ -632,23 +796,32 @@ struct ProjectSettingsView: View {
     }
 }
 
-/// Left-column entry: selection fill on the active section, a lighter tint under the pointer.
+/// Left-column entry: selection fill on the active section, row hover via `SidebarHover` (no hover animation).
 private struct SectionRow: View {
-    let title: String
+    let pane: ProjectSettingsView.Pane
     let selected: Bool
+    let hover: SidebarHover
     let action: () -> Void
-    @State private var hovering = false
 
     var body: some View {
         Button(action: action) {
-            Text(title).font(.ui(.callout)).foregroundStyle(selected ? DeskPalette.ink : DeskPalette.inkSoft)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, .ui(10)).padding(.vertical, .ui(7))
-                .background(selected ? DeskPalette.selection : hovering ? DeskPalette.rowHover : .clear, in: RoundedRectangle(cornerRadius: 8))
-                .contentShape(RoundedRectangle(cornerRadius: 8))
+            Label {
+                Text(pane.title)
+                    .foregroundStyle(selected ? DeskPalette.ink : DeskPalette.inkSoft)
+                    .lineLimit(1)
+            } icon: {
+                Image(systemName: pane.icon)
+                    .foregroundStyle(selected ? DeskPalette.accentDeep : DeskPalette.muted)
+                    .frame(width: .ui(18))
+            }
+            .font(.ui(.callout).weight(selected ? .semibold : .regular))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, .ui(10)).padding(.vertical, .ui(7))
+            .background(SidebarRowBackground(hover: hover, rowID: pane.id, base: selected ? DeskPalette.selection : .clear))
+            .contentShape(RoundedRectangle(cornerRadius: 10))
         }
         .buttonStyle(.plain).pointingHandCursor()
-        .onHover { hovering = $0 }
+        .onHover { hover.set(pane.id, inside: $0) }
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

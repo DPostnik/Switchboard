@@ -696,7 +696,7 @@ struct MobileRemoteSettings: View {
     @ObservedObject var model: DeskModel
     @State private var confirmingDelete = false
     var body: some View {
-        DeskSettingsCard(L10n.text("Мобильный доступ · Supabase", "Mobile access · Supabase")) {
+        DeskSettingsCard(L10n.text("Телефон и веб · Supabase", "Phone & web · Supabase")) {
             Group {
             Toggle(L10n.text("Принимать оригиналы файлов", "Accept original files"), isOn: $host.attachmentsEnabled)
                 .toggleStyle(.switch)
@@ -705,19 +705,10 @@ struct MobileRemoteSettings: View {
             TextField(L10n.text("Почта Supabase", "Supabase email"), text: $host.email).textFieldStyle(.roundedBorder)
             SecureField(L10n.text("Пароль Supabase", "Supabase password"), text: $host.password).textFieldStyle(.roundedBorder)
             }.disabled(host.enabled || host.transitioning)
-            Text(L10n.text("Если Связка ключей на Mac запрашивает доступ для Switchboard, выберите «Разрешать всегда», чтобы сохранить разрешение. После обновления приложения macOS может запросить его снова.", "If Keychain on your Mac asks to allow Switchboard access, choose Always Allow to save permission. macOS may ask again after an app update."))
-                .font(.ui(.caption)).foregroundStyle(.secondary)
-            Text(L10n.text("Выбранные проекты: названия, последние сообщения и запросы подтверждения передаются в Supabase. Фото с телефона удаляются из облака примерно через час после обработки команды, а с Mac — через час после окончания работы чата. Очистка на Mac выполняется, пока приложение открыто. Созданные агентом изображения из опубликованных чатов передаются как уменьшенные копии. Другие вложения из истории Mac и учётные данные агентов не передаются. Облачная копия хранится до удаления ниже.", "Selected projects: names, recent messages and approval requests are sent to Supabase. Phone photos are removed from the cloud about an hour after the command is processed, and from your Mac an hour after the chat becomes idle. Mac cleanup runs while the app is open. Agent-generated images in published chats are shared as reduced previews. Other attachments from Mac history and agent credentials are excluded. The cloud copy remains until deleted below."))
-                .font(.ui(.caption)).foregroundStyle(.secondary)
-            Text(L10n.text("Чаты из списка телефона передаются с полным текстом последних \(WebChats.phoneMessageLimit) сообщений, до 100 000 символов на сообщение. Когда чат уходит из списка, этот текст удаляется из облака. Чаты, начатые из веб-клиента или возвращённые в него, передаются целиком: последние 500 сообщений. Из облака они удаляются через 15 дней без активности, на Mac остаются.",
-                           "Chats in the phone's list are sent with the full text of their latest \(WebChats.phoneMessageLimit) messages, up to 100,000 characters per message. When a chat leaves the list, this text is removed from the cloud. Chats started from the web client or brought back to it are sent in full: the latest 500 messages. They leave the cloud after 15 days without activity and stay on your Mac."))
-                .font(.ui(.caption)).foregroundStyle(.secondary)
             // Projects are chosen in each project's settings; the stored selection is unchanged.
             LabeledContent(L10n.text("Проектов на телефоне", "Projects on the phone"),
                            value: String(model.state.projects.filter { host.projects.contains($0.id.uuidString) }.count))
-            Text(L10n.text("Проекты выбираются в настройках каждого проекта → Телефон.", "Choose projects in each project's settings → Phone."))
-                .font(.ui(.caption)).foregroundStyle(.secondary)
-            Text(L10n.text("На питании от сети Mac не засыпает автоматически. Закрытая крышка, принудительный сон и Cmd+Q могут прервать доступ.", "On external power, the Mac stays awake during idle time. Closing the lid, forced sleep and Cmd+Q can interrupt access."))
+            Text(L10n.text("Какие проекты показывать, выбирается в настройках каждого проекта → Телефон.", "Choose which projects appear in each project’s settings → Phone."))
                 .font(.ui(.caption)).foregroundStyle(.secondary)
             Toggle(L10n.text("Включать доступ при запуске приложения", "Enable access when the app launches"), isOn: $host.autoEnable)
                 .toggleStyle(.switch)
@@ -732,11 +723,17 @@ struct MobileRemoteSettings: View {
                     }
                 )
             }
-            Text(L10n.text("Пока телефон подключён и ещё час после этого изменения уходят в облако не реже раза в секунду. В остальное время накопленные изменения отправляются одним обновлением раз в выбранный интервал. Появление телефона или команда с него отправляют обновление сразу.",
-                           "While the phone is connected, and for an hour afterwards, changes reach the cloud at least once a second. The rest of the time the accumulated changes go out as one update per chosen interval. A phone that appears, or a command it sends, triggers an update at once."))
+            DisclosureGroup(L10n.text("Что передаётся в облако и как работает синхронизация", "What is shared & how sync works")) {
+                VStack(alignment: .leading, spacing: .ui(6)) {
+                    Text(L10n.text("Если Связка ключей на Mac запрашивает доступ для Switchboard, выбери «Разрешать всегда». После обновления приложения macOS может запросить его снова.", "If Keychain asks to allow Switchboard access, choose Always Allow. macOS may ask again after an app update."))
+                    Text(L10n.text("Передаются только выбранные проекты: названия, последние сообщения и запросы подтверждения. Фото с телефона удаляются из облака примерно через час после обработки, а с Mac — через час после завершения чата. Учётные данные агентов и прочие вложения Mac не передаются.", "Only selected projects are sent: names, recent messages, and approval requests. Phone photos are removed from the cloud about an hour after handling, and from Mac an hour after the chat goes idle. Agent credentials and other Mac attachments are never shared."))
+                    Text(L10n.text("Чаты списка телефона передают последние \(WebChats.phoneMessageLimit) сообщений (до 100 000 символов). Веб-чаты передают до 500 сообщений и удаляются из облака через 15 дней без активности, оставаясь на Mac.", "Phone-list chats share the latest \(WebChats.phoneMessageLimit) messages (up to 100,000 chars). Web chats share up to 500 messages and leave the cloud after 15 idle days while staying on Mac."))
+                    Text(L10n.text("Пока телефон активен (и час после), обновления уходят каждую секунду; иначе — раз в выбранный интервал. На питании от сети Mac не засыпает, пока доступ включён.", "While the phone is active (and for an hour after), updates sync every second; otherwise once per chosen interval. On external power, Mac stays awake while access is enabled."))
+                }
                 .font(.ui(.caption)).foregroundStyle(.secondary)
-            Text(L10n.text("Если доступ был включён, он восстановится после запуска или перезапуска приложения, и сохранённые команды будут обработаны. Кнопка «Выключить доступ» отменяет это до следующего ручного включения.", "If access was on, it comes back after the app launches or restarts, and saved commands are processed. Disable access keeps it off until you enable it again."))
-                .font(.ui(.caption)).foregroundStyle(.secondary)
+                .padding(.top, .ui(6))
+            }
+            .font(.ui(.caption)).foregroundStyle(.secondary)
             HStack(spacing: .ui(8)) {
                 if host.enabled {
                     Button(L10n.text("Выключить доступ", "Disable access")) { Task { await host.turnOff() } }

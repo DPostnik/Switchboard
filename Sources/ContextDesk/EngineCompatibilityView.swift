@@ -14,7 +14,8 @@ enum EngineCompatibility {
     }
 }
 
-/// Settings → Accounts: the engine version and protocol drift the agent's adapter counted since launch (names only).
+/// Settings → Accounts: engine version and protocol drift. Warnings and drift stay visible;
+/// verified healthy versions collapse into a quiet disclosure row.
 struct EngineCompatibilityRows: View {
     let agent: AgentID
     let name: String
@@ -22,27 +23,40 @@ struct EngineCompatibilityRows: View {
     @State private var entries: [CompatibilityDrift.Entry] = []
 
     var body: some View {
+        let warning = engine.flatMap { EngineCompatibility.warning(name: name, engine: $0) }
+        let driftSummary = CompatibilityDrift.summary(entries)
         Group {
-            if let engine, let warning = EngineCompatibility.warning(name: name, engine: engine) {
+            if let warning {
                 Label {
                     Text(warning).textSelection(.enabled)
                 } icon: {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(DeskPalette.attention)
                 }
                 .font(.ui(.callout)).foregroundStyle(DeskPalette.attentionInk)
-            } else if let engine {
-                LabeledContent(L10n.text("Версия", "Version"), value: L10n.text("\(name) \(engine.version) · проверена", "\(name) \(engine.version) · verified"))
             }
-            if let summary = CompatibilityDrift.summary(entries) {
+            if let driftSummary {
                 Label {
-                    Text(summary).textSelection(.enabled)
+                    Text(driftSummary).textSelection(.enabled)
                 } icon: {
                     Image(systemName: "exclamationmark.triangle").foregroundStyle(DeskPalette.attention)
                 }
                 .font(.ui(.caption)).foregroundStyle(.secondary)
                 .help(L10n.text("Движок прислал события или поля, которых адаптер не знает. Они пропущены, как и раньше; подробности в системном журнале (категория compatibility).",
                                 "The engine sent events or fields this adapter does not know. They are skipped as before; details are in the system log (category compatibility)."))
-            } else if engine?.verified == false {
+            }
+            if let engine, warning == nil, driftSummary == nil {
+                DisclosureGroup(L10n.text("Версия и совместимость · \(engine.version)", "Version & compatibility · \(engine.version)")) {
+                    VStack(alignment: .leading, spacing: .ui(4)) {
+                        LabeledContent(L10n.text("Версия", "Version"), value: L10n.text("\(name) \(engine.version) · проверена", "\(name) \(engine.version) · verified"))
+                        Text(L10n.text("Совместимость подтверждена, расхождений протокола с запуска не обнаружено.",
+                                       "Compatibility verified, no protocol drift detected since launch."))
+                            .font(.ui(.caption)).foregroundStyle(.secondary)
+                    }
+                    .padding(.top, .ui(6))
+                }
+                .font(.ui(.caption))
+                .foregroundStyle(.secondary)
+            } else if engine?.verified == false, driftSummary == nil {
                 Text(L10n.text("С запуска незнакомых данных протокола не было.", "No unrecognized protocol data since launch."))
                     .font(.ui(.caption)).foregroundStyle(.secondary)
             }

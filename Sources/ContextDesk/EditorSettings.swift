@@ -15,8 +15,8 @@ struct EditorPreferenceSettings: View {
                 options: EditorLauncher.installed.map { DeskSelectOption(value: $0.id, title: $0.title) }
                     + [DeskSelectOption(value: ExternalEditors.systemID, title: L10n.text("Программа по умолчанию", "Default app"))]
             )
-            Text(L10n.text("Файлы из ответов, предпросмотра, дерева файлов и изменений хода открываются в этом редакторе сразу на нужной строке. ⌘-клик по файлу в чате тоже открывает его здесь.",
-                           "Files from answers, the preview, the file tree and turn changes open in this editor at the right line. ⌘-click on a file in a chat opens it here too."))
+            Text(L10n.text("Открывает файлы из чата, дерева файлов и предпросмотра сразу на нужной строке.",
+                           "Opens files from chats, the file tree, and previews directly at the right line."))
                 .font(.ui(.caption)).foregroundStyle(.secondary)
         }
         .onAppear { EditorLauncher.refresh() }

@@ -91,8 +91,8 @@ struct TelegramSettings: View {
                         .padding(.top, 6)
                 }
             }
-            Text(L10n.text("Через твой бот telegram-agent-notifier. Сообщение уходит, если чат ждёт одобрения или ответа либо ход завершился ошибкой и это длится дольше задержки; когда ожидание заканчивается, неотправленное сообщение отменяется. В сообщении название чата и суть запроса, без переписки. Ответ через Reply приходит в этот чат: подходящий вопрос получает ответ, иначе текст встаёт в очередь чата. Одобрять действия из Telegram нельзя.",
-                         "Through your telegram-agent-notifier bot. A message goes out when a chat waits for an approval or an answer, or a turn failed, for longer than the delay; when the wait ends, an unsent message is cancelled. It holds the chat title and the request, not the conversation. A Reply answer comes back to that chat: a matching question gets answered, otherwise the text waits in the chat's queue. Actions cannot be approved from Telegram."))
+            Text(L10n.text("Отправляет уведомление через бот telegram-agent-notifier, если чат ждёт тебя дольше задержки. Ответ через Reply попадает в чат (одобрять действия из Telegram нельзя).",
+                         "Sends a message via your telegram-agent-notifier bot when a chat waits longer than the delay. Replies go back to that chat (actions cannot be approved from Telegram)."))
                 .font(.ui(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .task(id: bridge.enabled) { if bridge.enabled { await bridge.check() } }

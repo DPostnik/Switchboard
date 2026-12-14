@@ -63,9 +63,9 @@ struct SharedRootsSettings: View {
     @State private var refusal: String?
 
     var body: some View {
-        DeskSettingsCard(L10n.text("Папки для всех проектов", "Folders for every project")) {
-            Text(L10n.text("Применяются как папка проекта к ролям, которые принимают дополнительные папки (Разработчик и операторы), и никогда — к Редактору и Читателю; задания по расписанию получают их в том виде, как они заданы здесь.",
-                           "Applied like a project folder to roles that accept extra folders (Developer and operators), never to Editor or Reader; scheduled jobs get them as set here."))
+        DeskSettingsCard(L10n.text("Папки для всех проектов", "Folders for all projects")) {
+            Text(L10n.text("Общие папки, которые видят «Разработчик» и операторы в любом проекте (включая рутины). «Читатель» и «Редактор» доступа к ним не получают.",
+                           "Shared folders visible to Developer and operators in every project (including routines). Reader and Editor never receive access to them."))
                 .font(.ui(.callout)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             FolderRootsEditor(roots: Binding(get: { model.state.sharedRoots ?? [] }, set: { refusal = model.updateSharedRoots($0) }),
                               emptyHint: L10n.text("Пока ни одной папки, доступ не выдан. Например: \(SharedRoots.suggestedPath), с записью.",

@@ -3,48 +3,48 @@ import SwiftUI
 import ContextCore
 import ContextTranscript
 
-/// Settings → Advanced: rarely used groups behind a small list on the left; each panel scrolls on its own.
+/// Settings → Advanced: rarely used groups behind a compact left list; each panel scrolls on its own.
 struct AdvancedSettings: View {
-    enum Panel: String, CaseIterable, Identifiable {
-        case plugins, mobile, permissions, folders, processes, data, about
+    enum Panel: String, CaseIterable, Identifiable, Hashable, Sendable {
+        case folders, mobile, permissions, plugins, system
         var id: String { rawValue }
         var title: String {
             switch self {
-            case .plugins: L10n.text("Плагины", "Plugins")
-            case .mobile: L10n.text("Мобильный доступ", "Mobile access")
+            case .folders: L10n.text("Папки для всех проектов", "Folders for all projects")
+            case .mobile: L10n.text("Телефон и веб", "Phone & web")
             case .permissions: L10n.text("Журнал разрешений", "Permission log")
-            case .folders: L10n.text("Папки для всех проектов", "Folders for every project")
-            case .processes: L10n.text("Процессы чатов", "Chat processes")
-            case .data: L10n.text("Данные", "Data")
-            case .about: L10n.text("О приложении", "About")
+            case .plugins: L10n.text("Плагины", "Plugins")
+            case .system: L10n.text("Система и данные", "System & data")
             }
         }
         var icon: String {
             switch self {
-            case .plugins: "puzzlepiece.extension"
+            case .folders: "folder.badge.plus"
             case .mobile: "iphone"
             case .permissions: "lock.shield"
-            case .folders: "folder.badge.plus"
-            case .processes: "cpu"
-            case .data: "externaldrive"
-            case .about: "info.circle"
+            case .plugins: "puzzlepiece.extension"
+            case .system: "internaldrive"
             }
         }
     }
 
     @ObservedObject var model: DeskModel
-    @State private var panel = Panel.plugins
+    @Binding var panel: Panel
+    var scrollTarget: String? = nil
+    var scrollTrigger: Int = 0
+    var highlightedAnchor: String? = nil
+    @State private var sidebarHover = SidebarHover()
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(Panel.allCases) { item in
-                    AdvancedPanelRow(item: item, selected: item == panel) { panel = item }
+                    AdvancedPanelRow(item: item, selected: item == panel, hover: sidebarHover) { panel = item }
                 }
                 Spacer(minLength: 0)
             }
             .padding(8)
-            .frame(width: 210)
+            .frame(width: 220)
             .frame(maxHeight: .infinity)
             .background(DeskPalette.sidebar)
             DeskPalette.border.frame(width: 1)
@@ -56,13 +56,32 @@ struct AdvancedSettings: View {
 
     @ViewBuilder private var content: some View {
         switch panel {
-        case .plugins: DeskSettingsPage { PluginSettings(model: model) }
-        case .mobile: DeskSettingsPage { MobileRemoteSettings(host: model.mobileRemote, model: model) }
-        case .permissions: PermissionsLedgerView(model: model)
-        case .folders: DeskSettingsPage { SharedRootsSettings(model: model) }
-        case .processes: DeskSettingsPage { OrphanProcessSettings(controller: model.orphanProcesses) }
-        case .data: DeskSettingsPage { DataSettings() }
-        case .about: DeskSettingsPage { AboutSettings() }
+        case .folders:
+            DeskSettingsPage(scrollTo: scrollTarget, scrollTrigger: scrollTrigger) {
+                SharedRootsSettings(model: model)
+                    .settingsAnchor("advanced.folders", highlighted: highlightedAnchor)
+            }
+        case .mobile:
+            DeskSettingsPage(scrollTo: scrollTarget, scrollTrigger: scrollTrigger) {
+                MobileRemoteSettings(host: model.mobileRemote, model: model)
+                    .settingsAnchor("advanced.mobile", highlighted: highlightedAnchor)
+            }
+        case .permissions:
+            PermissionsLedgerView(model: model, scrollTo: scrollTarget, scrollTrigger: scrollTrigger, highlightedAnchor: highlightedAnchor)
+        case .plugins:
+            DeskSettingsPage(scrollTo: scrollTarget, scrollTrigger: scrollTrigger) {
+                PluginSettings(model: model)
+                    .settingsAnchor("advanced.plugins", highlighted: highlightedAnchor)
+            }
+        case .system:
+            DeskSettingsPage(scrollTo: scrollTarget, scrollTrigger: scrollTrigger) {
+                DataSettings()
+                    .settingsAnchor("advanced.data", highlighted: highlightedAnchor)
+                OrphanProcessSettings(controller: model.orphanProcesses)
+                    .settingsAnchor("advanced.processes", highlighted: highlightedAnchor)
+                AboutSettings()
+                    .settingsAnchor("advanced.about", highlighted: highlightedAnchor)
+            }
         }
     }
 }
@@ -70,25 +89,25 @@ struct AdvancedSettings: View {
 private struct AdvancedPanelRow: View {
     let item: AdvancedSettings.Panel
     let selected: Bool
+    let hover: SidebarHover
     let action: () -> Void
-    @State private var hovered = false
+
     var body: some View {
         Button(action: action) {
             Label {
                 Text(item.title).foregroundStyle(DeskPalette.ink).lineLimit(1)
             } icon: {
-                Image(systemName: item.icon).foregroundStyle(selected ? DeskPalette.accent : DeskPalette.inkSoft)
+                Image(systemName: item.icon).foregroundStyle(selected ? DeskPalette.accentDeep : DeskPalette.inkSoft)
                     .frame(width: 20)
             }
-            .font(.ui(.body))
-            .padding(.horizontal, 8).padding(.vertical, 5)
+            .font(.ui(.callout).weight(selected ? .semibold : .regular))
+            .padding(.horizontal, 8).padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(selected ? DeskPalette.selection : hovered ? DeskPalette.rowHover : .clear,
-                        in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .contentShape(Rectangle())
+            .background(SidebarRowBackground(hover: hover, rowID: item.id, base: selected ? DeskPalette.selection : .clear))
+            .contentShape(RoundedRectangle(cornerRadius: 10))
         }
         .buttonStyle(.plain)
-        .onHover { hovered = $0 }
+        .onHover { hover.set(item.id, inside: $0) }
         .pointingHandCursor()
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -99,7 +118,7 @@ struct PluginSettings: View {
     @ObservedObject var model: DeskModel
     var body: some View {
         DeskSettingsCard(L10n.text("Плагины", "Plugins")) {
-            Text(L10n.text("Плагины дополнительно обрабатывают запросы Codex. Они необязательны: выбери «Без плагина», чтобы работать напрямую.", "Plugins add processing to Codex requests. They are optional: choose No plugin to work directly."))
+            Text(L10n.text("Необязательные обработчики запросов для Codex. Если они не нужны, оставь «Без плагина».", "Optional request processors for Codex. Leave No plugin selected if you don’t need them."))
                 .font(.ui(.callout)).foregroundStyle(.secondary)
             DeskLabeledSelect(
                 title: L10n.text("Для новых чатов", "For new chats"),

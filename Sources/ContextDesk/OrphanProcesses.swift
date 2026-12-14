@@ -63,8 +63,8 @@ struct OrphanProcessSettings: View {
             .buttonStyle(DeskButtonStyle(compact: true))
             .disabled(controller.sweeping || controller.count == 0)
             Text(L10n.text(
-                "Фоновые команды агента могут пережить завершение чата. Switchboard помечает процессы каждого чата и останавливает оставшиеся при завершении чата, при выходе из приложения и раз в 5 минут. Браузеры Chrome for Testing и выполняющиеся задания не затрагиваются.",
-                "Background commands started by an agent can outlive their chat. Switchboard labels each chat's processes and stops the leftovers when the chat ends, when the app quits and every 5 minutes. Chrome for Testing browsers and running scheduled tasks are left alone."))
+                "Иногда фоновые команды агента продолжают работать после закрытия чата. Switchboard сам останавливает их раз в 5 минут и при выходе (браузеры и активные рутины не затрагиваются).",
+                "Background commands started by an agent can outlive their chat. Switchboard automatically stops leftovers every 5 minutes and on quit (browsers and running routines are untouched)."))
                 .font(.ui(.caption)).foregroundStyle(.secondary)
             if let checked = controller.checkedAt {
                 Text(L10n.text("Проверено: ", "Checked: ") + checked.formatted(date: .omitted, time: .standard))

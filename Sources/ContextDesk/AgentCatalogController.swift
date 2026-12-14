@@ -136,6 +136,8 @@ extension DeskModel {
 }
 
 /// Install, update and remove rows of one linked agent in its Settings → Accounts section.
+/// Missing-CLI installs, available updates, active operations and messages stay visible at top level;
+/// quiet management details (installed version and Remove) tuck under a disclosure row.
 struct AgentCatalogInstallRows: View {
     @ObservedObject var model: DeskModel
     @ObservedObject var catalog: AgentCatalogController
@@ -144,34 +146,19 @@ struct AgentCatalogInstallRows: View {
     let productName: String
 
     var body: some View {
-        let operation = catalog.operations[link.id], record = catalog.records[link.id], installed = model.agentState(id).installed
+        let operation = catalog.operations[link.id]
+        let record = catalog.records[link.id]
+        let installed = model.agentState(id).installed
+        let offeredUpdate = catalog.offeredUpdate(link)
         if !installed {
             Button(L10n.text("Установить \(productName)", "Install \(productName)")) { Task { await model.installCatalogAgent(id) } }
                 .buttonStyle(DeskButtonStyle(kind: .primary, compact: true))
                 .disabled(operation != nil || model.anyBusy)
         }
-        if let record {
-            LabeledContent(L10n.text("Установлено приложением", "Installed by Switchboard"), value: record.version)
-            if record.checksum == .unverified {
-                Text(L10n.text("Контрольная сумма архива не указана в каталоге.", "The catalog gives no checksum for this archive."))
-                    .font(.ui(.caption)).foregroundStyle(.secondary)
-            }
-            HStack(spacing: .ui(8)) {
-                if let update = catalog.offeredUpdate(link) {
-                    Button(L10n.text("Обновить до \(update.available)", "Update to \(update.available)")) { Task { await model.installCatalogAgent(id) } }
-                        .buttonStyle(DeskButtonStyle(kind: .primary, compact: true))
-                        .disabled(operation != nil || model.anyBusy)
-                }
-                Button(L10n.text("Удалить", "Remove"), role: .destructive) { Task { await model.removeCatalogAgent(id) } }
-                    .buttonStyle(DeskButtonStyle(compact: true))
-                    .foregroundStyle(DeskPalette.problem)
-                    .disabled(operation != nil || model.anyBusy)
-            }
-            if let update = catalog.updates[link.id], catalog.offeredUpdate(link) == nil {
-                Text(L10n.text("В каталоге есть \(update.available), но эта версия ещё не проверена для Switchboard.",
-                               "The catalog has \(update.available), but that version is not verified for Switchboard yet."))
-                    .font(.ui(.caption)).foregroundStyle(.secondary)
-            }
+        if let update = offeredUpdate, record != nil {
+            Button(L10n.text("Обновить до \(update.available)", "Update to \(update.available)")) { Task { await model.installCatalogAgent(id) } }
+                .buttonStyle(DeskButtonStyle(kind: .primary, compact: true))
+                .disabled(operation != nil || model.anyBusy)
         }
         if let operation {
             HStack(spacing: 6) {
@@ -183,6 +170,29 @@ struct AgentCatalogInstallRows: View {
             Label(message.text, systemImage: message.isError ? "exclamationmark.triangle" : "checkmark.circle")
                 .font(.ui(.caption)).foregroundStyle(message.isError ? AnyShapeStyle(DeskPalette.problem) : AnyShapeStyle(.secondary)).textSelection(.enabled)
         }
+        if let record {
+            DisclosureGroup(L10n.text("Управление установкой · \(record.version)", "Installation details · \(record.version)")) {
+                VStack(alignment: .leading, spacing: .ui(6)) {
+                    LabeledContent(L10n.text("Установлено приложением", "Installed by Switchboard"), value: record.version)
+                    if record.checksum == .unverified {
+                        Text(L10n.text("Контрольная сумма архива не указана в каталоге.", "The catalog gives no checksum for this archive."))
+                            .font(.ui(.caption)).foregroundStyle(.secondary)
+                    }
+                    if let update = catalog.updates[link.id], offeredUpdate == nil {
+                        Text(L10n.text("В каталоге есть \(update.available), но эта версия ещё не проверена для Switchboard.",
+                                       "The catalog has \(update.available), but that version is not verified for Switchboard yet."))
+                            .font(.ui(.caption)).foregroundStyle(.secondary)
+                    }
+                    Button(L10n.text("Удалить \(productName)", "Remove \(productName)"), role: .destructive) { Task { await model.removeCatalogAgent(id) } }
+                        .buttonStyle(DeskButtonStyle(compact: true))
+                        .foregroundStyle(DeskPalette.problem)
+                        .disabled(operation != nil || model.anyBusy)
+                }
+                .padding(.top, .ui(6))
+            }
+            .font(.ui(.caption))
+            .foregroundStyle(.secondary)
+        }
     }
 }
 
@@ -192,40 +202,59 @@ struct AgentCatalogSection: View {
     @ObservedObject var catalog: AgentCatalogController
     /// Registry ids the app can install (from the profiles' catalog links).
     let linkedIDs: Set<String>
+    var expandTrigger: Int = 0
     @State private var expanded = false
 
     var body: some View {
         DeskSettingsCard {
-            HStack {
-                if let snapshot = catalog.snapshot {
-                    Text(L10n.text("Обновлён \(snapshot.fetchedAt.formatted(date: .abbreviated, time: .shortened))",
-                                   "Updated \(snapshot.fetchedAt.formatted(date: .abbreviated, time: .shortened))"))
-                        .font(.ui(.caption)).foregroundStyle(.secondary)
-                } else {
-                    Text(L10n.text("Каталог ещё не загружен.", "The catalog has not been loaded yet.")).font(.ui(.caption)).foregroundStyle(.secondary)
-                }
-                Spacer()
-                if catalog.refreshing { ProgressView().controlSize(.small) }
-                Button(L10n.text("Обновить", "Refresh")) { Task { await catalog.refresh(force: true) } }
-                    .buttonStyle(DeskButtonStyle(compact: true))
-                    .disabled(catalog.refreshing)
-            }
-            if let error = catalog.refreshError {
-                Label(error, systemImage: "wifi.exclamationmark").font(.ui(.caption)).foregroundStyle(.secondary)
-            }
-            if let entries = catalog.snapshot?.catalog.entries, !entries.isEmpty {
-                DisclosureGroup(L10n.text("Агенты: \(entries.count)", "Agents: \(entries.count)"), isExpanded: $expanded) {
-                    VStack(alignment: .leading, spacing: .ui(8)) {
-                        ForEach(entries) { entry in row(entry) }
+            DisclosureGroup(isExpanded: $expanded) {
+                VStack(alignment: .leading, spacing: .ui(10)) {
+                    HStack {
+                        if let snapshot = catalog.snapshot {
+                            Text(L10n.text("Обновлён \(snapshot.fetchedAt.formatted(date: .abbreviated, time: .shortened))",
+                                           "Updated \(snapshot.fetchedAt.formatted(date: .abbreviated, time: .shortened))"))
+                                .font(.ui(.caption)).foregroundStyle(.secondary)
+                        } else {
+                            Text(L10n.text("Каталог ещё не загружен.", "The catalog has not been loaded yet.")).font(.ui(.caption)).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if catalog.refreshing { ProgressView().controlSize(.small) }
+                        Button(L10n.text("Обновить", "Refresh")) { Task { await catalog.refresh(force: true) } }
+                            .buttonStyle(DeskButtonStyle(compact: true))
+                            .disabled(catalog.refreshing)
                     }
-                    .padding(.top, .ui(6))
+                    if let error = catalog.refreshError {
+                        Label(error, systemImage: "wifi.exclamationmark").font(.ui(.caption)).foregroundStyle(.secondary)
+                    }
+                    if let entries = catalog.snapshot?.catalog.entries, !entries.isEmpty {
+                        VStack(alignment: .leading, spacing: .ui(8)) {
+                            ForEach(entries) { entry in row(entry) }
+                        }
+                    }
+                    Text(L10n.text("Список обновляется по кнопке или раз в сутки. Установка дополнительных агентов из каталога появится позже.",
+                                   "The list refreshes on demand or once a day. Installing extra agents from the catalog is coming later."))
+                        .font(.ui(.caption)).foregroundStyle(.secondary)
+                }
+                .padding(.top, .ui(8))
+            } label: {
+                HStack(spacing: .ui(6)) {
+                    Text(L10n.text("Показать каталог агентов", "Show agent catalog"))
+                        .font(.ui(.callout))
+                        .foregroundStyle(DeskPalette.ink)
+                    if let count = catalog.snapshot?.catalog.entries.count, count > 0 {
+                        Text("\(count)")
+                            .font(.ui(.caption).monospacedDigit())
+                            .foregroundStyle(DeskPalette.muted)
+                            .padding(.horizontal, .ui(6)).padding(.vertical, 1)
+                            .background(DeskPalette.subtle, in: Capsule())
+                    }
                 }
             }
-            Text(L10n.text("Каталог загружается только по кнопке «Обновить», при установке и при открытии настроек раз в сутки, если что-то установлено из него. Установка других агентов из списка появится позже.",
-                           "The catalog is fetched only with Refresh, when installing, and once a day when Settings opens while something is installed from it. Installing other agents from the list is coming later."))
-                .font(.ui(.caption)).foregroundStyle(.secondary)
         } header: {
-            Label(L10n.text("Каталог агентов ACP", "ACP agent catalog"), systemImage: "shippingbox")
+            Label(L10n.text("Дополнительные агенты", "Additional agents"), systemImage: "shippingbox")
+        }
+        .onChange(of: expandTrigger) { _, value in
+            if value > 0 { expanded = true }
         }
     }
 

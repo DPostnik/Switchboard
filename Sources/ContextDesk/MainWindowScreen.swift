@@ -73,11 +73,11 @@ struct MainWindowPlacer: NSViewRepresentable {
 struct MainWindowScreenSettings: View {
     @AppStorage(MainWindowScreen.preferenceKey) private var onBuiltIn = true
     var body: some View {
-        DeskSettingsCard(L10n.text("Главное окно", "Main window")) {
-            Toggle(L10n.text("Открывать на встроенном экране Mac", "Open on the built-in Mac display"), isOn: $onBuiltIn)
+        VStack(alignment: .leading, spacing: .ui(6)) {
+            Toggle(L10n.text("Открывать окно на встроенном экране Mac", "Open the window on the built-in Mac display"), isOn: $onBuiltIn)
                 .toggleStyle(.switch)
-            Text(L10n.text("При запуске и перезапуске окно появляется на экране Mac, даже если курсор на другом мониторе. Выключи, чтобы macOS выбирала монитор сама.",
-                           "At launch and restart the window appears on the Mac's display, even when the cursor is on another monitor. Turn off to let macOS choose the display."))
+            Text(L10n.text("При запуске окно всегда появляется на экране ноутбука. Выключи, чтобы macOS выбирала монитор сама.",
+                           "At launch, the window appears on the MacBook screen. Turn off to let macOS choose the display."))
                 .font(.ui(.caption)).foregroundStyle(.secondary)
         }
     }

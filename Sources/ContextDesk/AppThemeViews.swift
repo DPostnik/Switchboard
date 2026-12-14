@@ -321,19 +321,39 @@ extension DeskSettingsCard where Header == EmptyView {
     }
 }
 
-/// Scrollable Settings page container on `DeskPalette.canvas`.
+/// Scrollable Settings page container on `DeskPalette.canvas`, optionally scrolling to an anchor from search.
 struct DeskSettingsPage<Content: View>: View {
+    var scrollTo: String? = nil
+    var scrollTrigger: Int = 0
     @ViewBuilder let content: Content
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: .ui(16)) {
-                content
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: .ui(16)) {
+                    content
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.ui(20))
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.ui(20))
+            .background(DeskPalette.canvas)
+            .onAppear { performScroll(proxy) }
+            .onChange(of: scrollTrigger) { _, _ in performScroll(proxy) }
         }
-        .background(DeskPalette.canvas)
+    }
+
+    private func performScroll(_ proxy: ScrollViewProxy) {
+        guard let target = scrollTo else { return }
+        DispatchQueue.main.async {
+            if reduceMotion {
+                proxy.scrollTo(target, anchor: .top)
+            } else {
+                withAnimation(.easeOut(duration: 0.16)) {
+                    proxy.scrollTo(target, anchor: .top)
+                }
+            }
+        }
     }
 }
 
@@ -453,7 +473,7 @@ struct AppThemeSettings: View {
     private let store = AppThemeStore.shared
 
     var body: some View {
-        DeskSettingsCard(L10n.text("Тема оформления", "Appearance")) {
+        VStack(alignment: .leading, spacing: .ui(8)) {
             HStack(spacing: 10) {
                 ForEach(AppTheme.allCases) { theme in
                     ThemeChoiceCard(theme: theme, selected: store.theme == theme) {
@@ -462,8 +482,8 @@ struct AppThemeSettings: View {
                 }
             }
             .padding(.vertical, 2)
-            Text(L10n.text("Переключается сразу без перезапуска приложения. Можно также менять кнопкой внизу боковой панели или через ⌘K.",
-                           "Applies immediately without restarting the app. You can also switch from the sidebar dock or ⌘K."))
+            Text(L10n.text("Переключается сразу. Также доступно внизу боковой панели и через ⌘K.",
+                           "Applies immediately. Also available in the sidebar dock or via ⌘K."))
                 .font(.ui(.caption)).foregroundStyle(.secondary)
         }
     }

@@ -148,24 +148,26 @@ import IOKit.ps
 struct KeepAwakeSettings: View {
     @ObservedObject var controller: KeepAwake
     var body: some View {
-        DeskSettingsCard(L10n.text("Сон Mac", "Mac sleep")) {
-            Toggle(L10n.text("Не давать Mac засыпать", "Keep Mac awake"),
+        VStack(alignment: .leading, spacing: .ui(6)) {
+            Toggle(L10n.text("Не давать Mac засыпать от питания", "Keep Mac awake on power"),
                    isOn: Binding(get: { controller.enabled }, set: { controller.setEnabled($0) }))
                 .toggleStyle(.switch)
             Text(L10n.text(
-                "Пока Switchboard запущен и Mac подключён к питанию от сети, он не засыпает от бездействия, даже если окно закрыто. На батарее защита автоматически приостанавливается, чтобы не разряжать ноутбук. Экран может гаснуть; закрытие крышки и ручной сон по-прежнему работают.",
-                "While Switchboard is running on external power, your Mac stays awake when idle, even with the window closed. On battery power, sleep prevention pauses automatically to avoid battery drain. The display can sleep; closing the lid and manual sleep still work."))
+                "Пока Switchboard открыт и подключена зарядка, Mac не уходит в сон от бездействия. На батарее и при закрытой крышке сон работает как обычно.",
+                "While Switchboard runs on external power, your Mac stays awake when idle. Battery power and closing the lid work as usual."))
                 .font(.ui(.caption)).foregroundStyle(.secondary)
             if let error = controller.error {
-                Text(error).font(.ui(.caption)).foregroundStyle(DeskPalette.problem)
-                Button(L10n.text("Повторить", "Retry")) { controller.setEnabled(controller.enabled) }
-                    .buttonStyle(DeskButtonStyle(compact: true))
+                HStack(spacing: .ui(8)) {
+                    Text(error).font(.ui(.caption)).foregroundStyle(DeskPalette.problem)
+                    Button(L10n.text("Повторить", "Retry")) { controller.setEnabled(controller.enabled) }
+                        .buttonStyle(DeskButtonStyle(compact: true))
+                }
             } else if controller.enabled && controller.onBattery {
-                Text(L10n.text("Приостановлено на батарее", "Paused on battery"))
+                Text(L10n.text("Сейчас приостановлено (работа от батареи).", "Paused right now (on battery)."))
                     .font(.ui(.caption)).foregroundStyle(.secondary)
             } else if controller.assertionID != nil {
-                Text(L10n.text("Защита от автоматического сна активна", "Automatic sleep prevention is active"))
-                    .font(.ui(.caption)).foregroundStyle(.secondary)
+                Text(L10n.text("Защита от автоматического сна активна.", "Automatic sleep prevention is active."))
+                    .font(.ui(.caption)).foregroundStyle(DeskPalette.positive)
             }
         }
     }

@@ -7,38 +7,35 @@ import ContextTranscript
 /// Settings tab: what roles decided over the last days, from the capability ledger.
 struct PermissionsLedgerView: View {
     @ObservedObject var model: DeskModel
+    var scrollTo: String? = nil
+    var scrollTrigger: Int = 0
+    var highlightedAnchor: String? = nil
     @State private var daily: [CapabilityDailyCount] = []
     @State private var recent: [CapabilityDecision] = []
     @State private var interruptions = 0
     @State private var issue: String?
 
     var body: some View {
-        DeskSettingsPage {
-            DeskSettingsCard(L10n.text("Роли", "Roles")) {
-                ForEach(model.roleCatalog.all) { role in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(role.title).font(.ui(.body))
-                        Text(role.summary).font(.ui(.caption)).foregroundStyle(.secondary)
-                    }
-                }
-                Text(L10n.text("Роль чата выбирается в композере; роли проекта и папки вне проекта — в меню проекта «Настройки проекта…».",
-                               "A chat's role is chosen in the composer; project defaults and folders outside the project are in the project menu under Project settings…"))
-                    .font(.ui(.caption)).foregroundStyle(.secondary)
-            }
+        DeskSettingsPage(scrollTo: scrollTo, scrollTrigger: scrollTrigger) {
             DeskSettingsCard(L10n.text("Журнал за 7 дней", "Last 7 days")) {
                 if let issue { Text(issue).font(.ui(.caption)).foregroundStyle(DeskPalette.problem) }
-                LabeledContent(L10n.text("Запросы, переданные пользователю", "Requests presented to the user")) {
+                LabeledContent(L10n.text("Запросов к тебе за неделю", "Requests presented to you")) {
                     Text("\(interruptions)")
                 }
-                Text(L10n.text("Каждый запрос учитывается один раз, включая MCP-формы и вопросы. Старые записи без события показа в этот счётчик не входят. Ниже показано число событий, включая ответы и результаты.",
-                               "Each request counts once, including MCP forms and questions. Older records without a presentation event are excluded. The counts below include response and result events."))
+                Text(L10n.text("Сколько раз агент запрашивал подтверждение или ответ. Ниже — сводка событий по ролям и действиям.",
+                               "How many times an agent asked for confirmation or an answer. Below is the breakdown by role and action."))
                     .font(.ui(.caption)).foregroundStyle(.secondary)
                 if daily.isEmpty { Text(L10n.text("Записей пока нет.", "No records yet.")).font(.ui(.caption)).foregroundStyle(.secondary) }
                 ForEach(summary, id: \.key) { entry in
                     LabeledContent(entry.key) { Text("\(entry.count)") }
                 }
             }
+            .settingsAnchor("advanced.permissions", highlighted: highlightedAnchor)
             DeskSettingsCard(L10n.text("Последние решения", "Recent decisions")) {
+                if recent.isEmpty {
+                    Text(L10n.text("За последние 7 дней решений не записано.", "No decisions recorded in the last 7 days."))
+                        .font(.ui(.caption)).foregroundStyle(.secondary)
+                }
                 ForEach(Array(recent.prefix(100).enumerated()), id: \.offset) { _, decision in
                     HStack {
                         Text(decision.date, style: .time).foregroundStyle(.secondary).frame(width: 60, alignment: .leading)
@@ -50,6 +47,22 @@ struct PermissionsLedgerView: View {
                         }.frame(width: 110, alignment: .leading)
                         Text(decision.target ?? "").lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
                     }.font(.ui(.caption)).help(Self.evidence(decision))
+                }
+            }
+            DeskSettingsCard {
+                DisclosureGroup(L10n.text("Справка по ролям", "Role reference")) {
+                    VStack(alignment: .leading, spacing: .ui(8)) {
+                        ForEach(model.roleCatalog.all) { role in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(role.title).font(.ui(.callout).weight(.medium))
+                                Text(role.summary).font(.ui(.caption)).foregroundStyle(.secondary)
+                            }
+                        }
+                        Text(L10n.text("Роль чата выбирается в поле ввода; роли по умолчанию и папки проекта — в меню проекта → «Настройки проекта…».",
+                                       "A chat’s role is chosen in the composer; project defaults and folders live in the project menu → Project settings…"))
+                            .font(.ui(.caption)).foregroundStyle(.secondary)
+                    }
+                    .padding(.top, .ui(6))
                 }
             }
         }
