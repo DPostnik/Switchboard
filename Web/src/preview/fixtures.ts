@@ -99,7 +99,7 @@ const chats: RemoteChat[] = [
       { id: 'a1', role: 'user', text: 'Add marked 18.1.3 with an exact version and run the tests.' },
       { id: 'a2', role: 'assistant', text: 'I need to run `npm install` with an exact version. It changes `package.json` and `package-lock.json`.' },
     ],
-    approvals: [{ id: 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa', details: '$ npm install --save-exact marked@18.1.3\n\ncwd: ~/Public/self-projects/codex-headroom-client/Web\nreason: add the Markdown renderer with a pinned version', canAllow: true }],
+    approvals: [{ id: 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa', details: '$ npm install --save-exact marked@18.1.3\n\ncwd: ~/Public/self-projects/codex-headroom-client/Web\nreason: add the Markdown renderer with a pinned version', canAllow: true, canAllowTurn: true, canAllowChat: true }],
     settings: settings('gpt-codex'), web: true, webMessages: 2, canQueue: true, canInterrupt: true,
   },
   {
@@ -146,7 +146,7 @@ const chats: RemoteChat[] = [
     approvals: [], settings: settings('claude-sonnet', 'reader'), web: true, webMessages: 2,
   },
   {
-    id: 'web:99999999-9999-4999-8999-999999999999', project: wiki, title: 'Sync layer: deltas, receipts and retention', running: false, supportsPhotos: true,
+    id: 'web:99999999-9999-4999-8999-999999999999', project: wiki, title: 'Sync layer: deltas, receipts and retention', running: false, supportsPhotos: true, agent: 'antigravity',
     messages: [
       { id: 'l1', role: 'user', text: 'Explain how the web client keeps in sync with the Mac, with the code and a table of the cloud tables.' },
       { id: 'l2', role: 'assistant', text: longAnswer },

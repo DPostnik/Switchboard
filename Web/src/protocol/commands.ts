@@ -1,6 +1,6 @@
 // Command construction and validation, mirroring RemoteCommand in MobileRemote.swift.
 // A command ID is generated once; the row is immutable once stored.
-import type { RemoteChatOptions, RemoteCommand, RemoteInteraction } from './types'
+import type { RemoteChatOptions, RemoteChatSettings, RemoteCommand, RemoteInteraction } from './types'
 
 export const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -75,6 +75,8 @@ export function createsChat(command: Pick<RemoteCommand, 'id' | 'chat' | 'kind'>
 }
 
 export const projectSettingsDecision = 'project-settings'
+export const allowTurnDecision = 'allow-turn'
+export const allowChatDecision = 'allow-chat'
 
 export const commands = {
   /** A message to an idle chat. Carries the observed turn, as the phone does. */
@@ -122,6 +124,29 @@ export const commands = {
   /** Brings an existing app chat back to the web. */
   restore(base: Base, chat: string): RemoteCommand {
     return make(base, chat, 'restore')
+  },
+  /** Changes model, role or add-ons of an idle chat, mirroring `RemoteCommand.configure`. */
+  configure(base: Base, chat: string, options: RemoteChatOptions, expected: RemoteChatSettings): RemoteCommand {
+    const next: RemoteChatOptions = { model: options.model }
+    if (options.access != null) next.access = options.access
+    if (options.role != null) next.role = options.role
+    const seen: RemoteChatOptions = { model: expected.options.model }
+    if (expected.options.access != null) seen.access = expected.options.access
+    if (expected.options.role != null) seen.role = expected.options.role
+
+    const nextAddOns = options.addOns
+    const seenAddOns = expected.options.addOns
+    const sameAddOns = nextAddOns != null && seenAddOns != null
+      && nextAddOns.length === seenAddOns.length
+      && new Set(nextAddOns).size === new Set(seenAddOns).size
+      && nextAddOns.every((id) => seenAddOns.includes(id))
+    if (expected.addOns != null && nextAddOns != null && !sameAddOns) {
+      next.addOns = [...nextAddOns]
+      seen.addOns = seenAddOns ? [...seenAddOns] : []
+    }
+    return make(base, chat, 'configure', {
+      settings: { options: next, expected: seen, expectedProjectAccess: expected.projectAccess },
+    })
   },
 }
 

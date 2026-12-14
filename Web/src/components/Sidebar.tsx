@@ -4,6 +4,7 @@ import { s, type StringKey } from '../i18n/strings'
 import { expiryDate, webChats } from '../protocol/snapshot'
 import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteProject } from '../protocol/types'
 import type { Connection, EngineState } from '../sync/engine'
+import { ChoiceMenu } from './ComposerMenus'
 import { formatDate, formatRelative } from './format'
 import { Icon } from './Icon'
 import { pendingCreations } from './selectors'
@@ -133,9 +134,14 @@ function MacCard({ state, device, onChooseDevice }: { state: EngineState; device
       <Icon name="desktop" className="mac-icon" />
       <div className="mac-text">
         {state.devices.length > 1 ? (
-          <select className="mac-select" aria-label={s('mac')} value={device.id} onChange={(event) => onChooseDevice(event.target.value)}>
-            {state.devices.map((value) => <option key={value.id} value={value.id}>{value.name}</option>)}
-          </select>
+          <ChoiceMenu
+            label={s('mac')}
+            options={state.devices.map((value) => ({ id: value.id, label: value.name }))}
+            value={device.id}
+            onChange={onChooseDevice}
+            direction="down"
+            triggerClassName="mac-picker-trigger"
+          />
         ) : (
           <span className="mac-name ellipsis">{device.name}</span>
         )}
@@ -165,6 +171,7 @@ interface GroupProps {
 
 function ProjectGroup({ project, chats, creations, open, selected, selectedChat, lastActive, now, onToggle, onNewChat, onView }: GroupProps) {
   const waiting = chats.some(needsYou)
+  const running = chats.some((chat) => chat.running) || creations.length > 0
   const canCreate = project.canUseWeb === true && project.canCreateChat !== false
   const listID = 'project-chats-' + project.id
   return (
@@ -175,6 +182,7 @@ function ProjectGroup({ project, chats, creations, open, selected, selectedChat,
           <Icon name={selected ? 'folderFill' : 'folder'} className="folder-icon" />
           <span className="project-name ellipsis">{project.name}</span>
           {waiting && <span className="dot attention" role="img" aria-label={s('actionRequired')} title={s('actionRequired')} />}
+          {!open && running && <span className="spinner small" role="img" aria-label={s('running')} title={s('running')} />}
         </button>
         {canCreate && (
           <button type="button" className="row-tool" onClick={onNewChat}

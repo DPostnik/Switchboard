@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Added in-chat role and model switching (`commands.configure`, `chatModels`, `chatRoles`), full approval scopes (`Allow for turn`, `Allow in chat`), styled popover pickers replacing the last native `<select>` controls (`ChoiceMenu` in archive search and Mac switcher), collapsed-project running spinners, and an in-page image lightbox (`MessageImages`) to the Web client.
+
 - Fixed the Web client's new-chat model selector (`ModelMenu`, `NewChatForm`) jumping to Antigravity when switching to the Claude family whenever both agents publish identical model IDs (such as `claude-opus-5-5`): `ModelMenu` and `NewChatForm` now track and match the selected provider group alongside the model ID (`resolveActiveModel`, `modelGroupKey`).
 
 - Added a Close (`×`) button with Escape-to-close (`.cancelAction`) to the App Settings window (`SettingsView`, `SettingsContent`, `SettingsWindowBridge`), ensured the native macOS window close button stays visible and enabled without mutating AppKit state during SwiftUI updates, and guarded `DeskWindowBackground` against redundant `NSWindow` appearance/background writes.

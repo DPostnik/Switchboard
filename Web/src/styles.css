@@ -345,8 +345,12 @@ button:disabled { cursor: default; }
 .mac-icon { color: var(--muted-icon); }
 .mac-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
 .mac-name { font-weight: 500; font-size: 13.5px; }
-.mac-select { appearance: none; border: none; background: transparent; padding: 0; font-weight: 500; font-size: 13.5px; min-width: 0; max-width: 100%; text-overflow: ellipsis; cursor: pointer; border-radius: 4px; }
-.mac-select option { background: var(--surface); color: var(--ink); }
+.mac-picker-trigger {
+  display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 1px 4px; margin-left: -4px;
+  border: none; border-radius: 6px; background: transparent; color: var(--ink);
+  font-weight: 500; font-size: 13.5px; text-align: left; transition: background-color 0.1s;
+}
+.mac-picker-trigger:hover:not(:disabled), .mac-picker-trigger.open { background: var(--row-hover); }
 .mac-status { display: flex; align-items: center; gap: 6px; font-size: var(--fs-caption); color: var(--muted); }
 
 .sidebar-pages { display: flex; flex-direction: column; gap: 2px; padding: 0 10px; }
@@ -465,9 +469,34 @@ button:disabled { cursor: default; }
   background: var(--surface); border: 1px solid var(--border); overflow: hidden;
 }
 .message.user .message-image { align-self: flex-end; }
-.message-image-frame { display: block; background: var(--code); line-height: 0; }
+.message-image-frame {
+  display: block; width: 100%; padding: 0; border: none; background: var(--code); line-height: 0; cursor: zoom-in;
+}
 .message-image-frame img { display: block; max-width: 100%; max-height: 540px; width: auto; height: auto; margin: 0 auto; }
 .message-image-frame:focus-visible { outline: 2.5px solid var(--ring); outline-offset: -2.5px; }
+
+/* Image lightbox */
+.lightbox {
+  position: fixed; inset: 0; z-index: 60; padding: 20px;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(15, 23, 42, 0.72); backdrop-filter: blur(4px);
+}
+.lightbox-panel {
+  max-width: min(1100px, 100%); max-height: calc(100dvh - 40px);
+  display: flex; flex-direction: column; overflow: hidden;
+  border-radius: 14px; background: var(--surface); border: 1px solid var(--border); box-shadow: var(--popover-shadow);
+}
+.lightbox-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  padding: 10px 12px 10px 14px; border-bottom: 1px solid var(--border);
+}
+.lightbox-title { font-size: 13px; font-weight: 600; color: var(--ink); flex: 1; min-width: 120px; }
+.lightbox-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.lightbox-body {
+  flex: 1; min-height: 0; overflow: auto; padding: 14px; background: var(--code);
+  display: flex; align-items: center; justify-content: center;
+}
+.lightbox-body img { display: block; max-width: 100%; max-height: calc(100dvh - 140px); width: auto; height: auto; border-radius: 6px; }
 .message-image-bar {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
   padding: 7px 10px; border-top: 1px solid var(--border); background: var(--surface); font-size: var(--fs-caption);
@@ -747,17 +776,9 @@ button:disabled { cursor: default; }
   transition: background-color 0.1s, color 0.1s;
 }
 .chip .icon, .chip-button .icon { color: var(--muted-icon); }
-.chip-button:hover:not(:disabled), .chip-select:hover:not(.disabled) { background: var(--subtle); color: var(--ink); }
+.chip-button:hover:not(:disabled) { background: var(--subtle); color: var(--ink); }
 .chip-button:active:not(:disabled) { background: var(--selection); }
 .chip-button:disabled { color: var(--muted); }
-.chip-select { position: relative; cursor: pointer; }
-.chip-select select {
-  appearance: none; border: none; background: transparent; padding: 0; margin: 0; min-width: 0; max-width: 190px;
-  font-size: 13px; color: inherit; text-overflow: ellipsis; cursor: pointer; outline: none;
-}
-.chip-select select option { background: var(--surface); color: var(--ink); }
-.chip-select:focus-within { box-shadow: 0 0 0 2.5px var(--ring); }
-.chip-select.disabled { color: var(--muted); cursor: default; }
 .chip-chevron { color: var(--muted-icon); flex: none; }
 
 /* Provider brand marks (Claude, Gemini / Antigravity, ChatGPT / OpenAI) */
@@ -791,6 +812,8 @@ button:disabled { cursor: default; }
   padding: 8px; border-radius: 12px; background: var(--surface); box-shadow: var(--popover-shadow);
   display: flex; flex-direction: column; gap: 2px;
 }
+.composer-popover.below { bottom: auto; top: calc(100% + 6px); }
+.composer-popover-choice { width: 220px; max-width: calc(100vw - 32px); }
 .composer-popover-role { width: 244px; max-width: calc(100vw - 32px); }
 .composer-popover-model { width: 312px; max-width: calc(100vw - 32px); }
 .composer-popover-head { font-size: 11.5px; font-weight: 600; color: var(--muted); padding: 4px 8px; }
@@ -872,7 +895,6 @@ button:disabled { cursor: default; }
   .composer-bar { flex-wrap: wrap; padding: 0 8px 8px; row-gap: 6px; }
   .composer-chips { flex: 1 1 auto; min-width: 0; }
   .chip, .chip-button { max-width: 170px; height: 30px; padding: 0 8px; }
-  .chip-select select { max-width: 128px; }
   .composer-model-trigger { max-width: 185px; }
   .composer-popover-model { width: min(312px, calc(100vw - 24px)); left: -40px; }
   .composer-popover-role { width: min(244px, calc(100vw - 24px)); }

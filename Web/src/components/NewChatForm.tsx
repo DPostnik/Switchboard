@@ -12,7 +12,7 @@ import { ModelMenu, RoleMenu, modelGroupKey } from './ComposerMenus'
 import { DeliveryNotice } from './Dock'
 import { EmptyState } from './EmptyState'
 import type { EngineLike } from './engineLike'
-import { Icon, type IconName } from './Icon'
+import { Icon } from './Icon'
 import { submitOnEnter } from './keys'
 import { Toolbar } from './Toolbar'
 import { useAttachments } from './useAttachments'
@@ -204,13 +204,3 @@ export function FormPage({ title, subtitle, onCancel, children }: { title: strin
   )
 }
 
-/** A native select drawn as a composer chip: used by archive search for project selection. */
-export function ChipSelect({ icon, label, value, onChange, disabled = false, children }: { icon: IconName; label: string; value: string; onChange: (value: string) => void; disabled?: boolean; children: ReactNode }) {
-  return (
-    <label className={'chip chip-select' + (disabled ? ' disabled' : '')} title={label}>
-      <Icon name={icon} size={13} />
-      <select value={value} onChange={(event) => onChange(event.target.value)} disabled={disabled} aria-label={label}>{children}</select>
-      <svg className="chip-chevron" width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1.5 3 4 5.5 6.5 3" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
-    </label>
-  )
-}

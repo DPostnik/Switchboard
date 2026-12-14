@@ -123,6 +123,8 @@ export const strings = {
   // Dock
   approvalRequired: ['Требуется подтверждение', 'Approval required'],
   allowOnce: ['Разрешить один раз', 'Allow once'],
+  allowTurn: ['Разрешить на ход', 'Allow for turn'],
+  allowChat: ['Разрешить в чате', 'Allow in chat'],
   applySettings: ['Применить настройки', 'Apply settings'],
   decline: ['Отклонить', 'Decline'],
   cannotAllowHere: ['Подтвердить этот запрос из браузера нельзя. Проверь детали на Mac или отклони запрос.', 'This request cannot be approved from the browser. Review the details on the Mac or decline it.'],
@@ -152,6 +154,7 @@ export const strings = {
   interruptHint: ['Прервать и отправить · Enter. Shift+Enter — новая строка', 'Interrupt and send · Enter. Shift+Enter for a new line'],
   stopResponse: ['Остановить ответ', 'Stop response'],
   chipReadOnly: ['Меняется в приложении на Mac', 'Change it in the app on the Mac'],
+  chipBusy: ['Можно сменить, когда агент закончит ответ', 'Change when the agent finishes responding'],
   accessFull: ['Полный доступ', 'Full access'],
   accessStandard: ['Обычный доступ', 'Standard access'],
   send: ['Отправить', 'Send'],
@@ -181,6 +184,7 @@ export const strings = {
   statusQueued: ['Добавлено в очередь на Mac', 'Added to the queue on the Mac'],
   statusInterrupted: ['Ход прерван, сообщение отправлено следом', 'Turn interrupted, message sent next'],
   statusAnswered: ['Ответ передан агенту', 'Answer sent to the agent'],
+  statusConfigured: ['Настройки чата обновлены', 'Chat settings updated'],
   statusRestored: ['Чат открыт в браузере', 'Chat opened in the browser'],
   statusCreated: ['Чат запущен', 'Chat started'],
 
@@ -208,6 +212,8 @@ export const strings = {
   loadingImage: ['Загружаем изображение…', 'Loading image…'],
   imageUnavailable: ['Не удалось показать изображение. Проверь файл в приложении на Mac.', 'Could not display the image. Check the file in the Mac app.'],
   openImage: ['Открыть изображение', 'Open image'],
+  zoomImage: ['Увеличить изображение', 'Zoom image'],
+  close: ['Закрыть', 'Close'],
   downloadPreview: ['Скачать превью', 'Download preview'],
 } as const satisfies Record<string, readonly [string, string]>
 

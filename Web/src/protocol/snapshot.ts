@@ -1,5 +1,5 @@
 // Snapshot synchronization, mirroring RemoteSnapshotDelta.applying(to:) and MobileModel.synchronize().
-import type { RemoteChat, RemoteDevice, RemoteModelOption, RemoteProject, RemoteSnapshotDelta } from './types'
+import type { RemoteChat, RemoteChatSettings, RemoteDevice, RemoteModelOption, RemoteProject, RemoteRoleOption, RemoteSnapshotDelta } from './types'
 
 const revision = (device: RemoteDevice | undefined | null): number => device?.revision ?? 0
 
@@ -74,13 +74,38 @@ export function agentTitle(model: Pick<RemoteModelOption, 'agent'>): string {
 const composerRoleIDs = new Set(['developer', 'operator'])
 
 /** Roles offered in the web composer: Developer and Operator when available, otherwise the project's full list. */
-export function newChatRoles(project: RemoteProject | undefined): { roles: { id: string; name: string }[]; defaultRole: string | null } {
+export function newChatRoles(project: RemoteProject | undefined): { roles: RemoteRoleOption[]; defaultRole: string | null } {
   const allRoles = project?.settings?.roles ?? []
   const focused = allRoles.filter((role) => composerRoleIDs.has(role.id))
   const roles = focused.length > 0 ? focused : allRoles
   const preferred = project?.settings?.projectRole ?? null
   const defaultRole = preferred && roles.some((role) => role.id === preferred) ? preferred : roles[0]?.id ?? preferred
   return { roles, defaultRole: defaultRole ?? null }
+}
+
+/** Models an existing chat can switch to (same agent connection as the chat). */
+export function chatModels(project: RemoteProject | undefined, chat: Pick<RemoteChat, 'agent' | 'settings'>): RemoteModelOption[] {
+  const seen = new Set<string>()
+  const all: RemoteModelOption[] = []
+  for (const model of [...(project?.models ?? []), ...(project?.newChatModels ?? [])]) {
+    if (typeof model.id !== 'string' || !model.id || seen.has(model.id)) continue
+    seen.add(model.id)
+    all.push(model)
+  }
+  const currentID = chat.settings?.options.model
+  const current = currentID ? all.find((model) => model.id === currentID) : undefined
+  const agent = chat.agent ?? current?.agent ?? null
+  if (!agent) return all.filter((model) => !model.agent || model.agent === 'codex')
+  return all.filter((model) => (model.agent ?? 'codex') === agent)
+}
+
+/** Roles offered when editing an existing chat; keeps the active role visible even if outside Developer/Operator. */
+export function chatRoles(settings: RemoteChatSettings | null | undefined): { roles: RemoteRoleOption[]; activeRole: string | null } {
+  const allRoles = settings?.roles ?? []
+  const activeRole = settings?.options.role ?? settings?.projectRole ?? null
+  const focused = allRoles.filter((role) => composerRoleIDs.has(role.id) || role.id === activeRole)
+  const roles = focused.length > 0 ? focused : allRoles
+  return { roles, activeRole }
 }
 
 /** Elapsed seconds of the running turn, or null when idle or unknown. */

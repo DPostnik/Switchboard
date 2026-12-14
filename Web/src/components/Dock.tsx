@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { t, tx } from '../i18n'
 import { s, type StringKey } from '../i18n/strings'
-import { commands, isValidAnswers, projectSettingsDecision, validateAnswers } from '../protocol/commands'
+import { allowChatDecision, allowTurnDecision, commands, isValidAnswers, projectSettingsDecision, validateAnswers } from '../protocol/commands'
 import { chatKey } from '../protocol/receipts'
 import type { RemoteApproval, RemoteChat, RemoteDevice, RemoteInteraction, RemoteQuestion } from '../protocol/types'
 import { describeError } from '../sync/errors'
@@ -77,8 +77,8 @@ function ApprovalCard({ engine, state, device, chat, approval, position, total }
   const response = approvalCommand(state, device.id, chat.id, approval.id)
   const locked = engine.isBlocked(chatKey(device.id, chat.id)) || (response !== undefined && response.status !== 'rejected')
   const base = { owner: engine.owner, device: device.id, project: chat.project }
-  const reply = (kind: 'allow' | 'deny') => void engine.perform(() => (kind === 'allow'
-    ? commands.allow(base, chat.id, approval.id, chat.turn, approval.projectSettings ? projectSettingsDecision : '')
+  const reply = (kind: 'allow' | 'deny', decision = '') => void engine.perform(() => (kind === 'allow'
+    ? commands.allow(base, chat.id, approval.id, chat.turn, decision)
     : commands.deny(base, chat.id, approval.id, chat.turn)))
   return (
     <div className="action-card" role="group" aria-label={s('approvalRequired')}>
@@ -91,8 +91,18 @@ function ApprovalCard({ engine, state, device, chat, approval, position, total }
       {!approval.canAllow && <div className="action-note">{s('cannotAllowHere')}</div>}
       <div className="action-buttons">
         <button type="button" className="button" disabled={locked} onClick={() => reply('deny')}>{s('decline')}</button>
+        {approval.canAllow && !approval.projectSettings && approval.canAllowTurn && (
+          <button type="button" className="button" disabled={locked} onClick={() => reply('allow', allowTurnDecision)}>
+            {s('allowTurn')}
+          </button>
+        )}
+        {approval.canAllow && !approval.projectSettings && approval.canAllowChat && (
+          <button type="button" className="button" disabled={locked} onClick={() => reply('allow', allowChatDecision)}>
+            {s('allowChat')}
+          </button>
+        )}
         {approval.canAllow && (
-          <button type="button" className="button primary" disabled={locked} onClick={() => reply('allow')}>
+          <button type="button" className="button primary" disabled={locked} onClick={() => reply('allow', approval.projectSettings ? projectSettingsDecision : '')}>
             {approval.projectSettings ? s('applySettings') : s('allowOnce')}
           </button>
         )}

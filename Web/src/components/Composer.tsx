@@ -2,10 +2,11 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type 
 import { s } from '../i18n/strings'
 import { commands, limits, utf8Length } from '../protocol/commands'
 import { chatKey } from '../protocol/receipts'
-import { findProject } from '../protocol/snapshot'
-import type { RemoteChat, RemoteCommand, RemoteDevice } from '../protocol/types'
+import { chatModels, chatRoles, findProject } from '../protocol/snapshot'
+import type { RemoteChat, RemoteChatOptions, RemoteCommand, RemoteDevice } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
 import { AttachmentBar } from './AttachmentBar'
+import { ModelMenu, RoleMenu } from './ComposerMenus'
 import type { EngineLike } from './engineLike'
 import { commandStatusText, statusTone } from './format'
 import { Icon } from './Icon'
@@ -179,7 +180,7 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
             </>
           )}
           <div className="composer-chips">
-            <ChatChips device={device} chat={chat} />
+            <ChatChips engine={engine} device={device} chat={chat} disabled={blocked} />
           </div>
           <span className="composer-spacer" />
           <div className="composer-actions">
@@ -213,39 +214,70 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
   )
 }
 
-/** The chat's role and model, shown like the Mac composer's chips. They change only on the Mac. */
-function ChatChips({ device, chat }: { device: RemoteDevice; chat: RemoteChat }) {
+/** The chat's role and model chips: editable via `configure` when idle and allowed by the Mac, read-only otherwise. */
+function ChatChips({ engine, device, chat, disabled }: { engine: EngineLike; device: RemoteDevice; chat: RemoteChat; disabled: boolean }) {
   const settings = chat.settings
   if (!settings) return null
   const project = findProject(device, chat.project)
   const modelID = settings.options.model
-  const model = [...(project?.models ?? []), ...(project?.newChatModels ?? [])].find((value) => value.id === modelID)
-  const roleID = settings.options.role ?? settings.projectRole
+  const models = chatModels(project, chat)
+  const model = [...models, ...(project?.models ?? []), ...(project?.newChatModels ?? [])].find((value) => value.id === modelID)
+  const { roles, activeRole } = chatRoles(settings)
+  const roleID = activeRole
   const role = (settings.roles ?? []).find((value) => value.id === roleID)
   const full = (settings.options.access ?? settings.projectAccess) === 'fullAccess' || roleID === 'operator'
   const provider = providerOf({ agent: chat.agent ?? model?.agent, id: modelID, name: model?.name })
-  const hint = s('chipReadOnly')
+  const canEdit = settings.canEdit && !chat.running && !chat.readOnly
+  const base = { owner: engine.owner, device: device.id, project: chat.project }
+
+  const configure = (patch: Partial<RemoteChatOptions>) => {
+    const next: RemoteChatOptions = { ...settings.options, ...patch }
+    void engine.perform(() => commands.configure(base, chat.id, next, settings))
+  }
+
+  const onRoleChange = (nextRole: string) => {
+    if (nextRole === roleID) return
+    if (nextRole === settings.projectRole) {
+      configure({ role: null, access: null })
+    } else {
+      configure({ role: nextRole, access: nextRole === 'operator' ? 'fullAccess' : 'standard' })
+    }
+  }
+
+  const onModelChange = (nextModel: string) => {
+    if (!nextModel || nextModel === modelID) return
+    configure({ model: nextModel })
+  }
+
+  const hint = chat.running ? s('chipBusy') : s('chipReadOnly')
+  const editableRole = canEdit && roles.length > 1 && roleID !== null
+  const editableModel = canEdit && models.length > 1 && models.some((item) => item.id === modelID)
+
   return (
     <>
-      {role && (
+      {editableRole ? (
+        <RoleMenu roles={roles} value={roleID} onChange={onRoleChange} disabled={disabled} />
+      ) : role ? (
         <span className={'chip' + (full ? ' is-elevated' : '')} title={(full ? s('accessFull') : s('accessStandard')) + ' · ' + hint}>
           <Icon name={full ? 'lockOpen' : 'lock'} size={13} label={full ? s('accessFull') : s('accessStandard')} />
           <span className="ellipsis">{role.name}</span>
         </span>
-      )}
-      {modelID && (
+      ) : null}
+      {editableModel ? (
+        <ModelMenu models={models} value={modelID} onChange={onModelChange} disabled={disabled} />
+      ) : modelID ? (
         <span className="chip chip-model" title={hint}>
           <ProviderIcon provider={provider} size={13} tinted />
           <span className="ellipsis">{model?.name ?? modelID}</span>
         </span>
-      )}
+      ) : null}
     </>
   )
 }
 
-/** State of the latest message, stop or reply this tab sent in the chat; fades once delivered. */
+/** State of the latest message, stop, settings change or reply this tab sent in the chat; fades once delivered. */
 function CommandLine({ state, device, chat }: { state: EngineState; device: RemoteDevice; chat: RemoteChat }) {
-  const command: RemoteCommand | undefined = latestOwnCommand(state, device.id, chat.id, ['send', 'queue', 'interrupt', 'stop', 'restore', 'create', 'search'])
+  const command: RemoteCommand | undefined = latestOwnCommand(state, device.id, chat.id, ['send', 'queue', 'interrupt', 'stop', 'configure', 'restore', 'create', 'search'])
   const [hidden, setHidden] = useState<string | null>(null)
   const done = command?.status === 'submitted' || command?.status === 'stop_requested'
   useEffect(() => {

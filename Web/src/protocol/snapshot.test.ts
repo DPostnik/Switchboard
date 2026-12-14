@@ -3,7 +3,7 @@ import { mergeTranscript } from './messages'
 import { Receipts, chatKey, creationKey, receiptKey } from './receipts'
 import { parseInvalidation, presentMacs } from './realtime'
 import { commands } from './commands'
-import { agentTitle, applyDelta, changedChats, elapsedSeconds, expiryDate, mergeFetched, newChatModels, newChatRoles, replaceDevice, webChats } from './snapshot'
+import { agentTitle, applyDelta, changedChats, chatModels, chatRoles, elapsedSeconds, expiryDate, mergeFetched, newChatModels, newChatRoles, replaceDevice, webChats } from './snapshot'
 import type { RemoteChat, RemoteDevice, RemoteSnapshotDelta } from './types'
 
 const deviceID = '0a1b2c3d-1111-4222-8333-444455556666'
@@ -107,6 +107,25 @@ describe('project choices', () => {
     expect(newChatRoles({ id: 'p', name: 'P', settings: fullCatalog })).toEqual({
       roles: [{ id: 'developer', name: 'Developer' }, { id: 'operator', name: 'Operator' }],
       defaultRole: 'developer',
+    })
+
+    const multiProject = {
+      id: 'p',
+      name: 'P',
+      models: [
+        { id: 'gpt-5', name: 'GPT-5' },
+        { id: 'claude-sonnet', name: 'Sonnet', agent: 'claude' },
+        { id: 'claude-opus', name: 'Opus', agent: 'claude' },
+        { id: 'gemini-4', name: 'Gemini 4', agent: 'antigravity' },
+      ],
+    }
+    expect(chatModels(multiProject, { agent: 'claude', settings: { ...fullCatalog, options: { model: 'claude-sonnet' } } }).map((m) => m.id))
+      .toEqual(['claude-sonnet', 'claude-opus'])
+    expect(chatModels(multiProject, { agent: null, settings: { ...fullCatalog, options: { model: 'gpt-5' } } }).map((m) => m.id))
+      .toEqual(['gpt-5'])
+    expect(chatRoles({ ...fullCatalog, options: { model: 'm', role: 'reader' } })).toEqual({
+      roles: [{ id: 'reader', name: 'Reader' }, { id: 'developer', name: 'Developer' }, { id: 'operator', name: 'Operator' }],
+      activeRole: 'reader',
     })
   })
 })

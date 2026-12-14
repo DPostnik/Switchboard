@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { s } from '../i18n/strings'
 import { agentTitle } from '../protocol/snapshot'
 import type { RemoteModelOption, RemoteRoleOption } from '../protocol/types'
-import { Icon } from './Icon'
+import { Icon, type IconName } from './Icon'
 import { ProviderIcon, providerOf, type ProviderKind } from './ProviderIcon'
 
 function usePopoverDismiss(open: boolean, root: React.RefObject<HTMLDivElement | null>, trigger: React.RefObject<HTMLButtonElement | null>, close: () => void) {
@@ -258,6 +258,95 @@ export function ModelMenu({
                 >
                   <ProviderIcon provider={itemProvider} size={13} tinted={selected} className="composer-menu-row-icon" />
                   <span className="composer-menu-row-title ellipsis">{item.name}</span>
+                  {selected && <Icon name="check" size={13} className="composer-menu-row-check" />}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+export interface ChoiceOption {
+  id: string
+  label: string
+}
+
+/** Generic styled popover menu replacing native `<select>` for project and Mac pickers. */
+export function ChoiceMenu({
+  icon,
+  label,
+  options,
+  value,
+  onChange,
+  disabled = false,
+  direction = 'up',
+  triggerClassName = 'chip chip-button composer-menu-trigger',
+}: {
+  icon?: IconName
+  label: string
+  options: readonly ChoiceOption[]
+  value: string
+  onChange: (id: string) => void
+  disabled?: boolean
+  direction?: 'up' | 'down'
+  triggerClassName?: string
+}) {
+  const [open, setOpen] = useState(false)
+  const root = useRef<HTMLDivElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const menuID = useId()
+  usePopoverDismiss(open, root, trigger, () => setOpen(false))
+
+  const active = options.find((item) => item.id === value) ?? options[0]
+  if (!active) return null
+
+  return (
+    <div className="composer-menu" ref={root}>
+      <button
+        ref={trigger}
+        type="button"
+        className={triggerClassName + (open ? ' open' : '')}
+        disabled={disabled || options.length === 0}
+        onClick={() => setOpen((shown) => !shown)}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? menuID : undefined}
+        aria-label={`${label}: ${active.label}`}
+        title={label}
+      >
+        {icon && <Icon name={icon} size={13} />}
+        <span className="ellipsis">{active.label}</span>
+        <Chevron />
+      </button>
+      {open && (
+        <div
+          className={'composer-popover composer-popover-choice' + (direction === 'down' ? ' below' : '')}
+          id={menuID}
+          role="menu"
+          aria-label={label}
+        >
+          <div className="composer-popover-head">{label}</div>
+          <div className="composer-popover-list">
+            {options.map((item) => {
+              const selected = item.id === active.id
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={selected}
+                  className={'composer-menu-row' + (selected ? ' selected' : '')}
+                  onClick={() => {
+                    onChange(item.id)
+                    setOpen(false)
+                    trigger.current?.focus()
+                  }}
+                >
+                  {icon && <Icon name={icon} size={13} className="composer-menu-row-icon" />}
+                  <span className="composer-menu-row-title ellipsis">{item.label}</span>
                   {selected && <Icon name="check" size={13} className="composer-menu-row-check" />}
                 </button>
               )

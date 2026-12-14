@@ -127,6 +127,14 @@ export class PreviewEngine implements EngineLike {
           messages: [message('assistant', 'This chat was restored from the archive in the preview.')], approvals: [], web: true,
         })
         break
+      case 'configure':
+        if (command.settings?.options) {
+          const next = command.settings.options
+          this.updateChat(command.chat, (chat) => (chat.settings
+            ? { ...chat, settings: { ...chat.settings, options: { ...chat.settings.options, ...next } } }
+            : chat))
+        }
+        break
     }
     this.setStatus(command.id, 'submitted')
   }

@@ -75,6 +75,8 @@ export interface RemoteApproval {
   id: string
   details: string
   canAllow: boolean
+  canAllowTurn?: boolean | null
+  canAllowChat?: boolean | null
   projectSettings?: boolean | null
 }
 

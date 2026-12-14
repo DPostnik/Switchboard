@@ -5,12 +5,13 @@ import { creationKey } from '../protocol/receipts'
 import type { RemoteDevice } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
 import { useAutosize } from './Composer'
+import { ChoiceMenu } from './ComposerMenus'
 import { DeliveryNotice } from './Dock'
 import { EmptyState } from './EmptyState'
 import type { EngineLike } from './engineLike'
 import { Icon } from './Icon'
 import { submitOnEnter } from './keys'
-import { cancelOnEscape, ChipSelect, FormPage } from './NewChatForm'
+import { cancelOnEscape, FormPage } from './NewChatForm'
 
 interface Props {
   engine: EngineLike
@@ -60,9 +61,14 @@ export function SearchForm({ engine, state, device, initialProject, onOpen, onCa
           <textarea ref={field} className="composer-input" rows={1} value={text} placeholder={s('searchPlaceholder')} aria-label={s('searchRequest')}
             onChange={(event) => setText(event.target.value)} onKeyDown={submitOnEnter} autoFocus />
           <div className="composer-bar">
-            <ChipSelect icon="folder" label={s('project')} value={projectID} onChange={setProjectID}>
-              {projects.map((value) => <option key={value.id} value={value.id}>{value.name}</option>)}
-            </ChipSelect>
+            <ChoiceMenu
+              icon="folder"
+              label={s('project')}
+              options={projects.map((value) => ({ id: value.id, label: value.name }))}
+              value={projectID}
+              onChange={setProjectID}
+              disabled={blocked}
+            />
             <span className="composer-spacer" />
             <button type="submit" className="round-button" disabled={text.trim() === '' || blocked || tooLong}
               aria-label={s('startSearch')} title={s('startSearch')} aria-busy={state.inFlight.has(key) || undefined}>

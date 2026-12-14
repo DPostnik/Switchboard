@@ -40,6 +40,7 @@ export function commandStatusText(command: Pick<RemoteCommand, 'status' | 'kind'
       case 'queue': return s('statusQueued')
       case 'interrupt': return s('statusInterrupted')
       case 'answer': return s('statusAnswered')
+      case 'configure': return s('statusConfigured')
       case 'restore': return s('statusRestored')
       case 'create':
       case 'search': return s('statusCreated')

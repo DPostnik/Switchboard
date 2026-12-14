@@ -24,18 +24,33 @@ function ImagePreview({ image, onLoad, original }: { original?: (id: string) => 
   const [originalError, setOriginalError] = useState(false)
   const [loaded, setLoaded] = useState(false)
   const [failed, setFailed] = useState(false)
+  const [expanded, setExpanded] = useState(false)
 
   useEffect(() => {
     const value = imageURL(image)
     setURL(value)
     setLoaded(false)
     setFailed(value === null)
+    setExpanded(false)
     return () => { if (value) URL.revokeObjectURL(value) }
   }, [image.data, image.mimeType])
+
+  useEffect(() => {
+    if (!expanded) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      setExpanded(false)
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [expanded])
 
   if (failed) return <p className="message-note error" role="status">{s('imageUnavailable')}</p>
 
   const canOriginal = Boolean(original && /^[a-f0-9]{64}\.(png|jpe?g|webp)$/.test(image.id))
+  const previewDownload = 'preview.' + (extensions[image.mimeType] ?? 'jpg')
   const downloadOriginal = async () => {
     if (!original || loadingOriginal) return
     setLoadingOriginal(true)
@@ -59,9 +74,15 @@ function ImagePreview({ image, onLoad, original }: { original?: (id: string) => 
       {!loaded && <p className="message-note" role="status">{s('loadingImage')}</p>}
       {url && (
         <>
-          <a className="message-image-frame" href={url} target="_blank" rel="noopener noreferrer" aria-label={s('openImage')}>
+          <button
+            type="button"
+            className="message-image-frame"
+            onClick={() => loaded && setExpanded(true)}
+            aria-label={s('zoomImage')}
+            title={s('zoomImage')}
+          >
             <img src={url} alt={image.name || s('attachedPhoto')} onLoad={() => { setLoaded(true); onLoad?.() }} onError={() => setFailed(true)} />
-          </a>
+          </button>
           {loaded && (
             <figcaption className="message-image-bar">
               <span className="message-image-name ellipsis" title={image.name}>{image.name || s('attachedPhoto')}</span>
@@ -70,7 +91,7 @@ function ImagePreview({ image, onLoad, original }: { original?: (id: string) => 
                   <Icon name="external" size={13} />
                   <span>{s('open')}</span>
                 </a>
-                <a className="image-action" href={url} download={'preview.' + (extensions[image.mimeType] ?? 'jpg')}>
+                <a className="image-action" href={url} download={previewDownload}>
                   <Icon name="download" size={13} />
                   <span>{s('downloadPreview')}</span>
                 </a>
@@ -84,6 +105,37 @@ function ImagePreview({ image, onLoad, original }: { original?: (id: string) => 
             </figcaption>
           )}
           {originalError && <p className="message-note error" role="alert">{s('imageUnavailable')}</p>}
+          {expanded && (
+            <div className="lightbox" role="dialog" aria-modal="true" aria-label={image.name || s('attachedPhoto')} onClick={() => setExpanded(false)}>
+              <div className="lightbox-panel" onClick={(event) => event.stopPropagation()}>
+                <div className="lightbox-head">
+                  <span className="lightbox-title ellipsis">{image.name || s('attachedPhoto')}</span>
+                  <div className="lightbox-actions">
+                    <a className="image-action" href={url} target="_blank" rel="noopener noreferrer" title={s('openImage')}>
+                      <Icon name="external" size={13} />
+                      <span>{s('open')}</span>
+                    </a>
+                    <a className="image-action" href={url} download={previewDownload}>
+                      <Icon name="download" size={13} />
+                      <span>{s('downloadPreview')}</span>
+                    </a>
+                    {canOriginal && (
+                      <button type="button" className="image-action primary" disabled={loadingOriginal} onClick={() => void downloadOriginal()}>
+                        {loadingOriginal ? <span className="spinner small" aria-hidden="true" /> : <Icon name="download" size={13} />}
+                        <span>{s(loadingOriginal ? 'loadingImage' : 'downloadOriginal')}</span>
+                      </button>
+                    )}
+                    <button type="button" className="icon-button" onClick={() => setExpanded(false)} aria-label={s('close')} title={s('close')}>
+                      <Icon name="close" size={16} />
+                    </button>
+                  </div>
+                </div>
+                <div className="lightbox-body">
+                  <img src={url} alt={image.name || s('attachedPhoto')} />
+                </div>
+              </div>
+            </div>
+          )}
         </>
       )}
     </figure>
