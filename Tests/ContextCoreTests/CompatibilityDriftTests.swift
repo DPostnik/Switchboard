@@ -3,6 +3,7 @@
 import AgentContract
 import Foundation
 import Testing
+import TestSupport
 @testable import ContextCore
 
 private func names(_ found: [(CompatibilityDrift.Category, String)]) -> [String] { found.map { "\($0.0.rawValue) \($0.1)" } }

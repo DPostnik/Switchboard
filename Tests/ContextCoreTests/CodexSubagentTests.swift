@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import TestSupport
 import ContextCore
 import AgentContract
 @_spi(NativeProtocol) @testable import CodexAdapter

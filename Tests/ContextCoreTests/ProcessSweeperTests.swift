@@ -1,6 +1,7 @@
 import Foundation
 import Darwin
 import Testing
+import TestSupport
 @testable import ContextCore
 @testable import ClaudeAdapter
 

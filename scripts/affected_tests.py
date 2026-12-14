@@ -13,9 +13,9 @@ from pathlib import Path
 import re
 import subprocess
 
-TESTS = Path('Tests/ContextCoreTests')
+TEST_DIRS = (Path('Tests/ContextCoreTests'), Path('Tests/ContextDeskTests'))
 # Any of these changing can affect every target; run everything.
-GLOBAL = ('Package.swift', 'Package.resolved', 'scripts/swift-task.py', 'scripts/affected_tests.py', 'Sources/CSQLite/')
+GLOBAL = ('Package.swift', 'Package.resolved', 'scripts/swift-task.py', 'scripts/affected_tests.py', 'Sources/CSQLite/', 'Tests/TestSupport/')
 DECL = re.compile(
     r'^(?P<indent>\s*)(?:@\w+(?:\([^)]*\))?\s+)*'
     r'(?:(?:public|internal|private|fileprivate|package|open|final|static|class|nonisolated|override|mutating|convenience|required|indirect|lazy|weak|unowned)(?:\([^)]*\))?\s+)*'
@@ -118,8 +118,10 @@ def select(base='HEAD', paths=None):
         return [], f'no changes relative to {base}' + (' in the given paths' if paths else '')
     if any(f == g or (g.endswith('/') and f.startswith(g)) for f in files for g in GLOBAL):
         return None, 'build configuration changed'
-    test_files = sorted(TESTS.glob('*.swift'))
-    selected = {Path(f).stem for f in files if f.startswith(str(TESTS) + '/') and f.endswith('.swift') and Path(f).exists()}
+    test_files = sorted(path for folder in TEST_DIRS for path in folder.glob('*.swift'))
+    test_stems = {path.stem for path in test_files}
+    test_prefixes = tuple(str(folder) + '/' for folder in TEST_DIRS)
+    selected = {Path(f).stem for f in files if f.startswith(test_prefixes) and f.endswith('.swift') and Path(f).exists()}
     names = set()
     tracked = set(git('ls-files').split())
     tracked_swift = [f for f in files if Path(f).is_file() and f.startswith('Sources/') and f.endswith('.swift') and f in tracked]
@@ -127,15 +129,15 @@ def select(base='HEAD', paths=None):
     for f in files:
         for prefix, stems in PATH_TESTS.items():
             if f == prefix or (prefix.endswith('/') and f.startswith(prefix)):
-                selected.update(stem for stem in stems if (TESTS / (stem + '.swift')).exists())
+                selected.update(stem for stem in stems if stem in test_stems)
         if not Path(f).is_file():
             continue
         if f.startswith('Sources/') and f.endswith('.swift'):
             names |= touched_names(f, diffs[f] if f in diffs else None)
             stem = Path(f).stem + 'Tests'
-            if (TESTS / (stem + '.swift')).exists():
+            if stem in test_stems:
                 selected.add(stem)
-        elif not f.startswith(str(TESTS) + '/'):
+        elif not f.startswith(test_prefixes):
             # Resources (skills, browser runtime, plugins) are referenced by file name.
             names.add(Path(f).name)
     names = {n for n in names if len(n) >= 4 and n not in COMMON}

@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import TestSupport
 @testable import ContextCore
 
 private let pushMac = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
@@ -89,55 +90,6 @@ private func pushDevice(token: String = String(repeating: "ab", count: 32), envi
 }
 
 // MARK: - RemoteAPI push calls
-
-// The recorder also serves the other RemoteAPI call tests (WebChatTests).
-
-final class PushRecorder: @unchecked Sendable {
-    let lock = NSLock()
-    var requests: [(method: String, url: String, body: Data?)] = []
-    var status = 200
-    var response = Data("[]".utf8)
-}
-final class PushRecorderRegistry: @unchecked Sendable {
-    let lock = NSLock()
-    var entries: [String: PushRecorder] = [:]
-    func get(_ host: String) -> PushRecorder? { lock.withLock { entries[host] } }
-    func set(_ host: String, _ value: PushRecorder?) { lock.withLock { entries[host] = value } }
-}
-final class PushURLProtocol: URLProtocol, @unchecked Sendable {
-    static let registry = PushRecorderRegistry()
-    override class func canInit(with request: URLRequest) -> Bool { registry.get(request.url!.host!) != nil }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        guard let recorder = Self.registry.get(request.url!.host!) else {
-            client?.urlProtocol(self, didFailWithError: URLError(.cancelled)); return
-        }
-        var body = request.httpBody
-        if body == nil, let stream = request.httpBodyStream {
-            stream.open(); defer { stream.close() }
-            var data = Data(); var buffer = [UInt8](repeating: 0, count: 4096)
-            while stream.hasBytesAvailable { let count = stream.read(&buffer, maxLength: buffer.count); if count <= 0 { break }; data.append(buffer, count: count) }
-            body = data
-        }
-        let (status, data) = recorder.lock.withLock {
-            recorder.requests.append((request.httpMethod ?? "", request.url!.absoluteString, body))
-            return (recorder.status, recorder.response)
-        }
-        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: data)
-        client?.urlProtocolDidFinishLoading(self)
-    }
-    override func stopLoading() {}
-}
-func pushAPI(_ recorder: PushRecorder, host: String) throws -> RemoteAPI {
-    PushURLProtocol.registry.set(host, recorder)
-    let configuration = URLSessionConfiguration.ephemeral
-    configuration.protocolClasses = [PushURLProtocol.self]
-    let session = try JSONSerialization.data(withJSONObject: ["access_token": "a", "refresh_token": "r",
-        "expires_at": Date().timeIntervalSince1970 + 3600, "user": ["id": "11111111-1111-1111-1111-111111111111"]])
-    return try RemoteAPI(url: "https://" + host, key: "sb_publishable_fixture", transport: URLSession(configuration: configuration),
-                         storage: RemoteSessionStorage(read: { _ in session }, write: { _, _ in }))
-}
 
 @Test func remoteAPIPushCallsUseTheMigrationContract() async throws {
     let recorder = PushRecorder(); let host = UUID().uuidString.lowercased() + ".invalid"

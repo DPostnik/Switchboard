@@ -4,6 +4,7 @@ import AgentContract
 import Darwin
 import Foundation
 import Testing
+import TestSupport
 
 @Test func userChromeHonorsRoleGlobalToggleAndScheduledIsolation() throws {
     let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

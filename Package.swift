@@ -23,6 +23,8 @@ let package = Package(
         .target(name: "ContextDesk", dependencies: ["ContextCore", "ContextTranscript", "CodexAdapter", "ClaudeAdapter", "ACPAdapter", "FringeProtocol"]),
         .executableTarget(name: "ContextDeskMain", dependencies: ["ContextDesk"]),
         .executableTarget(name: "ContextProbe", dependencies: ["ContextCore", "CodexAdapter"]),
-        .testTarget(name: "ContextCoreTests", dependencies: ["AgentContract", "ContextCore", "CodexAdapter", "ClaudeAdapter", "ACPAdapter", "ContextTranscript", "ContextDesk", "FringeProtocol"])
+        .target(name: "TestSupport", dependencies: ["AgentContract", "ContextCore", "CodexAdapter"], path: "Tests/TestSupport"),
+        .testTarget(name: "ContextCoreTests", dependencies: ["AgentContract", "ContextCore", "CodexAdapter", "ClaudeAdapter", "ACPAdapter", "ContextTranscript", "FringeProtocol", "TestSupport"]),
+        .testTarget(name: "ContextDeskTests", dependencies: ["AgentContract", "ContextCore", "CodexAdapter", "ClaudeAdapter", "ACPAdapter", "ContextTranscript", "ContextDesk", "FringeProtocol", "TestSupport"])
     ]
 )

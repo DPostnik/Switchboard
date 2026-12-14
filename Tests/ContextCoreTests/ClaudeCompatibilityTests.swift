@@ -3,6 +3,7 @@ import ContextCore
 import AgentContract
 import Foundation
 import Testing
+import TestSupport
 
 /// Version policy at connect: the pinned build is verified, another 2.1.x connects as unverified, others are rejected.
 @Test(arguments: [("2.1.322", true as Bool?), ("2.1.316", false), ("2.2.0", nil), ("0.0.0", nil)])

@@ -1,0 +1,567 @@
+import Foundation
+import SQLite3
+import Testing
+import TestSupport
+@testable import ClaudeAdapter
+@testable import ContextCore
+@testable import ContextDesk
+
+private let directoryServer = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    .appendingPathComponent("ChatDirectoryRuntime/server.py")
+
+/// Runs the server once with the given JSON-RPC lines and returns its replies by id.
+private func serve(_ requests: [[String: Any]], snapshot: URL, chat: String) throws -> [Int: [String: Any]] {
+    try serve(requests, arguments: ["--snapshot", snapshot.path, "--chat", chat])
+}
+private func serve(_ requests: [[String: Any]], arguments: [String]) throws -> [Int: [String: Any]] {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+    process.arguments = ["-I", directoryServer.path] + arguments
+    let input = Pipe(), output = Pipe()
+    process.standardInput = input; process.standardOutput = output
+    try process.run()
+    for request in requests { input.fileHandleForWriting.write(try JSONSerialization.data(withJSONObject: request) + Data("\n".utf8)) }
+    try input.fileHandleForWriting.close()
+    process.waitUntilExit()
+    var replies: [Int: [String: Any]] = [:]
+    for line in String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).split(separator: "\n") {
+        if let reply = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any], let id = reply["id"] as? Int { replies[id] = reply }
+    }
+    return replies
+}
+private func text(_ reply: [String: Any]?) -> [String: Any] {
+    let content = ((reply?["result"] as? [String: Any])?["content"] as? [[String: Any]])?.first?["text"] as? String ?? ""
+    return (try? JSONSerialization.jsonObject(with: Data(content.utf8)) as? [String: Any]) ?? [:]
+}
+
+@Test func chatDirectoryServerListsAndReadsTheSnapshot() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent(ChatDirectory.fileName)
+    let old = Date(timeIntervalSince1970: 1_000), new = Date(timeIntervalSince1970: 2_000)
+    try ChatDirectory.write(.init(generatedAt: Date(), chats: [
+        .init(id: "master", title: "Master", project: "wiki", agent: "Claude", state: "idle", detail: nil, activity: nil, updated: new, messages: []),
+        .init(id: "a", title: "Mail", project: "super-wiki", agent: "Claude", state: "unread", detail: "Done.", activity: nil, updated: new,
+              messages: (1...10).map { .init(role: $0.isMultiple(of: 2) ? "assistant" : "user", text: "m\($0)") }),
+        .init(id: "b", title: "Batch", project: "super-wiki", agent: "Codex", state: "needs-approval", detail: "Action required: Bash", activity: nil, updated: old, messages: []),
+        .init(id: "c", title: "Build", project: "switchboard", agent: "Codex", state: "working", detail: nil, activity: "Bash", updated: new, messages: []),
+    ]), to: file)
+    let mode = try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int
+    #expect(mode == 0o600)
+    let replies = try serve([
+        ["jsonrpc": "2.0", "id": 1, "method": "initialize", "params": ["protocolVersion": "2025-06-18"]],
+        ["jsonrpc": "2.0", "method": "notifications/initialized"],
+        ["jsonrpc": "2.0", "id": 2, "method": "tools/list"],
+        ["jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": ["name": "list_chats", "arguments": [:]]],
+        ["jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": ["name": "list_chats", "arguments": ["filter": "all", "project": "SWITCH"]]],
+        ["jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": ["name": "read_chat", "arguments": ["chat_id": "a", "last_n": 3]]],
+        ["jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": ["name": "read_chat", "arguments": ["chat_id": "missing"]]],
+        ["jsonrpc": "2.0", "id": 7, "method": "resources/write"],
+    ], snapshot: file, chat: "master")
+    #expect(((replies[2]?["result"] as? [String: Any])?["tools"] as? [[String: Any]])?.compactMap { $0["name"] as? String } == ["list_chats", "read_chat"])
+    // Waiting chats only, most urgent first; the calling chat is left out.
+    #expect((text(replies[3])["chats"] as? [[String: Any]])?.compactMap { $0["id"] as? String } == ["b", "a"])
+    #expect((text(replies[4])["chats"] as? [[String: Any]])?.compactMap { $0["id"] as? String } == ["c"])
+    #expect((text(replies[5])["messages"] as? [[String: Any]])?.compactMap { $0["text"] as? String } == ["m8", "m9", "m10"])
+    #expect((replies[6]?["result"] as? [String: Any])?["isError"] as? Bool == true)
+    #expect(replies[7]?["error"] != nil && replies.count == 7)
+}
+
+@Test func chatDirectoryIsAttachedOnlyWhenGiven() throws {
+    let base = try ClaudeIntegration.arguments(id: UUID().uuidString, resumed: false, access: .standard, model: "", effort: nil)
+    #expect(!base.joined(separator: " ").contains(ChatDirectory.serverName))
+    let args = try ClaudeIntegration.arguments(id: UUID().uuidString, resumed: false, permissions: AgentRoleCatalog.preset(AgentRoleID.editor).profile,
+                                               model: "", effort: nil, chatDirectory: ["/x/server.py", "--snapshot", "/x/s.json", "--chat", "c1"])
+    let config = try #require(args.firstIndex(of: "--mcp-config").map { args[$0 + 1] })
+    #expect(config.contains(#""switchboard_chats":{"args":["-I","/x/server.py","--snapshot","/x/s.json","--chat","c1"]"#))
+    #expect(args.contains("mcp__switchboard_chats") && !args.contains("--safe-mode"))
+    #expect(ClaudeLaunchPolicy(AgentRoleCatalog.preset(AgentRoleID.reader).profile, scheduled: false, userChromeEnabled: false)
+        .permits(tool: "mcp__switchboard_chats__list_chats"))
+    #expect(ChatDirectory.Message(role: "user", text: String(repeating: "x", count: 2000)).text.count == ChatDirectory.messageLimit + 1)
+}
+
+@Test @MainActor func chatDirectorySnapshotExistsForActiveChatsAndAllRolesCanRead() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("store.sqlite")), pluginDirectory: root.appendingPathComponent("plugins"), summaryResources: nil)
+    let project = Project(path: root.path)
+    let master = Chat(session: .init(connection: .appClaude, nativeID: "m"), projectID: project.id, title: "Master", model: "claude")
+    var other = Chat(session: .init(connection: .originalCodex, nativeID: "o"), projectID: project.id, title: "Other", model: "codex")
+    other.unreadCompletionID = "turn:o:1"; other.recap = "Batch sent."
+    model.state.projects = [project]; model.state.chats = [master, other]
+    try? FileManager.default.removeItem(at: model.chatDirectoryFile)
+    await model.refreshChatDirectory()
+    let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
+    let snapshot = try decoder.decode(ChatDirectory.Snapshot.self, from: Data(contentsOf: model.chatDirectoryFile))
+    let entry = try #require(snapshot.chats.first { $0.id == other.id })
+    #expect(entry.state == "unread" && entry.detail == "Batch sent." && entry.agent == "Codex")
+    let full = try #require(model.chatDirectoryArguments(for: master.id, script: directoryServer))
+    #expect(full.contains("--diagnostics-project") && full.contains("--root") && full.contains("--snapshot") && full.contains("--index") && !full.contains("--references"))
+    model.state.chats[0].roleID = AgentRoleID.reader
+    let readerArgs = try #require(model.chatDirectoryArguments(for: master.id, script: directoryServer))
+    #expect(!readerArgs.contains("--diagnostics-project") && readerArgs.contains("--root") && readerArgs.contains("--snapshot") && readerArgs.contains("--index"))
+    model.state.chats[0].archived = true; model.state.chats[1].archived = true
+    await model.refreshChatDirectory()
+    #expect(!FileManager.default.fileExists(atPath: model.chatDirectoryFile.path))
+}
+
+/// A `metadata.sqlite` with the app's `state` table holding the given JSON values.
+private func writeState(_ rows: [String: Any], to url: URL) throws {
+    var db: OpaquePointer?
+    #expect(sqlite3_open(url.path, &db) == SQLITE_OK)
+    defer { sqlite3_close(db) }
+    #expect(sqlite3_exec(db, "CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT NOT NULL)", nil, nil, nil) == SQLITE_OK)
+    for (key, value) in rows {
+        var statement: OpaquePointer?
+        sqlite3_prepare_v2(db, "INSERT INTO state VALUES (?, ?)", -1, &statement, nil)
+        let json = String(decoding: try JSONSerialization.data(withJSONObject: value), as: UTF8.self)
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        sqlite3_bind_text(statement, 1, key, -1, transient); sqlite3_bind_text(statement, 2, json, -1, transient)
+        #expect(sqlite3_step(statement) == SQLITE_DONE)
+        sqlite3_finalize(statement)
+    }
+}
+
+@Test func inspectChatResolvesAnyIDAndKeepsToReferencedChats() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let target = UUID().uuidString, caller = UUID().uuidString, session = UUID().uuidString, turn = UUID().uuidString, project = UUID().uuidString
+    let web = WebChats.prefix + UUID().uuidString.lowercased()
+    try writeState([
+        "app": ["projects": [["id": project, "name": "switchboard", "path": "/p"]],
+                "chats": [["id": target, "title": "Files", "projectID": project, "updated": 815_741_411,
+                           "nativeSession": ["nativeID": session, "connection": ["agent": "claude-code", "id": "c"]]],
+                          ["id": caller, "title": "Caller", "projectID": project],
+                          ["id": web, "title": "Web", "projectID": project]]],
+        "timing:" + target: [turn: ["startedAt": 815_741_411, "completedAt": 815_741_495, "tokens": ["counts": ["output": 5]]]],
+    ], to: root.appendingPathComponent("metadata.sqlite"))
+    let folder = root.appendingPathComponent("claude/projects/-p")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let lines: [[String: Any]] = [
+        ["type": "user", "timestamp": "2026-11-07T10:50:11Z", "message": ["role": "user", "content": "Build it"]],
+        ["type": "assistant", "timestamp": "2026-11-07T10:51:32Z", "message": ["content": [
+            ["type": "thinking", "thinking": "hidden"], ["type": "tool_use", "id": "t1", "name": "Bash", "input": ["command": "zsh build.sh"]]]]],
+        ["type": "user", "timestamp": "2026-11-07T10:51:33Z", "message": ["content": [["type": "tool_result", "tool_use_id": "t1", "is_error": true, "content": "denied"]]]],
+        ["type": "assistant", "isSidechain": true, "timestamp": "2026-11-07T10:51:34Z", "message": ["content": [["type": "text", "text": "sub-agent"]]]],
+        ["type": "user", "timestamp": "2026-11-07T10:51:35Z", "message": ["content": "<task-notification>\n<status>failed</status>\n<summary>Build failed</summary>\n</task-notification>"]],
+    ]
+    try lines.map { String(decoding: try JSONSerialization.data(withJSONObject: $0), as: UTF8.self) }.joined(separator: "\n")
+        .write(to: folder.appendingPathComponent(session + ".jsonl"), atomically: true, encoding: .utf8)
+    ChatEventLog.append(chat: target, kind: "turn", text: "Turn \(turn) finished: completed", root: root)
+    ChatEventLog.append(chat: session, kind: "process", text: "Process terminated (chat ended): pid 1", root: root)
+    let references = try #require(ChatReferences.file(chat: caller, root: root))
+    func call(_ id: String, events: Int = 10, before: Int = 0) -> [String: Any] {
+        ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["name": "inspect_chat", "arguments": ["id": id, "events": events, "before": before]]]
+    }
+    let limited = ["--chat", caller, "--root", root.path, "--references", references.path]
+    let refused = try serve([["jsonrpc": "2.0", "id": 1, "method": "tools/list"], call("switchboard-chat:" + target)], arguments: limited)
+    // Without a snapshot or index only inspect_chat is offered, and only for chats the user named in the caller.
+    #expect(((refused[1]?["result"] as? [String: Any])?["tools"] as? [[String: Any]])?.compactMap { $0["name"] as? String } == ["inspect_chat"])
+    #expect((refused[2]?["result"] as? [String: Any])?["isError"] as? Bool == true)
+    try ChatReferences.record([target], chat: caller, root: root)
+    let byChat = text(try serve([call("switchboard-chat:" + target.lowercased())], arguments: limited)[2])
+    #expect(byChat["chat_id"] as? String == target && byChat["matched_as"] as? String == "chat" && byChat["agent_session_id"] as? String == session)
+    #expect((byChat["transcript_file"] as? String)?.hasSuffix(session + ".jsonl") == true)
+    #expect((byChat["turns"] as? [[String: Any]])?.first?["seconds"] as? Int == 84)
+    #expect((byChat["app_events"] as? [[String: Any]])?.compactMap { $0["kind"] as? String } == ["turn", "process"])
+    let events = try #require(byChat["transcript_events"] as? [[String: Any]])
+    #expect(events.compactMap { $0["kind"] as? String } == ["user", "tool_call", "tool_result", "task_notification"])
+    #expect(events[2]["error"] as? Bool == true && events[3]["status"] as? String == "failed")
+    #expect(text(try serve([call(session, events: 1)], arguments: limited)[2])["matched_as"] as? String == "agent session")
+    let byTurn = text(try serve([call(turn, events: 2)], arguments: limited)[2])
+    #expect(byTurn["matched_as"] as? String == "turn" && (byTurn["transcript_events"] as? [[String: Any]])?.count == 2)
+    let paged = text(try serve([call(target, events: 1, before: 1)], arguments: limited)[2])
+    #expect((paged["transcript_events"] as? [[String: Any]])?.first?["kind"] as? String == "tool_result")
+    // A chat with access to all chats needs no reference.
+    let open = try serve([call(target)], arguments: ["--chat", UUID().uuidString, "--root", root.path])
+    #expect(text(open[2])["chat_id"] as? String == target)
+    // A web client chat keeps its `web:` prefix in the ID.
+    let webChat = try serve([call("switchboard-chat:" + web)], arguments: ["--chat", UUID().uuidString, "--root", root.path])
+    #expect(text(webChat[2])["chat_id"] as? String == web)
+}
+
+@Test func chatReferencesAndEventsStayInTheirFiles() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let id = "5985D481-7071-4F2B-AC10-84D4259F8979"
+    #expect(ChatReferences.identifiers(in: "see switchboard-chat:\(id) and \(id.lowercased()), not 5985D481") == [id.lowercased()])
+    #expect(ChatReferences.file(chat: "../x", root: root) == nil && ChatEventLog.file(chat: "a/b", root: root) == nil)
+    #expect(try ChatReferences.record(["a", "b", "own"], chat: "own", root: root) == ["a", "b"])
+    #expect(try ChatReferences.record(["b", "c"], chat: "own", root: root) == ["a", "b", "c"])
+    let file = try #require(ChatReferences.file(chat: "own", root: root))
+    #expect(try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int == 0o600)
+    for index in 0..<600 { ChatEventLog.append(chat: "own", kind: "turn", text: "event \(index) " + String(repeating: "x", count: 200), root: root) }
+    let events = ChatEventLog.events(chat: "own", root: root)
+    #expect(events.count <= 600 && events.count >= ChatEventLog.keep && events.last?.text.hasPrefix("event 599") == true)
+    let log = try #require(ChatEventLog.file(chat: "own", root: root))
+    #expect(try FileManager.default.attributesOfItem(atPath: log.path)[.posixPermissions] as? Int == 0o600)
+    #expect((try FileManager.default.attributesOfItem(atPath: log.path)[.size] as? Int ?? 0) <= ChatEventLog.trimBytes + 1024)
+    ChatReferences.remove(chat: "own", root: root); ChatEventLog.remove(chat: "own", root: root)
+    #expect(ChatReferences.load(chat: "own", root: root).isEmpty && ChatEventLog.events(chat: "own", root: root).isEmpty)
+}
+
+@Test(arguments: [AgentConnectionID.appClaude, .originalCodex]) @MainActor func allChatsGetFullReadAccessWithoutPerChatPermission(connection: AgentConnectionID) throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("store.sqlite")), pluginDirectory: root.appendingPathComponent("plugins"), summaryResources: nil)
+    let project = Project(path: root.path)
+    let caller = Chat(session: .init(connection: connection, nativeID: UUID().uuidString), projectID: project.id, title: "Caller", model: "claude")
+    let other = Chat(session: .init(connection: .appClaude, nativeID: UUID().uuidString), projectID: project.id, title: "Other", model: "claude")
+    model.state.projects = [project]; model.state.chats = [caller, other]
+    defer { ChatReferences.remove(chat: caller.id) }
+    ChatReferences.remove(chat: caller.id)
+    let base = try #require(model.chatDirectoryArguments(for: caller.id, script: directoryServer))
+    #expect(base.contains("--diagnostics-project") && base.contains("--root") && base.contains("--snapshot") && base.contains("--index") && !base.contains("--references"))
+    model.noteChatReferences(chatID: caller.id, text: "Why did " + UUID().uuidString + " and our own " + caller.id + " stop?")
+    #expect(model.chatDirectoryArguments(for: caller.id, script: directoryServer) == base)
+    // Naming another chat does not change the tool scope (no worker restart needed).
+    model.noteChatReferences(chatID: caller.id, text: "session " + (other.nativeSession?.nativeID ?? ""))
+    #expect(ChatReferences.load(chat: caller.id) == [other.id])
+    var web = Chat(session: .init(connection: .appClaude, nativeID: UUID().uuidString), projectID: project.id, title: "Web", model: "claude")
+    web.id = WebChats.prefix + UUID().uuidString.lowercased()
+    model.state.chats.append(web)
+    #expect(web.startedOnWeb && !other.startedOnWeb)
+    model.noteChatReferences(chatID: caller.id, text: "switchboard-chat:" + web.id)
+    #expect(ChatReferences.load(chat: caller.id) == [other.id, web.id])
+    #expect(model.chatDirectoryArguments(for: caller.id, script: directoryServer) == base)
+}
+
+@Test func inspectChatReturnsFullMessagesUpToMessageCharsWhileKeepingToolNoiseShort() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let target = UUID().uuidString, session = UUID().uuidString, project = UUID().uuidString
+    try writeState([
+        "app": ["projects": [["id": project, "name": "switchboard", "path": "/p"]],
+                "chats": [["id": target, "title": "Review", "projectID": project, "updated": 815_741_411,
+                           "nativeSession": ["nativeID": session, "connection": ["agent": "claude-code", "id": "c"]]]]],
+    ], to: root.appendingPathComponent("metadata.sqlite"))
+    let folder = root.appendingPathComponent("claude/projects/-p")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let longReply = "Heading\n\n" + String(repeating: "a", count: 5500) + "\nTAIL_MARKER"
+    let longTool = String(repeating: "t", count: 900)
+    let lines: [[String: Any]] = [
+        ["type": "user", "timestamp": "2026-11-07T10:50:11Z", "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": "t1", "content": longTool]]]],
+        ["type": "assistant", "timestamp": "2026-11-07T10:51:32Z", "message": ["content": [["type": "text", "text": longReply]]]],
+    ]
+    try lines.map { String(decoding: try JSONSerialization.data(withJSONObject: $0), as: UTF8.self) }.joined(separator: "\n")
+        .write(to: folder.appendingPathComponent(session + ".jsonl"), atomically: true, encoding: .utf8)
+    let args = ["--chat", UUID().uuidString, "--root", root.path]
+    let replies = try serve([
+        ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "inspect_chat", "arguments": ["id": "switchboard-chat:" + target]]],
+        ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["name": "inspect_chat", "arguments": ["id": "switchboard-chat:" + target, "message_chars": 10000]]],
+    ], arguments: args)
+    let defaultEvents = try #require(text(replies[1])["transcript_events"] as? [[String: Any]])
+    #expect((defaultEvents[0]["text"] as? String)?.count == 401)
+    #expect(defaultEvents[1]["truncated"] as? Bool == true && defaultEvents[1]["total_chars"] as? Int == longReply.count)
+    #expect((defaultEvents[1]["text"] as? String)?.hasPrefix("Heading\n\n") == true)
+    let fullEvents = try #require(text(replies[2])["transcript_events"] as? [[String: Any]])
+    #expect((fullEvents[0]["text"] as? String)?.count == 401)
+    #expect(fullEvents[1]["truncated"] == nil && (fullEvents[1]["text"] as? String) == longReply)
+}
+
+@Test func projectDiagnosticsRejectsExtraArgumentsAndHasNoChatAccess() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let replies = try serve([
+        ["jsonrpc": "2.0", "id": 1, "method": "tools/list"],
+        ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["name": "project_diagnostics", "arguments": ["operation": "load"]]],
+        ["jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": ["name": "project_diagnostics", "arguments": ["operation": "load", "project": "/"]]],
+        ["jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": ["name": "inspect_chat", "arguments": ["id": UUID().uuidString]]],
+        ["jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": ["name": "project_diagnostics", "arguments": ["operation": "shell"]]],
+    ], arguments: ["--diagnostics-project", root.path])
+    #expect(((replies[1]?["result"] as? [String: Any])?["tools"] as? [[String: Any]])?.compactMap { $0["name"] as? String } == ["project_diagnostics"])
+    #expect(text(replies[2])["cores"] as? Int != nil)
+    for id in [3, 4, 5] { #expect((replies[id]?["result"] as? [String: Any])?["isError"] as? Bool == true) }
+}
+
+@Test(arguments: [AgentConnectionID.appClaude, .originalCodex]) @MainActor
+func reservedChatToolScopeMatchesItsFirstSend(connection: AgentConnectionID) throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("store.sqlite")), summaryResources: nil)
+    let project = Project(path: root.path)
+    let other = Chat(session: .init(connection: connection, nativeID: UUID().uuidString), projectID: project.id, title: "Other", model: "")
+    var caller = Chat(session: .init(connection: connection, nativeID: UUID().uuidString), projectID: project.id, title: "New", model: "")
+    caller.inheritsProjectAccess = true
+    model.state.projects = [project]; model.state.chats = [other]
+    defer { ChatReferences.remove(chat: caller.id) }
+    let permissions = caller.resolvedRole(in: project, catalog: model.roleCatalog).profile(for: project, addOns: caller.resolvedAddOns(in: project), sharedRoots: model.sharedRoots)
+    model.noteChatReferences(chatID: caller.id, text: "Inspect switchboard-chat:" + other.id)
+    let initial = try #require(model.initialChatDirectoryArguments(id: caller.id, agent: connection, projectPath: root.path, permissions: permissions, script: directoryServer))
+    model.state.chats.append(caller)
+    #expect(initial == model.chatDirectoryArguments(for: caller.id, script: directoryServer))
+    #expect(initial.contains("--snapshot") && initial.contains("--index") && initial.contains("--root") && !initial.contains("--references"))
+}
+
+/// A fake running app: `<project>/build/Switchboard.app` with an executable fixture.
+private func fakeHostApp(in project: URL) throws -> (bundle: URL, executable: URL) {
+    let bundle = project.appendingPathComponent("build/Switchboard.app")
+    let executable = bundle.appendingPathComponent("Contents/MacOS/Switchboard")
+    try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data("#!/bin/sh\nexit 0\n".utf8).write(to: executable)
+    try installFixtureExecutable(at: executable)
+    return (bundle, executable)
+}
+private func toolNames(_ reply: [String: Any]?) -> [String] {
+    ((reply?["result"] as? [String: Any])?["tools"] as? [[String: Any]])?.compactMap { $0["name"] as? String } ?? []
+}
+private func isError(_ reply: [String: Any]?) -> Bool { (reply?["result"] as? [String: Any])?["isError"] as? Bool == true }
+
+@Test func hostApplicationNeedsTheAppBundleInsideTheProject() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let project = root.appendingPathComponent("project")
+    let (bundle, executable) = try fakeHostApp(in: project)
+    let host = try #require(ChatDirectory.hostApplication(bundle: bundle, executable: executable, project: project.path))
+    #expect(host.executable == bundle.standardizedFileURL.appendingPathComponent("Contents/MacOS/Switchboard").path)
+    #expect(host.subsystem == "local.daniil.switchboard" && host.arguments.first == "--host-app")
+    // Outside the project, a sibling folder with the same prefix, the root itself, not an app, no executable,
+    // an executable outside the bundle: none of them is the host.
+    #expect(ChatDirectory.hostApplication(bundle: bundle, executable: executable, project: root.appendingPathComponent("other").path) == nil)
+    #expect(ChatDirectory.hostApplication(bundle: bundle, executable: executable, project: project.path + "-sibling") == nil)
+    #expect(ChatDirectory.hostApplication(bundle: bundle, executable: executable, project: bundle.path) == nil)
+    #expect(ChatDirectory.hostApplication(bundle: bundle, executable: executable, project: "/") == nil)
+    #expect(ChatDirectory.hostApplication(bundle: project, executable: executable, project: root.path) == nil)
+    #expect(ChatDirectory.hostApplication(bundle: bundle, executable: nil, project: project.path) == nil)
+    #expect(ChatDirectory.hostApplication(bundle: bundle, executable: URL(fileURLWithPath: "/bin/sh"), project: project.path) == nil)
+    #expect(ChatDirectory.hostApplication(bundle: Bundle.main.bundleURL, executable: Bundle.main.executableURL, project: project.path) == nil)
+    // Only the app's arguments carry the host; without a diagnostics project nothing is passed.
+    let arguments = ChatDirectory.serverArguments(script: "/s.py", snapshot: nil, chat: "c", diagnosticsProject: project.path, host: host)
+    #expect(arguments.suffix(4) == ["--host-app", host.executable, "--log-subsystem", "local.daniil.switchboard"])
+    #expect(!ChatDirectory.serverArguments(script: "/s.py", snapshot: nil, chat: "c", root: "/r", host: host).contains("--host-app"))
+}
+
+@Test @MainActor func hostToolsReachOnlyChatsOfTheRunningAppsProject() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("store.sqlite")), pluginDirectory: root.appendingPathComponent("plugins"), summaryResources: nil)
+    let project = Project(path: root.path), elsewhere = Project(path: root.appendingPathComponent("plugins").path)
+    try FileManager.default.createDirectory(atPath: elsewhere.path, withIntermediateDirectories: true)
+    let chat = Chat(session: .init(connection: .appClaude, nativeID: UUID().uuidString), projectID: project.id, title: "App", model: "claude")
+    let other = Chat(session: .init(connection: .appClaude, nativeID: UUID().uuidString), projectID: elsewhere.id, title: "Other", model: "claude")
+    model.state.projects = [project, elsewhere]; model.state.chats = [chat, other]
+    defer { ChatReferences.remove(chat: chat.id) }
+    // The test runner is not an app bundle: no host tools.
+    #expect(try #require(model.chatDirectoryArguments(for: chat.id, script: directoryServer)).contains("--host-app") == false)
+    let (bundle, executable) = try fakeHostApp(in: root)
+    model.hostBundle = (bundle: bundle, executable: Optional(executable))
+    let arguments = try #require(model.chatDirectoryArguments(for: chat.id, script: directoryServer))
+    #expect(arguments.contains("--host-app") && arguments.contains("--log-subsystem") && arguments.contains(AppLog.subsystem))
+    #expect(Array(arguments.drop(while: { $0 != "--chat" }).prefix(2)) == ["--chat", chat.id])
+    #expect(ChatDirectory.logSubsystem == AppLog.subsystem)
+    // Another project gets project_diagnostics without the host tools; a role without a shell gets neither.
+    let otherArguments = try #require(model.chatDirectoryArguments(for: other.id, script: directoryServer))
+    #expect(otherArguments.contains("--diagnostics-project") && !otherArguments.contains("--host-app"))
+    model.state.chats[0].roleID = AgentRoleID.reader
+    let readerArgs = try #require(model.chatDirectoryArguments(for: chat.id, script: directoryServer))
+    #expect(!readerArgs.contains("--diagnostics-project") && !readerArgs.contains("--host-app"))
+    model.state.chats[0].roleID = nil
+    // Host tools stay beside the chat directory tools.
+    #expect(try #require(model.chatDirectoryArguments(for: chat.id, script: directoryServer)).contains("--host-app"))
+}
+
+@Test func appLogAndRestartToolsNeedAValidHostAndTypedArguments() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let project = root.appendingPathComponent("project"), outside = root.appendingPathComponent("outside")
+    let (_, executable) = try fakeHostApp(in: project)
+    let (_, foreign) = try fakeHostApp(in: outside)
+    let list: [[String: Any]] = [["jsonrpc": "2.0", "id": 1, "method": "tools/list"]]
+    let valid = ["--diagnostics-project", project.path, "--host-app", executable.path, "--log-subsystem", "local.daniil.switchboard"]
+    #expect(toolNames(try serve(list, arguments: valid)[1]) == ["project_diagnostics", "app_log", "request_app_restart"])
+    // Each invalid launch keeps project_diagnostics and drops the host tools.
+    for arguments in [
+        ["--diagnostics-project", project.path, "--host-app", foreign.path, "--log-subsystem", "local.daniil.switchboard"],
+        ["--diagnostics-project", project.path, "--host-app", executable.path, "--log-subsystem", "local.daniil.switchboard\" OR 1"],
+        ["--diagnostics-project", project.path, "--host-app", executable.path, "--log-subsystem", "Local Switchboard"],
+        ["--diagnostics-project", project.path, "--host-app", executable.path],
+        ["--diagnostics-project", project.path, "--host-app", "/bin/sh", "--log-subsystem", "local.daniil.switchboard"],
+        ["--diagnostics-project", project.path, "--host-app", project.path + "/build/../build/Switchboard.app/Contents/MacOS/Switchboard",
+         "--log-subsystem", "local.daniil.switchboard"],
+        ["--diagnostics-project", project.path, "--host-app", project.appendingPathComponent("build/Switchboard.app/Contents/MacOS/Missing").path,
+         "--log-subsystem", "local.daniil.switchboard"],
+    ] {
+        #expect(toolNames(try serve(list, arguments: arguments)[1]) == ["project_diagnostics"])
+    }
+    // Without a diagnostics project the host arguments offer nothing.
+    #expect(toolNames(try serve(list, arguments: Array(valid.dropFirst(2)) + ["--chat", "c"])[1]).isEmpty)
+    // Invalid calls fail before anything runs: extra keys, wrong types, values out of range, unknown enums, restart arguments.
+    func call(_ id: Int, _ name: String, _ arguments: Any) -> [String: Any] {
+        ["jsonrpc": "2.0", "id": id, "method": "tools/call", "params": ["name": name, "arguments": arguments] as [String: Any]]
+    }
+    let rejected = try serve([
+        call(1, "app_log", ["minutes": 5, "predicate": "1 == 1"] as [String: Any]), call(2, "app_log", ["minutes": 0]), call(3, "app_log", ["minutes": 61]),
+        call(4, "app_log", ["minutes": "5"]), call(5, "app_log", ["limit": 301]), call(6, "app_log", ["limit": 0]),
+        call(7, "app_log", ["category": "model"]), call(8, "app_log", ["level": "error"]), call(9, "app_log", ["minutes": 5.5]),
+        call(10, "app_log", ["minutes": true]), call(11, "app_log", ["category": "lifecycle\" OR 1"]), call(12, "app_log", ["command": "log show"]),
+        call(13, "request_app_restart", ["force": true]), call(14, "request_app_restart", ["chat": "other"]), call(15, "app_log", "minutes=5"),
+    ], arguments: valid + ["--chat", "c"])
+    for id in 1...15 { #expect(isError(rejected[id]), "call \(id)") }
+    // Without a valid host the tools are unknown.
+    let absent = try serve([call(1, "app_log", [:]), call(2, "request_app_restart", [:])], arguments: ["--diagnostics-project", project.path])
+    #expect(isError(absent[1]) && isError(absent[2]))
+}
+
+/// `app_log` accepts exactly the app's log categories; this fails when the Python list and the Swift loggers drift.
+@Test func appLogCategoriesMatchTheSources() throws {
+    let checkout = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let server = try String(contentsOf: directoryServer, encoding: .utf8)
+    let block = try #require(server.range(of: #"LOG_CATEGORIES = \[[^\]]*\]"#, options: .regularExpression).map { String(server[$0]) })
+    let quoted = try NSRegularExpression(pattern: #""([^"]+)""#)
+    let python = Set(quoted.matches(in: block, range: NSRange(block.startIndex..., in: block)).compactMap { Range($0.range(at: 1), in: block).map { String(block[$0]) } })
+    let logger = try NSRegularExpression(pattern: #"Logger\(subsystem: ([^,]+), category: "([^"]+)"\)"#)
+    var swift = Set<String>()
+    let files = FileManager.default.enumerator(at: checkout.appendingPathComponent("Sources"), includingPropertiesForKeys: nil)
+    while let file = files?.nextObject() as? URL {
+        guard file.pathExtension == "swift" else { continue }
+        let source = try String(contentsOf: file, encoding: .utf8)
+        for match in logger.matches(in: source, range: NSRange(source.startIndex..., in: source)) {
+            guard let subsystem = Range(match.range(at: 1), in: source), let category = Range(match.range(at: 2), in: source) else { continue }
+            #expect(["\"local.daniil.switchboard\"", "subsystem", "AppLog.subsystem"].contains(String(source[subsystem])), "\(file.lastPathComponent)")
+            swift.insert(String(source[category]))
+        }
+    }
+    #expect(swift.count > 10)
+    #expect(python == swift)
+}
+
+@Test func claudeCommandInstructionsNameTheHostToolsInBothLanguages() {
+    for language in [AppLanguage.russian, .english] {
+        for text in [ClaudeIntegration.boundaryCommandInstructions(language: language),
+                     ClaudeIntegration.sandboxCommandInstructions(trusted: ["swift build"], language: language)] {
+            #expect(text.contains("`app_log`") && text.contains("`request_app_restart`"))
+        }
+    }
+}
+
+@Test func mobileInstallerRoleGateRequiresSigningGrantAndProjectShell() throws {
+    var developer = AgentRoleCatalog.presets.first { $0.id == AgentRoleID.developer }!.profile
+    #expect(!ChatDirectory.mobileInstallationAllowed(developer))
+    developer.commandSandbox = .init(read: [], write: [], unsandboxed: ["codesign"])
+    #expect(ChatDirectory.mobileInstallationAllowed(developer))
+    developer.network = false
+    #expect(!ChatDirectory.mobileInstallationAllowed(developer))
+    for role in AgentRoleCatalog.presets where [AgentRoleID.reader, AgentRoleID.editor].contains(role.id) {
+        #expect(!ChatDirectory.mobileInstallationAllowed(role.profile))
+    }
+}
+
+@Test func mobileInstallerRuntimeContract() throws {
+    let script = directoryServer.deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("scripts/test-mobile-install-tool.py")
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+    process.arguments = ["-I", script.path]
+    try process.run()
+    process.waitUntilExit()
+    #expect(process.terminationStatus == 0)
+}
+
+@Test func mobileInstallerToolIsOnlyListedWithAppGrantedScope() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let project = root.appendingPathComponent("project")
+    try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+    let list: [[String: Any]] = [["jsonrpc": "2.0", "id": 1, "method": "tools/list"]]
+    // Any project with the app's grant, not only the one that holds the running app.
+    let base = ["--diagnostics-project", project.path]
+    #expect(toolNames(try serve(list, arguments: base + ["--mobile-install"])[1]).contains("install_mobile_app"))
+    #expect(!toolNames(try serve(list, arguments: base)[1]).contains("install_mobile_app"))
+    #expect(!toolNames(try serve(list, arguments: ["--mobile-install"])[1]).contains("install_mobile_app"))
+    let arguments = ChatDirectory.serverArguments(script: "/s.py", snapshot: nil, chat: "c", diagnosticsProject: project.path, mobileInstall: true)
+    #expect(arguments.contains("--mobile-install"))
+    #expect(!ChatDirectory.serverArguments(script: "/s.py", snapshot: nil, chat: "c", root: "/r", mobileInstall: true).contains("--mobile-install"))
+}
+
+@Test func inspectChatReadsAntigravityTranscriptAndFallsBackToSavedSnapshot() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let agChat = UUID().uuidString, agSession = UUID().uuidString.uppercased()
+    let geminiChat = UUID().uuidString, geminiSession = UUID().uuidString.lowercased()
+    let project = UUID().uuidString
+    try writeState([
+        "app": ["projects": [["id": project, "name": "super-wiki", "path": "/p"]],
+                "chats": [
+                    ["id": agChat, "title": "Mail clean", "projectID": project, "updated": 815_741_411,
+                     "nativeSession": ["nativeID": agSession, "connection": ["agent": "antigravity", "id": "ag"]]],
+                    ["id": geminiChat, "title": "Gemini", "projectID": project, "updated": 815_741_412,
+                     "nativeSession": ["nativeID": geminiSession, "connection": ["agent": "gemini-cli", "id": "g"]]],
+                ]],
+        "transcript:" + geminiChat: [
+            "items": [
+                ["id": "u1", "kind": "user", "text": "Check status", "presentation": ["id": "u1", "kind": "user", "text": "Check status", "timing": ["startedAt": 815_741_400]]],
+                ["id": "c1", "kind": "activity", "text": "git status", "presentation": ["id": "c1", "kind": "activity", "text": "git status", "tool": "Bash"]],
+                ["id": "c1:result", "kind": "activity", "text": "exit 1", "presentation": ["id": "c1:result", "kind": "activity", "text": "exit 1", "exitCode": 1]],
+                ["id": "a1", "kind": "assistant", "text": "Done.", "presentation": ["id": "a1", "kind": "assistant", "text": "Done.", "timing": ["completedAt": 815_741_412]]],
+            ],
+        ],
+    ], to: root.appendingPathComponent("metadata.sqlite"))
+    let logDir = root.appendingPathComponent("antigravity/.gemini/antigravity-cli/brain/\(agSession.lowercased())/.system_generated/logs")
+    try FileManager.default.createDirectory(at: logDir, withIntermediateDirectories: true)
+    let agLines: [[String: Any]] = [
+        ["type": "USER_INPUT", "created_at": "2026-12-10T11:00:00Z", "content": "<USER_REQUEST>\nClean inbox\n</USER_REQUEST>\n<ADDITIONAL_METADATA>ignored</ADDITIONAL_METADATA>"],
+        ["type": "PLANNER_RESPONSE", "created_at": "2026-12-10T11:00:01Z", "thinking": "hidden",
+         "tool_calls": [["name": "browser_open", "args": ["url": "https://mail.google.com"]]]],
+        ["type": "GENERIC", "created_at": "2026-12-10T11:00:03Z", "status": "DONE", "content": "Opened Gmail"],
+        ["type": "ERROR_MESSAGE", "created_at": "2026-12-10T11:00:04Z", "error": "HTTP 503"],
+        ["type": "PLANNER_RESPONSE", "created_at": "2026-12-10T11:00:05Z", "content": "Cleaned 5 messages."],
+    ]
+    try agLines.map { String(decoding: try JSONSerialization.data(withJSONObject: $0), as: UTF8.self) }.joined(separator: "\n")
+        .write(to: logDir.appendingPathComponent("transcript.jsonl"), atomically: true, encoding: .utf8)
+    func call(_ id: String, events: Int = 20, before: Int = 0) -> [String: Any] {
+        ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["name": "inspect_chat", "arguments": ["id": id, "events": events, "before": before]]]
+    }
+    let open = ["--chat", UUID().uuidString, "--root", root.path]
+    let agReply = text(try serve([call("switchboard-chat:" + agChat)], arguments: open)[2])
+    #expect((agReply["transcript_file"] as? String)?.hasSuffix("/\(agSession.lowercased())/.system_generated/logs/transcript.jsonl") == true)
+    let agEvents = try #require(agReply["transcript_events"] as? [[String: Any]])
+    #expect(agEvents.compactMap { $0["kind"] as? String } == ["user", "tool_call", "tool_result", "error", "assistant"])
+    #expect(agEvents[0]["text"] as? String == "Clean inbox")
+    #expect(agEvents[1]["tool"] as? String == "browser_open")
+    #expect(agEvents[4]["text"] as? String == "Cleaned 5 messages.")
+    let paged = text(try serve([call(agChat, events: 2, before: 1)], arguments: open)[2])
+    #expect((paged["transcript_events"] as? [[String: Any]])?.compactMap { $0["kind"] as? String } == ["tool_result", "error"])
+    let geminiReply = text(try serve([call(geminiChat)], arguments: open)[2])
+    #expect(geminiReply["transcript_file"] is NSNull)
+    #expect((geminiReply["note"] as? String)?.contains("saved transcript snapshot") == true)
+    let geminiEvents = try #require(geminiReply["transcript_events"] as? [[String: Any]])
+    #expect(geminiEvents.compactMap { $0["kind"] as? String } == ["user", "tool_call", "tool_result", "assistant"])
+    #expect(geminiEvents[2]["error"] as? Bool == true)
+}
+
+@Test func hostApplicationRecognizesVerifiedGitWorktreeAndRejectsForgedDotGit() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? fm.removeItem(at: root) }
+    let mainRepo = root.appendingPathComponent("main-repo")
+    let worktree = root.appendingPathComponent("wt-feature")
+    let forged = root.appendingPathComponent("forged-project")
+    let worktreeGitDir = mainRepo.appendingPathComponent(".git/worktrees/wt-feature")
+    for dir in [worktreeGitDir, worktree, forged] { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
+    let (bundle, executable) = try fakeHostApp(in: mainRepo)
+    // Valid bidirectional git worktree: `<worktree>/.git` -> `<main>/.git/worktrees/wt-feature`, and back-pointer `gitdir` -> `<worktree>/.git`.
+    let worktreeDotGit = worktree.appendingPathComponent(".git")
+    try Data("gitdir: \(worktreeGitDir.path)\n".utf8).write(to: worktreeDotGit)
+    try Data("\(worktreeDotGit.path)\n".utf8).write(to: worktreeGitDir.appendingPathComponent("gitdir"))
+    try Data("../..\n".utf8).write(to: worktreeGitDir.appendingPathComponent("commondir"))
+    let host = try #require(ChatDirectory.hostApplication(bundle: bundle, executable: executable, project: worktree.path))
+    #expect(host.executable == bundle.standardizedFileURL.appendingPathComponent("Contents/MacOS/Switchboard").path)
+    // Python server.py enforces the same bidirectional worktree check.
+    let list: [[String: Any]] = [["jsonrpc": "2.0", "id": 1, "method": "tools/list"]]
+    let validArgs = ["--diagnostics-project", worktree.path, "--host-app", executable.path, "--log-subsystem", "local.daniil.switchboard"]
+    #expect(toolNames(try serve(list, arguments: validArgs)[1]) == ["project_diagnostics", "app_log", "request_app_restart"])
+    // Forged `.git` pointing into mainRepo without a matching back-pointer is refused by both Swift and Python.
+    try Data("gitdir: \(worktreeGitDir.path)\n".utf8).write(to: forged.appendingPathComponent(".git"))
+    #expect(ChatDirectory.hostApplication(bundle: bundle, executable: executable, project: forged.path) == nil)
+    let forgedArgs = ["--diagnostics-project", forged.path, "--host-app", executable.path, "--log-subsystem", "local.daniil.switchboard"]
+    #expect(toolNames(try serve(list, arguments: forgedArgs)[1]) == ["project_diagnostics"])
+}

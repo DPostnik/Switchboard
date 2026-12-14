@@ -21,6 +21,9 @@ LOG = OUT / 'test-last.log'
 SHOWN = re.compile(r'error:|fatal error|✘|Test run with|Expectation failed|recorded an issue|Fatal|Crash|signal [0-9]|exited with')
 SHOWN_LIMIT = 60
 FAILED_TEST = re.compile(r'✘ Test (\w+)\(.*\) (?:with \d+ test cases? )?failed after')
+RAN_TESTS = re.compile(r'Test run with [1-9]\d* tests?')
+TEST_TARGETS = ('ContextCoreTests', 'ContextDeskTests')
+CHANGED_FILTER = re.compile(r'^\(\?:\^\|\[/\.\]\)\(\?:([A-Za-z0-9_|]+)\)\\\.swift:$')
 RETRY_LIMIT = 8
 # Shared by every checkout, worktree and project (see the shared AGENTS.md): heavy builds
 # and test runs execute one at a time, which limits peak memory, swap and SSD writes.
@@ -51,13 +54,16 @@ def run_logged(args, verbose, log):
     process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
     shown = 0
     failed = set()
-    no_tests = False
+    ran_tests = False
+    saw_zero = False
     for line in process.stdout:
         log.write(line)
         if match := FAILED_TEST.search(line):
             failed.add(match[1])
-        if 'No matching test cases were run' in line or 'Test run with 0 tests' in line:
-            no_tests = True
+        if RAN_TESTS.search(line):
+            ran_tests = True
+        elif 'No matching test cases were run' in line or 'Test run with 0 tests' in line:
+            saw_zero = True
         if verbose:
             print(line, end='', flush=True)
         elif SHOWN.search(line):
@@ -71,7 +77,7 @@ def run_logged(args, verbose, log):
         error = subprocess.CalledProcessError(process.returncode, args)
         error.failed_tests = failed
         raise error
-    return not no_tests
+    return ran_tests or not saw_zero
 
 
 def run_tests(execute, command, filters, serial=False):
@@ -116,6 +122,36 @@ def capture(args):
 
 def sources(folder):
     return sorted((ROOT / folder).rglob('*.swift'))
+
+
+def targets_for_filters(filters):
+    """Return the subset of TEST_TARGETS needed for `filters`, or all targets if ambiguous."""
+    if not filters:
+        return TEST_TARGETS
+    stem_to_target = {
+        path.stem: target
+        for target in TEST_TARGETS
+        for path in (ROOT / 'Tests' / target).glob('*.swift')
+    }
+    needed = set()
+    for value in filters:
+        if value in stem_to_target:
+            needed.add(stem_to_target[value])
+            continue
+        if value in TEST_TARGETS:
+            needed.add(value)
+            continue
+        if match := CHANGED_FILTER.fullmatch(value):
+            stems = match[1].split('|')
+            if all(stem in stem_to_target for stem in stems):
+                needed.update(stem_to_target[stem] for stem in stems)
+                continue
+        prefix = value.split('.', 1)[0]
+        if '.' in value and prefix in TEST_TARGETS:
+            needed.add(prefix)
+            continue
+        return TEST_TARGETS
+    return tuple(target for target in TEST_TARGETS if target in needed) or TEST_TARGETS
 
 
 def main():
@@ -246,13 +282,27 @@ def main():
             bin_path = capture([swift, 'build', '--sdk', sdk, '-c', configuration, '--show-bin-path'] + index_flags + shared)
             clone(Path(bin_path) / 'ContextDesk', OUT / 'ContextDesk')
         else:
-            # Build the test bundle (with the same compiler/linker flags as the debug app build) so
-            # swift test links ContextDeskPackageTests.xctest and shares objects with build-app.sh.
-            build_tests = [swift, 'build', '--sdk', sdk, '--build-tests', '--force-resolved-versions'] + index_flags + test_swiftpm_flags
-            execute(build_tests)
-            command = [swift, 'test', '--sdk', sdk, '--skip-build', '--disable-xctest', '--force-resolved-versions'] + index_flags + test_swiftpm_flags
-            # Full-suite checks cover process fixtures with fixed deadlines; execute those serially.
-            run_tests(execute, command, filters, serial=not filters)
+            required_targets = targets_for_filters(filters)
+            testing_helper = Path(swift).parent.parent / 'libexec/swift/pm/swiftpm-testing-helper'
+            ran_single_target = False
+            if len(required_targets) == 1 and testing_helper.is_file():
+                target_name = required_targets[0]
+                build_target = [swift, 'build', '--sdk', sdk, '--target', target_name, '--force-resolved-versions'] + index_flags + test_swiftpm_flags
+                execute(build_target)
+                bin_path = Path(capture([swift, 'build', '--sdk', sdk, '--show-bin-path'] + index_flags + test_swiftpm_flags))
+                bundle = bin_path / f'{target_name}.xctest' / 'Contents/MacOS' / target_name
+                if bundle.is_file():
+                    command = [testing_helper, '--test-bundle-path', bundle, '--testing-library', 'swift-testing']
+                    run_tests(execute, command, filters, serial=False)
+                    ran_single_target = True
+            if not ran_single_target:
+                # Build all test bundles (with the same compiler/linker flags as the debug app build) so
+                # swift test links every .xctest bundle and shares objects with build-app.sh.
+                build_tests = [swift, 'build', '--sdk', sdk, '--build-tests', '--force-resolved-versions'] + index_flags + test_swiftpm_flags
+                execute(build_tests)
+                command = [swift, 'test', '--sdk', sdk, '--skip-build', '--disable-xctest', '--force-resolved-versions'] + index_flags + test_swiftpm_flags
+                # Full-suite checks cover process fixtures with fixed deadlines; execute those serially.
+                run_tests(execute, command, filters, serial=not filters)
     else:
         resolved = json.loads((ROOT / 'Package.resolved').read_text())
         pins = resolved['pins']
@@ -278,11 +328,14 @@ def main():
                 run(base + ['-module-name', 'ContextDeskMain'] + sources('Sources/ContextDeskMain') + libraries + ['-o', work / 'ContextDesk'])
                 clone(work / 'ContextDesk', OUT / 'ContextDesk')
             else:
+                execute(base + test_flags + ['-emit-library', '-static', '-emit-module', '-module-name', 'TestSupport', '-emit-module-path', work / 'TestSupport.swiftmodule', '-o', work / 'libTestSupport.a'] + sources('Tests/TestSupport'))
+                execute(base + test_flags + ['-emit-library', '-static', '-emit-module', '-module-name', 'ContextCoreTests', '-emit-module-path', work / 'ContextCoreTests.swiftmodule', '-o', work / 'libContextCoreTests.a'] + sources('Tests/ContextCoreTests'))
+                execute(base + test_flags + ['-emit-library', '-static', '-emit-module', '-module-name', 'ContextDeskTests', '-emit-module-path', work / 'ContextDeskTests.swiftmodule', '-o', work / 'libContextDeskTests.a'] + sources('Tests/ContextDeskTests'))
                 runner = work / 'Runner.swift'
                 # New Testing releases also expose a CInt-returning overload. Keep
                 # the process-exiting entry point, including its failing exit status.
                 runner.write_text('import Testing\n@main struct Runner { static func main() async { let _: Never = await Testing.__swiftPMEntryPoint() } }\n')
-                execute(base + test_flags + ['-module-name', 'ContextCoreTests'] + sources('Tests/ContextCoreTests') + [runner] + libraries + ['-o', work / 'Tests'])
+                execute(base + test_flags + [runner, '-Xlinker', '-force_load', '-Xlinker', work / 'libContextCoreTests.a', '-Xlinker', '-force_load', '-Xlinker', work / 'libContextDeskTests.a', '-lTestSupport'] + libraries + ['-o', work / 'Tests'])
                 run_tests(execute, [work / 'Tests'], filters, serial=not filters)
     if args.task == 'build':
         digest = hashlib.sha256()
