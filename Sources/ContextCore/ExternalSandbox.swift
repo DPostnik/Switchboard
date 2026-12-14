@@ -395,6 +395,14 @@ public struct ExternalSandboxPlan: Hashable, Sendable {
     public var secretFileRoots: [String] = []
     /// The session reads the project's own development env files (`ProjectSecretFiles.development`); mediated commands never do.
     public var readsDevelopmentEnv = false
+    /// Allows Chromium-based browser engines (`browsers` access set) to register their per-PID `MachPortRendezvousServer`
+    /// Mach service via `bootstrap_check_in`; system Mach services and user browser data stay closed.
+    public var allowBrowserMachRendezvous = false
+    /// Scoped Seatbelt rule for Chromium `MachPortRendezvousServer.<pid>` registration (`mach-lookup` is already open in nono
+    /// except for Keychain daemons).
+    public static let browserMachRendezvousRules = [
+        "(allow mach-register (global-name-regex #\"^[A-Za-z0-9._-]+\\.MachPortRendezvousServer\\.[0-9]+$\"))"
+    ]
     /// When non-nil, outbound network is filtered through nono's HTTP CONNECT proxy to only these hostnames.
     /// Set for roles without network (provider model API hosts only) or when the project specifies `allowedDomains`.
     public var allowedDomains: [String]? = nil
@@ -456,11 +464,12 @@ public struct ExternalSandboxPlan: Hashable, Sendable {
         let secrets = secretFileRoots.isEmpty ? [] : ["secret files " + ProjectSecretFiles.deniedGlobs.joined(separator: ",")
             + " except " + ProjectSecretFiles.templates.joined(separator: ",") + " in " + secretFileRoots.joined(separator: ",")]
         let development = readsDevelopmentEnv ? ["session reads " + ProjectSecretFiles.development.joined(separator: ",") + " in " + project] : []
+        let browserMach = allowBrowserMachRendezvous ? ["browser mach-register"] : []
         let network = allowedDomains.map { ["network allow " + $0.joined(separator: ",")] } ?? []
         let proxyCreds = proxyCredentials.map {
             "proxy cred \($0.name) \($0.upstream) \(ProxyCredentialRule.keyringURI($0)) \($0.envVar) \($0.injectHeader ?? "Authorization") \($0.credentialFormat ?? "Bearer {}")"
         }
-        return ["project " + project] + paths + mediated + executableDirectories.map { "exec " + $0 } + secrets + development + network + proxyCreds
+        return ["project " + project] + paths + mediated + executableDirectories.map { "exec " + $0 } + secrets + development + browserMach + network + proxyCreds
     }
 
     /// Environment the wrapped process receives on top of the provider's: a private temp folder inside the grants and
@@ -569,11 +578,18 @@ public struct ExternalSandboxPlan: Hashable, Sendable {
             networkDoc["custom_credentials"] = custom
         }
         if !networkDoc.isEmpty { document["network"] = networkDoc }
+        var sessionSeatbeltRules: [String] = []
         if !secretFileRoots.isEmpty {
             // Emit session secret denies as Seatbelt regexes instead of `filesystem.deny` globs to avoid nono 0.81.0's
             // unpruned `walk_and_match` directory traversal on every cold worker launch (~2.5 s on large checkouts).
-            document["unsafe_macos_seatbelt_rules"] = ProjectSecretFiles.commandRules(roots: secretFileRoots, writable: secretFileWritableRoots)
+            sessionSeatbeltRules += ProjectSecretFiles.commandRules(roots: secretFileRoots, writable: secretFileWritableRoots)
                 + (readsDevelopmentEnv ? ProjectSecretFiles.developmentRules(project: project) : [])
+        }
+        if allowBrowserMachRendezvous {
+            sessionSeatbeltRules += ExternalSandboxPlan.browserMachRendezvousRules
+        }
+        if !sessionSeatbeltRules.isEmpty {
+            document["unsafe_macos_seatbelt_rules"] = sessionSeatbeltRules
         }
         // nono 0.81.0 refuses `command_policies` fields when no command is mediated (`inactive_non_empty`, B1 probe).
         if !commands.isEmpty { document["command_policies"] = ["executable_dirs": executableDirectories, "commands": commands] }
@@ -857,6 +873,7 @@ public enum ExternalSandboxPlanner {
                 && userRoots.contains { grant.path == $0 || grant.path.hasPrefix($0 + "/") }
         }.map(\.path)
         result.readsDevelopmentEnv = effective.developmentEnvFiles == true && effective.shell == .on && result.secretFileRoots.contains(project)
+        result.allowBrowserMachRendezvous = effective.shell == .on && effective.commandSandbox?.browserMachRendezvous == true
         result.allowedDomains = resolvedAllowedDomains
         if effective.shell == .on && effective.network, let creds = effective.commandSandbox?.proxyCredentials {
             result.proxyCredentials = ProxyCredentialRule.usable(creds)

@@ -53,10 +53,15 @@ public struct AgentPermissionProfile: Codable, Hashable, Sendable {
         /// Network-layer proxy credentials (`nono` `custom_credentials`): the sandbox receives a phantom token in `envVar`
         /// and the reverse proxy swaps it for the real Keychain secret only on HTTPS requests to `upstream`.
         public var proxyCredentials: [ProxyCredential]?
+        /// Allows Chromium-based browser engines (Google Chrome, Chromium, Playwright, Puppeteer, Electron) to register
+        /// their per-PID `*.MachPortRendezvousServer.<pid>` Mach port under the macOS external boundary (`browsers` set).
+        public var browserMachRendezvous: Bool?
         public init(read: [String], write: [String], unsandboxed: [String] = [], keychainItems: [KeychainItem]? = nil,
-                    unixSockets: [String]? = nil, proxyCredentials: [ProxyCredential]? = nil) {
+                    unixSockets: [String]? = nil, proxyCredentials: [ProxyCredential]? = nil,
+                    browserMachRendezvous: Bool? = nil) {
             self.read = read; self.write = write; self.unsandboxed = unsandboxed; self.keychainItems = keychainItems
             self.unixSockets = unixSockets; self.proxyCredentials = proxyCredentials
+            self.browserMachRendezvous = browserMachRendezvous
         }
     }
     /// One generic-password Keychain item by service and, optionally, account. Never the whole Keychain.

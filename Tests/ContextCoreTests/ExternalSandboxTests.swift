@@ -1442,3 +1442,54 @@ private extension ExternalSandboxCommand.ArgumentRule {
         #expect(code == 0 && (stdout + stderr).contains("Result: valid"), "\(stdout + stderr)")
     }
 }
+
+/// The `browsers` access set allows Chromium-based engines (Google Chrome, Chromium, Playwright, Puppeteer, Electron)
+/// to register their per-PID `*.MachPortRendezvousServer.<pid>` Mach port via `bootstrap_check_in` under the external
+/// boundary, for both providers, without opening system Mach services or user browser data.
+@Test func browsersSetAllowsChromiumMachPortRendezvousOnly() throws {
+    let root = try fixtureProject()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let helper = try helperFromFixture()
+    var project = Project(path: root.appendingPathComponent("project").path)
+    project.accessPresets = ["browsers"]
+    #expect(project.commandSandbox(extraRoots: [])?.browserMachRendezvous == true)
+
+    let claudePlan = try ExternalSandboxPlanner.plan(claudeInput(root, project: project, workerID: "br-c"), helper: .success(helper)).get()
+    var codexIn = claudeInput(root, project: project, workerID: "br-x")
+    codexIn.profile = AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: project)
+    let codexPlan = try ExternalSandboxPlanner.plan(codexIn, helper: .success(helper)).get()
+
+    for plan in [claudePlan, codexPlan] {
+        #expect(plan.allowBrowserMachRendezvous)
+        #expect(plan.authority.contains("browser mach-register"))
+        let doc = plan.policyDocument()
+        let rules = try #require(doc["unsafe_macos_seatbelt_rules"] as? [String])
+        #expect(ExternalSandboxPlan.browserMachRendezvousRules.allSatisfy { rules.contains($0) })
+    }
+
+    // Without the `browsers` set, `mach-register` is absent and authority differs so toggling the preset replaces the worker.
+    project.accessPresets = []
+    #expect(project.commandSandbox(extraRoots: [])?.browserMachRendezvous == nil)
+    let withoutPlan = try ExternalSandboxPlanner.plan(claudeInput(root, project: project, workerID: "br-off"), helper: .success(helper)).get()
+    #expect(!withoutPlan.allowBrowserMachRendezvous)
+    #expect(!withoutPlan.authority.contains("browser mach-register"))
+    #expect(claudePlan.authority != withoutPlan.authority)
+    let withoutRules = (withoutPlan.policyDocument()["unsafe_macos_seatbelt_rules"] as? [String]) ?? []
+    #expect(!withoutRules.contains { $0.contains("mach-register") })
+
+    // Reader (no shell) never receives the `browsers` Mach registration rule.
+    project.accessPresets = ["browsers"]
+    var readerIn = claudeInput(root, project: project, workerID: "br-r")
+    readerIn.profile = AgentRoleCatalog.preset(AgentRoleID.reader).profile(for: project)
+    let readerPlan = try ExternalSandboxPlanner.plan(readerIn, helper: .success(helper)).get()
+    #expect(!readerPlan.allowBrowserMachRendezvous)
+
+    // Pinned nono helper validates the emitted profile when present.
+    let package = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let candidates = [package, package.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()]
+        .map { $0.appendingPathComponent(".build/nono/nono").path }
+    if let nono = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) {
+        let (code, stdout, stderr) = try runPinnedNono(nono, ["profile", "validate", "/dev/stdin"], document: claudePlan.policyDocument(), fixture: root)
+        #expect(code == 0 && (stdout + stderr).contains("Result: valid"), "\(stdout + stderr)")
+    }
+}

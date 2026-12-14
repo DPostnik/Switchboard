@@ -22,11 +22,16 @@ public struct AccessPreset: Codable, Hashable, Identifiable, Sendable {
     /// Unix sockets commands may connect to. Under the external boundary each one also lifts nono's deny rule for that one
     /// file (`--bypass-protection`), never for its folder.
     public var unixSockets: [String]
+    /// Allows Chromium-based browser engines to register their per-PID `*.MachPortRendezvousServer.<pid>` Mach port under
+    /// the macOS external boundary so headless Chrome/Chromium/Electron can start.
+    public var browserMachRendezvous: Bool
 
     public init(id: String, titleRU: String, titleEN: String, summaryRU: String, summaryEN: String,
-                read: [String] = [], write: [String] = [], unsandboxed: [String] = [], markers: [String] = [], unixSockets: [String] = []) {
+                read: [String] = [], write: [String] = [], unsandboxed: [String] = [], markers: [String] = [], unixSockets: [String] = [],
+                browserMachRendezvous: Bool = false) {
         self.id = id; self.titleRU = titleRU; self.titleEN = titleEN; self.summaryRU = summaryRU; self.summaryEN = summaryEN
         self.read = read; self.write = write; self.unsandboxed = unsandboxed; self.markers = markers; self.unixSockets = unixSockets
+        self.browserMachRendezvous = browserMachRendezvous
     }
     public func title(language: AppLanguage = L10n.language) -> String { L10n.text(titleRU, titleEN, language: language) }
     public var title: String { title() }
@@ -70,9 +75,11 @@ public enum AccessPresetCatalog {
                              "~/Library/Preferences/nextjs-nodejs"],
                      markers: ["package.json", ".nvmrc", ".node-version"]),
         AccessPreset(id: "browsers", titleRU: "Браузерные движки (Playwright, Puppeteer, Electron)", titleEN: "Browser engines (Playwright, Puppeteer, Electron)",
-                     summaryRU: "Скачанные браузеры и Electron.", summaryEN: "Downloaded browsers and Electron.",
+                     summaryRU: "Скачанные браузеры, Electron и запуск headless Chrome/Chromium в песочнице.",
+                     summaryEN: "Downloaded browsers, Electron, and running headless Chrome/Chromium inside the sandbox.",
                      write: ["~/Library/Caches/ms-playwright", "~/Library/Caches/electron", "~/.cache/puppeteer"],
-                     markers: ["package.json:playwright", "package.json:puppeteer", "package.json:electron"]),
+                     markers: ["package.json:playwright", "package.json:puppeteer", "package.json:electron"],
+                     browserMachRendezvous: true),
         AccessPreset(id: "vercel", titleRU: "Vercel", titleEN: "Vercel",
                      summaryRU: "Настройки и вход Vercel CLI.", summaryEN: "Vercel CLI settings and sign-in.",
                      write: ["~/Library/Application Support/com.vercel.cli"],
@@ -141,10 +148,12 @@ extension Project {
         let items = KeychainItemRule.usable(keychainItems ?? [])
         let proxy = ProxyCredentialRule.usable(proxyCredentials ?? [])
         let sockets = unique(presets.flatMap(\.unixSockets))
+        let browserMach = presets.contains(where: \.browserMachRendezvous)
         return .init(read: read, write: write,
                      unsandboxed: unique(AccessPresetCatalog.baseUnsandboxed + presets.flatMap(\.unsandboxed) + commands),
                      keychainItems: items.isEmpty ? nil : items, unixSockets: sockets.isEmpty ? nil : sockets,
-                     proxyCredentials: proxy.isEmpty ? nil : proxy)
+                     proxyCredentials: proxy.isEmpty ? nil : proxy,
+                     browserMachRendezvous: browserMach ? true : nil)
     }
 }
 
