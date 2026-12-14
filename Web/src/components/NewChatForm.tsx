@@ -8,7 +8,7 @@ import type { RemoteDevice, RemoteProject } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
 import { AttachmentBar } from './AttachmentBar'
 import { useAutosize } from './Composer'
-import { ModelMenu, RoleMenu } from './ComposerMenus'
+import { ModelMenu, RoleMenu, modelGroupKey } from './ComposerMenus'
 import { DeliveryNotice } from './Dock'
 import { EmptyState } from './EmptyState'
 import type { EngineLike } from './engineLike'
@@ -31,13 +31,19 @@ interface Props {
 export function NewChatForm({ engine, state, device, projects, project, onOpen, onCancel }: Props) {
   const models = newChatModels(project)
   const { roles, defaultRole } = newChatRoles(project)
-  const [modelChoice, setModel] = useState('')
+  const [modelChoice, setModelChoice] = useState<{ id: string; agent: string | null } | null>(null)
   const [roleChoice, setRole] = useState('')
   const [text, setText] = useState('')
   const field = useRef<HTMLTextAreaElement>(null)
   useAutosize(field, text)
-  const model = models.some((value) => value.id === modelChoice) ? modelChoice
-    : models.find((value) => value.id === project?.settings?.options.model)?.id ?? models[0]?.id ?? ''
+  const selectedModel =
+    (modelChoice
+      ? models.find((value) => value.id === modelChoice.id && (!modelChoice.agent || modelGroupKey(value) === modelChoice.agent.toLowerCase()))
+      : undefined)
+    ?? models.find((value) => value.id === project?.settings?.options.model)
+    ?? models[0]
+  const model = selectedModel?.id ?? ''
+  const modelAgent = selectedModel ? modelGroupKey(selectedModel) : null
   const role = roles.some((value) => value.id === roleChoice) ? roleChoice : defaultRole ?? ''
   const key = project ? creationKey(device.id, project.id) : ''
   const blocked = key ? engine.isBlocked(key) : true
@@ -149,7 +155,13 @@ export function NewChatForm({ engine, state, device, projects, project, onOpen, 
               {roles.length > 0 && (
                 <RoleMenu roles={roles} value={role} onChange={setRole} disabled={blocked} />
               )}
-              <ModelMenu models={models} value={model} onChange={setModel} disabled={blocked || models.length === 0} />
+              <ModelMenu
+                models={models}
+                value={model}
+                agent={modelAgent}
+                onChange={(id, agent) => setModelChoice({ id, agent: agent ?? null })}
+                disabled={blocked || models.length === 0}
+              />
             </div>
             <span className="composer-spacer" />
             <div className="composer-actions">

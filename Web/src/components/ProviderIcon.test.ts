@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { groupModelsByProvider } from './ComposerMenus'
+import { groupModelsByProvider, resolveActiveModel } from './ComposerMenus'
 import { providerOf } from './ProviderIcon'
 
 describe('provider branding and model grouping', () => {
@@ -25,5 +25,28 @@ describe('provider branding and model grouping', () => {
       ['claude', 'Claude', 'claude', ['claude-opus']],
       ['codex', 'Codex', 'openai', ['gpt-codex']],
     ])
+  })
+
+  it('disambiguates identical model IDs shared by Antigravity and Claude when switching families', () => {
+    const models = [
+      { id: 'gemini-4-neon', name: 'Gemini 4 Neon', agent: 'antigravity' },
+      { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', agent: 'antigravity' },
+      { id: 'gpt-5.5-codex', name: 'GPT-5.5 Codex', agent: 'codex' },
+      { id: 'claude-opus-5-5', name: 'Opus 5.5', agent: 'claude' },
+      { id: 'claude-sonnet-5-5', name: 'Sonnet 5.5', agent: 'claude' },
+    ]
+    const groups = groupModelsByProvider(models)
+
+    const claudeSelection = resolveActiveModel(models, groups, 'claude-opus-5-5', 'claude')
+    expect(claudeSelection.activeGroup?.key).toBe('claude')
+    expect(claudeSelection.activeModel).toEqual({ id: 'claude-opus-5-5', name: 'Opus 5.5', agent: 'claude' })
+
+    const antigravitySelection = resolveActiveModel(models, groups, 'claude-opus-5-5', 'antigravity')
+    expect(antigravitySelection.activeGroup?.key).toBe('antigravity')
+    expect(antigravitySelection.activeModel).toEqual({ id: 'claude-opus-5-5', name: 'Claude Opus 5.5', agent: 'antigravity' })
+
+    const fallbackSelection = resolveActiveModel(models, groups, 'claude-opus-5-5')
+    expect(fallbackSelection.activeGroup?.key).toBe('antigravity')
+    expect(fallbackSelection.activeModel).toEqual({ id: 'claude-opus-5-5', name: 'Claude Opus 5.5', agent: 'antigravity' })
   })
 })

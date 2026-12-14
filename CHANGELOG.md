@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Fixed the Web client's new-chat model selector (`ModelMenu`, `NewChatForm`) jumping to Antigravity when switching to the Claude family whenever both agents publish identical model IDs (such as `claude-opus-5-5`): `ModelMenu` and `NewChatForm` now track and match the selected provider group alongside the model ID (`resolveActiveModel`, `modelGroupKey`).
+
 - Added a Close (`×`) button with Escape-to-close (`.cancelAction`) to the App Settings window (`SettingsView`, `SettingsContent`, `SettingsWindowBridge`), ensured the native macOS window close button stays visible and enabled without mutating AppKit state during SwiftUI updates, and guarded `DeskWindowBackground` against redundant `NSWindow` appearance/background writes.
 
 - Fixed browser cookie import (`BrowserRuntime/server.py`, `RolePolicy`) rejecting per-chat or scheduled-task "Any site" (`*`) permissions under `--import-scope listed`, while continuing to ignore the app-wide "Any site" setting and keeping IndexedDB exact-site only; clarified the RU/EN refusal copy to cover both restricted roles (such as `routine-operator`) and unattended runs.

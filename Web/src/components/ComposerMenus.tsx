@@ -123,11 +123,16 @@ export interface ProviderGroup {
   models: RemoteModelOption[]
 }
 
+/** Normalized provider group key for a model option. */
+export function modelGroupKey(model: Pick<RemoteModelOption, 'agent' | 'id' | 'name'>): string {
+  return model.agent ? model.agent.toLowerCase() : providerOf(model)
+}
+
 /** Groups published models by their agent connection for the native-style segmented provider switcher. */
 export function groupModelsByProvider(models: readonly RemoteModelOption[]): ProviderGroup[] {
   const byKey = new Map<string, ProviderGroup>()
   for (const model of models) {
-    const key = model.agent ? model.agent.toLowerCase() : providerOf(model)
+    const key = modelGroupKey(model)
     let group = byKey.get(key)
     if (!group) {
       group = {
@@ -143,16 +148,38 @@ export function groupModelsByProvider(models: readonly RemoteModelOption[]): Pro
   return Array.from(byKey.values())
 }
 
+/** Resolves the active model and its provider group, disambiguating identical model IDs across agents. */
+export function resolveActiveModel(
+  models: readonly RemoteModelOption[],
+  groups: readonly ProviderGroup[],
+  value: string,
+  agent?: string | null,
+): { activeModel: RemoteModelOption | undefined; activeGroup: ProviderGroup | undefined } {
+  const normalizedAgent = agent ? agent.toLowerCase() : null
+  const activeModel =
+    (normalizedAgent
+      ? models.find((item) => item.id === value && modelGroupKey(item) === normalizedAgent)
+      : undefined)
+    ?? models.find((item) => item.id === value)
+    ?? models[0]
+  const activeGroup = activeModel
+    ? groups.find((group) => group.key === modelGroupKey(activeModel)) ?? groups[0]
+    : groups[0]
+  return { activeModel, activeGroup }
+}
+
 /** Unified model & provider popover mirroring Switchboard's native ModelChip + AgentToggle. */
 export function ModelMenu({
   models,
   value,
+  agent = null,
   onChange,
   disabled = false,
 }: {
   models: readonly RemoteModelOption[]
   value: string
-  onChange: (id: string) => void
+  agent?: string | null
+  onChange: (id: string, agent?: string | null) => void
   disabled?: boolean
 }) {
   const [open, setOpen] = useState(false)
@@ -162,8 +189,7 @@ export function ModelMenu({
   usePopoverDismiss(open, root, trigger, () => setOpen(false))
 
   const groups = useMemo(() => groupModelsByProvider(models), [models])
-  const activeModel = models.find((item) => item.id === value) ?? models[0]
-  const activeGroup = groups.find((group) => group.models.some((item) => item.id === activeModel?.id)) ?? groups[0]
+  const { activeModel, activeGroup } = resolveActiveModel(models, groups, value, agent)
   const activeProvider: ProviderKind = activeModel ? providerOf(activeModel) : 'openai'
 
   return (
@@ -199,7 +225,7 @@ export function ModelMenu({
                       aria-selected={selected}
                       className={'provider-segment' + (selected ? ' selected' : '')}
                       onClick={() => {
-                        if (!selected && group.models[0]) onChange(group.models[0].id)
+                        if (!selected && group.models[0]) onChange(group.models[0].id, group.key)
                       }}
                     >
                       <ProviderIcon provider={group.provider} size={12} tinted={selected} />
@@ -214,17 +240,18 @@ export function ModelMenu({
           <div className="composer-popover-head">{activeGroup.title}</div>
           <div className="composer-popover-list">
             {activeGroup.models.map((item) => {
-              const selected = item.id === activeModel?.id
+              const itemKey = modelGroupKey(item)
+              const selected = activeModel !== undefined && item.id === activeModel.id && itemKey === modelGroupKey(activeModel)
               const itemProvider = providerOf(item)
               return (
                 <button
-                  key={item.id}
+                  key={`${itemKey}:${item.id}`}
                   type="button"
                   role="menuitemradio"
                   aria-checked={selected}
                   className={'composer-menu-row' + (selected ? ' selected' : '')}
                   onClick={() => {
-                    onChange(item.id)
+                    onChange(item.id, itemKey)
                     setOpen(false)
                     trigger.current?.focus()
                   }}
