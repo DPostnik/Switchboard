@@ -48,6 +48,28 @@ class RolePolicyTests(unittest.TestCase):
         self.rejected(policy, 'browser_import_session', {'session': 's', 'expectedURL': 'https://mail.google.com/'})
         self.rejected(policy, 'browser_import_session', {'session': 's', 'expectedURL': 'https://evil-linkedin.com/'})
 
+    def test_listed_scope_allows_own_environment_any_site_but_never_for_indexeddb(self):
+        (self.environment / 'chrome-session-import.json').write_text(json.dumps({'profile': 'Default', 'site': '*'}))
+        (self.environment / 'chrome-indexeddb-import.json').write_text(json.dumps({'profile': 'Default', 'site': '*'}))
+        policy = self.policy(import_scope='listed')
+        policy.check('browser_import_session', {'session': 's', 'expectedURL': 'https://www.linkedin.com/feed'})
+        self.rejected(policy, 'browser_import_session', {'session': 's', 'expectedURL': 'about:blank'})
+        self.rejected(policy, 'browser_import_indexeddb', {'session': 's', 'expectedURL': 'https://www.linkedin.com/feed'})
+        # Without a chat environment, the single browser root is app-wide and its wildcard never applies.
+        (self.root / 'chrome-session-import.json').write_text(json.dumps({'profile': 'Default', 'site': '*'}))
+        root_only = server.RolePolicy(roots=[self.root], import_scope='listed')
+        self.rejected(root_only, 'browser_import_session', {'session': 's', 'expectedURL': 'https://www.linkedin.com/feed'})
+
+    def test_listed_scope_rejection_mentions_role_and_app_wide_setting_in_both_languages(self):
+        (self.root / 'chrome-session-import.json').write_text(json.dumps({'profile': 'Default', 'site': '*'}))
+        policy = self.policy(import_scope='listed')
+        for language, expected in (('ru', 'общее разрешение «любой сайт»'), ('en', 'app-wide "any site"')):
+            server.LANGUAGE = language
+            with self.assertRaises(server.Rejected) as caught:
+                policy.check('browser_import_session', {'session': 's', 'expectedURL': 'https://www.linkedin.com/feed'})
+            self.assertIn(expected, str(caught.exception))
+        server.LANGUAGE = 'en'
+
     def test_listed_scope_skips_symlinked_or_oversized_policies(self):
         target = self.root / 'elsewhere.json'
         target.write_text(json.dumps({'site': 'google.com'}))

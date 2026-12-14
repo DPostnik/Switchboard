@@ -1865,15 +1865,20 @@ class RolePolicy:
     arguments. Without arguments the front end fails closed: no eval, no upload, no cookie import."""
     IMPORT_SCOPES = ('none', 'listed', 'any')
 
-    def __init__(self, allow_eval=False, allow_upload=False, import_scope='none', roots=()):
+    def __init__(self, allow_eval=False, allow_upload=False, import_scope='none', roots=(), own_root=None):
         self.allow_eval, self.allow_upload, self.import_scope = allow_eval, allow_upload, import_scope
         self.roots = [Path(r) for r in roots]
+        if own_root is not None:
+            self.own_root = Path(own_root)
+        else:
+            self.own_root = self.roots[0] if len(self.roots) > 1 else None
 
     def hidden(self):
         return set() if self.allow_eval else {'browser_eval'}
 
-    def listed_site_covers(self, host, filename='chrome-session-import.json'):
-        """True when a non-wildcard site policy in the environment or browser root covers the host."""
+    def listed_site_covers(self, host, filename='chrome-session-import.json', allow_own_wildcard=False):
+        """True when a site policy in this environment or the browser root covers the host.
+        The app-wide wildcard never applies; a wildcard in this chat/task's own environment applies only when allowed."""
         for root in self.roots:
             policy_file = root / filename
             try:
@@ -1882,7 +1887,13 @@ class RolePolicy:
                 site = json.loads(policy_file.read_text()).get('site')
             except (OSError, ValueError, AttributeError):
                 continue
-            if isinstance(site, str) and site != '*' and (host == site or host.endswith('.' + site)):
+            if not isinstance(site, str):
+                continue
+            if site == '*':
+                if allow_own_wildcard and root == self.own_root and host:
+                    return True
+                continue
+            if host == site or host.endswith('.' + site):
                 return True
         return False
 
@@ -1897,9 +1908,9 @@ class RolePolicy:
             require(self.import_scope != 'none', tr('Роль этого чата не разрешает импорт cookies.', "This chat's role does not allow cookie import."))
             if self.import_scope == 'listed':
                 host = (urlparse(a.get('expectedURL', '') if isinstance(a, dict) else '').hostname or '').lower()
-                require(self.listed_site_covers(host), tr(
-                    'Запуск без присмотра импортирует cookies только для сайтов своего задания; разрешение «любой сайт» к нему не относится.',
-                    'An unattended run imports cookies only for its own sites; the "any site" setting does not apply to it.'))
+                require(self.listed_site_covers(host, allow_own_wildcard=True), tr(
+                    'Эта роль или запуск без присмотра импортирует cookies только по разрешению этого чата/задания или для конкретного сайта; общее разрешение «любой сайт» для всех чатов здесь не действует.',
+                    'This role or unattended run imports cookies only from this chat or task permission or for a specific site; the app-wide "any site" setting does not apply here.'))
         if name == 'browser_import_indexeddb':
             require(self.import_scope != 'none', tr('Роль этого чата не разрешает перенос сессии.', "This chat's role does not allow session import."))
             host = (urlparse(a.get('expectedURL', '') if isinstance(a, dict) else '').hostname or '').lower()
@@ -1999,7 +2010,8 @@ def main():
                                              'The browser environment directory must not be a symbolic link.'))
             root.mkdir(mode=0o700, exist_ok=True)
     policy = RolePolicy(args.allow_eval, args.allow_upload, args.import_scope,
-                        roots=[root] + ([installation_root] if args.environment else []))
+                        roots=[root] + ([installation_root] if args.environment else []),
+                        own_root=root if args.environment else None)
     browser = RemoteBrowser(root, Path.cwd(), LANGUAGE,
                             installation_root=installation_root if args.environment else None,
                             max_browsers=args.max_browsers,
