@@ -1,5 +1,6 @@
 import { locale, t } from '../i18n'
 import { s } from '../i18n/strings'
+import { isChatStateControlText } from '../protocol/commands'
 import type { RemoteCommand } from '../protocol/types'
 
 export function formatElapsed(seconds: number): string {
@@ -34,10 +35,10 @@ export function formatRelative(iso: string | null | undefined, now = Date.now())
   return formatDateTime(new Date(value))
 }
 
-export function commandStatusText(command: Pick<RemoteCommand, 'status' | 'kind'>): string {
+export function commandStatusText(command: Pick<RemoteCommand, 'status' | 'kind'> & { text?: string }): string {
   if (command.status === 'submitted') {
     switch (command.kind) {
-      case 'queue': return s('statusQueued')
+      case 'queue': return isChatStateControlText(command.text) ? s('statusConfigured') : s('statusQueued')
       case 'interrupt': return s('statusInterrupted')
       case 'answer': return s('statusAnswered')
       case 'configure': return s('statusConfigured')

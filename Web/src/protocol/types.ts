@@ -148,6 +148,8 @@ export interface RemoteChat {
   web?: boolean | null
   webMessages?: number | null
   chatSearch?: boolean | null
+  pinned?: boolean | null
+  keepActive?: boolean | null
 }
 
 export interface RemoteSnapshot {

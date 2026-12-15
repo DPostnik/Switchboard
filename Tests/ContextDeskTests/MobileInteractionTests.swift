@@ -140,6 +140,12 @@ private func interaction(_ kind: AgentInteraction.Kind) -> AgentInteraction {
     let removeQueued = RemoteCommand.removeQueued(owner: owner, device: device, project: project, chat: "c", queuedID: "q-1")
     try removeQueued.validate()
     #expect(removeQueued.kind == "queue" && RemoteCommand.isQueueControlText(removeQueued.text))
+    let keepActive = RemoteCommand.setKeepActive(owner: owner, device: device, project: project, chat: "c", enabled: true)
+    try keepActive.validate()
+    #expect(keepActive.kind == "queue" && keepActive.text == "chat-keep-active:1" && RemoteCommand.isQueueControlText(keepActive.text))
+    let pinChat = RemoteCommand.setPinned(owner: owner, device: device, project: project, chat: "c", enabled: false)
+    try pinChat.validate()
+    #expect(pinChat.kind == "queue" && pinChat.text == "chat-pin:0" && RemoteCommand.isQueueControlText(pinChat.text))
     #expect(throws: RemoteFailure.self) { try RemoteChatOptions(model: "m", addOns: ["mail", "mail"]).validate() }
     #expect(throws: RemoteFailure.self) { try RemoteChatOptions(model: "m", role: "").validate() }
     #expect(throws: RemoteFailure.self) { try RemoteChatOptions(model: "m", effort: "").validate() }
@@ -485,5 +491,41 @@ private func interaction(_ kind: AgentInteraction.Kind) -> AgentInteraction {
         #expect(try await model.executeRemote(deny) == "submitted")
         #expect(model.state.projects[0].accessPresets?.contains("node") != true)
         #expect(await model.remoteSnapshot(projects: [project.id.uuidString]).chats.first?.approvals.isEmpty == true)
+    }
+}
+
+@Test @MainActor func remoteChatKeepActiveAndPinPersistWithoutAnAgentAndProtectFromAutoArchive() async throws {
+    try await withWorkingChat { model, _, store, project in
+        let owner = UUID().uuidString, device = UUID().uuidString
+        let initial = try #require(await model.remoteSnapshot(projects: [project.id.uuidString]).chats.first)
+        #expect(initial.keepActive == false && initial.pinned == false)
+
+        // Works even when disconnected, and protects the chat from auto-archiving.
+        model.connected = false
+        let enableKeep = RemoteCommand.setKeepActive(owner: owner, device: device, project: project.id.uuidString, chat: "t", enabled: true)
+        #expect(try await model.executeRemote(enableKeep) == "submitted")
+        #expect(model.state.chats[0].isProtectedFromAutoArchive)
+        #expect(try await store.load().chats[0].isProtectedFromAutoArchive)
+        #expect(await model.remoteSnapshot(projects: [project.id.uuidString]).chats.first?.keepActive == true)
+
+        let pin = RemoteCommand.setPinned(owner: owner, device: device, project: project.id.uuidString, chat: "t", enabled: true)
+        #expect(try await model.executeRemote(pin) == "submitted")
+        #expect(model.state.chats[0].isPinned)
+        #expect(try await store.load().chats[0].isPinned)
+        #expect(await model.remoteSnapshot(projects: [project.id.uuidString]).chats.first?.pinned == true)
+
+        // Rejects invalid payloads and wrong project IDs.
+        let invalidValue = RemoteCommand(owner: owner, device: device, project: project.id.uuidString, chat: "t", kind: "queue", text: RemoteCommand.chatKeepActivePrefix + "yes")
+        await #expect(throws: RemoteFailure.self) { try await model.executeRemote(invalidValue) }
+        let wrongProject = RemoteCommand.setKeepActive(owner: owner, device: device, project: UUID().uuidString, chat: "t", enabled: false)
+        await #expect(throws: RemoteFailure.self) { try await model.executeRemote(wrongProject) }
+
+        // Disabling clears both flags cleanly.
+        let disableKeep = RemoteCommand.setKeepActive(owner: owner, device: device, project: project.id.uuidString, chat: "t", enabled: false)
+        #expect(try await model.executeRemote(disableKeep) == "submitted")
+        #expect(!model.state.chats[0].isProtectedFromAutoArchive)
+        let unpin = RemoteCommand.setPinned(owner: owner, device: device, project: project.id.uuidString, chat: "t", enabled: false)
+        #expect(try await model.executeRemote(unpin) == "submitted")
+        #expect(!model.state.chats[0].isPinned)
     }
 }

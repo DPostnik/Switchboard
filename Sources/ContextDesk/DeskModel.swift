@@ -3364,6 +3364,8 @@ private struct ChatRunState: Equatable {
                 }, approvals: allApprovals, turn: runs[chat.id]?.turnID)
             if chat.isWebVisible { remote.web = true }
             if chat.chatSearch == true { remote.chatSearch = true }
+            remote.pinned = chat.isPinned
+            remote.keepActive = chat.isProtectedFromAutoArchive
             if remote.running, let run = runs[chat.id] {
                 // The host replaces this with the current tool call when it saw one.
                 remote.activity = activity.statuses[chat.id].map { String($0.prefix(RemoteChat.activityLimit)) }
@@ -3650,6 +3652,39 @@ private struct ChatRunState: Equatable {
                     }
                 }
                 AppLog.lifecycle.notice("Phone resolved settings proposal \(review.id, privacy: .public): \(command.kind, privacy: .public)")
+                return "submitted"
+            }
+        }
+        // Pinning and auto-archive protection belong to chat metadata, not a live agent connection.
+        if command.kind == "queue", (command.photos ?? []).isEmpty, (command.attachment_ids ?? []).isEmpty {
+            if command.text.hasPrefix(RemoteCommand.chatKeepActivePrefix) {
+                let value = String(command.text.dropFirst(RemoteCommand.chatKeepActivePrefix.count))
+                guard value == "1" || value == "0",
+                      let index = state.chats.firstIndex(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived }) else {
+                    throw RemoteFailure.invalidCommand
+                }
+                let previous = state.chats[index].keepActive
+                state.chats[index].keepActive = value == "1" ? true : nil
+                do { try await store.save(state) }
+                catch {
+                    if let current = state.chats.firstIndex(where: { $0.id == command.chat }) { state.chats[current].keepActive = previous }
+                    throw error
+                }
+                return "submitted"
+            }
+            if command.text.hasPrefix(RemoteCommand.chatPinPrefix) {
+                let value = String(command.text.dropFirst(RemoteCommand.chatPinPrefix.count))
+                guard value == "1" || value == "0",
+                      let index = state.chats.firstIndex(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived }) else {
+                    throw RemoteFailure.invalidCommand
+                }
+                let previous = state.chats[index].pinned
+                state.chats[index].pinned = value == "1"
+                do { try await store.save(state) }
+                catch {
+                    if let current = state.chats.firstIndex(where: { $0.id == command.chat }) { state.chats[current].pinned = previous }
+                    throw error
+                }
                 return "submitted"
             }
         }

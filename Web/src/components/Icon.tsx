@@ -3,7 +3,7 @@ export type IconName =
   | 'sidebar' | 'compose' | 'search' | 'folder' | 'folderFill' | 'chevronRight' | 'arrowUp' | 'stop' | 'globe'
   | 'signOut' | 'copy' | 'check' | 'sparkle' | 'lock' | 'lockOpen' | 'desktop' | 'bubbles' | 'warning' | 'diamond'
   | 'hourglass' | 'close' | 'arrowDown' | 'tray' | 'cpu' | 'person' | 'phone' | 'interrupt'
-  | 'sun' | 'moon' | 'paperclip' | 'audio' | 'image' | 'download' | 'external' | 'pencil'
+  | 'sun' | 'moon' | 'paperclip' | 'audio' | 'image' | 'download' | 'external' | 'pencil' | 'pin'
 
 const paths: Record<IconName, string> = {
   sidebar: 'M2.5 3.5h11a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1ZM6 3.5v9M3.3 5.6h1.3M3.3 7.4h1.3',
@@ -41,6 +41,7 @@ const paths: Record<IconName, string> = {
   download: 'M8 2.5v7.6M4.8 7.2 8 10.4l3.2-3.2M2.8 12.8h10.4',
   external: 'M9.5 2.5h4v4M13.5 2.5 7.5 8.5M12 9v3.5a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1H7',
   pencil: 'M11.6 2.4a1.5 1.5 0 0 1 2.1 2.1L5.8 12.4l-3.1.9.9-3.1 8-7.8Z',
+  pin: 'M9.8 2.2 13.8 6.2l-1.4 1.4-1.2-.3-2.5 2.5.4 1.8-1.2 1.2-2.7-2.7-2.5 2.5-.9-.9 2.5-2.5-2.7-2.7 1.2-1.2 1.8.4 2.5-2.5-.3-1.2 1.4-1.4Z',
 }
 
 const filled = new Set<IconName>(['folderFill', 'stop', 'sparkle', 'moon'])

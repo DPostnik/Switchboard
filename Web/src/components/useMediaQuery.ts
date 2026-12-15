@@ -17,28 +17,33 @@ export function isCoarsePointer(): boolean {
   return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
 }
 
-/** Tracks `window.visualViewport` height on mobile browsers and prevents iOS from scrolling the layout viewport off-screen. */
+/** Tracks `window.visualViewport` height and top offset on mobile browsers so iOS Safari never clips the shell when the keyboard opens. */
 export function useVisualViewportHeight(active: boolean): void {
   useEffect(() => {
     const root = document.documentElement
     const viewport = window.visualViewport
     if (!active || !viewport) {
       root.style.removeProperty('--app-height')
+      root.style.removeProperty('--app-top')
       return
     }
     const update = () => {
-      root.style.setProperty('--app-height', `${Math.round(viewport.height)}px`)
       if (viewport.offsetTop > 0 || window.scrollY > 0) {
         window.scrollTo(0, 0)
       }
+      root.style.setProperty('--app-height', `${Math.round(viewport.height)}px`)
+      root.style.setProperty('--app-top', `${Math.max(0, Math.round(viewport.offsetTop))}px`)
     }
     update()
     viewport.addEventListener('resize', update)
     viewport.addEventListener('scroll', update)
+    window.addEventListener('scroll', update, { passive: true })
     return () => {
       viewport.removeEventListener('resize', update)
       viewport.removeEventListener('scroll', update)
+      window.removeEventListener('scroll', update)
       root.style.removeProperty('--app-height')
+      root.style.removeProperty('--app-top')
     }
   }, [active])
 }

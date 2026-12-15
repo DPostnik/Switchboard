@@ -20,14 +20,16 @@ const drafts = new Map<string, string>()
 
 type Action = 'send' | 'queue' | 'interrupt'
 
-/** Grows a text field with its content up to the Mac composer's T3 Code cap (208 px). */
+/** Grows a text field with its content up to the Mac composer's T3 Code cap (208 px), bounded on short mobile viewports. */
 export function useAutosize(field: RefObject<HTMLTextAreaElement | null>, value: string, max = 208): void {
   useLayoutEffect(() => {
     const element = field.current
     if (!element) return
+    const viewportHeight = window.visualViewport?.height ?? window.innerHeight
+    const limit = viewportHeight > 0 ? Math.min(max, Math.max(88, Math.floor(viewportHeight * 0.38))) : max
     element.style.height = 'auto'
-    element.style.height = Math.min(element.scrollHeight, max) + 'px'
-    element.style.overflowY = element.scrollHeight > max ? 'auto' : 'hidden'
+    element.style.height = Math.min(element.scrollHeight, limit) + 'px'
+    element.style.overflowY = element.scrollHeight > limit ? 'auto' : 'hidden'
   }, [field, value, max])
 }
 

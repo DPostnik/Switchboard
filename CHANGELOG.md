@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Added remote chat pinning (`pinned`) and auto-archive protection (`keepActive`) to the Mac remote host (`MobileRemote`, `DeskModel`) and Web client (`Sidebar`, `commands.setKeepActive`/`setPinned`), with a long-press (mobile) and right-click (desktop) chat context menu, Favorites section and lock/pin badges; fixed iOS Safari mobile viewport clipping (`useVisualViewportHeight` `--app-top`, `.chat > .empty-state` `min-height: 0`, and viewport-bounded `useAutosize`).
+
 - Fixed read-only scheduled run records (`DeskModel.remoteSnapshot`, `configure`) so they do not publish remote chat settings or accept remote `configure` commands after enabling `.remoteChatSettings` for Claude, and updated `AgentRegistryTests` for the new `.remoteChatSettings` trait on Antigravity and Claude.
 
 - Fixed Web client sidebar open and close animations (`Web/src/styles.css`, `Workspace.tsx`): delayed `visibility: hidden` until after the slide transition in narrow drawer mode while keeping `.scrim` mounted to fade in and out smoothly, and animated wide-mode sidebar collapse/expand via `margin-left` instead of `display: none`.

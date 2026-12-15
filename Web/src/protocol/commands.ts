@@ -81,9 +81,16 @@ export const allowChatDecision = 'allow-chat'
 export const queuePromotePrefix = 'queue-promote:'
 export const queueEditPrefix = 'queue-edit:'
 export const queueRemovePrefix = 'queue-remove:'
+export const chatKeepActivePrefix = 'chat-keep-active:'
+export const chatPinPrefix = 'chat-pin:'
+
+export function isChatStateControlText(text: string | null | undefined): boolean {
+  return typeof text === 'string' && (text.startsWith(chatKeepActivePrefix) || text.startsWith(chatPinPrefix))
+}
 
 export function isQueueControlText(text: string): boolean {
   return text.startsWith(queuePromotePrefix) || text.startsWith(queueEditPrefix) || text.startsWith(queueRemovePrefix)
+    || isChatStateControlText(text)
 }
 
 export const commands = {
@@ -121,6 +128,14 @@ export const commands = {
   /** Removes an existing unclaimed queued message on the Mac. */
   removeQueued(base: Base, chat: string, queuedID: string): RemoteCommand {
     return make(base, chat, 'queue', { text: queueRemovePrefix + queuedID })
+  },
+  /** Protects or unprotects a chat from hourly auto-archiving on the Mac. */
+  setKeepActive(base: Base, chat: string, enabled: boolean): RemoteCommand {
+    return make(base, chat, 'queue', { text: chatKeepActivePrefix + (enabled ? '1' : '0') })
+  },
+  /** Pins or unpins a chat in favorites on the Mac. */
+  setPinned(base: Base, chat: string, enabled: boolean): RemoteCommand {
+    return make(base, chat, 'queue', { text: chatPinPrefix + (enabled ? '1' : '0') })
   },
   /** Answers a question or form with the exact request handle it was published with. */
   answer(base: Base, chat: string, interaction: string, answers: Record<string, string>): RemoteCommand {

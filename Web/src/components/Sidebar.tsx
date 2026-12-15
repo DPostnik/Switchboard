@@ -1,13 +1,18 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type TouchEvent } from 'react'
+import { createPortal } from 'react-dom'
 import { t, tx } from '../i18n'
 import { s, type StringKey } from '../i18n/strings'
+import { commands } from '../protocol/commands'
+import { chatKey } from '../protocol/receipts'
 import { expiryDate, webChats } from '../protocol/snapshot'
 import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteProject } from '../protocol/types'
 import type { Connection, EngineState } from '../sync/engine'
 import { ChoiceMenu } from './ComposerMenus'
+import type { EngineLike } from './engineLike'
 import { formatDate, formatRelative } from './format'
 import { Icon } from './Icon'
 import { pendingCreations } from './selectors'
+import { useMediaQuery } from './useMediaQuery'
 import { useNow } from './useNow'
 import type { View } from './Workspace'
 import { store, stored } from './storage'
@@ -20,6 +25,7 @@ const connectionText: Record<Connection, StringKey> = {
 }
 
 interface Props {
+  engine: EngineLike
   state: EngineState
   device: RemoteDevice | undefined
   selectedProject: string
@@ -47,9 +53,10 @@ function readExpansion(): Record<string, boolean> {
 }
 
 /** The Mac app's sidebar: title, the Mac, page rows, projects with their browser chats, and the bottom dock. */
-export function Sidebar({ state, device, selectedProject, onSelectProject, view, onView, onChooseDevice, onSignOut, onToggleLanguage, theme, narrow, onCloseDrawer, hidden }: Props) {
+export function Sidebar({ engine, state, device, selectedProject, onSelectProject, view, onView, onChooseDevice, onSignOut, onToggleLanguage, theme, narrow, onCloseDrawer, hidden }: Props) {
   const now = useNow(60_000)
   const [expansion, setExpansion] = useState(readExpansion)
+  const [menuTarget, setMenuTarget] = useState<{ chatID: string; x: number; y: number } | null>(null)
   const projects = device?.snapshot.projects ?? []
   const pending = device ? pendingCreations(state, device) : []
   const canCreate = projects.some((project) => project.canUseWeb === true && project.canCreateChat !== false)
@@ -58,6 +65,12 @@ export function Sidebar({ state, device, selectedProject, onSelectProject, view,
   const lastActive = device ? state.lastActive[device.id] ?? {} : {}
   const selectedChat = view.kind === 'chat' ? view.id : null
   const tone = state.connection === 'connected' ? 'ok' : ['failed', 'signedOut', 'offline'].includes(state.connection) ? 'bad' : 'wait'
+  const pinnedChats = device ? webChats(device).filter((chat) => chat.pinned === true) : []
+  const menuChat = menuTarget && device ? device.snapshot.chats.find((chat) => chat.id === menuTarget.chatID && chat.web === true) : undefined
+
+  const openChatMenu = (chat: RemoteChat, point: { x: number; y: number }) => {
+    setMenuTarget({ chatID: chat.id, x: point.x, y: point.y })
+  }
 
   const toggle = (project: RemoteProject, open: boolean) => {
     const next = { ...expansion, [project.id]: !open }
@@ -93,6 +106,18 @@ export function Sidebar({ state, device, selectedProject, onSelectProject, view,
       </nav>
       {!anyWeb && state.synced && device && <p className="sidebar-notice">{s('noWebSupport')}</p>}
       <div className="sidebar-scroll">
+        {device && pinnedChats.length > 0 && (
+          <>
+            <div className="section-header">{s('favorites')}</div>
+            <div className="favorites-list">
+              {pinnedChats.map((chat) => (
+                <ChatRow key={'fav-' + chat.id} chat={chat} selected={selectedChat === chat.id}
+                  active={lastActive[chat.id]} now={now} onOpen={() => onView({ kind: 'chat', id: chat.id })}
+                  onContextMenu={(point) => openChatMenu(chat, point)} />
+              ))}
+            </div>
+          </>
+        )}
         {device && projects.length > 0 && <div className="section-header">{s('projects')}</div>}
         {device && projects.map((project) => {
           const chats = webChats(device, project.id)
@@ -102,10 +127,14 @@ export function Sidebar({ state, device, selectedProject, onSelectProject, view,
           return (
             <ProjectGroup key={project.id} project={project} chats={chats} creations={creations} open={open}
               selected={selectedProject === project.id} selectedChat={selectedChat} lastActive={lastActive} now={now}
-              onToggle={() => toggle(project, open)} onNewChat={() => { onSelectProject(project.id); onView({ kind: 'new' }) }} onView={onView} />
+              onToggle={() => toggle(project, open)} onNewChat={() => { onSelectProject(project.id); onView({ kind: 'new' }) }}
+              onView={onView} onOpenMenu={openChatMenu} />
           )
         })}
       </div>
+      {device && menuTarget && menuChat && (
+        <ChatContextMenu engine={engine} device={device} chat={menuChat} point={menuTarget} onClose={() => setMenuTarget(null)} />
+      )}
       <div className="sidebar-dock">
         <ThemePicker theme={theme} variant="dock" />
         <button type="button" className="dock-button" onClick={onToggleLanguage} title={s('languageToggleHint')} aria-label={s('languageToggleHint')}>
@@ -167,9 +196,10 @@ interface GroupProps {
   onNewChat: () => void
   onToggle: () => void
   onView: (view: View) => void
+  onOpenMenu: (chat: RemoteChat, point: { x: number; y: number }) => void
 }
 
-function ProjectGroup({ project, chats, creations, open, selected, selectedChat, lastActive, now, onToggle, onNewChat, onView }: GroupProps) {
+function ProjectGroup({ project, chats, creations, open, selected, selectedChat, lastActive, now, onToggle, onNewChat, onView, onOpenMenu }: GroupProps) {
   const waiting = chats.some(needsYou)
   const running = chats.some((chat) => chat.running) || creations.length > 0
   const canCreate = project.canUseWeb === true && project.canCreateChat !== false
@@ -200,26 +230,224 @@ function ProjectGroup({ project, chats, creations, open, selected, selectedChat,
               <span className="spinner small" role="img" aria-label={s('starting')} title={s('starting')} />
             </button>
           ))}
-          {chats.map((chat) => {
-            const active = lastActive[chat.id]
-            const expiry = expiryDate(active)
-            const title = chat.title || s('newChat')
-            const meta = [formatRelative(active, now), expiry ? t(`в облаке до ${formatDate(expiry)}`, `in the cloud until ${formatDate(expiry)}`) : null].filter(Boolean).join(' · ')
-            return (
-              <button type="button" key={chat.id} className={'chat-row' + (selectedChat === chat.id ? ' selected' : '')}
-                aria-current={selectedChat === chat.id ? 'page' : undefined} title={meta ? title + '\n' + meta : title}
-                onClick={() => onView({ kind: 'chat', id: chat.id })}>
-                <span className="chat-row-title">{title}</span>
-                {chat.chatSearch === true && <span className="tag">{s('searchBadge')}</span>}
-                {needsYou(chat) && <span className="dot attention" role="img" aria-label={s('actionRequired')} />}
-                {chat.running && <span className="spinner small" role="img" aria-label={s('running')} />}
-              </button>
-            )
-          })}
+          {chats.map((chat) => (
+            <ChatRow key={chat.id} chat={chat} selected={selectedChat === chat.id}
+              active={lastActive[chat.id]} now={now} onOpen={() => onView({ kind: 'chat', id: chat.id })}
+              onContextMenu={(point) => onOpenMenu(chat, point)} />
+          ))}
           {chats.length === 0 && creations.length === 0 && <div className="project-empty">{s('noChatsInProject')}</div>}
         </div>
       )}
     </div>
+  )
+}
+
+const longPressMs = 450
+const longPressMovePx = 10
+const mobileSheetQuery = '(max-width: 640px)'
+
+function ChatRow({ chat, selected, active, now, onOpen, onContextMenu }: {
+  chat: RemoteChat
+  selected: boolean
+  active: string | undefined
+  now: number
+  onOpen: () => void
+  onContextMenu: (point: { x: number; y: number }) => void
+}) {
+  const timer = useRef<number | null>(null)
+  const start = useRef<{ x: number; y: number } | null>(null)
+  const suppressClick = useRef(false)
+
+  const clearTimer = () => {
+    if (timer.current !== null) {
+      window.clearTimeout(timer.current)
+      timer.current = null
+    }
+  }
+  useEffect(() => clearTimer, [])
+
+  const onTouchStart = (event: TouchEvent<HTMLButtonElement>) => {
+    suppressClick.current = false
+    if (event.touches.length !== 1) {
+      clearTimer()
+      return
+    }
+    const touch = event.touches[0]
+    start.current = { x: touch.clientX, y: touch.clientY }
+    clearTimer()
+    timer.current = window.setTimeout(() => {
+      timer.current = null
+      suppressClick.current = true
+      onContextMenu({ x: touch.clientX, y: touch.clientY })
+    }, longPressMs)
+  }
+
+  const onTouchMove = (event: TouchEvent<HTMLButtonElement>) => {
+    if (timer.current === null || !start.current || event.touches.length !== 1) return
+    const touch = event.touches[0]
+    if (Math.hypot(touch.clientX - start.current.x, touch.clientY - start.current.y) > longPressMovePx) {
+      clearTimer()
+    }
+  }
+
+  const handleContextMenu = (event: MouseEvent<HTMLButtonElement>) => {
+    event.preventDefault()
+    clearTimer()
+    onContextMenu({ x: event.clientX, y: event.clientY })
+  }
+
+  const handleClick = () => {
+    if (suppressClick.current) {
+      suppressClick.current = false
+      return
+    }
+    onOpen()
+  }
+
+  const expiry = expiryDate(active)
+  const title = chat.title || s('newChat')
+  const meta = [formatRelative(active, now), expiry ? t(`в облаке до ${formatDate(expiry)}`, `in the cloud until ${formatDate(expiry)}`) : null].filter(Boolean).join(' · ')
+  return (
+    <button
+      type="button"
+      className={'chat-row' + (selected ? ' selected' : '')}
+      aria-current={selected ? 'page' : undefined}
+      title={meta ? title + '\n' + meta : title}
+      onClick={handleClick}
+      onContextMenu={handleContextMenu}
+      onTouchStart={onTouchStart}
+      onTouchMove={onTouchMove}
+      onTouchEnd={clearTimer}
+      onTouchCancel={clearTimer}
+    >
+      <span className="chat-row-title">{title}</span>
+      {chat.chatSearch === true && <span className="tag">{s('searchBadge')}</span>}
+      {chat.pinned === true && <Icon name="pin" size={12} className="chat-row-badge" label={s('pinnedInFavorites')} />}
+      {chat.keepActive === true && <Icon name="lock" size={12} className="chat-row-badge" label={s('protectedFromAutoArchive')} />}
+      {needsYou(chat) && <span className="dot attention" role="img" aria-label={s('actionRequired')} />}
+      {chat.running && <span className="spinner small" role="img" aria-label={s('running')} />}
+    </button>
+  )
+}
+
+function ChatContextMenu({ engine, device, chat, point, onClose }: {
+  engine: EngineLike
+  device: RemoteDevice
+  chat: RemoteChat
+  point: { x: number; y: number }
+  onClose: () => void
+}) {
+  const mobile = useMediaQuery(mobileSheetQuery)
+  const popover = useRef<HTMLDivElement>(null)
+  const supportsActions = typeof chat.keepActive === 'boolean' || typeof chat.pinned === 'boolean'
+  const blocked = engine.isBlocked(chatKey(device.id, chat.id))
+  const disabled = !supportsActions || blocked
+
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      if (popover.current?.contains(event.target as Node)) return
+      onClose()
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      onClose()
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      window.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [onClose])
+
+  const toggleKeepActive = () => {
+    if (disabled) return
+    const next = chat.keepActive !== true
+    void engine.perform((owner) => commands.setKeepActive({ owner, device: device.id, project: chat.project }, chat.id, next))
+    onClose()
+  }
+
+  const togglePin = () => {
+    if (disabled) return
+    const next = chat.pinned !== true
+    void engine.perform((owner) => commands.setPinned({ owner, device: device.id, project: chat.project }, chat.id, next))
+    onClose()
+  }
+
+  let desktopStyle: CSSProperties | undefined
+  if (!mobile) {
+    const margin = 12
+    const width = 268
+    const estimatedHeight = 148
+    const left = Math.max(margin, Math.min(point.x, window.innerWidth - width - margin))
+    const top = Math.max(margin, Math.min(point.y, window.innerHeight - estimatedHeight - margin))
+    desktopStyle = { position: 'fixed', left, top }
+  }
+
+  const title = chat.title || s('newChat')
+  const menu = (
+    <div
+      ref={popover}
+      className={mobile ? 'composer-popover composer-sheet' : 'composer-popover chat-context-popover'}
+      role="menu"
+      aria-label={s('chatActions')}
+      style={desktopStyle}
+    >
+      {mobile ? (
+        <div className="composer-sheet-head">
+          <span className="composer-sheet-title ellipsis">{title}</span>
+          <button type="button" className="icon-button small" onClick={onClose} aria-label={s('cancel')} title={s('cancel')}>
+            <Icon name="close" size={14} />
+          </button>
+        </div>
+      ) : (
+        <div className="composer-popover-head ellipsis">{title}</div>
+      )}
+      <div className="composer-popover-list">
+        <button
+          type="button"
+          role="menuitemcheckbox"
+          aria-checked={chat.keepActive === true}
+          className={'composer-menu-row' + (chat.keepActive === true ? ' selected' : '')}
+          disabled={disabled}
+          onClick={toggleKeepActive}
+        >
+          <Icon name="lock" size={14} className="composer-menu-row-icon" />
+          <span className="composer-menu-row-text">
+            <span className="composer-menu-row-title">{s('keepFromAutoArchive')}</span>
+            <span className="composer-menu-row-summary">{s('keepFromAutoArchiveSummary')}</span>
+          </span>
+          {chat.keepActive === true && <Icon name="check" size={14} className="composer-menu-row-check" />}
+        </button>
+        <button
+          type="button"
+          role="menuitemcheckbox"
+          aria-checked={chat.pinned === true}
+          className={'composer-menu-row' + (chat.pinned === true ? ' selected' : '')}
+          disabled={disabled}
+          onClick={togglePin}
+        >
+          <Icon name="pin" size={14} className="composer-menu-row-icon" />
+          <span className="composer-menu-row-text">
+            <span className="composer-menu-row-title">{chat.pinned === true ? s('unpinFromFavorites') : s('pinToFavorites')}</span>
+          </span>
+          {chat.pinned === true && <Icon name="check" size={14} className="composer-menu-row-check" />}
+        </button>
+      </div>
+      {!supportsActions && <div className="composer-note">{s('updateMacForChatActions')}</div>}
+    </div>
+  )
+
+  return createPortal(
+    mobile ? (
+      <>
+        <div className="composer-sheet-backdrop" onClick={onClose} aria-hidden="true" />
+        {menu}
+      </>
+    ) : menu,
+    document.body,
   )
 }
 

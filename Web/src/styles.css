@@ -402,12 +402,15 @@ button:disabled { cursor: default; }
 .chat-row {
   position: relative; display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding: 5px 10px 5px 16px;
   border: none; border-radius: 9px; background: transparent; color: var(--ink); text-align: left; line-height: 1.3;
-  transition: background-color 0.08s;
+  transition: background-color 0.08s; -webkit-touch-callout: none; user-select: none;
 }
 .chat-row:hover { background: var(--row-hover); }
 .chat-row.selected { background: var(--selection); }
 .chat-row.selected::before { content: ''; position: absolute; left: 4px; top: 50%; width: 3px; height: 16px; margin-top: -8px; border-radius: 2px; background: var(--accent); }
 .chat-row-title { flex: 1; min-width: 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; font-size: 13.5px; }
+.chat-row-badge { color: var(--muted-icon); flex: none; }
+.chat-context-popover { width: 268px; }
+.favorites-list { padding: 0 2px 6px; display: flex; flex-direction: column; gap: 1px; }
 .tag { flex: none; font-size: 11px; font-weight: 600; padding: 0 6px; border-radius: 999px; background: var(--accent-wash); color: var(--accent-deep); line-height: 18px; }
 
 .sidebar-dock {
@@ -443,7 +446,7 @@ button:disabled { cursor: default; }
 
 /* EmptyState */
 .empty-state { margin: auto; padding: 32px 24px; max-width: 540px; display: flex; flex-direction: column; align-items: center; text-align: center; gap: 12px; }
-.chat > .empty-state { flex: 1; justify-content: center; }
+.chat > .empty-state { flex: 1 1 0; min-height: 0; width: 100%; overflow-y: auto; justify-content: safe center; }
 .empty-icon { color: var(--muted-icon); }
 .empty-title { font-size: 20px; font-weight: 500; letter-spacing: -0.015em; line-height: 1.3; }
 .empty-text { color: var(--muted); max-width: 440px; }
@@ -917,7 +920,7 @@ button:disabled { cursor: default; }
 
 /* Narrow windows: sidebar drawer and visualViewport-pinned shell */
 .app.narrow {
-  position: fixed; top: 0; left: 0; right: 0;
+  position: fixed; top: var(--app-top, 0px); left: 0; right: 0;
   height: var(--app-height, 100dvh);
 }
 .app.narrow .sidebar {
@@ -949,7 +952,8 @@ button:disabled { cursor: default; }
   .column { gap: 18px; }
   .dock { padding: 6px calc(12px + env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom)) calc(12px + env(safe-area-inset-left)); gap: 8px; }
   .bubble { max-width: 90%; }
-  .empty-state { padding: 24px 16px; }
+  .empty-state { padding: 16px; gap: 8px; }
+  .empty-title { font-size: 18px; }
   .jump-button { right: calc(14px + env(safe-area-inset-right)); bottom: 10px; }
   .card { padding: 20px 18px 18px; }
 

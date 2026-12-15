@@ -232,6 +232,10 @@ public struct RemoteChat: Codable, Identifiable, Sendable, Equatable {
     public var webMessages: Int?
     /// An archive-search chat; its answers carry `switchboard-chat:<id>` links the web can restore.
     public var chatSearch: Bool?
+    /// True when pinned to favorites on the Mac; nil on older hosts.
+    public var pinned: Bool?
+    /// True when protected from hourly auto-archiving on the Mac; nil on older hosts.
+    public var keepActive: Bool?
     public static let activityLimit = 160
     public init(id: String, project: String, title: String, running: Bool, messages: [RemoteMessage], approvals: [RemoteApproval], turn: String? = nil) { self.id = id; self.project = project; self.title = title; self.running = running; self.messages = messages; self.approvals = approvals; self.turn = turn; supportsPhotos = true }
     public static var readOnlyNotice: String {
@@ -703,9 +707,14 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
     public static let queueEditPrefix = "queue-edit:"
     /// Prefix of a `queue` command's `text` that removes an existing desktop queued message (`queue-remove:<id>`).
     public static let queueRemovePrefix = "queue-remove:"
-    /// True when a `queue` or `interrupt` command's `text` is a queue-control directive rather than a new queued message.
+    /// Prefix of a `queue` command's `text` that sets a chat's auto-archive protection (`chat-keep-active:1` or `0`).
+    public static let chatKeepActivePrefix = "chat-keep-active:"
+    /// Prefix of a `queue` command's `text` that sets a chat's favorite pin (`chat-pin:1` or `0`).
+    public static let chatPinPrefix = "chat-pin:"
+    /// True when a `queue` or `interrupt` command's `text` is a control directive rather than a new queued message.
     public static func isQueueControlText(_ text: String) -> Bool {
         text.hasPrefix(queuePromotePrefix) || text.hasPrefix(queueEditPrefix) || text.hasPrefix(queueRemovePrefix)
+            || text.hasPrefix(chatKeepActivePrefix) || text.hasPrefix(chatPinPrefix)
     }
     public static let kinds = Set(["send", "stop", "allow", "deny", "create", "configure", "file", "restart"]).union(interactionKinds).union(webKinds)
     /// `restart` belongs to no chat: its chat column holds this prefix and the command ID, and its project is any project the
@@ -788,6 +797,14 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
     /// Removes an existing unclaimed queued message (`queuedID`) from the queue.
     public static func removeQueued(owner: String, device: String, project: String, chat: String, queuedID: String) -> Self {
         Self(owner: owner, device: device, project: project, chat: chat, kind: "queue", text: queueRemovePrefix + queuedID)
+    }
+    /// Sets whether the Mac protects `chat` from hourly auto-archiving (`Chat.keepActive`).
+    public static func setKeepActive(owner: String, device: String, project: String, chat: String, enabled: Bool) -> Self {
+        Self(owner: owner, device: device, project: project, chat: chat, kind: "queue", text: chatKeepActivePrefix + (enabled ? "1" : "0"))
+    }
+    /// Sets whether the Mac pins `chat` to favorites (`Chat.pinned`).
+    public static func setPinned(owner: String, device: String, project: String, chat: String, enabled: Bool) -> Self {
+        Self(owner: owner, device: device, project: project, chat: chat, kind: "queue", text: chatPinPrefix + (enabled ? "1" : "0"))
     }
     /// The cloud schema must have the interactions migration before this command can be queued.
     public var needsInteractionSchema: Bool {

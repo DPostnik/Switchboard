@@ -93,10 +93,19 @@ export const strings = {
   noWebSupport: ['Mac или облачная схема ещё не поддерживают чаты в браузере. Обнови Switchboard и миграцию Supabase.', 'The Mac or the cloud schema does not support browser chats yet. Update Switchboard and the Supabase migration.'],
 
   projects: ['Проекты', 'Projects'],
+  favorites: ['Избранное', 'Favorites'],
   noChatsInProject: ['Чатов в браузере пока нет', 'No browser chats yet'],
   actionRequired: ['Требуется действие', 'Action required'],
   toggleSidebar: ['Показать или скрыть боковую панель', 'Show or hide the sidebar'],
   macStatus: ['Состояние Mac', 'Mac status'],
+  chatActions: ['Действия с чатом', 'Chat actions'],
+  pinToFavorites: ['Закрепить в избранном', 'Pin to favorites'],
+  unpinFromFavorites: ['Открепить из избранного', 'Unpin from favorites'],
+  pinnedInFavorites: ['В избранном', 'In favorites'],
+  keepFromAutoArchive: ['Не архивировать автоматически', 'Keep from auto-archiving'],
+  keepFromAutoArchiveSummary: ['Чат не уйдёт в архив после простоя', 'Chat stays active even after inactivity'],
+  protectedFromAutoArchive: ['Защищён от автоархивации', 'Protected from auto-archiving'],
+  updateMacForChatActions: ['Обнови Switchboard на Mac, чтобы управлять закреплением чатов.', 'Update Switchboard on the Mac to manage chat pinning.'],
 
   // Chat
   emptyTitle: ['Чем займёмся?', 'What are we working on?'],
