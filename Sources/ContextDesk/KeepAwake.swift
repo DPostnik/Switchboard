@@ -5,9 +5,10 @@ import SwiftUI
 import IOKit.pwr_mgt
 import IOKit.ps
 
-/// One process-owned assertion, automatically paused on battery power and system sleep to avoid overnight drain.
+/// One process-owned assertion, paused on system sleep and optionally on battery power to avoid overnight drain.
 @MainActor final class KeepAwake: ObservableObject {
     @Published private(set) var enabled = false
+    @Published private(set) var allowOnBattery = false
     @Published private(set) var onBattery = false
     @Published private(set) var error: String?
     private(set) var assertionID: IOPMAssertionID?
@@ -15,6 +16,11 @@ import IOKit.ps
     private let isOnAC: () -> Bool
     private var sleeping = false
     private let observers = ObserverBox()
+
+    private struct Preference: Codable, Equatable {
+        var enabled: Bool
+        var allowOnBattery: Bool
+    }
 
     private final class ObserverBox: @unchecked Sendable {
         var powerSource: CFRunLoopSource?
@@ -36,7 +42,15 @@ import IOKit.ps
         self.onBattery = !isOnAC()
         do {
             if FileManager.default.fileExists(atPath: file.path) {
-                enabled = try JSONDecoder().decode(Bool.self, from: Data(contentsOf: file))
+                let data = try Data(contentsOf: file)
+                let decoder = JSONDecoder()
+                if let preference = try? decoder.decode(Preference.self, from: data) {
+                    enabled = preference.enabled
+                    allowOnBattery = preference.allowOnBattery
+                } else {
+                    enabled = try decoder.decode(Bool.self, from: data)
+                    allowOnBattery = false
+                }
             }
             try syncAssertion()
         } catch { self.error = Self.failure(error) }
@@ -44,17 +58,35 @@ import IOKit.ps
     }
 
     func setEnabled(_ value: Bool) {
+        update(enabled: value, allowOnBattery: allowOnBattery)
+    }
+
+    func setAllowOnBattery(_ value: Bool) {
+        update(enabled: enabled, allowOnBattery: value)
+    }
+
+    private func update(enabled newEnabled: Bool, allowOnBattery newAllowOnBattery: Bool) {
         do {
-            let previous = enabled
-            enabled = value
+            let previousEnabled = enabled
+            let previousAllowOnBattery = allowOnBattery
+            enabled = newEnabled
+            allowOnBattery = newAllowOnBattery
             onBattery = !isOnAC()
             // Apply before saving so failed activation never looks successful.
-            do { try syncAssertion() } catch { enabled = previous; throw error }
+            do {
+                try syncAssertion()
+            } catch {
+                enabled = previousEnabled
+                allowOnBattery = previousAllowOnBattery
+                throw error
+            }
             do {
                 try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try JSONEncoder().encode(value).write(to: file, options: .atomic)
+                try JSONEncoder().encode(Preference(enabled: enabled, allowOnBattery: allowOnBattery))
+                    .write(to: file, options: .atomic)
             } catch {
-                enabled = previous
+                enabled = previousEnabled
+                allowOnBattery = previousAllowOnBattery
                 try? syncAssertion()
                 throw error
             }
@@ -74,7 +106,7 @@ import IOKit.ps
     }
 
     private func syncAssertion() throws {
-        if enabled && !onBattery && !sleeping {
+        if enabled && (!onBattery || allowOnBattery) && !sleeping {
             try acquire()
         } else {
             try release()
@@ -149,12 +181,21 @@ struct KeepAwakeSettings: View {
     @ObservedObject var controller: KeepAwake
     var body: some View {
         VStack(alignment: .leading, spacing: .ui(6)) {
-            Toggle(L10n.text("Не давать Mac засыпать от питания", "Keep Mac awake on power"),
+            Toggle(L10n.text("Не давать Mac засыпать", "Keep Mac awake"),
                    isOn: Binding(get: { controller.enabled }, set: { controller.setEnabled($0) }))
                 .toggleStyle(.switch)
-            Text(L10n.text(
-                "Пока Switchboard открыт и подключена зарядка, Mac не уходит в сон от бездействия. На батарее и при закрытой крышке сон работает как обычно.",
-                "While Switchboard runs on external power, your Mac stays awake when idle. Battery power and closing the lid work as usual."))
+            if controller.enabled {
+                Toggle(L10n.text("Также при питании от батареи", "Also on battery power"),
+                       isOn: Binding(get: { controller.allowOnBattery }, set: { controller.setAllowOnBattery($0) }))
+                    .toggleStyle(.switch)
+            }
+            Text(controller.allowOnBattery
+                 ? L10n.text(
+                    "Пока Switchboard открыт, Mac не уходит в сон от бездействия, в том числе на батарее. Расход заряда может увеличиться. Закрытие крышки и ручной сон работают как обычно.",
+                    "While Switchboard runs, your Mac stays awake when idle, including on battery power. Battery drain may increase. Closing the lid and manual sleep work as usual.")
+                 : L10n.text(
+                    "Пока Switchboard открыт и подключена зарядка, Mac не уходит в сон от бездействия. На батарее и при закрытой крышке сон работает как обычно.",
+                    "While Switchboard runs on external power, your Mac stays awake when idle. Battery power and closing the lid work as usual."))
                 .font(.ui(.caption)).foregroundStyle(.secondary)
             if let error = controller.error {
                 HStack(spacing: .ui(8)) {
@@ -162,11 +203,13 @@ struct KeepAwakeSettings: View {
                     Button(L10n.text("Повторить", "Retry")) { controller.setEnabled(controller.enabled) }
                         .buttonStyle(DeskButtonStyle(compact: true))
                 }
-            } else if controller.enabled && controller.onBattery {
+            } else if controller.enabled && controller.onBattery && !controller.allowOnBattery {
                 Text(L10n.text("Сейчас приостановлено (работа от батареи).", "Paused right now (on battery)."))
                     .font(.ui(.caption)).foregroundStyle(.secondary)
             } else if controller.assertionID != nil {
-                Text(L10n.text("Защита от автоматического сна активна.", "Automatic sleep prevention is active."))
+                Text(controller.onBattery
+                     ? L10n.text("Защита от автоматического сна активна (от батареи).", "Automatic sleep prevention is active (on battery).")
+                     : L10n.text("Защита от автоматического сна активна.", "Automatic sleep prevention is active."))
                     .font(.ui(.caption)).foregroundStyle(DeskPalette.positive)
             }
         }

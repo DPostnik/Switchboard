@@ -92,3 +92,42 @@ import IOKit.pwr_mgt
     #expect(controller.onBattery && controller.assertionID == nil)
     #expect(IOPMAssertionCopyProperties(id) == nil)
 }
+
+@Test @MainActor func keepAwakeAllowOnBatteryTogglesLivePersistsAndLoadsLegacyFile() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let file = folder.appendingPathComponent("keep-awake.json")
+
+    // Legacy boolean file decodes with allowOnBattery = false.
+    try Data("true".utf8).write(to: file)
+    let controller = KeepAwake(file: file, observeSystem: false, isOnAC: { false })
+    defer { controller.stop() }
+    #expect(controller.enabled)
+    #expect(!controller.allowOnBattery)
+    #expect(controller.onBattery)
+    #expect(controller.assertionID == nil)
+
+    // Enabling on battery immediately acquires an assertion on the fly.
+    controller.setAllowOnBattery(true)
+    #expect(controller.error == nil)
+    #expect(controller.allowOnBattery)
+    let id = try #require(controller.assertionID)
+    #expect(IOPMAssertionCopyProperties(id) != nil)
+    controller.stop()
+
+    // Persisted preference restores both enabled and allowOnBattery on battery.
+    let restored = KeepAwake(file: file, observeSystem: false, isOnAC: { false })
+    defer { restored.stop() }
+    #expect(restored.enabled)
+    #expect(restored.allowOnBattery)
+    let restoredID = try #require(restored.assertionID)
+    #expect(IOPMAssertionCopyProperties(restoredID) != nil)
+
+    // Disabling allowOnBattery immediately releases the assertion while on battery.
+    restored.setAllowOnBattery(false)
+    #expect(restored.error == nil)
+    #expect(!restored.allowOnBattery)
+    #expect(restored.assertionID == nil)
+    #expect(IOPMAssertionCopyProperties(restoredID) == nil)
+}

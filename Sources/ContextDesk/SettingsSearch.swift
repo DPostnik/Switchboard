@@ -267,7 +267,7 @@ enum AppSettingsCatalog {
                 id: "general.sleep",
                 target: .init(tab: .general, anchor: "general.sleep"),
                 title: L10n.text("Сон Mac", "Mac sleep"),
-                subtitle: L10n.text("Не давать Mac засыпать от питания, пока работают агенты", "Keep Mac awake on power while agents run"),
+                subtitle: L10n.text("Не давать Mac засыпать, пока работают агенты (от сети и от батареи)", "Keep Mac awake while agents run (on power or battery)"),
                 location: general,
                 icon: "bolt.circle",
                 keywords: ["сон", "sleep", "awake", "засыпать", "питание", "power", "батарея", "battery", "keepawake"]
