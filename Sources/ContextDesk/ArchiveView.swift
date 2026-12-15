@@ -345,17 +345,13 @@ struct ArchiveView: View {
                 DeskSelect(
                     title: L10n.text("Модель для сводок", "Archive summary model"),
                     selection: Binding(
-                        get: { model.state.archiveSummariesUseCodex == true },
-                        set: { model.setArchiveSummaryCodex($0) }
+                        get: { model.state.resolvedArchiveSummaryModel },
+                        set: { model.setArchiveSummaryModel($0) }
                     ),
-                    options: [
-                        DeskSelectOption(value: false, title: L10n.text("Модель архивного чата", "Archived chat’s model")),
-                        DeskSelectOption(value: true, title: "GPT-6.2 Sol (Codex)")
-                    ],
+                    options: model.archiveSummaryModelOptions.map { DeskSelectOption(value: $0.choice, title: $0.title) },
                     fullWidth: true
                 )
-                Text(L10n.text("Выбор действует на следующие сводки. При выборе Codex фрагменты переписки будут отправлены в аккаунт Codex.",
-                               "Applies to upcoming summaries. Choosing Codex sends conversation excerpts to your Codex account."))
+                Text(archiveSummaryModelCaption)
                     .font(.ui(.caption))
                     .foregroundStyle(DeskPalette.muted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -364,6 +360,16 @@ struct ArchiveView: View {
         .padding(.ui(16))
         .frame(width: .ui(310))
         .deskPopoverSurface()
+    }
+
+    private var archiveSummaryModelCaption: String {
+        if let selected = model.state.resolvedArchiveSummaryModel {
+            let provider = model.agentName(selected.connection)
+            return L10n.text("Выбор действует на следующие сводки. Фрагменты переписки будут отправлены в аккаунт \(provider).",
+                             "Applies to upcoming summaries. Conversation excerpts will be sent to your \(provider) account.")
+        }
+        return L10n.text("Выбор действует на следующие сводки. При выборе конкретной модели фрагменты переписки будут отправлены в аккаунт выбранного провайдера.",
+                         "Applies to upcoming summaries. Choosing a specific model sends conversation excerpts to that provider’s account.")
     }
 
     private func projectChips(_ listing: Listing) -> some View {

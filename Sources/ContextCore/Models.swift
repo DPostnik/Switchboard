@@ -293,13 +293,32 @@ public extension Array where Element == QueuedMessage {
         return result
     }
 }
+/// Explicit model override for archive summaries.
+public struct ArchiveSummaryModelChoice: Codable, Hashable, Sendable {
+    public var connection: AgentConnectionID
+    public var model: String
+    public init(connection: AgentConnectionID, model: String) {
+        self.connection = connection
+        self.model = model
+    }
+}
+
 public struct SavedState: Codable, Sendable {
     public var identityVersion: Int? = 2
     /// `model` and `defaultRoute` belong to this connection, never another engine.
     public var defaultConnection: AgentConnectionID? = .originalCodex
     public var claudeModel: String?
-    /// Explicit archive-only opt-in. Absent keeps the archived chat's own agent and model.
+    /// Legacy boolean archive-only opt-in; migrated through `resolvedArchiveSummaryModel`.
     public var archiveSummariesUseCodex: Bool?
+    /// Explicit archive summary target agent and model. Absent keeps the archived chat's own agent and model.
+    public var archiveSummaryModel: ArchiveSummaryModelChoice?
+    public var resolvedArchiveSummaryModel: ArchiveSummaryModelChoice? {
+        if let archiveSummaryModel { return archiveSummaryModel }
+        if archiveSummariesUseCodex == true {
+            return ArchiveSummaryModelChoice(connection: .originalCodex, model: CodexModelDefaults.model)
+        }
+        return nil
+    }
     /// Absent means on: Switchboard checks hourly and archives chats inactive for more than 1 hour.
     public var autoArchiveInactiveChats: Bool?
     public var isAutoArchiveEnabled: Bool { autoArchiveInactiveChats != false }

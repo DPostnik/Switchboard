@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Expanded the Archive summary model picker (`ArchiveView`, `ArchiveSummaries`, `SavedState`, `AgentIdentity`, `ClaudeIntegration`) beyond the single Codex option so users can choose any available Codex or runnable Claude model (with automatic migration from the legacy Codex-only toggle and cross-agent `archiveSummaryV1` support in Claude).
+
 - Refined the macOS Chat Archive UI (`ArchiveView`, `AgentMark`): moved Auto-archive and Archive summary model controls into a top-bar Settings popover with an active status dot, consolidated summary queue actions into the header, aligned search (with a clear button), themed project filter chips, and hoverable surface chat cards with provider marks, search snippet bars, compact summary status pills, and hover project paths onto a unified 920 pt column, added an open-chat archive header with a Restore action, and refreshed the Conversation Summary sheet with structured activity cards.
 
 - Added an app-owned IMAP/SMTP mail connector (`switchboard_mail`, `MailRuntime/server.py`, `MailBroker`, Settings → Advanced → Mail) with Keychain-stored App Passwords and per-write Switchboard approval prompts for Gemini (Antigravity), Codex, and Claude chats with "Mail and connectors" enabled, plus approved project `.mcp.json` server support (`stdio` and `http`) in `ACPAdapter`.

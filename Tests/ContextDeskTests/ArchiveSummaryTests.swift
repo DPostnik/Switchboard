@@ -584,3 +584,50 @@ func chatTitleRunnerPreservesRouteAndIsolation(mode: String) async throws {
     #expect(await store.archiveSummaryWriteCount == writesBefore + 1)
     await model.shutdown()
 }
+
+@Test @MainActor func archiveSummaryModelOptionsIncludeCodexClaudeAndLegacyMigration() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = AppStore(file: root.appendingPathComponent("metadata.sqlite"))
+    let model = DeskModel(store: store, pluginDirectory: root.appendingPathComponent("plugins"), summaryHome: root.appendingPathComponent("codex"))
+
+    // Disconnected Codex still lists featured Codex models alongside Claude runnable models.
+    let initial = model.archiveSummaryModelOptions
+    #expect(initial.first?.choice == nil)
+    #expect(initial.contains { $0.choice == .init(connection: .originalCodex, model: CodexModelDefaults.model) })
+    #expect(initial.contains { $0.choice == .init(connection: .appClaude, model: "claude-opus-5-5") && $0.title == "Opus 5.5 (Claude)" })
+    #expect(initial.contains { $0.choice == .init(connection: .appClaude, model: "claude-fable-5-2") && $0.title == "Fable 5.2 (Claude)" })
+
+    // Discovered Codex models appear with featured models first.
+    model.agentStates[.originalCodex]?.models = [
+        AgentModelInfo(id: "gpt-5.4-mini", displayName: "GPT-5.4 Mini"),
+        AgentModelInfo(id: "gpt-6.2-sol", displayName: "GPT-6.2 Sol", isDefault: true)
+    ]
+    let withDiscovered = model.archiveSummaryModelOptions
+    #expect(withDiscovered.contains { $0.choice == .init(connection: .originalCodex, model: "gpt-5.4-mini") && $0.title == "GPT-5.4 Mini (Codex)" })
+    let solIndex = try #require(withDiscovered.firstIndex { $0.choice == .init(connection: .originalCodex, model: "gpt-6.2-sol") })
+    let miniIndex = try #require(withDiscovered.firstIndex { $0.choice == .init(connection: .originalCodex, model: "gpt-5.4-mini") })
+    #expect(solIndex < miniIndex)
+
+    // Legacy boolean opt-in migrates to Codex default; explicit Claude choice overrides and clears the legacy flag.
+    let chat = Chat(id: "c1", projectID: UUID(), title: "T", model: "gpt-6.2-sol")
+    model.state.archiveSummariesUseCodex = true
+    #expect(model.state.resolvedArchiveSummaryModel == .init(connection: .originalCodex, model: CodexModelDefaults.model))
+    #expect(model.summaryConnection(for: chat) == .originalCodex)
+
+    let claudeChoice = ArchiveSummaryModelChoice(connection: .appClaude, model: "claude-fable-5-2")
+    model.setArchiveSummaryModel(claudeChoice)
+    #expect(model.state.archiveSummariesUseCodex == nil)
+    #expect(model.state.resolvedArchiveSummaryModel == claudeChoice)
+    #expect(model.summaryConnection(for: chat) == .appClaude)
+
+    // Custom saved choice not in any catalog stays visible verbatim.
+    let custom = ArchiveSummaryModelChoice(connection: .appClaude, model: "claude-custom-preview")
+    model.setArchiveSummaryModel(custom)
+    #expect(model.archiveSummaryModelOptions.contains { $0.choice == custom && $0.title == "claude-custom-preview (Claude)" })
+
+    model.setArchiveSummaryModel(nil)
+    #expect(model.state.resolvedArchiveSummaryModel == nil)
+    #expect(model.summaryConnection(for: chat) == chat.nativeSession?.connection)
+    await model.shutdown()
+}

@@ -1796,7 +1796,7 @@ public actor ClaudeIntegration: AgentIntegration {
             guard try await account().value().authenticated, request.model.context == context else { return .rejected(.staleContext) }
             if let source = request.source {
                 _ = try peek(source.nativeID)
-            } else if request.recipe != .planReviewV1 { return .rejected(.wrongConnection) }
+            } else if request.recipe != .planReviewV1 && request.recipe != .archiveSummaryV1 { return .rejected(.wrongConnection) }
         } catch { return failed(error) }
         let runner = ClaudeGenerationRunner()
         generations[request.id] = runner

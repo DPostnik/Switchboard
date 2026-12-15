@@ -25,18 +25,73 @@ extension DeskModel {
         return source.connected && source.authenticated && target.connected && target.authenticated
     }
 
+    struct ArchiveSummaryModelOption: Equatable {
+        let choice: ArchiveSummaryModelChoice?
+        let title: String
+    }
+
+    var archiveSummaryModelOptions: [ArchiveSummaryModelOption] {
+        var options: [ArchiveSummaryModelOption] = [
+            .init(choice: nil, title: L10n.text("Модель архивного чата", "Archived chat’s model"))
+        ]
+        var seen = Set<ArchiveSummaryModelChoice>()
+        func append(_ connection: AgentConnectionID, model id: String, label: String, provider: String) {
+            let choice = ArchiveSummaryModelChoice(connection: connection, model: id)
+            guard seen.insert(choice).inserted else { return }
+            options.append(.init(choice: choice, title: "\(label) (\(provider))"))
+        }
+        for profile in [AgentIntegrationFactory.codexProfile, AgentIntegrationFactory.claudeProfile] {
+            let connection = profile.connection
+            if let catalog = modelCatalog(connection) {
+                for entry in catalog.runnable {
+                    append(connection, model: entry.id, label: entry.name, provider: profile.name)
+                }
+            } else {
+                let discovered = agentState(connection).models
+                if !discovered.isEmpty {
+                    for id in profile.featuredComposerModels {
+                        if let info = discovered.first(where: { $0.id == id }) {
+                            append(connection, model: info.id,
+                                   label: profile.composerModelTitles[info.id] ?? info.displayName,
+                                   provider: profile.name)
+                        }
+                    }
+                    for info in discovered where !profile.featuredComposerModels.contains(info.id) {
+                        append(connection, model: info.id,
+                               label: profile.composerModelTitles[info.id] ?? info.displayName,
+                               provider: profile.name)
+                    }
+                } else if connection == AgentIntegrationFactory.codexProfile.connection {
+                    append(connection, model: CodexModelDefaults.model, label: "GPT-6.2 Sol", provider: profile.name)
+                    for id in profile.featuredComposerModels where id != CodexModelDefaults.model {
+                        append(connection, model: id, label: profile.composerModelTitles[id] ?? id, provider: profile.name)
+                    }
+                }
+            }
+        }
+        if let saved = state.resolvedArchiveSummaryModel, !seen.contains(saved) {
+            append(saved.connection, model: saved.model, label: saved.model, provider: agentName(saved.connection))
+        }
+        return options
+    }
+
     func summaryConnection(for chat: Chat) -> AgentConnectionID? {
-        state.archiveSummariesUseCodex == true ? AgentIntegrationFactory.codexProfile.connection : chat.nativeSession?.connection
+        state.resolvedArchiveSummaryModel?.connection ?? chat.nativeSession?.connection
     }
 
     func generationRunner(for id: String) -> AgentGenerationRunner? {
         chat(id).flatMap { summaryConnection(for: $0) }.flatMap { generationRunner(connection: $0) }
     }
 
-    func setArchiveSummaryCodex(_ enabled: Bool) {
-        state.archiveSummariesUseCodex = enabled
+    func setArchiveSummaryModel(_ choice: ArchiveSummaryModelChoice?) {
+        state.archiveSummaryModel = choice
+        state.archiveSummariesUseCodex = nil
         persist()
         startSummaryQueue()
+    }
+
+    func setArchiveSummaryCodex(_ enabled: Bool) {
+        setArchiveSummaryModel(enabled ? .init(connection: AgentIntegrationFactory.codexProfile.connection, model: CodexModelDefaults.model) : nil)
     }
 
     func generationEnvironment(for id: String, workspace: String, recipe: String? = nil) -> AgentGenerationEnvironment {
@@ -184,7 +239,7 @@ extension DeskModel {
 
     private var canRunAdditionalSummary: Bool {
         let codex = AgentIntegrationFactory.codexProfile.connection
-        return state.archiveSummariesUseCodex == true && activeArchiveSummaries[.primary]?.connection == codex
+        return state.resolvedArchiveSummaryModel?.connection == codex && activeArchiveSummaries[.primary]?.connection == codex
             && !hasWorkOutsideArchiveSummaries && pending.isEmpty
             && backgroundWorkChatIDs.isEmpty && !anyAgentConnecting && !hasDeliverableQueue
             && (summaryParallelCapacity?() ?? (!isBootstrapping && Self.archiveSummaryHostHasCapacity()))
@@ -242,10 +297,10 @@ extension DeskModel {
                                      runner: AgentGenerationRunner) async {
         var record = queued
         do {
-            let useCodex = state.archiveSummariesUseCodex == true
-            let model = useCodex ? CodexModelDefaults.model : generationModel(for: chat)
-            let route = useCodex ? RequestRoute.direct : chat.route ?? .direct
-            // The original adapter reads history. Codex receives a bounded excerpt in an isolated turn.
+            let override = state.resolvedArchiveSummaryModel
+            let model = override?.model ?? generationModel(for: chat)
+            let route = override != nil ? RequestRoute.direct : chat.route ?? .direct
+            // The original adapter reads history. Another agent receives a bounded excerpt in an isolated turn.
             let sourceSession = try sessionForChat(chat.id)
             let generationSource = sourceSession.connection == connection ? sourceSession : nil
             let environment = generationEnvironment(connection: connection, workspace: ".summary-workspace", recipe: "archive-summary")
@@ -296,7 +351,7 @@ extension DeskModel {
             }
             record.status = .ready; record.updatedAt = Date()
             try await saveSummaryProgress(record)
-            if useCodex { AppLog.lifecycle.info("Archive summary completed using Codex") }
+            if let override { AppLog.lifecycle.info("Archive summary completed using \(override.connection.agent.rawValue, privacy: .public) (\(override.model, privacy: .public))") }
             // The summary no longer needs the tool bodies of the Claude session file.
             await reduceArchivedActivity(record.threadID)
         } catch {

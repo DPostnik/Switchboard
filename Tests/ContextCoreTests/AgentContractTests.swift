@@ -122,4 +122,18 @@ private func request(_ context: AgentContext, session: AgentSessionReference? = 
     #expect(adapter.validate(generation(source: current.connection, input: String(repeating: "я", count: 65_537))) == .invalidInput)
     #expect(descriptor(current).validate(generation(source: current.connection)) == .unsupported(.isolatedGeneration))
     #expect(adapter.validate(generation(source: current.connection, input: String(repeating: "x", count: 131_072))) == nil)
+
+    // Cross-agent archive summaries (source == nil) are allowed on Codex and Claude, never on non-summary recipes.
+    let claude = context(.claudeCode)
+    let claudeAdapter = AgentDescriptor(context: claude, identityMode: .appOwnedHome,
+        capabilities: [.isolatedGeneration], permissions: .codexProjectPolicy, routes: [.direct])
+    let crossCodex = AgentGenerationRequest(source: nil, recipe: .archiveSummaryV1, historicalInput: "[]",
+        model: AgentModelSelection(context: current, model: "gpt-6.2-sol"), route: .direct, language: "ru")
+    let crossClaude = AgentGenerationRequest(source: nil, recipe: .archiveSummaryV1, historicalInput: "[]",
+        model: AgentModelSelection(context: claude, model: "claude-opus-5-5"), route: .direct, language: "ru")
+    let crossTitle = AgentGenerationRequest(source: nil, recipe: .chatTitleV1, historicalInput: "hello",
+        model: AgentModelSelection(context: claude, model: "claude-opus-5-5"), route: .direct, language: "ru")
+    #expect(adapter.validate(crossCodex) == nil)
+    #expect(claudeAdapter.validate(crossClaude) == nil)
+    #expect(claudeAdapter.validate(crossTitle) == .wrongConnection)
 }
