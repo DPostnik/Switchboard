@@ -17,7 +17,7 @@ export function isCoarsePointer(): boolean {
   return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
 }
 
-/** Tracks `window.visualViewport` height and top offset on mobile browsers so iOS Safari never clips the shell when the keyboard opens. */
+/** Tracks `window.visualViewport` height and top offset on mobile browsers so the fixed shell always matches the visible area above the keyboard. */
 export function useVisualViewportHeight(active: boolean): void {
   useEffect(() => {
     const root = document.documentElement
@@ -27,21 +27,43 @@ export function useVisualViewportHeight(active: boolean): void {
       root.style.removeProperty('--app-top')
       return
     }
-    const update = () => {
-      if (viewport.offsetTop > 0 || window.scrollY > 0) {
-        window.scrollTo(0, 0)
-      }
+    let raf = 0
+    const timers: number[] = []
+    const sync = () => {
       root.style.setProperty('--app-height', `${Math.round(viewport.height)}px`)
       root.style.setProperty('--app-top', `${Math.max(0, Math.round(viewport.offsetTop))}px`)
     }
-    update()
-    viewport.addEventListener('resize', update)
-    viewport.addEventListener('scroll', update)
-    window.addEventListener('scroll', update, { passive: true })
+    const schedule = () => {
+      sync()
+      if (raf) window.cancelAnimationFrame(raf)
+      raf = window.requestAnimationFrame(() => {
+        raf = 0
+        sync()
+      })
+    }
+    const onFocusChange = () => {
+      schedule()
+      for (const delay of [150, 350]) {
+        const id = window.setTimeout(sync, delay)
+        timers.push(id)
+      }
+    }
+    sync()
+    viewport.addEventListener('resize', schedule)
+    viewport.addEventListener('scroll', schedule)
+    window.addEventListener('resize', schedule)
+    window.addEventListener('scroll', schedule, { passive: true })
+    window.addEventListener('focusin', onFocusChange)
+    window.addEventListener('focusout', onFocusChange)
     return () => {
-      viewport.removeEventListener('resize', update)
-      viewport.removeEventListener('scroll', update)
-      window.removeEventListener('scroll', update)
+      if (raf) window.cancelAnimationFrame(raf)
+      for (const id of timers) window.clearTimeout(id)
+      viewport.removeEventListener('resize', schedule)
+      viewport.removeEventListener('scroll', schedule)
+      window.removeEventListener('resize', schedule)
+      window.removeEventListener('scroll', schedule)
+      window.removeEventListener('focusin', onFocusChange)
+      window.removeEventListener('focusout', onFocusChange)
       root.style.removeProperty('--app-height')
       root.style.removeProperty('--app-top')
     }

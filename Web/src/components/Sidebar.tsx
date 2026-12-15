@@ -69,6 +69,8 @@ export function Sidebar({ engine, state, device, selectedProject, onSelectProjec
   const menuChat = menuTarget && device ? device.snapshot.chats.find((chat) => chat.id === menuTarget.chatID && chat.web === true) : undefined
 
   const openChatMenu = (chat: RemoteChat, point: { x: number; y: number }) => {
+    const active = document.activeElement
+    if (active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) active.blur()
     setMenuTarget({ chatID: chat.id, x: point.x, y: point.y })
   }
 
@@ -396,8 +398,8 @@ function ChatContextMenu({ engine, device, chat, point, onClose }: {
       style={desktopStyle}
     >
       {mobile ? (
-        <div className="composer-sheet-head">
-          <span className="composer-sheet-title ellipsis">{title}</span>
+        <div className="sheet-header">
+          <span className="sheet-title ellipsis">{title}</span>
           <button type="button" className="icon-button small" onClick={onClose} aria-label={s('cancel')} title={s('cancel')}>
             <Icon name="close" size={14} />
           </button>
@@ -443,7 +445,7 @@ function ChatContextMenu({ engine, device, chat, point, onClose }: {
   return createPortal(
     mobile ? (
       <>
-        <div className="composer-sheet-backdrop" onClick={onClose} aria-hidden="true" />
+        <div className="sheet-backdrop" onClick={onClose} aria-hidden="true" />
         {menu}
       </>
     ) : menu,
