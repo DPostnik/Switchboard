@@ -4,6 +4,13 @@ import { agentTitle } from '../protocol/snapshot'
 import type { RemoteModelOption, RemoteRoleOption } from '../protocol/types'
 import { Icon, type IconName } from './Icon'
 import { ProviderIcon, providerOf, type ProviderKind } from './ProviderIcon'
+import { isCoarsePointer } from './useMediaQuery'
+
+function blurActiveInputOnTouch() {
+  if (!isCoarsePointer()) return
+  const active = document.activeElement
+  if (active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) active.blur()
+}
 
 function usePopoverDismiss(open: boolean, root: React.RefObject<HTMLDivElement | null>, trigger: React.RefObject<HTMLButtonElement | null>, close: () => void) {
   useEffect(() => {
@@ -70,7 +77,10 @@ export function RoleMenu({
         type="button"
         className={'chip chip-button composer-menu-trigger' + (isOperator ? ' is-elevated' : '') + (open ? ' open' : '')}
         disabled={disabled}
-        onClick={() => setOpen((shown) => !shown)}
+        onClick={() => {
+          blurActiveInputOnTouch()
+          setOpen((shown) => !shown)
+        }}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuID : undefined}
@@ -225,7 +235,10 @@ export function ModelMenu({
         type="button"
         className={'chip chip-button composer-menu-trigger composer-model-trigger' + (open ? ' open' : '')}
         disabled={disabled || models.length === 0}
-        onClick={() => setOpen((shown) => !shown)}
+        onClick={() => {
+          blurActiveInputOnTouch()
+          setOpen((shown) => !shown)
+        }}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuID : undefined}
@@ -363,7 +376,10 @@ export function ChoiceMenu({
         type="button"
         className={triggerClassName + (open ? ' open' : '')}
         disabled={disabled || options.length === 0}
-        onClick={() => setOpen((shown) => !shown)}
+        onClick={() => {
+          blurActiveInputOnTouch()
+          setOpen((shown) => !shown)
+        }}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuID : undefined}

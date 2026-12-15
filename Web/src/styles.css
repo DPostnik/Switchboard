@@ -172,7 +172,7 @@
 }
 
 * { box-sizing: border-box; }
-html, body, #root { height: 100%; height: var(--app-height, 100dvh); margin: 0; }
+html, body, #root { height: 100%; height: 100dvh; margin: 0; overflow: hidden; }
 html { scrollbar-color: color-mix(in srgb, var(--muted-icon) 45%, transparent) transparent; }
 body {
   background: var(--canvas); color: var(--ink); font: var(--fs-ui)/1.45 var(--font);
@@ -892,7 +892,11 @@ button:disabled { cursor: default; }
 .round-button.stop-button { background: var(--problem); color: #ffffff; }
 .round-button.stop-button:hover:not(:disabled) { background: color-mix(in srgb, var(--problem) 85%, black); }
 
-/* Narrow windows: sidebar drawer */
+/* Narrow windows: sidebar drawer and visualViewport-pinned shell */
+.app.narrow {
+  position: fixed; top: var(--app-offset-top, 0px); left: 0; right: 0;
+  height: var(--app-height, 100dvh);
+}
 .app.narrow .sidebar {
   position: absolute; inset: 0 auto 0 0; z-index: 20; width: min(320px, 86vw); box-shadow: 0 12px 32px var(--shadow);
   transform: translateX(-102%); transition: transform 0.2s ease-out; visibility: hidden;
@@ -926,7 +930,20 @@ button:disabled { cursor: default; }
   .composer-bar .composer-menu { position: static; flex: none; }
   .composer-bar .composer-popover-model,
   .composer-bar .composer-popover-role,
-  .composer-bar .composer-popover-choice { left: 0; right: 0; width: auto; max-width: none; }
+  .composer-bar .composer-popover-choice {
+    position: fixed;
+    left: max(12px, env(safe-area-inset-left));
+    right: max(12px, env(safe-area-inset-right));
+    top: auto;
+    bottom: calc(12px + env(safe-area-inset-bottom));
+    z-index: 70;
+    width: auto;
+    max-width: none;
+    max-height: min(68dvh, 480px);
+    overflow-y: auto;
+    border-radius: 16px;
+    padding: 10px;
+  }
   .effort-option { min-height: 34px; font-size: 13px; }
   .chip-label-desktop { display: none; }
   .attach-button { width: 34px; height: 34px; }
