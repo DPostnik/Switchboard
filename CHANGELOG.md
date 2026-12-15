@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Fixed read-only scheduled run records (`DeskModel.remoteSnapshot`, `configure`) so they do not publish remote chat settings or accept remote `configure` commands after enabling `.remoteChatSettings` for Claude, and updated `AgentRegistryTests` for the new `.remoteChatSettings` trait on Antigravity and Claude.
+
 - Fixed Web client sidebar open and close animations (`Web/src/styles.css`, `Workspace.tsx`): delayed `visibility: hidden` until after the slide transition in narrow drawer mode while keeping `.scrim` mounted to fade in and out smoothly, and animated wide-mode sidebar collapse/expand via `margin-left` instead of `display: none`.
 
 - Changed Web client routing (`Web/src/components/routing.ts`, `Workspace`) to keep browser history at most one level deep (`root -> current view`), replacing the current history entry when switching between chats, New Chat, and Search and seeding a root entry on direct deep-link loads so a single mobile back swipe always returns straight to the main menu.

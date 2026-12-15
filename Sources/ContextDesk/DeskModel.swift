@@ -3371,7 +3371,7 @@ private struct ChatRunState: Equatable {
             }
             if chat.isScheduledRecord { remote.readOnly = true; remote.supportsPhotos = false }
             remote.agent = profile(chat.nativeSession?.connection)?.remoteAgent
-            if let project = selected.first(where: { $0.id == chat.projectID }), traits(chat.nativeSession?.connection).contains(.remoteChatSettings) {
+            if !chat.isScheduledRecord, let project = selected.first(where: { $0.id == chat.projectID }), traits(chat.nativeSession?.connection).contains(.remoteChatSettings) {
                 remote.settings = remoteSettings(chat, project: project)
             }
             publishRemoteWork(chat, into: &remote)
@@ -3659,7 +3659,7 @@ private struct ChatRunState: Equatable {
         switch command.kind {
         case "configure":
             let conn = chat.nativeSession?.connection
-            guard traits(conn).contains(.remoteChatSettings), let change = command.settings else { throw RemoteFailure.invalidCommand }
+            guard !chat.isScheduledRecord, traits(conn).contains(.remoteChatSettings), let change = command.settings else { throw RemoteFailure.invalidCommand }
             let current = remoteSettings(chat, project: project)
             guard current.canEdit, let expected = change.expected, expected.matches(current: current.options),
                   change.expectedProjectAccess == current.projectAccess else { throw RemoteFailure.invalidCommand }

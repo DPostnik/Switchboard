@@ -250,14 +250,14 @@ private let thirdProfile = AgentProfile(
     #expect(model.agentIDs == [.originalCodex, .appClaude, antigravity, gemini])
     #expect(model.agentIDs == AgentIntegrationFactory.profiles.map(\.connection))
     #expect(model.agentName(.originalCodex) == "Codex" && model.agentName(.appClaude) == "Claude" && model.agentName(gemini) == "Gemini")
-    #expect(model.agentName(antigravity) == "Antigravity" && model.traits(antigravity) == [.sharedEngine, .sessionModels, .chatDirectory, .adapterHistory])
+    #expect(model.agentName(antigravity) == "Antigravity" && model.traits(antigravity) == [.sharedEngine, .sessionModels, .remoteChatSettings, .chatDirectory, .adapterHistory])
     #expect(model.traits(gemini) == [.sharedEngine, .sessionModels, .adapterHistory] && model.profile(gemini)?.productName == "Gemini CLI")
     #expect(model.profile(gemini)?.systemImage != nil && model.profile(gemini)?.remoteAgent == nil && model.profile(gemini)?.restartRequester == nil)
     #expect(model.connection(for: .codex) == .originalCodex && model.connection(for: .claude) == .appClaude)
     #expect(model.connection(for: JobEngine(rawValue: "unknown")) == nil)
     // Only the factory's traits tell agents apart.
     #expect(model.traits(.originalCodex).isSuperset(of: [.connectsAtLaunch, .sharedEngine, .optimizerPlugins, .remoteChatSettings]))
-    #expect(model.traits(.appClaude).isSuperset(of: [.catalogModels, .chatDirectory, .chatSearchHost, .adapterHistory]))
+    #expect(model.traits(.appClaude).isSuperset(of: [.catalogModels, .remoteChatSettings, .chatDirectory, .chatSearchHost, .adapterHistory]))
     // Codex gets the chat tools too, but chat search stays on Claude.
     #expect(model.traits(.originalCodex).contains(.chatDirectory) && !model.traits(.originalCodex).contains(.chatSearchHost))
     #expect(model.traits(.appClaude).isDisjoint(with: [.connectsAtLaunch, .sharedEngine, .optimizerPlugins]))
