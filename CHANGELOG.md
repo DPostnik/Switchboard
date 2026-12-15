@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Changed Web client routing (`Web/src/components/routing.ts`, `Workspace`) to keep browser history at most one level deep (`root -> current view`), replacing the current history entry when switching between chats, New Chat, and Search and seeding a root entry on direct deep-link loads so a single mobile back swipe always returns straight to the main menu.
+
 - Added reasoning effort selection (`RemoteModelOption`, `RemoteChatOptions`, `DeskModel`, `supabase/migrations/202612150001_remote_effort.sql`), queued-message "Interrupt and send", inline editing and removal (`RemoteCommand.interruptQueued/editQueued/removeQueued`, `QueueList`, `MobileQueueList`), combined single-message batch draining for queued messages (`DeskModel.drainQueue`), and a mobile-browser UX pass for the Web client (auto-opening the chat drawer on empty state, `visualViewport` keyboard height tracking, disabling textarea auto-focus on touch devices, full-width composer popovers, single-row scrollable composer chips, and landscape `safe-area` insets).
 
 - Added an "Also on battery power" toggle under Settings → General → Window & Mac (`KeepAwake`, `SettingsSearch`) so users can enable or disable idle sleep prevention on battery on the fly while preserving legacy `keep-awake.json` preferences.

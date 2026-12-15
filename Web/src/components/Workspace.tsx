@@ -8,6 +8,7 @@ import type { EngineLike } from './engineLike'
 import { EmptyState } from './EmptyState'
 import { Icon } from './Icon'
 import { NewChatForm } from './NewChatForm'
+import { ensureRootHistoryEntry, navigateToView, parseHash, type View } from './routing'
 import { SearchForm } from './SearchForm'
 import { Sidebar } from './Sidebar'
 import { store, stored } from './storage'
@@ -18,30 +19,7 @@ import { useMediaQuery, useVisualViewportHeight } from './useMediaQuery'
 import { useNow } from './useNow'
 import { useReachability } from './useReachability'
 
-export type View = { kind: 'none' } | { kind: 'chat'; id: string } | { kind: 'new' } | { kind: 'search' }
-
-function parseHash(hash: string): View {
-  if (hash === '#/new') return { kind: 'new' }
-  if (hash === '#/search') return { kind: 'search' }
-  if (hash.startsWith('#/chat/')) {
-    try {
-      const id = decodeURIComponent(hash.slice('#/chat/'.length))
-      if (id) return { kind: 'chat', id }
-    } catch {
-      // Malformed link: show nothing selected.
-    }
-  }
-  return { kind: 'none' }
-}
-
-function hashOf(view: View): string {
-  switch (view.kind) {
-    case 'chat': return '#/chat/' + encodeURIComponent(view.id)
-    case 'new': return '#/new'
-    case 'search': return '#/search'
-    default: return ''
-  }
-}
+export type { View }
 
 interface Props {
   client: SupabaseClient
@@ -100,19 +78,26 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
 
   const [view, setViewState] = useState<View>(() => parseHash(location.hash))
   useEffect(() => {
-    const changed = () => setViewState(parseHash(location.hash))
+    ensureRootHistoryEntry(history, location)
+    const changed = () => {
+      const next = parseHash(location.hash)
+      setViewState(next)
+      if (next.kind !== 'none') setDrawerOpen(false)
+    }
+    window.addEventListener('popstate', changed)
     window.addEventListener('hashchange', changed)
-    return () => window.removeEventListener('hashchange', changed)
+    return () => {
+      window.removeEventListener('popstate', changed)
+      window.removeEventListener('hashchange', changed)
+    }
   }, [])
   useEffect(() => {
     if (narrow && view.kind === 'none' && state.synced && state.devices.length > 0) setDrawerOpen(true)
   }, [narrow, view.kind, state.synced, state.devices.length])
   const setView = useCallback((next: View) => {
-    const hash = hashOf(next)
-    if (hash) location.hash = hash
-    else history.replaceState(null, '', location.pathname + location.search)
+    navigateToView(next, history, location)
     setViewState(next)
-    setDrawerOpen(false)
+    if (next.kind !== 'none') setDrawerOpen(false)
   }, [])
 
   // Escape closes the drawer; it is the only overlay of the workspace. Focus moves into it when it opens.
