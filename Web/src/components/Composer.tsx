@@ -10,6 +10,7 @@ import { ModelMenu, RoleMenu, effortLabel } from './ComposerMenus'
 import type { EngineLike } from './engineLike'
 import { commandStatusText, statusTone } from './format'
 import { Icon } from './Icon'
+import { shouldSubmitOnEnter } from './keys'
 import { ProviderIcon, providerOf } from './ProviderIcon'
 import { latestOwnCommand } from './selectors'
 import { useAttachments } from './useAttachments'
@@ -109,7 +110,7 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
   const stop = () => void engine.perform(() => commands.stop(base, chat.id, chat.turn))
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.altKey) return
+    if (!shouldSubmitOnEnter(event)) return
     event.preventDefault()
     if (primary) void submit(primary)
   }
@@ -155,6 +156,7 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
           className="composer-input"
           value={draft}
           rows={1}
+          enterKeyHint="enter"
           placeholder={chat.running && primary ? s('queuePlaceholder') : s('messagePlaceholder')}
           onPaste={attachments.onPaste}
           onChange={(event) => setDraft(event.target.value)}

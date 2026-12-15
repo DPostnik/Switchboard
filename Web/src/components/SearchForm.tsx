@@ -59,7 +59,7 @@ export function SearchForm({ engine, state, device, initialProject, onOpen, onCa
         {tooLong && <div className="composer-note bad" role="alert">{s('searchTooLong')}</div>}
         {key && <DeliveryNotice engine={engine} state={state} keyValue={key} />}
         <div className="composer">
-          <textarea ref={field} className="composer-input" rows={1} value={text} placeholder={s('searchPlaceholder')} aria-label={s('searchRequest')}
+          <textarea ref={field} className="composer-input" rows={1} enterKeyHint="enter" value={text} placeholder={s('searchPlaceholder')} aria-label={s('searchRequest')}
             onChange={(event) => setText(event.target.value)} onKeyDown={submitOnEnter} autoFocus={!isCoarsePointer()} />
           <div className="composer-bar">
             <ChoiceMenu

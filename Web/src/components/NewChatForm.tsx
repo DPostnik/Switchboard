@@ -127,6 +127,7 @@ export function NewChatForm({ engine, state, device, projects, project, onOpen, 
             ref={field}
             className="composer-input"
             rows={1}
+            enterKeyHint="enter"
             value={text}
             placeholder={s('firstMessagePlaceholder')}
             aria-label={s('firstMessage')}

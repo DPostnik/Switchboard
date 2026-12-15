@@ -9,6 +9,7 @@ import type { EngineState } from '../sync/engine'
 import type { EngineLike } from './engineLike'
 import { commandStatusText, statusTone } from './format'
 import { Icon } from './Icon'
+import { shouldSubmitOnEnter } from './keys'
 import { approvalCommand, unlistedQueueCommands } from './selectors'
 
 /** Everything under a chat's transcript, in the composer's column: delivery notice, the request waiting for an answer
@@ -174,7 +175,7 @@ function QuestionCard({ engine, state, device, chat, interaction, position, tota
               <input type="radio" name={interaction.id + ':' + question.id} checked={typing.has(question.id)}
                 onChange={() => setTyping((value) => new Set(value).add(question.id))} />
             )}
-            <textarea rows={1} className="field-input" placeholder={question.options.length ? s('otherAnswer') : s('answer')} value={other[question.id] ?? ''}
+            <textarea rows={1} enterKeyHint="enter" className="field-input" placeholder={question.options.length ? s('otherAnswer') : s('answer')} value={other[question.id] ?? ''}
               aria-label={question.options.length ? s('otherAnswer') : s('answer')}
               onFocus={() => question.options.length && setTyping((value) => new Set(value).add(question.id))}
               onChange={(event) => setOther((value) => ({ ...value, [question.id]: event.target.value }))} />
@@ -264,13 +265,14 @@ function QueueList({ engine, state, device, chat }: { engine: EngineLike; state:
                   <textarea
                     className="field-input queue-edit-input"
                     rows={2}
+                    enterKeyHint="enter"
                     value={draft}
                     onChange={(event) => setDraft(event.target.value)}
                     onKeyDown={(event) => {
                       if (event.key === 'Escape') {
                         event.preventDefault()
                         setEditingID(null)
-                      } else if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                      } else if (shouldSubmitOnEnter(event)) {
                         event.preventDefault()
                         saveEdit(row.queuedID!, row.text)
                       }
