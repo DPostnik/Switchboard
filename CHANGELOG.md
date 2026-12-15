@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Added initial installable PWA support to the Web client (`Web/public/manifest.webmanifest`, `sw.js`, `apple-touch-icon.png`, `icon-192.png`, `icon-512.png`, `Web/index.html`, `Web/src/pwa.ts`, `Web/vercel.json`) so it can be installed to the iPhone Home Screen and desktop browsers in standalone mode.
+
 - Changed Web client mobile keyboard Enter handling (`Web/src/components/keys.ts`, `Composer`, `NewChatForm`, `SearchForm`, `Dock`) so plain Enter on touch-first (`pointer: coarse`) keyboards inserts a newline instead of submitting, with `enterKeyHint="enter"` on multiline composer textareas and desktop Enter/Shift+Enter behavior preserved.
 
 - Added remote chat pinning (`pinned`) and auto-archive protection (`keepActive`) to the Mac remote host (`MobileRemote`, `DeskModel`) and Web client (`Sidebar`, `commands.setKeepActive`/`setPinned`), with a long-press (mobile) and right-click (desktop) chat context menu (`sheet-backdrop`/`sheet-header`), Favorites section and lock/pin badges; fixed iOS Safari mobile viewport clipping (`useVisualViewportHeight` `--app-top` without `window.scrollTo` conflict, `.chat > .empty-state` `min-height: 0`, `visualViewport`-reactive `useAutosize`, and `interactive-widget=resizes-content`).
