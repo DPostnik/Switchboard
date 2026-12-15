@@ -165,7 +165,7 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
       <div className={className} data-lang={lang}>
         <Sidebar state={state} device={device} selectedProject={view.kind === 'new' ? draftProject?.id ?? '' : selectedProject} onSelectProject={selectSidebarProject} view={view} onView={setView}
           onChooseDevice={chooseDevice} onSignOut={onSignOut} onToggleLanguage={onToggleLanguage} theme={theme} narrow={narrow} onCloseDrawer={() => setDrawerOpen(false)} hidden={!sidebarVisible} />
-        {narrow && drawerOpen && <div className="scrim" onClick={() => setDrawerOpen(false)} aria-hidden="true" />}
+        {narrow && <div className="scrim" onClick={() => setDrawerOpen(false)} aria-hidden="true" />}
         <main className="main">
           {reach === 'server' ? (
             <div className="banner problem" role="alert">
