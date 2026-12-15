@@ -246,15 +246,15 @@ function ChatChips({ engine, device, chat, disabled }: { engine: EngineLike; dev
     }
   }
 
-  const onModelChange = (nextModel: string) => {
-    if (!nextModel || nextModel === modelID) return
-    configure({ model: nextModel, effort: null })
-  }
-
   const currentEffort = settings.options.effort ?? model?.defaultEffort ?? null
-  const onEffortChange = (nextEffort: string) => {
-    if (!nextEffort || nextEffort === currentEffort) return
-    configure({ effort: nextEffort })
+  const onModelApply = (nextModel: string, _nextAgent: string | null, nextEffort: string | null) => {
+    const modelChanged = Boolean(nextModel) && nextModel !== modelID
+    const effortChanged = nextEffort !== null && nextEffort !== currentEffort
+    if (!modelChanged && !effortChanged) return
+    configure({
+      model: modelChanged ? nextModel : modelID,
+      effort: effortChanged ? nextEffort : (modelChanged ? null : settings.options.effort ?? null),
+    })
   }
 
   const hint = chat.running ? s('chipBusy') : s('chipReadOnly')
@@ -276,7 +276,7 @@ function ChatChips({ engine, device, chat, disabled }: { engine: EngineLike; dev
         </span>
       ) : null}
       {editableModel ? (
-        <ModelMenu models={models} value={modelID} effort={currentEffort} onChange={onModelChange} onEffortChange={onEffortChange} disabled={disabled} />
+        <ModelMenu models={models} value={modelID} effort={currentEffort} onApply={onModelApply} disabled={disabled} />
       ) : modelID ? (
         <span className="chip chip-model" title={hint}>
           <ProviderIcon provider={provider} size={13} tinted />

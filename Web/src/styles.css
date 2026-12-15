@@ -890,6 +890,7 @@ button:disabled { cursor: default; }
 }
 .effort-option:hover:not(.selected) { background: var(--row-hover); color: var(--ink); border-color: var(--border-strong); }
 .effort-option.selected { background: var(--accent-wash); color: var(--accent-deep); border-color: color-mix(in srgb, var(--accent-deep) 35%, transparent); font-weight: 600; }
+.composer-popover-footer { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
 
 /* Round send / stop control */
 .round-button {

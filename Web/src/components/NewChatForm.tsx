@@ -170,8 +170,10 @@ export function NewChatForm({ engine, state, device, projects, project, onOpen, 
                 value={model}
                 agent={modelAgent}
                 effort={effort}
-                onChange={(id, agent) => setModelChoice({ id, agent: agent ?? null })}
-                onEffortChange={setEffortChoice}
+                onApply={(id, nextAgent, nextEffort) => {
+                  setModelChoice({ id, agent: nextAgent })
+                  setEffortChoice(nextEffort)
+                }}
                 disabled={blocked || models.length === 0}
               />
             </div>

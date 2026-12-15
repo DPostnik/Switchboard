@@ -291,35 +291,87 @@ export function ModelMenu({
   effort = null,
   onChange,
   onEffortChange,
+  onApply,
   disabled = false,
 }: {
   models: readonly RemoteModelOption[]
   value: string
   agent?: string | null
   effort?: string | null
-  onChange: (id: string, agent?: string | null) => void
+  onChange?: (id: string, agent?: string | null) => void
   onEffortChange?: (effort: string) => void
+  onApply?: (id: string, agent: string | null, effort: string | null) => void
   disabled?: boolean
 }) {
   const [open, setOpen] = useState(false)
+  const [draft, setDraft] = useState<{ id: string; agent: string | null; effort: string | null } | null>(null)
   const root = useRef<HTMLDivElement>(null)
   const popover = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const menuID = useId()
-  usePopoverDismiss(open, root, popover, trigger, () => setOpen(false))
+  const close = () => {
+    setOpen(false)
+    setDraft(null)
+  }
+  usePopoverDismiss(open, root, popover, trigger, close)
 
   const groups = useMemo(() => groupModelsByProvider(models), [models])
-  const { activeModel, activeGroup } = resolveActiveModel(models, groups, value, agent)
-  const activeProvider: ProviderKind = activeModel ? providerOf(activeModel) : 'openai'
-  const modelEfforts = activeModel?.efforts ?? []
-  const activeEffort = effort || activeModel?.defaultEffort || null
+  const committed = resolveActiveModel(models, groups, value, agent)
+  const committedEfforts = committed.activeModel?.efforts ?? []
+  const committedEffort = effort || committed.activeModel?.defaultEffort || null
+  const activeProvider: ProviderKind = committed.activeModel ? providerOf(committed.activeModel) : 'openai'
+  const triggerText = committed.activeModel
+    ? (committedEffort && committedEfforts.length > 0 ? `${committed.activeModel.name} · ${effortLabel(committedEffort)}` : committed.activeModel.name)
+    : s('model')
+
+  const shown = open && draft
+    ? resolveActiveModel(models, groups, draft.id, draft.agent)
+    : committed
+  const shownModel = shown.activeModel
+  const shownGroup = shown.activeGroup
+  const modelEfforts = shownModel?.efforts ?? []
+  const shownEffort = (open && draft ? draft.effort : committedEffort) || shownModel?.defaultEffort || null
   const efforts = useMemo(() => {
     if (modelEfforts.length === 0) return []
-    return activeEffort && !modelEfforts.includes(activeEffort) ? [...modelEfforts, activeEffort] : modelEfforts
-  }, [modelEfforts, activeEffort])
-  const triggerText = activeModel
-    ? (activeEffort && efforts.length > 0 ? `${activeModel.name} · ${effortLabel(activeEffort)}` : activeModel.name)
-    : s('model')
+    return shownEffort && !modelEfforts.includes(shownEffort) ? [...modelEfforts, shownEffort] : modelEfforts
+  }, [modelEfforts, shownEffort])
+
+  const openMenu = () => {
+    blurActiveInputOnTouch()
+    if (open) {
+      close()
+      return
+    }
+    setDraft({
+      id: committed.activeModel?.id ?? value,
+      agent: committed.activeModel ? modelGroupKey(committed.activeModel) : agent,
+      effort: committedEffort,
+    })
+    setOpen(true)
+  }
+
+  const pickModel = (item: RemoteModelOption, itemKey: string) => {
+    const nextEfforts = item.efforts ?? []
+    const currentEffort = draft?.effort ?? committedEffort
+    const nextEffort = nextEfforts.length === 0
+      ? null
+      : (currentEffort && nextEfforts.includes(currentEffort) ? currentEffort : (item.defaultEffort ?? nextEfforts[0] ?? null))
+    setDraft({ id: item.id, agent: itemKey, effort: nextEffort })
+  }
+
+  const commit = () => {
+    const targetModel = shownModel?.id ?? draft?.id ?? value
+    const targetAgent = shownModel ? modelGroupKey(shownModel) : (draft?.agent ?? agent)
+    const targetEffort = efforts.length > 0 ? shownEffort : null
+    if (onApply) {
+      onApply(targetModel, targetAgent, targetEffort)
+    } else {
+      if (targetModel !== value || targetAgent !== agent) onChange?.(targetModel, targetAgent)
+      if (targetEffort && targetEffort !== committedEffort) onEffortChange?.(targetEffort)
+    }
+    close()
+    if (!isCoarsePointer()) trigger.current?.focus()
+  }
 
   return (
     <div className="composer-menu" ref={root}>
@@ -328,27 +380,24 @@ export function ModelMenu({
         type="button"
         className={'chip chip-button composer-menu-trigger composer-model-trigger' + (open ? ' open' : '')}
         disabled={disabled || models.length === 0}
-        onClick={() => {
-          blurActiveInputOnTouch()
-          setOpen((shown) => !shown)
-        }}
+        onClick={openMenu}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuID : undefined}
         aria-label={`${s('model')}: ${triggerText}`}
-        title={activeModel ? `${triggerText} · ${activeGroup?.title ?? ''}` : s('model')}
+        title={committed.activeModel ? `${triggerText} · ${committed.activeGroup?.title ?? ''}` : s('model')}
       >
         <ProviderIcon provider={activeProvider} size={13} tinted />
         <span className="ellipsis">{triggerText}</span>
         <Chevron />
       </button>
-      {activeGroup && (
-        <MenuPortal open={open} trigger={trigger} popoverRef={popover} className="composer-popover-model" id={menuID} label={s('model')} width={312} onClose={() => setOpen(false)}>
+      {shownGroup && (
+        <MenuPortal open={open} trigger={trigger} popoverRef={popover} className="composer-popover-model" id={menuID} label={s('model')} width={312} onClose={close}>
           {groups.length > 1 && (
             <>
               <div className="provider-toggle" role="tablist" aria-label={s('provider')}>
                 {groups.map((group) => {
-                  const selected = group.key === activeGroup.key
+                  const selected = group.key === shownGroup.key
                   return (
                     <button
                       key={group.key}
@@ -357,7 +406,7 @@ export function ModelMenu({
                       aria-selected={selected}
                       className={'provider-segment' + (selected ? ' selected' : '')}
                       onClick={() => {
-                        if (!selected && group.models[0]) onChange(group.models[0].id, group.key)
+                        if (!selected && group.models[0]) pickModel(group.models[0], group.key)
                       }}
                     >
                       <ProviderIcon provider={group.provider} size={12} tinted={selected} />
@@ -369,11 +418,11 @@ export function ModelMenu({
               <div className="composer-popover-divider" role="separator" />
             </>
           )}
-          <div className="composer-popover-head">{activeGroup.title}</div>
+          <div className="composer-popover-head">{shownGroup.title}</div>
           <div className="composer-popover-list">
-            {activeGroup.models.map((item) => {
+            {shownGroup.models.map((item) => {
               const itemKey = modelGroupKey(item)
-              const selected = activeModel !== undefined && item.id === activeModel.id && itemKey === modelGroupKey(activeModel)
+              const selected = shownModel !== undefined && item.id === shownModel.id && itemKey === modelGroupKey(shownModel)
               const itemProvider = providerOf(item)
               return (
                 <button
@@ -382,11 +431,7 @@ export function ModelMenu({
                   role="menuitemradio"
                   aria-checked={selected}
                   className={'composer-menu-row' + (selected ? ' selected' : '')}
-                  onClick={() => {
-                    onChange(item.id, itemKey)
-                    setOpen(false)
-                    if (!isCoarsePointer()) trigger.current?.focus()
-                  }}
+                  onClick={() => pickModel(item, itemKey)}
                 >
                   <ProviderIcon provider={itemProvider} size={13} tinted={selected} className="composer-menu-row-icon" />
                   <span className="composer-menu-row-title ellipsis">{item.name}</span>
@@ -395,13 +440,13 @@ export function ModelMenu({
               )
             })}
           </div>
-          {efforts.length > 0 && onEffortChange && (
+          {efforts.length > 0 && (onApply || onEffortChange) && (
             <>
               <div className="composer-popover-divider" role="separator" />
               <div className="composer-popover-head">{s('reasoning')}</div>
               <div className="effort-options" role="group" aria-label={s('reasoning')}>
                 {efforts.map((level) => {
-                  const selected = level === activeEffort
+                  const selected = level === shownEffort
                   return (
                     <button
                       key={level}
@@ -409,11 +454,11 @@ export function ModelMenu({
                       role="menuitemradio"
                       aria-checked={selected}
                       className={'effort-option' + (selected ? ' selected' : '')}
-                      onClick={() => {
-                        onEffortChange(level)
-                        setOpen(false)
-                        if (!isCoarsePointer()) trigger.current?.focus()
-                      }}
+                      onClick={() => setDraft((prev) => ({
+                        id: prev?.id ?? shownModel?.id ?? value,
+                        agent: prev?.agent ?? (shownModel ? modelGroupKey(shownModel) : agent),
+                        effort: level,
+                      }))}
                     >
                       {effortLabel(level)}
                     </button>
@@ -422,6 +467,11 @@ export function ModelMenu({
               </div>
             </>
           )}
+          <div className="composer-popover-footer">
+            <button type="button" className="button primary wide" onClick={commit}>
+              {s('confirm')}
+            </button>
+          </div>
         </MenuPortal>
       )}
     </div>

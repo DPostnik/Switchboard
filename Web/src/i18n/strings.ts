@@ -218,6 +218,7 @@ export const strings = {
   searchTooLong: ['Запрос длиннее 2000 символов. Сократи его.', 'The request is longer than 2,000 characters. Shorten it.'],
   noSearchProjects: ['Ни один проект не поддерживает поиск по архиву. Обнови Switchboard на Mac.', 'No project supports archive search. Update Switchboard on the Mac.'],
   cancel: ['Отмена', 'Cancel'],
+  confirm: ['Подтвердить', 'Confirm'],
   edit: ['Изменить', 'Edit'],
   save: ['Сохранить', 'Save'],
   removeFromQueue: ['Убрать из очереди', 'Remove from queue'],
