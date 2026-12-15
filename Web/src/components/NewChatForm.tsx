@@ -16,6 +16,7 @@ import { Icon } from './Icon'
 import { submitOnEnter } from './keys'
 import { Toolbar } from './Toolbar'
 import { useAttachments } from './useAttachments'
+import { isCoarsePointer } from './useMediaQuery'
 
 interface Props {
   engine: EngineLike
@@ -32,6 +33,7 @@ export function NewChatForm({ engine, state, device, projects, project, onOpen, 
   const models = newChatModels(project)
   const { roles, defaultRole } = newChatRoles(project)
   const [modelChoice, setModelChoice] = useState<{ id: string; agent: string | null } | null>(null)
+  const [effortChoice, setEffortChoice] = useState<string | null>(null)
   const [roleChoice, setRole] = useState('')
   const [text, setText] = useState('')
   const field = useRef<HTMLTextAreaElement>(null)
@@ -44,6 +46,13 @@ export function NewChatForm({ engine, state, device, projects, project, onOpen, 
     ?? models[0]
   const model = selectedModel?.id ?? ''
   const modelAgent = selectedModel ? modelGroupKey(selectedModel) : null
+  const modelEfforts = selectedModel?.efforts ?? []
+  const projectDefaultEffort = selectedModel?.id === project?.settings?.options.model ? (project?.settings?.options.effort ?? null) : null
+  const defaultEffort = (projectDefaultEffort && modelEfforts.includes(projectDefaultEffort) ? projectDefaultEffort : null)
+    ?? selectedModel?.defaultEffort
+    ?? modelEfforts[0]
+    ?? null
+  const effort = (effortChoice && modelEfforts.includes(effortChoice) ? effortChoice : null) ?? defaultEffort
   const role = roles.some((value) => value.id === roleChoice) ? roleChoice : defaultRole ?? ''
   const key = project ? creationKey(device.id, project.id) : ''
   const blocked = key ? engine.isBlocked(key) : true
@@ -62,7 +71,8 @@ export function NewChatForm({ engine, state, device, projects, project, onOpen, 
     const sentPhotos = attachments.photos
     const sentOriginal = attachments.original
     const command = await engine.perform((owner) => {
-      const value = commands.create({ owner, device: device.id, project: project.id }, text, { model, role: role || null })
+      const explicitEffort = effort && effort !== selectedModel?.defaultEffort ? effort : null
+      const value = commands.create({ owner, device: device.id, project: project.id }, text, { model, effort: explicitEffort, role: role || null })
       if (sentPhotos.length) value.photos = sentPhotos
       return value
     }, attachments.upload)
@@ -123,7 +133,7 @@ export function NewChatForm({ engine, state, device, projects, project, onOpen, 
             onPaste={attachments.onPaste}
             onChange={(event) => setText(event.target.value)}
             onKeyDown={submitOnEnter}
-            autoFocus
+            autoFocus={!isCoarsePointer()}
           />
           <div className="composer-bar">
             {attachments.enabled && (
@@ -159,7 +169,9 @@ export function NewChatForm({ engine, state, device, projects, project, onOpen, 
                 models={models}
                 value={model}
                 agent={modelAgent}
+                effort={effort}
                 onChange={(id, agent) => setModelChoice({ id, agent: agent ?? null })}
+                onEffortChange={setEffortChoice}
                 disabled={blocked || models.length === 0}
               />
             </div>
@@ -203,4 +215,3 @@ export function FormPage({ title, subtitle, onCancel, children }: { title: strin
     </section>
   )
 }
-

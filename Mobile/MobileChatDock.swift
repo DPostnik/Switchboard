@@ -412,6 +412,8 @@ struct MobileQueueList: View {
     let device: RemoteDevice
     let chat: RemoteChat
     @Environment(\.mobilePalette) private var palette
+    @State private var editing: (id: String, text: String)?
+    @State private var draft = ""
     private let shown = 3
 
     var body: some View {
@@ -419,10 +421,13 @@ struct MobileQueueList: View {
         let sending = model.unlistedQueueCommands(device: device.id, chat: chat)
         let total = max(chat.queueCount ?? 0, queued.count) + sending.count
         if total > 0 {
+            let key = MobileChatKey(device: device.id, chat: chat.id)
+            let blocked = model.isBlocked(key)
+            let canPromote = chat.canInterrupt == true && !(chat.turn ?? "").isEmpty && !blocked
             // The phone's own messages on their way stay visible; the desktop queue fills the remaining rows in order.
-            let rows: [(id: String, text: String, note: String?, phone: Bool)] =
-                queued.prefix(max(1, shown - sending.count)).map { ($0.id, $0.text, $0.claimed == true ? L10n.text("отправляется", "sending") : nil, $0.command != nil) }
-                + sending.map { ("command:" + $0.id, $0.text, MobileText.command($0.status), true) }
+            let rows: [(id: String, queuedID: String?, text: String, note: String?, phone: Bool, claimed: Bool)] =
+                queued.prefix(max(1, shown - sending.count)).map { ($0.id, $0.id, $0.text, $0.claimed == true ? L10n.text("отправляется", "sending") : nil, $0.command != nil, $0.claimed == true) }
+                + sending.map { ("command:" + $0.id, nil, $0.text, MobileText.command($0.status), true, true) }
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     Image(systemName: "text.line.last.and.arrowtriangle.forward").accessibilityHidden(true)
@@ -439,12 +444,43 @@ struct MobileQueueList: View {
                     HStack(spacing: 6) {
                         Image(systemName: row.phone ? "iphone" : "desktopcomputer").imageScale(.small).foregroundStyle(palette.muted)
                             .accessibilityLabel(row.phone ? L10n.text("С телефона", "From the phone") : L10n.text("С Mac", "From the Mac"))
-                        Text(row.text).foregroundStyle(palette.ink).lineLimit(1).truncationMode(.tail)
+                        Text(row.text.trimmingCharacters(in: .whitespacesAndNewlines)).foregroundStyle(palette.ink).lineLimit(1).truncationMode(.tail)
                         Spacer(minLength: 4)
-                        if let note = row.note { Text(note).foregroundStyle(palette.muted).lineLimit(1).layoutPriority(1) }
+                        if let note = row.note {
+                            Text(note).foregroundStyle(palette.muted).lineLimit(1).layoutPriority(1)
+                        } else if let queuedID = row.queuedID, !row.claimed {
+                            if chat.readOnly != true {
+                                Button {
+                                    editing = (queuedID, row.text)
+                                    draft = row.text
+                                } label: {
+                                    Label(L10n.text("Изменить", "Edit"), systemImage: "pencil")
+                                        .labelStyle(.iconOnly)
+                                        .foregroundStyle(palette.muted)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(blocked)
+                                .accessibilityLabel(L10n.text("Изменить", "Edit"))
+                                .accessibilityIdentifier("edit-queued-" + queuedID)
+                            }
+                            if chat.canInterrupt == true, !(chat.turn ?? "").isEmpty {
+                                Button {
+                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                    Task { _ = await model.interruptQueued(device: device, chat: chat, queuedID: queuedID) }
+                                } label: {
+                                    Label(L10n.text("Прервать и отправить", "Interrupt and send"), systemImage: "arrow.up.circle.fill")
+                                        .labelStyle(.iconOnly)
+                                        .foregroundStyle(palette.accentDeep)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(!canPromote)
+                                .accessibilityLabel(L10n.text("Прервать и отправить", "Interrupt and send"))
+                                .accessibilityIdentifier("promote-queued-" + queuedID)
+                            }
+                        }
                     }
                     .font(.footnote)
-                    .accessibilityElement(children: .combine)
+                    .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("queued-" + row.id)
                 }
                 if total > rows.count {
@@ -458,6 +494,42 @@ struct MobileQueueList: View {
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.border, lineWidth: 1))
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("queue-list")
+            .sheet(isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } })) {
+                if let current = editing {
+                    NavigationStack {
+                        Form {
+                            TextField(L10n.text("Сообщение в очереди", "Queued message"), text: $draft, axis: .vertical)
+                                .lineLimit(3...10)
+                            Section {
+                                Button(role: .destructive) {
+                                    let id = current.id
+                                    editing = nil
+                                    Task { _ = await model.removeQueued(device: device, chat: chat, queuedID: id) }
+                                } label: {
+                                    Text(L10n.text("Убрать из очереди", "Remove from queue"))
+                                }
+                            }
+                        }
+                        .navigationTitle(L10n.text("Изменить сообщение", "Edit message"))
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button(L10n.text("Отмена", "Cancel")) { editing = nil }
+                            }
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button(L10n.text("Сохранить", "Save")) {
+                                    let id = current.id
+                                    let next = draft
+                                    editing = nil
+                                    Task { _ = await model.editQueued(device: device, chat: chat, queuedID: id, text: next) }
+                                }
+                                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft == current.text)
+                            }
+                        }
+                    }
+                    .presentationDetents([.medium])
+                }
+            }
         }
     }
 }

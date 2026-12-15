@@ -6,13 +6,14 @@ import { chatModels, chatRoles, findProject } from '../protocol/snapshot'
 import type { RemoteChat, RemoteChatOptions, RemoteCommand, RemoteDevice } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
 import { AttachmentBar } from './AttachmentBar'
-import { ModelMenu, RoleMenu } from './ComposerMenus'
+import { ModelMenu, RoleMenu, effortLabel } from './ComposerMenus'
 import type { EngineLike } from './engineLike'
 import { commandStatusText, statusTone } from './format'
 import { Icon } from './Icon'
 import { ProviderIcon, providerOf } from './ProviderIcon'
 import { latestOwnCommand } from './selectors'
 import { useAttachments } from './useAttachments'
+import { isCoarsePointer } from './useMediaQuery'
 
 /** Drafts survive switching chats within the tab. */
 const drafts = new Map<string, string>()
@@ -59,7 +60,7 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
 
   const input = useRef<HTMLTextAreaElement>(null)
   useEffect(() => {
-    input.current?.focus()
+    if (!isCoarsePointer()) input.current?.focus()
   }, [key])
   useAutosize(input, draft)
 
@@ -185,7 +186,8 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
           <span className="composer-spacer" />
           <div className="composer-actions">
             {canInterrupt && canQueue && hasContent && (
-              <button type="button" className="chip-button" onClick={() => void submit('interrupt')} disabled={blocked || attachments.loading || tooLong}>
+              <button type="button" className="chip-button" onClick={() => void submit('interrupt')} disabled={blocked || attachments.loading || tooLong}
+                aria-label={s('interruptAndSend')} title={s('interruptAndSend')}>
                 <Icon name="interrupt" size={13} />
                 <span className="chip-label-desktop">{s('interruptAndSend')}</span>
               </button>
@@ -246,12 +248,22 @@ function ChatChips({ engine, device, chat, disabled }: { engine: EngineLike; dev
 
   const onModelChange = (nextModel: string) => {
     if (!nextModel || nextModel === modelID) return
-    configure({ model: nextModel })
+    configure({ model: nextModel, effort: null })
+  }
+
+  const currentEffort = settings.options.effort ?? model?.defaultEffort ?? null
+  const onEffortChange = (nextEffort: string) => {
+    if (!nextEffort || nextEffort === currentEffort) return
+    configure({ effort: nextEffort })
   }
 
   const hint = chat.running ? s('chipBusy') : s('chipReadOnly')
   const editableRole = canEdit && roles.length > 1 && roleID !== null
-  const editableModel = canEdit && models.length > 1 && models.some((item) => item.id === modelID)
+  const hasEfforts = (model?.efforts?.length ?? 0) > 0
+  const editableModel = canEdit && (models.length > 1 || hasEfforts) && models.some((item) => item.id === modelID)
+  const readOnlyModelLabel = modelID
+    ? (currentEffort ? `${model?.name ?? modelID} · ${effortLabel(currentEffort)}` : (model?.name ?? modelID))
+    : ''
 
   return (
     <>
@@ -264,11 +276,11 @@ function ChatChips({ engine, device, chat, disabled }: { engine: EngineLike; dev
         </span>
       ) : null}
       {editableModel ? (
-        <ModelMenu models={models} value={modelID} onChange={onModelChange} disabled={disabled} />
+        <ModelMenu models={models} value={modelID} effort={currentEffort} onChange={onModelChange} onEffortChange={onEffortChange} disabled={disabled} />
       ) : modelID ? (
         <span className="chip chip-model" title={hint}>
           <ProviderIcon provider={provider} size={13} tinted />
-          <span className="ellipsis">{model?.name ?? modelID}</span>
+          <span className="ellipsis">{readOnlyModelLabel}</span>
         </span>
       ) : null}
     </>

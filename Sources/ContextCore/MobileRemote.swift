@@ -35,7 +35,13 @@ public struct RemoteModelOption: Codable, Identifiable, Sendable, Equatable {
     public var name: String
     /// Engine that runs the model; nil means Codex (older hosts). Kept a string so a future agent never breaks snapshot decoding.
     public var agent: String?
-    public init(id: String, name: String, agent: String? = nil) { self.id = id; self.name = name; self.agent = agent }
+    /// Supported reasoning effort levels for this model; nil/empty when the model has no selectable reasoning effort.
+    public var efforts: [String]?
+    /// Default reasoning effort for this model when none is chosen explicitly.
+    public var defaultEffort: String?
+    public init(id: String, name: String, agent: String? = nil, efforts: [String]? = nil, defaultEffort: String? = nil) {
+        self.id = id; self.name = name; self.agent = agent; self.efforts = efforts; self.defaultEffort = defaultEffort
+    }
     public var agentTitle: String { Self.agentTitle(agent) }
     public static func agentTitle(_ agent: String?) -> String {
         switch agent {
@@ -48,6 +54,8 @@ public struct RemoteModelOption: Codable, Identifiable, Sendable, Equatable {
 public struct RemoteChatOptions: Codable, Sendable, Equatable {
     public static let addOnLimit = 8
     public var model: String
+    /// Reasoning effort level (e.g. "low", "medium", "high"); nil keeps the model or project default (or leaves it unchanged in `configure`).
+    public var effort: String?
     /// nil inherits the project's interactive default without changing it.
     public var access: RemoteAccessMode?
     /// Role id (v2 phones); wins over `access`. One of the roles the Mac lists in `RemoteChatSettings.roles`.
@@ -57,21 +65,23 @@ public struct RemoteChatOptions: Codable, Sendable, Equatable {
     /// In a `configure` change, nil leaves the chat's add-ons unchanged (older phones never send it); in `create`, nil follows
     /// the project's add-ons. Sending it needs the interactions schema.
     public var addOns: [String]?
-    public init(model: String, access: RemoteAccessMode? = nil, role: String? = nil, addOns: [String]? = nil) {
-        self.model = model; self.access = access; self.role = role; self.addOns = addOns
+    public init(model: String, access: RemoteAccessMode? = nil, role: String? = nil, addOns: [String]? = nil, effort: String? = nil) {
+        self.model = model; self.effort = effort; self.access = access; self.role = role; self.addOns = addOns
     }
     public func validate() throws {
         guard !model.isEmpty, model.utf8.count <= 200 else { throw RemoteFailure.invalidCommand }
+        if let effort { guard !effort.isEmpty, effort.utf8.count <= 64 else { throw RemoteFailure.invalidCommand } }
         if let role { guard !role.isEmpty, role.utf8.count <= 200 else { throw RemoteFailure.invalidCommand } }
         if let addOns {
             guard addOns.count <= Self.addOnLimit, Set(addOns).count == addOns.count,
                   addOns.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 64 }) else { throw RemoteFailure.invalidCommand }
         }
     }
-    /// The stale check of a settings change: `self` is what the phone saw. A phone that did not send add-ons
+    /// The stale check of a settings change: `self` is what the phone saw. A phone that did not send add-ons or effort
     /// (older builds) is compared without them; add-ons compare as a set.
     public func matches(current: RemoteChatOptions) -> Bool {
         guard model == current.model, access == current.access, role == current.role else { return false }
+        if let effort, effort != current.effort { return false }
         guard let addOns else { return true }
         return Set(addOns) == Set(current.addOns ?? [])
     }
@@ -687,6 +697,16 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
     public static let projectSettingsDecision = "project-settings"
     /// Existing text column of an `allow`: the scope the phone chose where `RemoteApproval` offers it. Empty text allows once.
     public static let allowTurnDecision = "allow-turn", allowChatDecision = "allow-chat"
+    /// Prefix of an `interrupt` command's `text` that promotes an existing desktop queued message by its ID.
+    public static let queuePromotePrefix = "queue-promote:"
+    /// Prefix of a `queue` command's `text` that edits an existing desktop queued message (`queue-edit:<id>\n<text>`).
+    public static let queueEditPrefix = "queue-edit:"
+    /// Prefix of a `queue` command's `text` that removes an existing desktop queued message (`queue-remove:<id>`).
+    public static let queueRemovePrefix = "queue-remove:"
+    /// True when a `queue` or `interrupt` command's `text` is a queue-control directive rather than a new queued message.
+    public static func isQueueControlText(_ text: String) -> Bool {
+        text.hasPrefix(queuePromotePrefix) || text.hasPrefix(queueEditPrefix) || text.hasPrefix(queueRemovePrefix)
+    }
     public static let kinds = Set(["send", "stop", "allow", "deny", "create", "configure", "file", "restart"]).union(interactionKinds).union(webKinds)
     /// `restart` belongs to no chat: its chat column holds this prefix and the command ID, and its project is any project the
     /// Mac shares (the cloud accepts commands only for those). Only the restart schema (`remote_restart_version`) accepts it.
@@ -727,6 +747,9 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
     public static func configure(owner: String, device: String, project: String, chat: String, options: RemoteChatOptions, expected: RemoteChatSettings) -> Self {
         var command = Self(owner: owner, device: device, project: project, chat: chat, kind: "configure")
         var options = options, seen = expected.options
+        if options.effort == seen.effort || options.effort == nil {
+            options.effort = nil; seen.effort = nil
+        }
         if expected.addOns == nil || options.addOns.map(Set.init) == seen.addOns.map(Set.init) || options.addOns == nil {
             options.addOns = nil; seen.addOns = nil
         } else if seen.addOns == nil { seen.addOns = [] }
@@ -753,6 +776,18 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
     /// with the note that the previous turn was interrupted. Rejected when that turn is no longer the running one.
     public static func interruptAndSend(owner: String, device: String, project: String, chat: String, turn: String, text: String, photos: [RemotePhoto] = []) -> Self {
         Self(owner: owner, device: device, project: project, chat: chat, kind: "interrupt", text: text, turn: turn, photos: photos)
+    }
+    /// Promotes an existing queued message (`queuedID`) to the front, interrupts the observed `turn`, and sends it next.
+    public static func interruptQueued(owner: String, device: String, project: String, chat: String, turn: String, queuedID: String) -> Self {
+        Self(owner: owner, device: device, project: project, chat: chat, kind: "interrupt", text: queuePromotePrefix + queuedID, turn: turn)
+    }
+    /// Edits the text of an existing unclaimed queued message (`queuedID`).
+    public static func editQueued(owner: String, device: String, project: String, chat: String, queuedID: String, text: String) -> Self {
+        Self(owner: owner, device: device, project: project, chat: chat, kind: "queue", text: queueEditPrefix + queuedID + "\n" + text)
+    }
+    /// Removes an existing unclaimed queued message (`queuedID`) from the queue.
+    public static func removeQueued(owner: String, device: String, project: String, chat: String, queuedID: String) -> Self {
+        Self(owner: owner, device: device, project: project, chat: chat, kind: "queue", text: queueRemovePrefix + queuedID)
     }
     /// The cloud schema must have the interactions migration before this command can be queued.
     public var needsInteractionSchema: Bool {

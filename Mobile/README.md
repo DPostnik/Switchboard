@@ -633,3 +633,7 @@ Apply `supabase/migrations/202612070001_remote_command_text.sql` once after the 
 ## Restart from the phone
 
 Apply supabase/migrations/202612020001_remote_restart.sql once after the existing migrations. Settings → Mac → Restart Switchboard sends one `restart` command (`RemoteCommand.restart`); its chat column is `app:<command id>` and its project is any project the Mac shares. The Mac queues the same idle-time restart as the menu's "Restart after tasks finish" and finishes the command as `submitted`; a pending restart can be cancelled only on the Mac. The phone keeps no delivery receipt and never resends: an unknown outcome is shown, and the queue status tells whether the Mac received it. Without the migration the phone shows the setup error before sending; an older Mac rejects the command.
+
+## Reasoning effort
+
+Apply `supabase/migrations/202612150001_remote_effort.sql` once after `202611050001_remote_interactions.sql`. It allows the optional `effort` key (`1..64` UTF-8 bytes) inside `remote_commands.settings->'options'` and `settings->'expected'` so the Web client and iPhone app can pick reasoning effort for new chats (`create`) and idle configurable chats (`configure`). Unchanged or default effort values are omitted so older cloud schemas continue to work until the migration is applied.

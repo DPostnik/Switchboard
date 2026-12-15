@@ -168,18 +168,35 @@ export function resolveActiveModel(
   return { activeModel, activeGroup }
 }
 
-/** Unified model & provider popover mirroring Switchboard's native ModelChip + AgentToggle. */
+export function effortLabel(value: string): string {
+  switch (value) {
+    case 'none': return s('effortNone')
+    case 'minimal': return s('effortMinimal')
+    case 'low': return s('effortLow')
+    case 'medium': return s('effortMedium')
+    case 'high': return s('effortHigh')
+    case 'xhigh': return s('effortXHigh')
+    case 'max': return s('effortMax')
+    default: return value
+  }
+}
+
+/** Unified model, provider & reasoning effort popover mirroring Switchboard's native ModelChip + AgentToggle. */
 export function ModelMenu({
   models,
   value,
   agent = null,
+  effort = null,
   onChange,
+  onEffortChange,
   disabled = false,
 }: {
   models: readonly RemoteModelOption[]
   value: string
   agent?: string | null
+  effort?: string | null
   onChange: (id: string, agent?: string | null) => void
+  onEffortChange?: (effort: string) => void
   disabled?: boolean
 }) {
   const [open, setOpen] = useState(false)
@@ -191,6 +208,15 @@ export function ModelMenu({
   const groups = useMemo(() => groupModelsByProvider(models), [models])
   const { activeModel, activeGroup } = resolveActiveModel(models, groups, value, agent)
   const activeProvider: ProviderKind = activeModel ? providerOf(activeModel) : 'openai'
+  const modelEfforts = activeModel?.efforts ?? []
+  const activeEffort = effort || activeModel?.defaultEffort || null
+  const efforts = useMemo(() => {
+    if (modelEfforts.length === 0) return []
+    return activeEffort && !modelEfforts.includes(activeEffort) ? [...modelEfforts, activeEffort] : modelEfforts
+  }, [modelEfforts, activeEffort])
+  const triggerText = activeModel
+    ? (activeEffort && efforts.length > 0 ? `${activeModel.name} · ${effortLabel(activeEffort)}` : activeModel.name)
+    : s('model')
 
   return (
     <div className="composer-menu" ref={root}>
@@ -203,11 +229,11 @@ export function ModelMenu({
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuID : undefined}
-        aria-label={`${s('model')}: ${activeModel?.name ?? s('model')}`}
-        title={activeModel ? `${activeModel.name} · ${activeGroup?.title ?? ''}` : s('model')}
+        aria-label={`${s('model')}: ${triggerText}`}
+        title={activeModel ? `${triggerText} · ${activeGroup?.title ?? ''}` : s('model')}
       >
         <ProviderIcon provider={activeProvider} size={13} tinted />
-        <span className="ellipsis">{activeModel?.name ?? s('model')}</span>
+        <span className="ellipsis">{triggerText}</span>
         <Chevron />
       </button>
       {open && activeGroup && (
@@ -263,6 +289,33 @@ export function ModelMenu({
               )
             })}
           </div>
+          {efforts.length > 0 && onEffortChange && (
+            <>
+              <div className="composer-popover-divider" role="separator" />
+              <div className="composer-popover-head">{s('reasoning')}</div>
+              <div className="effort-options" role="group" aria-label={s('reasoning')}>
+                {efforts.map((level) => {
+                  const selected = level === activeEffort
+                  return (
+                    <button
+                      key={level}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={selected}
+                      className={'effort-option' + (selected ? ' selected' : '')}
+                      onClick={() => {
+                        onEffortChange(level)
+                        setOpen(false)
+                        trigger.current?.focus()
+                      }}
+                    >
+                      {effortLabel(level)}
+                    </button>
+                  )
+                })}
+              </div>
+            </>
+          )}
         </div>
       )}
     </div>

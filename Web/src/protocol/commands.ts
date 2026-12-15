@@ -18,6 +18,7 @@ export const limits = {
   turnBytes: 500,
   chatLength: 500,
   modelBytes: 200,
+  effortBytes: 64,
   roleBytes: 200,
   addOnLimit: 8,
   addOnBytes: 64,
@@ -77,6 +78,13 @@ export function createsChat(command: Pick<RemoteCommand, 'id' | 'chat' | 'kind'>
 export const projectSettingsDecision = 'project-settings'
 export const allowTurnDecision = 'allow-turn'
 export const allowChatDecision = 'allow-chat'
+export const queuePromotePrefix = 'queue-promote:'
+export const queueEditPrefix = 'queue-edit:'
+export const queueRemovePrefix = 'queue-remove:'
+
+export function isQueueControlText(text: string): boolean {
+  return text.startsWith(queuePromotePrefix) || text.startsWith(queueEditPrefix) || text.startsWith(queueRemovePrefix)
+}
 
 export const commands = {
   /** A message to an idle chat. Carries the observed turn, as the phone does. */
@@ -102,6 +110,18 @@ export const commands = {
   interrupt(base: Base, chat: string, turn: string, text: string): RemoteCommand {
     return make(base, chat, 'interrupt', { text, turn })
   },
+  /** Promotes an existing queued message to the front, interrupts `turn`, and sends it next. */
+  interruptQueued(base: Base, chat: string, turn: string, queuedID: string): RemoteCommand {
+    return make(base, chat, 'interrupt', { text: queuePromotePrefix + queuedID, turn })
+  },
+  /** Edits an existing unclaimed queued message on the Mac. */
+  editQueued(base: Base, chat: string, queuedID: string, text: string): RemoteCommand {
+    return make(base, chat, 'queue', { text: queueEditPrefix + queuedID + '\n' + text })
+  },
+  /** Removes an existing unclaimed queued message on the Mac. */
+  removeQueued(base: Base, chat: string, queuedID: string): RemoteCommand {
+    return make(base, chat, 'queue', { text: queueRemovePrefix + queuedID })
+  },
   /** Answers a question or form with the exact request handle it was published with. */
   answer(base: Base, chat: string, interaction: string, answers: Record<string, string>): RemoteCommand {
     return make(base, chat, 'answer', { approval: interaction, answers })
@@ -110,6 +130,7 @@ export const commands = {
   create(base: Base, text: string, options: RemoteChatOptions): RemoteCommand {
     const id = newCommandID()
     const clean: RemoteChatOptions = { model: options.model }
+    if (options.effort) clean.effort = options.effort
     if (options.role) clean.role = options.role
     return make(base, webChatID(id), 'create', { text, settings: { options: clean } }, id)
   },
@@ -133,6 +154,10 @@ export const commands = {
     const seen: RemoteChatOptions = { model: expected.options.model }
     if (expected.options.access != null) seen.access = expected.options.access
     if (expected.options.role != null) seen.role = expected.options.role
+    if (options.effort != null && options.effort !== expected.options.effort) {
+      next.effort = options.effort
+      if (expected.options.effort != null) seen.effort = expected.options.effort
+    }
 
     const nextAddOns = options.addOns
     const seenAddOns = expected.options.addOns
@@ -157,6 +182,7 @@ function fail(reason: string): never {
 function validateOptions(options: RemoteChatOptions | null | undefined): void {
   if (!options || typeof options.model !== 'string') fail('settings.options')
   if (!options.model || utf8Length(options.model) > limits.modelBytes) fail('model')
+  if (options.effort != null && (!options.effort || utf8Length(options.effort) > limits.effortBytes)) fail('effort')
   if (options.role != null && (!options.role || utf8Length(options.role) > limits.roleBytes)) fail('role')
   if (options.addOns != null) {
     const addOns = options.addOns

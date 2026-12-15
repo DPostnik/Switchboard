@@ -1,4 +1,4 @@
-import { createsChat } from '../protocol/commands'
+import { createsChat, isQueueControlText } from '../protocol/commands'
 import { chatKey } from '../protocol/receipts'
 import type { RemoteCommand, RemoteDevice } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
@@ -34,7 +34,8 @@ export function approvalCommand(state: EngineState, device: string, chat: string
 export function unlistedQueueCommands(state: EngineState, device: string, chat: { id: string; queue?: { command?: string | null }[] | null }): RemoteCommand[] {
   const listed = new Set((chat.queue ?? []).flatMap((item) => (item.command ? [item.command.toLowerCase()] : [])))
   return state.commands.filter((command) => command.device.toLowerCase() === device.toLowerCase() && command.chat === chat.id
-    && ['queue', 'interrupt'].includes(command.kind) && ['pending', 'claimed'].includes(command.status) && !listed.has(command.id.toLowerCase())).reverse()
+    && ['queue', 'interrupt'].includes(command.kind) && !isQueueControlText(command.text)
+    && ['pending', 'claimed'].includes(command.status) && !listed.has(command.id.toLowerCase())).reverse()
 }
 
 export function keyOf(device: RemoteDevice, chat: string): string {

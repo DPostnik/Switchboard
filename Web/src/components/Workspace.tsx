@@ -14,7 +14,7 @@ import { store, stored } from './storage'
 import type { ThemeController } from './theme'
 import { ShellContext, Toolbar } from './Toolbar'
 import { formatRelative } from './format'
-import { useMediaQuery } from './useMediaQuery'
+import { useMediaQuery, useVisualViewportHeight } from './useMediaQuery'
 import { useNow } from './useNow'
 import { useReachability } from './useReachability'
 
@@ -83,6 +83,7 @@ interface ShellProps {
 export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOut }: ShellProps) {
   const state = useSyncExternalStore(engine.subscribe, engine.getState)
   const narrow = useMediaQuery(narrowQuery)
+  useVisualViewportHeight(narrow)
   const [sidebarHidden, setSidebarHidden] = useState(() => stored('switchboard.sidebar') === 'hidden')
   const [drawerOpen, setDrawerOpen] = useState(false)
   const sidebarVisible = narrow ? drawerOpen : !sidebarHidden
@@ -103,6 +104,9 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
     window.addEventListener('hashchange', changed)
     return () => window.removeEventListener('hashchange', changed)
   }, [])
+  useEffect(() => {
+    if (narrow && view.kind === 'none' && state.synced && state.devices.length > 0) setDrawerOpen(true)
+  }, [narrow, view.kind, state.synced, state.devices.length])
   const setView = useCallback((next: View) => {
     const hash = hashOf(next)
     if (hash) location.hash = hash
@@ -161,6 +165,7 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
     main = (
       <Page title={s('appName')} subtitle={device.name}>
         <EmptyState icon="bubbles" title={s('emptyTitle')} text={s('selectChat')}>
+          {narrow && <button type="button" className="button primary" onClick={() => setDrawerOpen(true)}>{s('openChats')}</button>}
           {canCreate && <button type="button" className="button" onClick={() => setView({ kind: 'new' })}>{s('newChat')}</button>}
           {canSearch && <button type="button" className="button" onClick={() => setView({ kind: 'search' })}>{s('findInArchive')}</button>}
         </EmptyState>

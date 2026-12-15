@@ -30,7 +30,7 @@ export function Dock({ engine, state, device, chat, children }: { engine: Engine
         <QuestionCard key={interaction.id} engine={engine} state={state} device={device} chat={chat} interaction={interaction}
           position={interactions.indexOf(interaction) + 1} total={interactions.length} />
       ) : null}
-      <QueueList state={state} device={device} chat={chat} />
+      <QueueList engine={engine} state={state} device={device} chat={chat} />
       {children}
     </div>
   )
@@ -221,32 +221,128 @@ function QuestionCard({ engine, state, device, chat, interaction, position, tota
 }
 
 /** The chat's desktop queue, with messages from the browser or phone still on their way. */
-function QueueList({ state, device, chat }: { state: EngineState; device: RemoteDevice; chat: RemoteChat }) {
+function QueueList({ engine, state, device, chat }: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat }) {
+  const [editingID, setEditingID] = useState<string | null>(null)
+  const [draft, setDraft] = useState('')
   const queued = chat.queue ?? []
   const sending = unlistedQueueCommands(state, device.id, chat)
   const total = Math.max(chat.queueCount ?? 0, queued.length) + sending.length
   if (total === 0) return null
+  const key = chatKey(device.id, chat.id)
+  const blocked = engine.isBlocked(key)
+  const canPromote = chat.canInterrupt === true && Boolean(chat.turn) && !chat.readOnly
+  const base = { owner: engine.owner, device: device.id, project: chat.project }
   const shown = 3
   const rows = [
     ...queued.slice(0, Math.max(1, shown - sending.length)).map((item) => ({
-      id: item.id, text: item.text, note: item.claimed ? s('queuedSending') : null, remote: Boolean(item.command),
+      id: item.id, queuedID: item.id, text: item.text, note: item.claimed ? s('queuedSending') : null, remote: Boolean(item.command), claimed: Boolean(item.claimed),
     })),
-    ...sending.map((command) => ({ id: 'command:' + command.id, text: command.text, note: commandStatusText(command), remote: true })),
+    ...sending.map((command) => ({ id: 'command:' + command.id, queuedID: null as string | null, text: command.text, note: commandStatusText(command), remote: true, claimed: true })),
   ]
   const title = chat.queuePaused ? s('queuePaused') : t(`В очереди · ${total}`, `Queued · ${total}`)
+
+  const saveEdit = (queuedID: string, original: string) => {
+    const next = draft
+    if (next.trim() === '' || next === original) {
+      setEditingID(null)
+      return
+    }
+    setEditingID(null)
+    void engine.perform(() => commands.editQueued(base, chat.id, queuedID, next))
+  }
+
   return (
     <section className="queue" aria-label={title}>
       <div className="queue-head">{title}</div>
       <ul className="queue-list">
-        {rows.map((row) => (
-          <li key={row.id} className="queue-row">
-            <span className="queue-origin" title={row.remote ? s('fromBrowser') : s('fromMac')}>
-              <Icon name={row.remote ? 'phone' : 'desktop'} size={14} label={row.remote ? s('fromBrowser') : s('fromMac')} />
-            </span>
-            <span className="queue-text" title={row.text}>{row.text}</span>
-            {row.note && <span className="queue-note">{row.note}</span>}
-          </li>
-        ))}
+        {rows.map((row) => {
+          const isEditing = editingID !== null && editingID === row.queuedID && !row.claimed
+          return (
+            <li key={row.id} className={'queue-row' + (isEditing ? ' editing' : '')}>
+              {isEditing && row.queuedID ? (
+                <div className="queue-edit-form">
+                  <textarea
+                    className="field-input queue-edit-input"
+                    rows={2}
+                    value={draft}
+                    onChange={(event) => setDraft(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Escape') {
+                        event.preventDefault()
+                        setEditingID(null)
+                      } else if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                        event.preventDefault()
+                        saveEdit(row.queuedID!, row.text)
+                      }
+                    }}
+                    disabled={blocked}
+                    aria-label={s('edit')}
+                  />
+                  <div className="queue-edit-actions">
+                    <button type="button" className="button text" onClick={() => setEditingID(null)}>{s('cancel')}</button>
+                    <button
+                      type="button"
+                      className="button primary"
+                      disabled={blocked || draft.trim() === '' || draft === row.text}
+                      onClick={() => saveEdit(row.queuedID!, row.text)}
+                    >
+                      {s('save')}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <span className="queue-origin" title={row.remote ? s('fromBrowser') : s('fromMac')}>
+                    <Icon name={row.remote ? 'phone' : 'desktop'} size={14} label={row.remote ? s('fromBrowser') : s('fromMac')} />
+                  </span>
+                  <span className="queue-text" title={row.text.trim()}>{row.text.trim()}</span>
+                  {row.note ? (
+                    <span className="queue-note">{row.note}</span>
+                  ) : row.queuedID && !row.claimed && !chat.readOnly ? (
+                    <div className="queue-row-actions">
+                      {canPromote && (
+                        <button
+                          type="button"
+                          className="queue-action"
+                          disabled={blocked}
+                          aria-label={s('interruptAndSend')}
+                          title={s('interruptAndSend')}
+                          onClick={() => void engine.perform(() => commands.interruptQueued(base, chat.id, chat.turn!, row.queuedID!))}
+                        >
+                          <Icon name="interrupt" size={13} />
+                          <span className="chip-label-desktop">{s('interruptAndSend')}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="icon-button small"
+                        disabled={blocked}
+                        aria-label={s('edit')}
+                        title={s('edit')}
+                        onClick={() => {
+                          setEditingID(row.queuedID)
+                          setDraft(row.text)
+                        }}
+                      >
+                        <Icon name="pencil" size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-button small"
+                        disabled={blocked}
+                        aria-label={s('removeFromQueue')}
+                        title={s('removeFromQueue')}
+                        onClick={() => void engine.perform(() => commands.removeQueued(base, chat.id, row.queuedID!))}
+                      >
+                        <Icon name="close" size={13} />
+                      </button>
+                    </div>
+                  ) : null}
+                </>
+              )}
+            </li>
+          )
+        })}
       </ul>
       {total > rows.length && <div className="queue-more">{t(`Ещё ${total - rows.length}`, `+${total - rows.length} more`)}</div>}
     </section>

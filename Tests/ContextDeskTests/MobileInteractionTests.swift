@@ -131,11 +131,33 @@ private func interaction(_ kind: AgentInteraction.Kind) -> AgentInteraction {
     let plain = RemoteCommand.configure(owner: owner, device: device, project: project, chat: "c", options: RemoteChatOptions(model: "m"),
                                         expected: RemoteChatSettings(options: RemoteChatOptions(model: "m"), projectAccess: .standard, canEdit: true))
     #expect(!plain.needsInteractionSchema)
+    let promote = RemoteCommand.interruptQueued(owner: owner, device: device, project: project, chat: "c", turn: "turn-1", queuedID: "q-1")
+    try promote.validate()
+    #expect(promote.kind == "interrupt" && promote.text == RemoteCommand.queuePromotePrefix + "q-1" && promote.turn == "turn-1")
+    let editQueued = RemoteCommand.editQueued(owner: owner, device: device, project: project, chat: "c", queuedID: "q-1", text: "Updated")
+    try editQueued.validate()
+    #expect(editQueued.kind == "queue" && RemoteCommand.isQueueControlText(editQueued.text))
+    let removeQueued = RemoteCommand.removeQueued(owner: owner, device: device, project: project, chat: "c", queuedID: "q-1")
+    try removeQueued.validate()
+    #expect(removeQueued.kind == "queue" && RemoteCommand.isQueueControlText(removeQueued.text))
     #expect(throws: RemoteFailure.self) { try RemoteChatOptions(model: "m", addOns: ["mail", "mail"]).validate() }
     #expect(throws: RemoteFailure.self) { try RemoteChatOptions(model: "m", role: "").validate() }
-    // The stale check ignores add-ons only for a phone that never sent them.
-    let current = RemoteChatOptions(model: "m", role: "editor", addOns: ["userChrome", "mail"])
+    #expect(throws: RemoteFailure.self) { try RemoteChatOptions(model: "m", effort: "").validate() }
+    #expect(throws: RemoteFailure.self) { try RemoteChatOptions(model: "m", effort: String(repeating: "x", count: 65)).validate() }
+    // Unchanged effort is omitted on both sides; a changed effort keeps both for the stale check.
+    let effortSeen = RemoteChatSettings(options: RemoteChatOptions(model: "m", effort: "medium"), projectAccess: .standard, canEdit: true)
+    let effortSame = RemoteCommand.configure(owner: owner, device: device, project: project, chat: "c",
+                                             options: RemoteChatOptions(model: "n", effort: "medium"), expected: effortSeen)
+    #expect(effortSame.settings?.options.effort == nil && effortSame.settings?.expected?.effort == nil)
+    let effortChanged = RemoteCommand.configure(owner: owner, device: device, project: project, chat: "c",
+                                                options: RemoteChatOptions(model: "m", effort: "high"), expected: effortSeen)
+    try effortChanged.validate()
+    #expect(effortChanged.settings?.options.effort == "high" && effortChanged.settings?.expected?.effort == "medium")
+    // The stale check ignores add-ons and effort only for a phone that never sent them.
+    let current = RemoteChatOptions(model: "m", role: "editor", addOns: ["userChrome", "mail"], effort: "medium")
     #expect(RemoteChatOptions(model: "m", role: "editor").matches(current: current))
+    #expect(RemoteChatOptions(model: "m", role: "editor", effort: "medium").matches(current: current))
+    #expect(!RemoteChatOptions(model: "m", role: "editor", effort: "high").matches(current: current))
     #expect(RemoteChatOptions(model: "m", role: "editor", addOns: ["mail", "userChrome"]).matches(current: current))
     #expect(!RemoteChatOptions(model: "m", role: "editor", addOns: ["mail"]).matches(current: current))
     #expect(!RemoteChatOptions(model: "m", role: "reader").matches(current: current))

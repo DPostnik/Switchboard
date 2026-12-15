@@ -134,7 +134,7 @@ enum AgentIntegrationFactory {
 
     static let claudeProfile = AgentProfile(
         connection: .appClaude, engine: .claude, name: "Claude", productName: "Claude Code",
-        traits: [.catalogModels, .chatDirectory, .chatSearchHost, .adapterHistory],
+        traits: [.catalogModels, .remoteChatSettings, .chatDirectory, .chatSearchHost, .adapterHistory],
         accountLine: { $0.authenticated ? L10n.text("Claude · подключён", "Claude · connected") : L10n.text("Claude · вход не выполнен", "Claude · not signed in") },
         accountLabel: { $0.authenticated ? L10n.text("Вход выполнен", "Signed in") : L10n.text("Вход не выполнен", "Not signed in") },
         signInPrompt: { L10n.text("Войди по подписке Claude в отдельный профиль приложения.", "Sign in with your Claude subscription in the app’s separate profile.") },
@@ -217,7 +217,7 @@ enum AgentIntegrationFactory {
     /// stay untouched. Listed in pickers only when the app's own install exists (Settings → Accounts → Install Antigravity).
     static let antigravityProfile = AgentProfile(
         connection: AntigravityProfile.connection, engine: .antigravity, name: "Antigravity", productName: "Antigravity",
-        traits: [.sharedEngine, .sessionModels, .chatDirectory, .adapterHistory],
+        traits: [.sharedEngine, .sessionModels, .remoteChatSettings, .chatDirectory, .adapterHistory],
         accountLine: { state in
             if !state.installed { return L10n.text("Antigravity · не установлен", "Antigravity · not installed") }
             if state.connecting { return L10n.text("Antigravity · подключение…", "Antigravity · connecting…") }

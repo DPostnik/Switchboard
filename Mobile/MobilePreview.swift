@@ -15,11 +15,12 @@ import Foundation
 extension MobileModel {
     func loadPreview() {
         var project = RemoteProject(id: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA", name: "Switchboard", canCreateChat: true)
-        project.models = [RemoteModelOption(id: "fixture-a", name: "Model A"), RemoteModelOption(id: "fixture-b", name: "Model B")]
-        project.newChatModels = [RemoteModelOption(id: "fixture-a", name: "Model A", agent: RemoteModelOption.codexAgent),
-                                 RemoteModelOption(id: "fixture-b", name: "Model B", agent: RemoteModelOption.codexAgent),
-                                 RemoteModelOption(id: "fixture-claude", name: "Claude Model", agent: RemoteModelOption.claudeAgent)]
-        project.settings = RemoteChatSettings(options: RemoteChatOptions(model: "fixture-a"), projectAccess: .standard, canEdit: true)
+        project.models = [RemoteModelOption(id: "fixture-a", name: "Model A", efforts: ["low", "medium", "high"], defaultEffort: "medium"),
+                          RemoteModelOption(id: "fixture-b", name: "Model B", efforts: ["low", "medium", "high"], defaultEffort: "medium")]
+        project.newChatModels = [RemoteModelOption(id: "fixture-a", name: "Model A", agent: RemoteModelOption.codexAgent, efforts: ["low", "medium", "high"], defaultEffort: "medium"),
+                                 RemoteModelOption(id: "fixture-b", name: "Model B", agent: RemoteModelOption.codexAgent, efforts: ["low", "medium", "high"], defaultEffort: "medium"),
+                                 RemoteModelOption(id: "fixture-claude", name: "Claude Model", agent: RemoteModelOption.claudeAgent, efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "medium")]
+        project.settings = RemoteChatSettings(options: RemoteChatOptions(model: "fixture-a", effort: "medium"), projectAccess: .standard, canEdit: true)
         project.canReadFiles = true
         let arguments = ProcessInfo.processInfo.arguments
         let roles = [RemoteRoleOption(id: "reader", name: L10n.text("Читатель", "Reader")), RemoteRoleOption(id: "editor", name: L10n.text("Редактор", "Editor")),

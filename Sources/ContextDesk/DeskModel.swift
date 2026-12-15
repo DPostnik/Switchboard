@@ -2675,16 +2675,27 @@ private struct ChatRunState: Equatable {
         }
         let afterInterrupt = run.interruptedFor == next.id
         runs[threadID, default: ChatRunState()].interruptedFor = nil
-        state.queuedMessages = queuedMessages.filter { $0.id != next.id }
-        closeQueueEdit(dequeued: next.id)
+        var batch: [QueuedMessage] = [next]
+        if !afterInterrupt {
+            let threadQueue = queuedMessages.filter { $0.threadID == threadID }
+            for item in threadQueue.dropFirst() {
+                guard item.projectID == next.projectID, item.model == next.model, item.effort == next.effort else { break }
+                batch.append(item)
+            }
+        }
+        let batchIDs = Set(batch.map(\.id))
+        let previousQueue = state.queuedMessages
+        state.queuedMessages = queuedMessages.filter { !batchIDs.contains($0.id) }
+        for item in batch { closeQueueEdit(dequeued: item.id) }
         do { try await store.save(state) }
         catch {
-            state.queuedMessages = [next] + queuedMessages
+            state.queuedMessages = previousQueue
             runs[threadID, default: ChatRunState()].queuePaused = true
             self.error = error.localizedDescription
             return
         }
-        await deliver(text: next.text, project: project, threadID: threadID, localID: next.id,
+        let combinedText = batch.map(\.text).joined(separator: "\n\n")
+        await deliver(text: combinedText, project: project, threadID: threadID, localID: next.id,
                       selectedModel: next.model, selectedEffort: next.effort, afterInterrupt: afterInterrupt)
     }
     private func scheduleQueue(threadID: String) {
@@ -3367,16 +3378,25 @@ private struct ChatRunState: Equatable {
             chats.append(remote)
         }
         // Existing chats' settings list the models of the agent whose chats the phone may configure.
-        let settingsOptions = remoteSettingsAgent.map { agentState($0).models.map { RemoteModelOption(id: $0.id, name: $0.displayName) } } ?? []
+        let settingsOptions = remoteSettingsAgent.map { agent in
+            agentState(agent).models.map { remoteModelOption($0, agent: agent) }
+        } ?? []
         // New-chat models of every ready agent: the default agent's first, then the others in registration order.
         let lists = agentIDs.map { id in (id, remoteReady(id) ? remoteNewChatModels(id) : []) }.filter { !$0.1.isEmpty }
         let ordered = lists.filter { $0.0 == state.defaultConnection } + lists.filter { $0.0 != state.defaultConnection }
         let newChatModels = ordered.flatMap(\.1)
-        // The phone's preselected model for a project's new chat: the project default, else the app's.
+        // The phone's preselected model and effort for a project's new chat: the project default, else the app's.
         func defaultModel(_ project: UUID) -> String {
             guard let (lead, options) = ordered.first else { return state.model }
             let configured = resolvedDefaultModel(lead, project: project)
             return options.contains(where: { $0.id == configured }) ? configured : options.first?.id ?? state.model
+        }
+        func defaultEffort(_ project: UUID, model: String) -> String? {
+            guard let (lead, options) = ordered.first,
+                  let option = options.first(where: { $0.id == model }),
+                  let efforts = option.efforts, !efforts.isEmpty else { return nil }
+            let configured = resolvedDefaultEffort(lead, project: project)
+            return efforts.contains(configured) ? configured : option.defaultEffort
         }
         return RemoteSnapshot(projects: selected.map {
             let defaultModel = defaultModel($0.id)
@@ -3385,7 +3405,7 @@ private struct ChatRunState: Equatable {
             project.models = settingsOptions
             project.newChatModels = newChatModels
             let projectRole = $0.chatRole(roleCatalog)
-            project.settings = RemoteChatSettings(options: RemoteChatOptions(model: defaultModel),
+            project.settings = RemoteChatSettings(options: RemoteChatOptions(model: defaultModel, effort: defaultEffort($0.id, model: defaultModel)),
                 projectAccess: RemoteAccessMode(rawValue: projectRole.legacyAccessMode.rawValue)!, canEdit: !newChatModels.isEmpty,
                 projectRole: projectRole.id, roles: remoteRoles(),
                 addOns: Self.remoteAddOnOptions(remoteAllowedAddOns(project: $0)), projectAddOns: Self.remoteAddOnIDs(Self.projectAddOns($0)))
@@ -3475,12 +3495,16 @@ private struct ChatRunState: Equatable {
     private func remoteSettings(_ chat: Chat, project: Project) -> RemoteChatSettings {
         let projectRole = project.chatRole(roleCatalog), role = chat.resolvedRole(in: project, catalog: roleCatalog)
         let addOns = chat.resolvedAddOns(in: project)
+        let conn = chat.nativeSession?.connection
+        let hasModels = traits(conn).contains(.catalogModels)
+            ? !(modelCatalog(conn)?.runnable.isEmpty ?? true)
+            : !agentState(conn).models.isEmpty
         return RemoteChatSettings(options: RemoteChatOptions(model: chat.model,
             access: chat.inheritsProjectRole ? nil : RemoteAccessMode(rawValue: role.legacyAccessMode.rawValue), role: chat.inheritsProjectRole ? nil : role.id,
-            addOns: Self.remoteAddOnIDs(addOns)),
+            addOns: Self.remoteAddOnIDs(addOns), effort: chat.effort.flatMap { $0.isEmpty ? nil : $0 }),
             projectAccess: RemoteAccessMode(rawValue: projectRole.legacyAccessMode.rawValue)!,
-            canEdit: agentState(chat.nativeSession?.connection).connected && agentState(chat.nativeSession?.connection).authenticated
-                && !agentState(chat.nativeSession?.connection).models.isEmpty && !isChangingChat(chat.id) && !isBusy(threadID: chat.id)
+            canEdit: agentState(conn).connected && agentState(conn).authenticated
+                && hasModels && !isChangingChat(chat.id) && !isBusy(threadID: chat.id)
                 && !pending.contains(where: { $0.threadID == chat.id }) && !queuedMessages.contains(where: { $0.threadID == chat.id }),
             projectRole: projectRole.id, roles: remoteRoles(),
             // Turning off is always allowed; turning on only within the project default.
@@ -3496,13 +3520,27 @@ private struct ChatRunState: Equatable {
     private func remoteReady(_ id: AgentConnectionID) -> Bool {
         agentState(id).connected && agentState(id).authenticated && routeIsAvailable(newChatRoute(id))
     }
+    private func remoteModelOption(_ info: AgentModelInfo, agent: AgentConnectionID, tag: String? = nil) -> RemoteModelOption {
+        let hidden = profile(agent)?.hiddenComposerEfforts ?? []
+        let efforts = info.efforts.filter { !hidden.contains($0) }
+        let defaultEffort: String? = efforts.isEmpty ? nil : (efforts.contains(info.defaultEffort) ? info.defaultEffort : efforts.first)
+        return RemoteModelOption(id: info.id, name: info.displayName, agent: tag,
+                                 efforts: efforts.isEmpty ? nil : efforts, defaultEffort: defaultEffort)
+    }
     /// Models the phone may start a chat with on this agent: the listed ones, or the catalog models the pinned build runs.
     private func remoteNewChatModels(_ id: AgentConnectionID) -> [RemoteModelOption] {
         guard let tag = profile(id)?.remoteAgent else { return [] }
         if traits(id).contains(.catalogModels) {
-            return (modelCatalog(id)?.runnable ?? []).map { RemoteModelOption(id: $0.id, name: $0.name, agent: tag) }
+            let catalog = modelCatalog(id)
+            // Maximum is hidden for every Claude model, matching desktop ModelChip.
+            let efforts = (catalog?.efforts ?? []).map(\.id).filter { $0 != "max" }
+            let defaultEffort = efforts.isEmpty ? nil : (catalog?.defaultEffort.id ?? efforts.first)
+            return (catalog?.runnable ?? []).map {
+                RemoteModelOption(id: $0.id, name: $0.name, agent: tag,
+                                  efforts: efforts.isEmpty ? nil : efforts, defaultEffort: defaultEffort)
+            }
         }
-        return agentState(id).models.map { RemoteModelOption(id: $0.id, name: $0.displayName, agent: tag) }
+        return agentState(id).models.map { remoteModelOption($0, agent: id, tag: tag) }
     }
     private var canCreateRemoteChat: Bool { agentIDs.contains(where: remoteReady) }
     private func createRemoteChat(_ command: RemoteCommand) async throws -> String {
@@ -3515,11 +3553,24 @@ private struct ChatRunState: Equatable {
         guard let agent, remoteReady(agent), let client = client(agent) else { throw RemoteFailure.invalidCommand }
         let model: String, effort: String, route = newChatRoute(agent)
         if traits(agent).contains(.catalogModels), let options {
-            model = options.model; effort = resolvedDefaultEffort(agent, project: project.id)
+            model = options.model
+            if let requestedEffort = options.effort {
+                guard modelCatalog(agent)?.isDispatchableEffort(requestedEffort) == true else { throw RemoteFailure.invalidCommand }
+                effort = requestedEffort
+            } else {
+                effort = resolvedDefaultEffort(agent, project: project.id)
+            }
         } else {
             let chosen = try options.map { try remoteModel($0, agent: agent) }
             model = chosen?.id ?? resolvedDefaultModel(agent, project: project.id)
-            effort = chosen?.defaultEffort ?? resolvedDefaultEffort(agent, project: project.id)
+            if let requestedEffort = options?.effort {
+                guard let chosen, chosen.efforts.contains(requestedEffort) || requestedEffort == chosen.defaultEffort else {
+                    throw RemoteFailure.invalidCommand
+                }
+                effort = requestedEffort
+            } else {
+                effort = chosen?.defaultEffort ?? resolvedDefaultEffort(agent, project: project.id)
+            }
         }
         let explicitRole = try remoteRole(options)
         let role = explicitRole ?? project.chatRole(roleCatalog)
@@ -3607,19 +3658,41 @@ private struct ChatRunState: Equatable {
               !isChangingChat(chat.id), chatIsAvailable(chat.id), chatConnected(chat.id), chatAuthenticated(chat.id) else { throw RemoteFailure.invalidCommand }
         switch command.kind {
         case "configure":
-            guard traits(chat.nativeSession?.connection).contains(.remoteChatSettings), let change = command.settings else { throw RemoteFailure.invalidCommand }
+            let conn = chat.nativeSession?.connection
+            guard traits(conn).contains(.remoteChatSettings), let change = command.settings else { throw RemoteFailure.invalidCommand }
             let current = remoteSettings(chat, project: project)
             guard current.canEdit, let expected = change.expected, expected.matches(current: current.options),
                   change.expectedProjectAccess == current.projectAccess else { throw RemoteFailure.invalidCommand }
-            let selectedModel = try remoteModel(change.options, agent: chat.nativeSession?.connection)
+            let selectedModelID: String
+            let defaultEffortForModel: String
+            let requestedEffort = change.options.effort
+            if traits(conn).contains(.catalogModels) {
+                guard let catalog = modelCatalog(conn),
+                      catalog.runnable.contains(where: { $0.id == change.options.model }) else { throw RemoteFailure.invalidCommand }
+                if let requestedEffort, !catalog.isDispatchableEffort(requestedEffort) {
+                    throw RemoteFailure.invalidCommand
+                }
+                selectedModelID = change.options.model
+                defaultEffortForModel = conn.map { resolvedDefaultEffort($0, project: project.id) } ?? catalog.defaultEffort.id
+            } else {
+                let selectedModel = try remoteModel(change.options, agent: conn)
+                if let requestedEffort {
+                    guard selectedModel.efforts.contains(requestedEffort) || requestedEffort == selectedModel.defaultEffort else {
+                        throw RemoteFailure.invalidCommand
+                    }
+                }
+                selectedModelID = selectedModel.id
+                defaultEffortForModel = selectedModel.defaultEffort
+            }
             let role = try remoteRole(change.options)
             let currentAddOns = chat.resolvedAddOns(in: project)
             let addOns = try remoteAddOns(change.options, allowed: remoteAllowedAddOns(project: project).union(currentAddOns))
             configuringRemoteChats.insert(chat.id)
             defer { configuringRemoteChats.remove(chat.id); objectWillChange.send() }
             guard let index = state.chats.firstIndex(where: { $0.id == chat.id }) else { throw RemoteFailure.invalidCommand }
-            state.chats[index].model = selectedModel.id
-            if chat.model != selectedModel.id { state.chats[index].effort = selectedModel.defaultEffort }
+            state.chats[index].model = selectedModelID
+            if let requestedEffort { state.chats[index].effort = requestedEffort }
+            else if chat.model != selectedModelID { state.chats[index].effort = defaultEffortForModel }
             state.chats[index].roleID = role?.id
             state.chats[index].accessMode = role?.legacyAccessMode
             state.chats[index].inheritsProjectAccess = role == nil
@@ -3647,6 +3720,28 @@ private struct ChatRunState: Equatable {
         case "queue":
             // The desktop queue: like a message typed while the chat works, it runs after the current turn, in queue order.
             guard !chat.isScheduledRecord else { throw RemoteFailure.invalidCommand }
+            if command.text.hasPrefix(RemoteCommand.queueEditPrefix), (command.photos ?? []).isEmpty {
+                let payload = String(command.text.dropFirst(RemoteCommand.queueEditPrefix.count))
+                guard let split = payload.firstIndex(of: "\n") else { throw RemoteFailure.invalidCommand }
+                let targetID = String(payload[..<split])
+                let updatedText = String(payload[payload.index(after: split)...])
+                guard !targetID.isEmpty, !updatedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      queuedMessages.contains(where: { $0.id == targetID && $0.threadID == chat.id }),
+                      !queuedMessageIsClaimed(targetID) else { throw RemoteFailure.invalidCommand }
+                let change = editQueuedMessage(targetID, text: updatedText, threadID: chat.id)
+                guard change == .applied || change == .unchanged else { throw RemoteFailure.invalidCommand }
+                try await store.save(state)
+                return "submitted"
+            }
+            if command.text.hasPrefix(RemoteCommand.queueRemovePrefix), (command.photos ?? []).isEmpty {
+                let targetID = String(command.text.dropFirst(RemoteCommand.queueRemovePrefix.count))
+                guard !targetID.isEmpty,
+                      queuedMessages.contains(where: { $0.id == targetID && $0.threadID == chat.id }),
+                      !queuedMessageIsClaimed(targetID) else { throw RemoteFailure.invalidCommand }
+                removeQueuedMessage(targetID)
+                try await store.save(state)
+                return "submitted"
+            }
             let id = Self.phoneQueuePrefix + command.id.lowercased()
             guard !queuedMessages.contains(where: { $0.id == id }) else { throw RemoteFailure.invalidCommand }
             let prompt = try command.photoPrompt(directory: Locations.root.appendingPathComponent("mobile-photos", isDirectory: true))
@@ -3665,16 +3760,32 @@ private struct ChatRunState: Equatable {
             let run = runs[chat.id] ?? ChatRunState()
             guard !chat.isScheduledRecord, run.running, let turn = run.turnID, command.turn == turn,
                   !run.sending, run.priorityMessageID == nil else { throw RemoteFailure.invalidCommand }
-            let id = Self.phoneQueuePrefix + command.id.lowercased()
-            guard !queuedMessages.contains(where: { $0.id == id }) else { throw RemoteFailure.invalidCommand }
-            let prompt = try command.photoPrompt(directory: Locations.root.appendingPathComponent("mobile-photos", isDirectory: true))
             let wasPaused = run.queuePaused
-            state.queuedMessages = [QueuedMessage(id: id, threadID: chat.id, projectID: chat.projectID, text: prompt,
-                                                  model: dispatchModel(chat), effort: dispatchEffort(chat))] + queuedMessages
+            let id: String
+            let previousQueue = state.queuedMessages
+            let promotedExisting: Bool
+            if command.text.hasPrefix(RemoteCommand.queuePromotePrefix), (command.photos ?? []).isEmpty {
+                let targetID = String(command.text.dropFirst(RemoteCommand.queuePromotePrefix.count))
+                guard let existing = queuedMessages.first(where: { $0.id == targetID && $0.threadID == chat.id }),
+                      !claimedQueueIDs.contains(existing.id) else { throw RemoteFailure.invalidCommand }
+                id = existing.id
+                promotedExisting = true
+                state.queuedMessages = [existing] + queuedMessages.filter { $0.id != existing.id }
+            } else {
+                id = Self.phoneQueuePrefix + command.id.lowercased()
+                promotedExisting = false
+                guard !queuedMessages.contains(where: { $0.id == id }) else { throw RemoteFailure.invalidCommand }
+                let prompt = try command.photoPrompt(directory: Locations.root.appendingPathComponent("mobile-photos", isDirectory: true))
+                state.queuedMessages = [QueuedMessage(id: id, threadID: chat.id, projectID: chat.projectID, text: prompt,
+                                                      model: dispatchModel(chat), effort: dispatchEffort(chat))] + queuedMessages
+            }
             // Claimed before the save suspends, so a turn that ends meanwhile releases the message as "Interrupt and send" would.
             runs[chat.id, default: ChatRunState()].priorityMessageID = id
             runs[chat.id, default: ChatRunState()].queuePaused = true
-            do { try await saveRemoteQueued(id) } catch {
+            do {
+                if promotedExisting { try await store.save(state) } else { try await saveRemoteQueued(id) }
+            } catch {
+                if promotedExisting { state.queuedMessages = previousQueue }
                 if runs[chat.id]?.priorityMessageID == id {
                     runs[chat.id, default: ChatRunState()].priorityMessageID = nil
                     runs[chat.id, default: ChatRunState()].queuePaused = wasPaused

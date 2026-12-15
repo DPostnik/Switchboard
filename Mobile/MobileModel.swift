@@ -436,6 +436,26 @@ struct MobileChatKey: Hashable, Sendable {
             }
         }
     }
+    /// Promotes an existing queued message to the front, interrupts the observed turn, and sends it next.
+    func interruptQueued(device: RemoteDevice, chat: RemoteChat, queuedID: String) async -> Bool {
+        guard let turn = chat.turn, !turn.isEmpty else { return false }
+        return await perform(device: device, chat: chat) { owner in
+            .interruptQueued(owner: owner, device: device.id, project: chat.project, chat: chat.id, turn: turn, queuedID: queuedID)
+        }
+    }
+    /// Edits an existing unclaimed queued message on the Mac.
+    func editQueued(device: RemoteDevice, chat: RemoteChat, queuedID: String, text: String) async -> Bool {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        return await perform(device: device, chat: chat) { owner in
+            .editQueued(owner: owner, device: device.id, project: chat.project, chat: chat.id, queuedID: queuedID, text: text)
+        }
+    }
+    /// Removes an existing unclaimed queued message on the Mac.
+    func removeQueued(device: RemoteDevice, chat: RemoteChat, queuedID: String) async -> Bool {
+        return await perform(device: device, chat: chat) { owner in
+            .removeQueued(owner: owner, device: device.id, project: chat.project, chat: chat.id, queuedID: queuedID)
+        }
+    }
     /// Answers a pending question or form by its request handle. `answers` must pass `RemoteInteraction.validate(answers:)`.
     func answer(device: RemoteDevice, chat: RemoteChat, interaction: RemoteInteraction, answers: [String: String]) async -> Bool {
         do { try interaction.validate(answers: answers) }
@@ -563,6 +583,7 @@ struct MobileChatKey: Hashable, Sendable {
         let listed = Set((chat.queue ?? []).compactMap { $0.command?.lowercased() })
         return commands.filter { command in
             command.device == device && command.chat == chat.id && ["queue", "interrupt"].contains(command.kind)
+                && !RemoteCommand.isQueueControlText(command.text)
                 && ["pending", "claimed"].contains(command.status) && !listed.contains(command.id.lowercased())
         }.reversed()
     }

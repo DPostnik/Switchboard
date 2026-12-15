@@ -298,7 +298,10 @@ struct MobileComposerChips: View {
     var body: some View {
         if let settings = chat.settings {
             let access = settings.options.access ?? settings.projectAccess
-            let modelName = project?.models?.first { $0.id == settings.options.model }?.name ?? settings.options.model
+            let allModels = (project?.newChatModels ?? []) + (project?.models ?? [])
+            let modelName = allModels.first { $0.id == settings.options.model && (chat.agent == nil || $0.agent == nil || $0.agent == chat.agent) }?.name
+                ?? allModels.first { $0.id == settings.options.model }?.name
+                ?? settings.options.model
             let provider = chat.providerKind(in: project)
             ScrollView(.horizontal) {
                 HStack(spacing: 6) {
@@ -318,7 +321,9 @@ struct MobileComposerChips: View {
                         }.accessibilityLabel(L10n.text("Доступ: ", "Access: ") + access.title).accessibilityIdentifier("chat-access-chip")
                     }
                     Button(action: openSettings) {
-                        ComposerChip(icon: "cpu", provider: provider, text: modelName.isEmpty ? L10n.text("Модель", "Model") : modelName)
+                        let baseName = modelName.isEmpty ? L10n.text("Модель", "Model") : modelName
+                        let label = settings.options.effort.filter { !$0.isEmpty }.map { baseName + " · " + AgentConfigOption.effortName($0) } ?? baseName
+                        ComposerChip(icon: "cpu", provider: provider, text: label)
                     }.accessibilityLabel(L10n.text("Настройки чата", "Chat settings") + ": " + modelName).accessibilityIdentifier("chat-settings")
                     if model.pendingSettings(device: deviceID, chat: chat.id) {
                         ProgressView().controlSize(.mini)

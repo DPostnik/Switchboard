@@ -177,6 +177,31 @@ struct MobileOptionsSection: View {
             .listRowBackground(palette.surface)
             .listRowSeparatorTint(palette.border)
             .accessibilityIdentifier("chat-model")
+            .onChange(of: options.model) { _, nextID in
+                guard let next = models.first(where: { $0.id == nextID }) else { return }
+                let efforts = next.efforts ?? []
+                if efforts.isEmpty {
+                    options.effort = nil
+                } else if let current = options.effort, !efforts.contains(current) {
+                    options.effort = next.defaultEffort ?? efforts.first
+                }
+            }
+            if let selectedModel = models.first(where: { $0.id == options.model }),
+               let efforts = selectedModel.efforts, !efforts.isEmpty {
+                let currentEffort = options.effort ?? selectedModel.defaultEffort ?? efforts[0]
+                let allEfforts = efforts.contains(currentEffort) ? efforts : efforts + [currentEffort]
+                Picker(L10n.text("Рассуждение", "Reasoning"), selection: Binding(
+                    get: { currentEffort },
+                    set: { options.effort = $0 }
+                )) {
+                    ForEach(allEfforts, id: \.self) { level in
+                        Text(AgentConfigOption.effortName(level)).tag(level)
+                    }
+                }
+                .listRowBackground(palette.surface)
+                .listRowSeparatorTint(palette.border)
+                .accessibilityIdentifier("chat-effort")
+            }
             if let selectedModel = models.first(where: { $0.id == options.model && $0.agent != nil }) {
                 let agent = selectedModel.agentTitle
                 HStack(spacing: 6) {
@@ -302,7 +327,13 @@ struct MobileChatSettingsView: View {
                 if let device = model.devices.first(where: { $0.id == deviceID }),
                    let chat = device.snapshot.chats.first(where: { $0.id == chatID }) {
                     let locked = model.isSending(key) || receiptID != nil || chat.settings?.canEdit != true
-                    MobileOptionsSection(options: $options, models: device.snapshot.projects.first(where: { $0.id == chat.project })?.models ?? [],
+                    let project = device.snapshot.projects.first(where: { $0.id == chat.project })
+                    let chatModels: [RemoteModelOption] = {
+                        let tagged = (project?.newChatModels ?? []).filter { $0.agent == chat.agent }
+                        if !tagged.isEmpty { return tagged }
+                        return project?.models ?? []
+                    }()
+                    MobileOptionsSection(options: $options, models: chatModels,
                                          projectAccess: expected.projectAccess, showsAccess: (expected.roles ?? []).isEmpty)
                         .disabled(locked)
                     if MobileRoleSection.shows(expected) {
@@ -621,6 +652,7 @@ struct MobileNewChatView: View {
                             HStack(spacing: 6) {
                                 roleOrAccessMenu(settings: settings)
                                 modelMenu(models: models, selectedModel: selectedModel, provider: provider, canEdit: settings.canEdit)
+                                effortMenu(selectedModel: selectedModel, canEdit: settings.canEdit)
                             }
                         }
                         .scrollIndicators(.hidden)
@@ -631,8 +663,10 @@ struct MobileNewChatView: View {
                     Button {
                         guard let current else { return }
                         Task {
+                            var outbound = options
+                            if outbound.effort == selectedModel?.defaultEffort { outbound.effort = nil }
                             if let command = await model.createChat(device: current.device, project: current.project, text: message,
-                                options: current.project.settings == nil ? nil : options, original: original) {
+                                options: current.project.settings == nil ? nil : outbound, original: original) {
                                 writing = false
                                 created(command)
                             }
@@ -753,7 +787,7 @@ struct MobileNewChatView: View {
                     Section(agent) {
                         ForEach(models.filter { $0.agentTitle == agent }) { item in
                             Button {
-                                options.model = item.id
+                                selectNewChatModel(item)
                             } label: {
                                 if options.model == item.id { Label(item.name, systemImage: "checkmark") } else { Text(item.name) }
                             }
@@ -763,7 +797,7 @@ struct MobileNewChatView: View {
             } else {
                 ForEach(models) { item in
                     Button {
-                        options.model = item.id
+                        selectNewChatModel(item)
                     } label: {
                         if options.model == item.id { Label(item.name, systemImage: "checkmark") } else { Text(item.name) }
                     }
@@ -774,5 +808,39 @@ struct MobileNewChatView: View {
         }
         .disabled(sending || !canEdit || models.isEmpty)
         .accessibilityIdentifier("chat-model")
+    }
+
+    private func selectNewChatModel(_ item: RemoteModelOption) {
+        options.model = item.id
+        let efforts = item.efforts ?? []
+        if efforts.isEmpty {
+            options.effort = nil
+        } else if let current = options.effort, !efforts.contains(current) {
+            options.effort = item.defaultEffort ?? efforts.first
+        }
+    }
+
+    @ViewBuilder private func effortMenu(selectedModel: RemoteModelOption?, canEdit: Bool) -> some View {
+        if let efforts = selectedModel?.efforts, !efforts.isEmpty {
+            let current = (options.effort.flatMap { efforts.contains($0) ? $0 : nil })
+                ?? selectedModel?.defaultEffort
+                ?? efforts[0]
+            Menu {
+                Section(L10n.text("Рассуждение", "Reasoning")) {
+                    ForEach(efforts, id: \.self) { level in
+                        Button {
+                            options.effort = level
+                        } label: {
+                            let title = AgentConfigOption.effortName(level)
+                            if current == level { Label(title, systemImage: "checkmark") } else { Text(title) }
+                        }
+                    }
+                }
+            } label: {
+                ComposerChip(icon: "brain", text: AgentConfigOption.effortName(current))
+            }
+            .disabled(sending || !canEdit)
+            .accessibilityIdentifier("chat-effort")
+        }
     }
 }

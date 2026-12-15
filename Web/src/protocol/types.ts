@@ -7,12 +7,17 @@ export interface RemoteModelOption {
   name: string
   /** Engine that runs the model; absent means Codex. */
   agent?: string | null
+  /** Supported reasoning effort levels for this model; absent when not selectable. */
+  efforts?: string[] | null
+  /** Default reasoning effort for this model. */
+  defaultEffort?: string | null
 }
 
 export type RemoteAccessMode = 'standard' | 'fullAccess'
 
 export interface RemoteChatOptions {
   model: string
+  effort?: string | null
   access?: RemoteAccessMode | null
   role?: string | null
   addOns?: string[] | null

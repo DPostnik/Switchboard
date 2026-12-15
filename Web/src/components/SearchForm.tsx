@@ -12,6 +12,7 @@ import type { EngineLike } from './engineLike'
 import { Icon } from './Icon'
 import { submitOnEnter } from './keys'
 import { cancelOnEscape, FormPage } from './NewChatForm'
+import { isCoarsePointer } from './useMediaQuery'
 
 interface Props {
   engine: EngineLike
@@ -59,7 +60,7 @@ export function SearchForm({ engine, state, device, initialProject, onOpen, onCa
         {key && <DeliveryNotice engine={engine} state={state} keyValue={key} />}
         <div className="composer">
           <textarea ref={field} className="composer-input" rows={1} value={text} placeholder={s('searchPlaceholder')} aria-label={s('searchRequest')}
-            onChange={(event) => setText(event.target.value)} onKeyDown={submitOnEnter} autoFocus />
+            onChange={(event) => setText(event.target.value)} onKeyDown={submitOnEnter} autoFocus={!isCoarsePointer()} />
           <div className="composer-bar">
             <ChoiceMenu
               icon="folder"

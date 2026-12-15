@@ -615,19 +615,12 @@ private func parallelChatFixture() throws -> (URL, URL) {
     relaunched.releaseQueueHeldForRestart()
     #expect(relaunched.queuedMessages.allSatisfy { $0.heldForRestart == nil })
     for _ in 0..<300 {
-        if relaunched.queuedMessages.count == 1, !relaunched.sending { break }
-        try await Task.sleep(for: .milliseconds(10))
-    }
-    #expect(relaunched.items.map(\.text) == ["In flight"])
-    #expect(relaunched.queuedMessages.map(\.text) == ["Typed during the quit"])
-    #expect(try await turnStarts() == 2)
-    relaunched.finishActiveTurn(threadID: "t", turnID: "v1", status: .completed, hasError: false)
-    for _ in 0..<300 {
         if relaunched.queuedMessages.isEmpty, !relaunched.sending { break }
         try await Task.sleep(for: .milliseconds(10))
     }
-    #expect(relaunched.items.map(\.text) == ["In flight", "Typed during the quit"])
-    #expect(try await turnStarts() == 3)
+    #expect(relaunched.items.map(\.text) == ["In flight\n\nTyped during the quit"])
+    #expect(relaunched.queuedMessages.isEmpty)
+    #expect(try await turnStarts() == 2)
 
     // A disconnected chat keeps its held message in the paused queue, no longer marked.
     var offline = try await store.load()
@@ -639,7 +632,7 @@ private func parallelChatFixture() throws -> (URL, URL) {
     disconnected.releaseQueueHeldForRestart()
     #expect(disconnected.queuedMessages.map(\.text) == ["Later"] && disconnected.queuedMessages[0].heldForRestart == nil)
     #expect(disconnected.queuePaused && !disconnected.hasDeliverableQueue)
-    #expect(try await turnStarts() == 3)
+    #expect(try await turnStarts() == 2)
     await connection.stop()
 }
 
@@ -727,7 +720,7 @@ private func parallelChatFixture() throws -> (URL, URL) {
     await model.flushPersist()
     #expect(try await store.load().queuedMessages == model.state.queuedMessages)
 
-    // Delivery follows the new order with the edited text, one message per finished turn.
+    // Delivery follows the new order with the edited text; different model/effort items stay in separate turns.
     for turn in 1...3 {
         #expect(try await sentTexts(connection, model, count: turn).count == turn)
         model.finishActiveTurn(threadID: "t", turnID: "t-\(turn)", status: .completed, hasError: false)
