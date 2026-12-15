@@ -7,6 +7,7 @@ struct ArchiveView: View {
     @State private var search = ""
     @State private var summary: ArchiveSummaryRecord?
     @State private var confirmingSummaryCancellation = false
+    @State private var showingSettings = false
     /// Narrows the list and the search to one project; nil shows every project.
     @State private var projectFilter: UUID?
     /// Chats whose messages match the search, with a snippet, from the local chat index, and the search they answer.
@@ -104,42 +105,45 @@ struct ArchiveView: View {
         return result
     }
 
+    private static let contentMaxWidth: CGFloat = 920
+
     var body: some View {
+        let viewingChat = model.archiveViewingChat && model.selectedChatIsArchived
         VStack(spacing: 0) {
-            HStack {
-                Button {
-                    if model.archiveViewingChat { model.archiveViewingChat = false }
-                    else { model.closeArchive() }
-                } label: {
-                    Label(model.archiveViewingChat ? L10n.text("К архиву", "Back to archive") : L10n.text("Вернуться", "Back"), systemImage: "chevron.left")
-                }.buttonStyle(DeskButtonStyle())
-                Spacer()
-                Label(L10n.text("Архив чатов", "Chat archive"), systemImage: "archivebox").font(.ui(.headline))
-                if !model.archiveViewingChat {
-                    Text(Self.chatCount(model.state.chats.count(where: \.isArchived))).font(.ui(.callout)).foregroundStyle(.secondary).monospacedDigit()
-                }
-            }.padding()
-            Divider()
-            if model.archiveViewingChat && model.selectedChatIsArchived {
+            if viewingChat {
+                chatTopBar
+                DeskPalette.border.frame(height: 1)
                 ChatView(model: model)
             } else {
                 // Built only for the list: while an archived chat is open, the body reruns on every streamed event.
                 let listing = makeListing()
-                HStack {
-                    DeskSearchField(prompt: projectFilter.flatMap { listing.projects[$0] }.map { L10n.text("Найти чат в проекте \($0.name)", "Find a chat in \($0.name)") }
-                                    ?? L10n.text("Найти чат или проект", "Find a chat or project"), text: $search)
-                    if !search.trimmingCharacters(in: .whitespaces).isEmpty {
-                        Button {
-                            Task { await model.startChatSearch(query: search, projectID: projectFilter) }
-                        } label: {
-                            Label(L10n.text("Найти с агентом", "Find with agent"), systemImage: "sparkle.magnifyingglass")
-                        }.buttonStyle(DeskButtonStyle()).disabled(!model.canStartChatSearch)
-                            .help(model.canStartChatSearch
-                                  ? L10n.text("Открыть чат Claude, который ищет по смыслу, синонимам и датам. Использует модель и лимиты аккаунта Claude.",
-                                              "Open a Claude chat that searches by meaning, synonyms and dates. Uses the model and your Claude allowance.")
-                                  : L10n.text("Подключи Claude, чтобы искать с агентом.", "Connect Claude to search with an agent."))
+                listTopBar(listing)
+                DeskPalette.border.frame(height: 1)
+                VStack(spacing: 0) {
+                    HStack(spacing: .ui(8)) {
+                        DeskSearchField(
+                            prompt: projectFilter.flatMap { listing.projects[$0] }.map { L10n.text("Найти чат в проекте \($0.name)", "Find a chat in \($0.name)") }
+                                ?? L10n.text("Найти чат или проект", "Find a chat or project"),
+                            text: $search,
+                            clearable: true
+                        )
+                        if !search.trimmingCharacters(in: .whitespaces).isEmpty {
+                            Button {
+                                Task { await model.startChatSearch(query: search, projectID: projectFilter) }
+                            } label: {
+                                Label(L10n.text("Найти с агентом", "Find with agent"), systemImage: "sparkle.magnifyingglass")
+                            }.buttonStyle(DeskButtonStyle(kind: .wash, compact: true)).disabled(!model.canStartChatSearch)
+                                .help(model.canStartChatSearch
+                                      ? L10n.text("Открыть чат Claude, который ищет по смыслу, синонимам и датам. Использует модель и лимиты аккаунта Claude.",
+                                                  "Open a Claude chat that searches by meaning, synonyms and dates. Uses the model and your Claude allowance.")
+                                      : L10n.text("Подключи Claude, чтобы искать с агентом.", "Connect Claude to search with an agent."))
+                        }
                     }
-                }.padding([.horizontal, .top])
+                    .padding(.horizontal, .ui(20))
+                    .padding(.top, .ui(14))
+                    .padding(.bottom, listing.total > 0 ? .ui(2) : .ui(10))
+                    .frame(maxWidth: Self.contentMaxWidth)
+                    .frame(maxWidth: .infinity)
                     .task(id: search) {
                         // Debounced: the index query runs after typing pauses.
                         let query = search
@@ -150,56 +154,9 @@ struct ArchiveView: View {
                         guard !Task.isCancelled, query == search else { return }
                         textMatches = (query, matches); matchesRevision &+= 1
                     }
-                projectChips(listing)
-                HStack(spacing: .ui(8)) {
-                    Text(L10n.text("Модель для сводок", "Archive summary model"))
-                        .font(.ui(.callout))
-                        .foregroundStyle(DeskPalette.muted)
-                    DeskSelect(
-                        title: L10n.text("Модель для сводок", "Archive summary model"),
-                        selection: Binding(
-                            get: { model.state.archiveSummariesUseCodex == true },
-                            set: { model.setArchiveSummaryCodex($0) }
-                        ),
-                        options: [
-                            DeskSelectOption(value: false, title: L10n.text("Модель архивного чата", "Archived chat’s model")),
-                            DeskSelectOption(value: true, title: "GPT-6.2 Sol (Codex)")
-                        ]
-                    )
-                }
-                .padding(.horizontal)
-                .help(L10n.text("Выбор действует на следующие сводки. При выборе Codex фрагменты переписки будут отправлены в аккаунт Codex.",
-                                "Applies to upcoming summaries. Choosing Codex sends conversation excerpts to your Codex account."))
-                Toggle(L10n.text("Автоархивация через 1 ч", "Auto-archive after 1h"), isOn: Binding(
-                    get: { model.state.isAutoArchiveEnabled },
-                    set: { model.setAutoArchiveEnabled($0) }
-                ))
-                .toggleStyle(.checkbox)
-                .fixedSize()
-                .help(L10n.text("Раз в час архивирует чаты, неактивные более 1 часа (кроме защищённых, занятых, ожидающих действия и с нерешёнными важными сообщениями).",
-                                "Archives chats inactive for more than 1 hour every hour (skipping protected chats, busy chats, chats waiting for action, and chats with unresolved important messages)."))
-                if model.hasWaitingArchiveSummaries {
-                    Button(L10n.text("Отменить очередь сводок…", "Cancel summary queue…")) {
-                        confirmingSummaryCancellation = true
+                    if listing.total > 0 {
+                        projectChips(listing)
                     }
-                    .buttonStyle(DeskButtonStyle())
-                    .disabled(model.archiveSummaryQueueUpdating)
-                    .alert(L10n.text("Отменить очередь сводок?", "Cancel the summary queue?"), isPresented: $confirmingSummaryCancellation) {
-                        Button(L10n.text("Отменить очередь", "Cancel queue"), role: .destructive) {
-                            Task { await model.cancelWaitingArchiveSummaries() }
-                        }
-                        Button(L10n.text("Оставить очередь", "Keep queue"), role: .cancel) {}
-                    } message: {
-                        Text(L10n.text("Ожидающие задания будут сняты. Начатые завершатся, а готовые сводки сохранятся.",
-                                       "Waiting jobs will be cancelled. Active jobs will finish and completed summaries will be kept."))
-                    }
-                }
-                if listing.missing > 0, listing.shownMissing {
-                    Button(Self.summarizeTitle(listing.missing)) {
-                        Task { await model.queueMissingArchiveSummaries() }
-                    }.buttonStyle(DeskButtonStyle()).disabled(!listing.canSummarizeShown || model.archiveSummaryQueueUpdating)
-                        .help(L10n.text("Создать краткие итоги для архива. Использует модель и лимиты твоего аккаунта.", "Create compact archive summaries. Uses your model and account allowance."))
-                        .padding(.bottom, 10)
                 }
                 if listing.chats.isEmpty && listing.active.isEmpty {
                     EmptyState(icon: "archivebox", title: search.isEmpty ? L10n.text("Архив пуст", "Archive is empty") : L10n.text("Ничего не найдено", "No results"),
@@ -215,7 +172,9 @@ struct ArchiveView: View {
                             }
                             ForEach(page.entries) { entry in
                                 entryView(entry, listing)
-                                    .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
+                                    .frame(maxWidth: Self.contentMaxWidth, alignment: .leading)
+                                    .frame(maxWidth: .infinity)
+                                    .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 4, trailing: 20))
                                     .listRowSeparator(.hidden)
                                     .listRowBackground(Color.clear)
                             }
@@ -227,31 +186,199 @@ struct ArchiveView: View {
                     }
                 }
             }
-        }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            // A new search or project starts from the first page again.
-            .onChange(of: search) { windowStart = 0 }
-            .onChange(of: projectFilter) { windowStart = 0 }
-            .sheet(item: $summary) { record in
-                ArchiveSummaryDetail(record: record) {
-                    summary = nil
-                    if let chat = model.state.chats.first(where: { $0.id == record.threadID }) {
-                        Task { await model.openChat(chat) }
-                    }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(DeskPalette.canvas)
+        // A new search or project starts from the first page again.
+        .onChange(of: search) { windowStart = 0 }
+        .onChange(of: projectFilter) { windowStart = 0 }
+        .sheet(item: $summary) { record in
+            ArchiveSummaryDetail(record: record) {
+                summary = nil
+                if let chat = model.state.chats.first(where: { $0.id == record.threadID }) {
+                    Task { await model.openChat(chat) }
                 }
             }
+        }
+    }
+
+    private var chatTopBar: some View {
+        HStack(spacing: .ui(10)) {
+            Button {
+                model.archiveViewingChat = false
+            } label: {
+                Label(L10n.text("К архиву", "Back to archive"), systemImage: "chevron.left")
+            }.buttonStyle(DeskButtonStyle(compact: true))
+            if let chat = model.selectedChat {
+                Text(chat.title)
+                    .font(.ui(.headline))
+                    .foregroundStyle(DeskPalette.ink)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Label(L10n.text("В архиве", "Archived"), systemImage: "archivebox")
+                    .font(.ui(.caption).weight(.medium))
+                    .foregroundStyle(DeskPalette.muted)
+                    .padding(.horizontal, .ui(8)).padding(.vertical, .ui(3))
+                    .background(DeskPalette.subtle, in: Capsule())
+                Spacer(minLength: .ui(8))
+                Button {
+                    Task { await model.setChatArchived(chat.id, archived: false) }
+                } label: {
+                    Label(L10n.text("Восстановить", "Restore"), systemImage: "arrow.uturn.backward")
+                }
+                .buttonStyle(DeskButtonStyle(kind: .wash, compact: true))
+                .disabled(!model.canDeleteChat(chat.id) || model.isChangingChat(chat.id))
+            } else {
+                Spacer()
+            }
+        }
+        .padding(.horizontal, .ui(16)).padding(.vertical, .ui(10))
+    }
+
+    private func listTopBar(_ listing: Listing) -> some View {
+        HStack(spacing: .ui(10)) {
+            Button {
+                model.closeArchive()
+            } label: {
+                Label(L10n.text("Вернуться", "Back"), systemImage: "chevron.left")
+            }.buttonStyle(DeskButtonStyle(compact: true))
+            HStack(spacing: .ui(8)) {
+                Text(L10n.text("Архив чатов", "Chat archive"))
+                    .font(.ui(.title3).weight(.semibold))
+                    .foregroundStyle(DeskPalette.ink)
+                Text(Self.chatCount(listing.total))
+                    .font(.ui(.caption).weight(.medium))
+                    .foregroundStyle(DeskPalette.muted)
+                    .monospacedDigit()
+                    .padding(.horizontal, .ui(8)).padding(.vertical, .ui(3))
+                    .background(DeskPalette.subtle, in: Capsule())
+            }
+            Spacer(minLength: .ui(12))
+            if model.hasWaitingArchiveSummaries {
+                Button {
+                    confirmingSummaryCancellation = true
+                } label: {
+                    Label(L10n.text("Отменить очередь…", "Cancel queue…"), systemImage: "xmark.circle")
+                }
+                .buttonStyle(DeskButtonStyle(compact: true))
+                .disabled(model.archiveSummaryQueueUpdating)
+                .alert(L10n.text("Отменить очередь сводок?", "Cancel the summary queue?"), isPresented: $confirmingSummaryCancellation) {
+                    Button(L10n.text("Отменить очередь", "Cancel queue"), role: .destructive) {
+                        Task { await model.cancelWaitingArchiveSummaries() }
+                    }
+                    Button(L10n.text("Оставить очередь", "Keep queue"), role: .cancel) {}
+                } message: {
+                    Text(L10n.text("Ожидающие задания будут сняты. Начатые завершатся, а готовые сводки сохранятся.",
+                                   "Waiting jobs will be cancelled. Active jobs will finish and completed summaries will be kept."))
+                }
+            } else if listing.missing > 0, listing.shownMissing {
+                Button {
+                    Task { await model.queueMissingArchiveSummaries() }
+                } label: {
+                    Label(L10n.text("Итоги (\(listing.missing))", "Summarize (\(listing.missing))"), systemImage: "sparkles")
+                }
+                .buttonStyle(DeskButtonStyle(kind: .wash, compact: true))
+                .disabled(!listing.canSummarizeShown || model.archiveSummaryQueueUpdating)
+                .help(Self.summarizeTitle(listing.missing) + ". " + L10n.text("Использует модель и лимиты твоего аккаунта.", "Uses your model and account allowance."))
+            }
+            archiveSettingsButton
+        }
+        .padding(.horizontal, .ui(16)).padding(.vertical, .ui(10))
+    }
+
+    private var archiveSettingsButton: some View {
+        Button {
+            showingSettings.toggle()
+        } label: {
+            HStack(spacing: .ui(6)) {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.ui(.callout).weight(.medium))
+                Text(L10n.text("Настройки", "Settings"))
+                    .font(.ui(.callout).weight(.medium))
+                if model.state.isAutoArchiveEnabled {
+                    Circle()
+                        .fill(DeskPalette.positive)
+                        .frame(width: .ui(6), height: .ui(6))
+                }
+            }
+            .foregroundStyle(showingSettings ? DeskPalette.accentDeep : DeskPalette.inkSoft)
+            .padding(.horizontal, .ui(10))
+            .frame(height: .ui(28))
+            .background(showingSettings ? DeskPalette.accentWash : DeskPalette.surface,
+                        in: RoundedRectangle(cornerRadius: .ui(8), style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: .ui(8), style: .continuous)
+                .strokeBorder(showingSettings ? DeskPalette.accent : DeskPalette.border, lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: .ui(8), style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .pointingHandCursor()
+        .help(L10n.text("Автоархивация и модель для сводок", "Auto-archive and summary model"))
+        .popover(isPresented: $showingSettings, arrowEdge: .bottom) {
+            archiveSettingsPopover
+        }
+    }
+
+    private var archiveSettingsPopover: some View {
+        VStack(alignment: .leading, spacing: .ui(14)) {
+            VStack(alignment: .leading, spacing: .ui(6)) {
+                Toggle(isOn: Binding(
+                    get: { model.state.isAutoArchiveEnabled },
+                    set: { model.setAutoArchiveEnabled($0) }
+                )) {
+                    Text(L10n.text("Автоархивация через 1 ч", "Auto-archive after 1h"))
+                        .font(.ui(.callout).weight(.medium))
+                        .foregroundStyle(DeskPalette.ink)
+                }
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                Text(L10n.text("Раз в час архивирует чаты, неактивные более 1 часа (кроме защищённых, занятых, ожидающих действия и с нерешёнными важными сообщениями).",
+                               "Archives chats inactive for more than 1 hour every hour (skipping protected chats, busy chats, chats waiting for action, and chats with unresolved important messages)."))
+                    .font(.ui(.caption))
+                    .foregroundStyle(DeskPalette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            DeskPalette.border.frame(height: 1)
+            VStack(alignment: .leading, spacing: .ui(6)) {
+                Text(L10n.text("Модель для сводок", "Archive summary model"))
+                    .font(.ui(.callout).weight(.medium))
+                    .foregroundStyle(DeskPalette.ink)
+                DeskSelect(
+                    title: L10n.text("Модель для сводок", "Archive summary model"),
+                    selection: Binding(
+                        get: { model.state.archiveSummariesUseCodex == true },
+                        set: { model.setArchiveSummaryCodex($0) }
+                    ),
+                    options: [
+                        DeskSelectOption(value: false, title: L10n.text("Модель архивного чата", "Archived chat’s model")),
+                        DeskSelectOption(value: true, title: "GPT-6.2 Sol (Codex)")
+                    ],
+                    fullWidth: true
+                )
+                Text(L10n.text("Выбор действует на следующие сводки. При выборе Codex фрагменты переписки будут отправлены в аккаунт Codex.",
+                               "Applies to upcoming summaries. Choosing Codex sends conversation excerpts to your Codex account."))
+                    .font(.ui(.caption))
+                    .foregroundStyle(DeskPalette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.ui(16))
+        .frame(width: .ui(310))
+        .deskPopoverSurface()
     }
 
     private func projectChips(_ listing: Listing) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
+            HStack(spacing: .ui(6)) {
                 ProjectChip(title: L10n.text("Все", "All"), count: listing.total, selected: projectFilter == nil) { projectFilter = nil }
                 ForEach(model.state.projects.filter { listing.counts[$0.id, default: 0] > 0 }) { project in
                     ProjectChip(title: project.name, count: listing.counts[project.id, default: 0], selected: projectFilter == project.id) {
                         projectFilter = projectFilter == project.id ? nil : project.id
                     }.help(project.path)
                 }
-            }.padding(.horizontal).padding(.vertical, 10)
+            }.padding(.horizontal, .ui(20)).padding(.vertical, .ui(10))
         }
+        .frame(maxWidth: Self.contentMaxWidth)
+        .frame(maxWidth: .infinity)
     }
 
     /// The most chats the list holds at once.
@@ -326,7 +453,18 @@ struct ArchiveView: View {
     @ViewBuilder private func entryView(_ entry: Entry, _ listing: Listing) -> some View {
         switch entry {
         case let .section(title, count):
-            Text("\(title) · \(count)").font(.ui(.caption).weight(.semibold)).foregroundStyle(.secondary)
+            HStack(spacing: .ui(6)) {
+                Text(title)
+                    .font(.ui(.callout).weight(.semibold))
+                    .foregroundStyle(DeskPalette.ink)
+                Text("\(count)")
+                    .font(.ui(.caption).weight(.medium))
+                    .foregroundStyle(DeskPalette.muted)
+                    .monospacedDigit()
+                    .padding(.horizontal, .ui(7)).padding(.vertical, .ui(2))
+                    .background(DeskPalette.subtle, in: Capsule())
+            }
+            .padding(.top, .ui(8)).padding(.bottom, .ui(2))
         case let .archived(chat):
             ArchiveChatRow(content: rowContent(chat, listing, archived: true), actions: rowActions(chat)).equatable()
         case let .active(chat):
@@ -336,8 +474,11 @@ struct ArchiveView: View {
 
     private func rowContent(_ chat: Chat, _ listing: Listing, archived: Bool) -> ArchiveChatRow.Content {
         let project = listing.projects[chat.projectID]
+        let profile = model.profile(chat.nativeSession?.connection)
         return ArchiveChatRow.Content(
-            chat: chat, archived: archived, projectName: project?.name, projectPath: project?.path, snippet: listing.snippets[chat.id],
+            chat: chat, archived: archived,
+            brand: profile?.brandMark, systemImage: profile?.systemImage,
+            projectName: project?.name, projectPath: project?.path, snippet: listing.snippets[chat.id],
             summary: archived ? model.archiveSummaries[chat.id] : nil, changing: archived && model.isChangingChat(chat.id),
             canRestore: archived && model.canDeleteChat(chat.id),
             canGenerate: archived && !model.archiveSummaryQueueUpdating && model.canGenerateSummary(chat))
@@ -392,6 +533,8 @@ private struct ArchiveChatRow: View, Equatable {
         let chat: Chat
         /// false: an active chat found by the search; it only opens.
         let archived: Bool
+        let brand: AgentBrandMark?
+        let systemImage: String?
         let projectName: String?
         let projectPath: String?
         let snippet: String?
@@ -410,61 +553,145 @@ private struct ArchiveChatRow: View, Equatable {
 
     let content: Content
     let actions: Actions
+    @State private var hovering = false
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.content == rhs.content }
 
     var body: some View {
         let chat = content.chat
-        HStack(spacing: 16) {
+        let cardShape = RoundedRectangle(cornerRadius: .ui(12), style: .continuous)
+        HStack(alignment: .center, spacing: .ui(14)) {
             Button(action: actions.open) { details }
                 .buttonStyle(PointerButtonStyle(base: .plain))
                 .disabled(content.changing)
-            if let record = content.summary {
-                VStack(alignment: .trailing, spacing: 6) {
-                    if record.status == .ready {
-                        Button(record.status.label()) { actions.showSummary(record) }.buttonStyle(DeskButtonStyle())
-                    } else {
-                        Text(record.statusLabel()).font(.ui(.caption)).foregroundStyle(.secondary)
-                    }
-                    if [.failed, .uncertain, .stale].contains(record.status) {
-                        Button(L10n.text("Создать итог заново", "Generate summary again"), action: actions.retrySummary)
-                            .buttonStyle(DeskButtonStyle()).disabled(!content.canGenerate || content.changing)
-                        if record.status == .uncertain {
-                            Text(L10n.text("Прошлый запрос мог выполниться. Новый использует лимиты повторно.", "The previous request may have completed. A new one uses allowance again."))
-                                .font(.ui(.caption2)).foregroundStyle(.secondary).frame(maxWidth: 220)
-                        }
-                    }
-                }.help(record.issue ?? record.statusLabel())
+            trailingActions
+        }
+        .padding(.horizontal, .ui(14))
+        .padding(.vertical, .ui(12))
+        .background(hovering ? DeskPalette.rowHover : DeskPalette.surface, in: cardShape)
+        .overlay(cardShape.strokeBorder(hovering ? DeskPalette.borderStrong : DeskPalette.border, lineWidth: 1))
+        .contentShape(cardShape)
+        .onHover { hovering = $0 }
+        .contextMenu {
+            Button(L10n.text("Скопировать ID чата", "Copy chat ID")) {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(ChatReference.link(chat), forType: .string)
             }
-            if content.archived {
-                Button(L10n.text("Восстановить", "Restore"), action: actions.restore)
-                    .buttonStyle(DeskButtonStyle(kind: .text)).disabled(!content.canRestore)
+            Button(L10n.text("Скопировать ссылку на чат для агента", "Copy chat reference for an agent")) {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(ChatReference.text(chat, projectPath: content.projectPath), forType: .string)
             }
-        }.padding(16).background(DeskPalette.subtle, in: RoundedRectangle(cornerRadius: 12))
-            .contentShape(Rectangle())
-            .contextMenu {
-                Button(L10n.text("Скопировать ID чата", "Copy chat ID")) {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(ChatReference.link(chat), forType: .string)
-                }
-                Button(L10n.text("Скопировать ссылку на чат для агента", "Copy chat reference for an agent")) {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(ChatReference.text(chat, projectPath: content.projectPath), forType: .string)
-                }
-            }
+        }
     }
 
     private var details: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(content.chat.title).font(.ui(.headline)).lineLimit(2)
-            if let snippet = content.snippet {
-                Text(snippet).font(.ui(.caption)).foregroundStyle(.secondary).lineLimit(2)
+        HStack(alignment: .top, spacing: .ui(11)) {
+            AgentMark(brand: content.brand, systemImage: content.systemImage, size: .ui(13), tinted: hovering)
+                .foregroundStyle(hovering ? DeskPalette.ink : DeskPalette.muted)
+                .frame(width: .ui(28), height: .ui(28))
+                .background(DeskPalette.subtle, in: RoundedRectangle(cornerRadius: .ui(8), style: .continuous))
+            VStack(alignment: .leading, spacing: .ui(4)) {
+                Text(content.chat.title)
+                    .font(.ui(.body).weight(.medium))
+                    .foregroundStyle(DeskPalette.ink)
+                    .lineLimit(2)
+                if let snippet = content.snippet {
+                    HStack(alignment: .top, spacing: .ui(7)) {
+                        RoundedRectangle(cornerRadius: 1)
+                            .fill(DeskPalette.accent.opacity(0.65))
+                            .frame(width: 2)
+                        Text(snippet)
+                            .font(.ui(.callout))
+                            .foregroundStyle(DeskPalette.inkSoft)
+                            .lineLimit(2)
+                    }
+                    .padding(.vertical, .ui(1))
+                }
+                HStack(spacing: .ui(6)) {
+                    if let name = content.projectName {
+                        Text(name)
+                            .font(.ui(.caption).weight(.medium))
+                            .foregroundStyle(DeskPalette.muted)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .help(content.projectPath ?? name)
+                        Text("·")
+                            .font(.ui(.caption))
+                            .foregroundStyle(DeskPalette.muted.opacity(0.6))
+                    }
+                    Text(L10n.date(content.chat.updated))
+                        .font(.ui(.caption))
+                        .foregroundStyle(DeskPalette.muted)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                    if !content.archived {
+                        Text(L10n.text("Активный", "Active"))
+                            .font(.ui(.caption2).weight(.medium))
+                            .foregroundStyle(DeskPalette.accentDeep)
+                            .padding(.horizontal, .ui(6)).padding(.vertical, .ui(2))
+                            .background(DeskPalette.accentWash, in: Capsule())
+                    }
+                }
             }
-            if let name = content.projectName, let path = content.projectPath {
-                Text(name + " · " + L10n.date(content.chat.updated)).font(.ui(.caption)).foregroundStyle(.secondary)
-                Text(path).font(.ui(.caption2)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder private var trailingActions: some View {
+        HStack(spacing: .ui(8)) {
+            if let record = content.summary {
+                summaryControl(record)
             }
-        }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            if content.archived {
+                Button(action: actions.restore) {
+                    Label(L10n.text("Восстановить", "Restore"), systemImage: "arrow.uturn.backward")
+                }
+                .buttonStyle(DeskButtonStyle(kind: .text, compact: true))
+                .disabled(!content.canRestore)
+            }
+        }
+    }
+
+    @ViewBuilder private func summaryControl(_ record: ArchiveSummaryRecord) -> some View {
+        switch record.status {
+        case .ready:
+            Button {
+                actions.showSummary(record)
+            } label: {
+                Label(L10n.text("Итог", "Summary"), systemImage: "doc.text")
+            }
+            .buttonStyle(DeskButtonStyle(kind: .wash, compact: true))
+            .help(record.status.label())
+        case .queued, .reading, .generating:
+            Label(record.statusLabel(), systemImage: record.status == .queued ? "clock" : "sparkles")
+                .font(.ui(.caption).weight(.medium))
+                .foregroundStyle(DeskPalette.muted)
+                .padding(.horizontal, .ui(9)).padding(.vertical, .ui(5))
+                .background(DeskPalette.subtle, in: Capsule())
+                .help(record.issue ?? record.statusLabel())
+        case .failed, .uncertain, .stale:
+            let isError = record.status == .failed
+            let retryHelp = record.status == .uncertain
+                ? L10n.text("Создать итог заново. Прошлый запрос мог выполниться — новый использует лимиты повторно.",
+                            "Generate summary again. The previous request may have completed — a new one uses allowance again.")
+                : L10n.text("Создать итог заново", "Generate summary again")
+            HStack(spacing: .ui(6)) {
+                Text(record.statusLabel())
+                    .font(.ui(.caption).weight(.medium))
+                    .foregroundStyle(isError ? DeskPalette.problemInk : DeskPalette.attentionInk)
+                    .padding(.horizontal, .ui(9)).padding(.vertical, .ui(5))
+                    .background(isError ? DeskPalette.problemWash : DeskPalette.attentionWash, in: Capsule())
+                    .help(record.issue ?? record.statusLabel())
+                Button(action: actions.retrySummary) {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .buttonStyle(DeskButtonStyle(compact: true))
+                .disabled(!content.canGenerate || content.changing)
+                .help(retryHelp)
+                .accessibilityLabel(L10n.text("Создать итог заново", "Generate summary again"))
+            }
+        }
     }
 }
 
@@ -478,14 +705,24 @@ private struct ProjectChip: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 5) {
-                Text(title).lineLimit(1)
-                Text(String(count)).foregroundStyle(.secondary).monospacedDigit()
-            }.font(.ui(.callout)).padding(.horizontal, 12).padding(.vertical, 6)
-                .background(selected ? DeskPalette.selection : hovering ? DeskPalette.rowHover : DeskPalette.subtle, in: Capsule())
-                .contentShape(Capsule())
-        }.buttonStyle(PointerButtonStyle(base: .plain)).onHover { hovering = $0 }
-            .accessibilityAddTraits(selected ? .isSelected : [])
+            HStack(spacing: .ui(6)) {
+                Text(title)
+                    .foregroundStyle(selected ? DeskPalette.accentDeep : DeskPalette.inkSoft)
+                    .lineLimit(1)
+                Text(String(count))
+                    .font(.ui(.caption).weight(.medium))
+                    .foregroundStyle(selected ? DeskPalette.accentDeep.opacity(0.85) : DeskPalette.muted)
+                    .monospacedDigit()
+            }
+            .font(.ui(.callout).weight(selected ? .medium : .regular))
+            .padding(.horizontal, .ui(11)).padding(.vertical, .ui(5))
+            .background(selected ? DeskPalette.accentWash : hovering ? DeskPalette.rowHover : DeskPalette.surface, in: Capsule())
+            .overlay(Capsule().strokeBorder(selected ? DeskPalette.accent : hovering ? DeskPalette.borderStrong : DeskPalette.border, lineWidth: 1))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PointerButtonStyle(base: .plain))
+        .onHover { hovering = $0 }
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -495,41 +732,102 @@ private struct ArchiveSummaryDetail: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text(L10n.text("Краткий итог чата", "Conversation summary")).font(.ui(.title2))
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: .ui(10)) {
+                Label(L10n.text("Краткий итог чата", "Conversation summary"), systemImage: "doc.text")
+                    .font(.ui(.title3).weight(.semibold))
+                    .foregroundStyle(DeskPalette.ink)
                 Spacer()
-                Button(L10n.text("Готово", "Done")) { dismiss() }.buttonStyle(DeskButtonStyle())
+                Button(action: openSource) {
+                    Label(L10n.text("Открыть чат", "Open chat"), systemImage: "arrow.up.right.square")
+                }
+                .buttonStyle(DeskButtonStyle(kind: .wash, compact: true))
+                Button(L10n.text("Готово", "Done")) { dismiss() }
+                    .buttonStyle(DeskButtonStyle(compact: true))
             }
+            .padding(.horizontal, .ui(22)).padding(.vertical, .ui(16))
+            DeskPalette.border.frame(height: 1)
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: .ui(16)) {
                     if record.omittedDetails {
-                        Text(L10n.text("Длинные результаты инструментов сокращены; вложения не анализировались.", "Long tool results were shortened; attachments were not analyzed."))
-                            .font(.ui(.caption)).foregroundStyle(.secondary)
+                        HStack(alignment: .top, spacing: .ui(8)) {
+                            Image(systemName: "info.circle")
+                                .foregroundStyle(DeskPalette.muted)
+                            Text(L10n.text("Длинные результаты инструментов сокращены; вложения не анализировались.", "Long tool results were shortened; attachments were not analyzed."))
+                                .font(.ui(.caption))
+                                .foregroundStyle(DeskPalette.muted)
+                        }
+                        .padding(.ui(10))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(DeskPalette.subtle, in: RoundedRectangle(cornerRadius: .ui(8), style: .continuous))
                     }
-                    ForEach(Array(record.parts.enumerated()), id: \.offset) { _, part in
-                        Text(part.content.overview)
-                        ForEach(Array(part.content.activities.enumerated()), id: \.offset) { _, activity in
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(activity.goal).font(.ui(.headline))
-                                lines(L10n.text("Действия", "Actions"), activity.actions)
-                                if !activity.outcome.isEmpty { Text(activity.outcome) }
-                                lines(L10n.text("Осталось", "Unfinished"), activity.unfinished)
-                                lines(L10n.text("Повторяемые шаги", "Reusable steps"), activity.reusableSteps)
-                                lines(L10n.text("Переменные данные", "Variable inputs"), activity.variableInputs)
-                                Text(L10n.text("Ссылок на исходные сообщения: \(activity.evidence.count)", "Source references: \(activity.evidence.count)"))
-                                    .font(.ui(.caption)).foregroundStyle(.secondary)
+                    ForEach(Array(record.parts.enumerated()), id: \.offset) { index, part in
+                        if index > 0 {
+                            DeskPalette.border.frame(height: 1)
+                        }
+                        VStack(alignment: .leading, spacing: .ui(12)) {
+                            if !part.content.overview.isEmpty {
+                                Text(part.content.overview)
+                                    .font(.ui(.body))
+                                    .foregroundStyle(DeskPalette.ink)
+                                    .lineSpacing(3)
+                            }
+                            ForEach(Array(part.content.activities.enumerated()), id: \.offset) { _, activity in
+                                activityCard(activity)
                             }
                         }
-                        Divider()
                     }
-                }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                }
+                .padding(.ui(22))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled)
             }
-            Button(L10n.text("Открыть исходный чат", "Open source conversation"), action: openSource).buttonStyle(DeskButtonStyle())
-        }.padding(24).frame(width: 640, height: 580).deskSheetSurface()
+        }
+        .frame(width: 660, height: 600)
+        .deskSheetSurface()
+    }
+
+    private func activityCard(_ activity: SummaryActivity) -> some View {
+        let shape = RoundedRectangle(cornerRadius: .ui(10), style: .continuous)
+        return VStack(alignment: .leading, spacing: .ui(8)) {
+            Text(activity.goal)
+                .font(.ui(.headline))
+                .foregroundStyle(DeskPalette.ink)
+            if !activity.outcome.isEmpty {
+                Text(activity.outcome)
+                    .font(.ui(.callout))
+                    .foregroundStyle(DeskPalette.inkSoft)
+                    .lineSpacing(2)
+            }
+            lines(L10n.text("Действия", "Actions"), activity.actions)
+            lines(L10n.text("Осталось", "Unfinished"), activity.unfinished)
+            lines(L10n.text("Повторяемые шаги", "Reusable steps"), activity.reusableSteps)
+            lines(L10n.text("Переменные данные", "Variable inputs"), activity.variableInputs)
+            HStack(spacing: .ui(5)) {
+                Image(systemName: "quote.opening")
+                    .font(.ui(.caption2))
+                Text(L10n.text("Ссылок на исходные сообщения: \(activity.evidence.count)", "Source references: \(activity.evidence.count)"))
+                    .font(.ui(.caption))
+            }
+            .foregroundStyle(DeskPalette.muted)
+            .padding(.top, .ui(2))
+        }
+        .padding(.ui(14))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DeskPalette.surface, in: shape)
+        .overlay(shape.strokeBorder(DeskPalette.border, lineWidth: 1))
     }
 
     @ViewBuilder private func lines(_ label: String, _ values: [String]) -> some View {
-        if !values.isEmpty { Text(label + ": " + values.joined(separator: "; ")) }
+        if !values.isEmpty {
+            VStack(alignment: .leading, spacing: .ui(2)) {
+                Text(label)
+                    .font(.ui(.caption).weight(.semibold))
+                    .foregroundStyle(DeskPalette.muted)
+                Text(values.joined(separator: "; "))
+                    .font(.ui(.callout))
+                    .foregroundStyle(DeskPalette.ink)
+            }
+        }
     }
 }

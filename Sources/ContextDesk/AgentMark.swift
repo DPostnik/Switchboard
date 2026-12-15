@@ -13,6 +13,10 @@ struct AgentMark: View {
     /// Brand colour instead of the inherited foreground.
     var tinted = false
 
+    init(brand: AgentBrandMark?, systemImage: String? = nil, size: CGFloat = 12, tinted: Bool = false) {
+        self.brand = brand; self.systemImage = systemImage; self.size = size; self.tinted = tinted
+    }
+
     init(profile: AgentProfile?, size: CGFloat = 12, tinted: Bool = false) {
         brand = profile?.brandMark; systemImage = profile?.systemImage; self.size = size; self.tinted = tinted
     }
