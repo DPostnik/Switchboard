@@ -17,19 +17,20 @@ export function isCoarsePointer(): boolean {
   return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
 }
 
-/** Tracks `window.visualViewport` height and top offset on mobile browsers so `.app.narrow` stays pinned above the virtual keyboard. */
+/** Tracks `window.visualViewport` height on mobile browsers and prevents iOS from scrolling the layout viewport off-screen. */
 export function useVisualViewportHeight(active: boolean): void {
   useEffect(() => {
     const root = document.documentElement
     const viewport = window.visualViewport
     if (!active || !viewport) {
       root.style.removeProperty('--app-height')
-      root.style.removeProperty('--app-offset-top')
       return
     }
     const update = () => {
       root.style.setProperty('--app-height', `${Math.round(viewport.height)}px`)
-      root.style.setProperty('--app-offset-top', `${Math.max(0, Math.round(viewport.offsetTop))}px`)
+      if (viewport.offsetTop > 0 || window.scrollY > 0) {
+        window.scrollTo(0, 0)
+      }
     }
     update()
     viewport.addEventListener('resize', update)
@@ -38,7 +39,6 @@ export function useVisualViewportHeight(active: boolean): void {
       viewport.removeEventListener('resize', update)
       viewport.removeEventListener('scroll', update)
       root.style.removeProperty('--app-height')
-      root.style.removeProperty('--app-offset-top')
     }
   }, [active])
 }

@@ -1,10 +1,13 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
+import { createPortal } from 'react-dom'
 import { s } from '../i18n/strings'
 import { agentTitle } from '../protocol/snapshot'
 import type { RemoteModelOption, RemoteRoleOption } from '../protocol/types'
 import { Icon, type IconName } from './Icon'
 import { ProviderIcon, providerOf, type ProviderKind } from './ProviderIcon'
-import { isCoarsePointer } from './useMediaQuery'
+import { isCoarsePointer, useMediaQuery } from './useMediaQuery'
+
+const mobileSheetQuery = '(max-width: 640px)'
 
 function blurActiveInputOnTouch() {
   if (!isCoarsePointer()) return
@@ -12,11 +15,19 @@ function blurActiveInputOnTouch() {
   if (active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) active.blur()
 }
 
-function usePopoverDismiss(open: boolean, root: React.RefObject<HTMLDivElement | null>, trigger: React.RefObject<HTMLButtonElement | null>, close: () => void) {
+function usePopoverDismiss(
+  open: boolean,
+  root: RefObject<HTMLDivElement | null>,
+  popover: RefObject<HTMLDivElement | null>,
+  trigger: RefObject<HTMLButtonElement | null>,
+  close: () => void,
+) {
   useEffect(() => {
     if (!open) return
     const onPointerDown = (event: PointerEvent) => {
-      if (root.current && !root.current.contains(event.target as Node)) close()
+      const target = event.target as Node
+      if (root.current?.contains(target) || popover.current?.contains(target)) return
+      close()
     }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
@@ -31,7 +42,89 @@ function usePopoverDismiss(open: boolean, root: React.RefObject<HTMLDivElement |
       document.removeEventListener('pointerdown', onPointerDown)
       window.removeEventListener('keydown', onKeyDown, true)
     }
-  }, [open, root, trigger, close])
+  }, [open, root, popover, trigger, close])
+}
+
+/** Renders a popover in `document.body` via portal so overflow/scroll containers (like `.composer-chips` on iOS)
+ *  never clip it. On narrow screens (`<= 640px`), renders a full-width bottom sheet with a dimmed backdrop. */
+function MenuPortal({
+  open,
+  trigger,
+  popoverRef,
+  className,
+  id,
+  label,
+  direction = 'up',
+  width,
+  onClose,
+  children,
+}: {
+  open: boolean
+  trigger: RefObject<HTMLButtonElement | null>
+  popoverRef: RefObject<HTMLDivElement | null>
+  className: string
+  id: string
+  label: string
+  direction?: 'up' | 'down'
+  width: number
+  onClose: () => void
+  children: ReactNode
+}) {
+  const mobile = useMediaQuery(mobileSheetQuery)
+  const [style, setStyle] = useState<CSSProperties | undefined>(undefined)
+
+  useLayoutEffect(() => {
+    if (!open || mobile) {
+      setStyle(undefined)
+      return
+    }
+    const position = () => {
+      const rect = trigger.current?.getBoundingClientRect()
+      if (!rect) return
+      const margin = 12
+      const clampedWidth = Math.min(width, window.innerWidth - margin * 2)
+      const left = Math.max(margin, Math.min(rect.left, window.innerWidth - clampedWidth - margin))
+      if (direction === 'down') {
+        setStyle({ position: 'fixed', left, top: rect.bottom + 6, width: clampedWidth })
+      } else {
+        setStyle({ position: 'fixed', left, bottom: window.innerHeight - rect.top + 8, width: clampedWidth })
+      }
+    }
+    position()
+    window.addEventListener('resize', position)
+    window.addEventListener('scroll', position, true)
+    return () => {
+      window.removeEventListener('resize', position)
+      window.removeEventListener('scroll', position, true)
+    }
+  }, [open, mobile, trigger, direction, width])
+
+  if (!open || typeof document === 'undefined') return null
+
+  return createPortal(
+    <>
+      {mobile && <div className="sheet-backdrop" onClick={onClose} aria-hidden="true" />}
+      <div
+        ref={popoverRef}
+        className={'composer-popover ' + className + (mobile ? ' composer-sheet' : '')}
+        style={mobile ? undefined : style}
+        id={id}
+        role="menu"
+        aria-label={label}
+      >
+        {mobile && (
+          <div className="sheet-header">
+            <span className="sheet-title">{label}</span>
+            <button type="button" className="icon-button small" onClick={onClose} aria-label={s('close')} title={s('close')}>
+              <Icon name="close" size={14} />
+            </button>
+          </div>
+        )}
+        {children}
+      </div>
+    </>,
+    document.body,
+  )
 }
 
 function Chevron() {
@@ -56,9 +149,10 @@ export function RoleMenu({
 }) {
   const [open, setOpen] = useState(false)
   const root = useRef<HTMLDivElement>(null)
+  const popover = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const menuID = useId()
-  usePopoverDismiss(open, root, trigger, () => setOpen(false))
+  usePopoverDismiss(open, root, popover, trigger, () => setOpen(false))
 
   const active = roles.find((item) => item.id === value) ?? roles[0]
   if (!active) return null
@@ -91,37 +185,35 @@ export function RoleMenu({
         <span className="ellipsis">{active.name}</span>
         <Chevron />
       </button>
-      {open && (
-        <div className="composer-popover composer-popover-role" id={menuID} role="menu" aria-label={s('role')}>
-          <div className="composer-popover-head">{s('role')}</div>
-          {roles.map((item) => {
-            const selected = item.id === active.id
-            const elevated = item.id === 'operator'
-            const summary = summaryOf(item.id)
-            return (
-              <button
-                key={item.id}
-                type="button"
-                role="menuitemradio"
-                aria-checked={selected}
-                className={'composer-menu-row' + (selected ? ' selected' : '') + (elevated ? ' elevated' : '')}
-                onClick={() => {
-                  onChange(item.id)
-                  setOpen(false)
-                  trigger.current?.focus()
-                }}
-              >
-                <Icon name={elevated ? 'lockOpen' : 'lock'} size={14} className="composer-menu-row-icon" />
-                <span className="composer-menu-row-text">
-                  <span className="composer-menu-row-title">{item.name}</span>
-                  {summary && <span className="composer-menu-row-summary">{summary}</span>}
-                </span>
-                {selected && <Icon name="check" size={13} className="composer-menu-row-check" />}
-              </button>
-            )
-          })}
-        </div>
-      )}
+      <MenuPortal open={open} trigger={trigger} popoverRef={popover} className="composer-popover-role" id={menuID} label={s('role')} width={244} onClose={() => setOpen(false)}>
+        <div className="composer-popover-head">{s('role')}</div>
+        {roles.map((item) => {
+          const selected = item.id === active.id
+          const elevated = item.id === 'operator'
+          const summary = summaryOf(item.id)
+          return (
+            <button
+              key={item.id}
+              type="button"
+              role="menuitemradio"
+              aria-checked={selected}
+              className={'composer-menu-row' + (selected ? ' selected' : '') + (elevated ? ' elevated' : '')}
+              onClick={() => {
+                onChange(item.id)
+                setOpen(false)
+                if (!isCoarsePointer()) trigger.current?.focus()
+              }}
+            >
+              <Icon name={elevated ? 'lockOpen' : 'lock'} size={14} className="composer-menu-row-icon" />
+              <span className="composer-menu-row-text">
+                <span className="composer-menu-row-title">{item.name}</span>
+                {summary && <span className="composer-menu-row-summary">{summary}</span>}
+              </span>
+              {selected && <Icon name="check" size={13} className="composer-menu-row-check" />}
+            </button>
+          )
+        })}
+      </MenuPortal>
     </div>
   )
 }
@@ -211,9 +303,10 @@ export function ModelMenu({
 }) {
   const [open, setOpen] = useState(false)
   const root = useRef<HTMLDivElement>(null)
+  const popover = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const menuID = useId()
-  usePopoverDismiss(open, root, trigger, () => setOpen(false))
+  usePopoverDismiss(open, root, popover, trigger, () => setOpen(false))
 
   const groups = useMemo(() => groupModelsByProvider(models), [models])
   const { activeModel, activeGroup } = resolveActiveModel(models, groups, value, agent)
@@ -249,8 +342,8 @@ export function ModelMenu({
         <span className="ellipsis">{triggerText}</span>
         <Chevron />
       </button>
-      {open && activeGroup && (
-        <div className="composer-popover composer-popover-model" id={menuID} role="menu" aria-label={s('model')}>
+      {activeGroup && (
+        <MenuPortal open={open} trigger={trigger} popoverRef={popover} className="composer-popover-model" id={menuID} label={s('model')} width={312} onClose={() => setOpen(false)}>
           {groups.length > 1 && (
             <>
               <div className="provider-toggle" role="tablist" aria-label={s('provider')}>
@@ -292,7 +385,7 @@ export function ModelMenu({
                   onClick={() => {
                     onChange(item.id, itemKey)
                     setOpen(false)
-                    trigger.current?.focus()
+                    if (!isCoarsePointer()) trigger.current?.focus()
                   }}
                 >
                   <ProviderIcon provider={itemProvider} size={13} tinted={selected} className="composer-menu-row-icon" />
@@ -319,7 +412,7 @@ export function ModelMenu({
                       onClick={() => {
                         onEffortChange(level)
                         setOpen(false)
-                        trigger.current?.focus()
+                        if (!isCoarsePointer()) trigger.current?.focus()
                       }}
                     >
                       {effortLabel(level)}
@@ -329,7 +422,7 @@ export function ModelMenu({
               </div>
             </>
           )}
-        </div>
+        </MenuPortal>
       )}
     </div>
   )
@@ -362,9 +455,10 @@ export function ChoiceMenu({
 }) {
   const [open, setOpen] = useState(false)
   const root = useRef<HTMLDivElement>(null)
+  const popover = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const menuID = useId()
-  usePopoverDismiss(open, root, trigger, () => setOpen(false))
+  usePopoverDismiss(open, root, popover, trigger, () => setOpen(false))
 
   const active = options.find((item) => item.id === value) ?? options[0]
   if (!active) return null
@@ -390,39 +484,32 @@ export function ChoiceMenu({
         <span className="ellipsis">{active.label}</span>
         <Chevron />
       </button>
-      {open && (
-        <div
-          className={'composer-popover composer-popover-choice' + (direction === 'down' ? ' below' : '')}
-          id={menuID}
-          role="menu"
-          aria-label={label}
-        >
-          <div className="composer-popover-head">{label}</div>
-          <div className="composer-popover-list">
-            {options.map((item) => {
-              const selected = item.id === active.id
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={selected}
-                  className={'composer-menu-row' + (selected ? ' selected' : '')}
-                  onClick={() => {
-                    onChange(item.id)
-                    setOpen(false)
-                    trigger.current?.focus()
-                  }}
-                >
-                  {icon && <Icon name={icon} size={13} className="composer-menu-row-icon" />}
-                  <span className="composer-menu-row-title ellipsis">{item.label}</span>
-                  {selected && <Icon name="check" size={13} className="composer-menu-row-check" />}
-                </button>
-              )
-            })}
-          </div>
+      <MenuPortal open={open} trigger={trigger} popoverRef={popover} className="composer-popover-choice" id={menuID} label={label} direction={direction} width={220} onClose={() => setOpen(false)}>
+        <div className="composer-popover-head">{label}</div>
+        <div className="composer-popover-list">
+          {options.map((item) => {
+            const selected = item.id === active.id
+            return (
+              <button
+                key={item.id}
+                type="button"
+                role="menuitemradio"
+                aria-checked={selected}
+                className={'composer-menu-row' + (selected ? ' selected' : '')}
+                onClick={() => {
+                  onChange(item.id)
+                  setOpen(false)
+                  if (!isCoarsePointer()) trigger.current?.focus()
+                }}
+              >
+                {icon && <Icon name={icon} size={13} className="composer-menu-row-icon" />}
+                <span className="composer-menu-row-title ellipsis">{item.label}</span>
+                {selected && <Icon name="check" size={13} className="composer-menu-row-check" />}
+              </button>
+            )
+          })}
         </div>
-      )}
+      </MenuPortal>
     </div>
   )
 }

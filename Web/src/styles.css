@@ -823,14 +823,26 @@ button:disabled { cursor: default; }
 .chip-model { color: var(--ink); font-weight: 500; }
 
 .composer-popover {
-  position: absolute; left: 0; bottom: calc(100% + 8px); z-index: 40;
+  position: fixed; z-index: 95;
   padding: 8px; border-radius: 12px; background: var(--surface); box-shadow: var(--popover-shadow);
   display: flex; flex-direction: column; gap: 2px;
 }
-.composer-popover.below { bottom: auto; top: calc(100% + 6px); }
-.composer-popover-choice { width: 220px; max-width: calc(100vw - 32px); }
-.composer-popover-role { width: 244px; max-width: calc(100vw - 32px); }
-.composer-popover-model { width: 312px; max-width: calc(100vw - 32px); }
+.sheet-backdrop {
+  position: fixed; inset: 0; z-index: 90; background: var(--scrim); backdrop-filter: blur(1px);
+}
+.composer-sheet {
+  left: 0; right: 0; top: auto; bottom: 0; width: auto; max-width: none;
+  max-height: min(74dvh, 520px); overflow-y: auto;
+  border-radius: 18px 18px 0 0;
+  padding: 10px 12px calc(16px + env(safe-area-inset-bottom));
+}
+.composer-sheet .composer-popover-list { max-height: min(40dvh, 280px); }
+.sheet-header {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 2px 4px 8px; border-bottom: 1px solid var(--border); margin-bottom: 6px;
+}
+.sheet-title { font-size: 14px; font-weight: 600; color: var(--ink); }
+.composer-sheet > .composer-popover-head:first-of-type { display: none; }
 .composer-popover-head { font-size: 11.5px; font-weight: 600; color: var(--muted); padding: 4px 8px; }
 .composer-popover-divider { height: 1px; background: var(--border); margin: 6px 4px; }
 .composer-popover-list { display: flex; flex-direction: column; gap: 2px; max-height: min(260px, 44vh); overflow-y: auto; scrollbar-width: thin; }
@@ -894,7 +906,7 @@ button:disabled { cursor: default; }
 
 /* Narrow windows: sidebar drawer and visualViewport-pinned shell */
 .app.narrow {
-  position: fixed; top: var(--app-offset-top, 0px); left: 0; right: 0;
+  position: fixed; top: 0; left: 0; right: 0;
   height: var(--app-height, 100dvh);
 }
 .app.narrow .sidebar {
@@ -928,23 +940,7 @@ button:disabled { cursor: default; }
   .chip, .chip-button { max-width: 170px; height: 32px; padding: 0 8px; flex: none; }
   .composer-model-trigger { max-width: 210px; }
   .composer-bar .composer-menu { position: static; flex: none; }
-  .composer-bar .composer-popover-model,
-  .composer-bar .composer-popover-role,
-  .composer-bar .composer-popover-choice {
-    position: fixed;
-    left: max(12px, env(safe-area-inset-left));
-    right: max(12px, env(safe-area-inset-right));
-    top: auto;
-    bottom: calc(12px + env(safe-area-inset-bottom));
-    z-index: 70;
-    width: auto;
-    max-width: none;
-    max-height: min(68dvh, 480px);
-    overflow-y: auto;
-    border-radius: 16px;
-    padding: 10px;
-  }
-  .effort-option { min-height: 34px; font-size: 13px; }
+  .effort-option { min-height: 36px; font-size: 13px; }
   .chip-label-desktop { display: none; }
   .attach-button { width: 34px; height: 34px; }
   .round-button { width: 36px; height: 36px; }
