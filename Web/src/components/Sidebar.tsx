@@ -6,6 +6,7 @@ import { commands } from '../protocol/commands'
 import { chatKey } from '../protocol/receipts'
 import { expiryDate, webChats } from '../protocol/snapshot'
 import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteProject } from '../protocol/types'
+import type { WebPushController } from '../protocol/webPush'
 import type { Connection, EngineState } from '../sync/engine'
 import { ChoiceMenu } from './ComposerMenus'
 import type { EngineLike } from './engineLike'
@@ -36,6 +37,7 @@ interface Props {
   onSignOut: () => void
   onToggleLanguage: () => void
   theme: ThemeController
+  push?: WebPushController
   narrow: boolean
   onCloseDrawer: () => void
   hidden: boolean
@@ -53,7 +55,7 @@ function readExpansion(): Record<string, boolean> {
 }
 
 /** The Mac app's sidebar: title, the Mac, page rows, projects with their browser chats, and the bottom dock. */
-export function Sidebar({ engine, state, device, selectedProject, onSelectProject, view, onView, onChooseDevice, onSignOut, onToggleLanguage, theme, narrow, onCloseDrawer, hidden }: Props) {
+export function Sidebar({ engine, state, device, selectedProject, onSelectProject, view, onView, onChooseDevice, onSignOut, onToggleLanguage, theme, push, narrow, onCloseDrawer, hidden }: Props) {
   const now = useNow(60_000)
   const [expansion, setExpansion] = useState(readExpansion)
   const [menuTarget, setMenuTarget] = useState<{ chatID: string; x: number; y: number } | null>(null)
@@ -137,12 +139,33 @@ export function Sidebar({ engine, state, device, selectedProject, onSelectProjec
       {device && menuTarget && menuChat && (
         <ChatContextMenu engine={engine} device={device} chat={menuChat} point={menuTarget} onClose={() => setMenuTarget(null)} />
       )}
+      {push?.notice && (
+        <div className="sidebar-push-note" role="status">
+          <span>{s(push.notice)}</span>
+          <button type="button" className="icon-button" onClick={push.clearNotice} aria-label={s('close')} title={s('close')}>
+            <Icon name="close" size={14} />
+          </button>
+        </div>
+      )}
       <div className="sidebar-dock">
         <ThemePicker theme={theme} variant="dock" />
         <button type="button" className="dock-button" onClick={onToggleLanguage} title={s('languageToggleHint')} aria-label={s('languageToggleHint')}>
           <Icon name="globe" />
           <span>{s('languageToggle')}</span>
         </button>
+        {push && (
+          <button
+            type="button"
+            className={'dock-button icon-only' + (push.status === 'on' ? ' active' : '')}
+            disabled={push.status === 'busy'}
+            aria-pressed={push.status === 'on'}
+            onClick={push.toggle}
+            title={push.status === 'on' ? s('pushDisable') : s('pushEnable')}
+            aria-label={push.status === 'on' ? s('pushDisable') : s('pushEnable')}
+          >
+            <Icon name={push.status === 'denied' || push.status === 'unsupported' ? 'bellOff' : 'bell'} />
+          </button>
+        )}
         <button type="button" className="dock-button icon-only" onClick={onSignOut} title={s('signOut')} aria-label={s('signOut')}>
           <Icon name="signOut" />
         </button>

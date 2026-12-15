@@ -140,12 +140,86 @@ public struct PushMarker: Sendable, Equatable {
     }
 }
 
+/// One registered browser Web Push subscription (`public.remote_web_push_subscriptions`).
+public struct RemoteWebPushSubscription: Codable, Sendable, Equatable, Identifiable {
+    /// Browser installation ID kept in `localStorage` (UUID, lowercase in the cloud).
+    public var id: String
+    /// Push service HTTPS endpoint URL.
+    public var endpoint: String
+    /// Subscriber P-256 public key (uncompressed X9.63, base64url).
+    public var p256dh: String
+    /// Subscriber 16-byte authentication secret (base64url).
+    public var auth: String
+    /// Notification language of this browser: `ru` or `en`.
+    public var locale: String
+    public init(id: String, endpoint: String, p256dh: String, auth: String, locale: String) {
+        self.id = id; self.endpoint = endpoint; self.p256dh = p256dh; self.auth = auth; self.locale = locale
+    }
+    public var language: AppLanguage { AppLanguage(rawValue: locale) ?? .english }
+    /// Throws `RemoteFailure.invalidCommand` unless every field passes the database and SSRF checks.
+    public func validate() throws {
+        let b64url = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
+        guard UUID(uuidString: id) != nil,
+              (20...2048).contains(endpoint.count),
+              let url = URL(string: endpoint), url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased(), !host.isEmpty,
+              host != "localhost", !host.hasSuffix(".local"), !host.contains(":"),
+              !Self.isIPv4Address(host),
+              (80...100).contains(p256dh.count), p256dh.allSatisfy({ b64url.contains($0) }),
+              (20...40).contains(auth.count), auth.allSatisfy({ b64url.contains($0) }),
+              AppLanguage(rawValue: locale) != nil else { throw RemoteFailure.invalidCommand }
+    }
+    private static func isIPv4Address(_ host: String) -> Bool {
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        return parts.count == 4 && parts.allSatisfy { !$0.isEmpty && $0.allSatisfy(\.isASCII) && UInt8($0) != nil }
+    }
+}
+
 extension RemoteAPI {
     /// False when the cloud schema predates push notifications (`remote_push_version` missing or not 1).
     public func supportsPush() async throws -> Bool {
         do {
             return try JSONDecoder().decode(Int.self, from: await request("rest/v1/rpc/remote_push_version", method: "POST", body: Data("{}".utf8))) == 1
         } catch RemoteFailure.request(404) { return false }
+    }
+    /// False when the cloud schema predates Web Push (`remote_web_push_version` missing or not 1).
+    public func supportsWebPush() async throws -> Bool {
+        do {
+            return try JSONDecoder().decode(Int.self, from: await request("rest/v1/rpc/remote_web_push_version", method: "POST", body: Data("{}".utf8))) == 1
+        } catch RemoteFailure.request(404) { return false }
+    }
+    /// Mac side: publishes the VAPID public key so the owner's browsers can subscribe to Web Push.
+    public func publishWebPushConfig(publicKey: String) async throws {
+        let b64url = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
+        guard (80...100).contains(publicKey.count), publicKey.allSatisfy({ b64url.contains($0) }) else {
+            throw RemoteFailure.invalidCommand
+        }
+        struct Body: Encodable { let public_key: String }
+        _ = try await request("rest/v1/rpc/upsert_remote_web_push_config", method: "POST",
+                              body: JSONEncoder().encode(Body(public_key: publicKey)))
+    }
+    /// Mac side: the owner's registered Web Push subscriptions, newest first. Invalid rows are skipped.
+    public func webPushSubscriptions() async throws -> [RemoteWebPushSubscription] {
+        try JSONDecoder().decode([RemoteWebPushSubscription].self, from: await request(
+            "rest/v1/remote_web_push_subscriptions?select=id,endpoint,p256dh,auth,locale&order=updated.desc&limit=16"))
+            .filter { (try? $0.validate()) != nil }
+    }
+    /// Mac side, after a push service returned 404/410: deletes the row only if it still has this endpoint
+    /// and was last updated before `invalidSince`.
+    public func removeWebPushSubscription(_ subscription: RemoteWebPushSubscription, invalidSince: Date) async throws {
+        try subscription.validate()
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        guard let encodedEndpoint = subscription.endpoint.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)?
+            .replacingOccurrences(of: "&", with: "%26")
+            .replacingOccurrences(of: "+", with: "%2B")
+            .replacingOccurrences(of: "=", with: "%3D") else {
+            throw RemoteFailure.invalidCommand
+        }
+        _ = try await request(
+            "rest/v1/remote_web_push_subscriptions?id=eq.\(subscription.id.lowercased())&endpoint=eq.\(encodedEndpoint)&updated=lt.\(formatter.string(from: invalidSince))",
+            method: "DELETE")
     }
     /// Phone side: registers or refreshes this installation. The cloud moves the token to this installation and keeps
     /// at most 8 installations per owner. Idempotent.

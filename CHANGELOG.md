@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Added end-to-end Web Push notifications (VAPID RFC 8292 + `aes128gcm` RFC 8291 encryption on Mac, `supabase/migrations/202612150002_remote_web_push.sql`, zero-config VAPID keypair in Keychain, `MobilePushCenter` Web Push delivery without requiring an APNs `.p8` key, Service Worker `push`/`notificationclick` handlers with app badge updates, and a notification toggle button in the Web client sidebar).
+
 - Added initial installable PWA support to the Web client (`Web/public/manifest.webmanifest`, `sw.js`, `apple-touch-icon.png`, `icon-192.png`, `icon-512.png`, `Web/index.html`, `Web/src/pwa.ts`, `Web/vercel.json`) so it can be installed to the iPhone Home Screen and desktop browsers in standalone mode.
 
 - Changed Web client mobile keyboard Enter handling (`Web/src/components/keys.ts`, `Composer`, `NewChatForm`, `SearchForm`, `Dock`) so plain Enter on touch-first (`pointer: coarse`) keyboards inserts a newline instead of submitting, with `enterKeyHint="enter"` on multiline composer textareas and desktop Enter/Shift+Enter behavior preserved.

@@ -769,40 +769,48 @@ struct MobilePushSettings: View {
     @ObservedObject var host: MobileRemoteHost
     @ObservedObject var push: MobilePushCenter
     @State private var choosingKey = false
+    @State private var showAPNs = false
     var body: some View {
         Group {
-            Text(L10n.text("Уведомления на iPhone", "iPhone notifications")).font(.ui(.headline))
+            Text(L10n.text("Push-уведомления (Web и iPhone)", "Push notifications (Web & iPhone)")).font(.ui(.headline))
             Toggle(L10n.text("Отправлять уведомления", "Send notifications"), isOn: $host.pushEnabled)
                 .toggleStyle(.switch)
-            TextField("Key ID", text: $host.pushKeyID).textFieldStyle(.roundedBorder)
-            TextField("Team ID", text: $host.pushTeamID).textFieldStyle(.roundedBorder)
-            HStack(spacing: .ui(8)) {
-                Button(L10n.text("Выбрать файл .p8…", "Choose .p8 file…")) { choosingKey = true }
-                    .buttonStyle(DeskButtonStyle(compact: true))
-                    .fileImporter(isPresented: $choosingKey, allowedContentTypes: [UTType(filenameExtension: "p8") ?? .data]) { result in
-                        do {
-                            let url = try result.get()
-                            if let id = APNsCredentials.keyID(fileName: url.lastPathComponent) { host.pushKeyID = id }
-                            try push.importKey(url, keyID: host.pushKeyID, teamID: host.pushTeamID)
-                            host.configurePush()
-                        } catch { push.report(error) }
-                    }
-                if push.hasKey {
-                    Button(L10n.text("Удалить ключ", "Remove key"), role: .destructive) { push.removeKey() }
-                        .buttonStyle(DeskButtonStyle(compact: true))
-                        .foregroundStyle(DeskPalette.problem)
-                }
-            }
-            if push.hasKey {
-                Text(L10n.text("Ключ хранится в Связке ключей Mac.", "Key is stored in the Mac Keychain.")).font(.ui(.caption)).foregroundStyle(.secondary)
-            }
+            Text(L10n.text("Web Push работает без ключей Apple — ключ VAPID создаётся на Mac автоматически.", "Web Push works without Apple keys — a VAPID key is generated on your Mac automatically."))
+                .font(.ui(.caption)).foregroundStyle(.secondary)
             Toggle(L10n.text("Только пока я отошёл от Mac", "Only while I am away from the Mac"), isOn: $host.pushOnlyAway)
             Toggle(L10n.text("Включать название чата и текст", "Include chat title and text"), isOn: $host.pushDetail)
-            Text(L10n.text("Apple может читать текст уведомлений. По умолчанию передаются только тип события и название проекта.", "Apple can read notification text. By default, only the event type and project name are sent."))
+            Text(L10n.text("Web Push шифруется до браузера; для APNs Apple может читать текст уведомлений. По умолчанию передаются только тип события и название проекта.", "Web Push is end-to-end encrypted to the browser; Apple can read APNs text. By default, only the event type and project name are sent."))
                 .font(.ui(.caption)).foregroundStyle(.secondary)
             Button(L10n.text("Отправить тестовое уведомление", "Send test notification")) { push.test() }
                 .disabled(!host.enabled || !host.pushEnabled)
             if !push.status.isEmpty { Text(push.status).font(.ui(.caption)).textSelection(.enabled) }
+            DisclosureGroup(L10n.text("Ключ APNs для iOS-приложения (необязательно)", "APNs key for iOS app (optional)"), isExpanded: $showAPNs) {
+                VStack(alignment: .leading, spacing: .ui(8)) {
+                    TextField("Key ID", text: $host.pushKeyID).textFieldStyle(.roundedBorder)
+                    TextField("Team ID", text: $host.pushTeamID).textFieldStyle(.roundedBorder)
+                    HStack(spacing: .ui(8)) {
+                        Button(L10n.text("Выбрать файл .p8…", "Choose .p8 file…")) { choosingKey = true }
+                            .buttonStyle(DeskButtonStyle(compact: true))
+                            .fileImporter(isPresented: $choosingKey, allowedContentTypes: [UTType(filenameExtension: "p8") ?? .data]) { result in
+                                do {
+                                    let url = try result.get()
+                                    if let id = APNsCredentials.keyID(fileName: url.lastPathComponent) { host.pushKeyID = id }
+                                    try push.importKey(url, keyID: host.pushKeyID, teamID: host.pushTeamID)
+                                    host.configurePush()
+                                } catch { push.report(error) }
+                            }
+                        if push.hasKey {
+                            Button(L10n.text("Удалить ключ", "Remove key"), role: .destructive) { push.removeKey() }
+                                .buttonStyle(DeskButtonStyle(compact: true))
+                                .foregroundStyle(DeskPalette.problem)
+                        }
+                    }
+                    if push.hasKey {
+                        Text(L10n.text("Ключ хранится в Связке ключей Mac.", "Key is stored in the Mac Keychain.")).font(.ui(.caption)).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.top, .ui(4))
+            }
         }
     }
 }

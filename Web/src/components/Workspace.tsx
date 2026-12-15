@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { t, tx, type Language } from '../i18n'
 import { s } from '../i18n/strings'
+import { useWebPush, type WebPushController } from '../protocol/webPush'
 import { Engine } from '../sync/engine'
 import { ChatView } from './ChatView'
 import type { EngineLike } from './engineLike'
@@ -32,6 +33,7 @@ interface Props {
 /** The signed-in workspace: one sync engine for the tab. */
 export function Workspace({ client, owner, lang, theme, onToggleLanguage }: Props) {
   const engine = useMemo(() => new Engine(client, owner), [client, owner])
+  const push = useWebPush(client, lang)
   useEffect(() => {
     engine.start()
     return () => engine.stop()
@@ -39,11 +41,12 @@ export function Workspace({ client, owner, lang, theme, onToggleLanguage }: Prop
 
   const signOut = async () => {
     engine.stop()
+    await push.unsubscribeOnSignOut()
     // Only this browser's session: the default global scope would also sign out the Mac and the iPhone,
     // which share the owner account.
     await client.auth.signOut({ scope: 'local' })
   }
-  return <WorkspaceShell engine={engine} lang={lang} theme={theme} onToggleLanguage={onToggleLanguage} onSignOut={signOut} />
+  return <WorkspaceShell engine={engine} lang={lang} theme={theme} onToggleLanguage={onToggleLanguage} onSignOut={signOut} push={push} />
 }
 
 /** Narrow windows show the sidebar as a drawer over the content. */
@@ -55,10 +58,11 @@ interface ShellProps {
   theme: ThemeController
   onToggleLanguage: () => void
   onSignOut: () => void
+  push?: WebPushController
 }
 
 /** Sidebar and content, as in the Mac app's main window. */
-export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOut }: ShellProps) {
+export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOut, push }: ShellProps) {
   const state = useSyncExternalStore(engine.subscribe, engine.getState)
   const narrow = useMediaQuery(narrowQuery)
   useVisualViewportHeight(narrow)
@@ -99,6 +103,31 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
     setViewState(next)
     if (next.kind !== 'none') setDrawerOpen(false)
   }, [])
+
+  // Handle notification clicks from the service worker and clear app badge when visible.
+  useEffect(() => {
+    const sw = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined
+    const onMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: unknown; url?: unknown } | null
+      if (!data || data.type !== 'switchboard:navigate' || typeof data.url !== 'string') return
+      const hashIndex = data.url.indexOf('#')
+      const next = hashIndex >= 0 ? parseHash(data.url.slice(hashIndex)) : { kind: 'none' as const }
+      setView(next)
+    }
+    const clearBadge = () => {
+      if (document.visibilityState === 'visible') {
+        const nav = navigator as Navigator & { clearAppBadge?: () => Promise<void> }
+        void nav.clearAppBadge?.().catch(() => {})
+      }
+    }
+    sw?.addEventListener('message', onMessage)
+    document.addEventListener('visibilitychange', clearBadge)
+    clearBadge()
+    return () => {
+      sw?.removeEventListener('message', onMessage)
+      document.removeEventListener('visibilitychange', clearBadge)
+    }
+  }, [setView])
 
   // Escape closes the drawer; it is the only overlay of the workspace. Focus moves into it when it opens.
   useEffect(() => {
@@ -164,7 +193,7 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
     <ShellContext.Provider value={shell}>
       <div className={className} data-lang={lang}>
         <Sidebar engine={engine} state={state} device={device} selectedProject={view.kind === 'new' ? draftProject?.id ?? '' : selectedProject} onSelectProject={selectSidebarProject} view={view} onView={setView}
-          onChooseDevice={chooseDevice} onSignOut={onSignOut} onToggleLanguage={onToggleLanguage} theme={theme} narrow={narrow} onCloseDrawer={() => setDrawerOpen(false)} hidden={!sidebarVisible} />
+          onChooseDevice={chooseDevice} onSignOut={onSignOut} onToggleLanguage={onToggleLanguage} theme={theme} push={push} narrow={narrow} onCloseDrawer={() => setDrawerOpen(false)} hidden={!sidebarVisible} />
         {narrow && <div className="scrim" onClick={() => setDrawerOpen(false)} aria-hidden="true" />}
         <main className="main">
           {reach === 'server' ? (

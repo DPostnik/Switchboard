@@ -237,6 +237,16 @@ export const strings = {
   zoomImage: ['Увеличить изображение', 'Zoom image'],
   close: ['Закрыть', 'Close'],
   downloadPreview: ['Скачать превью', 'Download preview'],
+  pushEnable: ['Включить уведомления', 'Enable notifications'],
+  pushDisable: ['Выключить уведомления', 'Disable notifications'],
+  pushEnabledNotice: ['Уведомления включены для этого устройства.', 'Notifications enabled for this device.'],
+  pushDisabledNotice: ['Уведомления выключены.', 'Notifications are off.'],
+  pushInstallRequired: ['Добавь сайт на экран «Домой» в Safari, чтобы включить уведомления.', 'Add this site to your Home Screen in Safari to enable notifications.'],
+  pushUnsupported: ['Этот браузер не поддерживает Web Push.', 'This browser does not support Web Push.'],
+  pushDenied: ['Уведомления запрещены. Разреши их в настройках браузера или iOS.', 'Notifications are blocked. Allow them in browser or iOS settings.'],
+  pushSchemaMissing: ['Примени миграцию Web Push в Supabase и перезапусти Switchboard на Mac.', 'Apply the Web Push migration in Supabase and restart Switchboard on your Mac.'],
+  pushMacNotReady: ['Включи «Отправлять уведомления» в настройках Switchboard на Mac.', 'Turn on "Send notifications" in Switchboard settings on your Mac.'],
+  pushFailed: ['Не удалось переключить уведомления. Попробуй ещё раз.', 'Could not update notifications. Try again.'],
 } as const satisfies Record<string, readonly [string, string]>
 
 export type StringKey = keyof typeof strings
