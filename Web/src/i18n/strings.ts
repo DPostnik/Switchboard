@@ -195,6 +195,7 @@ export const strings = {
   statusInterrupted: ['Ход прерван, сообщение отправлено следом', 'Turn interrupted, message sent next'],
   statusAnswered: ['Ответ передан агенту', 'Answer sent to the agent'],
   statusConfigured: ['Настройки чата обновлены', 'Chat settings updated'],
+  statusAttentionResolved: ['Отмечено решённым', 'Marked as resolved'],
   statusRestored: ['Чат открыт в браузере', 'Chat opened in the browser'],
   statusCreated: ['Чат запущен', 'Chat started'],
 
@@ -250,6 +251,23 @@ export const strings = {
   updateAvailableTitle: ['Доступна новая версия', 'Update available'],
   updateAvailableText: ['Обнови приложение, чтобы загрузить последние изменения.', 'Reload to load the latest version of Switchboard.'],
   updateReload: ['Обновить', 'Reload'],
+
+  // Needs you / Important messages
+  needsYou: ['Ждёт тебя', 'Needs you'],
+  nothingNeedsYou: ['Сейчас ничего не ждёт тебя', 'Nothing needs you right now'],
+  nothingNeedsYouHint: ['Здесь появятся чаты, которые ждут ответа или одобрения, и важные сообщения заданий по расписанию.', 'Chats waiting for an answer or approval and important messages from scheduled jobs appear here.'],
+  waitingChats: ['Ждущие чаты', 'Waiting chats'],
+  importantSection: ['Важное', 'Important'],
+  importantLead: ['Блокеры из отчётов заданий по расписанию и неудачные запуски. Сообщение остаётся здесь, пока ты не отметишь его решённым.', 'Blockers from scheduled task reports and failed runs. A message stays here until you mark it resolved.'],
+  attentionBlocker: ['Блокер', 'Blocker'],
+  attentionRunProblem: ['Проблема запуска', 'Run problem'],
+  attentionQuotaWait: ['Ожидание лимита', 'Waiting for quota'],
+  markResolved: ['Решено', 'Resolved'],
+  resolving: ['Закрываем…', 'Resolving…'],
+  resolveFailed: ['Не удалось закрыть на Mac', 'Could not resolve on the Mac'],
+  openReport: ['Открыть отчёт', 'Open report'],
+  waitingForApproval: ['Ждёт подтверждения', 'Waiting for approval'],
+  waitingForAnswer: ['Ждёт ответа', 'Waiting for answer'],
 } as const satisfies Record<string, readonly [string, string]>
 
 export type StringKey = keyof typeof strings

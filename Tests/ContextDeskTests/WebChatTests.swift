@@ -192,3 +192,89 @@ import ContextCore
     // Without a ready search agent the Mac refuses an archive search.
     await #expect(throws: RemoteFailure.self) { try await model.executeRemote(.search(owner: owner, device: device, project: project.id.uuidString, query: "анкета")) }
 }
+
+@Test @MainActor func remoteSnapshotPublishesSharedProjectAttentionAndResolveAttentionClearsAndAutoArchives() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("metadata.sqlite")),
+                          summaryResources: nil,
+                          jobStore: JobStore(file: root.appendingPathComponent("scheduled-jobs.json")))
+    let shared = Project(path: "/shared"), hidden = Project(path: "/hidden")
+    var staleChat = Chat(id: "job-chat", projectID: shared.id, title: "Job run", model: "m")
+    staleChat.updated = Date().addingTimeInterval(-3 * 24 * 3600)
+    var claudeRecord = Chat(id: "claude-record", projectID: shared.id, title: "Claude run", model: "m")
+    claudeRecord.scheduledRecord = UUID()
+    claudeRecord.updated = Date().addingTimeInterval(-3 * 24 * 3600)
+    var sharedJob = ManagedJob(); sharedJob.name = "Daily sync"; sharedJob.projectID = shared.id
+    var hiddenJob = ManagedJob(); hiddenJob.name = "Private sync"; hiddenJob.projectID = hidden.id
+    model.state.projects = [shared, hidden]
+    model.state.chats = [staleChat, claudeRecord]
+    model.jobLedger.jobs = [sharedJob, hiddenJob]
+    try await model.store.save(model.state)
+
+    let now = Date()
+    let sharedJobID = sharedJob.id, sharedJobName = sharedJob.name
+    let hiddenJobID = hiddenJob.id, hiddenJobName = hiddenJob.name
+    let staleChatID = staleChat.id, claudeRecordID = claudeRecord.id
+    let (ledger, _) = try await model.attentionStore.update { ledger in
+        ledger.record(AttentionSource(jobID: sharedJobID, jobName: sharedJobName, runID: UUID(), threadID: staleChatID),
+                      status: .completed, output: "BLOCKER: Confirm deployment target", now: now)
+        ledger.record(AttentionSource(jobID: sharedJobID, jobName: sharedJobName, runID: UUID(), threadID: claudeRecordID),
+                      status: .failed, output: "Exit code 1", now: now.addingTimeInterval(-60))
+        _ = ledger.reconcileQuotaWaits([(AttentionSource(jobID: sharedJobID, jobName: sharedJobName, runID: UUID(), threadID: nil), "Next check: 10:00")],
+                                       now: now.addingTimeInterval(-120))
+        ledger.record(AttentionSource(jobID: hiddenJobID, jobName: hiddenJobName, runID: UUID(), threadID: nil),
+                      status: .completed, output: "BLOCKER: Secret project issue", now: now)
+    }
+    model.attention = ledger
+
+    let snapshot = await model.remoteSnapshot(projects: [shared.id.uuidString])
+    #expect(snapshot.projects.count == 1)
+    let published = try #require(snapshot.projects.first?.attention)
+    #expect(published.count == 3)
+    #expect(!published.contains { $0.text.contains("Secret project") })
+    let blocker = try #require(published.first { $0.kind == AttentionItem.Kind.blocker.rawValue })
+    #expect(blocker.threadID == staleChatID)
+    #expect(blocker.canRestoreChat == true)
+    let runProblem = try #require(published.first { $0.kind == AttentionItem.Kind.runProblem.rawValue })
+    #expect(runProblem.canRestoreChat == nil)
+    let quotaWait = try #require(published.first { $0.kind == AttentionItem.Kind.quotaWait.rawValue })
+    #expect(quotaWait.threadID == nil && quotaWait.canRestoreChat == nil)
+
+    // While the blocker is open, auto-archive skips the stale chat.
+    #expect(!model.autoArchiveCandidates().contains(staleChatID))
+
+    let owner = UUID().uuidString, device = UUID().uuidString
+    // Wrong project, bad chat prefix, or unknown ID fail closed.
+    await #expect(throws: RemoteFailure.self) {
+        try await model.executeRemote(.resolveAttention(owner: owner, device: device, project: hidden.id.uuidString, attentionID: blocker.id))
+    }
+    var badChat = RemoteCommand.resolveAttention(owner: owner, device: device, project: shared.id.uuidString, attentionID: blocker.id)
+    badChat.chat = staleChatID
+    await #expect(throws: RemoteFailure.self) { try await model.executeRemote(badChat) }
+    await #expect(throws: RemoteFailure.self) {
+        try await model.executeRemote(.resolveAttention(owner: owner, device: device, project: shared.id.uuidString, attentionID: UUID().uuidString))
+    }
+
+    // Resolving works without a live agent connection, persists, updates the snapshot and catches up auto-archiving.
+    model.connected = false
+    let resolve = RemoteCommand.resolveAttention(owner: owner, device: device, project: shared.id.uuidString, attentionID: blocker.id)
+    #expect(RemoteCommand.isQueueControlText(resolve.text))
+    #expect(try await model.executeRemote(resolve) == "submitted")
+    let stillOpenInMemory = model.attention.open.contains { $0.id.uuidString.lowercased() == blocker.id }
+    #expect(!stillOpenInMemory)
+    let persisted = try await model.attentionStore.load()
+    let stillOpenOnDisk = persisted.open.contains { $0.id.uuidString.lowercased() == blocker.id }
+    #expect(!stillOpenOnDisk)
+    let after = await model.remoteSnapshot(projects: [shared.id.uuidString])
+    #expect(after.projects.first?.attention?.count == 2)
+    // While runProblem is open, auto-archive skips the stale scheduled record; resolving it triggers immediate catch-up archiving.
+    #expect(!model.autoArchiveCandidates().contains(claudeRecordID))
+    #expect(!model.isArchived(claudeRecordID))
+    let resolveProblem = RemoteCommand.resolveAttention(owner: owner, device: device, project: shared.id.uuidString, attentionID: runProblem.id)
+    #expect(try await model.executeRemote(resolveProblem) == "submitted")
+    #expect(model.isArchived(claudeRecordID))
+    // Re-resolving an already resolved item fails closed.
+    await #expect(throws: RemoteFailure.self) { try await model.executeRemote(resolve) }
+}

@@ -5,7 +5,9 @@ import { s } from '../i18n/strings'
 import { useWebPush, type WebPushController } from '../protocol/webPush'
 import { attentionBadgeCount, syncAppBadge, usePwaUpdate } from '../pwa'
 import { Engine } from '../sync/engine'
+import { AttentionView } from './AttentionView'
 import { ChatView } from './ChatView'
+import { needsYouCount } from '../protocol/snapshot'
 import type { EngineLike } from './engineLike'
 import { EmptyState } from './EmptyState'
 import { Icon } from './Icon'
@@ -181,14 +183,21 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
   else if (!device) main = <Page title={s('appName')}><EmptyState icon="desktop" title={s('noMacs')} /></Page>
   else if (view.kind === 'new') main = <NewChatForm key={device.id + '|' + draftStart} engine={engine} state={state} device={device} projects={newChatProjects} project={draftProject} onOpen={(id) => setView({ kind: 'chat', id })} onCancel={() => setView({ kind: 'none' })} />
   else if (view.kind === 'search') main = <SearchForm engine={engine} state={state} device={device} initialProject={selectedProject} onOpen={(id) => setView({ kind: 'chat', id })} onCancel={() => setView({ kind: 'none' })} />
+  else if (view.kind === 'attention') main = <AttentionView engine={engine} state={state} device={device} onOpen={(id) => setView({ kind: 'chat', id })} />
   else if (view.kind === 'chat') main = <ChatView key={device.id + '|' + view.id} engine={engine} state={state} device={device} chatID={view.id} onOpen={(id) => setView({ kind: 'chat', id })} />
   else {
     const canCreate = device.snapshot.projects.some((project) => project.canUseWeb === true && project.canCreateChat !== false)
     const canSearch = device.snapshot.projects.some((project) => project.canUseWeb === true && project.canSearchChats === true)
+    const attentionCount = needsYouCount(device)
     main = (
       <Page title={s('appName')} subtitle={device.name}>
         <EmptyState icon="bubbles" title={s('emptyTitle')} text={s('selectChat')}>
-          {narrow && <button type="button" className="button primary" onClick={() => setDrawerOpen(true)}>{s('openChats')}</button>}
+          {attentionCount > 0 && (
+            <button type="button" className="button primary" onClick={() => setView({ kind: 'attention' })}>
+              {`${s('needsYou')} (${attentionCount})`}
+            </button>
+          )}
+          {narrow && <button type="button" className={attentionCount > 0 ? 'button' : 'button primary'} onClick={() => setDrawerOpen(true)}>{s('openChats')}</button>}
           {canCreate && <button type="button" className="button" onClick={() => setView({ kind: 'new' })}>{s('newChat')}</button>}
           {canSearch && <button type="button" className="button" onClick={() => setView({ kind: 'search' })}>{s('findInArchive')}</button>}
         </EmptyState>

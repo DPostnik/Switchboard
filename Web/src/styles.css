@@ -1025,3 +1025,214 @@ button:disabled { cursor: default; }
   .jump-button { width: 38px; height: 38px; }
   .attachment-remove { width: 24px; height: 24px; top: -8px; right: -8px; }
 }
+
+.nav-badge {
+  margin-left: auto;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--attention);
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.attention-page {
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 20px 24px 36px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.attention-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.attention-section-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.attention-section-head h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.attention-count {
+  font-size: 13px;
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.attention-lead {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--ink-soft);
+}
+
+.attention-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.attention-waiting-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 11px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--subtle);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.attention-waiting-row:hover:not(:disabled) {
+  background: var(--surface-hover, var(--subtle));
+  border-color: var(--attention-border);
+}
+
+.attention-waiting-row:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.attention-waiting-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.attention-waiting-title {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.attention-waiting-meta {
+  font-size: 12.5px;
+  color: var(--attention-ink);
+}
+
+.attention-chevron {
+  flex: none;
+  color: var(--ink-soft);
+}
+
+.attention-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+}
+
+.attention-card.blocker {
+  background: var(--attention-wash);
+  border-color: var(--attention-border);
+}
+
+.attention-card.runProblem,
+.attention-card.quotaWait {
+  background: var(--problem-wash);
+  border-color: color-mix(in srgb, var(--problem) 22%, transparent);
+}
+
+.attention-card-icon {
+  flex: none;
+  margin-top: 2px;
+}
+
+.attention-card.blocker .attention-card-icon,
+.attention-card.blocker .attention-card-kind {
+  color: var(--attention);
+}
+
+.attention-card.runProblem .attention-card-icon,
+.attention-card.runProblem .attention-card-kind,
+.attention-card.quotaWait .attention-card-icon,
+.attention-card.quotaWait .attention-card-kind {
+  color: var(--problem);
+}
+
+.attention-card-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.attention-card-kind {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.attention-card-text {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.attention-card-detail {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--ink-soft);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.attention-card-meta {
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+
+.attention-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.attention-card-actions .button.small {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.attention-error {
+  font-size: 12px;
+  color: var(--problem);
+}
+
+@media (max-width: 640px) {
+  .attention-page { padding: 14px 12px 24px; gap: 20px; }
+  .attention-card { padding: 12px; gap: 10px; }
+  .attention-card-actions .button { min-height: 36px; }
+}

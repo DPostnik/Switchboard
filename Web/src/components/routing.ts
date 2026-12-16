@@ -1,4 +1,4 @@
-export type View = { kind: 'none' } | { kind: 'chat'; id: string } | { kind: 'new' } | { kind: 'search' }
+export type View = { kind: 'none' } | { kind: 'chat'; id: string } | { kind: 'new' } | { kind: 'search' } | { kind: 'attention' }
 
 export interface HistoryLike {
   readonly state: unknown
@@ -27,6 +27,7 @@ function baseURL(loc: LocationLike): string {
 export function parseHash(hash: string): View {
   if (hash === '#/new') return { kind: 'new' }
   if (hash === '#/search') return { kind: 'search' }
+  if (hash === '#/attention') return { kind: 'attention' }
   if (hash.startsWith('#/chat/')) {
     try {
       const id = decodeURIComponent(hash.slice('#/chat/'.length))
@@ -43,6 +44,7 @@ export function hashOf(view: View): string {
     case 'chat': return '#/chat/' + encodeURIComponent(view.id)
     case 'new': return '#/new'
     case 'search': return '#/search'
+    case 'attention': return '#/attention'
     default: return ''
   }
 }

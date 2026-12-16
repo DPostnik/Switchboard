@@ -4,7 +4,7 @@ import { t, tx } from '../i18n'
 import { s, type StringKey } from '../i18n/strings'
 import { commands } from '../protocol/commands'
 import { chatKey } from '../protocol/receipts'
-import { expiryDate, webChats } from '../protocol/snapshot'
+import { expiryDate, needsYouCount, webChats } from '../protocol/snapshot'
 import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteProject } from '../protocol/types'
 import type { WebPushController } from '../protocol/webPush'
 import type { Connection, EngineState } from '../sync/engine'
@@ -68,6 +68,7 @@ export function Sidebar({ engine, state, device, selectedProject, onSelectProjec
   const selectedChat = view.kind === 'chat' ? view.id : null
   const tone = state.connection === 'connected' ? 'ok' : ['failed', 'signedOut', 'offline'].includes(state.connection) ? 'bad' : 'wait'
   const pinnedChats = device ? webChats(device).filter((chat) => chat.pinned === true) : []
+  const attentionCount = needsYouCount(device)
   const menuChat = menuTarget && device ? device.snapshot.chats.find((chat) => chat.id === menuTarget.chatID && chat.web === true) : undefined
 
   const openChatMenu = (chat: RemoteChat, point: { x: number; y: number }) => {
@@ -95,6 +96,12 @@ export function Sidebar({ engine, state, device, selectedProject, onSelectProjec
       </div>
       {device && <MacCard state={state} device={device} onChooseDevice={onChooseDevice} />}
       <nav className="sidebar-pages">
+        <button type="button" className={'nav-row' + (view.kind === 'attention' ? ' selected' : '')} disabled={!device}
+          aria-current={view.kind === 'attention' ? 'page' : undefined} onClick={() => onView({ kind: 'attention' })}>
+          <Icon name="tray" />
+          <span>{s('needsYou')}</span>
+          {attentionCount > 0 && <span className="nav-badge" aria-label={s('actionRequired')}>{attentionCount}</span>}
+        </button>
         <button type="button" className={'nav-row' + (view.kind === 'new' ? ' selected' : '')} disabled={!canCreate}
           aria-current={view.kind === 'new' ? 'page' : undefined} onClick={() => onView({ kind: 'new' })}>
           <Icon name="compose" />
@@ -225,7 +232,7 @@ interface GroupProps {
 }
 
 function ProjectGroup({ project, chats, creations, open, selected, selectedChat, lastActive, now, onToggle, onNewChat, onView, onOpenMenu }: GroupProps) {
-  const waiting = chats.some(needsYou)
+  const waiting = chats.some(needsYou) || (project.attention?.length ?? 0) > 0
   const running = chats.some((chat) => chat.running) || creations.length > 0
   const canCreate = project.canUseWeb === true && project.canCreateChat !== false
   const listID = 'project-chats-' + project.id

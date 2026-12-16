@@ -3479,6 +3479,31 @@ private struct ChatRunState: Equatable {
             let configured = resolvedDefaultEffort(lead, project: project)
             return efforts.contains(configured) ? configured : option.defaultEffort
         }
+        var attentionByProject: [UUID: [RemoteAttentionItem]] = [:]
+        for item in attention.open {
+            guard let projectID = attentionProjectID(for: item),
+                  projects.contains(projectID.uuidString) else { continue }
+            var list = attentionByProject[projectID] ?? []
+            guard list.count < RemoteAttentionItem.projectLimit else { continue }
+            let canRestore: Bool? = item.threadID.flatMap { threadID in
+                guard let chat = state.chats.first(where: { $0.id == threadID && $0.projectID == projectID }),
+                      !chat.isScheduledRecord, chat.chatSearch != true else { return nil }
+                return true
+            }
+            list.append(RemoteAttentionItem(
+                id: item.id.uuidString.lowercased(),
+                kind: item.kind.rawValue,
+                jobName: item.jobName,
+                text: item.text,
+                detail: item.detail,
+                threadID: item.threadID,
+                canRestoreChat: canRestore,
+                created: Self.remoteTimestampFormatter.string(from: item.created),
+                lastSeen: Self.remoteTimestampFormatter.string(from: item.lastSeen),
+                occurrences: item.occurrences
+            ))
+            attentionByProject[projectID] = list
+        }
         return RemoteSnapshot(projects: selected.map {
             let defaultModel = defaultModel($0.id)
             var project = RemoteProject(id: $0.id.uuidString, name: $0.name, canCreateChat: canCreateRemoteChat)
@@ -3490,8 +3515,21 @@ private struct ChatRunState: Equatable {
                 projectAccess: RemoteAccessMode(rawValue: projectRole.legacyAccessMode.rawValue)!, canEdit: !newChatModels.isEmpty,
                 projectRole: projectRole.id, roles: remoteRoles(),
                 addOns: Self.remoteAddOnOptions(remoteAllowedAddOns(project: $0)), projectAddOns: Self.remoteAddOnIDs(Self.projectAddOns($0)))
+            project.attention = attentionByProject[$0.id]
             return project
         }, chats: chats)
+    }
+    /// Resolves the project an `AttentionItem` belongs to, preferring its chat and falling back to its scheduled job.
+    func attentionProjectID(for item: AttentionItem) -> UUID? {
+        if let threadID = item.threadID,
+           let chat = state.chats.first(where: { $0.id == threadID }) {
+            return chat.projectID
+        }
+        if let jobID = item.jobID,
+           let job = jobLedger.jobs.first(where: { $0.id == jobID }) {
+            return job.projectID
+        }
+        return nil
     }
     /// Full user and assistant messages of a published chat, the latest `limit`: the open chat from memory,
     /// others from the store, decoded again only when the stored transcript changed. Nil for an unknown chat.
@@ -3764,6 +3802,19 @@ private struct ChatRunState: Equatable {
                     if let current = state.chats.firstIndex(where: { $0.id == command.chat }) { state.chats[current].pinned = previous }
                     throw error
                 }
+                return "submitted"
+            }
+            if command.text.hasPrefix(RemoteCommand.attentionResolvePrefix) {
+                let rawID = String(command.text.dropFirst(RemoteCommand.attentionResolvePrefix.count))
+                guard let attentionID = UUID(uuidString: rawID),
+                      command.chat == RemoteCommand.attentionChatPrefix + attentionID.uuidString.lowercased(),
+                      let item = attention.open.first(where: { $0.id == attentionID }),
+                      let projectID = attentionProjectID(for: item),
+                      projectID.uuidString.caseInsensitiveCompare(command.project) == .orderedSame else {
+                    throw RemoteFailure.invalidCommand
+                }
+                guard await resolveAttention(attentionID) else { throw RemoteFailure.uncertain }
+                AppLog.lifecycle.notice("Remote client resolved attention item \(attentionID.uuidString, privacy: .public)")
                 return "submitted"
             }
         }

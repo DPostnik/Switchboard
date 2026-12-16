@@ -83,14 +83,20 @@ export const queueEditPrefix = 'queue-edit:'
 export const queueRemovePrefix = 'queue-remove:'
 export const chatKeepActivePrefix = 'chat-keep-active:'
 export const chatPinPrefix = 'chat-pin:'
+export const attentionResolvePrefix = 'attention-resolve:'
+export const attentionChatPrefix = 'attention:'
 
 export function isChatStateControlText(text: string | null | undefined): boolean {
   return typeof text === 'string' && (text.startsWith(chatKeepActivePrefix) || text.startsWith(chatPinPrefix))
 }
 
+export function isAttentionControlText(text: string | null | undefined): boolean {
+  return typeof text === 'string' && text.startsWith(attentionResolvePrefix)
+}
+
 export function isQueueControlText(text: string): boolean {
   return text.startsWith(queuePromotePrefix) || text.startsWith(queueEditPrefix) || text.startsWith(queueRemovePrefix)
-    || isChatStateControlText(text)
+    || isChatStateControlText(text) || isAttentionControlText(text)
 }
 
 export const commands = {
@@ -136,6 +142,11 @@ export const commands = {
   /** Pins or unpins a chat in favorites on the Mac. */
   setPinned(base: Base, chat: string, enabled: boolean): RemoteCommand {
     return make(base, chat, 'queue', { text: chatPinPrefix + (enabled ? '1' : '0') })
+  },
+  /** Marks an open important message (`AttentionItem`) resolved on the Mac. */
+  resolveAttention(base: Base, attentionID: string): RemoteCommand {
+    const id = attentionID.toLowerCase()
+    return make(base, attentionChatPrefix + id, 'queue', { text: attentionResolvePrefix + id })
   },
   /** Answers a question or form with the exact request handle it was published with. */
   answer(base: Base, chat: string, interaction: string, answers: Record<string, string>): RemoteCommand {
@@ -238,6 +249,13 @@ export function validateCommand(command: RemoteCommand): void {
   } else if (answers != null) fail('answers')
   if (kind === 'interrupt' && !turn) fail('interrupt turn')
   if ((kind === 'queue' || kind === 'interrupt') && approval != null) fail('approval')
+  if (kind === 'queue' && text.startsWith(attentionResolvePrefix)) {
+    const rawID = text.slice(attentionResolvePrefix.length)
+    if (!isUUID(rawID) || command.chat !== attentionChatPrefix + rawID.toLowerCase()
+      || turn != null || photos.length > 0 || (command.attachment_ids?.length ?? 0) > 0 || settings != null) {
+      fail('attention')
+    }
+  }
   if (kind === 'file') {
     if (text.trim() === '' || text.includes('\n') || text.includes('\0') || approval != null || turn != null || settings != null) fail('file')
   }

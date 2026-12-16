@@ -3,7 +3,7 @@ import { mergeTranscript } from './messages'
 import { Receipts, chatKey, creationKey, receiptKey } from './receipts'
 import { parseInvalidation, presentMacs } from './realtime'
 import { commands } from './commands'
-import { agentTitle, applyDelta, changedChats, chatModels, chatRoles, elapsedSeconds, expiryDate, mergeFetched, newChatModels, newChatRoles, replaceDevice, webChats } from './snapshot'
+import { agentTitle, applyDelta, changedChats, chatModels, chatRoles, elapsedSeconds, expiryDate, mergeFetched, needsYouCount, newChatModels, newChatRoles, openAttentionItems, replaceDevice, waitingChats, webChats } from './snapshot'
 import type { RemoteChat, RemoteDevice, RemoteSnapshotDelta } from './types'
 
 const deviceID = '0a1b2c3d-1111-4222-8333-444455556666'
@@ -71,6 +71,55 @@ describe('snapshot delta merge', () => {
     const value = device(1, [chat('a', { web: true }), chat('b'), chat('c', { web: true, project: 'q' })])
     expect(webChats(value).map((item) => item.id)).toEqual(['a', 'c'])
     expect(webChats(value, 'Q').map((item) => item.id)).toEqual(['c'])
+  })
+
+  it('collects open attention items sorted by lastSeen and waiting chats including non-web chats', () => {
+    const value: RemoteDevice = {
+      ...device(1, [
+        chat('web-idle', { web: true, project: 'p1' }),
+        chat('desk-approval', { project: 'p1', approvals: [{ id: 'a1', details: 'Run ls', canAllow: true }] }),
+        chat('web-question', {
+          web: true,
+          project: 'p2',
+          interactions: [{ id: 'q1', kind: 'questions', questions: [], canAnswer: true, canDecline: false }],
+        }),
+      ]),
+      snapshot: {
+        version: 1,
+        projects: [
+          {
+            id: 'p1',
+            name: 'Alpha',
+            attention: [{
+              id: 'att-older', kind: 'runProblem', jobName: 'Nightly', text: 'Failed',
+              created: '2026-12-16T08:00:00Z', lastSeen: '2026-12-16T09:00:00Z', occurrences: 1,
+            }],
+          },
+          {
+            id: 'p2',
+            name: 'Beta',
+            attention: [{
+              id: 'att-newer', kind: 'blocker', jobName: 'Job search', text: 'Need decision',
+              threadID: 'desk-approval', canRestoreChat: true,
+              created: '2026-12-16T10:00:00Z', lastSeen: '2026-12-16T11:00:00Z', occurrences: 2,
+            }],
+          },
+        ],
+        chats: [
+          chat('web-idle', { web: true, project: 'p1' }),
+          chat('desk-approval', { project: 'p1', approvals: [{ id: 'a1', details: 'Run ls', canAllow: true }] }),
+          chat('web-question', {
+            web: true,
+            project: 'p2',
+            interactions: [{ id: 'q1', kind: 'questions', questions: [], canAnswer: true, canDecline: false }],
+          }),
+        ],
+      },
+    }
+    expect(webChats(value).map((c) => c.id)).toEqual(['web-idle', 'web-question'])
+    expect(openAttentionItems(value).map((entry) => entry.item.id)).toEqual(['att-newer', 'att-older'])
+    expect(waitingChats(value).map((entry) => entry.chat.id)).toEqual(['desk-approval', 'web-question'])
+    expect(needsYouCount(value)).toBe(4)
   })
 })
 

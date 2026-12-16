@@ -166,6 +166,38 @@ public struct RemoteSettingsChange: Codable, Sendable, Equatable {
         self.options = options; self.expected = expected; self.expectedProjectAccess = expectedProjectAccess
     }
 }
+/// An unresolved important message from a scheduled run (`AttentionItem`), published inside its shared `RemoteProject`.
+public struct RemoteAttentionItem: Codable, Identifiable, Sendable, Equatable {
+    public static let projectLimit = 50
+    public static let textLimit = 500
+    public static let detailLimit = 500
+    public static let jobNameLimit = 200
+    /// `AttentionItem.id` (lowercase UUID string).
+    public var id: String
+    /// `AttentionItem.Kind` raw value (`blocker`, `runProblem`, `quotaWait`); kept a string so a future kind never breaks decoding.
+    public var kind: String
+    public var jobName: String
+    public var text: String
+    public var detail: String?
+    /// Related chat ID, when the run created or used one.
+    public var threadID: String?
+    /// True when the related chat exists in this project and can be restored to the web client.
+    public var canRestoreChat: Bool?
+    /// ISO 8601 timestamps.
+    public var created: String
+    public var lastSeen: String
+    public var occurrences: Int
+    public init(id: String, kind: String, jobName: String, text: String, detail: String? = nil,
+                threadID: String? = nil, canRestoreChat: Bool? = nil,
+                created: String, lastSeen: String, occurrences: Int = 1) {
+        self.id = id; self.kind = kind
+        self.jobName = String(jobName.prefix(Self.jobNameLimit))
+        self.text = String(text.prefix(Self.textLimit))
+        self.detail = detail.map { String($0.prefix(Self.detailLimit)) }
+        self.threadID = threadID; self.canRestoreChat = canRestoreChat
+        self.created = created; self.lastSeen = lastSeen; self.occurrences = max(1, occurrences)
+    }
+}
 public struct RemoteProject: Codable, Identifiable, Sendable, Equatable {
     public var id: String
     public var name: String
@@ -183,6 +215,8 @@ public struct RemoteProject: Codable, Identifiable, Sendable, Equatable {
     public var canSearchChats: Bool?
     /// The cloud schema and the Mac carry web chats (`remote_web_version`). Absent on older hosts.
     public var canUseWeb: Bool?
+    /// Open important messages (`AttentionItem`) belonging to this project; nil when none or on older hosts.
+    public var attention: [RemoteAttentionItem]?
     public init(id: String, name: String, canCreateChat: Bool? = nil) {
         self.id = id; self.name = name; self.canCreateChat = canCreateChat
     }
@@ -711,10 +745,15 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
     public static let chatKeepActivePrefix = "chat-keep-active:"
     /// Prefix of a `queue` command's `text` that sets a chat's favorite pin (`chat-pin:1` or `0`).
     public static let chatPinPrefix = "chat-pin:"
+    /// Prefix of a `queue` command's `text` that resolves an open `AttentionItem` (`attention-resolve:<uuid>`).
+    public static let attentionResolvePrefix = "attention-resolve:"
+    /// Synthetic chat column prefix for `resolveAttention` commands (`attention:<uuid>`).
+    public static let attentionChatPrefix = "attention:"
     /// True when a `queue` or `interrupt` command's `text` is a control directive rather than a new queued message.
     public static func isQueueControlText(_ text: String) -> Bool {
         text.hasPrefix(queuePromotePrefix) || text.hasPrefix(queueEditPrefix) || text.hasPrefix(queueRemovePrefix)
             || text.hasPrefix(chatKeepActivePrefix) || text.hasPrefix(chatPinPrefix)
+            || text.hasPrefix(attentionResolvePrefix)
     }
     public static let kinds = Set(["send", "stop", "allow", "deny", "create", "configure", "file", "restart"]).union(interactionKinds).union(webKinds)
     /// `restart` belongs to no chat: its chat column holds this prefix and the command ID, and its project is any project the
@@ -806,6 +845,11 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
     public static func setPinned(owner: String, device: String, project: String, chat: String, enabled: Bool) -> Self {
         Self(owner: owner, device: device, project: project, chat: chat, kind: "queue", text: chatPinPrefix + (enabled ? "1" : "0"))
     }
+    /// Marks an open important message (`AttentionItem`) resolved on the Mac.
+    public static func resolveAttention(owner: String, device: String, project: String, attentionID: String) -> Self {
+        let id = attentionID.lowercased()
+        return Self(owner: owner, device: device, project: project, chat: attentionChatPrefix + id, kind: "queue", text: attentionResolvePrefix + id)
+    }
     /// The cloud schema must have the interactions migration before this command can be queued.
     public var needsInteractionSchema: Bool {
         Self.interactionKinds.contains(kind) || settings.map { $0.options.needsInteractionSchema || $0.expected?.needsInteractionSchema == true } == true
@@ -847,6 +891,14 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
         }
         if kind == "queue" || kind == "interrupt" {
             guard approval == nil else { throw RemoteFailure.invalidCommand }
+        }
+        if kind == "queue", text.hasPrefix(Self.attentionResolvePrefix) {
+            let rawID = String(text.dropFirst(Self.attentionResolvePrefix.count))
+            guard let id = UUID(uuidString: rawID),
+                  chat == Self.attentionChatPrefix + id.uuidString.lowercased(),
+                  turn == nil, (photos ?? []).isEmpty, (attachment_ids ?? []).isEmpty, settings == nil else {
+                throw RemoteFailure.invalidCommand
+            }
         }
         if Self.webKinds.contains(kind) {
             guard approval == nil, turn == nil, (photos ?? []).isEmpty, settings == nil,

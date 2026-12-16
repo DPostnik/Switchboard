@@ -45,6 +45,21 @@ export interface RemoteChatSettings {
   projectAddOns?: string[] | null
 }
 
+export type AttentionKind = 'blocker' | 'runProblem' | 'quotaWait'
+
+export interface RemoteAttentionItem {
+  id: string
+  kind: AttentionKind | string
+  jobName: string
+  text: string
+  detail?: string | null
+  threadID?: string | null
+  canRestoreChat?: boolean | null
+  created: string
+  lastSeen: string
+  occurrences: number
+}
+
 export interface RemoteProject {
   id: string
   name: string
@@ -57,6 +72,8 @@ export interface RemoteProject {
   /** Web additions. */
   canSearchChats?: boolean | null
   canUseWeb?: boolean | null
+  /** Open important messages belonging to this project; absent on older hosts or when empty. */
+  attention?: RemoteAttentionItem[] | null
 }
 
 /** Bounded previews delivered by the authenticated host, never arbitrary Markdown URLs. */

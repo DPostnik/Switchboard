@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { classifyInsert } from './api'
-import { InvalidAnswerError, InvalidCommandError, allowChatDecision, allowTurnDecision, commandRow, commands, createsChat, isUUID, projectSettingsDecision, validateAnswers, validateCommand } from './commands'
+import { InvalidAnswerError, InvalidCommandError, allowChatDecision, allowTurnDecision, attentionChatPrefix, attentionResolvePrefix, commandRow, commands, createsChat, isAttentionControlText, isQueueControlText, isUUID, projectSettingsDecision, validateAnswers, validateCommand } from './commands'
 import type { RemoteCommand, RemoteInteraction } from './types'
 
 const base = { owner: '6f1c2a3b-0000-4000-8000-000000000001', device: '0a1b2c3d-1111-4222-8333-444455556666', project: 'A1B2C3D4-0000-4000-8000-0000000000AA' }
@@ -197,6 +197,21 @@ describe('command validation mirrors RemoteCommand.validate()', () => {
     invalid({ ...commands.restore(base, 'chat'), text: 'x' })
     invalid({ ...commands.restore(base, 'chat'), approval })
     invalid(commands.restore(base, ''))
+  })
+
+  it('builds and validates resolveAttention commands', () => {
+    const attentionID = '55555555-6666-4777-8888-999999999999'
+    const command = commands.resolveAttention(base, attentionID.toUpperCase())
+    expect(command.kind).toBe('queue')
+    expect(command.chat).toBe(attentionChatPrefix + attentionID)
+    expect(command.text).toBe(attentionResolvePrefix + attentionID)
+    expect(isAttentionControlText(command.text)).toBe(true)
+    expect(isQueueControlText(command.text)).toBe(true)
+    validateCommand(command)
+
+    invalid({ ...command, chat: 'other-chat' })
+    invalid({ ...command, text: attentionResolvePrefix + 'not-a-uuid' })
+    invalid({ ...command, turn: 'turn-1' })
   })
 })
 

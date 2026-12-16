@@ -1,5 +1,5 @@
 // Snapshot synchronization, mirroring RemoteSnapshotDelta.applying(to:) and MobileModel.synchronize().
-import type { RemoteChat, RemoteChatSettings, RemoteDevice, RemoteModelOption, RemoteProject, RemoteRoleOption, RemoteSnapshotDelta } from './types'
+import type { RemoteAttentionItem, RemoteChat, RemoteChatSettings, RemoteDevice, RemoteModelOption, RemoteProject, RemoteRoleOption, RemoteSnapshotDelta } from './types'
 
 const revision = (device: RemoteDevice | undefined | null): number => device?.revision ?? 0
 
@@ -51,6 +51,36 @@ export function changedChats(before: RemoteDevice | undefined, after: RemoteDevi
 /** Only web chats are listed, in the published order. */
 export function webChats(device: RemoteDevice | undefined, project?: string | null): RemoteChat[] {
   return (device?.snapshot.chats ?? []).filter((chat) => chat.web === true && (!project || chat.project.toLowerCase() === project.toLowerCase()))
+}
+
+/** Open important messages across all shared projects, newest `lastSeen` first. */
+export function openAttentionItems(device: RemoteDevice | undefined): Array<{ item: RemoteAttentionItem; project: RemoteProject }> {
+  if (!device) return []
+  const entries: Array<{ item: RemoteAttentionItem; project: RemoteProject }> = []
+  for (const project of device.snapshot.projects) {
+    for (const item of project.attention ?? []) {
+      entries.push({ item, project })
+    }
+  }
+  entries.sort((a, b) => {
+    const ta = Date.parse(a.item.lastSeen)
+    const tb = Date.parse(b.item.lastSeen)
+    return (Number.isFinite(tb) ? tb : 0) - (Number.isFinite(ta) ? ta : 0)
+  })
+  return entries
+}
+
+/** Chats in the snapshot waiting for an approval or answer (including non-web chats prioritized by the Mac). */
+export function waitingChats(device: RemoteDevice | undefined): Array<{ chat: RemoteChat; project: RemoteProject | undefined }> {
+  if (!device) return []
+  return device.snapshot.chats
+    .filter((chat) => chat.approvals.length > 0 || (chat.interactions ?? []).length > 0)
+    .map((chat) => ({ chat, project: findProject(device, chat.project) }))
+}
+
+/** Total count of items currently waiting for the user: pending chats plus open important messages. */
+export function needsYouCount(device: RemoteDevice | undefined): number {
+  return waitingChats(device).length + openAttentionItems(device).length
 }
 
 export function findProject(device: RemoteDevice | undefined, id: string | null | undefined): RemoteProject | undefined {

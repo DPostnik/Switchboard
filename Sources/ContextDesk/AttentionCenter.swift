@@ -68,9 +68,14 @@ import ContextCore
         showingArchive = false; archiveViewingChat = false; showingJobs = false
         showingAttention = true
     }
-    func resolveAttention(_ id: UUID) async {
-        await changeAttention { $0.resolve(id) }
-        removeAttentionNotifications([id])
+    @discardableResult
+    func resolveAttention(_ id: UUID) async -> Bool {
+        guard let resolved = await changeAttention({ $0.resolve(id) }) else { return false }
+        if resolved {
+            removeAttentionNotifications([id])
+            _ = await runAutoArchivePass()
+        }
+        return resolved
     }
     func reopenAttention(_ id: UUID) async {
         let reopened = await changeAttention { $0.reopen(id) }
