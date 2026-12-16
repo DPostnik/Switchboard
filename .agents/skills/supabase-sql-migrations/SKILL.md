@@ -8,7 +8,7 @@ metadata:
 
 # Apply SQL Migrations in Supabase via User Chrome
 
-Fast, repeatable runbook for applying `supabase/migrations/*.sql` files in the user's real Chrome (`switchboard_user_chrome_*`; in Claude Code `mcp__switchboard_user_chrome__*`) without wasting turns on Monaco Editor focus errors, action-ID collisions, or 5,000-character input limits.
+Fast, project-agnostic runbook for applying pending `.sql` migration files in the user's real Chrome (`switchboard_user_chrome_*`; in Claude Code `mcp__switchboard_user_chrome__*`) without wasting turns on Monaco Editor focus errors, action-ID collisions, or 5,000-character input limits.
 
 ## Prerequisites and browser rules
 
@@ -20,15 +20,17 @@ Fast, repeatable runbook for applying `supabase/migrations/*.sql` files in the u
 
 ## Step 1: Identify and prepare migrations locally
 
-1. List candidate migrations (use `--days N` or `--since YYYY-MM-DD` when the user asks for recent changes):
+Use the bundled helper, replacing `<skill>` with this skill's directory (for example `~/.agents/skills/supabase-sql-migrations` when installed globally):
+
+1. List candidate migrations (auto-detects `supabase/migrations`, `db/migrations`, `migrations`, or `prisma/migrations`; pass `--dir <path>` / `--recursive` if the project uses another layout, and `--days N` or `--since YYYY-MM-DD` for recent changes):
    ```sh
-   python3 -I .agents/skills/supabase-sql-migrations/scripts/prepare_sql.py list --days 7
+   python3 -I <skill>/scripts/prepare_sql.py list --days 7
    ```
 2. Read each candidate `.sql` file in strict lexicographical (timestamp) order. Check header comments for prerequisites and verify what objects it creates or alters.
 3. Prepare safe browser-ready SQL chunks and a draft check query:
    ```sh
-   python3 -I .agents/skills/supabase-sql-migrations/scripts/prepare_sql.py prepare \
-     supabase/migrations/<file1>.sql supabase/migrations/<file2>.sql
+   python3 -I <skill>/scripts/prepare_sql.py prepare \
+     <migrations_dir>/<file1>.sql <migrations_dir>/<file2>.sql
    ```
    The script strips `--` and `/* ... */` comments outside literals/dollar-quoted blocks (`'...'`, `"..."`, `$$...$$`), splits SQL into exact chunks `<= 4500` chars (below `UserChromeExtension`'s `5000`-char `text_too_large` limit), sets `may_prompt_confirm` when `delete`/`drop`/`truncate`/`alter` appears anywhere in the query, and emits a draft read-only `check_sql`.
 

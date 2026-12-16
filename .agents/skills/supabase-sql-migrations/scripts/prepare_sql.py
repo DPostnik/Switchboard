@@ -19,7 +19,12 @@ import sys
 from pathlib import Path
 from typing import Any
 
-DEFAULT_DIR = "supabase/migrations"
+DEFAULT_CANDIDATE_DIRS = (
+    "supabase/migrations",
+    "db/migrations",
+    "migrations",
+    "prisma/migrations",
+)
 DEFAULT_MAX_CHARS = 4500  # UserChromeExtension controller.js rejects type > 5000 chars
 DESTRUCTIVE_RE = re.compile(r"\b(delete|drop|truncate|alter)\b", re.IGNORECASE)
 DOLLAR_TAG_RE = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*)?\$")
@@ -369,10 +374,23 @@ def git_last_commit(path: Path) -> tuple[str | None, str | None]:
         return None, None
 
 
+def resolve_migrations_dir(explicit: str | None) -> tuple[Path | None, bool]:
+    """Return (directory, auto_recursive) using explicit --dir or common project layouts."""
+    if explicit:
+        p = Path(explicit)
+        return (p if p.is_dir() else None), False
+    for candidate in DEFAULT_CANDIDATE_DIRS:
+        p = Path(candidate)
+        if p.is_dir():
+            return p, candidate == "prisma/migrations"
+    return None, False
+
+
 def cmd_list(args: argparse.Namespace) -> int:
-    root = Path(args.dir)
-    if not root.is_dir():
-        print(f"Directory not found: {root}", file=sys.stderr)
+    root, auto_recursive = resolve_migrations_dir(args.dir)
+    if root is None:
+        target = args.dir or ", ".join(DEFAULT_CANDIDATE_DIRS)
+        print(f"Migrations directory not found (checked: {target})", file=sys.stderr)
         return 1
 
     cutoff: dt.date | None = None
@@ -381,8 +399,12 @@ def cmd_list(args: argparse.Namespace) -> int:
     elif args.days is not None:
         cutoff = dt.date.today() - dt.timedelta(days=args.days)
 
+    recursive = args.recursive or auto_recursive
+    pattern = "**/*.sql" if recursive else "*.sql"
     rows: list[dict[str, Any]] = []
-    for path in sorted(root.glob("*.sql")):
+    for path in sorted(root.glob(pattern)):
+        if not path.is_file():
+            continue
         raw = path.read_text(encoding="utf-8")
         compacted = compact_sql(raw)
         chunks = split_chunks(compacted, args.max_chars)
@@ -393,10 +415,11 @@ def cmd_list(args: argparse.Namespace) -> int:
         if cutoff is not None and dt.date.fromisoformat(effective_date) < cutoff:
             continue
 
+        rel_name = str(path.relative_to(root)) if recursive else path.name
         rows.append(
             {
                 "path": str(path),
-                "name": path.name,
+                "name": rel_name,
                 "date": effective_date,
                 "git_subject": git_subject,
                 "raw_chars": len(raw),
@@ -475,7 +498,12 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_list = sub.add_parser("list", help="List migration files with sizes and commit dates.")
-    p_list.add_argument("--dir", default=DEFAULT_DIR, help=f"Migrations directory (default: {DEFAULT_DIR})")
+    p_list.add_argument(
+        "--dir",
+        default=None,
+        help="Migrations directory (default: auto-detect supabase/migrations, db/migrations, migrations, prisma/migrations).",
+    )
+    p_list.add_argument("--recursive", action="store_true", help="Search nested subdirectories for *.sql files.")
     p_list.add_argument("--days", type=int, default=None, help="Include migrations from the last N days.")
     p_list.add_argument("--since", default=None, help="Include migrations on or after YYYY-MM-DD.")
     p_list.add_argument("--max-chars", type=int, default=DEFAULT_MAX_CHARS)
