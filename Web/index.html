@@ -24,8 +24,10 @@
             : (pref === 'dark' ? 'midnight-slate' : pref === 'light' ? 'swiss-zinc' : (dark ? 'midnight-slate' : 'swiss-zinc'));
           document.documentElement.dataset.theme = theme;
           document.documentElement.style.colorScheme = theme === 'midnight-slate' ? 'dark' : 'light';
+          var color = theme === 'midnight-slate' ? '#0d0f14' : theme === 'nordic-mist' ? '#fcfdff' : '#fcfcfd';
+          document.documentElement.style.backgroundColor = color;
           var meta = document.querySelector('meta[name="theme-color"]');
-          if (meta) meta.content = theme === 'midnight-slate' ? '#0d0f14' : theme === 'nordic-mist' ? '#fcfdff' : '#fcfcfd';
+          if (meta) meta.content = color;
         } catch (e) {}
       })();
     </script>

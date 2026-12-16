@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type R
 import { t, tx, type Language } from '../i18n'
 import { s } from '../i18n/strings'
 import { useWebPush, type WebPushController } from '../protocol/webPush'
+import { attentionBadgeCount, syncAppBadge, usePwaUpdate } from '../pwa'
 import { Engine } from '../sync/engine'
 import { ChatView } from './ChatView'
 import type { EngineLike } from './engineLike'
@@ -41,6 +42,7 @@ export function Workspace({ client, owner, lang, theme, onToggleLanguage }: Prop
 
   const signOut = async () => {
     engine.stop()
+    syncAppBadge(0)
     await push.unsubscribeOnSignOut()
     // Only this browser's session: the default global scope would also sign out the Mac and the iPhone,
     // which share the owner account.
@@ -104,7 +106,7 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
     if (next.kind !== 'none') setDrawerOpen(false)
   }, [])
 
-  // Handle notification clicks from the service worker and clear app badge when visible.
+  // Handle notification clicks from the service worker.
   useEffect(() => {
     const sw = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined
     const onMessage = (event: MessageEvent) => {
@@ -114,20 +116,27 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
       const next = hashIndex >= 0 ? parseHash(data.url.slice(hashIndex)) : { kind: 'none' as const }
       setView(next)
     }
-    const clearBadge = () => {
-      if (document.visibilityState === 'visible') {
-        const nav = navigator as Navigator & { clearAppBadge?: () => Promise<void> }
-        void nav.clearAppBadge?.().catch(() => {})
-      }
-    }
     sw?.addEventListener('message', onMessage)
-    document.addEventListener('visibilitychange', clearBadge)
-    clearBadge()
     return () => {
       sw?.removeEventListener('message', onMessage)
-      document.removeEventListener('visibilitychange', clearBadge)
     }
   }, [setView])
+
+  // Keep the PWA app badge aligned with synced waiting chats while the window is visible.
+  const badgeCount = useMemo(() => attentionBadgeCount(state.devices), [state.devices])
+  useEffect(() => {
+    if (!state.synced) return
+    const sync = () => {
+      if (document.visibilityState === 'visible') syncAppBadge(badgeCount)
+    }
+    document.addEventListener('visibilitychange', sync)
+    sync()
+    return () => {
+      document.removeEventListener('visibilitychange', sync)
+    }
+  }, [state.synced, badgeCount])
+
+  const pwaUpdate = usePwaUpdate()
 
   // Escape closes the drawer; it is the only overlay of the workspace. Focus moves into it when it opens.
   useEffect(() => {
@@ -196,6 +205,21 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
           onChooseDevice={chooseDevice} onSignOut={onSignOut} onToggleLanguage={onToggleLanguage} theme={theme} push={push} narrow={narrow} onCloseDrawer={() => setDrawerOpen(false)} hidden={!sidebarVisible} />
         {narrow && <div className="scrim" onClick={() => setDrawerOpen(false)} aria-hidden="true" />}
         <main className="main">
+          {pwaUpdate.updateAvailable && (
+            <div className="banner neutral" role="status">
+              <Icon name="sparkle" />
+              <div className="banner-body">
+                <strong>{s('updateAvailableTitle')}</strong>
+                <span>{s('updateAvailableText')}</span>
+              </div>
+              <div className="banner-actions">
+                <button type="button" className="button primary" onClick={pwaUpdate.applyUpdate}>{s('updateReload')}</button>
+                <button type="button" className="icon-button" onClick={pwaUpdate.dismissUpdate} aria-label={s('dismiss')} title={s('dismiss')}>
+                  <Icon name="close" size={14} />
+                </button>
+              </div>
+            </div>
+          )}
           {reach === 'server' ? (
             <div className="banner problem" role="alert">
               <Icon name="warning" />

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Language } from '../i18n'
 import type { StringKey } from '../i18n/strings'
 import { store, stored } from '../components/storage'
+import { isStandaloneDisplay } from '../pwa'
 
 const subscriptionIdKey = 'switchboard.webPush.id'
 
@@ -34,10 +35,7 @@ export function uint8ArrayToBase64URL(bytes: Uint8Array): string {
 
 export function isIOSNonStandalone(
   ua: string = typeof navigator !== 'undefined' ? navigator.userAgent : '',
-  standalone: boolean = typeof window !== 'undefined'
-    ? ((navigator as Navigator & { standalone?: boolean }).standalone === true ||
-      window.matchMedia?.('(display-mode: standalone)').matches === true)
-    : false,
+  standalone: boolean = isStandaloneDisplay(),
 ): boolean {
   const ios = /iPad|iPhone|iPod/.test(ua) || (/Macintosh/.test(ua) && typeof navigator !== 'undefined' && navigator.maxTouchPoints > 1)
   return ios && !standalone
@@ -74,6 +72,22 @@ function subscriptionKeys(sub: PushSubscription): { p256dh: string; auth: string
   }
 }
 
+export function subscriptionFingerprint(
+  sub: Pick<PushSubscription, 'endpoint' | 'getKey'> | null | undefined,
+  lang: Language,
+): string | null {
+  if (!sub) return null
+  const p256dhRaw = sub.getKey('p256dh')
+  const authRaw = sub.getKey('auth')
+  if (!p256dhRaw || !authRaw) return null
+  return [
+    sub.endpoint,
+    uint8ArrayToBase64URL(new Uint8Array(p256dhRaw)),
+    uint8ArrayToBase64URL(new Uint8Array(authRaw)),
+    lang,
+  ].join('|')
+}
+
 async function syncSubscriptionToCloud(client: SupabaseClient, sub: PushSubscription, lang: Language): Promise<boolean> {
   const keys = subscriptionKeys(sub)
   if (!keys) return false
@@ -101,36 +115,74 @@ export function useWebPush(client: SupabaseClient, lang: Language): WebPushContr
   const [notice, setNotice] = useState<StringKey | null>(null)
   const langRef = useRef(lang)
   langRef.current = lang
+  const statusRef = useRef(status)
+  statusRef.current = status
+  const lastSyncedRef = useRef<string | null>(null)
 
-  // Check if this browser already has an active PushSubscription and sync its locale.
+  const syncIfChanged = useCallback(async (sub: PushSubscription, force = false): Promise<boolean> => {
+    const fingerprint = subscriptionFingerprint(sub, langRef.current)
+    if (!fingerprint) return false
+    if (!force && lastSyncedRef.current === fingerprint) return true
+    const ok = await syncSubscriptionToCloud(client, sub, langRef.current)
+    if (ok) lastSyncedRef.current = fingerprint
+    return ok
+  }, [client])
+
+  const reconcileSubscription = useCallback(async (force: boolean, resubscribeIfMissing: boolean) => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return
+    const registration = await navigator.serviceWorker.ready
+    let sub = await registration.pushManager.getSubscription()
+    if (!sub && resubscribeIfMissing && Notification.permission === 'granted') {
+      const { key } = await fetchVapidPublicKey(client)
+      if (key) {
+        sub = await registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: base64URLToUint8Array(key),
+        }).catch(() => null)
+      }
+    }
+    if (!sub) {
+      lastSyncedRef.current = null
+      if (statusRef.current === 'on') setStatus(Notification.permission === 'denied' ? 'denied' : 'off')
+      return
+    }
+    setStatus('on')
+    await syncIfChanged(sub, force)
+  }, [client, syncIfChanged])
+
+  // Check if this browser already has an active PushSubscription and react to SW key rotation.
   useEffect(() => {
     const initial = detectInitialPushStatus()
     setStatus(initial)
     if (initial !== 'off') return
     let alive = true
-    void navigator.serviceWorker.ready
-      .then((reg) => reg.pushManager.getSubscription())
-      .then(async (sub) => {
-        if (!alive) return
-        if (!sub) return
-        setStatus('on')
-        await syncSubscriptionToCloud(client, sub, langRef.current)
-      })
-      .catch(() => {})
-    return () => { alive = false }
-  }, [client])
+    void reconcileSubscription(true, false).catch(() => {})
+
+    const sw = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined
+    const onMessage = (event: MessageEvent) => {
+      if (!alive) return
+      const data = event.data as { type?: unknown } | null
+      if (!data || data.type !== 'switchboard:push-subscription-changed') return
+      void reconcileSubscription(true, statusRef.current === 'on').catch(() => {})
+    }
+    const onVisibility = () => {
+      if (!alive || document.visibilityState !== 'visible' || statusRef.current !== 'on') return
+      void reconcileSubscription(false, false).catch(() => {})
+    }
+    sw?.addEventListener('message', onMessage)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      alive = false
+      sw?.removeEventListener('message', onMessage)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [reconcileSubscription])
 
   // Re-sync locale when the user switches RU/EN while notifications are enabled.
   useEffect(() => {
     if (status !== 'on') return
-    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return
-    void navigator.serviceWorker.ready
-      .then((reg) => reg.pushManager.getSubscription())
-      .then(async (sub) => {
-        if (sub) await syncSubscriptionToCloud(client, sub, lang)
-      })
-      .catch(() => {})
-  }, [client, lang, status])
+    void reconcileSubscription(false, false).catch(() => {})
+  }, [lang, reconcileSubscription, status])
 
   const enable = useCallback(async () => {
     const initial = detectInitialPushStatus()
@@ -178,7 +230,7 @@ export function useWebPush(client: SupabaseClient, lang: Language): WebPushContr
           applicationServerKey,
         })
       }
-      const ok = await syncSubscriptionToCloud(client, subscription, langRef.current)
+      const ok = await syncIfChanged(subscription, true)
       if (!ok) {
         setStatus('off')
         setNotice('pushFailed')
@@ -190,7 +242,7 @@ export function useWebPush(client: SupabaseClient, lang: Language): WebPushContr
       setStatus('off')
       setNotice('pushFailed')
     }
-  }, [client])
+  }, [client, syncIfChanged])
 
   const disable = useCallback(async () => {
     setStatus('busy')
@@ -201,6 +253,7 @@ export function useWebPush(client: SupabaseClient, lang: Language): WebPushContr
       if (subscription) await subscription.unsubscribe().catch(() => {})
       const id = stored(subscriptionIdKey)
       if (id) await client.from('remote_web_push_subscriptions').delete().eq('id', id.toLowerCase())
+      lastSyncedRef.current = null
       setStatus('off')
       setNotice('pushDisabledNotice')
     } catch {
@@ -217,6 +270,7 @@ export function useWebPush(client: SupabaseClient, lang: Language): WebPushContr
 
   const unsubscribeOnSignOut = useCallback(async () => {
     try {
+      lastSyncedRef.current = null
       const id = stored(subscriptionIdKey)
       if (id) await client.from('remote_web_push_subscriptions').delete().eq('id', id.toLowerCase())
       if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {

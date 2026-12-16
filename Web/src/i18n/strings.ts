@@ -247,6 +247,9 @@ export const strings = {
   pushSchemaMissing: ['Примени миграцию Web Push в Supabase и перезапусти Switchboard на Mac.', 'Apply the Web Push migration in Supabase and restart Switchboard on your Mac.'],
   pushMacNotReady: ['Включи «Отправлять уведомления» в настройках Switchboard на Mac.', 'Turn on "Send notifications" in Switchboard settings on your Mac.'],
   pushFailed: ['Не удалось переключить уведомления. Попробуй ещё раз.', 'Could not update notifications. Try again.'],
+  updateAvailableTitle: ['Доступна новая версия', 'Update available'],
+  updateAvailableText: ['Обнови приложение, чтобы загрузить последние изменения.', 'Reload to load the latest version of Switchboard.'],
+  updateReload: ['Обновить', 'Reload'],
 } as const satisfies Record<string, readonly [string, string]>
 
 export type StringKey = keyof typeof strings

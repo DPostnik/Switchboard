@@ -84,6 +84,7 @@ export function applyTheme(resolved: ThemeId): void {
   const meta = themeById[resolved]
   document.documentElement.dataset.theme = resolved
   document.documentElement.style.colorScheme = meta.isDark ? 'dark' : 'light'
+  document.documentElement.style.backgroundColor = meta.themeColor
   const colorMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
   if (colorMeta) colorMeta.content = meta.themeColor
 }
