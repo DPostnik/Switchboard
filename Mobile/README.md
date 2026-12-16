@@ -1,5 +1,8 @@
 # Switchboard for iPhone — native preview
 
+> **Status (2026-12-16): Phasing out — no new features.**
+> The native iPhone app (`Mobile/`) is being gradually retired in favor of the Web client / PWA (`Web/`). New feature development and feature-parity work have stopped; keep changes limited to critical fixes unless explicitly requested.
+
 The 2026-09-27 decision is native SwiftUI first, backed by Supabase; evaluate it
 for a week after the first working device installation. PWA is a possible later
 replacement, not part of this implementation. A dedicated free Supabase project
