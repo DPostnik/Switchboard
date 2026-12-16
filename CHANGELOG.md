@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Fixed desktop "Needs you → Notifications" returning after Clear and app restart (`AttentionView`, `DeskModelAttention`, `DeskModel`): archiving a chat now clears its `unreadCompletionID`, notices, and delivered macOS notifications; launch cleans stale unread markers on already-archived chats and skips archived, hidden-project, and armed limit-resume chats; Clear (`clearAttentionNotices`) persists acknowledgement of any backing unread completions and removes pending/delivered macOS notifications without disturbing waiting chats; also improved auto-archiving (`AutoArchive`) with a wake-from-sleep catch-up pass, letting unarmed `limitResume` offers auto-archive, and treating Web restore `webSince` as activity.
+
 - Added end-to-end Web Push notifications (VAPID RFC 8292 + `aes128gcm` RFC 8291 encryption on Mac, `supabase/migrations/202612150002_remote_web_push.sql`, zero-config VAPID keypair in Keychain, `MobilePushCenter` Web Push delivery without requiring an APNs `.p8` key, Service Worker `push`/`notificationclick` handlers with app badge updates, and a notification toggle button in the Web client sidebar).
 
 - Added initial installable PWA support to the Web client (`Web/public/manifest.webmanifest`, `sw.js`, `apple-touch-icon.png`, `icon-192.png`, `icon-512.png`, `Web/index.html`, `Web/src/pwa.ts`, `Web/vercel.json`) so it can be installed to the iPhone Home Screen and desktop browsers in standalone mode.

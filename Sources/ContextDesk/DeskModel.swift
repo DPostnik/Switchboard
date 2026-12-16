@@ -298,7 +298,9 @@ private struct ChatRunState: Equatable {
     private var handoffPreparation: (id: UUID, task: Task<ContextHandoff, any Error>)?
     /// Periodic hourly pass that archives inactive chats (`AutoArchive.swift`).
     var autoArchiveTask: Task<Void, Never>?
+    var autoArchiveWakeObserver: NSObjectProtocol?
     var autoArchiveInitialDelay: Duration = .seconds(120)
+    var autoArchiveWakeDelay: Duration = .seconds(30)
     var autoArchiveInterval: Duration = .seconds(3600)
     var autoArchiveInactivityThreshold: TimeInterval = 3600
     /// One-time launch pass that reduces the tool bodies of archived chats (`ActivityCleanup.swift`).
@@ -707,12 +709,7 @@ private struct ChatRunState: Equatable {
             }
         }
         await restoreSummaryQueue(); step("summary queue")
-        for chat in state.chats where chat.hasUnreadResponse {
-            let project = state.projects.first { $0.id == chat.projectID }
-            notices.append(DeskNotice(threadID: chat.id, title: L10n.text("Непрочитанный ответ", "Unread response"),
-                                      detail: [project?.name, chat.title].compactMap { $0 }.joined(separator: " · "),
-                                      completionID: chat.unreadCompletionID))
-        }
+        restoreUnreadNoticesOnLaunch()
         await refreshJobs(); step("jobs")
         await loadAttention()
         await startPullRequests()
@@ -1900,6 +1897,7 @@ private struct ChatRunState: Equatable {
             if archived {
                 mobileRemote.withdrawPushChat(id)
                 forgetTurnCheckpoints(chatID: id)
+                clearChatNotifications(id)
             }
             state.chats[index].archived = archived
             if archived { state.chats[index].limitResume = nil }
@@ -1967,13 +1965,16 @@ private struct ChatRunState: Equatable {
         directoryHistoryCache.removeValue(forKey: id)
         runs.removeValue(forKey: id)
         activity.setStatus(nil, for: id)
-        let notificationIDs = notifiedTurns.filter { $0.hasPrefix(id + ":") }.map { "turn:" + $0 }
+        var notificationIDs = Set(notifiedTurns.filter { $0.hasPrefix(id + ":") }.map { "turn:" + $0 })
+        if let completionID = removed?.unreadCompletionID { notificationIDs.insert(completionID) }
+        for notice in notices where notice.threadID == id {
+            if let completionID = notice.completionID { notificationIDs.insert(completionID) }
+            if let actionID = notice.actionID { notificationIDs.insert(actionID) }
+        }
         notifiedTurns = notifiedTurns.filter { !$0.hasPrefix(id + ":") }
         completedTurns = completedTurns.filter { !$0.key.hasPrefix(id + ":") }
         notices.removeAll { $0.threadID == id }
-        if !notificationIDs.isEmpty {
-            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: notificationIDs)
-        }
+        removeDeliveredSystemNotifications(Array(notificationIDs))
         if chatID == id { newChat() }
         do { try await store.saveDeletingChat(state, threadID: id, handoffID: removed?.handoffOrigin?.id) }
         catch { self.error = L10n.text("Чат удалён у агента, но не удалось сохранить изменения в приложении: ", "The chat was deleted in the agent, but the change could not be saved in the app: ") + error.localizedDescription }
@@ -3199,10 +3200,88 @@ private struct ChatRunState: Equatable {
         // Approval/input notices are acknowledged separately when their request is visible.
         notices.removeAll { $0.threadID == threadID && $0.completionID != nil }
         let identifiers = notifiedTurns.filter { $0.hasPrefix(threadID + ":") }.map { "turn:" + $0 }
-        if Bundle.main.bundleIdentifier != nil {
-            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: identifiers + [completionID])
-        }
+        removeDeliveredSystemNotifications(identifiers + [completionID])
         persist()
+    }
+
+    /// Clears stale unread markers left on archived chats and restores in-memory notices for active, visible unread chats.
+    func restoreUnreadNoticesOnLaunch() {
+        var cleanedArchived = false
+        var staleIdentifiers: [String] = []
+        for index in state.chats.indices where state.chats[index].isArchived && state.chats[index].hasUnreadResponse {
+            if let completionID = state.chats[index].unreadCompletionID {
+                staleIdentifiers.append(completionID)
+            }
+            state.chats[index].unreadCompletionID = nil
+            unreadResponseItems[state.chats[index].id] = nil
+            cleanedArchived = true
+        }
+        removeDeliveredSystemNotifications(staleIdentifiers)
+        if cleanedArchived { persist() }
+        let hidden = Set(state.projects.filter(\.isHidden).map(\.id))
+        for chat in state.chats where chat.hasUnreadResponse && !chat.isArchived && !hidden.contains(chat.projectID) && chat.limitResume?.isArmed != true {
+            let project = state.projects.first { $0.id == chat.projectID }
+            notices.append(DeskNotice(threadID: chat.id, title: L10n.text("Непрочитанный ответ", "Unread response"),
+                                      detail: [project?.name, chat.title].compactMap { $0 }.joined(separator: " · "),
+                                      completionID: chat.unreadCompletionID))
+        }
+    }
+
+    /// Clears the notifications shown on the Needs you page and persists acknowledgement of any backing unread completions.
+    func clearAttentionNotices() {
+        let visible = attentionNotices
+        guard !visible.isEmpty else { return }
+        let visibleIDs = Set(visible.map(\.id))
+        notices.removeAll { visibleIDs.contains($0.id) }
+        var clearedChats: Set<String> = []
+        var identifiers: Set<String> = []
+        var stateChanged = false
+        for notice in visible {
+            if let completionID = notice.completionID {
+                identifiers.insert(completionID)
+                if let index = state.chats.firstIndex(where: { $0.id == notice.threadID }),
+                   let current = state.chats[index].unreadCompletionID {
+                    identifiers.insert(current)
+                    state.chats[index].unreadCompletionID = nil
+                    unreadResponseItems[notice.threadID] = nil
+                    clearedChats.insert(notice.threadID)
+                    stateChanged = true
+                }
+                for key in notifiedTurns where key.hasPrefix(notice.threadID + ":") {
+                    identifiers.insert("turn:" + key)
+                }
+            }
+            if let actionID = notice.actionID {
+                identifiers.insert(actionID)
+            }
+        }
+        if !clearedChats.isEmpty {
+            mobileRemote.push.withdraw(chats: clearedChats)
+        }
+        removeDeliveredSystemNotifications(Array(identifiers))
+        if stateChanged { persist() }
+    }
+
+    private func clearChatNotifications(_ id: String) {
+        var identifiers = Set(notifiedTurns.filter { $0.hasPrefix(id + ":") }.map { "turn:" + $0 })
+        if let index = state.chats.firstIndex(where: { $0.id == id }),
+           let completionID = state.chats[index].unreadCompletionID {
+            identifiers.insert(completionID)
+            state.chats[index].unreadCompletionID = nil
+        }
+        unreadResponseItems[id] = nil
+        for notice in notices where notice.threadID == id {
+            if let completionID = notice.completionID { identifiers.insert(completionID) }
+            if let actionID = notice.actionID { identifiers.insert(actionID) }
+        }
+        notices.removeAll { $0.threadID == id }
+        removeDeliveredSystemNotifications(Array(identifiers))
+    }
+
+    private func removeDeliveredSystemNotifications(_ identifiers: [String]) {
+        guard !identifiers.isEmpty, Bundle.main.bundleIdentifier != nil else { return }
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: identifiers)
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: identifiers)
     }
 
     func notify(_ action: PendingAction) {
@@ -3923,7 +4002,7 @@ private struct ChatRunState: Equatable {
         step("mobile remote"); await mobileRemote.disable()
         for slot in slots.values { slot.historyBackfillTask?.cancel() }
         activityCleanupTask?.cancel()
-        autoArchiveTask?.cancel(); autoArchiveTask = nil
+        stopAutoArchiveClock()
         openChatHistoryTask?.cancel(); openChatHistoryTask = nil
         for task in historyRefreshTasks.values { task.cancel() }
         let archiveWorkers = Array(summaryWorkers.values)

@@ -183,6 +183,7 @@ import ContextCore
     #expect(!model.state.chats[0].isWebVisible)
     #expect(try await model.executeRemote(.restore(owner: owner, device: device, project: project.id.uuidString, chat: "old")) == "submitted")
     #expect(model.state.chats[0].isWebVisible)
+    #expect(!model.autoArchiveCandidates().contains("old"))
     #expect(try await model.store.load().chats.first { $0.id == "old" }?.webSince != nil)
     // Another project's ID, an unknown chat and a search chat are refused.
     await #expect(throws: RemoteFailure.self) { try await model.executeRemote(.restore(owner: owner, device: device, project: other.id.uuidString, chat: "old")) }

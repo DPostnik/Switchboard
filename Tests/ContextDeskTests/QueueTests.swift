@@ -486,14 +486,19 @@ private func parallelChatFixture() throws -> (URL, URL) {
     let now = Date()
     let twoHoursAgo = now.addingTimeInterval(-7200)
     let thirtyMinAgo = now.addingTimeInterval(-1800)
-    var stale = Chat(id: "stale", projectID: project.id, title: "Stale", model: ""); stale.updated = twoHoursAgo
+    var stale = Chat(id: "stale", projectID: project.id, title: "Stale", model: ""); stale.updated = twoHoursAgo; stale.unreadCompletionID = "turn:stale:1"
+    var unarmedLimit = Chat(id: "unarmed-limit", projectID: project.id, title: "Unarmed limit", model: "")
+    unarmedLimit.updated = twoHoursAgo; unarmedLimit.limitResume = LimitResume(resetsAt: now.addingTimeInterval(600))
+    var armedLimit = Chat(id: "armed-limit", projectID: project.id, title: "Armed limit", model: "")
+    armedLimit.updated = twoHoursAgo; armedLimit.limitResume = LimitResume(resetsAt: now.addingTimeInterval(600), continueAt: now.addingTimeInterval(660))
     var protectedChat = Chat(id: "protected", projectID: project.id, title: "Protected", model: ""); protectedChat.updated = twoHoursAgo
     var fresh = Chat(id: "fresh", projectID: project.id, title: "Fresh", model: ""); fresh.updated = thirtyMinAgo
     var busyChat = Chat(id: "busy", projectID: project.id, title: "Busy", model: ""); busyChat.updated = twoHoursAgo
     var typingChat = Chat(id: "typing", projectID: project.id, title: "Typing", model: ""); typingChat.updated = twoHoursAgo
     var queuedChat = Chat(id: "queued", projectID: project.id, title: "Queued", model: ""); queuedChat.updated = twoHoursAgo
     var attentionChat = Chat(id: "attention", projectID: project.id, title: "Attention", model: ""); attentionChat.updated = twoHoursAgo
-    model.state.chats = [stale, protectedChat, fresh, busyChat, typingChat, queuedChat, attentionChat]
+    model.state.chats = [stale, unarmedLimit, armedLimit, protectedChat, fresh, busyChat, typingChat, queuedChat, attentionChat]
+    model.notices = [DeskNotice(threadID: stale.id, title: "Ответ готов", detail: "Stale", completionID: stale.unreadCompletionID)]
     model.toggleChatKeepActive(protectedChat.id)
     #expect(model.state.chats.first { $0.id == protectedChat.id }?.isProtectedFromAutoArchive == true)
     let blocker = AttentionItem(kind: .blocker, text: "Reply to recruiter", jobID: nil, jobName: "Gmail", runID: nil, threadID: attentionChat.id, now: twoHoursAgo)
@@ -503,8 +508,12 @@ private func parallelChatFixture() throws -> (URL, URL) {
     model.chatID = typingChat.id; model.draft = "unsent draft"
     model.state.queuedMessages = [QueuedMessage(id: "q1", threadID: queuedChat.id, projectID: project.id, text: "Later", model: "", effort: "")]
     let archived = await model.runAutoArchivePass(now: now)
-    #expect(archived == ["stale"])
+    #expect(archived == ["stale", "unarmed-limit"])
     #expect(model.isArchived("stale"))
+    #expect(model.state.chats.first { $0.id == "stale" }?.hasUnreadResponse == false)
+    #expect(model.notices.allSatisfy { $0.threadID != "stale" })
+    #expect(model.isArchived("unarmed-limit"))
+    #expect(!model.isArchived("armed-limit"))
     #expect(!model.isArchived("protected"))
     #expect(!model.isArchived("fresh"))
     #expect(!model.isArchived("busy"))

@@ -114,7 +114,7 @@ struct AttentionView: View {
             HStack {
                 sectionHeader(L10n.text("Уведомления", "Notifications"), count: notices.count)
                 Spacer()
-                Button(L10n.text("Очистить", "Clear")) { model.notices.removeAll() }.buttonStyle(DeskButtonStyle(kind: .text))
+                Button(L10n.text("Очистить", "Clear")) { model.clearAttentionNotices() }.buttonStyle(DeskButtonStyle(kind: .text))
             }
             if !model.notificationsAllowed { enableNotifications }
             ForEach(notices) { notice in

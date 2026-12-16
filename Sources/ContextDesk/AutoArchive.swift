@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import ContextCore
 
@@ -23,13 +24,14 @@ extension DeskModel {
         let attentionThreads = Set(attention.open.compactMap(\.threadID))
         let pullRequestAlertChats = Set(pullRequests.openAlerts.map(\.chatID))
         return state.chats.compactMap { chat in
+            let lastActivity = max(chat.updated, chat.webSince ?? .distantPast)
             guard !chat.isArchived,
                   !chat.isProtectedFromAutoArchive,
-                  now.timeIntervalSince(chat.updated) > autoArchiveInactivityThreshold,
+                  now.timeIntervalSince(lastActivity) > autoArchiveInactivityThreshold,
                   canDeleteChat(chat.id),
                   !queued.contains(chat.id),
                   !busyBackground.contains(chat.id),
-                  chat.limitResume == nil,
+                  chat.limitResume?.isArmed != true,
                   !restartWaiting.contains(chat.id),
                   settingsProposalsByChat[chat.id] == nil,
                   !attentionThreads.contains(chat.id),
@@ -52,18 +54,39 @@ extension DeskModel {
         return archived
     }
 
-    /// Periodic hourly pass that archives inactive chats while the app runs.
+    /// Periodic hourly pass that archives inactive chats while the app runs, with a catch-up pass after Mac wake.
     func startAutoArchiveClock() {
+        if autoArchiveWakeObserver == nil {
+            autoArchiveWakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.restartAutoArchiveClock(initialDelay: self?.autoArchiveWakeDelay ?? .seconds(30)) }
+            }
+        }
         guard autoArchiveTask == nil else { return }
+        restartAutoArchiveClock(initialDelay: autoArchiveInitialDelay)
+    }
+
+    func restartAutoArchiveClock(initialDelay: Duration) {
+        autoArchiveTask?.cancel()
         autoArchiveTask = Task { [weak self] in
             guard let self else { return }
-            try? await Task.sleep(for: self.autoArchiveInitialDelay)
+            do { try await Task.sleep(for: initialDelay) } catch { return }
             while !Task.isCancelled {
                 if !self.shuttingDown {
                     _ = await self.runAutoArchivePass()
                 }
-                try? await Task.sleep(for: self.autoArchiveInterval)
+                do { try await Task.sleep(for: self.autoArchiveInterval) } catch { return }
             }
+        }
+    }
+
+    func stopAutoArchiveClock() {
+        autoArchiveTask?.cancel()
+        autoArchiveTask = nil
+        if let observer = autoArchiveWakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+            autoArchiveWakeObserver = nil
         }
     }
 }

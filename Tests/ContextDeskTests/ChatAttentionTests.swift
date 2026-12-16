@@ -76,3 +76,85 @@ import Testing
     if let index = model.state.chats.firstIndex(where: { $0.id == first.id }) { model.state.chats[index].unreadCompletionID = nil }
     #expect(model.attentionChats.map(\.chat.id) == [second.id])
 }
+
+@Test @MainActor func archivedAndClearedNotificationsDoNotReturnAfterRestart() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = AppStore(file: root.appendingPathComponent("store.sqlite"))
+    let visible = Project(path: root.appendingPathComponent("visible").path)
+    var hidden = Project(path: root.appendingPathComponent("hidden").path)
+    hidden.hidden = true
+
+    var activeUnread = Chat(session: .init(connection: .appClaude, nativeID: "active-unread"), projectID: visible.id, title: "Active", model: "claude")
+    activeUnread.unreadCompletionID = "turn:\(activeUnread.id):1"
+
+    var archivedUnread = Chat(id: "archived-unread", projectID: visible.id, title: "Archived", model: "claude")
+    archivedUnread.archived = true
+    archivedUnread.unreadCompletionID = "turn:archived-unread:1"
+
+    var hiddenUnread = Chat(id: "hidden-unread", projectID: hidden.id, title: "Hidden", model: "claude")
+    hiddenUnread.unreadCompletionID = "turn:hidden-unread:1"
+
+    var armedUnread = Chat(id: "armed-unread", projectID: visible.id, title: "Armed", model: "claude")
+    armedUnread.unreadCompletionID = "turn:armed-unread:1"
+    armedUnread.limitResume = LimitResume(resetsAt: Date().addingTimeInterval(600), continueAt: Date().addingTimeInterval(660))
+
+    var toArchive = Chat(id: "to-archive", projectID: visible.id, title: "Scheduled", model: "claude")
+    toArchive.scheduledRecord = UUID()
+    toArchive.unreadCompletionID = "turn:to-archive:1"
+
+    let activeRead = Chat(id: "active-read", projectID: visible.id, title: "Read", model: "claude")
+
+    var initial = SavedState()
+    initial.projects = [visible, hidden]
+    initial.chats = [activeUnread, archivedUnread, hiddenUnread, armedUnread, toArchive, activeRead]
+    try await store.save(initial)
+
+    let model = DeskModel(store: store, pluginDirectory: root.appendingPathComponent("plugins"), summaryResources: nil)
+    model.state = try await store.load()
+    model.restoreUnreadNoticesOnLaunch()
+
+    // Stale unread flags on already-archived chats are cleared on launch; archived/hidden/armed chats never appear in Notifications.
+    #expect(model.state.chats.first { $0.id == archivedUnread.id }?.hasUnreadResponse == false)
+    #expect(model.attentionChats.map(\.chat.id).sorted() == [activeUnread.id, toArchive.id].sorted())
+    #expect(model.attentionNotices.isEmpty)
+    #expect(model.needsYouCount == 2)
+
+    // Archiving an unread chat clears its unread state and notices so it never leaks into Notifications or returns on restart.
+    await model.archiveChats([toArchive.id])
+    #expect(model.state.chats.first { $0.id == toArchive.id }?.isArchived == true)
+    #expect(model.state.chats.first { $0.id == toArchive.id }?.hasUnreadResponse == false)
+    #expect(model.notices.allSatisfy { $0.threadID != toArchive.id })
+    #expect(model.attentionNotices.isEmpty)
+    #expect(model.needsYouCount == 1)
+
+    // A running chat's old completion notice does not leak into Notifications.
+    await model.receive(.init(session: activeUnread.nativeSession, payload: .started(turn: "t2")))
+    #expect(model.isBusy(threadID: activeUnread.id))
+    #expect(model.attentionNotices.isEmpty)
+    await model.receive(.init(session: activeUnread.nativeSession, payload: .completed(.init(id: "t2", status: .completed, hasError: false, error: nil,
+        history: AgentHistoryTurn(id: "t2", items: [], startedAt: nil, completedAt: nil, duration: nil, isComplete: true)))))
+    #expect(!model.isBusy(threadID: activeUnread.id))
+    #expect(model.attentionNotices.isEmpty)
+
+    // Clearing Notifications removes only visible attentionNotices and keeps waiting chats intact.
+    model.notices.append(DeskNotice(threadID: "standalone", title: "Standalone", detail: ""))
+    model.notices.append(DeskNotice(threadID: activeRead.id, title: "Action", detail: "", actionID: "stale-action"))
+    #expect(model.attentionNotices.count == 2)
+    model.clearAttentionNotices()
+    #expect(model.attentionNotices.isEmpty)
+    #expect(model.attentionChats.map(\.chat.id) == [activeUnread.id])
+    #expect(Set(model.notices.map(\.threadID)) == [activeUnread.id])
+
+    // Simulate a full app restart from SQLite.
+    await model.flushPersist()
+    let restarted = DeskModel(store: store, pluginDirectory: root.appendingPathComponent("plugins"), summaryResources: nil)
+    restarted.state = try await store.load()
+    restarted.restoreUnreadNoticesOnLaunch()
+    #expect(restarted.state.chats.first { $0.id == archivedUnread.id }?.hasUnreadResponse == false)
+    #expect(restarted.state.chats.first { $0.id == toArchive.id }?.hasUnreadResponse == false)
+    #expect(restarted.attentionNotices.isEmpty)
+    #expect(restarted.attentionChats.map(\.chat.id) == [activeUnread.id])
+    #expect(restarted.needsYouCount == 1)
+}
