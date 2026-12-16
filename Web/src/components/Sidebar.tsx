@@ -253,8 +253,8 @@ function ProjectGroup({ project, chats, creations, open, selected, selectedChat,
           </button>
         )}
       </div>
-      {open && (
-        <div className="project-chats" id={listID}>
+      <div className={'project-chats-collapse' + (open ? ' open' : '')} id={listID} aria-hidden={!open || undefined} inert={!open || undefined}>
+        <div className="project-chats">
           {creations.map((command) => (
             <button type="button" key={command.id} className={'chat-row' + (selectedChat === command.chat ? ' selected' : '')}
               aria-current={selectedChat === command.chat ? 'page' : undefined} onClick={() => onView({ kind: 'chat', id: command.chat })}>
@@ -269,7 +269,7 @@ function ProjectGroup({ project, chats, creations, open, selected, selectedChat,
           ))}
           {chats.length === 0 && creations.length === 0 && <div className="project-empty">{s('noChatsInProject')}</div>}
         </div>
-      )}
+      </div>
     </div>
   )
 }

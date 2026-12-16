@@ -206,11 +206,18 @@ function OpenChat({ engine, state, device, chat, onOpen }: { engine: EngineLike;
             {chat.running && <WorkingRow chat={chat} />}
           </div>
         </div>
-        {away && (
-          <button type="button" className="jump-button" onClick={jump} aria-label={s('jumpToLatest')} title={s('jumpToLatest')}>
-            <Icon name="arrowDown" />
-          </button>
-        )}
+        <button
+          type="button"
+          className={'jump-button' + (away ? ' visible' : '')}
+          onClick={jump}
+          aria-label={s('jumpToLatest')}
+          title={s('jumpToLatest')}
+          aria-hidden={!away || undefined}
+          tabIndex={away ? 0 : -1}
+          disabled={!away}
+        >
+          <Icon name="arrowDown" />
+        </button>
       </div>
       <Dock engine={engine} state={state} device={device} chat={chat}>
         <Composer engine={engine} state={state} device={device} chat={chat} />
