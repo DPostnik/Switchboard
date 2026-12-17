@@ -1,10 +1,11 @@
-import { useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { s } from '../i18n/strings'
 import { commands, limits } from '../protocol/commands'
+import { appendDictatedText } from '../protocol/dictation'
 import { creationKey } from '../protocol/receipts'
 import type { RemoteDevice } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
-import { useAutosize } from './Composer'
+import { VoiceBanner, VoiceButton, useAutosize } from './Composer'
 import { ChoiceMenu } from './ComposerMenus'
 import { DeliveryNotice } from './Dock'
 import { EmptyState } from './EmptyState'
@@ -32,12 +33,19 @@ export function SearchForm({ engine, state, device, initialProject, onOpen, onCa
   const field = useRef<HTMLTextAreaElement>(null)
   useAutosize(field, text)
   const key = project ? creationKey(device.id, project.id) : ''
+  const voiceChatID = project ? 'create:' + project.id.toLowerCase() : ''
   const blocked = key ? engine.isBlocked(key) : true
+  const macOnline = state.macs.has(device.id.toLowerCase())
+  const voiceActiveHere = Boolean(key) && state.voice.key === key
+  const voiceBusyElsewhere = state.voice.key !== null && !voiceActiveHere
+  const canDictate = voiceActiveHere || (Boolean(project) && macOnline && !blocked && !voiceBusyElsewhere)
+  const appendText = (words: string) => setText((previous) => appendDictatedText(previous, words))
+  useEffect(() => () => { if (key) engine.cancelVoice(key) }, [engine, key])
   const tooLong = [...text.trim()].length > limits.searchCharacters
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    if (!project || text.trim() === '' || blocked || tooLong) return
+    if (!project || text.trim() === '' || blocked || tooLong || voiceActiveHere) return
     const command = await engine.perform((owner) => commands.search({ owner, device: device.id, project: project.id }, text))
     if (command) {
       setText('')
@@ -58,9 +66,17 @@ export function SearchForm({ engine, state, device, initialProject, onOpen, onCa
       <form className="dock" onSubmit={submit} onKeyDown={cancelOnEscape(onCancel)}>
         {tooLong && <div className="composer-note bad" role="alert">{s('searchTooLong')}</div>}
         {key && <DeliveryNotice engine={engine} state={state} keyValue={key} />}
+        <VoiceBanner voice={state.voice} active={voiceActiveHere} />
         <div className="composer">
           <textarea ref={field} className="composer-input" rows={1} enterKeyHint="enter" value={text} placeholder={s('searchPlaceholder')} aria-label={s('searchRequest')}
-            onChange={(event) => setText(event.target.value)} onKeyDown={submitOnEnter} autoFocus={!isCoarsePointer()} />
+            onChange={(event) => setText(event.target.value)} onKeyDown={(event) => {
+              if (event.key === 'Escape' && voiceActiveHere) {
+                event.preventDefault()
+                engine.cancelVoice(key)
+                return
+              }
+              submitOnEnter(event)
+            }} autoFocus={!isCoarsePointer()} />
           <div className="composer-bar">
             <ChoiceMenu
               icon="folder"
@@ -71,10 +87,20 @@ export function SearchForm({ engine, state, device, initialProject, onOpen, onCa
               disabled={blocked}
             />
             <span className="composer-spacer" />
-            <button type="submit" className="round-button" disabled={text.trim() === '' || blocked || tooLong}
-              aria-label={s('startSearch')} title={s('startSearch')} aria-busy={state.inFlight.has(key) || undefined}>
-              <Icon name="search" size={15} />
-            </button>
+            <div className="composer-actions">
+              <VoiceButton
+                active={voiceActiveHere}
+                disabled={!canDictate}
+                macOnline={macOnline}
+                onClick={() => voiceChatID && void engine.toggleVoice(device.id, voiceChatID, appendText)}
+              />
+              {!voiceActiveHere && (
+                <button type="submit" className="round-button" disabled={text.trim() === '' || blocked || tooLong}
+                  aria-label={s('startSearch')} title={s('startSearch')} aria-busy={state.inFlight.has(key) || undefined}>
+                  <Icon name="search" size={15} />
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </form>

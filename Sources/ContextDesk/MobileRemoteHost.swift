@@ -50,11 +50,28 @@ import UniformTypeIdentifiers
         voiceSession = nil; voiceTask = nil; voiceTimeout = nil
     }
 
+    static func allowsNewChatVoice(_ chatID: String, enabledProjects: Set<String>, publishedProjects: [RemoteProject]) -> Bool {
+        guard chatID.hasPrefix("create:") else { return false }
+        let projectID = String(chatID.dropFirst("create:".count))
+        guard !projectID.isEmpty else { return false }
+        return enabledProjects.contains(where: { $0.caseInsensitiveCompare(projectID) == .orderedSame })
+            && publishedProjects.contains(where: { $0.id.caseInsensitiveCompare(projectID) == .orderedSame })
+    }
+
+    private func allowsVoice(chatID: String) -> Bool {
+        if chatID.hasPrefix("create:") {
+            return Self.allowsNewChatVoice(chatID, enabledProjects: projects, publishedProjects: lastPublished?.projects ?? [])
+        }
+        guard let chat = model?.state.chats.first(where: { $0.id == chatID }), !chat.isArchived,
+              projects.contains(chat.projectID.uuidString),
+              let published = lastPublished?.chats.first(where: { $0.id == chatID }), published.readOnly != true else { return false }
+        return true
+    }
+
     private func receiveVoice(_ packet: [String: String]) {
         guard enabled, !sleeping, packet["device"] == device, let id = packet["id"], UUID(uuidString: id) != nil,
               let channel = realtime, let chatID = packet["chat"],
-              let chat = model?.state.chats.first(where: { $0.id == chatID }), !chat.isArchived,
-              projects.contains(chat.projectID.uuidString), let published = lastPublished?.chats.first(where: { $0.id == chatID }), published.readOnly != true else { return }
+              allowsVoice(chatID: chatID) else { return }
         var reply = ["device": device, "chat": chatID, "id": id]
         switch packet["kind"] {
         case "start" where voiceID == nil:

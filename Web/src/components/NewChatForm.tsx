@@ -1,13 +1,14 @@
-import { useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { t } from '../i18n'
 import { s } from '../i18n/strings'
 import { commands, limits, utf8Length } from '../protocol/commands'
+import { appendDictatedText } from '../protocol/dictation'
 import { creationKey } from '../protocol/receipts'
 import { newChatModels, newChatRoles } from '../protocol/snapshot'
 import type { RemoteDevice, RemoteProject } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
 import { AttachmentBar } from './AttachmentBar'
-import { useAutosize } from './Composer'
+import { VoiceBanner, VoiceButton, useAutosize } from './Composer'
 import { ModelMenu, RoleMenu, modelGroupKey } from './ComposerMenus'
 import { DeliveryNotice } from './Dock'
 import { EmptyState } from './EmptyState'
@@ -55,7 +56,14 @@ export function NewChatForm({ engine, state, device, projects, project, onOpen, 
   const effort = (effortChoice && modelEfforts.includes(effortChoice) ? effortChoice : null) ?? defaultEffort
   const role = roles.some((value) => value.id === roleChoice) ? roleChoice : defaultRole ?? ''
   const key = project ? creationKey(device.id, project.id) : ''
+  const voiceChatID = project ? 'create:' + project.id.toLowerCase() : ''
   const blocked = key ? engine.isBlocked(key) : true
+  const macOnline = state.macs.has(device.id.toLowerCase())
+  const voiceActiveHere = Boolean(key) && state.voice.key === key
+  const voiceBusyElsewhere = state.voice.key !== null && !voiceActiveHere
+  const canDictate = voiceActiveHere || (Boolean(project) && macOnline && !blocked && !voiceBusyElsewhere)
+  const appendText = (words: string) => setText((previous) => appendDictatedText(previous, words))
+  useEffect(() => () => { if (key) engine.cancelVoice(key) }, [engine, key])
   const canOriginal = Boolean(project && model && project.attachmentVersion === 1)
   const attachments = useAttachments(
     key,
@@ -67,7 +75,7 @@ export function NewChatForm({ engine, state, device, projects, project, onOpen, 
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    if (!project || !model || !hasContent || blocked || attachments.loading || tooLong) return
+    if (!project || !model || !hasContent || blocked || attachments.loading || tooLong || voiceActiveHere) return
     const sentPhotos = attachments.photos
     const sentOriginal = attachments.original
     const command = await engine.perform((owner) => {
@@ -114,6 +122,7 @@ export function NewChatForm({ engine, state, device, projects, project, onOpen, 
         {models.length === 0 && <div className="composer-note bad">{s('noModels')}</div>}
         {tooLong && <div className="composer-note bad" role="alert">{s('textTooLong')}</div>}
         {key && <DeliveryNotice engine={engine} state={state} keyValue={key} />}
+        <VoiceBanner voice={state.voice} active={voiceActiveHere} />
         {blocked && key && state.receipts.blocking(key) && <div className="composer-note">{s('creationPending')}</div>}
         <div className={'composer' + (attachments.dragging ? ' dragging' : '')}>
           {attachments.dragging && (
@@ -133,7 +142,14 @@ export function NewChatForm({ engine, state, device, projects, project, onOpen, 
             aria-label={s('firstMessage')}
             onPaste={attachments.onPaste}
             onChange={(event) => setText(event.target.value)}
-            onKeyDown={submitOnEnter}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape' && voiceActiveHere) {
+                event.preventDefault()
+                engine.cancelVoice(key)
+                return
+              }
+              submitOnEnter(event)
+            }}
             autoFocus={!isCoarsePointer()}
           />
           <div className="composer-bar">
@@ -180,16 +196,24 @@ export function NewChatForm({ engine, state, device, projects, project, onOpen, 
             </div>
             <span className="composer-spacer" />
             <div className="composer-actions">
-              <button
-                type="submit"
-                className="round-button"
-                disabled={!model || !hasContent || blocked || attachments.loading || tooLong}
-                aria-label={s('startChat')}
-                title={s('startChat')}
-                aria-busy={sending || undefined}
-              >
-                <Icon name="arrowUp" size={15} />
-              </button>
+              <VoiceButton
+                active={voiceActiveHere}
+                disabled={!canDictate}
+                macOnline={macOnline}
+                onClick={() => voiceChatID && void engine.toggleVoice(device.id, voiceChatID, appendText)}
+              />
+              {!voiceActiveHere && (
+                <button
+                  type="submit"
+                  className="round-button"
+                  disabled={!model || !hasContent || blocked || attachments.loading || tooLong}
+                  aria-label={s('startChat')}
+                  title={s('startChat')}
+                  aria-busy={sending || undefined}
+                >
+                  <Icon name="arrowUp" size={15} />
+                </button>
+              )}
             </div>
           </div>
         </div>

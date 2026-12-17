@@ -5,7 +5,7 @@ import { appendDictatedText } from '../protocol/dictation'
 import { chatKey } from '../protocol/receipts'
 import { chatModels, chatRoles, findProject } from '../protocol/snapshot'
 import type { RemoteChat, RemoteChatOptions, RemoteCommand, RemoteDevice } from '../protocol/types'
-import type { EngineState } from '../sync/engine'
+import type { EngineState, VoiceState } from '../sync/engine'
 import { AttachmentBar } from './AttachmentBar'
 import { ModelMenu, RoleMenu, effortLabel } from './ComposerMenus'
 import type { EngineLike } from './engineLike'
@@ -39,6 +39,44 @@ export function useAutosize(field: RefObject<HTMLTextAreaElement | null>, value:
     viewport?.addEventListener('resize', resize)
     return () => viewport?.removeEventListener('resize', resize)
   }, [field, value, max])
+}
+
+export function VoiceBanner({ voice, active }: { voice: VoiceState; active: boolean }) {
+  if (!active) return null
+  return (
+    <div className="composer-voice" role="status" aria-live="polite">
+      <span className={'voice-dot' + (voice.phase === 'recording' ? ' live' : '')} aria-hidden="true" />
+      <span className="composer-voice-text">
+        {voice.partial || s(voice.phase === 'starting' ? 'dictationStarting' : voice.phase === 'finishing' ? 'dictationFinishing' : 'dictationListening')}
+      </span>
+    </div>
+  )
+}
+
+export function VoiceButton({
+  active,
+  disabled,
+  macOnline,
+  onClick,
+}: {
+  active: boolean
+  disabled: boolean
+  macOnline: boolean
+  onClick: () => void
+}) {
+  return (
+    <button
+      type="button"
+      className={active ? 'round-button stop-button voice-stop' : 'voice-button'}
+      onClick={onClick}
+      disabled={disabled}
+      aria-label={active ? s('stopDictation') : s('dictate')}
+      title={active ? s('stopDictation') : macOnline ? s('dictate') : s('dictationOffline')}
+      aria-pressed={active}
+    >
+      <Icon name={active ? 'stop' : 'mic'} size={active ? 11 : 16} />
+    </button>
+  )
 }
 
 export function Composer({ engine, state, device, chat }: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat }) {
@@ -88,8 +126,6 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
   const sending = state.inFlight.has(key)
   const macOnline = state.macs.has(device.id.toLowerCase())
   const voiceActiveHere = state.voice.key === key
-  const voicePhase = voiceActiveHere ? state.voice.phase : null
-  const voicePartial = voiceActiveHere ? state.voice.partial : ''
   const voiceBusyElsewhere = state.voice.key !== null && !voiceActiveHere
   const canDictate = voiceActiveHere || (macOnline && !blocked && !voiceBusyElsewhere)
   const hasContent = draft.trim() !== '' || attachments.hasAttachments
@@ -153,14 +189,7 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
         </div>
       )}
       <CommandLine state={state} device={device} chat={chat} />
-      {voiceActiveHere && (
-        <div className="composer-voice" role="status" aria-live="polite">
-          <span className={'voice-dot' + (voicePhase === 'recording' ? ' live' : '')} aria-hidden="true" />
-          <span className="composer-voice-text">
-            {voicePartial || s(voicePhase === 'starting' ? 'dictationStarting' : voicePhase === 'finishing' ? 'dictationFinishing' : 'dictationListening')}
-          </span>
-        </div>
-      )}
+      <VoiceBanner voice={state.voice} active={voiceActiveHere} />
       {chat.running && !primary && hasContent && <div className="composer-note">{s('busyNoQueue')}</div>}
       {tooLong && <div className="composer-note bad" role="alert">{s('textTooLong')}</div>}
       {attachments.error && (
@@ -230,17 +259,12 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
                 <span className="chip-label-desktop">{s('interruptAndSend')}</span>
               </button>
             )}
-            <button
-              type="button"
-              className={voiceActiveHere ? 'round-button stop-button voice-stop' : 'voice-button'}
-              onClick={() => void engine.toggleVoice(device.id, chat.id, appendDraft)}
+            <VoiceButton
+              active={voiceActiveHere}
               disabled={!canDictate}
-              aria-label={voiceActiveHere ? s('stopDictation') : s('dictate')}
-              title={voiceActiveHere ? s('stopDictation') : macOnline ? s('dictate') : s('dictationOffline')}
-              aria-pressed={voiceActiveHere}
-            >
-              <Icon name={voiceActiveHere ? 'stop' : 'mic'} size={voiceActiveHere ? 11 : 16} />
-            </button>
+              macOnline={macOnline}
+              onClick={() => void engine.toggleVoice(device.id, chat.id, appendDraft)}
+            />
             {!voiceActiveHere && (stops ? (
               <button type="button" className="round-button stop-button" onClick={stop} disabled={blocked} aria-label={s('stopResponse')} title={s('stopResponse')}>
                 <Icon name="stop" size={11} />

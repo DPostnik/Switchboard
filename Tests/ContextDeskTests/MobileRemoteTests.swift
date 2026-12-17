@@ -292,3 +292,18 @@ import ContextCore
     chat.running = false
     #expect(chat.answerEnds == ["a2", "a3"])
 }
+
+@Test @MainActor func remoteHostAllowsNewChatVoiceOnlyForEnabledPublishedProjects() {
+    let enabled = UUID()
+    let disabled = UUID()
+    let published = [
+        RemoteProject(id: enabled.uuidString, name: "Enabled"),
+        RemoteProject(id: disabled.uuidString, name: "Disabled"),
+    ]
+    #expect(MobileRemoteHost.allowsNewChatVoice("create:" + enabled.uuidString.lowercased(), enabledProjects: [enabled.uuidString], publishedProjects: published))
+    #expect(MobileRemoteHost.allowsNewChatVoice("create:" + enabled.uuidString.uppercased(), enabledProjects: [enabled.uuidString], publishedProjects: published))
+    #expect(!MobileRemoteHost.allowsNewChatVoice("create:" + disabled.uuidString.lowercased(), enabledProjects: [enabled.uuidString], publishedProjects: published))
+    #expect(!MobileRemoteHost.allowsNewChatVoice("create:" + UUID().uuidString.lowercased(), enabledProjects: [enabled.uuidString], publishedProjects: published))
+    #expect(!MobileRemoteHost.allowsNewChatVoice("create:", enabledProjects: [enabled.uuidString], publishedProjects: published))
+    #expect(!MobileRemoteHost.allowsNewChatVoice(enabled.uuidString, enabledProjects: [enabled.uuidString], publishedProjects: published))
+}
