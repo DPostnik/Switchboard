@@ -106,6 +106,9 @@ export const strings = {
   keepFromAutoArchiveSummary: ['Чат не уйдёт в архив после простоя', 'Chat stays active even after inactivity'],
   protectedFromAutoArchive: ['Защищён от автоархивации', 'Protected from auto-archiving'],
   updateMacForChatActions: ['Обнови Switchboard на Mac, чтобы управлять закреплением чатов.', 'Update Switchboard on the Mac to manage chat pinning.'],
+  forAgents: ['Для агентов', 'For agents'],
+  copyChatID: ['Скопировать ID чата', 'Copy chat ID'],
+  copyChatReference: ['Скопировать ссылку на чат для агента', 'Copy chat reference for an agent'],
 
   // Chat
   emptyTitle: ['Чем займёмся?', 'What are we working on?'],

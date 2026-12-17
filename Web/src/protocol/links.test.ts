@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { chatLinkID, extractChatLinks } from './links'
+import { chatLinkID, chatReferenceLink, chatReferenceText, extractChatLinks } from './links'
 
 describe('switchboard-chat links', () => {
   it('extracts chat links with titles in order, each chat once', () => {
@@ -34,5 +34,18 @@ describe('switchboard-chat links', () => {
     expect(chatLinkID('switchboard-chat:%E0%A4%A')).toBeNull()
     expect(chatLinkID('https://example.com')).toBeNull()
     expect(chatLinkID('switchboard-chat:' + 'x'.repeat(501))).toBeNull()
+  })
+
+  it('formats chat ID links and agent references in both languages', () => {
+    expect(chatReferenceLink('C-1')).toBe('switchboard-chat:C-1')
+    expect(chatReferenceText({ id: 'C-1', title: 'Dev server' }, 'Switchboard', 'en')).toBe(
+      'Switchboard chat: "Dev server"\nChat ID: C-1\nLink: switchboard-chat:C-1\nProject: Switchboard',
+    )
+    expect(chatReferenceText({ id: 'C-1', title: 'Dev server' }, 'Switchboard', 'ru')).toBe(
+      'Чат Switchboard: «Dev server»\nID чата: C-1\nСсылка: switchboard-chat:C-1\nПроект: Switchboard',
+    )
+    expect(chatReferenceText({ id: 'C-1', title: '' }, null, 'en')).toBe(
+      'Switchboard chat: "New chat"\nChat ID: C-1\nLink: switchboard-chat:C-1',
+    )
   })
 })

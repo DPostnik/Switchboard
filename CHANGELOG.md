@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Added copying a chat ID link (`switchboard-chat:<id>`) and multi-line agent chat reference in Switchboard Web (`Web/src/protocol/links.ts`, `Sidebar.tsx`, `ChatView.tsx`, `Icon.tsx`, `strings.ts`), matching the native Mac app: available from the sidebar chat context menu ("For agents": "Copy chat ID" and "Copy chat reference for an agent") and as a one-click link copy button in the open chat toolbar.
+
 - Improved file uploads and element search in My Chrome (`switchboard_user_chrome`, extension 1.3.0 / revision 4, runtime revision 6): `switchboard_user_chrome_upload` now resolves `<label>` and wrapper file inputs directly, intercepts Chrome's file chooser (`Page.setInterceptFileChooserDialog` + `DOM.resolveNode` + `DataTransfer`) when targeting upload buttons or screenshot `x,y` coordinates without requiring "Allow access to file URLs", supports chunked project-local uploads up to 15 MiB, scans past 200 controls during `find` while marking `read` truncation accurately, propagates exact page error codes, and ships upload usage instructions across MCP, Codex, and Claude.
 
 - Added smooth UI animations across the Web client (`Web/src/components/Sidebar.tsx`, `ChatView.tsx`, `Web/src/styles.css`): animated project chat-list expand/collapse using CSS grid row transitions (`0fr` to `1fr`) with `inert` accessibility, smooth show/hide for the jump-to-latest button, entrance transitions for popovers, mobile bottom sheets, the image lightbox, banners, dock action cards, queue rows, attachments, and view content, subtle button press feedback, and full `prefers-reduced-motion: reduce` support.

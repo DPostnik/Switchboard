@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent 
 import { language, t, tx } from '../i18n'
 import { s } from '../i18n/strings'
 import { commands } from '../protocol/commands'
+import { chatReferenceLink } from '../protocol/links'
 import { mergeTranscript, type TranscriptMessage } from '../protocol/messages'
 import { chatKey, creationKey } from '../protocol/receipts'
 import { agentTitle, elapsedSeconds, expiryDate, findProject } from '../protocol/snapshot'
@@ -172,11 +173,35 @@ function OpenChat({ engine, state, device, chat, onOpen }: { engine: EngineLike;
     return error ? [tx(error)] : []
   })
   const loading = web?.loading && !web.messages && (chat.webMessages ?? 0) > chat.messages.length
+  const [copiedLink, setCopiedLink] = useState(false)
+  const copyTimer = useRef<number | null>(null)
+  useEffect(() => {
+    setCopiedLink(false)
+    return () => {
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current)
+    }
+  }, [chat.id])
+  const copyLink = () => {
+    void navigator.clipboard?.writeText(chatReferenceLink(chat.id)).then(() => {
+      setCopiedLink(true)
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current)
+      copyTimer.current = window.setTimeout(() => setCopiedLink(false), 1500)
+    }).catch(() => {})
+  }
 
   return (
     <section className="chat">
       <Toolbar title={chat.title || s('newChat')} subtitle={project?.name}>
         {detail && <span className="toolbar-detail">{detail}</span>}
+        <button
+          type="button"
+          className="icon-button"
+          onClick={copyLink}
+          aria-label={copiedLink ? s('copied') : s('copyChatID')}
+          title={copiedLink ? s('copied') : s('copyChatID')}
+        >
+          <Icon name={copiedLink ? 'check' : 'link'} size={16} />
+        </button>
       </Toolbar>
       <div className="transcript-wrap">
         <div className="transcript" ref={scroller} onScroll={onScroll} onClick={onTranscriptClick}>

@@ -1,7 +1,27 @@
-// `switchboard-chat:<chat id>` links in the answers of archive-search chats.
+// `switchboard-chat:<chat id>` links in the answers of archive-search chats and copied chat references.
 import { Lexer, type Token, type Tokens } from 'marked'
+import { language, type Language } from '../i18n'
 
 export const chatLinkScheme = 'switchboard-chat:'
+
+/** Typed chat link (`switchboard-chat:<id>`), matching the Mac app's "Copy chat ID". */
+export function chatReferenceLink(id: string): string {
+  return chatLinkScheme + id
+}
+
+/** Multi-line chat reference for pasting to another agent, matching `ChatReference.text` on the Mac. */
+export function chatReferenceText(
+  chat: { id: string; title: string },
+  projectName?: string | null,
+  lang: Language = language(),
+): string {
+  const title = chat.title.trim() || (lang === 'ru' ? 'Новый чат' : 'New chat')
+  const lines = lang === 'ru'
+    ? [`Чат Switchboard: «${title}»`, `ID чата: ${chat.id}`, `Ссылка: ${chatReferenceLink(chat.id)}`]
+    : [`Switchboard chat: "${title}"`, `Chat ID: ${chat.id}`, `Link: ${chatReferenceLink(chat.id)}`]
+  if (projectName) lines.push((lang === 'ru' ? 'Проект: ' : 'Project: ') + projectName)
+  return lines.join('\n')
+}
 
 export interface ChatLink {
   id: string

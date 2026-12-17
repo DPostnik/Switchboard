@@ -3,8 +3,9 @@ import { createPortal } from 'react-dom'
 import { t, tx } from '../i18n'
 import { s, type StringKey } from '../i18n/strings'
 import { commands } from '../protocol/commands'
+import { chatReferenceLink, chatReferenceText } from '../protocol/links'
 import { chatKey } from '../protocol/receipts'
-import { expiryDate, needsYouCount, webChats } from '../protocol/snapshot'
+import { expiryDate, findProject, needsYouCount, webChats } from '../protocol/snapshot'
 import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteProject } from '../protocol/types'
 import type { WebPushController } from '../protocol/webPush'
 import type { Connection, EngineState } from '../sync/engine'
@@ -371,9 +372,16 @@ function ChatContextMenu({ engine, device, chat, point, onClose }: {
 }) {
   const mobile = useMediaQuery(mobileSheetQuery)
   const popover = useRef<HTMLDivElement>(null)
+  const closeTimer = useRef<number | null>(null)
+  const [copied, setCopied] = useState<'id' | 'ref' | null>(null)
+  const project = findProject(device, chat.project)
   const supportsActions = typeof chat.keepActive === 'boolean' || typeof chat.pinned === 'boolean'
   const blocked = engine.isBlocked(chatKey(device.id, chat.id))
   const disabled = !supportsActions || blocked
+
+  useEffect(() => () => {
+    if (closeTimer.current !== null) window.clearTimeout(closeTimer.current)
+  }, [])
 
   useEffect(() => {
     const onPointerDown = (event: PointerEvent) => {
@@ -408,11 +416,19 @@ function ChatContextMenu({ engine, device, chat, point, onClose }: {
     onClose()
   }
 
+  const copy = (kind: 'id' | 'ref', text: string) => {
+    void navigator.clipboard?.writeText(text).then(() => {
+      setCopied(kind)
+      if (closeTimer.current !== null) window.clearTimeout(closeTimer.current)
+      closeTimer.current = window.setTimeout(onClose, 450)
+    }).catch(() => {})
+  }
+
   let desktopStyle: CSSProperties | undefined
   if (!mobile) {
     const margin = 12
     const width = 268
-    const estimatedHeight = 148
+    const estimatedHeight = 270
     const left = Math.max(margin, Math.min(point.x, window.innerWidth - width - margin))
     const top = Math.max(margin, Math.min(point.y, window.innerHeight - estimatedHeight - margin))
     desktopStyle = { position: 'fixed', left, top }
@@ -466,6 +482,30 @@ function ChatContextMenu({ engine, device, chat, point, onClose }: {
             <span className="composer-menu-row-title">{chat.pinned === true ? s('unpinFromFavorites') : s('pinToFavorites')}</span>
           </span>
           {chat.pinned === true && <Icon name="check" size={14} className="composer-menu-row-check" />}
+        </button>
+        <div className="composer-popover-divider" role="separator" />
+        <div className="composer-popover-head">{s('forAgents')}</div>
+        <button
+          type="button"
+          role="menuitem"
+          className="composer-menu-row"
+          onClick={() => copy('id', chatReferenceLink(chat.id))}
+        >
+          <Icon name={copied === 'id' ? 'check' : 'link'} size={14} className="composer-menu-row-icon" />
+          <span className="composer-menu-row-text">
+            <span className="composer-menu-row-title">{copied === 'id' ? s('copied') : s('copyChatID')}</span>
+          </span>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          className="composer-menu-row"
+          onClick={() => copy('ref', chatReferenceText(chat, project?.name))}
+        >
+          <Icon name={copied === 'ref' ? 'check' : 'copy'} size={14} className="composer-menu-row-icon" />
+          <span className="composer-menu-row-text">
+            <span className="composer-menu-row-title">{copied === 'ref' ? s('copied') : s('copyChatReference')}</span>
+          </span>
         </button>
       </div>
       {!supportsActions && <div className="composer-note">{s('updateMacForChatActions')}</div>}
