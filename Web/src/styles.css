@@ -858,14 +858,34 @@ button:disabled { cursor: default; }
 .composer-spacer { flex: 1; min-width: 4px; }
 .composer-actions { display: flex; align-items: center; gap: 4px; flex: none; }
 
-.attach-button {
+.attach-button, .voice-button {
   width: 30px; height: 30px; flex: none; border: none; border-radius: 8px;
   display: inline-flex; align-items: center; justify-content: center;
   background: transparent; color: var(--ink-soft); transition: background-color 0.1s, color 0.1s;
 }
-.attach-button:hover:not(:disabled) { background: var(--subtle); color: var(--ink); }
-.attach-button:active:not(:disabled) { background: var(--selection); }
-.attach-button:disabled { color: var(--muted); opacity: 0.55; }
+.voice-button { border-radius: 50%; }
+.attach-button:hover:not(:disabled), .voice-button:hover:not(:disabled) { background: var(--subtle); color: var(--ink); }
+.attach-button:active:not(:disabled), .voice-button:active:not(:disabled) { background: var(--selection); }
+.attach-button:disabled, .voice-button:disabled { color: var(--muted); opacity: 0.55; }
+
+.composer-voice {
+  display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 10px;
+  background: var(--subtle); border: 1px solid var(--border);
+  font-size: var(--fs-caption); line-height: 1.4; color: var(--ink-soft);
+  animation: slide-up-in 0.16s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.composer-voice-text { min-width: 0; overflow-wrap: anywhere; }
+.voice-dot {
+  width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--muted);
+}
+.voice-dot.live {
+  background: var(--problem);
+  animation: voice-pulse 1.2s ease-in-out infinite;
+}
+@keyframes voice-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.85); }
+}
 
 /* Chip buttons & selects */
 .chip, .chip-button {
@@ -1042,7 +1062,7 @@ button:disabled { cursor: default; }
   .composer-bar .composer-menu { position: static; flex: none; }
   .effort-option { min-height: 36px; font-size: 13px; }
   .chip-label-desktop { display: none; }
-  .attach-button { width: 34px; height: 34px; }
+  .attach-button, .voice-button { width: 34px; height: 34px; }
   .round-button { width: 36px; height: 36px; }
   .attachment-bar { padding: 10px 12px 2px; }
   .attachment-file { max-width: 100%; flex: 1 1 200px; }

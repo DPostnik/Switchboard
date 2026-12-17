@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Added microphone dictation in Switchboard Web (`Web/src/protocol/dictation.ts`, `Web/src/sync/dictationCapture.ts`, `Web/src/sync/engine.ts`, `Composer.tsx`, `Icon.tsx`, `strings.ts`, `styles.css`), reusing the existing Mac remote dictation Supabase Realtime channel (`dictation:<owner>`, 16 kHz mono PCM16 LE streaming via AudioWorklet with ScriptProcessor fallback), with live partial transcript status, smart draft appending, Escape-to-cancel, and RU/EN localization.
+
 - Added copying a chat ID link (`switchboard-chat:<id>`) and multi-line agent chat reference in Switchboard Web (`Web/src/protocol/links.ts`, `Sidebar.tsx`, `ChatView.tsx`, `Icon.tsx`, `strings.ts`), matching the native Mac app: available from the sidebar chat context menu ("For agents": "Copy chat ID" and "Copy chat reference for an agent") and as a one-click link copy button in the open chat toolbar.
 
 - Improved file uploads and element search in My Chrome (`switchboard_user_chrome`, extension 1.3.0 / revision 4, runtime revision 6): `switchboard_user_chrome_upload` now resolves `<label>` and wrapper file inputs directly, intercepts Chrome's file chooser (`Page.setInterceptFileChooserDialog` + `DOM.resolveNode` + `DataTransfer`) when targeting upload buttons or screenshot `x,y` coordinates without requiring "Allow access to file URLs", supports chunked project-local uploads up to 15 MiB, scans past 200 controls during `find` while marking `read` truncation accurately, propagates exact page error codes, and ships upload usage instructions across MCP, Codex, and Claude.

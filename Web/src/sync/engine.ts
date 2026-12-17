@@ -5,10 +5,18 @@ import type { Bilingual } from '../i18n'
 import { fetchOriginal, uploadAttachment, type AttachmentUpload } from '../protocol/attachment'
 import { RemoteAPI, RemoteError } from '../protocol/api'
 import { commands, newCommandID, validateCommand } from '../protocol/commands'
+import {
+  MAX_VOICE_BASE64_LENGTH,
+  MAX_VOICE_SEQUENCE,
+  bytesToBase64,
+  dictationChannelName,
+  parseVoicePacket,
+} from '../protocol/dictation'
 import { Receipts, chatKey, receiptKey } from '../protocol/receipts'
 import { channelName, parseInvalidation, presenceRole, presentMacs } from '../protocol/realtime'
 import { changedChats, mergeFetched, replaceDevice } from '../protocol/snapshot'
 import type { RemoteCommand, RemoteDevice, WebMessage } from '../protocol/types'
+import { DictationCapture, DictationCaptureError } from './dictationCapture'
 import { describeError } from './errors'
 
 export type Connection = 'connecting' | 'syncing' | 'connected' | 'retrying' | 'offline' | 'signedOut' | 'failed' | 'stopped'
@@ -19,6 +27,15 @@ export interface WebTranscript {
   stale: boolean
   error: Bilingual | null
 }
+
+export interface VoiceState {
+  /** Chat key (`device:chat`) of the active dictation session, or null when idle. */
+  key: string | null
+  phase: 'starting' | 'recording' | 'finishing' | null
+  partial: string
+}
+
+export const idleVoice: VoiceState = { key: null, phase: null, partial: '' }
 
 export interface EngineState {
   connection: Connection
@@ -43,6 +60,8 @@ export interface EngineState {
   lastActive: Readonly<Record<string, Readonly<Record<string, string>>>>
   /** False when the cloud has no web tables yet. */
   webTables: boolean | null
+  /** Active remote dictation session for this tab. */
+  voice: VoiceState
 }
 
 /** Runs one operation at a time; requests made meanwhile merge into one more run. */
@@ -86,6 +105,46 @@ const replicationWait = 5000
 const presenceIdle = 120_000
 const webDebounce = 300
 const lastActiveDebounce = 2000
+const maxVoiceQueueFrames = 24
+
+interface ActiveVoiceSession {
+  id: string
+  key: string
+  device: string
+  chat: string
+  seq: number
+  startSent: boolean
+  capture: DictationCapture
+  onFinal: (words: string) => void
+  timer: ReturnType<typeof setTimeout> | null
+  queue: Array<Uint8Array | 'finish'>
+  sending: boolean
+  finishing: boolean
+}
+
+function describeVoiceError(error: unknown): Bilingual {
+  if (error instanceof DictationCaptureError) {
+    switch (error.code) {
+      case 'unsupported':
+        return {
+          ru: 'Микрофон недоступен в этом браузере или без HTTPS.',
+          en: 'Microphone capture is unavailable in this browser or without HTTPS.',
+        }
+      case 'permissionDenied':
+        return {
+          ru: 'Разреши доступ к микрофону в настройках браузера.',
+          en: 'Allow microphone access in browser settings.',
+        }
+      case 'noMicrophone':
+        return { ru: 'Микрофон не найден.', en: 'No microphone found.' }
+      case 'micUnavailable':
+        return { ru: 'Не удалось открыть микрофон.', en: 'Could not open the microphone.' }
+      default:
+        return { ru: 'Ошибка записи с микрофона.', en: 'Microphone recording error.' }
+    }
+  }
+  return describeError(error)
+}
 
 export class Engine {
   readonly api: RemoteAPI
@@ -96,6 +155,9 @@ export class Engine {
   private state: EngineState
   private listeners = new Set<() => void>()
   private channel: RealtimeChannel | null = null
+  private voiceChannel: RealtimeChannel | null = null
+  private voiceSubscribed = false
+  private voiceSession: ActiveVoiceSession | null = null
   private generation = 0
   private work = new SerialWork()
   private dirtyDevices = new Set<string>()
@@ -128,6 +190,7 @@ export class Engine {
     this.state = {
       connection: 'stopped', error: null, synced: false, devices: [], commands: [], own: new Set(), macs: new Set(),
       receipts: Receipts.parse(stored), undelivered: new Set(), inFlight: new Set(), chatErrors: {}, web: {}, lastActive: {}, webTables: null,
+      voice: idleVoice,
     }
   }
 
@@ -180,6 +243,11 @@ export class Engine {
     const channel = this.channel
     this.channel = null
     if (channel) void this.client.removeChannel(channel)
+    this.cancelVoice(undefined, undefined, false)
+    const voiceChannel = this.voiceChannel
+    this.voiceChannel = null
+    this.voiceSubscribed = false
+    if (voiceChannel) void this.client.removeChannel(voiceChannel)
     this.set({ connection: 'stopped', macs: new Set() })
   }
 
@@ -208,6 +276,9 @@ export class Engine {
       const macs = presentMacs(channel.presenceState() as Record<string, unknown[]>)
       const previous = this.state.macs
       if (macs.size !== previous.size || [...macs].some((id) => !previous.has(id))) this.set({ macs })
+      if (this.voiceSession && !macs.has(this.voiceSession.device)) {
+        this.cancelVoice(this.voiceSession.key, { ru: 'Mac вышел из сети.', en: 'The Mac went offline.' }, false)
+      }
     })
     channel.on('system', {}, (payload: Record<string, unknown>) => {
       if (payload?.extension === 'system' && payload?.status === 'ok') this.replicationReady = true
@@ -227,6 +298,23 @@ export class Engine {
         this.scheduleReconnect()
       }
     })
+
+    const voiceChannel = this.client.channel(dictationChannelName(this.owner), {
+      config: {
+        private: true,
+        broadcast: { ack: false, self: false },
+      },
+    })
+    this.voiceChannel = voiceChannel
+    this.voiceSubscribed = false
+    voiceChannel.on('broadcast', { event: 'voice' }, (message: { payload?: unknown }) => this.receiveVoice(message.payload))
+    voiceChannel.subscribe((status) => {
+      if (ticket !== this.generation || this.stopped) return
+      this.voiceSubscribed = status === 'SUBSCRIBED'
+      if ((status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') && this.voiceSession) {
+        this.cancelVoice(undefined, { ru: 'Канал диктовки отключён.', en: 'Dictation channel disconnected.' }, false)
+      }
+    })
   }
 
   private scheduleReconnect(): void {
@@ -241,6 +329,11 @@ export class Engine {
       const channel = this.channel
       this.channel = null
       if (channel) void this.client.removeChannel(channel)
+      this.cancelVoice(undefined, undefined, false)
+      const voiceChannel = this.voiceChannel
+      this.voiceChannel = null
+      this.voiceSubscribed = false
+      if (voiceChannel) void this.client.removeChannel(voiceChannel)
       void this.connect()
     }, delay)
   }
@@ -648,6 +741,198 @@ export class Engine {
       this.setChatError(key, null)
     } catch (error) {
       this.setChatError(key, describeError(error))
+    }
+  }
+
+  // MARK: Remote dictation
+
+  private setVoiceDeadline(session: ActiveVoiceSession, seconds: number): void {
+    if (session.timer) clearTimeout(session.timer)
+    session.timer = setTimeout(() => {
+      if (this.voiceSession !== session) return
+      this.cancelVoice(session.key, { ru: 'Диктовка завершена по тайм-ауту.', en: 'Dictation timed out.' })
+    }, seconds * 1000)
+  }
+
+  private async sendVoicePacket(packet: Record<string, string>): Promise<void> {
+    if (!this.voiceChannel || !this.voiceSubscribed) {
+      throw new Error('Dictation channel is not connected.')
+    }
+    const status = await this.voiceChannel.send({ type: 'broadcast', event: 'voice', payload: packet })
+    if (status !== 'ok') throw new Error('Dictation broadcast failed.')
+  }
+
+  cancelVoice(onlyKey?: string, error?: Bilingual, notify = true): void {
+    const session = this.voiceSession
+    if (!session) return
+    if (onlyKey && session.key !== onlyKey) return
+    this.voiceSession = null
+    if (session.timer) clearTimeout(session.timer)
+    session.timer = null
+    session.queue.length = 0
+    session.capture.stop()
+    if (notify && session.startSent && this.voiceChannel && this.voiceSubscribed) {
+      void this.voiceChannel.send({
+        type: 'broadcast',
+        event: 'voice',
+        payload: { device: session.device, chat: session.chat, id: session.id, kind: 'cancel' },
+      }).catch(() => {})
+    }
+    if (error) this.setChatError(session.key, error)
+    this.set({ voice: idleVoice })
+  }
+
+  async toggleVoice(deviceID: string, chatID: string, onFinal: (words: string) => void): Promise<void> {
+    const device = deviceID.toLowerCase()
+    const key = chatKey(device, chatID)
+    const active = this.voiceSession
+    if (active && active.key === key) {
+      if (this.state.voice.phase === 'recording' && !active.finishing) {
+        active.finishing = true
+        this.set({ voice: { ...this.state.voice, phase: 'finishing' } })
+        active.capture.stop((tail) => {
+          if (this.voiceSession === active && active.queue.length < maxVoiceQueueFrames) active.queue.push(tail)
+        })
+        active.queue.push('finish')
+        this.setVoiceDeadline(active, 12)
+        void this.drainVoiceQueue(active)
+      } else {
+        this.cancelVoice(key)
+      }
+      return
+    }
+    if (active || !this.state.macs.has(device)) return
+    if (!this.voiceChannel || !this.voiceSubscribed) {
+      this.setChatError(key, {
+        ru: 'Диктовка недоступна. Проверь соединение и миграцию Supabase.',
+        en: 'Dictation is unavailable. Check the connection and Supabase migration.',
+      })
+      return
+    }
+    const id = newCommandID()
+    const capture = new DictationCapture()
+    const session: ActiveVoiceSession = {
+      id,
+      key,
+      device,
+      chat: chatID,
+      seq: 0,
+      startSent: false,
+      capture,
+      onFinal,
+      timer: null,
+      queue: [],
+      sending: false,
+      finishing: false,
+    }
+    this.voiceSession = session
+    this.setChatError(key, null)
+    this.set({ voice: { key, phase: 'starting', partial: '' } })
+
+    try {
+      await capture.prepare(() => {
+        if (this.voiceSession === session) {
+          this.cancelVoice(key, { ru: 'Микрофон отключён.', en: 'The microphone was disconnected.' })
+        }
+      })
+    } catch (error) {
+      if (this.voiceSession === session) this.cancelVoice(key, describeVoiceError(error), false)
+      return
+    }
+    if (this.voiceSession !== session) {
+      capture.stop()
+      return
+    }
+
+    this.setVoiceDeadline(session, 15)
+    try {
+      session.startSent = true
+      await this.sendVoicePacket({ device, chat: chatID, id, kind: 'start' })
+    } catch (error) {
+      if (this.voiceSession === session) this.cancelVoice(key, describeVoiceError(error), false)
+    }
+  }
+
+  private receiveVoice(payload: unknown): void {
+    const packet = parseVoicePacket(payload)
+    const session = this.voiceSession
+    if (!packet || !session) return
+    if (packet.id !== session.id || packet.device !== session.device || packet.chat !== session.chat) return
+
+    switch (packet.kind) {
+      case 'ready': {
+        if (this.state.voice.phase !== 'starting') return
+        this.set({ voice: { key: session.key, phase: 'recording', partial: '' } })
+        this.setVoiceDeadline(session, 600)
+        void session.capture.start((frame) => {
+          if (this.voiceSession !== session || session.finishing) return
+          if (session.queue.length >= maxVoiceQueueFrames) {
+            this.cancelVoice(session.key, {
+              ru: 'Сеть не успевает передавать звук.',
+              en: 'The connection is too slow for audio.',
+            })
+            return
+          }
+          session.queue.push(frame)
+          void this.drainVoiceQueue(session)
+        }).catch((error) => {
+          if (this.voiceSession === session) this.cancelVoice(session.key, describeVoiceError(error))
+        })
+        break
+      }
+      case 'partial':
+        this.set({ voice: { ...this.state.voice, partial: packet.words ?? '' } })
+        break
+      case 'final':
+        this.set({ voice: { ...this.state.voice, partial: '' } })
+        if (packet.words) session.onFinal(packet.words)
+        break
+      case 'ended':
+        this.cancelVoice(session.key, packet.error ? { ru: packet.error, en: packet.error } : undefined, false)
+        break
+    }
+  }
+
+  private async drainVoiceQueue(session: ActiveVoiceSession): Promise<void> {
+    if (session.sending) return
+    session.sending = true
+    try {
+      while (this.voiceSession === session && session.queue.length > 0) {
+        const next = session.queue.shift()!
+        if (next === 'finish') {
+          await this.sendVoicePacket({
+            device: session.device,
+            chat: session.chat,
+            id: session.id,
+            kind: 'finish',
+            seq: String(session.seq),
+          })
+          return
+        }
+        if (session.seq >= MAX_VOICE_SEQUENCE) {
+          this.cancelVoice(session.key, { ru: 'Достигнут лимит длины диктовки.', en: 'Dictation length limit reached.' })
+          return
+        }
+        const encoded = bytesToBase64(next)
+        if (encoded.length > MAX_VOICE_BASE64_LENGTH) {
+          this.cancelVoice(session.key, { ru: 'Слишком большой фрагмент звука.', en: 'Audio frame is too large.' })
+          return
+        }
+        const seq = session.seq
+        session.seq += 1
+        await this.sendVoicePacket({
+          device: session.device,
+          chat: session.chat,
+          id: session.id,
+          kind: 'audio',
+          seq: String(seq),
+          audio: encoded,
+        })
+      }
+    } catch (error) {
+      if (this.voiceSession === session) this.cancelVoice(session.key, describeVoiceError(error))
+    } finally {
+      session.sending = false
     }
   }
 }

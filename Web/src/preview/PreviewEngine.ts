@@ -2,15 +2,16 @@
 import type { EngineLike } from '../components/engineLike'
 import type { AttachmentUpload } from '../protocol/attachment'
 import { validateCommand } from '../protocol/commands'
-import { receiptKey } from '../protocol/receipts'
+import { chatKey, receiptKey } from '../protocol/receipts'
 import type { RemoteChat, RemoteCommand, RemoteDevice } from '../protocol/types'
-import type { EngineState } from '../sync/engine'
+import { idleVoice, type EngineState } from '../sync/engine'
 import { previewOwner, previewState } from './fixtures'
 
 export class PreviewEngine implements EngineLike {
   readonly owner = previewOwner
   private state: EngineState = PreviewEngine.initialState()
   private listeners = new Set<() => void>()
+  private voiceTimers: ReturnType<typeof setTimeout>[] = []
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener)
@@ -146,5 +147,37 @@ export class PreviewEngine implements EngineLike {
     const chatErrors = { ...this.state.chatErrors }
     delete chatErrors[key]
     this.set({ chatErrors })
+  }
+
+  cancelVoice(onlyKey?: string): void {
+    if (onlyKey && this.state.voice.key !== onlyKey) return
+    for (const timer of this.voiceTimers) clearTimeout(timer)
+    this.voiceTimers = []
+    this.set({ voice: idleVoice })
+  }
+
+  async toggleVoice(deviceID: string, chatID: string, onFinal: (words: string) => void): Promise<void> {
+    const device = deviceID.toLowerCase()
+    const key = chatKey(device, chatID)
+    if (this.state.voice.key === key) {
+      if (this.state.voice.phase === 'recording') {
+        const words = this.state.voice.partial || 'Sample dictated message from preview.'
+        this.cancelVoice(key)
+        onFinal(words)
+      } else {
+        this.cancelVoice(key)
+      }
+      return
+    }
+    if (this.state.voice.key || !this.state.macs.has(device)) return
+    this.set({ voice: { key, phase: 'starting', partial: '' } })
+    this.voiceTimers.push(
+      setTimeout(() => {
+        if (this.state.voice.key === key) this.set({ voice: { key, phase: 'recording', partial: '' } })
+      }, 250),
+      setTimeout(() => {
+        if (this.state.voice.key === key) this.set({ voice: { key, phase: 'recording', partial: 'Dictating in browser preview…' } })
+      }, 900),
+    )
   }
 }

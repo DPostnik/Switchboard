@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import { s } from '../i18n/strings'
 import { commands, limits, utf8Length } from '../protocol/commands'
+import { appendDictatedText } from '../protocol/dictation'
 import { chatKey } from '../protocol/receipts'
 import { chatModels, chatRoles, findProject } from '../protocol/snapshot'
 import type { RemoteChat, RemoteChatOptions, RemoteCommand, RemoteDevice } from '../protocol/types'
@@ -47,6 +48,14 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
     drafts.set(key, value)
     setDraftState(value)
   }
+  const appendDraft = (words: string) => {
+    setDraftState((previous) => {
+      const next = appendDictatedText(previous, words)
+      drafts.set(key, next)
+      return next
+    })
+  }
+  useEffect(() => () => engine.cancelVoice(key), [engine, key])
   const capable = findProject(device, chat.project)?.attachmentVersion === 1
   const [delivery, setDelivery] = useState<string | null>(null)
   const [dismissedDelivery, setDismissedDelivery] = useState<string | null>(null)
@@ -77,6 +86,12 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
 
   const blocked = engine.isBlocked(key)
   const sending = state.inFlight.has(key)
+  const macOnline = state.macs.has(device.id.toLowerCase())
+  const voiceActiveHere = state.voice.key === key
+  const voicePhase = voiceActiveHere ? state.voice.phase : null
+  const voicePartial = voiceActiveHere ? state.voice.partial : ''
+  const voiceBusyElsewhere = state.voice.key !== null && !voiceActiveHere
+  const canDictate = voiceActiveHere || (macOnline && !blocked && !voiceBusyElsewhere)
   const hasContent = draft.trim() !== '' || attachments.hasAttachments
   const tooLong = utf8Length(draft) > limits.textBytes
   const canQueue = chat.running && chat.canQueue === true
@@ -88,7 +103,7 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
 
   const submit = async (action: Action) => {
     const text = draft
-    if (blocked || attachments.loading || !hasContent || tooLong) return
+    if (blocked || attachments.loading || !hasContent || tooLong || voiceActiveHere) return
     const sentPhotos = attachments.photos
     const sentOriginal = attachments.original
     const command = await engine.perform(() => {
@@ -110,6 +125,11 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
   const stop = () => void engine.perform(() => commands.stop(base, chat.id, chat.turn))
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === 'Escape' && voiceActiveHere) {
+      event.preventDefault()
+      engine.cancelVoice(key)
+      return
+    }
     if (!shouldSubmitOnEnter(event)) return
     event.preventDefault()
     if (primary) void submit(primary)
@@ -133,6 +153,14 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
         </div>
       )}
       <CommandLine state={state} device={device} chat={chat} />
+      {voiceActiveHere && (
+        <div className="composer-voice" role="status" aria-live="polite">
+          <span className={'voice-dot' + (voicePhase === 'recording' ? ' live' : '')} aria-hidden="true" />
+          <span className="composer-voice-text">
+            {voicePartial || s(voicePhase === 'starting' ? 'dictationStarting' : voicePhase === 'finishing' ? 'dictationFinishing' : 'dictationListening')}
+          </span>
+        </div>
+      )}
       {chat.running && !primary && hasContent && <div className="composer-note">{s('busyNoQueue')}</div>}
       {tooLong && <div className="composer-note bad" role="alert">{s('textTooLong')}</div>}
       {attachments.error && (
@@ -195,14 +223,25 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
           </div>
           <span className="composer-spacer" />
           <div className="composer-actions">
-            {canInterrupt && canQueue && hasContent && (
+            {!voiceActiveHere && canInterrupt && canQueue && hasContent && (
               <button type="button" className="chip-button" onClick={() => void submit('interrupt')} disabled={blocked || attachments.loading || tooLong}
                 aria-label={s('interruptAndSend')} title={s('interruptAndSend')}>
                 <Icon name="interrupt" size={13} />
                 <span className="chip-label-desktop">{s('interruptAndSend')}</span>
               </button>
             )}
-            {stops ? (
+            <button
+              type="button"
+              className={voiceActiveHere ? 'round-button stop-button voice-stop' : 'voice-button'}
+              onClick={() => void engine.toggleVoice(device.id, chat.id, appendDraft)}
+              disabled={!canDictate}
+              aria-label={voiceActiveHere ? s('stopDictation') : s('dictate')}
+              title={voiceActiveHere ? s('stopDictation') : macOnline ? s('dictate') : s('dictationOffline')}
+              aria-pressed={voiceActiveHere}
+            >
+              <Icon name={voiceActiveHere ? 'stop' : 'mic'} size={voiceActiveHere ? 11 : 16} />
+            </button>
+            {!voiceActiveHere && (stops ? (
               <button type="button" className="round-button stop-button" onClick={stop} disabled={blocked} aria-label={s('stopResponse')} title={s('stopResponse')}>
                 <Icon name="stop" size={11} />
               </button>
@@ -218,7 +257,7 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
               >
                 <Icon name="arrowUp" size={15} />
               </button>
-            )}
+            ))}
           </div>
         </div>
       </div>
