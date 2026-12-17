@@ -89,3 +89,14 @@ import ClaudeAdapter
     #expect(ru.contains("обычным текстом в чате") && ru.contains("пронумерованные варианты ответа"))
     #expect(en.contains("plain text in the chat") && en.contains("numbered options"))
 }
+
+@Test func handoffGuidanceReachesEveryChatInBothLanguages() {
+    let ru = AgentAutonomy.instructions(language: .russian)
+    let en = AgentAutonomy.instructions(language: .english)
+    for text in [ru, en] {
+        #expect(text.contains("list_projects") && text.contains("prepare_handoff"))
+        #expect(text.contains("worktree: true") && text.contains("switchboard-chat:<UUID>") && text.contains("inspect_chat"))
+    }
+    #expect(ru.contains("карточку подтверждения") && ru.contains("ничего не запускает сам"))
+    #expect(en.contains("confirmation card") && en.contains("launches nothing on its own"))
+}

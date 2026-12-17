@@ -184,6 +184,8 @@ public struct Chat: Identifiable, Codable, Hashable, Sendable {
     public var conversationID: ConversationID { ConversationID(id) }
     public var nativeSession: AgentSessionReference?
     public var handoffOrigin: HandoffProvenance?
+    /// The Switchboard chat ID that spawned this chat via a cross-project/task handoff card.
+    public var handoffParentChatID: String?
     /// The latest completion remains unread until its transcript end is visible.
     public var unreadCompletionID: String?
     public var hasUnreadResponse: Bool { unreadCompletionID != nil }

@@ -1,0 +1,205 @@
+import AppKit
+import Foundation
+import UserNotifications
+import AgentContract
+import ContextCore
+
+/// Lifecycle for staged cross-project / task handoff cards (`prepare_handoff` MCP tool, channel 3).
+/// Staging creates no chat and grants no access; only the user's explicit launch creates and starts the target chat
+/// under the target project's own permissions, attaching a `switchboard-chat:<UUID>` reference to the parent chat.
+@MainActor extension DeskModel {
+    static let handoffProposalNoticePrefix = "handoff-proposal:"
+    static func handoffProposalNoticeID(_ id: String) -> String { handoffProposalNoticePrefix + id }
+
+    func refreshHandoffProposalsAsync() async {
+        let snapshot = state
+        let directory = handoffProposalDirectory
+        let current = await Task.detached(priority: .utility) {
+            HandoffProposalInbox.load(state: snapshot, directory: directory)
+        }.value
+        applyHandoffProposals(current)
+    }
+
+    func refreshHandoffProposals() {
+        applyHandoffProposals(HandoffProposalInbox.load(state: state, directory: handoffProposalDirectory))
+    }
+
+    private func applyHandoffProposals(_ current: [HandoffProposal]) {
+        let announce = handoffProposalsLoaded
+        handoffProposalsLoaded = true
+        guard current != handoffProposals else { return }
+        let known = Set(handoffProposals.map(\.id))
+        handoffProposals = current
+        if announce {
+            for proposal in current where !known.contains(proposal.id) {
+                postNotice(threadID: proposal.sourceChatID,
+                           title: L10n.text("Агент подготовил хендофф", "The agent prepared a handoff"),
+                           identifier: Self.handoffProposalNoticeID(proposal.id),
+                           actionID: Self.handoffProposalNoticeID(proposal.id),
+                           body: "\(proposal.targetProjectName) · \(proposal.title)")
+            }
+        }
+        let open = Set(current.map { Self.handoffProposalNoticeID($0.id) })
+        let decided = Set(notices.compactMap(\.actionID).filter { $0.hasPrefix(Self.handoffProposalNoticePrefix) && !open.contains($0) })
+            .union(known.subtracting(Set(current.map(\.id))).map(Self.handoffProposalNoticeID))
+        if !decided.isEmpty {
+            notices.removeAll { notice in notice.actionID.map { decided.contains($0) } == true }
+            if Bundle.main.bundleURL.pathExtension == "app" {
+                UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: Array(decided))
+            }
+        }
+        refreshDockBadge()
+    }
+
+    var handoffProposalsByChat: [String: [HandoffProposal]] {
+        var result: [String: [HandoffProposal]] = [:]
+        for proposal in handoffProposals { result[proposal.sourceChatID, default: []].append(proposal) }
+        return result
+    }
+
+    var currentHandoffProposals: [HandoffProposal] {
+        guard let chatID else { return [] }
+        return handoffProposalsByChat[chatID] ?? []
+    }
+
+    var currentHandoffProposal: HandoffProposal? { currentHandoffProposals.first }
+
+    /// Active chats spawned via a handoff card from `parentChatID`.
+    func handoffChildChats(for parentChatID: String) -> [Chat] {
+        state.chats.filter { !$0.isArchived && !$0.isScheduledRecord && $0.handoffParentChatID == parentChatID }
+    }
+
+    /// The parent chat that spawned `chat`, when it still exists in `state.chats`.
+    func handoffParentChat(for chat: Chat) -> Chat? {
+        guard let parentID = chat.handoffParentChatID else { return nil }
+        return state.chats.first { $0.id == parentID }
+    }
+
+    func defaultHandoffAgent() -> AgentConnectionID {
+        if agentState(currentAgent).connected && agentState(currentAgent).authenticated { return currentAgent }
+        if let ready = selectableAgentIDs.first(where: { agentState($0).connected && agentState($0).authenticated }) { return ready }
+        return currentAgent
+    }
+
+    func dismissHandoffProposal(_ id: String) {
+        HandoffProposalInbox.remove(id, directory: handoffProposalDirectory)
+        refreshHandoffProposals()
+    }
+
+    /// Creates and starts a new chat for a staged handoff card after the user explicitly clicks Launch.
+    /// Removes the proposal file only once the new chat is created and persisted so a pre-launch error keeps the card
+    /// intact while a post-creation crash can never launch the same handoff twice.
+    @discardableResult
+    func launchHandoffProposal(_ id: String, projectID: UUID, agent: AgentConnectionID, roleID: String? = nil,
+                               title: String, prompt: String, useWorktree: Bool, openAfterLaunch: Bool) async -> Chat? {
+        guard !launchingHandoffProposalIDs.contains(id), !shuttingDown else { return nil }
+        refreshHandoffProposals()
+        guard let proposal = handoffProposals.first(where: { $0.id == id }) else { return nil }
+        guard let targetProject = state.projects.first(where: { $0.id == projectID }) else {
+            self.error = L10n.text("Целевой проект не найден.", "Target project not found.")
+            return nil
+        }
+        let trimmedTitle = String(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(HandoffProposal.maximumTitleLength))
+        let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTitle.isEmpty, !trimmedPrompt.isEmpty, trimmedPrompt.utf8.count <= HandoffProposal.maximumPromptBytes else {
+            self.error = L10n.text("Укажи заголовок и текст хендоффа (до 64 КиБ).", "Enter a title and handoff prompt (up to 64 KiB).")
+            return nil
+        }
+
+        launchingHandoffProposalIDs.insert(id)
+        defer { launchingHandoffProposalIDs.remove(id) }
+
+        if !agentState(agent).connected, !traits(agent).contains(.connectsAtLaunch) {
+            await connect(agent)
+        }
+        guard !shuttingDown else { return nil }
+        guard let client = self.client(agent), agentState(agent).connected && agentState(agent).authenticated else {
+            self.error = L10n.text("Агент \(agentName(agent)) не подключён или не выполнен вход.",
+                                   "\(agentName(agent)) is not connected or not signed in.")
+            return nil
+        }
+        let preferredRoute = newChatRoute(agent)
+        let route: RequestRoute = (routeCompatibilityIssue(preferredRoute, agent: agent.agent) == nil && routeIsAvailable(preferredRoute))
+            ? preferredRoute : .direct
+        let model = resolvedDefaultModel(agent, project: targetProject.id)
+        let effort = resolvedDefaultEffort(agent, project: targetProject.id)
+        let explicitRole = roleID.flatMap { roleCatalog.role($0) }
+        let resolvedRole = explicitRole ?? targetProject.chatRole(roleCatalog)
+        let addOns = Self.projectAddOns(targetProject)
+        let permissions = resolvedRole.profile(for: targetProject, addOns: addOns, sharedRoots: sharedRoots)
+        if let support = agentState(agent).descriptor?.permissions, !support.unmet(permissions).isEmpty {
+            self.error = L10n.text("Выбранная роль не поддерживается агентом \(agentName(agent)).",
+                                   "The selected role is not supported by \(agentName(agent)).")
+            return nil
+        }
+
+        var worktree: ChatWorktree?
+        if useWorktree {
+            let engine = worktrees, path = targetProject.path
+            let outcome = await Task.detached { () async -> Result<ChatWorktree, GitWorktrees.Failure> in
+                do { return .success(try await engine.create(projectPath: path)) } catch {
+                    return .failure(error as? GitWorktrees.Failure ?? GitWorktrees.Failure(error.localizedDescription))
+                }
+            }.value
+            switch outcome {
+            case .success(let created):
+                worktree = created
+            case .failure(let failure):
+                self.error = L10n.text("Не удалось создать worktree: ", "Could not create the worktree: ") + failure.message
+                return nil
+            }
+        }
+        let workingDirectory = worktree?.workingDirectory ?? targetProject.path
+
+        let sourceChat = state.chats.first { $0.id == proposal.sourceChatID }
+        let sourceProject = sourceChat.flatMap { self.project($0.projectID) }
+        let fullPrompt = HandoffProposal.resolvedPrompt(prompt: trimmedPrompt, sourceChatID: proposal.sourceChatID,
+                                                        sourceChatTitle: sourceChat?.title, sourceProjectName: sourceProject?.name)
+        let reservedID = UUID().uuidString
+        do {
+            let chromeGrant = try await UserChromeControl.shared.grant(chat: reservedID, projectRoot: workingDirectory,
+                allowed: state.userChromeEnabled != false && permissions.effective.browser == .appAndUserChrome)
+            let mailGrant = try await MailBroker.shared.grant(chat: reservedID, connectors: permissions.effective.connectors, scheduled: false)
+            noteChatReferences(chatID: reservedID, text: fullPrompt)
+            let session = try await client.createSession(projectPath: workingDirectory, permissions: permissions,
+                                                         model: model, route: route, userChromeGrant: chromeGrant, mailGrant: mailGrant,
+                                                         chatDirectory: initialChatDirectoryArguments(id: reservedID, agent: agent, projectPath: workingDirectory, permissions: permissions))
+            guard !state.chats.contains(where: { $0.id == reservedID }),
+                  ConversationIdentity.appID(for: session.nativeID, in: state, connection: session.connection) == nil else {
+                throw ConversationIdentity.invalidStorage
+            }
+            var chat = Chat(session: session, projectID: targetProject.id, title: trimmedTitle, model: model)
+            chat.id = reservedID
+            chat.effort = effort
+            chat.route = route
+            chat.worktree = worktree
+            chat.roleID = explicitRole?.id
+            chat.accessMode = explicitRole?.legacyAccessMode
+            chat.inheritsProjectAccess = explicitRole == nil
+            chat.handoffParentChatID = proposal.sourceChatID
+            state.chats.append(chat)
+            tokenTotals[reservedID] = .zero
+            try await store.save(state)
+            loadedThreads.insert(reservedID)
+
+            // Consume the proposal file once the new chat is durably saved so it can never launch twice.
+            HandoffProposalInbox.remove(id, directory: handoffProposalDirectory)
+            refreshHandoffProposals()
+
+            ChatEventLog.append(chat: proposal.sourceChatID, kind: "handoff",
+                                text: "Launched handoff chat \(trimmedTitle) (switchboard-chat:\(reservedID)) in \(targetProject.name)")
+            ChatEventLog.append(chat: reservedID, kind: "handoff",
+                                text: "Started as handoff from switchboard-chat:\(proposal.sourceChatID)")
+
+            if openAfterLaunch {
+                await openChat(chat)
+            }
+            await deliver(text: fullPrompt, project: targetProject, threadID: chat.id,
+                          localID: "local-user:handoff:" + id, selectedModel: model, selectedEffort: effort)
+            return chat
+        } catch {
+            self.error = error.localizedDescription
+            return nil
+        }
+    }
+}

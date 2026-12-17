@@ -26,6 +26,7 @@ import sys
 import subprocess
 import plistlib
 import stat
+import uuid
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
@@ -1237,6 +1238,161 @@ def plan_review(options, arguments):
     return {"status": "pending", "round": number}
 
 
+HANDOFF_MAX_TITLE = 160
+HANDOFF_MAX_PROMPT_BYTES = 65536
+HANDOFF_MAX_PENDING_PER_CHAT = 10
+LIST_PROJECTS_TOOL = {
+    "name": "list_projects",
+    "description": "List Switchboard projects available as targets for `prepare_handoff`. Returns project IDs and names only "
+                   "(no arbitrary filesystem paths). / Список проектов Switchboard, доступных для передачи задачи через "
+                   "`prepare_handoff`. Возвращает только ID и имена проектов.",
+    "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    "annotations": {"readOnlyHint": True},
+}
+PREPARE_HANDOFF_TOOL = {
+    "name": "prepare_handoff",
+    "description": "Stage a task handoff confirmation card in this chat to start a new chat in a registered Switchboard project "
+                   "(same project or another project). Does NOT create or launch a chat by itself and does NOT grant file access: "
+                   "the user reviews the card and clicks Launch. A `switchboard-chat:<UUID>` reference to this parent chat is "
+                   "attached automatically so the new chat can inspect extra context via `inspect_chat`. Pass `project` from "
+                   "`list_projects` (never a raw path), a short `title`, a self-contained `prompt`, and optionally `worktree: true` "
+                   "for a separate git branch. / Подготовить в этом чате карточку подтверждения хендоффа для запуска нового чата в "
+                   "зарегистрированном проекте Switchboard (текущем или другом). Сам инструмент чат не запускает и доступ к файлам "
+                   "не запрашивает: пользователь проверяет карточку и нажимает «Запустить». Ссылка `switchboard-chat:<UUID>` на "
+                   "текущий чат добавится автоматически.",
+    "inputSchema": {"type": "object", "properties": {
+        "project": {"type": "string", "description": "Registered Switchboard project name or UUID from list_projects (not a filesystem path)"},
+        "title": {"type": "string", "minLength": 1, "maxLength": HANDOFF_MAX_TITLE, "description": "Short title for the new chat"},
+        "prompt": {"type": "string", "minLength": 1, "description": "Complete self-contained handoff prompt for the new chat"},
+        "worktree": {"type": "boolean", "default": False, "description": "Create a separate git worktree branch for the new chat"}},
+        "required": ["project", "title", "prompt"], "additionalProperties": False},
+    "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False},
+}
+
+
+def handoff_available(options):
+    return bool(getattr(options, "handoff_inbox", None) and options.chat and CHAT_ID.fullmatch(options.chat)
+                and (options.snapshot or options.root))
+
+
+def available_projects(options):
+    if options.snapshot:
+        snapshot = load(options.snapshot)
+        if isinstance(snapshot, dict) and isinstance(snapshot.get("projects"), list):
+            items = []
+            for entry in snapshot["projects"]:
+                if isinstance(entry, dict) and entry.get("id") and entry.get("name"):
+                    items.append({"id": str(entry["id"]), "name": str(entry["name"])})
+            return items
+    if options.root:
+        app = state_value(options.root, "app") or {}
+        items = []
+        for entry in app.get("projects", []):
+            if isinstance(entry, dict) and not entry.get("hidden") and entry.get("id") and entry.get("name"):
+                items.append({"id": str(entry["id"]), "name": str(entry["name"])})
+        return items
+    return []
+
+
+def list_projects(options, arguments):
+    if arguments:
+        raise ValueError("No arguments are accepted / Аргументы не принимаются")
+    return {"projects": available_projects(options)}
+
+
+def prepare_handoff(options, arguments):
+    if not handoff_available(options):
+        raise ValueError("Handoff is unavailable in this chat / Хендофф недоступен в этом чате")
+    if arguments.keys() - {"project", "title", "prompt", "worktree"}:
+        raise ValueError("Unexpected arguments / Недопустимые аргументы")
+    raw_project = arguments.get("project")
+    raw_title = arguments.get("title")
+    raw_prompt = arguments.get("prompt")
+    worktree = arguments.get("worktree", False)
+    if not isinstance(raw_project, str) or not raw_project.strip():
+        raise ValueError("Project name or ID is required / Укажи имя или ID проекта")
+    if not isinstance(raw_title, str) or not raw_title.strip():
+        raise ValueError("Title is required / Укажи заголовок")
+    if not isinstance(raw_prompt, str) or not raw_prompt.strip():
+        raise ValueError("Prompt is required / Укажи текст хендоффа")
+    if not isinstance(worktree, bool):
+        raise ValueError("worktree must be a boolean / Параметр worktree должен быть boolean")
+    target = raw_project.strip()
+    title = raw_title.strip()
+    prompt = raw_prompt.strip()
+    if len(title) > HANDOFF_MAX_TITLE:
+        raise ValueError(f"Title is too long (max {HANDOFF_MAX_TITLE} characters) / Заголовок слишком длинный (макс. {HANDOFF_MAX_TITLE} символов)")
+    if len(prompt.encode("utf-8")) > HANDOFF_MAX_PROMPT_BYTES:
+        raise ValueError("Handoff prompt is too large (max 64 KiB) / Текст хендоффа слишком большой (макс. 64 КиБ)")
+    projects = available_projects(options)
+    target_lower = target.lower()
+    by_id = [p for p in projects if p["id"].lower() == target_lower]
+    by_name = [p for p in projects if p["name"].lower() == target_lower]
+    if len(by_id) == 1:
+        matched = by_id[0]
+    elif len(by_name) == 1:
+        matched = by_name[0]
+    elif len(by_name) > 1:
+        ids = ", ".join(f"{p['name']} ({p['id']})" for p in by_name)
+        raise ValueError(f"Project name is ambiguous; pass a project ID from list_projects: {ids} / Имя проекта неоднозначно; передай ID из list_projects: {ids}")
+    else:
+        names = ", ".join(p["name"] for p in projects) or "(none)"
+        raise ValueError(f"Unknown project '{target}'. Use list_projects; available: {names} / Неизвестный проект '{target}'. Доступные проекты: {names}")
+    inbox = Path(options.handoff_inbox)
+    if inbox.is_symlink():
+        raise ValueError("Invalid handoff inbox / Недопустимая папка хендоффов")
+    os.makedirs(inbox, mode=0o700, exist_ok=True)
+    if inbox.is_symlink() or not inbox.is_dir():
+        raise ValueError("Invalid handoff inbox / Недопустимая папка хендоффов")
+    pending_for_chat = 0
+    for entry in inbox.iterdir():
+        if entry.name.startswith(".") or entry.suffix != ".json" or entry.is_symlink() or not entry.is_file():
+            continue
+        existing = load(entry)
+        if isinstance(existing, dict) and existing.get("sourceChatID") == options.chat:
+            pending_for_chat += 1
+    if pending_for_chat >= HANDOFF_MAX_PENDING_PER_CHAT:
+        raise ValueError(f"Too many pending handoffs for this chat (max {HANDOFF_MAX_PENDING_PER_CHAT}) / Слишком много неподтверждённых хендоффов в этом чате (макс. {HANDOFF_MAX_PENDING_PER_CHAT})")
+    proposal_id = str(uuid.uuid4())
+    payload = {
+        "version": 1,
+        "id": proposal_id,
+        "sourceChatID": options.chat,
+        "targetProjectID": matched["id"],
+        "targetProjectName": matched["name"],
+        "title": title,
+        "prompt": prompt,
+        "useWorktree": worktree,
+        "createdAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    temp_path = inbox / f".{proposal_id}.tmp"
+    final_path = inbox / f"{proposal_id}.json"
+    descriptor = os.open(temp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(encoded)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp_path, final_path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(temp_path)
+        raise
+    return {
+        "prepared": True,
+        "proposal_id": proposal_id,
+        "target_project": matched["name"],
+        "target_project_id": matched["id"],
+        "title": title,
+        "worktree": worktree,
+        "parent_chat_reference": "switchboard-chat:" + options.chat,
+        "status": "awaiting_user_confirmation",
+        "message": "Handoff card added to this chat. Nothing has been launched yet; wait for the user to confirm. / "
+                   "Карточка хендоффа показана в этом чате. Новый чат ещё не запущен; жди подтверждения пользователя.",
+    }
+
+
 def handle(request, options):
     method, params = request.get("method"), request.get("params") or {}
     if method == "initialize":
@@ -1253,6 +1409,7 @@ def handle(request, options):
         return {"tools": (TOOLS if options.snapshot else []) + (SEARCH_TOOLS if options.index else []) + ([INSPECT_TOOL] if options.root else [])
                 + ([DIAGNOSTICS_TOOL] if getattr(options, "diagnostics_project", None) else []) + ([APP_LOG_TOOL, RESTART_TOOL] if host else [])
                 + ([MOBILE_INSTALL_TOOL] if mobile_install_available(options) else [])
+                + ([LIST_PROJECTS_TOOL, PREPARE_HANDOFF_TOOL] if handoff_available(options) else [])
                 + ([PLAN_REVIEW_TOOL] if getattr(options, "plan_review", None) and Path(options.plan_review).is_dir() else [])}
     if method == "tools/call":
         name, arguments = params.get("name"), params.get("arguments")
@@ -1262,6 +1419,14 @@ def handle(request, options):
                 raise ValueError("Arguments must be an object / Аргументы должны быть объектом")
             if name == "review_plan":
                 result = plan_review(options, arguments)
+            elif name == "list_projects":
+                if not handoff_available(options):
+                    raise ValueError("Unknown tool")
+                result = list_projects(options, arguments)
+            elif name == "prepare_handoff":
+                if not handoff_available(options):
+                    raise ValueError("Unknown tool")
+                result = prepare_handoff(options, arguments)
             elif name == "install_mobile_app":
                 result = install_mobile_app(options, arguments)
             elif name in ("app_log", "request_app_restart"):
@@ -1325,6 +1490,7 @@ def main():
     parser.add_argument("--message-chars", type=int, default=MESSAGE_LIMIT)
     parser.add_argument("--plan-review")
     parser.add_argument("--plan-review-rounds", type=int, choices=[2, 3], default=2)
+    parser.add_argument("--handoff-inbox", help="owner-only folder for staged handoff confirmation cards")
     parser.add_argument("--mobile-install", action="store_true", help="app-granted fixed iPhone installer")
     parser.add_argument("--host-app", help="the running app's executable; offered tools need it inside the diagnostics project")
     parser.add_argument("--log-subsystem")

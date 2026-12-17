@@ -2,6 +2,7 @@ import Foundation
 import SQLite3
 import Testing
 import TestSupport
+import AgentContract
 @testable import ClaudeAdapter
 @testable import ContextCore
 @testable import ContextDesk
@@ -564,4 +565,224 @@ private func isError(_ reply: [String: Any]?) -> Bool { (reply?["result"] as? [S
     #expect(ChatDirectory.hostApplication(bundle: bundle, executable: executable, project: forged.path) == nil)
     let forgedArgs = ["--diagnostics-project", forged.path, "--host-app", executable.path, "--log-subsystem", "local.daniil.switchboard"]
     #expect(toolNames(try serve(list, arguments: forgedArgs)[1]) == ["project_diagnostics"])
+}
+
+private actor HandoffTestAgent: AgentIntegration {
+    nonisolated let events: AsyncStream<AgentEvent>
+    private let sink: AsyncStream<AgentEvent>.Continuation
+    let connection: AgentConnectionID
+    private let context: AgentContext
+    private(set) var prepared: [AgentExecutionRequest] = []
+    private(set) var submitted: [AgentExecutionRequest] = []
+
+    init(connection: AgentConnectionID) {
+        self.connection = connection
+        self.context = AgentContext(connection: connection, accountRevision: UUID())
+        (events, sink) = AsyncStream.makeStream()
+    }
+
+    private var descriptorValue: AgentDescriptor {
+        AgentDescriptor(context: context, identityMode: .appOwnedHome, capabilities: [.interactiveSessions],
+                        permissions: AgentPermissionSupport(roleProfiles: true), routes: [.direct])
+    }
+
+    func optimizerEnvironment(home: URL) async -> AgentResult<[String: String]> { .success([:]) }
+    func connect(_ configuration: AgentConnectionConfiguration) async -> AgentResult<AgentDescriptor> { .success(descriptorValue) }
+    func descriptor() async -> AgentResult<AgentDescriptor> { .success(descriptorValue) }
+    func disconnect() async {}
+    func observe(sessions: [AgentSessionReference]) async {}
+    func account() async -> AgentResult<AgentAccountInfo> { .success(.init(authenticated: true, plan: nil)) }
+    func authenticate(_ action: AgentAuthenticationAction) async -> AgentResult<AgentAuthenticationStep> { .rejected(.unsupported(.authenticationManagement)) }
+    func models() async -> AgentResult<[AgentModelInfo]> { .success([.init(id: "handoff-model", displayName: "Handoff Model", efforts: ["medium"])]) }
+    func limits() async -> AgentResult<AccountLimits> { .rejected(.unsupported(.accountLimits)) }
+    func configure(_ tools: AgentToolConfiguration, context: AgentContext) async -> AgentResult<Void> { .rejected(.unsupported(.toolRegistration)) }
+    func prepare(_ request: AgentExecutionRequest) async -> AgentResult<AgentSessionReference> {
+        prepared.append(request)
+        return .success(.init(connection: connection, nativeID: "native-\(prepared.count)"))
+    }
+    func submit(_ request: AgentExecutionRequest) async -> AgentResult<AgentExecutionHandle> {
+        submitted.append(request)
+        return .success(.init(context: context, requestID: request.id, session: request.session, turnID: "turn-\(submitted.count)"))
+    }
+    func cancel(_ execution: AgentExecutionHandle) async -> AgentResult<AgentCancellation> { .unavailable }
+    func answer(_ id: UUID, session: AgentSessionReference, context: AgentContext, response: AgentInteractionResponse) async -> AgentResult<Void> { .unavailable }
+    func rejectInteraction(_ id: UUID) async {}
+    func history(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<[AgentHistoryTurn]> { .success([]) }
+    func summarySource(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<AgentSummarySource> { .unavailable }
+    func rename(_ session: AgentSessionReference, title: String, context: AgentContext) async -> AgentResult<Void> { .unavailable }
+    func setArchived(_ archived: Bool, session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> { .unavailable }
+    func delete(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> { .unavailable }
+    func generate(_ request: AgentGenerationRequest, environment: AgentGenerationEnvironment,
+                  willStart: @escaping @Sendable () async throws -> Void) async -> AgentResult<AgentGenerationOutput> { .unavailable }
+    func cancelGeneration(_ id: UUID) async {}
+}
+
+@Test func handoffToolsListProjectsStageCardsAndEnforceBoundaries() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try fm.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+    let snapshotFile = root.appendingPathComponent(ChatDirectory.fileName)
+    let inbox = root.appendingPathComponent(HandoffProposalInbox.directoryName, isDirectory: true)
+    let p1 = Project(path: root.appendingPathComponent("super-wiki").path)
+    let p2 = Project(path: root.appendingPathComponent("switchboard").path)
+    let sourceChat = Chat(session: .init(connection: .appClaude, nativeID: "src"), projectID: p1.id, title: "Research", model: "claude")
+    try ChatDirectory.write(.init(generatedAt: Date(), chats: [
+        .init(id: sourceChat.id, title: sourceChat.title, project: p1.name, agent: "Claude", state: "working", detail: nil, activity: nil, updated: Date(), messages: []),
+    ], projects: [
+        .init(id: p1.id.uuidString, name: p1.name),
+        .init(id: p2.id.uuidString, name: p2.name),
+    ]), to: snapshotFile)
+
+    let args = ["--snapshot", snapshotFile.path, "--chat", sourceChat.id, "--handoff-inbox", inbox.path]
+    let replies = try serve([
+        ["jsonrpc": "2.0", "id": 1, "method": "tools/list"],
+        ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["name": "list_projects", "arguments": [:]]],
+        ["jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": ["name": "prepare_handoff", "arguments": [
+            "project": "SWITCHBOARD", "title": "Fix handoff flow", "prompt": "Implement cross-project handoff cards.", "worktree": true
+        ]]],
+        ["jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": ["name": "prepare_handoff", "arguments": [
+            "project": p1.id.uuidString, "title": "Follow-up in same repo", "prompt": "Split task 2."
+        ]]],
+        ["jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": ["name": "prepare_handoff", "arguments": [
+            "project": "/etc", "title": "Raw path", "prompt": "Should fail."
+        ]]],
+        ["jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": ["name": "prepare_handoff", "arguments": [
+            "project": "switchboard", "title": "   ", "prompt": "Missing title."
+        ]]],
+    ], arguments: args)
+
+    #expect(toolNames(replies[1]) == ["list_chats", "read_chat", "list_projects", "prepare_handoff"])
+    let listed = (text(replies[2])["projects"] as? [[String: Any]])?.compactMap { $0["name"] as? String }
+    #expect(listed == [p1.name, p2.name])
+    let staged = text(replies[3])
+    #expect(staged["prepared"] as? Bool == true && staged["target_project"] as? String == p2.name && staged["worktree"] as? Bool == true)
+    #expect(staged["parent_chat_reference"] as? String == "switchboard-chat:" + sourceChat.id)
+    #expect((text(replies[4])["prepared"] as? Bool) == true)
+    #expect((replies[5]?["result"] as? [String: Any])?["isError"] as? Bool == true)
+    #expect((replies[6]?["result"] as? [String: Any])?["isError"] as? Bool == true)
+
+    // HandoffProposalInbox validates, loads in order, drops invalid/traversal removals, and cleans archived authors.
+    var state = SavedState()
+    state.projects = [p1, p2]
+    state.chats = [sourceChat]
+    let loaded = HandoffProposalInbox.load(state: state, directory: inbox)
+    #expect(loaded.count == 2)
+    #expect(loaded[0].targetProjectID == p2.id && loaded[0].wantsWorktree && loaded[0].title == "Fix handoff flow")
+    #expect(loaded[1].targetProjectID == p1.id && !loaded[1].wantsWorktree)
+    #expect(!HandoffProposalInbox.remove("../" + loaded[0].id, directory: inbox))
+    #expect(HandoffProposalInbox.load(state: state, directory: inbox).count == 2)
+
+    // Both RU and EN resolved prompts always include the parent `switchboard-chat:<UUID>` link and `inspect_chat`.
+    let ruPrompt = HandoffProposal.resolvedPrompt(prompt: "Do X", sourceChatID: sourceChat.id, sourceChatTitle: "Research", sourceProjectName: "super-wiki", language: .russian)
+    let enPrompt = HandoffProposal.resolvedPrompt(prompt: "Do X", sourceChatID: sourceChat.id, sourceChatTitle: "Research", sourceProjectName: "super-wiki", language: .english)
+    for body in [ruPrompt, enPrompt] {
+        #expect(body.contains("switchboard-chat:" + sourceChat.id) && body.contains("inspect_chat") && body.hasSuffix("\n\nDo X"))
+    }
+
+    // Archiving the source chat drops its stale staged handoffs cleanly.
+    state.chats[0].archived = true
+    #expect(HandoffProposalInbox.load(state: state, directory: inbox).isEmpty)
+}
+
+@Test @MainActor func deskModelLaunchesAndDismissesStagedHandoffCardsWithParentReference() async throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let projectA = root.appendingPathComponent("super-wiki")
+    let projectB = root.appendingPathComponent("switchboard")
+    for dir in [projectA, projectB] { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
+    defer { try? fm.removeItem(at: root) }
+
+    let connection = AgentIntegrationFactory.claudeProfile.connection
+    let agent = HandoffTestAgent(connection: connection)
+    let registration = AgentRegistration(profile: AgentIntegrationFactory.claudeProfile, integration: agent,
+                                         home: root.appendingPathComponent("claude"),
+                                         generationHome: root.appendingPathComponent("claude"),
+                                         generationExecutable: nil)
+    let model = DeskModel(agents: [registration],
+                          store: AppStore(file: root.appendingPathComponent("state.sqlite")),
+                          capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
+                          pluginDirectory: root.appendingPathComponent("plugins"),
+                          summaryResources: nil,
+                          summaryHome: root.appendingPathComponent("claude"),
+                          jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
+    let inbox = root.appendingPathComponent("handoff-proposals", isDirectory: true)
+    try fm.createDirectory(at: inbox, withIntermediateDirectories: true)
+    model.handoffProposalDirectory = inbox
+    await model.connect(connection)
+
+    let pA = Project(path: projectA.path)
+    var pB = Project(path: projectB.path)
+    pB.chatRoleID = AgentRoleID.editor
+    var sourceChat = Chat(session: .init(connection: connection, nativeID: "parent-native"), projectID: pA.id, title: "Super-wiki research", model: "handoff-model")
+    sourceChat.roleID = AgentRoleID.developer
+    var searchChat = Chat(session: .init(connection: connection, nativeID: "search-native"), projectID: pA.id, title: "Search", model: "handoff-model")
+    searchChat.chatSearch = true
+    model.state.projects = [pA, pB]
+    model.state.chats = [sourceChat, searchChat]
+    model.projectID = pA.id
+    model.chatID = sourceChat.id
+
+    // Regular interactive chats receive --handoff-inbox; chat-search chats do not.
+    let regularArgs = try #require(model.chatDirectoryArguments(for: sourceChat.id, script: directoryServer))
+    #expect(regularArgs.contains("--handoff-inbox") && regularArgs.contains(inbox.path))
+    let searchArgs = try #require(model.chatDirectoryArguments(for: searchChat.id, script: directoryServer))
+    #expect(!searchArgs.contains("--handoff-inbox"))
+
+    // Stage two handoffs via server.py into the inbox using an isolated snapshot file so parallel tests never race.
+    let snapshotFile = root.appendingPathComponent(ChatDirectory.fileName)
+    let projectEntries = model.state.visibleProjects.map { ChatDirectory.ProjectEntry(id: $0.id.uuidString, name: $0.name) }
+    try ChatDirectory.write(.init(generatedAt: Date(), chats: [], projects: projectEntries), to: snapshotFile)
+    let replies = try serve([
+        ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "prepare_handoff", "arguments": [
+            "project": pB.name, "title": "Fix bug in switchboard", "prompt": "Investigate and fix the handoff bug."
+        ]]],
+        ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["name": "prepare_handoff", "arguments": [
+            "project": pA.name, "title": "Dismissed task", "prompt": "Will be dismissed."
+        ]]],
+    ], arguments: ["--snapshot", snapshotFile.path, "--chat", sourceChat.id, "--handoff-inbox", inbox.path])
+    let firstID = try #require(text(replies[1])["proposal_id"] as? String)
+    let secondID = try #require(text(replies[2])["proposal_id"] as? String)
+
+    model.refreshHandoffProposals()
+    #expect(model.currentHandoffProposals.count == 2)
+    #expect(model.attentionChats.contains { $0.chat.id == sourceChat.id && $0.attention == .needsApproval })
+    #expect(model.attentionDetail(sourceChat)?.contains("Fix bug in switchboard") == true)
+
+    // Dismiss the second card without creating a chat.
+    model.dismissHandoffProposal(secondID)
+    #expect(model.currentHandoffProposals.map(\.id) == [firstID])
+
+    // Launch the first card: uses target project's default role (Editor, not source's Developer), sets handoffParentChatID,
+    // includes `switchboard-chat:<parentID>` in the delivered prompt, and consumes the staged file so it cannot launch twice.
+    let launched = try #require(await model.launchHandoffProposal(
+        firstID, projectID: pB.id, agent: connection, roleID: nil,
+        title: "Fix bug in switchboard", prompt: "Investigate and fix the handoff bug.",
+        useWorktree: false, openAfterLaunch: true
+    ))
+    #expect(launched.projectID == pB.id)
+    #expect(launched.title == "Fix bug in switchboard")
+    #expect(launched.handoffParentChatID == sourceChat.id)
+    #expect(launched.inheritsProjectAccess == true)
+    #expect(model.handoffParentChat(for: launched)?.id == sourceChat.id)
+    #expect(model.handoffChildChats(for: sourceChat.id).map(\.id) == [launched.id])
+    #expect(model.chatID == launched.id)
+    #expect(model.handoffProposals.isEmpty)
+
+    let prepared = await agent.prepared
+    let submitted = await agent.submitted
+    let expectedProfile = try #require(AgentRoleCatalog().role(AgentRoleID.editor)?.profile(for: pB, addOns: [], sharedRoots: []))
+    #expect(prepared.count == 1 && prepared[0].projectPath == pB.path)
+    #expect(prepared[0].permissions == .profile(expectedProfile, root: pB.path))
+    #expect(submitted.count == 1)
+    #expect(submitted[0].prompt.contains("switchboard-chat:" + sourceChat.id))
+    #expect(submitted[0].prompt.contains("Investigate and fix the handoff bug."))
+
+    // Re-launching the consumed proposal ID is a no-op.
+    let repeatLaunch = await model.launchHandoffProposal(
+        firstID, projectID: pB.id, agent: connection, roleID: nil,
+        title: "Repeat", prompt: "Should not run", useWorktree: false, openAfterLaunch: false
+    )
+    #expect(repeatLaunch == nil)
+    #expect((await agent.prepared).count == 1)
 }

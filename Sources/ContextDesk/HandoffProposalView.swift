@@ -1,0 +1,260 @@
+import SwiftUI
+import AgentContract
+import ContextCore
+import ContextTranscript
+
+/// Confirmation card shown in the calling chat when an agent calls `prepare_handoff` (channel 3).
+/// Nothing is created or launched until the user clicks Launch; the target chat runs under the target project's
+/// permissions and receives a `switchboard-chat:<UUID>` reference back to this parent chat.
+struct HandoffProposalCard: View {
+    @ObservedObject var model: DeskModel
+    let proposal: HandoffProposal
+    let remainingCount: Int
+
+    @State private var projectID: UUID
+    @State private var agent: AgentConnectionID
+    /// nil inherits the target project's default role.
+    @State private var roleID: String?
+    @State private var title: String
+    @State private var prompt: String
+    @State private var useWorktree: Bool
+    @FocusState private var titleFocused: Bool
+    @FocusState private var promptFocused: Bool
+
+    init(model: DeskModel, proposal: HandoffProposal, remainingCount: Int) {
+        self.model = model
+        self.proposal = proposal
+        self.remainingCount = remainingCount
+        _projectID = State(initialValue: proposal.targetProjectID)
+        _agent = State(initialValue: model.defaultHandoffAgent())
+        _roleID = State(initialValue: nil)
+        _title = State(initialValue: proposal.title)
+        _prompt = State(initialValue: proposal.prompt)
+        _useWorktree = State(initialValue: proposal.wantsWorktree)
+    }
+
+    private var launching: Bool { model.launchingHandoffProposalIDs.contains(proposal.id) }
+
+    private var targetProject: Project? {
+        model.state.projects.first { $0.id == projectID }
+    }
+
+    private var projectOptions: [DeskSelectOption<UUID>] {
+        var list = model.state.visibleProjects
+        if let current = targetProject, !list.contains(where: { $0.id == current.id }) {
+            list.insert(current, at: 0)
+        }
+        return list.map { DeskSelectOption(value: $0.id, title: $0.name) }
+    }
+
+    private var roleOptions: [DeskSelectOption<String?>] {
+        let defaultName = targetProject?.chatRole(model.roleCatalog).title ?? ""
+        let inheritedTitle = defaultName.isEmpty
+            ? L10n.text("По умолчанию проекта", "Project default")
+            : L10n.text("По умолчанию (\(defaultName))", "Default (\(defaultName))")
+        return [DeskSelectOption<String?>(value: nil, title: inheritedTitle)]
+            + model.roleCatalog.interactive.map { DeskSelectOption<String?>(value: $0.id, title: $0.title) }
+    }
+
+    private var canLaunch: Bool {
+        !launching
+            && targetProject != nil
+            && !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: .ui(10)) {
+            HStack(alignment: .firstTextBaseline, spacing: .ui(8)) {
+                Label {
+                    Text(L10n.text("Хендофф в новый чат", "Handoff to a new chat"))
+                        .foregroundStyle(DeskPalette.ink)
+                } icon: {
+                    Image(systemName: "arrow.up.right.square")
+                        .foregroundStyle(DeskPalette.accentDeep)
+                }
+                .font(.ui(.headline))
+                if remainingCount > 1 {
+                    Text(L10n.text("1 из \(remainingCount)", "1 of \(remainingCount)"))
+                        .font(.ui(.caption).weight(.medium))
+                        .foregroundStyle(DeskPalette.accentDeep)
+                        .padding(.horizontal, .ui(7))
+                        .padding(.vertical, .ui(2))
+                        .background(DeskPalette.accentWash, in: Capsule())
+                }
+                Spacer(minLength: 0)
+            }
+
+            // Target project, agent, and role controls in one compact wrapping/horizontal bar.
+            HStack(spacing: .ui(8)) {
+                DeskSelect(
+                    title: L10n.text("Проект", "Project"),
+                    selection: $projectID,
+                    options: projectOptions
+                )
+                DeskSelect(
+                    title: L10n.text("Агент", "Agent"),
+                    selection: $agent,
+                    options: model.selectableAgentIDs.map { DeskSelectOption(value: $0, title: model.agentName($0)) }
+                )
+                DeskSelect(
+                    title: L10n.text("Роль", "Role"),
+                    selection: $roleID,
+                    options: roleOptions
+                )
+                Spacer(minLength: 0)
+            }
+
+            TextField(L10n.text("Заголовок нового чата", "New chat title"), text: $title)
+                .textFieldStyle(.plain)
+                .font(.ui(.callout).weight(.medium))
+                .foregroundStyle(DeskPalette.ink)
+                .padding(.horizontal, .ui(8))
+                .padding(.vertical, .ui(6))
+                .focused($titleFocused)
+                .modifier(DeskFieldChrome(focused: titleFocused))
+
+            // Bounded height so the card never inflates the split view's minimum height probe.
+            TextEditor(text: $prompt)
+                .scrollContentBackground(.hidden)
+                .font(.ui(.callout))
+                .foregroundStyle(DeskPalette.ink)
+                .padding(.ui(6))
+                .frame(height: 124)
+                .focused($promptFocused)
+                .modifier(DeskFieldChrome(focused: promptFocused))
+
+            HStack(alignment: .center, spacing: .ui(12)) {
+                Toggle(L10n.text("Отдельная ветка (worktree)", "Separate branch (worktree)"), isOn: $useWorktree)
+                    .toggleStyle(.checkbox)
+                    .font(.ui(.callout))
+                    .foregroundStyle(DeskPalette.ink)
+                Spacer(minLength: 0)
+                Text(L10n.text("Ссылка на этот чат добавится автоматически", "Parent chat link added automatically"))
+                    .font(.ui(.caption))
+                    .foregroundStyle(DeskPalette.muted)
+                    .lineLimit(1)
+            }
+
+            HStack(spacing: .ui(8)) {
+                if launching {
+                    ProgressView().controlSize(.small)
+                    Text(L10n.text("Запускаю чат…", "Launching chat…"))
+                        .font(.ui(.caption))
+                        .foregroundStyle(DeskPalette.muted)
+                }
+                Spacer(minLength: 0)
+                Button(L10n.text("Отклонить", "Dismiss")) {
+                    model.dismissHandoffProposal(proposal.id)
+                }
+                .buttonStyle(DeskButtonStyle())
+                .disabled(launching)
+
+                Button(remainingCount > 1
+                       ? L10n.text("Запустить", "Launch")
+                       : L10n.text("Запустить чат", "Launch chat")) {
+                    let openAfter = remainingCount <= 1
+                    Task {
+                        _ = await model.launchHandoffProposal(
+                            proposal.id,
+                            projectID: projectID,
+                            agent: agent,
+                            roleID: roleID,
+                            title: title,
+                            prompt: prompt,
+                            useWorktree: useWorktree,
+                            openAfterLaunch: openAfter
+                        )
+                    }
+                }
+                .buttonStyle(DeskButtonStyle(kind: .primary))
+                .disabled(!canLaunch)
+            }
+        }
+        .padding(16)
+        .background(DeskPalette.surface, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(DeskPalette.borderStrong, lineWidth: 1))
+    }
+}
+
+/// Compact provenance header shown in a chat spawned from a handoff card, linking back to its parent chat.
+struct HandoffParentBar: View {
+    @ObservedObject var model: DeskModel
+    let chat: Chat
+
+    var body: some View {
+        if let parentID = chat.handoffParentChatID {
+            let parent = model.handoffParentChat(for: chat)
+            let parentProject = parent.flatMap { model.project($0.projectID)?.name }
+            HStack(spacing: .ui(6)) {
+                Image(systemName: "arrow.turn.up.left")
+                    .font(.ui(.caption))
+                    .foregroundStyle(DeskPalette.muted)
+                if let parent {
+                    Button {
+                        Task { await model.openChat(parent) }
+                    } label: {
+                        let suffix = parentProject.map { " · \($0)" } ?? ""
+                        Text(L10n.text("Хендофф из «\(parent.title)»\(suffix)", "Handoff from “\(parent.title)”\(suffix)"))
+                            .font(.ui(.caption))
+                            .foregroundStyle(DeskPalette.accentDeep)
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(.plain)
+                    .help(L10n.text("Открыть родительский чат", "Open parent chat"))
+                } else {
+                    Text(L10n.text("Хендофф из чата switchboard-chat:\(parentID)", "Handoff from chat switchboard-chat:\(parentID)"))
+                        .font(.ui(.caption))
+                        .foregroundStyle(DeskPalette.muted)
+                        .textSelection(.enabled)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, .ui(24))
+            .padding(.top, .ui(4))
+        }
+    }
+}
+
+/// Compact bar shown in a parent chat when it has active child chats launched via handoff cards.
+struct HandoffChildrenBar: View {
+    @ObservedObject var model: DeskModel
+    let parentChatID: String
+
+    var body: some View {
+        let children = model.handoffChildChats(for: parentChatID)
+        if !children.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: .ui(6)) {
+                    Text(L10n.text("Запущенные хендоффы:", "Launched handoffs:"))
+                        .font(.ui(.caption))
+                        .foregroundStyle(DeskPalette.muted)
+                    ForEach(children) { child in
+                        let projectName = model.project(child.projectID)?.name
+                        let busy = model.isBusy(threadID: child.id)
+                        Button {
+                            Task { await model.openChat(child) }
+                        } label: {
+                            HStack(spacing: .ui(5)) {
+                                Circle()
+                                    .fill(busy ? DeskPalette.accent : DeskPalette.positive)
+                                    .frame(width: 6, height: 6)
+                                Text(projectName.map { "\($0): \(child.title)" } ?? child.title)
+                                    .font(.ui(.caption).weight(.medium))
+                                    .foregroundStyle(DeskPalette.ink)
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, .ui(8))
+                            .padding(.vertical, .ui(3))
+                            .background(DeskPalette.subtle, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, .ui(24))
+                .padding(.vertical, .ui(4))
+            }
+        }
+    }
+}

@@ -542,7 +542,7 @@ private struct ChatRunState: Equatable {
         try await clientForChat(threadID).taskOutput(task, session: sessionForChat(threadID))
     }
     private var turnStarts: [String: Date] = [:]
-    private var tokenTotals: [String: TokenCounters] = [:]
+    var tokenTotals: [String: TokenCounters] = [:]
     private var turnTokens: [String: ResponseTokenTracker] = [:]
     private func resetRuns() {
         runs.removeAll(); activity.replaceStatuses([:]); turnStarts.removeAll(); tokenTotals.removeAll(); turnTokens.removeAll()
@@ -558,6 +558,11 @@ private struct ChatRunState: Equatable {
     var settingsProposalDirectory = SettingsProposalInbox.directory
     /// The first listing seeds the known proposals without announcing them (a restart re-derives the cards silently).
     private var settingsProposalsLoaded = false
+    /// Staged cross-project / task handoff cards (`HandoffProposalInbox`), waiting for the user to launch or dismiss.
+    @Published var handoffProposals: [HandoffProposal] = []
+    @Published var launchingHandoffProposalIDs: Set<String> = []
+    var handoffProposalDirectory = HandoffProposalInbox.directory
+    var handoffProposalsLoaded = false
     /// Warnings for added trusted commands under the external boundary, by proposal id; recomputed when the proposals change.
     @Published private(set) var settingsProposalBoundaryNotes: [String: [SettingsProposalBoundaryNote]] = [:]
     /// The helper and resources the review plans with: the bundled ones, as both adapters use; tests inject fixtures.
@@ -2097,12 +2102,13 @@ private struct ChatRunState: Equatable {
         Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                let activeWork = self.anyBusy || !self.settingsProposals.isEmpty
-                if activeWork || NSApplication.shared.isActive || !self.settingsProposalsLoaded {
+                let activeWork = self.anyBusy || !self.settingsProposals.isEmpty || !self.handoffProposals.isEmpty
+                if activeWork || NSApplication.shared.isActive || !self.settingsProposalsLoaded || !self.handoffProposalsLoaded {
                     await self.refreshSettingsProposalsAsync()
+                    await self.refreshHandoffProposalsAsync()
                     guard !Task.isCancelled else { return }
                 }
-                let delay: Duration = (self.anyBusy || !self.settingsProposals.isEmpty) ? .seconds(2) : .seconds(10)
+                let delay: Duration = (self.anyBusy || !self.settingsProposals.isEmpty || !self.handoffProposals.isEmpty) ? .seconds(2) : .seconds(10)
                 try? await Task.sleep(for: delay)
             }
         }
@@ -2512,7 +2518,8 @@ private struct ChatRunState: Equatable {
         let review = crossReviews[id]?.arguments ?? revokedReviewArguments[id] ?? []
         return ChatDirectory.serverArguments(script: script.path, snapshot: chatDirectoryFile.path, chat: id, index: chatSearchIndexFile.path,
                                              recipe: chat.chatSearch == true ? chatSearchRecipe.path : nil, root: root, diagnosticsProject: diagnostics, host: host,
-                                             mobileInstall: mobile) + review
+                                             mobileInstall: mobile,
+                                             handoffInbox: chat.chatSearch == true ? nil : handoffProposalDirectory.path) + review
     }
     /// Reserve the final tool scope before Codex creates an in-memory-only empty thread.
     func initialChatDirectoryArguments(id: String, agent: AgentConnectionID, projectPath: String,
@@ -2524,7 +2531,8 @@ private struct ChatRunState: Equatable {
         let host = diagnostics.flatMap { ChatDirectory.hostApplication(bundle: hostBundle.bundle, executable: hostBundle.executable, project: $0) }
         return ChatDirectory.serverArguments(script: script.path, snapshot: chatDirectoryFile.path, chat: id, index: chatSearchIndexFile.path,
                                              root: Locations.root.path, diagnosticsProject: diagnostics, host: host,
-                                             mobileInstall: ChatDirectory.mobileInstallationAllowed(permissions)) + (crossReviews[id]?.arguments ?? [])
+                                             mobileInstall: ChatDirectory.mobileInstallationAllowed(permissions),
+                                             handoffInbox: handoffProposalDirectory.path) + (crossReviews[id]?.arguments ?? [])
     }
     /// Remembers the chats the user names in a message to this chat (`switchboard-chat:<ID>`, a chat ID or its agent
     /// session ID), so this chat may inspect them. IDs of unknown chats are ignored.
@@ -2574,7 +2582,8 @@ private struct ChatRunState: Equatable {
                                  activity: running ? runActivity(threadID: chat.id).status : nil, updated: chat.updated,
                                  messages: messages.map { .init(role: $0.kind, text: $0.text) }))
         }
-        do { try ChatDirectory.write(.init(generatedAt: now, chats: entries), to: file) }
+        let projectEntries = state.visibleProjects.map { ChatDirectory.ProjectEntry(id: $0.id.uuidString, name: $0.name) }
+        do { try ChatDirectory.write(.init(generatedAt: now, chats: entries, projects: projectEntries), to: file) }
         catch { AppLog.delivery.error("Chat directory snapshot failed: \(error.localizedDescription, privacy: .public)") }
     }
     /// What waits for the user in a form the Telegram notifier accepts: requests and failed unread turns.
@@ -3145,11 +3154,12 @@ private struct ChatRunState: Equatable {
     }
     /// Chats that wait for the user: approvals and questions first, then failed and unread results.
     var attentionChats: [(chat: Chat, attention: ChatAttention)] {
-        let hidden = Set(state.projects.filter(\.isHidden).map(\.id)), proposals = settingsProposalsByChat
+        let hidden = Set(state.projects.filter(\.isHidden).map(\.id)), proposals = settingsProposalsByChat, handoffs = handoffProposalsByChat
         return state.chats.compactMap { chat -> (Chat, ChatAttention)? in
             guard !chat.isArchived, !hidden.contains(chat.projectID) else { return nil }
             let requests = pending.filter { $0.threadID == chat.id }
-            let approval = requests.contains { if case .approval = $0.interaction.kind { true } else { false } } || proposals[chat.id] != nil
+            let approval = requests.contains { if case .approval = $0.interaction.kind { true } else { false } }
+                || proposals[chat.id] != nil || handoffs[chat.id] != nil
             guard let attention = ChatAttention.of(approval: approval, question: !requests.isEmpty && !approval, running: isBusy(threadID: chat.id),
                                                    unread: chat.hasUnreadResponse && chat.limitResume?.isArmed != true,
                                                    failed: chat.lastTurnFailed == true) else { return nil }
@@ -3163,9 +3173,13 @@ private struct ChatRunState: Equatable {
             return reason.isEmpty ? request.title : request.title + ": " + reason
         }
         if settingsProposalsByChat[chat.id] != nil { return L10n.text("Агент просит доступ", "The agent asks for access") }
+        if let handoff = handoffProposalsByChat[chat.id]?.first {
+            return L10n.text("Хендофф в \(handoff.targetProjectName): \(handoff.title)",
+                             "Handoff to \(handoff.targetProjectName): \(handoff.title)")
+        }
         return chat.recap
     }
-    private func postNotice(threadID: String, title: String, identifier: String, completionID: String? = nil, actionID: String? = nil, body: String? = nil) {
+    func postNotice(threadID: String, title: String, identifier: String, completionID: String? = nil, actionID: String? = nil, body: String? = nil) {
         let chat = state.chats.first { $0.id == threadID }
         let project = state.projects.first { $0.id == chat?.projectID }
         let detail = [project?.name, chat?.title].compactMap { $0 }.joined(separator: " · ")
@@ -4401,6 +4415,7 @@ private struct ChatRunState: Equatable {
                 let title = completion.hasError || (status != .completed && status != .cancelled) ? L10n.text("Ошибка в разговоре", "Conversation error") : status == .cancelled ? L10n.text("Ответ остановлен", "Response stopped") : L10n.text("Ответ готов", "Response ready")
                 let completionID = "turn:" + threadID + ":" + turnID
                 recordRecap(threadID: threadID, failed: completion.hasError || (status != .completed && status != .cancelled), error: completion.error)
+                Task { [weak self] in await self?.refreshHandoffProposalsAsync() }
                 if !(await suspendScheduledQuota(threadID: threadID, completion: completion)) {
                     noteLimitStop(threadID: threadID, completion: completion)
                 }
@@ -4504,6 +4519,7 @@ private struct ChatRunState: Equatable {
             watch($attention, "attention"), watch($showingAttention, "showingAttention"), watch($archiveSummaries, "archiveSummaries"),
             watch($activeArchiveSummaries, "activeArchiveSummaries"), watch($localHistoryNotice, "localHistoryNotice"), watch($routines, "routines"),
             watch($creatingHandoff, "creatingHandoff"), watch($preparingHandoff, "preparingHandoff"), watch($handoffProgress, "handoffProgress"),
+            watch($handoffProposals, "handoffProposals"), watch($launchingHandoffProposalIDs, "launchingHandoffProposalIDs"),
             watch($pending, "pending"), watch($restartWaitingChatIDs, "restartWaitingChatIDs"),
             watch($draftEffort, "draftEffort"), watch($newChatModelChoices, "newChatModelChoices"), watch($agentStates, "agentStates"), watch($isBootstrapping, "isBootstrapping"),
             watch($runs, "runs"), watch($stoppingTasks, "stoppingTasks"), watch($deletingChatIDs, "deletingChatIDs"),

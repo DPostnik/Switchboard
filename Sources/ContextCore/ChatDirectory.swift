@@ -10,10 +10,19 @@ public enum ChatDirectory {
     /// Messages kept per chat, each cut to `messageLimit` characters.
     public static let messageCount = 8, messageLimit = 1500
 
+    public struct ProjectEntry: Codable, Equatable, Sendable {
+        public var id: String
+        public var name: String
+        public init(id: String, name: String) { self.id = id; self.name = name }
+    }
+
     public struct Snapshot: Codable, Equatable, Sendable {
         public var generatedAt: Date
         public var chats: [Entry]
-        public init(generatedAt: Date, chats: [Entry]) { self.generatedAt = generatedAt; self.chats = chats }
+        public var projects: [ProjectEntry]?
+        public init(generatedAt: Date, chats: [Entry], projects: [ProjectEntry]? = nil) {
+            self.generatedAt = generatedAt; self.chats = chats; self.projects = projects
+        }
     }
 
     public struct Entry: Codable, Equatable, Sendable {
@@ -69,10 +78,11 @@ public enum ChatDirectory {
 
     /// The MCP server's command line for one chat. `snapshot` adds `list_chats` and `read_chat`; `index` adds the
     /// full-text search tools; `recipe` makes the server hand its search instructions to a chat-search chat; `root`
-    /// (the app's data folder) adds `inspect_chat`, limited to the chats in `references` when that file is given.
+    /// (the app's data folder) adds `inspect_chat`, limited to the chats in `references` when that file is given;
+    /// `handoffInbox` adds `list_projects` and `prepare_handoff` (confirmation card only, never auto-launches).
     public static func serverArguments(script: String, snapshot: String?, chat: String, index: String? = nil, recipe: String? = nil,
                                        root: String? = nil, references: String? = nil, diagnosticsProject: String? = nil,
-                                       host: HostApplication? = nil, mobileInstall: Bool = false) -> [String] {
+                                       host: HostApplication? = nil, mobileInstall: Bool = false, handoffInbox: String? = nil) -> [String] {
         var diagnostics: [String] = []
         if let diagnosticsProject {
             diagnostics = ["--diagnostics-project", diagnosticsProject, "--language", L10n.language.rawValue] + (host?.arguments ?? [])
@@ -80,6 +90,7 @@ public enum ChatDirectory {
         }
         return [script] + (snapshot.map { ["--snapshot", $0] } ?? []) + ["--chat", chat] + (index.map { ["--index", $0] } ?? []) + diagnostics
             + (recipe.map { ["--recipe", $0] } ?? []) + (root.map { ["--root", $0] } ?? []) + (references.map { ["--references", $0] } ?? [])
+            + (handoffInbox.map { ["--handoff-inbox", $0] } ?? [])
     }
 
     /// The running app as the diagnostics server sees it: its executable and log subsystem. Present only when the app

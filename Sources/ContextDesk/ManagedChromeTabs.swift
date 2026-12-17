@@ -100,7 +100,7 @@ import ContextTranscript
     }
 
     private func chatActivity(_ id: String) -> String? {
-        if model.pending.contains(where: { $0.threadID == id }) || model.settingsProposalsByChat[id] != nil {
+        if model.pending.contains(where: { $0.threadID == id }) || model.settingsProposalsByChat[id] != nil || model.handoffProposalsByChat[id] != nil {
             return L10n.text("Чат ждёт ответа", "Chat needs a response")
         }
         if model.isBusy(threadID: id) {

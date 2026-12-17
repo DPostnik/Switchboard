@@ -1201,6 +1201,10 @@ struct ChatView: View {
                 Text(notice).font(.ui(.caption)).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, .ui(24)).padding(.vertical, .ui(8))
             }
+            if let chat = model.selectedChat {
+                HandoffParentBar(model: model, chat: chat)
+                HandoffChildrenBar(model: model, parentChatID: chat.id)
+            }
             if let origin = model.selectedChat?.handoffOrigin {
                 HStack {
                     Text(L10n.text("Контекст из чата", "Context from chat") + ": " + origin.conversation.value)
@@ -1223,6 +1227,12 @@ struct ChatView: View {
             }
             if let review = model.currentSettingsProposal {
                 SettingsProposalCard(model: model, review: review).id(review.id)
+                    .frame(minWidth: 0, maxWidth: columnWidth).padding(.horizontal, .ui(24))
+                    .transition(DeskMotion.slide(from: .bottom, reduceMotion))
+            }
+            if let proposal = model.currentHandoffProposal {
+                HandoffProposalCard(model: model, proposal: proposal, remainingCount: model.currentHandoffProposals.count)
+                    .id(proposal.id)
                     .frame(minWidth: 0, maxWidth: columnWidth).padding(.horizontal, .ui(24))
                     .transition(DeskMotion.slide(from: .bottom, reduceMotion))
             }
@@ -1322,6 +1332,7 @@ struct ChatView: View {
         }
         .animation(DeskMotion.standard(reduceMotion), value: model.currentAction?.id)
         .animation(DeskMotion.standard(reduceMotion), value: model.currentSettingsProposal?.id)
+        .animation(DeskMotion.standard(reduceMotion), value: model.currentHandoffProposal?.id)
         .overlay(alignment: .topTrailing) {
             ChatFilesOverlay(files: chatFiles, model: model, open: openPreview,
                              addToMessage: { model.addDroppedFiles([$0]) })

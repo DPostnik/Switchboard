@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Added built-in cross-project and task handoff cards (`list_projects` and `prepare_handoff` in `switchboard_chats`, `HandoffProposalInbox`, `HandoffProposalCard`, `HandoffParentBar`, `HandoffChildrenBar`, `AgentAutonomy`): agents in Claude, Codex, and Antigravity chats can stage one or more new-chat handoffs into any registered Switchboard project (optionally in a separate git worktree) with an automatic `switchboard-chat:<UUID>` parent-chat link and clickable parent/child navigation, launched only after the user confirms on the in-chat card.
+
 - Added microphone dictation in Switchboard Web (`Web/src/protocol/dictation.ts`, `Web/src/sync/dictationCapture.ts`, `Web/src/sync/engine.ts`, `Composer.tsx`, `NewChatForm.tsx`, `SearchForm.tsx`, `Icon.tsx`, `strings.ts`, `styles.css`) and enabled `create:<project>` voice targets on the Mac host (`MobileRemoteHost.swift`), reusing the existing `dictation:<owner>` Supabase Realtime channel (16 kHz mono PCM16 LE streaming via AudioWorklet with ScriptProcessor fallback) for existing chats, new chats, and archive search, with live partial transcript status, smart draft appending, Escape-to-cancel, and RU/EN localization.
 
 - Added copying a chat ID link (`switchboard-chat:<id>`) and multi-line agent chat reference in Switchboard Web (`Web/src/protocol/links.ts`, `Sidebar.tsx`, `ChatView.tsx`, `Icon.tsx`, `strings.ts`), matching the native Mac app: available from the sidebar chat context menu ("For agents": "Copy chat ID" and "Copy chat reference for an agent") and as a one-click link copy button in the open chat toolbar.
