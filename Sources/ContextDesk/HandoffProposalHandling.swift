@@ -95,7 +95,7 @@ import ContextCore
         guard !launchingHandoffProposalIDs.contains(id), !shuttingDown else { return nil }
         refreshHandoffProposals()
         guard let proposal = handoffProposals.first(where: { $0.id == id }) else { return nil }
-        guard let targetProject = state.projects.first(where: { $0.id == projectID }) else {
+        guard let targetProject = state.projects.first(where: { $0.id == projectID && !$0.isRemoved }) else {
             self.error = L10n.text("Целевой проект не найден.", "Target project not found.")
             return nil
         }
@@ -177,6 +177,10 @@ import ContextCore
             chat.accessMode = explicitRole?.legacyAccessMode
             chat.inheritsProjectAccess = explicitRole == nil
             chat.handoffParentChatID = proposal.sourceChatID
+            if let projectIndex = state.projects.firstIndex(where: { $0.id == targetProject.id }),
+               state.projects[projectIndex].isHidden {
+                state.projects[projectIndex].hidden = nil
+            }
             state.chats.append(chat)
             tokenTotals[reservedID] = .zero
             try await store.save(state)

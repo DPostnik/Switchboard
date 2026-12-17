@@ -1241,11 +1241,13 @@ def plan_review(options, arguments):
 HANDOFF_MAX_TITLE = 160
 HANDOFF_MAX_PROMPT_BYTES = 65536
 HANDOFF_MAX_PENDING_PER_CHAT = 10
+HANDOFF_LAST_NS = 0
 LIST_PROJECTS_TOOL = {
     "name": "list_projects",
-    "description": "List Switchboard projects available as targets for `prepare_handoff`. Returns project IDs and names only "
-                   "(no arbitrary filesystem paths). / Список проектов Switchboard, доступных для передачи задачи через "
-                   "`prepare_handoff`. Возвращает только ID и имена проектов.",
+    "description": "List all registered Switchboard projects available as targets for `prepare_handoff` (including projects "
+                   "currently hidden in the sidebar; deleted projects are excluded). Returns project IDs, names, and optional "
+                   "`hidden` flag (no arbitrary filesystem paths). / Список всех зарегистрированных проектов Switchboard, "
+                   "доступных для `prepare_handoff` (включая скрытые в боковой панели; удалённые исключены).",
     "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     "annotations": {"readOnlyHint": True},
 }
@@ -1276,21 +1278,28 @@ def handoff_available(options):
 
 
 def available_projects(options):
+    if options.root:
+        app = state_value(options.root, "app")
+        if isinstance(app, dict) and isinstance(app.get("projects"), list):
+            items = []
+            for entry in app["projects"]:
+                if isinstance(entry, dict) and not entry.get("removed") and entry.get("id") and entry.get("name"):
+                    item = {"id": str(entry["id"]), "name": str(entry["name"])}
+                    if entry.get("hidden"):
+                        item["hidden"] = True
+                    items.append(item)
+            return items
     if options.snapshot:
         snapshot = load(options.snapshot)
         if isinstance(snapshot, dict) and isinstance(snapshot.get("projects"), list):
             items = []
             for entry in snapshot["projects"]:
                 if isinstance(entry, dict) and entry.get("id") and entry.get("name"):
-                    items.append({"id": str(entry["id"]), "name": str(entry["name"])})
+                    item = {"id": str(entry["id"]), "name": str(entry["name"])}
+                    if entry.get("hidden"):
+                        item["hidden"] = True
+                    items.append(item)
             return items
-    if options.root:
-        app = state_value(options.root, "app") or {}
-        items = []
-        for entry in app.get("projects", []):
-            if isinstance(entry, dict) and not entry.get("hidden") and entry.get("id") and entry.get("name"):
-                items.append({"id": str(entry["id"]), "name": str(entry["name"])})
-        return items
     return []
 
 
@@ -1353,7 +1362,10 @@ def prepare_handoff(options, arguments):
             pending_for_chat += 1
     if pending_for_chat >= HANDOFF_MAX_PENDING_PER_CHAT:
         raise ValueError(f"Too many pending handoffs for this chat (max {HANDOFF_MAX_PENDING_PER_CHAT}) / Слишком много неподтверждённых хендоффов в этом чате (макс. {HANDOFF_MAX_PENDING_PER_CHAT})")
-    proposal_id = str(uuid.uuid4())
+    global HANDOFF_LAST_NS
+    now_ns = max(time.time_ns(), HANDOFF_LAST_NS + 1)
+    HANDOFF_LAST_NS = now_ns
+    proposal_id = f"{now_ns}-{uuid.uuid4()}"
     payload = {
         "version": 1,
         "id": proposal_id,

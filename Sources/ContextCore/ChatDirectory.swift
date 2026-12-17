@@ -13,7 +13,10 @@ public enum ChatDirectory {
     public struct ProjectEntry: Codable, Equatable, Sendable {
         public var id: String
         public var name: String
-        public init(id: String, name: String) { self.id = id; self.name = name }
+        public var hidden: Bool?
+        public init(id: String, name: String, hidden: Bool? = nil) {
+            self.id = id; self.name = name; self.hidden = hidden
+        }
     }
 
     public struct Snapshot: Codable, Equatable, Sendable {

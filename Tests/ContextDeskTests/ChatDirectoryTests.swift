@@ -714,11 +714,14 @@ private actor HandoffTestAgent: AgentIntegration {
     let pA = Project(path: projectA.path)
     var pB = Project(path: projectB.path)
     pB.chatRoleID = AgentRoleID.editor
+    pB.hidden = true
+    var pRemoved = Project(path: root.appendingPathComponent("deleted-project").path)
+    pRemoved.hidden = true; pRemoved.removed = true
     var sourceChat = Chat(session: .init(connection: connection, nativeID: "parent-native"), projectID: pA.id, title: "Super-wiki research", model: "handoff-model")
     sourceChat.roleID = AgentRoleID.developer
     var searchChat = Chat(session: .init(connection: connection, nativeID: "search-native"), projectID: pA.id, title: "Search", model: "handoff-model")
     searchChat.chatSearch = true
-    model.state.projects = [pA, pB]
+    model.state.projects = [pA, pB, pRemoved]
     model.state.chats = [sourceChat, searchChat]
     model.projectID = pA.id
     model.chatID = sourceChat.id
@@ -729,18 +732,30 @@ private actor HandoffTestAgent: AgentIntegration {
     let searchArgs = try #require(model.chatDirectoryArguments(for: searchChat.id, script: directoryServer))
     #expect(!searchArgs.contains("--handoff-inbox"))
 
-    // Stage two handoffs via server.py into the inbox using an isolated snapshot file so parallel tests never race.
-    let snapshotFile = root.appendingPathComponent(ChatDirectory.fileName)
-    let projectEntries = model.state.visibleProjects.map { ChatDirectory.ProjectEntry(id: $0.id.uuidString, name: $0.name) }
-    try ChatDirectory.write(.init(generatedAt: Date(), chats: [], projects: projectEntries), to: snapshotFile)
+    // Stage two handoffs via server.py backed by metadata.sqlite: hidden projects are included, removed projects are excluded.
+    try writeState([
+        "app": ["projects": [
+            ["id": pA.id.uuidString, "name": pA.name, "path": pA.path],
+            ["id": pB.id.uuidString, "name": pB.name, "path": pB.path, "hidden": true],
+            ["id": pRemoved.id.uuidString, "name": pRemoved.name, "path": pRemoved.path, "hidden": true, "removed": true],
+        ]]
+    ], to: root.appendingPathComponent("metadata.sqlite"))
     let replies = try serve([
+        ["jsonrpc": "2.0", "id": 0, "method": "tools/call", "params": ["name": "list_projects", "arguments": [:]]],
         ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "prepare_handoff", "arguments": [
             "project": pB.name, "title": "Fix bug in switchboard", "prompt": "Investigate and fix the handoff bug."
         ]]],
         ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["name": "prepare_handoff", "arguments": [
             "project": pA.name, "title": "Dismissed task", "prompt": "Will be dismissed."
         ]]],
-    ], arguments: ["--snapshot", snapshotFile.path, "--chat", sourceChat.id, "--handoff-inbox", inbox.path])
+        ["jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": ["name": "prepare_handoff", "arguments": [
+            "project": pRemoved.name, "title": "Removed", "prompt": "Should fail."
+        ]]],
+    ], arguments: ["--root", root.path, "--chat", sourceChat.id, "--handoff-inbox", inbox.path])
+    let listedProjects = try #require(text(replies[0])["projects"] as? [[String: Any]])
+    #expect(listedProjects.compactMap { $0["name"] as? String } == [pA.name, pB.name])
+    #expect(listedProjects[1]["hidden"] as? Bool == true)
+    #expect((replies[3]?["result"] as? [String: Any])?["isError"] as? Bool == true)
     let firstID = try #require(text(replies[1])["proposal_id"] as? String)
     let secondID = try #require(text(replies[2])["proposal_id"] as? String)
 
@@ -761,6 +776,7 @@ private actor HandoffTestAgent: AgentIntegration {
         useWorktree: false, openAfterLaunch: true
     ))
     #expect(launched.projectID == pB.id)
+    #expect(model.state.projects.first { $0.id == pB.id }?.isHidden == false)
     #expect(launched.title == "Fix bug in switchboard")
     #expect(launched.handoffParentChatID == sourceChat.id)
     #expect(launched.inheritsProjectAccess == true)

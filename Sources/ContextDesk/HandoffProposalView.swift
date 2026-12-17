@@ -40,11 +40,16 @@ struct HandoffProposalCard: View {
     }
 
     private var projectOptions: [DeskSelectOption<UUID>] {
-        var list = model.state.visibleProjects
+        var list = model.state.projects.filter { !$0.isRemoved }
         if let current = targetProject, !list.contains(where: { $0.id == current.id }) {
             list.insert(current, at: 0)
         }
-        return list.map { DeskSelectOption(value: $0.id, title: $0.name) }
+        return list.map { project in
+            let title = project.isHidden
+                ? project.name + L10n.text(" (скрыт)", " (hidden)")
+                : project.name
+            return DeskSelectOption(value: project.id, title: title)
+        }
     }
 
     private var roleOptions: [DeskSelectOption<String?>] {

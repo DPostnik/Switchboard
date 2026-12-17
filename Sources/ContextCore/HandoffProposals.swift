@@ -79,7 +79,7 @@ public enum HandoffProposalInbox {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let activeChats = Dictionary(uniqueKeysWithValues: state.chats.filter { !$0.isArchived && !$0.isScheduledRecord }.map { ($0.id, $0) })
-        let projects = Dictionary(uniqueKeysWithValues: state.projects.map { ($0.id, $0) })
+        let projects = Dictionary(uniqueKeysWithValues: state.projects.filter { !$0.isRemoved }.map { ($0.id, $0) })
         var loaded: [HandoffProposal] = []
         for file in entries where file.pathExtension == "json" {
             let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])

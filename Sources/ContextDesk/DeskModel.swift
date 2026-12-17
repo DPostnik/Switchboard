@@ -2582,7 +2582,9 @@ private struct ChatRunState: Equatable {
                                  activity: running ? runActivity(threadID: chat.id).status : nil, updated: chat.updated,
                                  messages: messages.map { .init(role: $0.kind, text: $0.text) }))
         }
-        let projectEntries = state.visibleProjects.map { ChatDirectory.ProjectEntry(id: $0.id.uuidString, name: $0.name) }
+        let projectEntries = state.projects.filter { !$0.isRemoved }.map {
+            ChatDirectory.ProjectEntry(id: $0.id.uuidString, name: $0.name, hidden: $0.isHidden ? true : nil)
+        }
         do { try ChatDirectory.write(.init(generatedAt: now, chats: entries, projects: projectEntries), to: file) }
         catch { AppLog.delivery.error("Chat directory snapshot failed: \(error.localizedDescription, privacy: .public)") }
     }
