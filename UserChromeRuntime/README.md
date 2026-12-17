@@ -62,7 +62,7 @@ then exits and removes its socket within 250 ms. Before replacing runtime files,
 the installer must receive that acknowledgement and verify socket disappearance.
 Never retry a shutdown with an uncertain outcome; inspect status first.
 
-`status` is a bounded metadata snapshot with wire `version`, `runtimeRevision` (5),
+`status` is a bounded metadata snapshot with wire `version`, `runtimeRevision` (6),
 `shuttingDown`, `enabled`, `selectedProfileId`,
 `profiles` (`id`, `name`, `connected`, `paired`; compatibility `profileId`/`profileName`),
 and `leaseCount`. It never includes lease IDs, chat IDs, pairing secrets or capabilities.
@@ -99,13 +99,17 @@ The extension never receives the app's chat grant or control token. Responses ar
 
 Operations are status/list/select/open/read/find/screenshot/input/verify/upload/release.
 Their arguments are documented in `UserChromeExtension/README.md`. The extension's
-`hello` carries a feature `revision` (absent means 1; current 3). The coordinator refuses
+`hello` carries a feature `revision` (absent means 1; current 4). The coordinator refuses
 arguments newer than the connected extension with `extension_update_required` before
 the action journal, so the same action ID works after a reload: revision 2 covers
 coordinate input, double/triple/right click, `scroll_to`, `set_value`, type and key
 without a ref, key chords, scroll at a ref, input with `frameId`, and `waitSeconds`/`clip`.
 Revision 3 supports selecting a chat's existing lease, app-only exact-lease release,
-and lease-tagged tab metadata. The MCP list gives the caller its own `leaseId`
+and lease-tagged tab metadata. Revision 4 adds file-chooser interception on upload
+buttons/labels and `x,y` upload targets, chunked upload staging (`upload-chunk` frames
+up to 15 MiB combined without passing local paths), structured page error codes, and
+scanning past 200 controls during `find`. The MCP `initialize` response includes concise
+usage and upload instructions, and MCP `list` gives the caller its own `leaseId`
 for recovery, and an `ownerChatId` for a tab held by another chat. Selecting a tab
 with no lease still requires explicit user selection.
 The MCP adapter returns a screenshot as an image plus a text block with its metadata
@@ -116,7 +120,8 @@ selection requires `userSelected:true`. Every other tab operation checks the dur
 document token in the extension. The extension exposes fixed bounded commands only.
 Upload resolves project-approved paths, walks components with no-follow file handles,
 checks regular files and sends bounded bytes, never a local path, to the extension.
-Combined upload bytes are at most 512000; JPEG screenshots at most 700000 base64 bytes.
+Combined upload bytes are at most 512,000 inline or 15 MiB chunked; JPEG screenshots
+at most 700,000 base64 bytes.
 
 Stop events `{type:"event",event:"stop",profileId,chatId?,tabId?}` revoke grants/leases.
 Host revocation messages include authenticated session/profile, chat and optional tab.

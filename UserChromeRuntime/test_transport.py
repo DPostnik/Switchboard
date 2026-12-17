@@ -1,4 +1,5 @@
 """Local-only transport tests. No user Chrome, account or app state access."""
+import base64
 import io
 import json
 import os
@@ -100,6 +101,7 @@ class CLI(unittest.TestCase):
             replies = [json.loads(line) for line in process.stdout.splitlines()]
             self.assertEqual(len(replies), 2)
             self.assertEqual(replies[0]['result']['protocolVersion'], '2024-11-05')
+            self.assertIn('switchboard_user_chrome_upload', replies[0]['result'].get('instructions', ''))
             names = [tool['name'] for tool in replies[1]['result']['tools']]
             self.assertEqual(set(names), {'switchboard_user_chrome_' + operation for operation in server.OPERATIONS})
             hints = {tool['name'][len('switchboard_user_chrome_'):]: tool['annotations'] for tool in replies[1]['result']['tools']}
@@ -348,7 +350,7 @@ class Transport(unittest.TestCase):
 
     def test_approved_file_rejects_symlinks_and_oversize(self):
         fixture = self.root / 'target'
-        fixture.write_bytes(b'x' * 512001)
+        fixture.write_bytes(b'x' * (server.MAX_UPLOAD_BYTES + 1))
         with self.assertRaisesRegex(server.Rejected, 'too_large'):
             server.approved_file(self.root, fixture)
         alias = self.root / 'alias'
@@ -481,6 +483,9 @@ class Transport(unittest.TestCase):
             self.assertIn(field, schema)
         self.assertIn('clip', server.tool_schema('screenshot')['inputSchema']['properties']['params']['properties'])
         self.assertTrue(server.tool_schema('screenshot')['annotations']['readOnlyHint'])
+        upload_schema = server.tool_schema('upload')['inputSchema']['properties']['params']['properties']
+        for field in ('ref', 'x', 'y', 'paths'):
+            self.assertIn(field, upload_schema)
 
     def test_upload_requires_project_path_and_bounded_file(self):
         _, output = self.execute_fake(self.request('open'), {'tabId': 5})
@@ -495,6 +500,77 @@ class Transport(unittest.TestCase):
         wire, output = self.execute_fake(request)
         self.assertNotIn('paths', wire['params'])
         self.assertEqual(wire['params']['files'][0]['base64'], 'aGVsbG8=')
+
+    def test_chunked_upload_requires_revision_4_stages_chunks_and_journals_once(self):
+        _, output = self.execute_fake(self.request('open'), {'tabId': 5})
+        lease = output['result']['leaseId']
+        large = self.root / 'portfolio.pdf'
+        payload = b'%PDF-1.4\n' + b'A' * 600000
+        large.write_bytes(payload)
+        req = self.request('upload', 'chunk-up-1', ref='ref_5', expectedURL='https://example.test/', documentToken='doc1', paths=[str(large)])
+        req['leaseId'] = lease
+        # Older extensions reject >512 KiB and x,y uploads before journaling, so the same action ID works after reload.
+        with self.assertRaisesRegex(server.Rejected, 'extension_update_required'):
+            self.coordinator.execute(req)
+        coord_req = self.request('upload', 'coord-up-1', x=10, y=20, expectedURL='https://example.test/', documentToken='doc1', paths=[str(large)])
+        coord_req['leaseId'] = lease
+        with self.assertRaisesRegex(server.Rejected, 'extension_update_required'):
+            self.coordinator.execute(coord_req)
+        self.assertEqual(self.coordinator.database.execute('SELECT count(*) FROM actions WHERE id IN (?,?)', ('chunk-up-1', 'coord-up-1')).fetchone()[0], 0)
+
+        self.coordinator.links['profile']['revision'] = 4
+        frames = []
+        result = {}
+        def run():
+            try:
+                result['value'] = self.coordinator.execute(req)
+            except Exception as err:
+                result['error'] = str(err)
+        worker = threading.Thread(target=run)
+        worker.start()
+        for _ in range(2):
+            chunk = server.read_frame(self.stream)
+            frames.append(chunk)
+            self.assertEqual(chunk['type'], 'upload-chunk')
+            self.assertEqual(chunk['totalChunks'], 2)
+            server.write_frame(self.stream, {'type': 'response', 'id': chunk['id'], 'result': {'staged': True}})
+        final = server.read_frame(self.stream)
+        self.assertEqual(final['type'], 'request')
+        self.assertEqual(final['operation'], 'upload')
+        self.assertEqual(final['params']['uploadId'], frames[0]['uploadId'])
+        self.assertNotIn('files', final['params'])
+        self.assertNotIn('paths', final['params'])
+        reassembled = b''.join(base64.b64decode(frame['base64']) for frame in frames)
+        self.assertEqual(reassembled, payload)
+        server.write_frame(self.stream, {'type': 'response', 'id': final['id'], 'result': {'uploaded': 1, 'method': 'chooser'}})
+        worker.join(2)
+        self.assertEqual(result, {'value': {'uploaded': 1, 'method': 'chooser'}})
+        # Only the final upload mutation is recorded in the action journal, never the chunk frames.
+        rows = self.coordinator.database.execute('SELECT id, operation, state FROM actions WHERE operation IN (?,?)', ('upload', 'upload-chunk')).fetchall()
+        self.assertEqual(rows, [('chunk-up-1', 'upload', 'completed')])
+
+    def test_extension_error_detail_propagates_without_losing_code(self):
+        _, output = self.execute_fake(self.request('open'), {'tabId': 5})
+        lease = output['result']['leaseId']
+        req = self.request('upload', 'err-up-1', ref='ref_5', expectedURL='https://example.test/', documentToken='doc1', paths=[str(self.root / 'f.txt')])
+        (self.root / 'f.txt').write_text('hi')
+        req['leaseId'] = lease
+        result = {}
+        def run():
+            try:
+                self.coordinator.execute(req)
+            except server.Rejected as err:
+                result['error'] = str(err)
+        worker = threading.Thread(target=run)
+        worker.start()
+        wire = server.read_frame(self.stream)
+        server.write_frame(self.stream, {'type': 'response', 'id': wire['id'], 'error': {
+            'code': 'no_file_chooser_opened',
+            'message': 'no_file_chooser_opened: the click was sent, but no file chooser opened'
+        }})
+        worker.join(2)
+        self.assertIn('no_file_chooser_opened', result['error'])
+        self.assertIn('no file chooser opened', result['error'])
 
     def test_unknown_outcome_is_durable_and_never_replayed(self):
         wire, output = self.execute_fake(self.request('open'), disconnect=True)

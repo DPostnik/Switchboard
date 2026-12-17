@@ -323,3 +323,8 @@ import TestSupport
     // Must complete well under the old 2-second timeout even when the server accepts and never responds.
     #expect(elapsed < .seconds(1))
 }
+
+@Test func userChromeInstructionsDescribeButtonAndCoordinateUploads() {
+    #expect(UserChromeConfiguration.instructions.contains("switchboard_user_chrome_upload"))
+    #expect(UserChromeConfiguration.instructions.contains("Upload resume"))
+}

@@ -1051,6 +1051,17 @@ and draws the pointer from its own mouse dispatch coordinates. The overlay runs
 in an isolated world, ignores page input and follows the tab lease lifecycle.
 This uses the existing extension permissions and requires an active lease.
 
+My Chrome file uploads (2026-12-17): channel 3 extends `switchboard_user_chrome_upload`
+(extension revision 4, runtime revision 6) to accept a `<label>`, wrapper, upload trigger button `ref`, or
+screenshot `x,y` coordinates using `Page.setInterceptFileChooserDialog`, `Page.fileChooserOpened`,
+`DOM.resolveNode`, and `DataTransfer` injection in the frame's isolated world, plus authenticated
+`upload-chunk` staging up to 15 MiB combined. The coordinator keeps validating project-local regular files
+with `O_NOFOLLOW` and sends bytes only; the extension still receives no local paths and does not require
+Chrome's "Allow access to file URLs" toggle. Sensitive fields stay refused, interception is always disabled
+in `finally`, `window.showOpenFilePicker()` pickers without a `backendNodeId` fail closed, and no role,
+boundary, grant, or journal invariant changes. Live verification in regular Chrome (including LinkedIn Easy
+Apply) is pending.
+
 ### PsyWiki remote attachments (owner decision, 2026-12-06)
 
 Native iOS and web clients may stage readable recordings over HTTPS in private

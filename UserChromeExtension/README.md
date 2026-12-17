@@ -73,7 +73,9 @@ Operations and parameters:
   browser validation message) and `description` (`aria-describedby`); links carry
   `href`. Sensitive fields (password, hidden, one-time-code, `cc-*`) never report a
   value. Find ranks controls lexically over name, value, description, link address
-  and role words (ru/en) and returns at most 50 with a `score`.
+  and role words (ru/en) across up to 2,000 walked controls and returns at most
+  50 with a `score`; `read` caps controls at 200 and sets `truncated:true` when
+  more controls remain.
   Verify is a fresh observation for the caller to compare with its expected result.
 - `screenshot`: JPEG of the main-frame viewport, longer side at most 1280 image pixels
   (device pixel ratio included). Response `{mimeType,base64,width,height,url,
@@ -114,10 +116,19 @@ Reads and screenshots remain in the background.
   `frameId` from read); positions are offset by the frame's box
   (`DOM.getFrameOwner`, `DOM.getBoxModel`). Frames in another process are refused
   with `frame_input_unsupported`.
-- `upload`: `{expectedURL,documentToken,ref,files:[{name,mimeType,base64}]}`. The
-  coordinator approves project paths and reads bytes. The extension accepts no
-  paths; it sets a file input using bounded File/DataTransfer objects. At most ten
-  files and 512 KiB decoded data combined. OS file pickers are outside the contract.
+- `upload`: `{expectedURL,documentToken,ref|x,y,files|uploadId}`. The
+  coordinator approves project paths and reads bytes (inline up to 512,000 bytes,
+  or chunked via authenticated `upload-chunk` frames up to 15 MiB combined, at
+  most 8 paths from MCP / 10 files in the extension). The extension accepts no
+  local paths. When `ref` resolves directly to a file input, its `<label>`, or a
+  unique nested `<input type="file">`, it sets files via `DataTransfer`. When
+  targeting an upload button or `x,y` coordinates of the latest screenshot, it
+  intercepts Chrome's file chooser (`Page.setInterceptFileChooserDialog`), clicks
+  the target, resolves the opened input's `backendNodeId` (`DOM.resolveNode`) in
+  the frame's isolated world, injects the bytes via `DataTransfer`, and always
+  disables interception in `finally`. `window.showOpenFilePicker()` pickers
+  without a `backendNodeId` fail closed (`file_chooser_unsupported`); OS file
+  pickers remain outside the contract.
 - `release`: `{close?:false}`. Detaches, revokes ownership, and preserves the tab.
   `close:true` is accepted only for tabs this extension created for that lease.
 

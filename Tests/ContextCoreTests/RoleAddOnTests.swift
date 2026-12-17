@@ -86,8 +86,8 @@ private func preset(_ id: String) -> AgentRole { AgentRoleCatalog.preset(id) }
     for language in [AppLanguage.russian, .english] {
         let text = ClaudeIntegration.appChromeInstructions(language: language)
         #expect(text.contains("switchboard_user_chrome_list") && text.contains("leaseId") && text.contains("switchboard_browser"))
-        // The extension's newer tools: coordinate clicks, zoom, focused typing, form values, frames.
-        #expect(["triple_click", "`x`,`y`", "clip", "set_value", "waitSeconds", "frameId", "cmd+a"].allSatisfy { text.contains($0) })
+        // The extension's newer tools: coordinate clicks, zoom, focused typing, form values, frames, button/coordinate uploads.
+        #expect(["triple_click", "`x`,`y`", "clip", "set_value", "waitSeconds", "frameId", "cmd+a", "switchboard_user_chrome_upload", "Upload resume"].allSatisfy { text.contains($0) })
     }
     // The candidate rule shared with the settings proposal review.
     #expect(!ClaudeIntegration.boundaryCandidate(profile, userChromeEnabled: true))

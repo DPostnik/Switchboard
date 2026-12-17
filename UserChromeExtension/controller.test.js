@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
-import {Controller, validateFiles, validateInput, keyEvents, jpegSize, websiteURL} from './controller.js';
+import {Controller, validateFiles, validateInput, validateUpload, keyEvents, jpegSize, websiteURL} from './controller.js';
+import {installUploadNode, observePage, stageUploadChunk} from './page.js';
 globalThis.crypto ||= webcrypto;
 const event = () => ({addListener() {}});
 // A minimal JPEG header: SOI and a baseline start-of-frame marker with the given size.
@@ -34,12 +35,21 @@ function mockChrome(stored = {}) {
           const name = params.expression.match(/^\(function (\w+)/)?.[1];
           const base = {url: tabs.get(target.tabId).url, documentToken: 'doc1', x: 30, y: 40};
           const page = chrome.page[name];
-          return {result: {value: typeof page === 'function' ? page(JSON.parse(params.expression.slice(params.expression.lastIndexOf(')(') + 2, -1)), params) : {...base, ...page}}};
+          const value = typeof page === 'function' ? page(JSON.parse(params.expression.slice(params.expression.lastIndexOf(')(') + 2, -1)), params) : {...base, ...page};
+          return value?.__exception ? {exceptionDetails: value.__exception} : {result: {value}};
         }
         if (method === 'Page.getLayoutMetrics') return {cssVisualViewport: {...chrome.viewport}};
         if (method === 'Page.captureScreenshot') return {data: chrome.jpeg};
         if (method === 'DOM.getFrameOwner') return {backendNodeId: 7};
         if (method === 'DOM.getBoxModel') return {model: {content: [100, 200, 500, 200, 500, 500, 100, 500]}};
+        if (method === 'DOM.resolveNode') return {object: {objectId: `obj_${params.backendNodeId}_${params.executionContextId}`}};
+        if (method === 'Runtime.callFunctionOn') {
+          const name = params.functionDeclaration.match(/^function (\w+)/)?.[1];
+          const page = chrome.page[name];
+          const arg = params.arguments?.[0]?.value;
+          const value = typeof page === 'function' ? page(arg, params) : {uploaded: (arg?.files || [1]).length, ...page};
+          return value?.__exception ? {exceptionDetails: value.__exception} : {result: {value}};
+        }
         return {};
       }
     }
@@ -638,4 +648,240 @@ test('popup releases an exact lease by title and keeps another lease in the same
   const reopened = await controller.releaseFromPopup('lease1');
   assert.deepEqual(reopened.leases.map(lease => lease.leaseId), ['lease2', 'lease3']);
   await controller.stop();
+});
+
+test('upload validates ref/coordinates and files/uploadId before touching Chrome', async () => {
+  const file = [{name: 'cv.pdf', mimeType: 'application/pdf', base64: 'JVBERi0x'}];
+  for (const bad of [
+    {files: file},
+    {ref: 'ref_1', x: 10, y: 20, files: file},
+    {ref: 'bad_ref', files: file},
+    {x: 10, y: 20, frameId: 'child', files: file},
+    {ref: 'ref_1'},
+    {ref: 'ref_1', files: file, uploadId: 'up1'},
+    {ref: 'ref_1', uploadId: 'bad id!'}
+  ]) assert.throws(() => validateUpload(bad));
+  assert.doesNotThrow(() => validateUpload({ref: 'ref_1', files: file}));
+  assert.doesNotThrow(() => validateUpload({x: 10, y: 20, uploadId: 'up_1'}));
+});
+
+test('upload injects directly when ref resolves to a file input or its label', async () => {
+  const controller = await paired(); await select(controller);
+  const file = [{name: 'cv.pdf', mimeType: 'application/pdf', base64: 'JVBERi0x'}];
+  controller.chrome.page.resolveFileInput = {direct: true, ref: 'ref_9', multiple: false};
+  let installed = null;
+  controller.chrome.page.installUpload = args => { installed = args; return {uploaded: args.files.length, names: ['cv.pdf']}; };
+  const result = await controller.dispatch(request(controller, 'upload', {ref: 'ref_2', files: file, ...observed}, {leaseId: 'lease1'}));
+  assert.equal(result.method, 'direct');
+  assert.equal(result.uploaded, 1);
+  assert.deepEqual(result.names, ['cv.pdf']);
+  assert.equal(installed.ref, 'ref_9');
+  assert.ok(!controller.chrome.calls.some(x => x[0] === 'cdp' && x[1] === 'Page.setInterceptFileChooserDialog'));
+  // Single-file input rejects two files before modifying the page.
+  await assert.rejects(controller.dispatch(request(controller, 'upload', {ref: 'ref_2', files: [...file, ...file], ...observed}, {leaseId: 'lease1'})), /single_file_required/);
+});
+
+test('upload intercepts the file chooser when targeting an upload button or screenshot coordinates', async () => {
+  const controller = await paired(mockChrome(), {fileChooserTimeoutMs: 100});
+  await select(controller);
+  const file = [{name: 'resume.pdf', mimeType: 'application/pdf', base64: 'JVBERi0x'}];
+  controller.chrome.page.resolveFileInput = {direct: false};
+  let calledNode = null;
+  controller.chrome.page.installUploadNode = (args, params) => {
+    calledNode = {args, objectId: params.objectId};
+    return {uploaded: args.files.length, names: ['resume.pdf']};
+  };
+  const send = controller.chrome.debugger.sendCommand.bind(controller.chrome.debugger);
+  controller.chrome.debugger.sendCommand = async (target, method, params) => {
+    const out = await send(target, method, params);
+    if (method === 'Input.dispatchMouseEvent' && params.type === 'mouseReleased') {
+      queueMicrotask(() => controller.onDebuggerEvent({tabId: target.tabId}, 'Page.fileChooserOpened', {
+        frameId: 'frame1', mode: 'selectSingle', backendNodeId: 91
+      }));
+    }
+    return out;
+  };
+  const result = await controller.dispatch(request(controller, 'upload', {ref: 'ref_5', files: file, ...observed}, {leaseId: 'lease1'}));
+  assert.equal(result.method, 'chooser');
+  assert.equal(result.uploaded, 1);
+  assert.equal(calledNode.objectId, 'obj_91_1');
+  const cdp = controller.chrome.calls.filter(x => x[0] === 'cdp').map(x => [x[1], x[2]]);
+  const intercept = cdp.filter(([m]) => m === 'Page.setInterceptFileChooserDialog').map(([, p]) => p.enabled);
+  assert.deepEqual(intercept, [true, false]);
+  assert.ok(cdp.some(([m]) => m === 'DOM.enable'));
+  assert.ok(cdp.some(([m, p]) => m === 'DOM.resolveNode' && p.backendNodeId === 91 && p.executionContextId === 1));
+  assert.ok(cdp.some(([m, p]) => m === 'Runtime.releaseObject' && p.objectId === 'obj_91_1'));
+
+  // Coordinate upload classifies the point (allowing file inputs, blocking sensitive fields) and uses chooser interception.
+  await shot(controller);
+  controller.chrome.page.inspectPoint = {found: true, sensitive: true, file: false};
+  await assert.rejects(controller.dispatch(request(controller, 'upload', {x: 100, y: 100, files: file, ...observed}, {leaseId: 'lease1'})), /sensitive_input/);
+  controller.chrome.page.inspectPoint = {found: true, sensitive: false, file: true};
+  const byCoords = await controller.dispatch(request(controller, 'upload', {x: 100, y: 100, files: file, ...observed}, {leaseId: 'lease1'}));
+  assert.equal(byCoords.method, 'chooser');
+});
+
+test('upload disables chooser interception when no picker opens or when picker lacks backendNodeId', async () => {
+  const controller = await paired(mockChrome(), {fileChooserTimeoutMs: 25});
+  await select(controller);
+  const file = [{name: 'cv.pdf', mimeType: 'application/pdf', base64: 'JVBERi0x'}];
+  controller.chrome.page.resolveFileInput = {direct: false};
+  await assert.rejects(
+    controller.dispatch(request(controller, 'upload', {ref: 'ref_5', files: file, ...observed}, {leaseId: 'lease1'})),
+    /no_file_chooser_opened/
+  );
+  let intercept = controller.chrome.calls.filter(x => x[0] === 'cdp' && x[1] === 'Page.setInterceptFileChooserDialog').map(x => x[2].enabled);
+  assert.deepEqual(intercept, [true, false]);
+
+  // A File System Access picker without backendNodeId fails with file_chooser_unsupported.
+  const send = controller.chrome.debugger.sendCommand.bind(controller.chrome.debugger);
+  controller.chrome.debugger.sendCommand = async (target, method, params) => {
+    const out = await send(target, method, params);
+    if (method === 'Input.dispatchMouseEvent' && params.type === 'mouseReleased') {
+      queueMicrotask(() => controller.onDebuggerEvent({tabId: target.tabId}, 'Page.fileChooserOpened', {
+        frameId: 'frame1', mode: 'selectSingle'
+      }));
+    }
+    return out;
+  };
+  await assert.rejects(
+    controller.dispatch(request(controller, 'upload', {ref: 'ref_5', files: file, ...observed}, {leaseId: 'lease1'})),
+    /file_chooser_unsupported/
+  );
+  intercept = controller.chrome.calls.filter(x => x[0] === 'cdp' && x[1] === 'Page.setInterceptFileChooserDialog').map(x => x[2].enabled);
+  assert.deepEqual(intercept, [true, false, true, false]);
+});
+
+test('chunked upload stages into the isolated world, clears memory, and enforces 15 MiB limit', async () => {
+  const controller = await paired(); await select(controller);
+  const chunkBase64 = Buffer.alloc(300 * 1024, 65).toString('base64');
+  for (let i = 0; i < 2; i++) {
+    const res = controller.stageChunk({
+      type: 'upload-chunk', id: `chunk-${i}`, profileId: controller.profileId, chatId: 'chat1',
+      sessionId: 'session1', capability: 'cap1', leaseId: 'lease1', uploadId: 'up1',
+      fileIndex: 0, totalFiles: 1, chunkIndex: i, totalChunks: 2,
+      name: 'big.pdf', mimeType: 'application/pdf', base64: chunkBase64
+    });
+    assert.deepEqual(res, {staged: true});
+  }
+  const stagedCalls = [];
+  controller.chrome.page.resolveFileInput = {direct: true, ref: 'ref_9', multiple: false};
+  controller.chrome.page.stageUploadChunk = args => { stagedCalls.push(args); return {staged: true}; };
+  controller.chrome.page.installUpload = args => ({uploaded: 1, stageId: args.stageId});
+  const result = await controller.dispatch(request(controller, 'upload', {ref: 'ref_2', uploadId: 'up1', ...observed}, {leaseId: 'lease1'}));
+  assert.equal(result.method, 'direct');
+  assert.equal(stagedCalls.filter(c => !c.clear).length, 2);
+  assert.equal(stagedCalls.filter(c => c.clear).length, 1);
+  assert.equal(controller.leases.get('lease1').stagedUpload, undefined);
+
+  // Exceeding 15 MiB fails closed with upload_too_large and drops the buffer.
+  const bigChunk = Buffer.alloc(500 * 1024, 66).toString('base64');
+  assert.throws(() => {
+    for (let i = 0; i < 32; i++) {
+      controller.stageChunk({
+        type: 'upload-chunk', id: `big-${i}`, profileId: controller.profileId, chatId: 'chat1',
+        sessionId: 'session1', capability: 'cap1', leaseId: 'lease1', uploadId: 'up2',
+        fileIndex: 0, totalFiles: 1, chunkIndex: i, totalChunks: 32,
+        name: 'huge.pdf', mimeType: 'application/pdf', base64: bigChunk
+      });
+    }
+  }, /upload_too_large/);
+  assert.equal(controller.leases.get('lease1').stagedUpload, undefined);
+});
+
+test('known page errors propagate their exact code instead of generic page_operation_failed', async () => {
+  const controller = await paired(); await select(controller);
+  controller.chrome.page.resolveElement = {__exception: {exception: {description: 'Error: element_obscured\n    at eval'}}};
+  await assert.rejects(
+    controller.dispatch(request(controller, 'input', {action: 'click', ref: 'ref_1', ...observed}, {leaseId: 'lease1'})),
+    err => err.code === 'element_obscured'
+  );
+  controller.chrome.page.resolveElement = {__exception: {exception: {description: 'TypeError: unexpected bug'}}};
+  await assert.rejects(
+    controller.dispatch(request(controller, 'input', {action: 'click', ref: 'ref_1', ...observed}, {leaseId: 'lease1'})),
+    err => err.code === 'page_operation_failed'
+  );
+});
+
+test('installUploadNode injects chunked bytes into a detached file input and fires bubbling composed events', () => {
+  const events = [];
+  const prevDT = globalThis.DataTransfer;
+  const prevHTMLInput = globalThis.HTMLInputElement;
+  let setterCalled = false;
+  class FakeDataTransfer {
+    constructor() { this.list = []; this.items = {add: f => this.list.push(f)}; }
+    get files() { return this.list; }
+  }
+  class FakeHTMLInputElement {}
+  Object.defineProperty(FakeHTMLInputElement.prototype, 'files', {
+    get() { return this._files; },
+    set(v) { setterCalled = true; this._files = v; },
+    configurable: true
+  });
+  globalThis.DataTransfer = FakeDataTransfer;
+  globalThis.HTMLInputElement = FakeHTMLInputElement;
+  try {
+    stageUploadChunk({stageId: 'st1', fileIndex: 0, name: 'cv.pdf', mimeType: 'application/pdf', base64: Buffer.from('hello ').toString('base64')});
+    stageUploadChunk({stageId: 'st1', fileIndex: 0, name: 'cv.pdf', mimeType: 'application/pdf', base64: Buffer.from('world').toString('base64')});
+    const detachedInput = Object.assign(new FakeHTMLInputElement(), {
+      tagName: 'INPUT', type: 'file', disabled: false, multiple: false, isConnected: false, value: 'C:\\fakepath\\cv.pdf',
+      dispatchEvent(ev) { events.push({type: ev.type, bubbles: ev.bubbles, composed: ev.composed}); }
+    });
+    const out = installUploadNode.call(detachedInput, {stageId: 'st1'});
+    assert.equal(setterCalled, true);
+    assert.equal(detachedInput.value, '');
+    assert.equal(out.uploaded, 1);
+    assert.deepEqual(out.names, ['cv.pdf']);
+    assert.equal(detachedInput._files[0].size, 11);
+    assert.deepEqual(events, [
+      {type: 'input', bubbles: true, composed: true},
+      {type: 'change', bubbles: true, composed: true}
+    ]);
+    assert.equal(globalThis.__switchboard_upload_stage_v1__.has('st1'), false);
+  } finally {
+    globalThis.DataTransfer = prevDT;
+    globalThis.HTMLInputElement = prevHTMLInput;
+    delete globalThis.__switchboard_upload_stage_v1__;
+  }
+});
+
+test('observePage flags truncation at 200 controls on read and scans past 200 on find', () => {
+  const prevDoc = globalThis.document;
+  const prevNode = globalThis.Node;
+  const prevNodeFilter = globalThis.NodeFilter;
+  const prevLocation = globalThis.location;
+  const prevStyle = globalThis.getComputedStyle;
+  const buttons = Array.from({length: 250}, (_, index) => ({
+    nodeType: 1, tagName: 'BUTTON', disabled: false,
+    innerText: index === 249 ? 'Upload resume' : `Saved resume ${index}`,
+    matches: sel => sel.includes('button'),
+    closest: () => null,
+    getAttribute: () => null,
+    shadowRoot: null
+  }));
+  let cursor = 0;
+  globalThis.Node = {ELEMENT_NODE: 1, TEXT_NODE: 3};
+  globalThis.NodeFilter = {SHOW_ELEMENT: 1, SHOW_TEXT: 4};
+  globalThis.location = {href: 'https://www.linkedin.com/jobs/view/1/'};
+  globalThis.getComputedStyle = () => ({display: 'block', visibility: 'visible'});
+  globalThis.document = {
+    title: 'LinkedIn', body: {},
+    createTreeWalker: () => { cursor = 0; return {nextNode: () => buttons[cursor++] || null}; },
+    querySelectorAll: () => [],
+    getElementById: () => null
+  };
+  try {
+    const read = observePage({});
+    assert.equal(read.controls.length, 200);
+    assert.equal(read.truncated, true);
+    const found = observePage({query: 'Upload resume'});
+    assert.equal(found.controls[0].name, 'Upload resume');
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.Node = prevNode;
+    globalThis.NodeFilter = prevNodeFilter;
+    globalThis.location = prevLocation;
+    globalThis.getComputedStyle = prevStyle;
+    delete globalThis.__switchboard_page_v1__;
+  }
 });

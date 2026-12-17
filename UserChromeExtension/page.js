@@ -54,6 +54,8 @@ export function observePage(args) {
   const texts = [];
   let nodes = 0, length = 0, truncated = false;
   const start = performance.now();
+  const query = String(args.query || '').slice(0, 500);
+  const maxControls = query ? 2000 : 200;
   const selector = 'button,a[href],input,textarea,select,[role],[contenteditable="true"],[contenteditable=""]';
   // Walk the document and every open shadow root in document order, within one shared budget.
   const walk = root => {
@@ -71,7 +73,10 @@ export function observePage(args) {
         if (text) { texts.push(text); length += text.length + 1; }
         continue;
       }
-      if (controls.length < 200 && el.matches(selector)) controls.push(describe(el));
+      if (el.matches(selector)) {
+        if (controls.length < maxControls) controls.push(describe(el));
+        else truncated = true;
+      }
       if (el.shadowRoot) { walk(el.shadowRoot); if (truncated) return; }
     }
   };
@@ -79,7 +84,6 @@ export function observePage(args) {
   const alerts = [...document.querySelectorAll('[role="alert"],[aria-live="assertive"]')].slice(0, 20)
     .map(el => clip(el.innerText, 300)).filter(Boolean).slice(0, 10);
   const text = texts.join('\n');
-  const query = String(args.query || '').slice(0, 500);
   let found = controls;
   if (query) {
     // Lexical ranking over role, tag, type, name, value, description and link address (ru/en).
@@ -230,21 +234,107 @@ export function selectOption(args) {
   return {selected: option.label.trim().slice(0, 120)};
 }
 
-export function installUpload(args) {
+// Resolve a file input directly behind a ref (the input itself, its label, or a unique nested input).
+export function resolveFileInput(args) {
   const state = globalThis.__switchboard_page_v1__;
   if (!state || state.token !== args.documentToken) throw new Error('stale_document');
   const el = state.refs.get(args.ref)?.deref();
-  if (!el?.isConnected || !el.matches('input[type="file"]') || el.disabled) throw new Error('file_input_required');
-  if (!el.multiple && args.files.length !== 1) throw new Error('single_file_required');
-  const transfer = new DataTransfer();
-  for (const file of args.files) {
-    const bytes = Uint8Array.from(atob(file.base64), char => char.charCodeAt(0));
-    transfer.items.add(new File([bytes], file.name, {type: file.mimeType}));
+  if (!el?.isConnected) throw new Error('stale_ref');
+  if (el.matches('input[type="password"],input[type="hidden"]') ||
+      /password|one-time-code|cc-/.test(el.getAttribute('autocomplete') || '')) throw new Error('sensitive_input');
+  const label = el.tagName === 'LABEL' ? el : el.closest?.('label');
+  let input = el.matches('input[type="file"]') ? el
+    : label?.control?.matches?.('input[type="file"]') ? label.control : null;
+  if (!input && el.querySelectorAll) {
+    const nested = el.querySelectorAll('input[type="file"]');
+    if (nested.length === 1) input = nested[0];
   }
-  el.files = transfer.files;
-  el.dispatchEvent(new Event('input', {bubbles: true}));
-  el.dispatchEvent(new Event('change', {bubbles: true}));
-  return {uploaded: transfer.files.length};
+  if (!input) return {direct: false};
+  if (input.disabled) throw new Error('element_unavailable');
+  let inputRef = state.elements.get(input);
+  if (!inputRef) {
+    inputRef = `ref_${++state.next}`;
+    state.elements.set(input, inputRef);
+    state.refs.set(inputRef, new WeakRef(input));
+  }
+  return {direct: true, ref: inputRef, multiple: !!input.multiple};
+}
+
+// Stage decoded file chunks in the isolated world for one bounded upload, then clear on finish.
+export function stageUploadChunk(args) {
+  const key = '__switchboard_upload_stage_v1__';
+  const stages = globalThis[key] ||= new Map();
+  if (args.clear) { stages.delete(args.stageId); return {cleared: true}; }
+  let files = stages.get(args.stageId);
+  if (!files) {
+    stages.clear();
+    files = [];
+    stages.set(args.stageId, files);
+  }
+  const bytes = args.base64 ? Uint8Array.from(atob(args.base64), char => char.charCodeAt(0)) : new Uint8Array(0);
+  let entry = files[args.fileIndex];
+  if (!entry) entry = files[args.fileIndex] = {name: args.name, mimeType: args.mimeType, chunks: []};
+  entry.chunks.push(bytes);
+  return {staged: true};
+}
+
+export function installUpload(args) {
+  const stageKey = '__switchboard_upload_stage_v1__';
+  try {
+    const state = globalThis.__switchboard_page_v1__;
+    if (!state || state.token !== args.documentToken) throw new Error('stale_document');
+    const el = state.refs.get(args.ref)?.deref();
+    if (!el?.isConnected || !el.matches('input[type="file"]') || el.disabled) throw new Error('file_input_required');
+    const files = args.stageId ? globalThis[stageKey]?.get(args.stageId) : args.files;
+    if (!Array.isArray(files) || !files.length) throw new Error('upload_stage_missing');
+    if (!el.multiple && files.length !== 1) throw new Error('single_file_required');
+    const transfer = new DataTransfer();
+    for (const file of files) {
+      const parts = file.chunks
+        ? file.chunks
+        : [file.base64 ? Uint8Array.from(atob(file.base64), char => char.charCodeAt(0)) : new Uint8Array(0)];
+      transfer.items.add(new File(parts, file.name, {type: file.mimeType}));
+    }
+    try { el.value = ''; } catch {}
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'files')?.set;
+    if (setter) setter.call(el, transfer.files);
+    else el.files = transfer.files;
+    el.dispatchEvent(new Event('input', {bubbles: true, composed: true}));
+    el.dispatchEvent(new Event('change', {bubbles: true, composed: true}));
+    return {uploaded: transfer.files.length, names: [...(el.files || [])].slice(0, 10).map(f => String(f.name || '').slice(0, 120))};
+  } finally {
+    if (args.stageId) globalThis[stageKey]?.delete(args.stageId);
+  }
+}
+
+// Run via Runtime.callFunctionOn on the file input resolved from Page.fileChooserOpened (may be detached).
+export function installUploadNode(args) {
+  const stageKey = '__switchboard_upload_stage_v1__';
+  try {
+    const el = this;
+    if (!el || el.tagName !== 'INPUT' || (el.type || '').toLowerCase() !== 'file' || el.disabled) {
+      throw new Error('file_input_required');
+    }
+    const files = args.stageId ? globalThis[stageKey]?.get(args.stageId) : args.files;
+    if (!Array.isArray(files) || !files.length) throw new Error('upload_stage_missing');
+    if (!el.multiple && files.length !== 1) throw new Error('single_file_required');
+    const transfer = new DataTransfer();
+    for (const file of files) {
+      const parts = file.chunks
+        ? file.chunks
+        : [file.base64 ? Uint8Array.from(atob(file.base64), char => char.charCodeAt(0)) : new Uint8Array(0)];
+      transfer.items.add(new File(parts, file.name, {type: file.mimeType}));
+    }
+    try { el.value = ''; } catch {}
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'files')?.set;
+    if (setter) setter.call(el, transfer.files);
+    else el.files = transfer.files;
+    el.dispatchEvent(new Event('input', {bubbles: true, composed: true}));
+    el.dispatchEvent(new Event('change', {bubbles: true, composed: true}));
+    return {uploaded: transfer.files.length, names: [...(el.files || [])].slice(0, 10).map(f => String(f.name || '').slice(0, 120))};
+  } finally {
+    if (args.stageId) globalThis[stageKey]?.delete(args.stageId);
+  }
 }
 
 // Render only in the leased top document. The closed shadow tree keeps its copy out of page reads.

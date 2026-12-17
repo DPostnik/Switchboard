@@ -1,22 +1,42 @@
-import {observePage, pageInfo, resolveElement, inspectPoint, inspectFocus, selectOption, installUpload, renderTabOverlay} from './page.js';
+import {observePage, pageInfo, resolveElement, resolveFileInput, inspectPoint, inspectFocus, selectOption, stageUploadChunk, installUpload, installUploadNode, renderTabOverlay} from './page.js';
 
 export const HOST = 'local.daniil.switchboard.browser';
 export const VERSION = 1;
 // Feature revision of the extension's operations within wire version 1. The coordinator rejects
 // arguments newer than the connected extension with a reload hint instead of a vague failure.
-export const REVISION = 3;
+export const REVISION = 4;
 const INPUT_ACTIONS = new Set(['click', 'double_click', 'triple_click', 'right_click', 'type', 'key', 'scroll', 'scroll_to', 'set_value', 'dialog']);
 const POINTER = {click: ['left', 1], double_click: ['left', 2], triple_click: ['left', 3], right_click: ['right', 1]};
 const MAX_IMAGE_SIDE = 1280;
 const MUTATIONS = new Set(['open', 'select', 'input', 'upload', 'release']);
 const OPERATIONS = new Set(['status', 'list', 'open', 'select', 'read', 'find', 'screenshot', 'input', 'verify', 'upload', 'release']);
 const MAX_FRAME = 900000;
+const MAX_INLINE_UPLOAD_BYTES = 512 * 1024;
+const MAX_STAGED_UPLOAD_BYTES = 15 * 1024 * 1024;
+const MAX_UPLOAD_FILES = 10;
+const MAX_UPLOAD_CHUNKS_PER_FILE = 100;
+const PAGE_ERRORS = new Set([
+  'stale_document', 'stale_ref', 'sensitive_input', 'file_input_use_upload',
+  'element_unavailable', 'element_obscured', 'ref_is_not_select', 'option_not_found',
+  'option_disabled', 'file_input_required', 'single_file_required', 'upload_stage_missing'
+]);
 const fail = (code, message = code) => Object.assign(new Error(message), {code});
 const identifier = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(value);
+const validFileName = name => typeof name === 'string' && name.length > 0 && name.length <= 255 && !/[\/\\\x00]/.test(name);
+const validBase64 = value => typeof value === 'string' && value.length <= 700000 &&
+  /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value);
+const base64Bytes = value => value.length ? value.length / 4 * 3 - (value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0) : 0;
+function pageError(exceptionDetails) {
+  const raw = String(exceptionDetails?.exception?.description || exceptionDetails?.text || '').slice(0, 500);
+  const firstLine = raw.split('\n', 1)[0].replace(/^(?:Uncaught\s+)?Error:\s*/, '').trim();
+  const code = firstLine.split(':', 1)[0].trim();
+  if (PAGE_ERRORS.has(code)) return fail(code, firstLine);
+  return fail('page_operation_failed', raw || 'page_operation_failed');
+}
 export const websiteURL = value => { try { return ['http:', 'https:'].includes(new URL(value).protocol); } catch { return false; } };
 
 export class Controller {
-  constructor(chrome, {operationTimeoutMs = 30000} = {}) {
+  constructor(chrome, {operationTimeoutMs = 30000, fileChooserTimeoutMs = 3000} = {}) {
     this.chrome = chrome;
     this.session = null;
     this.leases = new Map();
@@ -27,6 +47,7 @@ export class Controller {
     this.documents = new Map();
     this.dialogs = new Map();
     this.dialogWaiters = new Map();
+    this.fileChooserWaiters = new Map();
     // Per tab: pixel mapping of the latest full screenshot, for input by x,y.
     this.shots = new Map();
     // Global epoch: reconnection, a full stop or an expired operation invalidates everything in flight.
@@ -40,6 +61,7 @@ export class Controller {
     this.stopped = new Set();
     this.error = null;
     this.operationTimeoutMs = operationTimeoutMs;
+    this.fileChooserTimeoutMs = fileChooserTimeoutMs;
     this.quarantined = false;
   }
   async initialize() {
@@ -130,6 +152,24 @@ export class Controller {
           try { port?.disconnect(); } catch {}
         }
       });
+    } else if (message.type === 'upload-chunk') {
+      if (this.pending >= 32 || JSON.stringify(message).length > MAX_FRAME) {
+        if (this.authenticated(message) && identifier(message.id)) this.send({type: 'response', id: message.id, error: {code: 'queue_full', message: 'queue_full'}});
+        return;
+      }
+      this.pending++;
+      const live = this.liveToken(message);
+      this.queue = this.queue.then(() => {
+        let reply;
+        try {
+          if (!this.isLive(live)) throw fail('revoked');
+          reply = {type: 'response', id: message.id, result: this.stageChunk(message, live)};
+        } catch (error) {
+          reply = {type: 'response', id: message.id, error: {code: error.code || 'operation_failed', message: error.message}};
+        }
+        this.pending--;
+        try { this.send(reply); } catch { /* Coordinator drops staged upload if transport breaks. */ }
+      });
     } else if (message.type === 'release-lease') {
       if (this.authenticated(message) && identifier(message.id)) void this.releaseFromApp(message);
     } else if (message.type === 'revoke' && this.authenticated(message)) {
@@ -209,6 +249,9 @@ export class Controller {
     this.shots.delete(tabId);
     this.dialogWaiters.get(tabId)?.();
     this.dialogWaiters.delete(tabId);
+    this.fileChooserWaiters.get(tabId)?.(null);
+    this.fileChooserWaiters.delete(tabId);
+    delete lease.stagedUpload;
     const overlay = lease.overlay;
     clearInterval(overlay?.timer);
     const cleanup = this.attached.delete(tabId)
@@ -242,7 +285,10 @@ export class Controller {
     if (source.sessionId) return;
     if (method === 'Page.frameNavigated' && !params.frame?.parentId) {
       this.documents.delete(tabId); this.dialogs.delete(tabId); this.shots.delete(tabId);
+      this.fileChooserWaiters.get(tabId)?.(null);
+      this.fileChooserWaiters.delete(tabId);
       const lease = this.leaseForTab(tabId);
+      if (lease) delete lease.stagedUpload;
       if (lease?.overlay) {
         lease.overlay.contextId = undefined;
         lease.overlay.point = undefined;
@@ -268,6 +314,13 @@ export class Controller {
       this.dialogs.delete(tabId);
       const lease = this.leaseForTab(tabId);
       if (lease) void this.refreshOverlay(lease);
+    }
+    if (method === 'Page.fileChooserOpened') {
+      const waiter = this.fileChooserWaiters.get(tabId);
+      if (waiter) {
+        this.fileChooserWaiters.delete(tabId);
+        waiter({frameId: params.frameId || null, mode: params.mode || 'selectSingle', backendNodeId: params.backendNodeId});
+      }
     }
   }
   async detach(tabId, debuggerDetached = false) {
@@ -336,6 +389,7 @@ export class Controller {
         }
         try { result = await this.operate(request, lease, live); }
         finally {
+          if (request.operation === 'upload') delete lease.stagedUpload;
           if (overlay) {
             overlay.active = false;
             if (p.action !== 'dialog') void this.refreshOverlay(lease);
@@ -464,8 +518,184 @@ export class Controller {
   async evaluate(lease, live, contextId, fn, args) {
     const result = await this.command(lease, live, 'Runtime.evaluate', {
       contextId, expression: `(${fn.toString()})(${JSON.stringify(args)})`, returnByValue: true, awaitPromise: false, timeout: 3000});
-    if (result.exceptionDetails) throw fail('page_operation_failed', result.exceptionDetails.exception?.description?.slice(0, 500) || result.exceptionDetails.text);
+    if (result.exceptionDetails) throw pageError(result.exceptionDetails);
     return result.result?.value;
+  }
+  async callFunctionOn(lease, live, objectId, fn, args) {
+    const result = await this.command(lease, live, 'Runtime.callFunctionOn', {
+      objectId, functionDeclaration: fn.toString(), arguments: [{value: args}], returnByValue: true, awaitPromise: false});
+    if (result.exceptionDetails) throw pageError(result.exceptionDetails);
+    return result.result?.value;
+  }
+  stageChunk(message, live = this.liveToken(message)) {
+    if (!this.authenticated(message)) throw fail('unauthorized');
+    if (this.quarantined) throw fail('previous_operation_still_pending');
+    if (!identifier(message.id) || !identifier(message.chatId) || !identifier(message.leaseId) || !identifier(message.uploadId)) {
+      throw fail('invalid_request');
+    }
+    const lease = this.leases.get(message.leaseId);
+    if (!lease || lease.chatId !== message.chatId) throw fail('lease_required');
+    this.assertLive(live, lease);
+    const {uploadId, fileIndex, totalFiles, chunkIndex, totalChunks, name, mimeType, base64} = message;
+    if (!Number.isInteger(totalFiles) || totalFiles < 1 || totalFiles > MAX_UPLOAD_FILES ||
+        !Number.isInteger(fileIndex) || fileIndex < 0 || fileIndex >= totalFiles ||
+        !Number.isInteger(totalChunks) || totalChunks < 1 || totalChunks > MAX_UPLOAD_CHUNKS_PER_FILE ||
+        !Number.isInteger(chunkIndex) || chunkIndex < 0 || chunkIndex >= totalChunks ||
+        !validFileName(name) || typeof mimeType !== 'string' || mimeType.length > 150 || !validBase64(base64)) {
+      throw fail('invalid_file');
+    }
+    const bytes = base64Bytes(base64);
+    let staged = lease.stagedUpload;
+    if (!staged || staged.uploadId !== uploadId) {
+      staged = lease.stagedUpload = {uploadId, totalFiles, files: Array.from({length: totalFiles}, () => null), totalBytes: 0};
+    }
+    if (staged.totalFiles !== totalFiles) throw fail('invalid_file');
+    if (staged.totalBytes + bytes > MAX_STAGED_UPLOAD_BYTES) {
+      delete lease.stagedUpload;
+      throw fail('upload_too_large');
+    }
+    let entry = staged.files[fileIndex];
+    if (!entry) {
+      if (chunkIndex !== 0) throw fail('invalid_file');
+      entry = staged.files[fileIndex] = {name, mimeType, totalChunks, chunks: []};
+    } else if (entry.name !== name || entry.mimeType !== mimeType || entry.totalChunks !== totalChunks || entry.chunks.length !== chunkIndex) {
+      throw fail('invalid_file');
+    }
+    entry.chunks.push(base64);
+    staged.totalBytes += bytes;
+    return {staged: true};
+  }
+  takeUploadPayload(lease, p) {
+    if (p.files !== undefined) {
+      validateFiles(p.files);
+      return {inline: true, files: p.files, fileCount: p.files.length};
+    }
+    const staged = lease.stagedUpload;
+    delete lease.stagedUpload;
+    if (!staged || staged.uploadId !== p.uploadId || staged.files.length !== staged.totalFiles ||
+        staged.files.some(entry => !entry || entry.chunks.length !== entry.totalChunks)) {
+      throw fail('upload_stage_missing');
+    }
+    return {inline: false, files: staged.files, fileCount: staged.files.length};
+  }
+  async prepareUploadArg(lease, live, contextId, payload) {
+    if (payload.inline) return {files: payload.files};
+    const stageId = crypto.randomUUID();
+    try {
+      for (let fileIndex = 0; fileIndex < payload.files.length; fileIndex++) {
+        const entry = payload.files[fileIndex];
+        for (const base64 of entry.chunks) {
+          await this.evaluate(lease, live, contextId, stageUploadChunk, {
+            stageId, fileIndex, name: entry.name, mimeType: entry.mimeType, base64
+          });
+        }
+      }
+      return {stageId};
+    } catch (error) {
+      await this.clearUploadStage(lease, contextId, stageId);
+      throw error;
+    }
+  }
+  async clearUploadStage(lease, contextId, stageId) {
+    if (!this.attached.has(lease.tabId)) return;
+    try {
+      await this.chrome.debugger.sendCommand({tabId: lease.tabId}, 'Runtime.evaluate', {
+        contextId, expression: `(${stageUploadChunk.toString()})(${JSON.stringify({stageId, clear: true})})`, timeout: 500
+      });
+    } catch { /* Detached or navigated context already cleared the staging map. */ }
+  }
+  async uploadFiles(lease, live, world, tab, p) {
+    const payload = this.takeUploadPayload(lease, p);
+    const byPoint = p.x !== undefined;
+    if (!byPoint) {
+      const direct = await this.evaluate(lease, live, world.contextId, resolveFileInput, {
+        ref: p.ref, documentToken: p.documentToken
+      });
+      if (direct.direct) {
+        if (!direct.multiple && payload.fileCount !== 1) throw fail('single_file_required');
+        const arg = await this.prepareUploadArg(lease, live, world.contextId, payload);
+        try {
+          const uploaded = await this.evaluate(lease, live, world.contextId, installUpload, {
+            ref: direct.ref, documentToken: p.documentToken, ...arg
+          });
+          return {...uploaded, method: 'direct', observationRequired: true};
+        } finally {
+          if (arg.stageId) await this.clearUploadStage(lease, world.contextId, arg.stageId);
+        }
+      }
+    }
+    // No direct file field behind the target (a button that opens a hidden or detached input, or x,y):
+    // intercept Chrome's file chooser, click the target, and attach the approved bytes to the opened input.
+    let point;
+    if (byPoint) {
+      point = await this.mapPoint(lease, live, world, p);
+      await this.classifyPoint(lease, live, world, point, {allowFileInput: true});
+    } else {
+      const offset = world.frame.main ? {x: 0, y: 0} : await this.frameOffset(lease, live, world.frame);
+      const found = await this.evaluate(lease, live, world.contextId, resolveElement, {
+        ref: p.ref, documentToken: p.documentToken
+      });
+      point = {x: found.x + offset.x, y: found.y + offset.y};
+    }
+    await this.assertInViewport(lease, live, point);
+    if (!tab.active) {
+      await this.chrome.tabs.update(lease.tabId, {active: true});
+      this.assertLive(live, lease);
+    }
+    let resolveChooser;
+    const chooserPromise = new Promise(resolve => { resolveChooser = resolve; });
+    this.fileChooserWaiters.set(lease.tabId, resolveChooser);
+    await this.command(lease, live, 'Page.setInterceptFileChooserDialog', {enabled: true});
+    let chooser = null;
+    let dialogOpened = false;
+    try {
+      for (const event of mouseEvents(point, 'left', 1)) {
+        if (await this.inputCommand(lease, live, 'Input.dispatchMouseEvent', event)) {
+          dialogOpened = true;
+          break;
+        }
+        if (event.type === 'mouseMoved') this.markPointer(lease, world.frame, event, p.documentToken);
+      }
+      if (!dialogOpened) {
+        let timer;
+        chooser = await Promise.race([
+          chooserPromise,
+          new Promise(resolve => { timer = setTimeout(() => resolve(null), this.fileChooserTimeoutMs); })
+        ]);
+        clearTimeout(timer);
+      }
+    } finally {
+      if (this.fileChooserWaiters.get(lease.tabId) === resolveChooser) this.fileChooserWaiters.delete(lease.tabId);
+      if (this.attached.has(lease.tabId)) {
+        try { await this.chrome.debugger.sendCommand({tabId: lease.tabId}, 'Page.setInterceptFileChooserDialog', {enabled: false}); }
+        catch { /* Detached or closed tab already cleared interception. */ }
+      }
+    }
+    if (dialogOpened) return {dialogPending: true, observationRequired: true};
+    this.assertLive(live, lease);
+    if (!chooser) {
+      throw fail('no_file_chooser_opened', 'no_file_chooser_opened: the click was sent, but no file chooser opened; nothing was uploaded. Read the page again and target the upload button or file field.');
+    }
+    if (!Number.isInteger(chooser.backendNodeId)) {
+      throw fail('file_chooser_unsupported', 'file_chooser_unsupported: the page opened a file picker without a file input element; manual upload is required.');
+    }
+    if (chooser.mode === 'selectSingle' && payload.fileCount !== 1) throw fail('single_file_required');
+    const targetWorld = chooser.frameId && chooser.frameId !== world.frame.frameId
+      ? await this.world(lease, live, chooser.frameId) : world;
+    await this.command(lease, live, 'DOM.enable');
+    const resolved = await this.command(lease, live, 'DOM.resolveNode', {
+      backendNodeId: chooser.backendNodeId, executionContextId: targetWorld.contextId
+    });
+    const objectId = resolved?.object?.objectId;
+    if (!objectId) throw fail('file_input_unavailable');
+    const arg = await this.prepareUploadArg(lease, live, targetWorld.contextId, payload);
+    try {
+      const uploaded = await this.callFunctionOn(lease, live, objectId, installUploadNode, arg);
+      return {...uploaded, method: 'chooser', observationRequired: true};
+    } finally {
+      if (arg.stageId) await this.clearUploadStage(lease, targetWorld.contextId, arg.stageId);
+      try { await this.chrome.debugger.sendCommand({tabId: lease.tabId}, 'Runtime.releaseObject', {objectId}); } catch {}
+    }
   }
   async refreshOverlay(lease, attachForNewLease = false) {
     const overlay = lease.overlay;
@@ -525,6 +755,7 @@ export class Controller {
   async operate(request, lease, live) {
     const p = request.params;
     if (request.operation === 'input') validateInput(p);
+    if (request.operation === 'upload') validateUpload(p);
     if (['read', 'screenshot'].includes(request.operation) && p.waitSeconds !== undefined &&
         !(Number.isFinite(p.waitSeconds) && p.waitSeconds >= 0.1 && p.waitSeconds <= 10)) throw fail('invalid_wait_seconds');
     const tab = await this.chrome.tabs.get(lease.tabId);
@@ -559,8 +790,7 @@ export class Controller {
     if (current.documentToken !== p.documentToken) throw fail('stale_document');
     if (p.expectedURL !== tab.url) throw fail('stale_navigation');
     if (request.operation === 'upload') {
-      validateFiles(p.files);
-      return this.evaluate(lease, live, world.contextId, installUpload, {ref: p.ref, documentToken: p.documentToken, files: p.files});
+      return this.uploadFiles(lease, live, world, tab, p);
     }
     if (request.operation !== 'input') throw fail('unsupported_operation');
     const byPoint = p.x !== undefined;
@@ -710,8 +940,8 @@ export class Controller {
     if (!Array.isArray(quad) || quad.length < 8 || !quad.every(Number.isFinite)) throw fail('frame_position_unknown');
     return {x: quad[0], y: quad[1], width: quad[2] - quad[0], height: quad[5] - quad[1]};
   }
-  // Risk of the element under a top-viewport point: sensitive fields and file inputs are refused.
-  async classifyPoint(lease, live, world, point) {
+  // Risk of the element under a top-viewport point: sensitive fields and (for click) file inputs are refused.
+  async classifyPoint(lease, live, world, point, {allowFileInput = false} = {}) {
     let found = await this.evaluate(lease, live, world.contextId, inspectPoint, point);
     if (found.crossFrame) {
       found = null;
@@ -736,7 +966,7 @@ export class Controller {
       if (!found) return {classified: false};
     }
     if (found.sensitive) throw fail('sensitive_input');
-    if (found.file) throw fail('file_input_use_upload', 'file_input_use_upload: a click would open the native file picker; use upload with the field ref');
+    if (found.file && !allowFileInput) throw fail('file_input_use_upload', 'file_input_use_upload: a click would open the native file picker; use upload with the field ref');
     return {};
   }
   // The focused element must be a verifiable, non-sensitive target before text or printable keys go to it.
@@ -850,14 +1080,28 @@ export function jpegSize(base64) {
   return null;
 }
 
+export function validateUpload(p) {
+  const ref = p.ref !== undefined;
+  const point = p.x !== undefined || p.y !== undefined;
+  if (ref && !/^ref_\d{1,9}$/.test(p.ref)) throw fail('invalid_ref');
+  if (point && !(Number.isFinite(p.x) && Number.isFinite(p.y))) throw fail('invalid_coordinates');
+  if (ref && point) throw fail('use_either_ref_or_coordinates');
+  if (!ref && !point) throw fail('ref_or_coordinates_required');
+  if (point && p.frameId !== undefined) throw fail('coordinates_are_tab_pixels', 'coordinates_are_tab_pixels: omit frameId with x,y');
+  const hasFiles = p.files !== undefined;
+  const hasUploadId = p.uploadId !== undefined;
+  if (hasFiles === hasUploadId) throw fail('invalid_files');
+  if (hasFiles) validateFiles(p.files);
+  else if (!identifier(p.uploadId)) throw fail('invalid_files');
+}
+
 export function validateFiles(files) {
-  if (!Array.isArray(files) || files.length < 1 || files.length > 10) throw fail('invalid_files');
+  if (!Array.isArray(files) || files.length < 1 || files.length > MAX_UPLOAD_FILES) throw fail('invalid_files');
   let bytes = 0;
   for (const file of files) {
-    if (!file || typeof file.name !== 'string' || !file.name.length || file.name.length > 255 || /[\/\\\x00]/.test(file.name) ||
-        typeof file.mimeType !== 'string' || file.mimeType.length > 150 || typeof file.base64 !== 'string' ||
-        file.base64.length > 700000 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(file.base64)) throw fail('invalid_file');
-    bytes += file.base64.length / 4 * 3 - (file.base64.endsWith('==') ? 2 : file.base64.endsWith('=') ? 1 : 0);
+    if (!file || !validFileName(file.name) || typeof file.mimeType !== 'string' || file.mimeType.length > 150 ||
+        !validBase64(file.base64)) throw fail('invalid_file');
+    bytes += base64Bytes(file.base64);
   }
-  if (bytes > 512 * 1024) throw fail('upload_too_large');
+  if (bytes > MAX_INLINE_UPLOAD_BYTES) throw fail('upload_too_large');
 }

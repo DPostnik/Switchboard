@@ -225,6 +225,9 @@ struct UserChromeSetupView: View {
         guard let resources = Bundle.main.resourceURL else { return }
         currentComponents = [
             ("UserChromeRuntime/server.py", "runtime/server.py"),
+            ("UserChromeExtension/manifest.json", "extension/manifest.json"),
+            ("UserChromeExtension/controller.js", "extension/controller.js"),
+            ("UserChromeExtension/page.js", "extension/page.js"),
             ("UserChromeExtension/popup.js", "extension/popup.js")
         ].allSatisfy { source, target in
             let bundled = try? Data(contentsOf: resources.appendingPathComponent(source))
