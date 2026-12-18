@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Unified the macOS handoff parent/child bars into a single top-pinned `HandoffNavigationBar` rendered above `localHistoryNotice` with identical prefix label, padding, and capsule chip geometry so jumping back and forth between a parent chat and its launched handoff keeps the click target in the exact same spot.
+
 - Expanded `/cross-review` to support Antigravity (`gemini-4-neon`, automatically raising `low`/`medium` effort to `high` while keeping `high`/`xhigh`) as an author with Claude Fable 5.2 High as default reviewer, enabled bundled `cross-review` in Antigravity `/` skill suggestions, added `--author`/`--executor` and `--reviewer` (plus effort) command arguments and conversational `reviewer`/`effort` overrides in `review_plan` across connected Claude and Codex reviewers, and honored explicit reviewer effort in `ClaudeIntegration`.
 
 - Fixed horizontal alignment drift between the search field, project filter chips, and chat cards in the macOS Chat Archive (`ArchiveView`) by moving the pinned search/chips header and chat rows into the same `ScrollView` + `LazyVStack`.

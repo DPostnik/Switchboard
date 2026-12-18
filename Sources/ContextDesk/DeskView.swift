@@ -1213,13 +1213,12 @@ struct ChatView: View {
                     }
                 }.padding()
             }
+            if let chat = model.selectedChat {
+                HandoffNavigationBar(model: model, chat: chat)
+            }
             if let notice = model.localHistoryNotice {
                 Text(notice).font(.ui(.caption)).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, .ui(24)).padding(.vertical, .ui(8))
-            }
-            if let chat = model.selectedChat {
-                HandoffParentBar(model: model, chat: chat)
-                HandoffChildrenBar(model: model, parentChatID: chat.id)
             }
             if let origin = model.selectedChat?.handoffOrigin {
                 HStack {
