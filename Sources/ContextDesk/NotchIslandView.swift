@@ -100,6 +100,8 @@ private struct NotchStatusIndicator: View {
             case .waiting: NotchLoopMark(kind: reduceMotion ? .dot : .pulse).id(reduceMotion)
             case .finished:
                 Image(systemName: "checkmark.circle.fill").font(.system(size: 13, weight: .bold)).foregroundStyle(.green)
+            case .background:
+                Image(systemName: "terminal.fill").font(.system(size: 11, weight: .semibold)).foregroundStyle(.teal)
             case .idle:
                 Circle().fill(.white.opacity(0.35)).frame(width: 6, height: 6)
             }
@@ -171,7 +173,7 @@ private struct NotchCountLabel: View {
     let summary: NotchSummary
     var body: some View {
         switch summary {
-        case .working(let count), .waiting(let count), .finished(let count):
+        case .working(let count), .waiting(let count), .finished(let count), .background(let count):
             Text("\(count)").font(.system(size: 12, weight: .bold, design: .rounded)).monospacedDigit()
                 .foregroundStyle(color).contentTransition(.numericText())
         case .idle: EmptyView()
@@ -181,6 +183,7 @@ private struct NotchCountLabel: View {
         switch summary {
         case .waiting: .orange
         case .finished: .green
+        case .background: .teal
         default: .white.opacity(0.85)
         }
     }
@@ -286,12 +289,13 @@ private struct NotchChatRow: View {
         case .waiting: .waiting(1)
         case .working: .working(1)
         case .finished: .finished(1)
+        case .background: .background(1)
         }
     }
 
     @ViewBuilder private var subtitle: some View {
-        // Only a working row with a start time shows a duration; the others need no clock.
-        if chat.phase == .working, chat.since != nil {
+        // Working and background rows with a start time show a duration; the others need no clock.
+        if (chat.phase == .working || chat.phase == .background), chat.since != nil {
             TimelineView(.periodic(from: .now, by: 1)) { context in subtitleLine(now: context.date) }
         } else {
             subtitleLine(now: .now)
@@ -309,6 +313,9 @@ private struct NotchChatRow: View {
         case .finished: parts.append(L10n.text("готово", "done"))
         case .working:
             parts.append(chat.activity ?? L10n.text("работает", "working"))
+            if let since = chat.since { parts.append(NotchPolicy.duration(since: since, now: now)) }
+        case .background:
+            parts.append(chat.activity ?? L10n.text("фоновая задача", "background task"))
             if let since = chat.since { parts.append(NotchPolicy.duration(since: since, now: now)) }
         }
         return parts.joined(separator: " · ")

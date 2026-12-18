@@ -27,7 +27,7 @@ struct CommandPaletteHost: View {
 }
 
 private struct PaletteEntry: Identifiable {
-    enum Status { case running, needsYou, unread }
+    enum Status { case running, background, needsYou, unread }
     let id: String
     let icon: String
     let title: String
@@ -160,6 +160,7 @@ private struct CommandPalette: View {
         let (title, color): (String, Color) = switch status {
         case .needsYou: (L10n.text("Ждёт тебя", "Needs you"), DeskPalette.attention)
         case .running: (L10n.text("Работает", "Running"), DeskPalette.muted)
+        case .background: (L10n.text("Фоновая задача", "Background task"), DeskPalette.browser)
         case .unread: (L10n.text("Непрочитано", "Unread"), DeskPalette.unread)
         }
         HStack(spacing: .ui(4)) {
@@ -222,8 +223,9 @@ private struct CommandPalette: View {
         let status: PaletteEntry.Status? =
             model.pending.contains { $0.threadID == chat.id } || model.restartWaitingChatIDs.contains(chat.id)
                 || model.settingsProposalsByChat[chat.id] != nil || model.handoffProposalsByChat[chat.id] != nil ? .needsYou
-            : model.isBusy(threadID: chat.id) ? .running
-            : chat.hasUnreadResponse ? .unread : nil
+            : model.isBusy(threadID: chat.id) || model.activity.hasRunningSubagents(for: chat.id) ? .running
+            : chat.hasUnreadResponse ? .unread
+            : model.activity.hasBackgroundTaskActivity(for: chat.id) ? .background : nil
         return PaletteEntry(id: "chat:\(chat.id)", icon: chat.isPinned ? "pin" : "bubble.left", title: chat.title,
                             subtitle: project?.name ?? "", status: status) {
             Task {

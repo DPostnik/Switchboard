@@ -24,7 +24,7 @@ struct DeskBuddy: NSViewRepresentable {
 
     init(summary: NotchSummary, size: CGFloat, celebratedAt: Date?, look: NotchLook, paused: Bool) {
         mood = switch summary {
-        case .idle: .idle
+        case .idle, .background: .idle
         case .working: .working
         case .waiting: .waiting
         case .finished: .happy

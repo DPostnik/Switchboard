@@ -428,10 +428,13 @@ struct DeskView: View {
         let project = entry.project
         let isExpanded = entry.expanded
         let sidebarAnimation = DeskMotion.standard(list.reduceMotion)
-        let runningChats = entry.activeChatTitles(activity: model.activity)
+        let runningChats = entry.runningAgentChatTitles(activity: model.activity)
+        let backgroundTaskChats = entry.backgroundTaskChatTitles(activity: model.activity)
         let activityDetails = runningChats.isEmpty ? nil :
             L10n.text("Чаты в работе", "Running chats") + "\n" + runningChats.joined(separator: "\n")
-        let details = [activityDetails, entry.missing ? ProjectMenu.folderMissingHelp : nil, model.projectHeaderDetails(project.path)]
+        let backgroundDetails = backgroundTaskChats.isEmpty ? nil :
+            L10n.text("Фоновые задачи", "Background tasks") + "\n" + backgroundTaskChats.joined(separator: "\n")
+        let details = [activityDetails, backgroundDetails, entry.missing ? ProjectMenu.folderMissingHelp : nil, model.projectHeaderDetails(project.path)]
             .compactMap { $0 }
         let projectRowID = "project:\(project.id)"
         let projectMenuOpen = list.menuRowID == projectRowID
@@ -493,6 +496,10 @@ struct DeskView: View {
                         Circle().fill(DeskPalette.unread).frame(width: .ui(7), height: .ui(7))
                             .help(L10n.text("Есть непрочитанные ответы", "Unread responses"))
                             .accessibilityLabel(L10n.text("Есть непрочитанные ответы", "Unread responses"))
+                    }
+                    if !backgroundTaskChats.isEmpty {
+                        Image(systemName: "terminal.fill").font(.ui(.caption)).foregroundStyle(DeskPalette.browser)
+                            .accessibilityHidden(true)
                     }
                     if !runningChats.isEmpty {
                         ProgressView().uiSmallSpinner().accessibilityHidden(true)
@@ -814,12 +821,21 @@ struct DeskView: View {
                         .help(L10n.text("Непрочитанный ответ", "Unread response"))
                         .accessibilityLabel(L10n.text("Непрочитанный ответ", "Unread response"))
                 }
-                if row.busy { ProgressView().uiSmallSpinner() }
                 // Read from the Observation store here: a changed count renders the list without a model publication.
-                else if let summary = model.activity.runningBackgroundSummary(for: chat.id) {
+                let backgroundTaskSummary = model.activity.runningBackgroundTasksSummary(for: chat.id)
+                let subagentSummary = row.busy ? nil : model.activity.runningSubagentsSummary(for: chat.id)
+                let agentActive = row.busy || subagentSummary != nil
+                if let backgroundTaskSummary {
+                    let tooltip = agentActive ? backgroundTaskSummary
+                        : backgroundTaskSummary + " · " + L10n.text("Чат готов к новым сообщениям", "Chat is ready for new messages")
+                    Image(systemName: "terminal.fill").font(.ui(.caption)).foregroundStyle(DeskPalette.browser)
+                        .help(tooltip).accessibilityLabel(tooltip)
+                }
+                if row.busy { ProgressView().uiSmallSpinner() }
+                else if let subagentSummary {
                     ProgressView().uiSmallSpinner()
-                        .help(summary).accessibilityLabel(summary)
-                } else if let notice = model.activity.backgroundWaits[chat.id].map(DeskModel.backgroundWaitText) {
+                        .help(subagentSummary).accessibilityLabel(subagentSummary)
+                } else if backgroundTaskSummary == nil, let notice = model.activity.backgroundWaits[chat.id].map(DeskModel.backgroundWaitText) {
                     Image(systemName: "hourglass").font(.ui(.caption)).foregroundStyle(.secondary)
                         .help(notice).accessibilityLabel(notice)
                 }

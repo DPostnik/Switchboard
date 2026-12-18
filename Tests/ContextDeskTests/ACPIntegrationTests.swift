@@ -1811,6 +1811,7 @@ func geminiLiveHandshakeWithoutSignIn() async throws {
     let helper = ExternalSandboxHelper(executable: fakeNono, version: "0.83.0-test")
     let (adapter, events, reader, descriptor) = try await fixture.start(resources: resources, boundaryHelper: { .success(helper) })
     defer { reader.cancel() }
+    #expect(descriptor.capabilities.contains(.taskCancellation))
 
     let project = Project(path: fixture.project.path)
     let developer = AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: project)
@@ -1852,6 +1853,8 @@ func geminiLiveHandshakeWithoutSignIn() async throws {
     #expect(boundaryAppend == ACPIntegration.systemPromptAppend(boundary: true))
     let boundaryPromptBlocks = try #require(fixture.received().last { $0["method"].string == "session/prompt" })["params"]["prompt"].array.compactMap { $0["text"].string }
     #expect(boundaryPromptBlocks == ["again", ACPIntegration.resumedInstructionsBlock(ACPIntegration.systemPromptAppend(boundary: true))])
+    // Stopping background tasks on an idle boundary worker tears down the worker cleanly so the next turn resumes.
+    try await adapter.stopTasks("bg-task-1", session: session, context: descriptor.context).value()
 
     // Pre-existing session record (missing `systemPromptDigest`, created before this update) delivers instructions once on resume.
     var legacy = try ACPSessionStore(home: fixture.home).load(session.nativeID)

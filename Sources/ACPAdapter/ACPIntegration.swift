@@ -204,6 +204,7 @@ public actor ACPIntegration: AgentIntegration {
         guard transport != nil, home != nil, let engine else { return .unavailable }
         var capabilities: Set<AgentCapability> = [.interactiveSessions, .scheduledExecution, .history, .archive, .streaming, .approvals,
                                                   .interruption, .usage]
+        if profile.supportsExternalBoundary && boundaryHelper != nil { capabilities.insert(.taskCancellation) }
         if browserResources != nil { capabilities.insert(.browserProfiles) }
         if profile.limits != nil { capabilities.insert(.accountLimits) }
         if signInMethod() != nil || self.capabilities.auth.logout != nil { capabilities.insert(.authenticationManagement) }
@@ -1455,6 +1456,30 @@ public actor ACPIntegration: AgentIntegration {
             await self?.cancelExpired(id, turn: turnID, transport: active)
         }
         return .success(.requested)
+    }
+
+    public func stopTasks(_ task: String?, session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> {
+        guard context == self.context else { return .rejected(.staleContext) }
+        guard session.connection == profile.connection else { return .rejected(.unknownRequest) }
+        guard transport != nil else { return .unavailable }
+        let id = session.nativeID
+        guard turns[id] == nil && !busy.contains(id) else {
+            return .failed(.init(delivery: .notSent, diagnostic: L10n.text(
+                "Сначала останови текущий ход агента.",
+                "Stop the agent's current turn first.")))
+        }
+        if workers[id] != nil {
+            await stopWorker(id)
+            return .success(())
+        }
+        let hasRunning = transcriptReaders[id]?.reader.backgroundTasks.contains(where: { $0.status == .running }) == true
+            || transcriptReaders[id]?.reader.subagents.contains(where: { $0.status == .running }) == true
+        guard !hasRunning else {
+            return .failed(.init(delivery: .notSent, diagnostic: L10n.text(
+                "Остановка фоновых задач для \(profile.productName) доступна только в изолированном режиме чата.",
+                "Stopping background tasks in \(profile.productName) is only available for isolated chat workers.")))
+        }
+        return .success(())
     }
 
     /// The agent did not end a cancelled turn in time: its state is ambiguous, so its process is stopped.

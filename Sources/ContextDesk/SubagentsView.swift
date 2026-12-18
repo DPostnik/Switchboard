@@ -19,13 +19,16 @@ struct SubagentsBar: View {
         let waiting = Self.waiting(tasks)
         if !agents.isEmpty || !tasks.isEmpty {
             let summary = Self.summary(agents, stalled: stalled, tasks: tasks)
-            let hasRunning = agents.contains { $0.status == .running } || tasks.contains { $0.status == .running }
+            let hasRunningAgents = agents.contains { $0.status == .running }
+            let hasRunningTasks = tasks.contains { $0.status == .running }
+            let hasRunning = hasRunningAgents || hasRunningTasks
             let hasStalled = agents.contains { $0.status == .running && stalled.contains($0.id) }
             let hasFailed = agents.contains { $0.status == .failed } || tasks.contains { $0.status == .failed }
+            let chatReady = !model.isBusy(threadID: chatID) && !hasRunningAgents && hasRunningTasks
             HStack(spacing: .ui(8)) {
                 Button { open(selecting: nil) } label: {
                     HStack(spacing: .ui(6)) {
-                        leadingIcon(agentsEmpty: agents.isEmpty, running: hasRunning, stalled: hasStalled, failed: hasFailed)
+                        leadingIcon(agentsEmpty: agents.isEmpty, runningAgents: hasRunningAgents, runningTasks: hasRunningTasks, stalled: hasStalled, failed: hasFailed)
                         Text(summary)
                             .foregroundStyle(hasRunning ? DeskPalette.inkSoft : .secondary)
                             .lineLimit(1).truncationMode(.tail)
@@ -33,6 +36,18 @@ struct SubagentsBar: View {
                 }
                 .buttonStyle(PointerButtonStyle(base: .plain))
                 .layoutPriority(1)
+                if chatReady {
+                    HStack(spacing: 4) {
+                        Circle().fill(DeskPalette.positive).frame(width: 6, height: 6)
+                        Text(L10n.text("Чат готов", "Chat ready"))
+                            .font(.ui(.caption).weight(.medium)).foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 7).padding(.vertical, 2.5)
+                    .background(DeskPalette.subtle, in: Capsule())
+                    .fixedSize()
+                    .help(L10n.text("В фоне работает задача, агент свободен — можно писать новые сообщения.",
+                                    "A background task is running while the agent is idle — you can send new messages."))
+                }
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: .ui(6)) {
                         ForEach(agents.prefix(4)) { agent in
@@ -42,7 +57,7 @@ struct SubagentsBar: View {
                         }
                         ForEach(tasks.prefix(max(0, 4 - agents.count))) { task in
                             Button { open(selecting: task.id) } label: {
-                                chip(task.title) { SubagentStatusIcon(status: task.status) }
+                                chip(task.title) { SubagentStatusIcon(status: task.status, isBackgroundTask: true) }
                             }.buttonStyle(PointerButtonStyle(base: .plain))
                         }
                         if agents.count + tasks.count > 4 {
@@ -80,11 +95,13 @@ struct SubagentsBar: View {
     }
 
     @ViewBuilder
-    private func leadingIcon(agentsEmpty: Bool, running: Bool, stalled: Bool, failed: Bool) -> some View {
+    private func leadingIcon(agentsEmpty: Bool, runningAgents: Bool, runningTasks: Bool, stalled: Bool, failed: Bool) -> some View {
         if stalled {
             Image(systemName: "exclamationmark.circle").foregroundStyle(DeskPalette.attention)
-        } else if running {
+        } else if runningAgents {
             ProgressView().controlSize(.mini).frame(width: 12, height: 12)
+        } else if runningTasks {
+            Image(systemName: "terminal.fill").font(.system(size: 11, weight: .semibold)).foregroundStyle(DeskPalette.browser)
         } else {
             Image(systemName: agentsEmpty ? "terminal" : "person.2")
                 .foregroundStyle(failed ? DeskPalette.problem : .secondary)
@@ -158,10 +175,14 @@ struct SubagentStatusIcon: View {
     var stalled = false
     /// An ended sub-agent that waits for its own background commands.
     var waiting = false
+    /// A background command/server rather than an active agent turn.
+    var isBackgroundTask = false
     var body: some View {
         switch status {
         case _ where waiting && status != .running: Image(systemName: "hourglass").foregroundStyle(.secondary)
         case .running where stalled: Image(systemName: "exclamationmark.circle").foregroundStyle(DeskPalette.attention)
+        case .running where isBackgroundTask:
+            Image(systemName: "terminal.fill").font(.system(size: 10, weight: .semibold)).foregroundStyle(DeskPalette.browser)
         case .running: ProgressView().controlSize(.mini).frame(width: 12, height: 12)
         case .completed: Image(systemName: "checkmark.circle.fill").foregroundStyle(DeskPalette.positive)
         case .failed: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(DeskPalette.problem)
@@ -332,7 +353,7 @@ private struct BackgroundTaskRow: View {
     let task: AgentBackgroundTask
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
-            SubagentStatusIcon(status: task.status).padding(.top, 2)
+            SubagentStatusIcon(status: task.status, isBackgroundTask: true).padding(.top, 2)
             VStack(alignment: .leading, spacing: 3) {
                 Text(task.title).font(.ui(.callout).weight(.medium)).lineLimit(2)
                 if let command = task.command, command != task.title {
@@ -361,10 +382,10 @@ private struct BackgroundTaskDetail: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                SubagentStatusIcon(status: task.status)
+                SubagentStatusIcon(status: task.status, isBackgroundTask: true)
                 Text(task.title).font(.ui(.headline)).lineLimit(2).textSelection(.enabled)
                 Spacer(minLength: 0)
-                SubagentStatusPill(status: task.status, stalled: false, waiting: false)
+                SubagentStatusPill(status: task.status, stalled: false, waiting: false, isBackgroundTask: true)
                 if task.status == .running && model.canStopBackgroundTasks(chatID) {
                     let stopping = model.stoppingTasks.contains(DeskModel.stopKey(threadID: chatID, task: task.id))
                     SubagentStopButton(
@@ -464,10 +485,11 @@ private struct SubagentStatusPill: View {
     let status: AgentSubagent.Status
     let stalled: Bool
     let waiting: Bool
+    var isBackgroundTask = false
 
     var body: some View {
         HStack(spacing: 5) {
-            SubagentStatusIcon(status: status, stalled: stalled, waiting: waiting)
+            SubagentStatusIcon(status: status, stalled: stalled, waiting: waiting, isBackgroundTask: isBackgroundTask)
             Text(stalled && status == .running ? L10n.text("Нет ответа", "Not responding") : SubagentStatusIcon.title(status, waiting: waiting))
                 .font(.ui(.caption).weight(.medium))
         }
@@ -480,7 +502,7 @@ private struct SubagentStatusPill: View {
         if stalled && status == .running { return DeskPalette.attentionInk }
         if waiting && status != .running { return .secondary }
         return switch status {
-        case .running: DeskPalette.accentDeep
+        case .running: isBackgroundTask ? DeskPalette.browser : DeskPalette.accentDeep
         case .completed: DeskPalette.positive
         case .failed: DeskPalette.problemInk
         case .stopped: .secondary
@@ -491,7 +513,7 @@ private struct SubagentStatusPill: View {
         if stalled && status == .running { return DeskPalette.attentionWash }
         if waiting && status != .running { return DeskPalette.subtle }
         return switch status {
-        case .running: DeskPalette.accentWash
+        case .running: isBackgroundTask ? DeskPalette.subtle : DeskPalette.accentWash
         case .completed: DeskPalette.diffAddWash
         case .failed: DeskPalette.problemWash
         case .stopped: DeskPalette.subtle

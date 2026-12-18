@@ -13,21 +13,24 @@ import Testing
 
 @Test func notchChatsLeadWithTheOneThatNeedsTheUser() {
     let now = Date()
-    #expect(NotchChat.phase(running: true, waiting: true, unread: true) == .waiting)
-    #expect(NotchChat.phase(running: true, waiting: false, unread: true) == .working)
-    #expect(NotchChat.phase(running: false, waiting: false, unread: true) == .finished)
+    #expect(NotchChat.phase(running: true, waiting: true, unread: true, background: true) == .waiting)
+    #expect(NotchChat.phase(running: true, waiting: false, unread: true, background: true) == .working)
+    #expect(NotchChat.phase(running: false, waiting: false, unread: true, background: true) == .finished)
+    #expect(NotchChat.phase(running: false, waiting: false, unread: false, background: true) == .background)
     #expect(NotchChat.phase(running: false, waiting: false, unread: false) == nil)
     let chats = [
+        NotchChat(id: "bg", title: "", project: "", phase: .background, updated: now),
         NotchChat(id: "done", title: "", project: "", phase: .finished, updated: now),
         NotchChat(id: "old-work", title: "", project: "", phase: .working, updated: now.addingTimeInterval(-60)),
         NotchChat(id: "work", title: "", project: "", phase: .working, updated: now),
         NotchChat(id: "wait", title: "", project: "", phase: .waiting, updated: now.addingTimeInterval(-600))
     ]
-    #expect(NotchChat.ordered(chats).map(\.id) == ["wait", "work", "old-work", "done"])
+    #expect(NotchChat.ordered(chats).map(\.id) == ["wait", "work", "old-work", "done", "bg"])
     #expect(NotchChat.ordered(chats, limit: 2).map(\.id) == ["wait", "work"])
     #expect(NotchSummary(chats) == .waiting(1))
-    #expect(NotchSummary(Array(chats.prefix(3))) == .working(2))
-    #expect(NotchSummary(Array(chats.prefix(1))) == .finished(1))
+    #expect(NotchSummary(Array(chats.prefix(4))) == .working(2))
+    #expect(NotchSummary(Array(chats.prefix(2))) == .finished(1))
+    #expect(NotchSummary(Array(chats.prefix(1))) == .background(1))
     #expect(NotchSummary([]) == .idle)
 }
 
@@ -47,6 +50,7 @@ import Testing
     #expect(NotchPolicy.restingMode(summary: .idle, preferences: hide) == .hidden)
     #expect(NotchPolicy.restingMode(summary: .idle, preferences: keep) == .compact)
     #expect(NotchPolicy.restingMode(summary: .working(1), preferences: hide) == .compact)
+    #expect(NotchPolicy.restingMode(summary: .background(1), preferences: hide) == .compact)
     #expect(NotchPolicy.mode(resting: .hidden, hovering: true, pinnedOpen: false, peeking: true) == .expanded)
     #expect(NotchPolicy.mode(resting: .compact, hovering: false, pinnedOpen: true, peeking: false) == .expanded)
     #expect(NotchPolicy.mode(resting: .hidden, hovering: false, pinnedOpen: false, peeking: true) == .peek)

@@ -28,6 +28,8 @@ public enum FringeCapability: String, Codable, Sendable, CaseIterable {
     case answer
     /// Accepting `allowTurn` answers: the rest of the turn is allowed for the same tool.
     case allowTurn
+    /// Understanding the `background` chat phase and `backgroundTasks` snapshot list.
+    case backgroundTasks
 }
 
 public struct FringeHello: Codable, Equatable, Sendable {
@@ -51,8 +53,15 @@ public struct FringeHello: Codable, Equatable, Sendable {
 /// One chat as the Agents tab shows it.
 public struct FringeChat: Codable, Equatable, Identifiable, Sendable {
     public enum Phase: String, Codable, Comparable, Sendable {
-        case waiting, working, finished
-        private var rank: Int { self == .waiting ? 0 : self == .working ? 1 : 2 }
+        case waiting, working, finished, background
+        private var rank: Int {
+            switch self {
+            case .waiting: 0
+            case .working: 1
+            case .finished: 2
+            case .background: 3
+            }
+        }
         public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rank < rhs.rank }
     }
     public var id: String
@@ -124,21 +133,47 @@ public struct FringeSubagent: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+/// A background command, server or watcher running in one of the listed chats. Not an active agent turn:
+/// the chat stays ready for new messages while it runs. Peers from before this field ignore it.
+public struct FringeBackgroundTask: Codable, Equatable, Identifiable, Sendable {
+    public enum Kind: String, Codable, Sendable { case shell, monitor, workflow, mcp, other }
+    public enum Status: String, Codable, Sendable { case running, completed, failed, stopped }
+    public var id: String
+    /// The chat whose agent started it.
+    public var chatID: String
+    public var kind: Kind
+    public var title: String
+    public var command: String?
+    public var status: Status
+    public var activity: String?
+    public var since: Date
+    public var ended: Date?
+    public init(id: String, chatID: String, kind: Kind = .shell, title: String, command: String? = nil, status: Status,
+                activity: String? = nil, since: Date, ended: Date? = nil) {
+        self.id = id; self.chatID = chatID; self.kind = kind; self.title = title; self.command = command
+        self.status = status; self.activity = activity; self.since = since; self.ended = ended
+    }
+}
+
 public struct FringeSnapshot: Codable, Equatable, Sendable {
     /// At most 8, most urgent first.
     public var chats: [FringeChat]
     public var requests: [FringeRequest]
     /// Sub-agents of the listed chats, running ones first; absent from older peers.
     public var subagents: [FringeSubagent]
-    public init(chats: [FringeChat], requests: [FringeRequest], subagents: [FringeSubagent] = []) {
-        self.chats = chats; self.requests = requests; self.subagents = subagents
+    /// Background commands/servers of the listed chats, running ones first; absent from older peers.
+    public var backgroundTasks: [FringeBackgroundTask]
+    public init(chats: [FringeChat], requests: [FringeRequest], subagents: [FringeSubagent] = [],
+                backgroundTasks: [FringeBackgroundTask] = []) {
+        self.chats = chats; self.requests = requests; self.subagents = subagents; self.backgroundTasks = backgroundTasks
     }
-    private enum CodingKeys: String, CodingKey { case chats, requests, subagents }
+    private enum CodingKeys: String, CodingKey { case chats, requests, subagents, backgroundTasks }
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         chats = try container.decode([FringeChat].self, forKey: .chats)
         requests = try container.decode([FringeRequest].self, forKey: .requests)
         subagents = try container.decodeIfPresent([FringeSubagent].self, forKey: .subagents) ?? []
+        backgroundTasks = try container.decodeIfPresent([FringeBackgroundTask].self, forKey: .backgroundTasks) ?? []
     }
 }
 

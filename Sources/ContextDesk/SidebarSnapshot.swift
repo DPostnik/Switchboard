@@ -45,8 +45,17 @@ struct SidebarProjectRow: Equatable, Identifiable {
     /// The project's folder is gone (`DeskModel.projectFolderMissing`).
     let missing: Bool
 
-    /// Titles of chats in this project that are actively working: either running a main turn (`runningChatIDs`)
-    /// or running sub-agents, background tasks, or background waits in `activity`.
+    /// Titles of chats in this project whose agent is actively working (main turn or running sub-agents).
+    @MainActor func runningAgentChatTitles(activity: ChatActivityStore) -> [String] {
+        projectChats.filter { runningChatIDs.contains($0.id) || activity.hasRunningSubagents(for: $0.id) }.map(\.title)
+    }
+
+    /// Titles of chats in this project running background tasks (dev servers, shell commands, watchers).
+    @MainActor func backgroundTaskChatTitles(activity: ChatActivityStore) -> [String] {
+        projectChats.filter { activity.hasBackgroundTaskActivity(for: $0.id) }.map(\.title)
+    }
+
+    /// Titles of chats in this project that have any active work (agent turns, sub-agents, or background tasks).
     @MainActor func activeChatTitles(activity: ChatActivityStore) -> [String] {
         projectChats.filter { runningChatIDs.contains($0.id) || activity.hasBackgroundActivity(for: $0.id) }.map(\.title)
     }

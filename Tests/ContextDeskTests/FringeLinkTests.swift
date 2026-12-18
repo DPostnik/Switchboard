@@ -68,8 +68,45 @@ private func subagent(_ id: String, _ status: AgentSubagent.Status, background: 
 
 @Test func fringeChatsMapEveryPhase() {
     let now = Date()
-    let chats = [NotchChat.Phase.waiting, .working, .finished].map {
-        FringeLinkMapping.chat(NotchChat(id: "c", title: "T", project: "P", phase: $0, activity: "a", since: now, updated: now)).phase
+    let phases: [NotchChat.Phase] = [.waiting, .working, .finished, .background]
+    let modern = phases.map {
+        FringeLinkMapping.chat(NotchChat(id: "c", title: "T", project: "P", phase: $0, activity: "a", since: now, updated: now),
+                               supportsBackgroundPhase: true).phase
     }
-    #expect(chats == [.waiting, .working, .finished])
+    #expect(modern == [.waiting, .working, .finished, .background])
+    // Older Fringe builds without `.backgroundTasks` receive `.working` instead of `.background` so decoding never fails.
+    let legacy = phases.map {
+        FringeLinkMapping.chat(NotchChat(id: "c", title: "T", project: "P", phase: $0, activity: "a", since: now, updated: now),
+                               supportsBackgroundPhase: false).phase
+    }
+    #expect(legacy == [.waiting, .working, .finished, .working])
+}
+
+@Test func fringeBackgroundTasksFollowTheirChatRunningFirstAndRoundTrip() throws {
+    let tasks = [
+        AgentBackgroundTask(id: "done-old", kind: .shell, title: "Old build", command: "npm run build", status: .completed,
+                            startedAt: Date(timeIntervalSince1970: 10), endedAt: Date(timeIntervalSince1970: 20)),
+        AgentBackgroundTask(id: "dev", kind: .shell, title: "Dev server", command: "npm run dev", status: .running,
+                            activity: "Listening on :3000", startedAt: Date(timeIntervalSince1970: 30)),
+        AgentBackgroundTask(id: "mon", kind: .monitor, title: "Watcher", status: .running,
+                            startedAt: Date(timeIntervalSince1970: 25))
+    ]
+    let sent = FringeLinkMapping.backgroundTasks(tasks, chatID: "chat")
+    #expect(sent.map(\.id) == ["mon", "dev", "done-old"])
+    #expect(sent.map(\.status) == [.running, .running, .completed])
+    #expect(sent.map(\.kind) == [.monitor, .shell, .shell])
+    #expect(sent[1].command == "npm run dev" && sent[1].activity == "Listening on :3000")
+    #expect(FringeLinkMapping.backgroundTasks(tasks, chatID: "chat", limit: 2).map(\.id) == ["mon", "dev"])
+
+    let now = Date(timeIntervalSince1970: 100)
+    let chat = NotchChat(id: "chat", title: "Web", project: "P", phase: .background, activity: "Background tasks: 1 running", since: Date(timeIntervalSince1970: 30), updated: now)
+    let hidden = NotchChat(id: "hidden", title: "H", project: "P", phase: .background, updated: now)
+    let snapshot = NotchIslandController.Snapshot(chats: [chat, hidden], ordered: [chat], actions: [], working: [], waitingChats: [],
+                                                  backgroundTasks: ["chat": [tasks[1]], "hidden": [tasks[0]]])
+    let wire = FringeLinkMapping.snapshot(snapshot, supportsBackgroundPhase: true)
+    #expect(wire.chats.first?.phase == .background)
+    #expect(wire.backgroundTasks.map(\.id) == ["dev"])
+    let encoded = try FringeCodec.encode(.snapshot(wire))
+    let decoded = try FringeCodec.decode(encoded.dropLast())
+    #expect(decoded == .snapshot(wire))
 }

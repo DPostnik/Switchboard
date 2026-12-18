@@ -48,7 +48,7 @@ public struct NotchPreferences: Codable, Equatable, Sendable {
 public struct NotchChat: Identifiable, Equatable, Sendable {
     public enum Phase: Int, Comparable, Sendable {
         /// Ordered by urgency: the island leads with the chat that needs the user most.
-        case waiting = 0, working = 1, finished = 2
+        case waiting = 0, working = 1, finished = 2, background = 3
         public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
     }
     public var id: String
@@ -64,8 +64,8 @@ public struct NotchChat: Identifiable, Equatable, Sendable {
     }
 
     /// Only chats with something to show; the most urgent and most recent first.
-    public static func phase(running: Bool, waiting: Bool, unread: Bool) -> Phase? {
-        waiting ? .waiting : running ? .working : unread ? .finished : nil
+    public static func phase(running: Bool, waiting: Bool, unread: Bool, background: Bool = false) -> Phase? {
+        waiting ? .waiting : running ? .working : unread ? .finished : background ? .background : nil
     }
     public static func ordered(_ chats: [NotchChat], limit: Int = 8) -> [NotchChat] {
         Array(chats.sorted { $0.phase != $1.phase ? $0.phase < $1.phase : $0.updated > $1.updated }.prefix(limit))
@@ -78,12 +78,18 @@ public enum NotchSummary: Hashable, Sendable {
     case working(Int)
     case waiting(Int)
     case finished(Int)
+    case background(Int)
 
     public init(_ chats: [NotchChat]) {
         let waiting = chats.filter { $0.phase == .waiting }.count
         let working = chats.filter { $0.phase == .working }.count
         let finished = chats.filter { $0.phase == .finished }.count
-        self = waiting > 0 ? .waiting(waiting) : working > 0 ? .working(working) : finished > 0 ? .finished(finished) : .idle
+        let background = chats.filter { $0.phase == .background }.count
+        self = waiting > 0 ? .waiting(waiting)
+            : working > 0 ? .working(working)
+            : finished > 0 ? .finished(finished)
+            : background > 0 ? .background(background)
+            : .idle
     }
     public var isIdle: Bool { self == .idle }
 }

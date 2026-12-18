@@ -59,18 +59,60 @@ import ContextCore
         activeBackgroundCount(for: chatID) > 0
     }
 
+    func runningSubagents(for chatID: String) -> [AgentSubagent] {
+        (subagents[chatID] ?? []).filter { $0.status == .running }
+    }
+
+    func runningBackgroundTasks(for chatID: String) -> [AgentBackgroundTask] {
+        (backgroundTasks[chatID] ?? []).filter { $0.status == .running }
+    }
+
+    func hasRunningSubagents(for chatID: String) -> Bool {
+        !runningSubagents(for: chatID).isEmpty
+    }
+
+    func hasRunningBackgroundTasks(for chatID: String) -> Bool {
+        !runningBackgroundTasks(for: chatID).isEmpty
+    }
+
+    func hasBackgroundTaskActivity(for chatID: String) -> Bool {
+        hasRunningBackgroundTasks(for: chatID) || (backgroundWaits[chatID] ?? 0) > 0
+    }
+
+    /// Localized summary of running sub-agents only, or `nil` when none are running.
+    func runningSubagentsSummary(for chatID: String) -> String? {
+        let running = runningSubagents(for: chatID)
+        guard !running.isEmpty else { return nil }
+        return SubagentsBar.summary(running, stalled: stalledSubagents[chatID] ?? [], tasks: [])
+    }
+
+    /// Localized summary of running background tasks only, or `nil` when none are running.
+    func runningBackgroundTasksSummary(for chatID: String) -> String? {
+        let running = runningBackgroundTasks(for: chatID)
+        guard !running.isEmpty else { return nil }
+        return SubagentsBar.summary([], tasks: running)
+    }
+
     /// Localized summary of running sub-agents and background tasks for a chat, or `nil` when none are running.
     func runningBackgroundSummary(for chatID: String) -> String? {
-        let runningAgents = (subagents[chatID] ?? []).filter { $0.status == .running }
-        let runningTasks = (backgroundTasks[chatID] ?? []).filter { $0.status == .running }
+        let runningAgents = runningSubagents(for: chatID)
+        let runningTasks = runningBackgroundTasks(for: chatID)
         guard !runningAgents.isEmpty || !runningTasks.isEmpty else { return nil }
         return SubagentsBar.summary(runningAgents, stalled: stalledSubagents[chatID] ?? [], tasks: runningTasks)
     }
 
+    func earliestRunningSubagentStart(for chatID: String) -> Date? {
+        runningSubagents(for: chatID).map(\.startedAt).min()
+    }
+
+    func earliestRunningBackgroundTaskStart(for chatID: String) -> Date? {
+        runningBackgroundTasks(for: chatID).map(\.startedAt).min()
+    }
+
     /// Earliest start time among running sub-agents and background tasks of a chat.
     func earliestRunningBackgroundStart(for chatID: String) -> Date? {
-        let agentStarts = (subagents[chatID] ?? []).filter { $0.status == .running }.map(\.startedAt)
-        let taskStarts = (backgroundTasks[chatID] ?? []).filter { $0.status == .running }.map(\.startedAt)
+        let agentStarts = runningSubagents(for: chatID).map(\.startedAt)
+        let taskStarts = runningBackgroundTasks(for: chatID).map(\.startedAt)
         return (agentStarts + taskStarts).min()
     }
 

@@ -12,11 +12,12 @@ enum FringeLinkMapping {
     /// Details are evidence for the user, not a transcript; long ones are cut.
     static let detailsLimit = 4_000
 
-    static func chat(_ chat: NotchChat) -> FringeChat {
+    static func chat(_ chat: NotchChat, supportsBackgroundPhase: Bool = true) -> FringeChat {
         let phase: FringeChat.Phase = switch chat.phase {
         case .waiting: .waiting
         case .working: .working
         case .finished: .finished
+        case .background: supportsBackgroundPhase ? .background : .working
         }
         return FringeChat(id: chat.id, title: chat.title, project: chat.project, phase: phase,
                           activity: chat.activity, since: chat.since, updated: chat.updated)
@@ -56,11 +57,43 @@ enum FringeLinkMapping {
         return (running + done).prefix(limit).map { subagent($0, chatID: chatID) }
     }
 
-    static func snapshot(_ snapshot: NotchIslandController.Snapshot) -> FringeSnapshot {
+    /// Background tasks sent per chat: the panel is a glance, not the full task inspector.
+    static let backgroundTasksLimit = 6
+
+    static func backgroundTask(_ task: AgentBackgroundTask, chatID: String) -> FringeBackgroundTask {
+        let kind: FringeBackgroundTask.Kind = switch task.kind {
+        case .shell: .shell
+        case .monitor: .monitor
+        case .workflow: .workflow
+        case .mcp: .mcp
+        case .other: .other
+        }
+        let status: FringeBackgroundTask.Status = switch task.status {
+        case .running: .running
+        case .completed: .completed
+        case .failed: .failed
+        case .stopped: .stopped
+        }
+        return FringeBackgroundTask(id: task.id, chatID: chatID, kind: kind, title: task.title, command: task.command,
+                                    status: status, activity: task.activity, since: task.startedAt, ended: task.endedAt)
+    }
+
+    /// Running background tasks first, then the most recently ended; cut at `backgroundTasksLimit` per chat.
+    static func backgroundTasks(_ tasks: [AgentBackgroundTask], chatID: String, limit: Int = backgroundTasksLimit) -> [FringeBackgroundTask] {
+        let running = tasks.filter { $0.status == .running }.sorted { $0.startedAt < $1.startedAt }
+        let done = tasks.filter { $0.status != .running }.sorted { ($0.endedAt ?? $0.startedAt) > ($1.endedAt ?? $1.startedAt) }
+        return (running + done).prefix(limit).map { backgroundTask($0, chatID: chatID) }
+    }
+
+    static func snapshot(_ snapshot: NotchIslandController.Snapshot, supportsBackgroundPhase: Bool = true) -> FringeSnapshot {
         let subagents = snapshot.ordered.flatMap { chat in
             self.subagents(snapshot.subagents[chat.id] ?? [], chatID: chat.id)
         }
-        return FringeSnapshot(chats: snapshot.ordered.map(chat), requests: snapshot.actions.map(request), subagents: subagents)
+        let tasks = snapshot.ordered.flatMap { chat in
+            self.backgroundTasks(snapshot.backgroundTasks[chat.id] ?? [], chatID: chat.id)
+        }
+        return FringeSnapshot(chats: snapshot.ordered.map { chat($0, supportsBackgroundPhase: supportsBackgroundPhase) },
+                              requests: snapshot.actions.map(request), subagents: subagents, backgroundTasks: tasks)
     }
 
     /// Only approvals are answered from the panel, and "allow" only when the agent offers it.
@@ -94,6 +127,7 @@ enum FringeLinkMapping {
     private var acceptSource: DispatchSourceRead?
     private var client: FringeClientConnection?
     private var greeted = false
+    private var peerCapabilities: Set<FringeCapability> = []
     private var tracker = NotchTracker()
     private var lastSnapshot: FringeSnapshot?
     /// Requests answered from the panel in this session; a second answer is refused, never resent.
@@ -179,10 +213,11 @@ enum FringeLinkMapping {
             return drop()
         }
         switch message {
-        case .hello where !greeted:
+        case .hello(let peer) where !greeted:
             greeted = true
+            peerCapabilities = Set(peer.capabilities)
             let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
-            send(.hello(FringeHello(app: "Switchboard", appVersion: version, capabilities: [.answer, .allowTurn])))
+            send(.hello(FringeHello(app: "Switchboard", appVersion: version, capabilities: [.answer, .allowTurn, .backgroundTasks])))
             tracker = NotchTracker()
             lastSnapshot = nil
             answered = []
@@ -226,7 +261,7 @@ enum FringeLinkMapping {
     private func publish() {
         guard greeted else { return }
         let snapshot = NotchIslandController.snapshot(model: model)
-        let wire = FringeLinkMapping.snapshot(snapshot)
+        let wire = FringeLinkMapping.snapshot(snapshot, supportsBackgroundPhase: peerCapabilities.contains(.backgroundTasks))
         if wire != lastSnapshot {
             lastSnapshot = wire
             send(.snapshot(wire))
@@ -255,6 +290,7 @@ enum FringeLinkMapping {
     private func disconnected() {
         client = nil
         greeted = false
+        peerCapabilities = []
         observer = nil
         lastSnapshot = nil
         NotchIslandController.setHandedOff(false)

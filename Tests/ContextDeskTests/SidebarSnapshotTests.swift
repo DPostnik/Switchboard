@@ -86,7 +86,8 @@ import ContextCore
     #expect(model.backgroundWorkChatIDs.isEmpty)
 
     // Antigravity background task running while main turn is idle:
-    // SidebarSnapshot stays equal (Observation updates the view directly), while project & chat activity report it.
+    // SidebarSnapshot stays equal (Observation updates the view directly), while project & chat activity separate
+    // background tasks from active agent runs so the chat stays ready for new messages.
     let taskStart = Date(timeIntervalSince1970: 1_700_000_000)
     let runningTask = AgentBackgroundTask(id: "task-1", kind: .shell, title: "python3 scripts/verify-project.py run", status: .running, startedAt: taskStart)
     await model.receive(.init(session: session, payload: .backgroundTasks([runningTask])))
@@ -94,21 +95,31 @@ import ContextCore
     #expect(duringTask == before)
     let projectDuringTask = try #require(duringTask.projects.first)
     #expect(projectDuringTask.activeChatTitles(activity: model.activity) == [chat.title])
+    #expect(projectDuringTask.runningAgentChatTitles(activity: model.activity) == [])
+    #expect(projectDuringTask.backgroundTaskChatTitles(activity: model.activity) == [chat.title])
     #expect(model.activity.activeBackgroundCount(for: chat.id) == 1)
-    #expect(model.activity.runningBackgroundSummary(for: chat.id)?.isEmpty == false)
+    #expect(model.activity.runningBackgroundTasksSummary(for: chat.id)?.isEmpty == false)
+    #expect(model.activity.runningSubagentsSummary(for: chat.id) == nil)
     #expect(model.backgroundWorkChatIDs == [chat.id])
 
     let notchDuringTask = NotchIslandController.snapshot(model: model)
-    #expect(notchDuringTask.working.contains(chat.id))
-    #expect(notchDuringTask.ordered.first(where: { $0.id == chat.id })?.since == taskStart)
+    #expect(!notchDuringTask.working.contains(chat.id))
+    let notchChat = try #require(notchDuringTask.ordered.first(where: { $0.id == chat.id }))
+    #expect(notchChat.phase == .background)
+    #expect(notchChat.since == taskStart)
+    #expect(notchDuringTask.backgroundTasks[chat.id]?.map(\.id) == ["task-1"])
 
-    // Add a running sub-agent alongside the background task.
+    // Add a running sub-agent alongside the background task: now the agent itself is actively working.
     let agentStart = taskStart.addingTimeInterval(-10)
     let runningAgent = AgentSubagent(id: "sub-1", title: "Researcher", type: "research", prompt: "Inspect", background: true, depth: 1, status: .running, startedAt: agentStart)
     await model.receive(.init(session: session, payload: .subagents([runningAgent])))
     #expect(model.activity.activeBackgroundCount(for: chat.id) == 2)
     #expect(model.activity.earliestRunningBackgroundStart(for: chat.id) == agentStart)
-    #expect(projectDuringTask.activeChatTitles(activity: model.activity) == [chat.title])
+    #expect(projectDuringTask.runningAgentChatTitles(activity: model.activity) == [chat.title])
+    #expect(projectDuringTask.backgroundTaskChatTitles(activity: model.activity) == [chat.title])
+    let notchWithSubagent = NotchIslandController.snapshot(model: model)
+    #expect(notchWithSubagent.working.contains(chat.id))
+    #expect(notchWithSubagent.ordered.first(where: { $0.id == chat.id })?.phase == .working)
 
     // Both complete -> activity clears cleanly.
     var doneTask = runningTask; doneTask.status = .completed; doneTask.endedAt = Date()
@@ -116,7 +127,10 @@ import ContextCore
     await model.receive(.init(session: session, payload: .backgroundTasks([doneTask])))
     await model.receive(.init(session: session, payload: .subagents([doneAgent])))
     #expect(projectDuringTask.activeChatTitles(activity: model.activity) == [])
+    #expect(projectDuringTask.runningAgentChatTitles(activity: model.activity) == [])
+    #expect(projectDuringTask.backgroundTaskChatTitles(activity: model.activity) == [])
     #expect(model.activity.runningBackgroundSummary(for: chat.id) == nil)
     #expect(model.backgroundWorkChatIDs.isEmpty)
     #expect(!NotchIslandController.snapshot(model: model).working.contains(chat.id))
+    #expect(NotchIslandController.snapshot(model: model).ordered.isEmpty)
 }
