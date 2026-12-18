@@ -698,6 +698,7 @@ private struct ChatRunState: Equatable {
         if state.migrateAccessPresets() { persist() }
         if state.applyCodexSolDefault() { persist() }
         if state.applyCodexSol62Default() { persist() }
+        normalizeInterruptedCrossReviewsOnLaunch()
         await MailBroker.shared.configure(account: state.mailAccount)
         await MailBroker.shared.setWriteApprover { [weak self] request in
             guard let self else { return false }
@@ -1987,6 +1988,7 @@ private struct ChatRunState: Equatable {
         let removed = state.chats.first { $0.id == id }
         // The process sweeper labels events with the agent session ID.
         ChatReferences.remove(chat: id); ChatEventLog.remove(chat: id)
+        CrossReview.removeArtifacts(chatID: id)
         if let native = removed?.nativeSession?.nativeID { ChatEventLog.remove(chat: native) }
         state.chats.removeAll { $0.id == id }
         if let removed {
@@ -2795,6 +2797,7 @@ private struct ChatRunState: Equatable {
                          handoffPermissions: AgentPermissionProfile? = nil) async {
         var cleanupFence: String?
         var reviewChat: String?
+        var pendingCrossReviewState: CrossReviewState?
         var checkpointTask: Task<Void, Never>?
         var checkpointChatID: String?
         defer {
@@ -2863,6 +2866,16 @@ private struct ChatRunState: Equatable {
                     throw ClientFailure(L10n.text("Недопустимый параметр команды кросс-ревью: \(invalid).",
                                                   "Invalid cross-review option: \(invalid)."))
                 }
+                let resumingState: CrossReviewState?
+                if invocation.resume {
+                    guard let threadID, let saved = chat(threadID)?.crossReview, saved.isResumable else {
+                        throw ClientFailure(L10n.text("В этом чате нет приостановленного кросс-ревью для продолжения.",
+                                                      "There is no paused cross-review in this chat to resume."))
+                    }
+                    resumingState = saved
+                } else {
+                    resumingState = nil
+                }
                 let resolvedAuthor = try AgentIntegrationFactory.resolvePlanAuthor(
                     existingChat: threadID.flatMap(connectionOfChat),
                     currentConnection: newConnection,
@@ -2884,8 +2897,11 @@ private struct ChatRunState: Equatable {
                     throw ClientFailure(L10n.text("Дождись завершения фоновой задачи перед запуском кросс-ревью.",
                                                   "Wait for the background task to finish before starting cross-review."))
                 }
+                let reviewerSpec: PlanReview.ModelSpec? = invocation.reviewer ?? resumingState.map {
+                    PlanReview.ModelSpec(model: $0.defaultReviewerModel, effort: $0.defaultReviewerEffort)
+                }
                 let reviewer = try AgentIntegrationFactory.resolvePlanReviewer(
-                    for: author, spec: invocation.reviewer, models: { self.agentState($0).models }
+                    for: author, spec: reviewerSpec, models: { self.agentState($0).models }
                 )
                 guard let resources = Bundle.main.resourceURL else {
                     throw ClientFailure(L10n.text("Ресурсы кросс-ревью не найдены.",
@@ -2898,15 +2914,57 @@ private struct ChatRunState: Equatable {
                     await connect(reviewer.connection)
                 }
                 guard !shuttingDown, !Task.isCancelled, runs[initialKey]?.stopRequested != true else { throw CancellationError() }
-                let review = try CrossReview(invocation, reviewer: reviewer, resources: resources,
-                                             reviewerModelLocked: invocation.reviewer?.model != nil,
-                                             reviewerEffortLocked: invocation.reviewer?.effort != nil)
+                let effectiveInvocation: PlanReview.Invocation
+                let nextState: CrossReviewState
+                let modelLocked: Bool
+                let effortLocked: Bool
+                if var saved = resumingState {
+                    saved.prepareResume()
+                    nextState = saved
+                    effectiveInvocation = PlanReview.Invocation(
+                        task: saved.task,
+                        rounds: saved.totalRounds,
+                        author: invocation.author,
+                        reviewer: reviewerSpec,
+                        resume: true
+                    )
+                    modelLocked = saved.reviewerModelLocked || invocation.reviewer?.model != nil
+                    effortLocked = saved.reviewerEffortLocked || invocation.reviewer?.effort != nil
+                } else {
+                    if let threadID, let old = chat(threadID)?.crossReview {
+                        CrossReview.removeArtifacts(chatID: threadID, reviewID: old.id)
+                    }
+                    modelLocked = invocation.reviewer?.model != nil
+                    effortLocked = invocation.reviewer?.effort != nil
+                    nextState = CrossReviewState.start(
+                        task: invocation.task,
+                        totalRounds: invocation.rounds,
+                        authorModel: effectiveModel,
+                        authorEffort: effectiveEffort,
+                        reviewerModel: reviewer.model,
+                        reviewerEffort: reviewer.effort,
+                        reviewerModelLocked: modelLocked,
+                        reviewerEffortLocked: effortLocked
+                    )
+                    effectiveInvocation = invocation
+                }
+                let review = try CrossReview(effectiveInvocation, reviewer: reviewer, resources: resources,
+                                             reviewerModelLocked: modelLocked,
+                                             reviewerEffortLocked: effortLocked,
+                                             reviewID: nextState.id,
+                                             chatID: reservedChatID,
+                                             resuming: resumingState)
                 if let targetContext = agentState(reviewer.connection).descriptor?.context {
                     review.targetContexts[reviewer.connection] = targetContext
                 }
                 crossReviews.removeValue(forKey: reservedChatID)?.stop()
                 crossReviews[reservedChatID] = review
                 reviewChat = reservedChatID
+                pendingCrossReviewState = nextState
+                if let threadID, let i = state.chats.firstIndex(where: { $0.id == threadID }) {
+                    state.chats[i].crossReview = nextState
+                    persist()
+                }
             }
             if threadID == nil, !isRegistered(newConnection) { throw ConversationIdentity.unavailable }
             guard let client = try threadID.map({ try clientForChat($0) }) ?? self.client(newConnection) else { throw ConversationIdentity.unavailable }
@@ -2976,6 +3034,9 @@ private struct ChatRunState: Equatable {
                 if let scheduledRun, let run = jobLedger.runs.first(where: { $0.id == scheduledRun }) {
                     chat.title = run.name
                     if scheduledKeepActive { chat.keepActive = true }
+                }
+                if let pendingCrossReviewState {
+                    chat.crossReview = pendingCrossReviewState
                 }
                 state.chats.append(chat)
                 try await store.save(state)
@@ -3086,7 +3147,10 @@ private struct ChatRunState: Equatable {
                 persist()
             }
         } catch {
-            if let reviewChat { crossReviews.removeValue(forKey: reviewChat)?.stop() }
+            if let reviewChat {
+                updateCrossReviewState(for: reviewChat) { $0.markInterrupted(reason: error.localizedDescription) }
+                crossReviews.removeValue(forKey: reviewChat)?.stop()
+            }
             checkpointTask?.cancel()
             turnCheckpoints.discardPending(chatID: checkpointChatID ?? runKey)
             let engineTurn = runs[runKey]?.turnID.flatMap { $0 == priorTurn ? nil : $0 }
@@ -3153,6 +3217,10 @@ private struct ChatRunState: Equatable {
             Task { await finishJob(run.id, status: outcome) }
         }
         guard runs[threadID]?.turnID == turnID else { return }
+        if crossReviews[threadID] != nil {
+            let finalText = latestAnswers[threadID]
+            updateCrossReviewState(for: threadID) { $0.markTurnEnded(outcome: status, hasError: hasError, finalMessage: finalText) }
+        }
         stopCrossReview(threadID)
         stopTurnProgress(for: threadID)
         runs[threadID, default: ChatRunState()].running = false
@@ -3197,6 +3265,12 @@ private struct ChatRunState: Equatable {
         if let runID = state.chats.first(where: { $0.id == thread })?.scheduledRecord {
             if let run = jobLedger.runs.first(where: { $0.id == runID && $0.status.active }) { await stopJob(run) }
             return
+        }
+        if crossReviews[thread] != nil {
+            updateCrossReviewState(for: thread) {
+                $0.markInterrupted(reason: L10n.text("Ход остановлен пользователем. Прогресс и артефакты сохранены.",
+                                                     "Turn stopped by user. Progress and artifacts are preserved."))
+            }
         }
         stopCrossReview(thread)
         runs[thread, default: ChatRunState()].priorityMessageID = nil
@@ -3541,6 +3615,13 @@ private struct ChatRunState: Equatable {
                 if let progress = activity.turnProgress[chat.id], progress.turnID == run.turnID, progress.hasVisibleContent {
                     remote.progress = RemoteTurnProgress(state: progress, formatDate: Self.remoteTimestampFormatter.string(from:))
                 }
+            }
+            if let reviewState = chat.crossReview {
+                remote.crossReview = RemoteCrossReview(
+                    state: reviewState,
+                    formatDate: Self.remoteTimestampFormatter.string(from:),
+                    modelTitle: { self.crossReviewModelTitle($0) }
+                )
             }
             if chat.isScheduledRecord { remote.readOnly = true; remote.supportsPhotos = false }
             remote.agent = profile(chat.nativeSession?.connection)?.remoteAgent
@@ -3907,6 +3988,17 @@ private struct ChatRunState: Equatable {
                 refreshTurnProgress(chatID: command.chat, manual: true)
                 return "submitted"
             }
+            if command.text.hasPrefix(RemoteCommand.crossReviewDismissPrefix) {
+                let requestedID = String(command.text.dropFirst(RemoteCommand.crossReviewDismissPrefix.count))
+                guard !requestedID.isEmpty,
+                      let chat = state.chats.first(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived }),
+                      let reviewState = chat.crossReview, reviewState.id == requestedID,
+                      !(isBusy(threadID: command.chat) && crossReviews[command.chat] != nil) else {
+                    throw RemoteFailure.invalidCommand
+                }
+                dismissCrossReview(chatID: command.chat)
+                return "submitted"
+            }
             if command.text.hasPrefix(RemoteCommand.attentionResolvePrefix) {
                 let rawID = String(command.text.dropFirst(RemoteCommand.attentionResolvePrefix.count))
                 guard let attentionID = UUID(uuidString: rawID),
@@ -4162,6 +4254,9 @@ private struct ChatRunState: Equatable {
         let archiveWorkers = Array(summaryWorkers.values)
         for worker in archiveWorkers { worker.cancel() }
         step("handoff"); cancelHandoffPreparation()
+        for id in Array(crossReviews.keys) {
+            updateCrossReviewState(for: id) { $0.markInterruptedForRestart() }
+        }
         for review in crossReviews.values { review.stop() }
         crossReviews.removeAll()
         stopAllTurnProgress()
@@ -4286,6 +4381,12 @@ private struct ChatRunState: Equatable {
         let ids = Set(state.chats.filter { $0.nativeSession?.connection == agent }.map(\.id))
         clearAgentInteractions(agent)
         for id in ids {
+            if crossReviews[id] != nil {
+                updateCrossReviewState(for: id) {
+                    $0.markInterrupted(reason: L10n.text("Соединение с агентом было сброшено. Прогресс и артефакты сохранены.",
+                                                         "Agent connection reset. Progress and artifacts are preserved."))
+                }
+            }
             crossReviews.removeValue(forKey: id)?.stop()
             revokedReviewArguments[id] = nil
             stopTurnProgress(for: id)

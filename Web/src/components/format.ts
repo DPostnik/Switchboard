@@ -1,6 +1,6 @@
 import { locale, t } from '../i18n'
 import { s } from '../i18n/strings'
-import { isAttentionControlText, isChatStateControlText, isProgressRefreshControlText } from '../protocol/commands'
+import { isAttentionControlText, isChatStateControlText, isCrossReviewDismissControlText, isProgressRefreshControlText } from '../protocol/commands'
 import type { RemoteCommand } from '../protocol/types'
 
 export function formatElapsed(seconds: number): string {
@@ -42,7 +42,9 @@ export function commandStatusText(command: Pick<RemoteCommand, 'status' | 'kind'
         ? s('statusAttentionResolved')
         : isProgressRefreshControlText(command.text)
           ? s('statusProgressRefreshed')
-          : isChatStateControlText(command.text) ? s('statusConfigured') : s('statusQueued')
+          : isCrossReviewDismissControlText(command.text)
+            ? s('statusCrossReviewDismissed')
+            : isChatStateControlText(command.text) ? s('statusConfigured') : s('statusQueued')
       case 'interrupt': return s('statusInterrupted')
       case 'answer': return s('statusAnswered')
       case 'configure': return s('statusConfigured')

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { classifyInsert } from './api'
-import { InvalidAnswerError, InvalidCommandError, allowChatDecision, allowTurnDecision, attentionChatPrefix, attentionResolvePrefix, commandRow, commands, createsChat, isAttentionControlText, isProgressRefreshControlText, isQueueControlText, isUUID, progressRefreshPrefix, projectSettingsDecision, validateAnswers, validateCommand } from './commands'
+import { InvalidAnswerError, InvalidCommandError, allowChatDecision, allowTurnDecision, attentionChatPrefix, attentionResolvePrefix, commandRow, commands, createsChat, crossReviewDismissPrefix, isAttentionControlText, isCrossReviewDismissControlText, isProgressRefreshControlText, isQueueControlText, isUUID, progressRefreshPrefix, projectSettingsDecision, validateAnswers, validateCommand } from './commands'
 import type { RemoteCommand, RemoteInteraction } from './types'
 
 const base = { owner: '6f1c2a3b-0000-4000-8000-000000000001', device: '0a1b2c3d-1111-4222-8333-444455556666', project: 'A1B2C3D4-0000-4000-8000-0000000000AA' }
@@ -226,6 +226,20 @@ describe('command validation mirrors RemoteCommand.validate()', () => {
     invalid({ ...command, text: progressRefreshPrefix + '   ' })
     invalid({ ...command, text: progressRefreshPrefix + 'turn\n42' })
     invalid({ ...command, turn: 'turn-42' })
+  })
+
+  it('builds and validates dismissCrossReview commands', () => {
+    const command = commands.dismissCrossReview(base, 'chat-ag-1', 'review-uuid-1')
+    expect(command.kind).toBe('queue')
+    expect(command.chat).toBe('chat-ag-1')
+    expect(command.text).toBe(crossReviewDismissPrefix + 'review-uuid-1')
+    expect(isCrossReviewDismissControlText(command.text)).toBe(true)
+    expect(isQueueControlText(command.text)).toBe(true)
+    validateCommand(command)
+
+    invalid({ ...command, text: crossReviewDismissPrefix + '   ' })
+    invalid({ ...command, text: crossReviewDismissPrefix + 'id\n1' })
+    invalid({ ...command, turn: 'turn-1' })
   })
 })
 

@@ -37,11 +37,13 @@ class PlanReviewToolTests(unittest.TestCase):
         self.assertFalse(list(self.folder.iterdir()))
 
     def test_optional_reviewer_and_effort_round_trip_and_rejected_on_poll(self):
-        self.assertEqual(self.call(round=1, material="plan", reviewer=" gpt-6.2-astra ", effort=" xhigh ")["status"], "pending")
+        self.assertEqual(self.call(round=1, material="plan", summary=" Drafted 2 stages ", feedback_summary=" n/a ", reviewer=" gpt-6.2-astra ", effort=" xhigh ")["status"], "pending")
         stored = json.loads((self.folder / "1.request").read_text())
-        self.assertEqual(stored, {"material": "plan", "reviewer": "gpt-6.2-astra", "effort": "xhigh"})
+        self.assertEqual(stored, {"material": "plan", "summary": "Drafted 2 stages", "feedback_summary": "n/a", "reviewer": "gpt-6.2-astra", "effort": "xhigh"})
         self.assertTrue(self.call(round=1, reviewer="fable")["isError"])
         self.assertTrue(self.call(round=1, effort="high")["isError"])
+        self.assertTrue(self.call(round=1, summary="late")["isError"])
+        self.assertTrue(self.call(round=1, feedback_summary="late")["isError"])
 
     def test_revocation_removes_tool_and_ends_polling(self):
         self.assertEqual(self.call(round=1, material="plan")["status"], "pending")

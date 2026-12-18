@@ -6,7 +6,7 @@ import { chatReferenceLink } from '../protocol/links'
 import { mergeTranscript, type TranscriptMessage } from '../protocol/messages'
 import { chatKey, creationKey } from '../protocol/receipts'
 import { agentTitle, elapsedSeconds, expiryDate, findProject } from '../protocol/snapshot'
-import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteTurnProgress } from '../protocol/types'
+import type { RemoteChat, RemoteCommand, RemoteCrossReview, RemoteCrossReviewStage, RemoteDevice, RemoteTurnProgress } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
 import { Composer } from './Composer'
 import { DeliveryNotice, Dock } from './Dock'
@@ -228,6 +228,9 @@ function OpenChat({ engine, state, device, chat, onOpen }: { engine: EngineLike;
               </div>
             )}
             {restoreErrors.map((error, index) => <p key={index} className="transcript-note error">{error}</p>)}
+            {chat.crossReview && (
+              <CrossReviewCard engine={engine} device={device} chat={chat} review={chat.crossReview} />
+            )}
             {chat.running && chat.progress && (
               <TurnProgressCard engine={engine} device={device} chat={chat} progress={chat.progress} />
             )}
@@ -250,6 +253,202 @@ function OpenChat({ engine, state, device, chat, onOpen }: { engine: EngineLike;
       <Dock engine={engine} state={state} device={device} chat={chat}>
         <Composer engine={engine} state={state} device={device} chat={chat} />
       </Dock>
+    </section>
+  )
+}
+
+/** Persistent collapsible `/cross-review` stage tracker synced from the Mac. */
+function CrossReviewCard({ engine, device, chat, review }: { engine: EngineLike; device: RemoteDevice; chat: RemoteChat; review: RemoteCrossReview }) {
+  const [open, setOpen] = useState(review.status === 'paused' || review.status === 'failed')
+  const [acting, setActing] = useState(false)
+  const isRunning = review.status === 'running' && chat.running
+  const now = useNow(1000, isRunning)
+
+  const currentRound = review.rounds.find((round) => round.number === review.currentRound) ?? review.rounds[review.rounds.length - 1]
+  const activeStage = (() => {
+    for (const round of review.rounds) {
+      for (const stage of [round.draft, round.review, round.feedback]) {
+        if (stage.status === 'in_progress') return { round: round.number, stage }
+      }
+    }
+    for (const round of review.rounds) {
+      for (const stage of [round.draft, round.review, round.feedback]) {
+        if (stage.status === 'interrupted' || stage.status === 'failed') return { round: round.number, stage }
+      }
+    }
+    return currentRound ? { round: currentRound.number, stage: currentRound.feedback } : null
+  })()
+
+  const stageTitle = (kind: string, round: number) => {
+    if (kind === 'draft') return round === 1 ? s('crossReviewStageDraftFirst') : s('crossReviewStageDraftNext')
+    if (kind === 'review') return s('crossReviewStageReview')
+    return s('crossReviewStageFeedback')
+  }
+
+  const stageElapsed = (stage: RemoteCrossReviewStage): number | null => {
+    if (!stage.startedAt) return null
+    const start = Date.parse(stage.startedAt)
+    if (!Number.isFinite(start)) return null
+    const end = stage.finishedAt ? Date.parse(stage.finishedAt) : (stage.status === 'in_progress' ? now : start)
+    if (!Number.isFinite(end)) return null
+    return Math.max(0, Math.floor((end - start) / 1000))
+  }
+
+  const headline = (() => {
+    if (review.status === 'completed') {
+      const doneCount = review.rounds.filter((r) => r.review.status === 'completed').length
+      return t(`Кросс-ревью завершено · ${doneCount}/${review.totalRounds}`, `Cross-review completed · ${doneCount}/${review.totalRounds}`)
+    }
+    if (review.status === 'paused') {
+      const label = activeStage ? stageTitle(activeStage.stage.kind, activeStage.round) : s('crossReviewPaused')
+      return t(`Кросс-ревью на паузе · ${label}`, `Cross-review paused · ${label}`)
+    }
+    if (review.status === 'failed') {
+      return t(`Ошибка кросс-ревью · раунд ${review.currentRound}`, `Cross-review failed · round ${review.currentRound}`)
+    }
+    if (!activeStage) return s('crossReviewTitle')
+    if (activeStage.stage.kind === 'draft') {
+      return activeStage.round === 1
+        ? t('Кросс-ревью · Автор готовит черновик плана', 'Cross-review · Author drafting plan')
+        : t(`Кросс-ревью · Автор дорабатывает план (раунд ${activeStage.round})`, `Cross-review · Author revising plan (round ${activeStage.round})`)
+    }
+    if (activeStage.stage.kind === 'review') {
+      const modelName = activeStage.stage.modelTitle || activeStage.stage.model || review.defaultReviewerModelTitle
+      const effort = activeStage.stage.effort || review.defaultReviewerEffort
+      return t(`Кросс-ревью · Ревьюер ${modelName} (${effort})`, `Cross-review · Reviewer ${modelName} (${effort})`)
+    }
+    return t(`Кросс-ревью · Автор разбирает замечания раунда ${activeStage.round}`, `Cross-review · Author triaging round ${activeStage.round} findings`)
+  })()
+
+  const activeElapsed = isRunning && activeStage?.stage.status === 'in_progress' ? stageElapsed(activeStage.stage) : null
+
+  const resume = async () => {
+    if (acting || chat.running || !review.resumable) return
+    setActing(true)
+    try {
+      await engine.perform((owner) => commands.send({ owner, device: device.id, project: chat.project }, chat.id, '/cross-review --resume', chat.turn))
+    } finally {
+      setActing(false)
+    }
+  }
+
+  const dismiss = async () => {
+    if (acting || isRunning) return
+    setActing(true)
+    try {
+      await engine.perform((owner) => commands.dismissCrossReview({ owner, device: device.id, project: chat.project }, chat.id, review.id))
+    } finally {
+      setActing(false)
+    }
+  }
+
+  return (
+    <section className={'cross-review ' + review.status + (open ? ' open' : '')} aria-label={s('crossReviewTitle')}>
+      <div className="turn-progress-head">
+        <button type="button" className="turn-progress-toggle" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+          <span className="turn-progress-icon" aria-hidden="true">
+            {isRunning ? <span className="pulse-dot" /> : <Icon name={review.status === 'completed' ? 'check' : 'sparkle'} size={14} />}
+          </span>
+          <span className="turn-progress-headline">{headline}</span>
+          {activeElapsed !== null && (
+            <span className="cross-review-stage-time">{formatElapsed(activeElapsed)}</span>
+          )}
+          {currentRound && (
+            <span className="cross-review-dots" aria-hidden="true">
+              {[currentRound.draft, currentRound.review, currentRound.feedback].map((stage) => (
+                <span key={stage.kind} className={'cross-review-dot ' + stage.status} />
+              ))}
+            </span>
+          )}
+          <span className="turn-progress-badge">{t(`Р${review.currentRound}/${review.totalRounds}`, `R${review.currentRound}/${review.totalRounds}`)}</span>
+          <Icon name="chevronRight" size={14} className={'turn-progress-chevron' + (open ? ' open' : '')} />
+        </button>
+        <div className="cross-review-head-actions">
+          {review.resumable && !chat.running && (
+            <button type="button" className="cross-review-action-btn" onClick={() => { void resume() }} disabled={acting}>
+              {s('crossReviewResume')}
+            </button>
+          )}
+          {!isRunning && (
+            <button
+              type="button"
+              className="icon-button small"
+              onClick={() => { void dismiss() }}
+              disabled={acting}
+              aria-label={s('crossReviewDismiss')}
+              title={s('crossReviewDismiss')}
+            >
+              <Icon name="close" size={13} />
+            </button>
+          )}
+        </div>
+      </div>
+      {open && (
+        <div className="turn-progress-body">
+          {review.task && (
+            <div className="turn-progress-block">
+              <div className="turn-progress-label">{s('crossReviewTask')}</div>
+              <p className="turn-progress-text">{review.task}</p>
+            </div>
+          )}
+          {review.pauseReason && (review.status === 'paused' || review.status === 'failed') && (
+            <div className={'cross-review-banner ' + review.status}>{review.pauseReason}</div>
+          )}
+          {review.rounds.map((round) => {
+            const reviewerLabel = `${round.reviewerModelTitle || round.reviewerModel || review.defaultReviewerModelTitle} · ${round.reviewerEffort || review.defaultReviewerEffort}`
+            return (
+              <div key={round.number} className="cross-review-round">
+                <div className="cross-review-round-head">
+                  <span className="cross-review-round-title">{t(`Раунд ${round.number}`, `Round ${round.number}`)}</span>
+                  <span className="turn-progress-badge">{reviewerLabel}</span>
+                </div>
+                <ul className="cross-review-stages">
+                  {[round.draft, round.review, round.feedback].map((stage) => {
+                    const elapsed = stageElapsed(stage)
+                    return (
+                      <li key={stage.kind} className={'cross-review-stage ' + stage.status}>
+                        <span className="cross-review-stage-dot" aria-hidden="true" />
+                        <div className="cross-review-stage-main">
+                          <div className="cross-review-stage-top">
+                            <span className="cross-review-stage-name">{stageTitle(stage.kind, round.number)}</span>
+                            {elapsed !== null && <span className="cross-review-stage-time">{formatElapsed(elapsed)}</span>}
+                          </div>
+                          {stage.summary && <p className="cross-review-stage-summary">{stage.summary}</p>}
+                          {!stage.summary && stage.error && <p className="cross-review-stage-summary error">{stage.error}</p>}
+                          {!stage.summary && !stage.error && stage.status === 'in_progress' && (
+                            <p className="cross-review-stage-summary muted">
+                              {stage.kind === 'draft' ? s('crossReviewDraftRunning')
+                                : stage.kind === 'review' ? s('crossReviewReviewerRunning')
+                                  : s('crossReviewFeedbackRunning')}
+                            </p>
+                          )}
+                          {!stage.summary && !stage.error && stage.status === 'interrupted' && (
+                            <p className="cross-review-stage-summary muted">{s('crossReviewStageInterrupted')}</p>
+                          )}
+                        </div>
+                      </li>
+                    )
+                  })}
+                </ul>
+              </div>
+            )
+          })}
+          {(review.resumable || !isRunning) && (
+            <div className="cross-review-footer">
+              {review.resumable ? (
+                <button type="button" className="cross-review-action-btn" onClick={() => { void resume() }} disabled={acting || chat.running}>
+                  {s('crossReviewResumeFull')}
+                </button>
+              ) : <span />}
+              {!isRunning && (
+                <button type="button" className="cross-review-action-btn" onClick={() => { void dismiss() }} disabled={acting}>
+                  {s('crossReviewDismiss')}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
     </section>
   )
 }

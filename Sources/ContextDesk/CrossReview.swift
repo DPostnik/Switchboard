@@ -3,11 +3,16 @@ import AgentContract
 import ContextCore
 
 /// One explicitly requested review loop. The app-owned chat MCP server exchanges bounded data
-/// through this owner-only folder. The project and the reviewer never receive the folder as a grant.
+/// through the ephemeral per-turn folder `directory` (deleted on stop to enforce strict per-turn
+/// revocation). Durable round artifacts are mirrored to `artifactsDirectory` so progress and
+/// drafts/findings survive turn interruptions and app restarts.
 @MainActor final class CrossReview {
     struct RoundRequest: Equatable, Sendable {
         let round: Int
         let input: String
+        let rawMaterial: String
+        let summary: String?
+        let feedbackSummary: String?
         let reviewer: String?
         let effort: String?
     }
@@ -18,8 +23,12 @@ import ContextCore
         let effort: String
     }
 
+    let reviewID: String
+    let chatID: String?
     let directory: URL
+    let artifactsDirectory: URL?
     let invocation: PlanReview.Invocation
+    let startRound: Int
     let prompt: String
     let reviewer: AgentIntegrationFactory.PlanReviewer
     let reviewerModelLocked: Bool
@@ -32,20 +41,54 @@ import ContextCore
         ["--plan-review", directory.path, "--plan-review-rounds", String(invocation.rounds)]
     }
 
+    static func defaultArtifactsRoot() -> URL {
+        Locations.root.appendingPathComponent("cross-reviews", isDirectory: true)
+    }
+
+    static func artifactsFolder(chatID: String, reviewID: String, root: URL = defaultArtifactsRoot()) -> URL {
+        root.appendingPathComponent(chatID, isDirectory: true).appendingPathComponent(reviewID, isDirectory: true)
+    }
+
+    static func removeArtifacts(chatID: String, reviewID: String? = nil, root: URL = defaultArtifactsRoot()) {
+        let target = reviewID.map { artifactsFolder(chatID: chatID, reviewID: $0, root: root) }
+            ?? root.appendingPathComponent(chatID, isDirectory: true)
+        try? FileManager.default.removeItem(at: target)
+    }
+
     init(_ invocation: PlanReview.Invocation, reviewer: AgentIntegrationFactory.PlanReviewer, resources: URL,
-         reviewerModelLocked: Bool = false, reviewerEffortLocked: Bool = false) throws {
+         reviewerModelLocked: Bool = false, reviewerEffortLocked: Bool = false,
+         reviewID: String = UUID().uuidString, chatID: String? = nil,
+         resuming: CrossReviewState? = nil, artifactsRoot: URL? = nil) throws {
+        self.reviewID = resuming?.id ?? reviewID
+        self.chatID = chatID
         self.reviewer = reviewer
         self.activeReviewer = reviewer
         self.reviewerModelLocked = reviewerModelLocked
         self.reviewerEffortLocked = reviewerEffortLocked
         self.invocation = invocation
+        self.startRound = resuming.map { $0.nextIncompleteReviewRound ?? ($0.totalRounds + 1) } ?? 1
+
+        let durableDir: URL?
+        if let chatID {
+            let folder = Self.artifactsFolder(chatID: chatID, reviewID: self.reviewID, root: artifactsRoot ?? Self.defaultArtifactsRoot())
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            durableDir = folder
+        } else {
+            durableDir = nil
+        }
+        self.artifactsDirectory = durableDir
+
         let skill = resources.appendingPathComponent("Skills/cross-review")
         let instructions = try String(contentsOf: skill.appendingPathComponent("SKILL.md"), encoding: .utf8)
         let planning = try String(contentsOf: skill.appendingPathComponent("references/write-plan.md"), encoding: .utf8)
         let language = L10n.language
-        let task = invocation.task.isEmpty
-            ? L10n.text("Используй текущую задачу из чата.", "Use the current task from this chat.", language: language)
+        let effectiveTask = resuming?.task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            ? resuming!.task
             : invocation.task
+        let task = effectiveTask.isEmpty
+            ? L10n.text("Используй текущую задачу из чата.", "Use the current task from this chat.", language: language)
+            : effectiveTask
         let reviewerNote: String
         if reviewerModelLocked && reviewerEffortLocked {
             reviewerNote = L10n.text("Ревьюер зафиксирован командой: \(reviewer.model) (\(reviewer.effort)).",
@@ -61,14 +104,20 @@ import ContextCore
                                      "Default reviewer: \(reviewer.model) (\(reviewer.effort)). If the user explicitly requested another reviewer or effort in this chat, pass reviewer and/or effort in review_plan when submitting material.", language: language)
         }
         let workflow = instructions.components(separatedBy: "\n---\n").last ?? instructions
+        let resumeBlock = resuming.map { Self.resumePromptBlock(state: $0, artifacts: durableDir, language: language) } ?? ""
         prompt = workflow + "\n\n" + planning + "\n\n"
             + L10n.text("Раундов ревью: \(invocation.rounds). ", "Review rounds: \(invocation.rounds). ", language: language)
             + reviewerNote + "\n"
             + L10n.text("Задача:\n", "Task:\n", language: language)
             + task
+            + (resumeBlock.isEmpty ? "" : "\n\n" + resumeBlock)
+
         directory = Locations.root.appendingPathComponent("plan-review-" + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
                                                  attributes: [.posixPermissions: 0o700])
+        if let resuming, let durableDir {
+            Self.seedCompletedRounds(from: durableDir, into: directory, state: resuming)
+        }
     }
 
     func resolveRoundReviewer(overrideModel: String?, overrideEffort: String?, author: AgentConnectionID,
@@ -92,8 +141,9 @@ import ContextCore
     }
 
     func start(review: @escaping @MainActor (RoundRequest) async throws -> RoundResponse) {
-        worker = Task { [directory, invocation] in
-            for round in 1...invocation.rounds {
+        guard startRound <= invocation.rounds else { return }
+        worker = Task { [directory, artifactsDirectory, invocation, startRound] in
+            for round in startRound...invocation.rounds {
                 do {
                     let request = directory.appendingPathComponent("\(round).request")
                     while !FileManager.default.fileExists(atPath: request.path) {
@@ -104,7 +154,7 @@ import ContextCore
                     defer { try? handle.close() }
                     let data = try handle.read(upToCount: AgentGenerationRequest.maximumInputBytes + 1) ?? Data()
                     // Validate shape in the app as well as in the MCP server.
-                    let allowedKeys: Set<String> = ["material", "reviewer", "effort"]
+                    let allowedKeys: Set<String> = ["material", "summary", "feedback_summary", "reviewer", "effort"]
                     guard data.count <= AgentGenerationRequest.maximumInputBytes,
                           let payload = try? JSONDecoder().decode([String: String].self, from: data),
                           Set(payload.keys).isSubset(of: allowedKeys),
@@ -112,18 +162,30 @@ import ContextCore
                           !material.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                         throw ClientFailure(L10n.text("Недопустимый материал для ревью.", "Invalid review material."))
                     }
+                    let summaryArg = try Self.validatedOption(payload["summary"], maxBytes: 600)
+                    let feedbackSummaryArg = try Self.validatedOption(payload["feedback_summary"], maxBytes: 600)
                     let reviewerArg = try Self.validatedOption(payload["reviewer"], maxBytes: 128)
                     let effortArg = try Self.validatedOption(payload["effort"], maxBytes: 32)
+                    if let artifactsDirectory {
+                        try? data.write(to: artifactsDirectory.appendingPathComponent("\(round).request"), options: .atomic)
+                    }
                     let cleanMaterial = String(decoding: try JSONEncoder().encode(["material": material]), as: UTF8.self)
                     let response = try await review(RoundRequest(round: round, input: cleanMaterial,
+                                                                 rawMaterial: material,
+                                                                 summary: summaryArg,
+                                                                 feedbackSummary: feedbackSummaryArg,
                                                                  reviewer: reviewerArg, effort: effortArg))
                     try Task.checkCancellation()
-                    try Self.write([
+                    let resultPayload: [String: String] = [
                         "status": "completed",
                         "reviewer": response.reviewer,
                         "effort": response.effort,
                         "findings": response.findings
-                    ], round: round, directory: directory)
+                    ]
+                    if let artifactsDirectory {
+                        try? Self.write(resultPayload, round: round, directory: artifactsDirectory)
+                    }
+                    try Self.write(resultPayload, round: round, directory: directory)
                 } catch {
                     guard !Task.isCancelled else { return }
                     do {
@@ -138,9 +200,89 @@ import ContextCore
         }
     }
 
+    /// Stops the active worker and revokes channel-3 `review_plan` access by deleting the ephemeral
+    /// per-turn folder. Durable artifacts in `artifactsDirectory` are intentionally preserved.
     func stop() {
         worker?.cancel()
         try? FileManager.default.removeItem(at: directory)
+    }
+
+    private static func seedCompletedRounds(from durable: URL, into ephemeral: URL, state: CrossReviewState) {
+        let fm = FileManager.default
+        for round in state.rounds where round.review.status == .completed {
+            for suffix in ["request", "result"] {
+                let name = "\(round.number).\(suffix)"
+                let source = durable.appendingPathComponent(name)
+                let dest = ephemeral.appendingPathComponent(name)
+                if fm.fileExists(atPath: source.path), !fm.fileExists(atPath: dest.path) {
+                    try? fm.copyItem(at: source, to: dest)
+                }
+            }
+        }
+    }
+
+    private static func resumePromptBlock(state: CrossReviewState, artifacts: URL?, language: AppLanguage) -> String {
+        var lines: [String] = []
+        lines.append(L10n.text(
+            "## Возобновление прерванного кросс-ревью",
+            "## Resuming an interrupted cross-review",
+            language: language
+        ))
+        lines.append(L10n.text(
+            "Не начинай пройденные раунды заново. Ниже — сохранённое состояние и артефакты предыдущего прогона:",
+            "Do not redo completed rounds. Below is the saved state and artifacts from the earlier run:",
+            language: language
+        ))
+        for round in state.rounds {
+            if round.review.status == .completed {
+                let modelLabel = [round.reviewerModel, round.reviewerEffort].compactMap { $0 }.joined(separator: " ")
+                lines.append(L10n.text(
+                    "- Раунд \(round.number): ревью завершено (\(modelLabel)).",
+                    "- Round \(round.number): review completed (\(modelLabel)).",
+                    language: language
+                ))
+                if let findings = loadJSONField("findings", file: "\(round.number).result", in: artifacts, maxChars: 6_000) ?? round.review.summary {
+                    lines.append(L10n.text("  Находки ревьюера:\n  \(findings)", "  Reviewer findings:\n  \(findings)", language: language))
+                }
+            }
+        }
+        if let nextRound = state.nextIncompleteReviewRound {
+            if let round = state.rounds.first(where: { $0.number == nextRound }), round.draft.status == .completed {
+                lines.append(L10n.text(
+                    "Следующий шаг: раунд \(nextRound) уже имел сохранённый черновик плана, но изолированное ревью не завершилось. Отправь сохранённый (или уточнённый) материал в review_plan с round=\(nextRound) и продолжи стандартный цикл.",
+                    "Next step: round \(nextRound) already had a saved plan draft, but the isolated review did not complete. Submit the saved (or updated) material to review_plan with round=\(nextRound) and continue the standard loop.",
+                    language: language
+                ))
+                if let savedDraft = loadJSONField("material", file: "\(nextRound).request", in: artifacts, maxChars: 12_000) {
+                    lines.append(L10n.text("Сохранённый материал раунда \(nextRound):\n\(savedDraft)",
+                                           "Saved material for round \(nextRound):\n\(savedDraft)", language: language))
+                }
+            } else {
+                lines.append(L10n.text(
+                    "Следующий шаг: подготовь и отправь материал для раунда \(nextRound) через review_plan(round=\(nextRound), ...).",
+                    "Next step: prepare and submit material for round \(nextRound) via review_plan(round=\(nextRound), ...).",
+                    language: language
+                ))
+            }
+        } else {
+            lines.append(L10n.text(
+                "Все раунды изолированного ревью уже завершены. Не вызывай review_plan повторно: разбери находки последнего раунда, обнови итоговый план и заверши ответ пользователю.",
+                "All isolated review rounds are already complete. Do not call review_plan again: triage the final round's findings, update the final plan, and reply to the user.",
+                language: language
+            ))
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private static func loadJSONField(_ key: String, file: String, in directory: URL?, maxChars: Int) -> String? {
+        guard let directory else { return nil }
+        let url = directory.appendingPathComponent(file)
+        guard let data = try? Data(contentsOf: url),
+              let dict = try? JSONDecoder().decode([String: String].self, from: data),
+              let value = dict[key]?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !value.isEmpty else { return nil }
+        if value.count <= maxChars { return value }
+        return String(value.prefix(maxChars)) + "\n…"
     }
 
     private static func validatedOption(_ value: String?, maxBytes: Int) throws -> String? {
@@ -161,56 +303,132 @@ import ContextCore
 }
 
 extension DeskModel {
+    func updateCrossReviewState(for chatID: String, _ mutate: (inout CrossReviewState) -> Void) {
+        guard let index = state.chats.firstIndex(where: { $0.id == chatID }),
+              var current = state.chats[index].crossReview else { return }
+        mutate(&current)
+        guard state.chats[index].crossReview != current else { return }
+        state.chats[index].crossReview = current
+        persist()
+    }
+
+    func normalizeInterruptedCrossReviewsOnLaunch() {
+        var changed = false
+        for index in state.chats.indices where state.chats[index].crossReview?.status == .running {
+            state.chats[index].crossReview?.markInterruptedForRestart()
+            changed = true
+        }
+        if changed { persist() }
+    }
+
+    func dismissCrossReview(chatID: String) {
+        guard crossReviews[chatID] == nil || !isBusy(threadID: chatID) else { return }
+        guard let index = state.chats.firstIndex(where: { $0.id == chatID }),
+              let existing = state.chats[index].crossReview else { return }
+        CrossReview.removeArtifacts(chatID: chatID, reviewID: existing.id)
+        state.chats[index].crossReview = nil
+        persist()
+    }
+
+    func resumeCrossReview(chatID: String) async {
+        guard !shuttingDown, !isBusy(threadID: chatID),
+              let chat = chat(chatID), !chat.isArchived, !chat.isScheduledRecord,
+              chat.crossReview?.isResumable == true,
+              let project = project(chat.projectID) else { return }
+        let localID = "local-user:" + UUID().uuidString
+        await deliver(text: "/cross-review --resume", project: project, threadID: chatID, localID: localID,
+                      selectedModel: dispatchModel(chat), selectedEffort: dispatchEffort(chat))
+    }
+
+    func crossReviewModelTitle(_ modelID: String) -> String {
+        for connection in agentIDs {
+            if let found = agentState(connection).models.first(where: { $0.id == modelID }), !found.displayName.isEmpty {
+                return found.displayName
+            }
+        }
+        switch modelID {
+        case "claude-fable-5-2": return "Claude Fable 5.2"
+        case "claude-opus-4-6": return "Claude Opus 4.6"
+        case "gpt-6.2-astra": return "GPT-6.2 Astra"
+        case "gpt-6.2-sol": return "GPT-6.2 Sol"
+        case "gemini-4-neon": return "Gemini 4 Neon"
+        default: return modelID
+        }
+    }
+
     func runPlanReview(_ request: CrossReview.RoundRequest, author: AgentConnectionID, authorContext: AgentContext?,
                        chatID: String, review: CrossReview) async throws -> CrossReview.RoundResponse {
-        let resolved = try review.resolveRoundReviewer(overrideModel: request.reviewer, overrideEffort: request.effort,
-                                                       author: author, models: { self.agentState($0).models })
-        let target = resolved.connection
-        let model = resolved.model
-        let effort = resolved.effort
-        if !agentState(target).connected {
-            await connect(target)
-        }
-        let available: Bool
-        if let catalog = modelCatalog(target) {
-            available = catalog.runnable.contains { $0.id == model } && catalog.efforts.contains { $0.id == effort }
-        } else {
-            available = agentState(target).models.contains { $0.id == model && $0.efforts.contains(effort) }
-        }
-        let reviewer = agentState(target)
-        guard available, reviewer.connected, reviewer.authenticated, let client = client(target),
-              let context = reviewer.descriptor?.context else {
-            throw ClientFailure(L10n.text("Ревьюер \(model) (\(effort)) недоступен. Проверь модель, уровень усилий и вход в аккаунт.",
-                                          "Reviewer \(model) (\(effort)) is unavailable. Check model, effort availability, and sign-in."))
-        }
-        if let established = review.targetContexts[target], established != context {
-            throw ClientFailure(L10n.text("Подключение для кросс-ревью изменилось. Раунд остановлен.",
-                                          "The cross-review connection changed. The round stopped."))
-        }
-        review.targetContexts[target] = context
-        let generationRequest = AgentGenerationRequest(source: nil, recipe: .planReviewV1, historicalInput: request.input,
-            model: .init(context: context, model: model, effort: effort), route: .direct, language: L10n.language.rawValue)
-        let environment = generationEnvironment(connection: target, workspace: ".plan-review-workspace")
-        let validate: @MainActor @Sendable () throws -> Void = { [self] in
-            try Task.checkCancellation()
-            guard !shuttingDown, crossReviews[chatID] === review, authorContext != nil,
-                  agentState(author).descriptor?.context == authorContext,
-                  chat(chatID)?.nativeSession?.connection == author, chat(chatID)?.isArchived == false,
-                  agentState(target).connected, agentState(target).authenticated,
-                  agentState(target).descriptor?.context == context else {
+        do {
+            let resolved = try review.resolveRoundReviewer(overrideModel: request.reviewer, overrideEffort: request.effort,
+                                                           author: author, models: { self.agentState($0).models })
+            let target = resolved.connection
+            let model = resolved.model
+            let effort = resolved.effort
+            updateCrossReviewState(for: chatID) { state in
+                guard state.id == review.reviewID else { return }
+                state.markDraftSubmitted(round: request.round, material: request.rawMaterial,
+                                         explicitSummary: request.summary,
+                                         explicitFeedbackSummary: request.feedbackSummary,
+                                         reviewerModel: model, reviewerEffort: effort,
+                                         requestArtifact: "\(request.round).request")
+            }
+            if !agentState(target).connected {
+                await connect(target)
+            }
+            let available: Bool
+            if let catalog = modelCatalog(target) {
+                available = catalog.runnable.contains { $0.id == model } && catalog.efforts.contains { $0.id == effort }
+            } else {
+                available = agentState(target).models.contains { $0.id == model && $0.efforts.contains(effort) }
+            }
+            let reviewer = agentState(target)
+            guard available, reviewer.connected, reviewer.authenticated, let client = client(target),
+                  let context = reviewer.descriptor?.context else {
+                throw ClientFailure(L10n.text("Ревьюер \(model) (\(effort)) недоступен. Проверь модель, уровень усилий и вход в аккаунт.",
+                                              "Reviewer \(model) (\(effort)) is unavailable. Check model, effort availability, and sign-in."))
+            }
+            if let established = review.targetContexts[target], established != context {
                 throw ClientFailure(L10n.text("Подключение для кросс-ревью изменилось. Раунд остановлен.",
                                               "The cross-review connection changed. The round stopped."))
             }
+            review.targetContexts[target] = context
+            let generationRequest = AgentGenerationRequest(source: nil, recipe: .planReviewV1, historicalInput: request.input,
+                model: .init(context: context, model: model, effort: effort), route: .direct, language: L10n.language.rawValue)
+            let environment = generationEnvironment(connection: target, workspace: ".plan-review-workspace")
+            let validate: @MainActor @Sendable () throws -> Void = { [self] in
+                try Task.checkCancellation()
+                guard !shuttingDown, crossReviews[chatID] === review, authorContext != nil,
+                      agentState(author).descriptor?.context == authorContext,
+                      chat(chatID)?.nativeSession?.connection == author, chat(chatID)?.isArchived == false,
+                      agentState(target).connected, agentState(target).authenticated,
+                      agentState(target).descriptor?.context == context else {
+                    throw ClientFailure(L10n.text("Подключение для кросс-ревью изменилось. Раунд остановлен.",
+                                                  "The cross-review connection changed. The round stopped."))
+                }
+            }
+            try validate()
+            let result = await client.integration.generate(generationRequest, environment: environment, willStart: {
+                try await validate()
+            })
+            try validate()
+            guard case .planReview(let findings) = try result.value() else {
+                throw ClientFailure(L10n.text("Ревьюер вернул неожиданный ответ.", "The reviewer returned an unexpected response."))
+            }
+            updateCrossReviewState(for: chatID) { state in
+                guard state.id == review.reviewID else { return }
+                state.markReviewCompleted(round: request.round, reviewerModel: model, reviewerEffort: effort,
+                                          findings: findings, resultArtifact: "\(request.round).result")
+            }
+            ChatEventLog.append(chat: chatID, kind: "plan-review", text: "Round \(request.round) completed with \(model), effort \(effort)")
+            return CrossReview.RoundResponse(findings: findings, reviewer: model, effort: effort)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            updateCrossReviewState(for: chatID) { state in
+                guard state.id == review.reviewID else { return }
+                state.markReviewFailed(round: request.round, error: error.localizedDescription)
+            }
+            throw error
         }
-        try validate()
-        let result = await client.integration.generate(generationRequest, environment: environment, willStart: {
-            try await validate()
-        })
-        try validate()
-        guard case .planReview(let findings) = try result.value() else {
-            throw ClientFailure(L10n.text("Ревьюер вернул неожиданный ответ.", "The reviewer returned an unexpected response."))
-        }
-        ChatEventLog.append(chat: chatID, kind: "plan-review", text: "Round \(request.round) completed with \(model), effort \(effort)")
-        return CrossReview.RoundResponse(findings: findings, reviewer: model, effort: effort)
     }
 }

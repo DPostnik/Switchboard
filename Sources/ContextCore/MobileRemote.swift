@@ -272,6 +272,8 @@ public struct RemoteChat: Codable, Identifiable, Sendable, Equatable {
     public var keepActive: Bool?
     /// Live turn progress digest and checklist while running; absent on older hosts or idle chats.
     public var progress: RemoteTurnProgress?
+    /// Persistent `/cross-review` stage tracker; stays present across stops and restarts until dismissed.
+    public var crossReview: RemoteCrossReview?
     public static let activityLimit = 160
     public init(id: String, project: String, title: String, running: Bool, messages: [RemoteMessage], approvals: [RemoteApproval], turn: String? = nil) { self.id = id; self.project = project; self.title = title; self.running = running; self.messages = messages; self.approvals = approvals; self.turn = turn; supportsPhotos = true }
     public static var readOnlyNotice: String {
@@ -380,6 +382,109 @@ public struct RemoteTurnProgress: Codable, Sendable, Equatable {
             steps: remoteSteps.isEmpty ? nil : Array(remoteSteps),
             history: remoteHistory.isEmpty ? nil : Array(remoteHistory)
         )
+    }
+}
+/// A bounded cross-review progress snapshot published inside `RemoteChat` (optional; ignored by older clients).
+public struct RemoteCrossReview: Codable, Sendable, Equatable {
+    public struct Stage: Codable, Sendable, Equatable {
+        public var kind: String
+        public var status: String
+        public var startedAt: String?
+        public var finishedAt: String?
+        public var summary: String?
+        public var error: String?
+        public var model: String?
+        public var modelTitle: String?
+        public var effort: String?
+
+        public init(kind: String, status: String, startedAt: String? = nil, finishedAt: String? = nil,
+                    summary: String? = nil, error: String? = nil, model: String? = nil,
+                    modelTitle: String? = nil, effort: String? = nil) {
+            self.kind = kind; self.status = status; self.startedAt = startedAt; self.finishedAt = finishedAt
+            self.summary = summary; self.error = error; self.model = model
+            self.modelTitle = modelTitle; self.effort = effort
+        }
+    }
+
+    public struct Round: Codable, Sendable, Equatable, Identifiable {
+        public var id: Int { number }
+        public var number: Int
+        public var reviewerModel: String?
+        public var reviewerModelTitle: String?
+        public var reviewerEffort: String?
+        public var draft: Stage
+        public var review: Stage
+        public var feedback: Stage
+
+        public init(number: Int, reviewerModel: String? = nil, reviewerModelTitle: String? = nil,
+                    reviewerEffort: String? = nil, draft: Stage, review: Stage, feedback: Stage) {
+            self.number = number; self.reviewerModel = reviewerModel
+            self.reviewerModelTitle = reviewerModelTitle; self.reviewerEffort = reviewerEffort
+            self.draft = draft; self.review = review; self.feedback = feedback
+        }
+    }
+
+    public var id: String
+    public var task: String
+    public var totalRounds: Int
+    public var currentRound: Int
+    public var status: String
+    public var authorModel: String?
+    public var authorModelTitle: String?
+    public var authorEffort: String?
+    public var defaultReviewerModel: String
+    public var defaultReviewerModelTitle: String
+    public var defaultReviewerEffort: String
+    public var startedAt: String
+    public var updatedAt: String
+    public var finishedAt: String?
+    public var pauseReason: String?
+    public var finalSummary: String?
+    public var resumable: Bool
+    public var rounds: [Round]
+
+    public init(state: CrossReviewState, formatDate: (Date) -> String, modelTitle: (String) -> String) {
+        func mapStage(_ stage: CrossReviewStage) -> Stage {
+            Stage(
+                kind: stage.kind.rawValue,
+                status: stage.status.rawValue,
+                startedAt: stage.startedAt.map(formatDate),
+                finishedAt: stage.finishedAt.map(formatDate),
+                summary: stage.summary.map { String($0.prefix(CrossReviewState.maxSummaryChars)) },
+                error: stage.error.map { String($0.prefix(CrossReviewState.maxErrorChars)) },
+                model: stage.model,
+                modelTitle: stage.model.map(modelTitle),
+                effort: stage.effort
+            )
+        }
+        self.id = state.id
+        self.task = String(state.task.prefix(CrossReviewState.maxTaskChars))
+        self.totalRounds = state.totalRounds
+        self.currentRound = state.currentRound
+        self.status = state.status.rawValue
+        self.authorModel = state.authorModel
+        self.authorModelTitle = state.authorModel.map(modelTitle)
+        self.authorEffort = state.authorEffort
+        self.defaultReviewerModel = state.defaultReviewerModel
+        self.defaultReviewerModelTitle = modelTitle(state.defaultReviewerModel)
+        self.defaultReviewerEffort = state.defaultReviewerEffort
+        self.startedAt = formatDate(state.startedAt)
+        self.updatedAt = formatDate(state.updatedAt)
+        self.finishedAt = state.finishedAt.map(formatDate)
+        self.pauseReason = state.pauseReason.map { String($0.prefix(CrossReviewState.maxErrorChars)) }
+        self.finalSummary = state.finalSummary.map { String($0.prefix(CrossReviewState.maxSummaryChars)) }
+        self.resumable = state.isResumable
+        self.rounds = state.rounds.map { round in
+            Round(
+                number: round.number,
+                reviewerModel: round.reviewerModel,
+                reviewerModelTitle: round.reviewerModel.map(modelTitle),
+                reviewerEffort: round.reviewerEffort,
+                draft: mapStage(round.draft),
+                review: mapStage(round.review),
+                feedback: mapStage(round.feedback)
+            )
+        }
     }
 }
 /// A bounded generated-image preview. Contains bytes, never a local path or remote URL.
@@ -814,11 +919,14 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
     public static let attentionChatPrefix = "attention:"
     /// Prefix of a `queue` command's `text` that requests an immediate live progress digest refresh (`progress-refresh:<turnID>`).
     public static let progressRefreshPrefix = "progress-refresh:"
+    /// Prefix of a `queue` command's `text` that dismisses a non-running cross-review tracker (`cross-review-dismiss:<reviewID>`).
+    public static let crossReviewDismissPrefix = "cross-review-dismiss:"
     /// True when a `queue` or `interrupt` command's `text` is a control directive rather than a new queued message.
     public static func isQueueControlText(_ text: String) -> Bool {
         text.hasPrefix(queuePromotePrefix) || text.hasPrefix(queueEditPrefix) || text.hasPrefix(queueRemovePrefix)
             || text.hasPrefix(chatKeepActivePrefix) || text.hasPrefix(chatPinPrefix)
             || text.hasPrefix(attentionResolvePrefix) || text.hasPrefix(progressRefreshPrefix)
+            || text.hasPrefix(crossReviewDismissPrefix)
     }
     public static let kinds = Set(["send", "stop", "allow", "deny", "create", "configure", "file", "restart"]).union(interactionKinds).union(webKinds)
     /// `restart` belongs to no chat: its chat column holds this prefix and the command ID, and its project is any project the

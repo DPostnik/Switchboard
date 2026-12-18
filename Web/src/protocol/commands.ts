@@ -86,6 +86,7 @@ export const chatPinPrefix = 'chat-pin:'
 export const attentionResolvePrefix = 'attention-resolve:'
 export const attentionChatPrefix = 'attention:'
 export const progressRefreshPrefix = 'progress-refresh:'
+export const crossReviewDismissPrefix = 'cross-review-dismiss:'
 
 export function isChatStateControlText(text: string | null | undefined): boolean {
   return typeof text === 'string' && (text.startsWith(chatKeepActivePrefix) || text.startsWith(chatPinPrefix))
@@ -99,9 +100,14 @@ export function isProgressRefreshControlText(text: string | null | undefined): b
   return typeof text === 'string' && text.startsWith(progressRefreshPrefix)
 }
 
+export function isCrossReviewDismissControlText(text: string | null | undefined): boolean {
+  return typeof text === 'string' && text.startsWith(crossReviewDismissPrefix)
+}
+
 export function isQueueControlText(text: string): boolean {
   return text.startsWith(queuePromotePrefix) || text.startsWith(queueEditPrefix) || text.startsWith(queueRemovePrefix)
     || isChatStateControlText(text) || isAttentionControlText(text) || isProgressRefreshControlText(text)
+    || isCrossReviewDismissControlText(text)
 }
 
 export const commands = {
@@ -156,6 +162,10 @@ export const commands = {
   /** Requests an immediate live progress digest refresh on the Mac for the observed running turn. */
   refreshProgress(base: Base, chat: string, turnID: string): RemoteCommand {
     return make(base, chat, 'queue', { text: progressRefreshPrefix + turnID })
+  },
+  /** Dismisses a non-running cross-review tracker on the Mac and clears its saved artifacts. */
+  dismissCrossReview(base: Base, chat: string, reviewID: string): RemoteCommand {
+    return make(base, chat, 'queue', { text: crossReviewDismissPrefix + reviewID })
   },
   /** Answers a question or form with the exact request handle it was published with. */
   answer(base: Base, chat: string, interaction: string, answers: Record<string, string>): RemoteCommand {
@@ -270,6 +280,13 @@ export function validateCommand(command: RemoteCommand): void {
     if (!requestedTurn.trim() || utf8Length(requestedTurn) > limits.turnBytes || requestedTurn.includes('\n') || requestedTurn.includes('\0')
       || turn != null || photos.length > 0 || (command.attachment_ids?.length ?? 0) > 0 || settings != null) {
       fail('progress')
+    }
+  }
+  if (kind === 'queue' && text.startsWith(crossReviewDismissPrefix)) {
+    const reviewID = text.slice(crossReviewDismissPrefix.length)
+    if (!reviewID.trim() || utf8Length(reviewID) > limits.turnBytes || reviewID.includes('\n') || reviewID.includes('\0')
+      || turn != null || photos.length > 0 || (command.attachment_ids?.length ?? 0) > 0 || settings != null) {
+      fail('crossReview')
     }
   }
   if (kind === 'file') {

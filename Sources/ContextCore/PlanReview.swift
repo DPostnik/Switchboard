@@ -72,7 +72,18 @@ public enum PlanReview {
         public let rounds: Int
         public let author: ModelSpec?
         public let reviewer: ModelSpec?
+        public let resume: Bool
         public let invalidOption: String?
+
+        public init(task: String, rounds: Int, author: ModelSpec? = nil, reviewer: ModelSpec? = nil,
+                    resume: Bool = false, invalidOption: String? = nil) {
+            self.task = task
+            self.rounds = max(1, min(3, rounds))
+            self.author = author
+            self.reviewer = reviewer
+            self.resume = resume
+            self.invalidOption = invalidOption
+        }
 
         public init?(_ text: String) {
             let trimmedStart = text.drop(while: \.isWhitespace)
@@ -85,6 +96,7 @@ public enum PlanReview {
             var authorEffort: String?
             var reviewerModel: String?
             var reviewerEffort: String?
+            var resume = false
             var invalidOption: String?
             let valueFlags: Set<String> = [
                 "--rounds", "--author", "--executor", "--author-effort", "--executor-effort",
@@ -102,6 +114,11 @@ public enum PlanReview {
                 if token == "--" {
                     rest = afterToken.drop(while: \.isWhitespace)
                     break
+                }
+                if token == "--resume" {
+                    resume = true
+                    rest = afterToken.drop(while: \.isWhitespace)
+                    continue
                 }
                 let flagName: String
                 let rawValue: String
@@ -171,6 +188,7 @@ public enum PlanReview {
             self.author = parsedAuthor.isEmpty ? nil : parsedAuthor
             let parsedReviewer = ModelSpec(model: reviewerModel, effort: reviewerEffort)
             self.reviewer = parsedReviewer.isEmpty ? nil : parsedReviewer
+            self.resume = resume
             self.invalidOption = invalidOption
             self.task = String(rest)
         }

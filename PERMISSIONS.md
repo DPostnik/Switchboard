@@ -1095,15 +1095,20 @@ basename and remain local to the chat after the temporary transfer files expire.
 
 ### Plan cross-review
 
-An explicit `/cross-review`, `/project:cross-review` or `$cross-review` command in an
-interactive Antigravity, Claude or Codex chat authorizes that turn to send plan material
-to an isolated reviewer (user decision 2026-12-07, updated 2026-12-18). The fixed
-`review_plan` app-owned tool uses channel 3 through the existing chat MCP server. Its
-per-turn folder is supplied by the app and stays outside the project's grants. Arguments
-contain only a bounded text payload, round number, and optional typed `reviewer` and
-`effort` overrides on submission (never on status polls). Each round can be submitted
-once, in order, within the user's two- or three-round budget. Status requests reuse the
-existing receipt.
+An explicit `/cross-review`, `/project:cross-review` or `$cross-review` command (including
+`--resume` for a paused or failed run in the same chat) in an interactive Antigravity, Claude
+or Codex chat authorizes that turn to send plan material to an isolated reviewer (user decision
+2026-12-07, updated 2026-12-18). The fixed `review_plan` app-owned tool uses channel 3 through
+the existing chat MCP server. Its ephemeral per-turn exchange folder is supplied by the app and
+stays outside the project's grants. Arguments contain only a bounded text payload, round number,
+and optional typed `summary` (max 600 bytes), `feedback_summary` (max 600 bytes), `reviewer`,
+and `effort` fields on submission (never on status polls). Each round can be submitted once, in
+order, within the user's two- or three-round budget. Status requests reuse the existing receipt.
+Switchboard mirrors submitted requests and completed results into an app-owned, owner-only
+durable folder (`cross-reviews/<chatID>/<reviewID>`, mode `0700`, outside every agent sandbox)
+and persists bounded stage summaries on `Chat.crossReview` so progress survives turn stops and
+app restarts until explicitly dismissed; deleting the ephemeral per-turn folder still revokes
+`review_plan` immediately when a turn stops or finishes.
 
 The default reviewer is Claude Fable 5.2 High for Antigravity and Codex authors, and
 GPT-6.2 Astra High for Claude authors. Explicit `--author`/`--executor` and `--reviewer`

@@ -1194,6 +1194,8 @@ PLAN_REVIEW_TOOL = {
     "inputSchema": {"type": "object", "properties": {
         "round": {"type": "integer", "minimum": 1, "maximum": 3},
         "material": {"type": "string"},
+        "summary": {"type": "string", "description": "Optional short summary (1-2 sentences, max 600 bytes) of what was drafted or revised for this round."},
+        "feedback_summary": {"type": "string", "description": "Optional short summary (for round >= 2, max 600 bytes) of how the previous round's findings were triaged and addressed."},
         "reviewer": {"type": "string", "description": "Optional Claude or Codex reviewer model ID or alias (e.g. claude-fable-5-2, gpt-6.2-astra, fable, opus, astra, sol)."},
         "effort": {"type": "string", "description": "Optional reviewer reasoning effort (low, medium, high, xhigh, max)."}
     }, "required": ["round"], "additionalProperties": False}
@@ -1217,7 +1219,7 @@ def plan_review(options, arguments):
     if not directory or not Path(directory).is_dir():
         raise ValueError("Plan review is inactive / Кросс-ревью не запущено")
     number = arguments.get("round")
-    if type(number) is not int or not 1 <= number <= options.plan_review_rounds or arguments.keys() - {"round", "material", "reviewer", "effort"}:
+    if type(number) is not int or not 1 <= number <= options.plan_review_rounds or arguments.keys() - {"round", "material", "summary", "feedback_summary", "reviewer", "effort"}:
         raise ValueError("Invalid review round / Недопустимый раунд ревью")
     request_path = Path(directory) / f"{number}.request"
     result_path = Path(directory) / f"{number}.result"
@@ -1226,6 +1228,10 @@ def plan_review(options, arguments):
         if not isinstance(material, str) or not material.strip():
             raise ValueError("Review material is required / Укажите материал для ревью")
         body = {"material": material}
+        if (summary := plan_review_option(arguments, "summary", 600)) is not None:
+            body["summary"] = summary
+        if (feedback_summary := plan_review_option(arguments, "feedback_summary", 600)) is not None:
+            body["feedback_summary"] = feedback_summary
         if (reviewer := plan_review_option(arguments, "reviewer", 128)) is not None:
             body["reviewer"] = reviewer
         if (effort := plan_review_option(arguments, "effort", 32)) is not None:
@@ -1245,7 +1251,7 @@ def plan_review(options, arguments):
             except FileExistsError:
                 raise ValueError("Already submitted. Check status without material / Запрос уже отправлен. Проверьте статус без материала")
         return {"status": "pending", "round": number}
-    if "reviewer" in arguments or "effort" in arguments:
+    if "reviewer" in arguments or "effort" in arguments or "summary" in arguments or "feedback_summary" in arguments:
         raise ValueError("Status check accepts only round / Проверка статуса принимает только round")
     if not request_path.is_file():
         raise ValueError("Review was not submitted / Ревью не было отправлено")

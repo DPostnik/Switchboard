@@ -166,6 +166,49 @@ export interface RemoteTurnProgress {
   history?: RemoteTurnProgressCheckpoint[] | null
 }
 
+export interface RemoteCrossReviewStage {
+  kind: 'draft' | 'review' | 'feedback' | string
+  status: 'pending' | 'in_progress' | 'completed' | 'interrupted' | 'failed' | string
+  startedAt?: string | null
+  finishedAt?: string | null
+  summary?: string | null
+  error?: string | null
+  model?: string | null
+  modelTitle?: string | null
+  effort?: string | null
+}
+
+export interface RemoteCrossReviewRound {
+  number: number
+  reviewerModel?: string | null
+  reviewerModelTitle?: string | null
+  reviewerEffort?: string | null
+  draft: RemoteCrossReviewStage
+  review: RemoteCrossReviewStage
+  feedback: RemoteCrossReviewStage
+}
+
+export interface RemoteCrossReview {
+  id: string
+  task: string
+  totalRounds: number
+  currentRound: number
+  status: 'running' | 'paused' | 'completed' | 'failed' | string
+  authorModel?: string | null
+  authorModelTitle?: string | null
+  authorEffort?: string | null
+  defaultReviewerModel: string
+  defaultReviewerModelTitle: string
+  defaultReviewerEffort: string
+  startedAt: string
+  updatedAt: string
+  finishedAt?: string | null
+  pauseReason?: string | null
+  finalSummary?: string | null
+  resumable: boolean
+  rounds: RemoteCrossReviewRound[]
+}
+
 export interface RemoteChat {
   audioJobs?: { id: string; stage: string; path?: string }[]
   id: string
@@ -194,6 +237,7 @@ export interface RemoteChat {
   pinned?: boolean | null
   keepActive?: boolean | null
   progress?: RemoteTurnProgress | null
+  crossReview?: RemoteCrossReview | null
 }
 
 export interface RemoteSnapshot {

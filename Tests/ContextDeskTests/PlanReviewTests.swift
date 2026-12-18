@@ -277,6 +277,69 @@ import AgentContract
         #expect(matching == defaultReviewer)
     }
 
+    @MainActor @Test func stopPreservesDurableArtifactsAndResumeSeedsCompletedRounds() async throws {
+        let project = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let artifactsRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: artifactsRoot)
+        }
+        let skills = root.appendingPathComponent("Skills")
+        try FileManager.default.createDirectory(at: skills, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: project.appendingPathComponent(".agents/skills/cross-review"),
+                                         to: skills.appendingPathComponent("cross-review"))
+
+        let author = AgentIntegrationFactory.antigravityProfile.connection
+        let reviewer = try #require(AgentIntegrationFactory.planReviewer(for: author))
+        let invocation = try #require(PlanReview.Invocation("/cross-review Durable tracker"))
+        var state = CrossReviewState.start(
+            task: invocation.task, totalRounds: 2, authorModel: "gemini-4-neon", authorEffort: "high",
+            reviewerModel: reviewer.model, reviewerEffort: reviewer.effort,
+            reviewerModelLocked: false, reviewerEffortLocked: false
+        )
+        let chatID = "chat-durable-test"
+        let first = try CrossReview(invocation, reviewer: reviewer, resources: root,
+                                    reviewID: state.id, chatID: chatID, artifactsRoot: artifactsRoot)
+        var capturedRequest: CrossReview.RoundRequest?
+        first.start { request in
+            capturedRequest = request
+            return CrossReview.RoundResponse(findings: "Round 1 finding", reviewer: reviewer.model, effort: reviewer.effort)
+        }
+        try Data(#"{"material":"draft 1","summary":"Prepared draft 1","feedback_summary":"n/a"}"#.utf8)
+            .write(to: first.directory.appendingPathComponent("1.request"), options: .atomic)
+        let result1 = first.directory.appendingPathComponent("1.result")
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !FileManager.default.fileExists(atPath: result1.path), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(capturedRequest?.input == #"{"material":"draft 1"}"#)
+        #expect(capturedRequest?.summary == "Prepared draft 1")
+        state.markDraftSubmitted(round: 1, material: "draft 1", explicitSummary: "Prepared draft 1",
+                                 explicitFeedbackSummary: nil, reviewerModel: reviewer.model,
+                                 reviewerEffort: reviewer.effort, requestArtifact: "1.request")
+        state.markReviewCompleted(round: 1, reviewerModel: reviewer.model, reviewerEffort: reviewer.effort,
+                                  findings: "Round 1 finding", resultArtifact: "1.result")
+
+        // Stopping revokes ephemeral directory but keeps durable artifacts.
+        let ephemeralPath = first.directory.path
+        first.stop()
+        #expect(!FileManager.default.fileExists(atPath: ephemeralPath))
+        let durableFolder = CrossReview.artifactsFolder(chatID: chatID, reviewID: state.id, root: artifactsRoot)
+        #expect(FileManager.default.fileExists(atPath: durableFolder.appendingPathComponent("1.request").path))
+        #expect(FileManager.default.fileExists(atPath: durableFolder.appendingPathComponent("1.result").path))
+
+        // Resuming pre-seeds round 1 in the new ephemeral folder and starts waiting at round 2.
+        state.markInterrupted(reason: "Stopped by user")
+        state.prepareResume()
+        let resumed = try CrossReview(invocation, reviewer: reviewer, resources: root,
+                                      reviewID: state.id, chatID: chatID, resuming: state, artifactsRoot: artifactsRoot)
+        defer { resumed.stop() }
+        #expect(resumed.startRound == 2)
+        #expect(FileManager.default.fileExists(atPath: resumed.directory.appendingPathComponent("1.result").path))
+        #expect(resumed.prompt.contains("Round 1 finding"))
+    }
+
     @Test func emptyReviewIsNotAccepted() throws {
         #expect(try PlanReview.findings(#"{"findings": "  Verify the rollback path.  "}"#) == "Verify the rollback path.")
         #expect(throws: AgentOperationFailure.self) { try PlanReview.findings(#"{"findings": "  "}"#) }

@@ -289,6 +289,26 @@ export const strings = {
   progressWaiting: ['Ход выполняется · сводка обновится автоматически', 'Turn in progress · summary updates automatically'],
   progressRefresh: ['Обновить сводку хода', 'Refresh turn progress'],
   statusProgressRefreshed: ['Сводка запрошена', 'Summary requested'],
+
+  // Cross-review tracker
+  crossReviewTitle: ['Кросс-ревью плана', 'Plan cross-review'],
+  crossReviewRunning: ['В работе', 'Running'],
+  crossReviewPaused: ['Пауза', 'Paused'],
+  crossReviewCompleted: ['Завершено', 'Completed'],
+  crossReviewFailed: ['Ошибка', 'Failed'],
+  crossReviewTask: ['Задача', 'Task'],
+  crossReviewStageDraftFirst: ['Черновик плана', 'Plan draft'],
+  crossReviewStageDraftNext: ['Доработка плана', 'Plan revision'],
+  crossReviewStageReview: ['Изолированное ревью', 'Isolated review'],
+  crossReviewStageFeedback: ['Разбор фидбэка', 'Feedback triage'],
+  crossReviewDraftRunning: ['Автор собирает контекст и готовит план…', 'Author is gathering context and drafting the plan…'],
+  crossReviewReviewerRunning: ['Изолированный ревьюер проверяет план…', 'Isolated reviewer is evaluating the plan…'],
+  crossReviewFeedbackRunning: ['Автор разбирает замечания и обновляет план…', 'Author is triaging findings and revising the plan…'],
+  crossReviewStageInterrupted: ['Прервано — можно продолжить с этого этапа', 'Interrupted — ready to resume from this stage'],
+  crossReviewResume: ['Продолжить', 'Resume'],
+  crossReviewResumeFull: ['Продолжить с этапа', 'Resume from saved stage'],
+  crossReviewDismiss: ['Скрыть трекер', 'Dismiss tracker'],
+  statusCrossReviewDismissed: ['Трекер скрыт', 'Tracker dismissed'],
 } as const satisfies Record<string, readonly [string, string]>
 
 export type StringKey = keyof typeof strings
