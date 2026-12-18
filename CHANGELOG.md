@@ -4,6 +4,12 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Fixed native macOS transcript file chips (`TranscriptLinks`): rasterized 2× Retina chip icons across the full 28×28 bitmap, separated folder icons from extensionless file icons, and replaced the thin space (`U+2009`) with a proportional narrow no-break space (`U+202F`) so chip icons stay attached to filenames on line wraps.
+
+- Updated `security find-identity` role handling under the external boundary (`AgentCommandPolicy`, `ClaudeBoundary`, `ACPIntegration`, `PERMISSIONS.md`): bare unquoted `security find-identity` lookups now reach `nono` even when `apple-signing` is disabled so agents can diagnose missing signing access and propose `addPresets: ["apple-signing"]`, and role-denial notices in RU/EN explicitly mention `apple-signing`.
+
+- Increased the isolated `/cross-review` reviewer generation timeout to 600 s across Claude and Codex while keeping 180 s for summaries and 30 s for titles, separated model timeout and output-size error messages (RU/EN), and raised `review_plan` MCP status-poll waits from 15 s to 55 s (with Codex `switchboard_chats` `tool_timeout_sec` raised to 90 s) to cut redundant polling turns while keeping immediate submit-once receipts.
+
 - Improved inactive-chat auto-archiving (`AutoArchivePolicy`, `AutoArchive`, `ArchiveView`, `DeskView`, `ClaudeIntegration`, `CodexIntegration`): added safety guards skipping unread, pinned, active-job, and failed chats, added isolated model triage (`.autoArchiveTriageV1`, reusing the configured archive summary model with offline question/choice heuristic fallback) that holds unfinished discussions open with a sidebar badge and tooltip reason, added configurable inactivity timeout (`1h / 4h / 24h / 3d`), and marked auto-archived chats with an "Auto-archived" filter chip and badge in the Chat Archive for one-click recovery.
 
 - Fixed Markdown callout card layout and SF Symbol icons in the native macOS transcript (`TranscriptMarkdown`, `NativeTranscript`): balanced top and bottom inner padding (12 pt each), header-to-body spacing (6 pt), and outer spacing before following blocks and message footers, and switched callout and checked task-list icons from single-color `paletteColors` to `hierarchicalColor` so inner glyphs remain legible across all callout types and themes.

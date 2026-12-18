@@ -31,17 +31,61 @@ import ContextTranscript
     storage.enumerateAttribute(.font, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
         guard let font = value as? NSFont else { return }
         fonts.insert(ObjectIdentifier(font))
-        if string.substring(with: range).contains("\u{2009}") { spaces += 1 }
+        if string.substring(with: range).contains("\u{202F}") { spaces += 1 }
     }
     #expect(spaces >= 40)
-    // A few shared fonts (prose, code, the thin space's fallback), not one per chip.
+    // A few shared fonts (prose, code, the narrow space's proportional system font), not one per chip.
     #expect(fonts.count < 8)
-    // The chip's thin space keeps its width: the font draws U+2009 itself.
-    let chip = string.range(of: "\u{FFFC}\u{2009}")
+    // The chip's narrow no-break space stays narrow (< 3 pt, not a monospace cell) and the font draws U+202F itself.
+    let chip = string.range(of: "\u{FFFC}\u{202F}")
     try #require(chip.location != NSNotFound)
     let spaceFont = try #require(storage.attribute(.font, at: chip.location + 1, effectiveRange: nil) as? NSFont)
-    var glyph = CGGlyph(0), character = UniChar(0x2009)
+    var glyph = CGGlyph(0), character = UniChar(0x202F)
     #expect(CTFontGetGlyphsForCharacters(spaceFont as CTFont, &character, &glyph, 1))
+    #expect(NSAttributedString(string: "\u{202F}", attributes: [.font: spaceFont]).size().width < 3)
+}
+
+@Test @MainActor func fileChipIconsFillRetinaBitmapStayAttachedToNameAndShowFolderIcon() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("chip-visual-\(UUID().uuidString)", isDirectory: true)
+    let nested = folder.appendingPathComponent(".local", isDirectory: true)
+    try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+    let wiki = folder.appendingPathComponent("wiki", isDirectory: true)
+    try FileManager.default.createDirectory(at: wiki, withIntermediateDirectories: true)
+    let file = wiki.appendingPathComponent("log.md")
+    try Data().write(to: file)
+    defer { try? FileManager.default.removeItem(at: folder) }
+
+    // 2x rasterized chip icon must draw across the full 28x28 bitmap, not just the bottom-left 14x14 quadrant.
+    let icon = TranscriptLinks.fileIcon(file)
+    let raster = try #require(TranscriptLinks.render("`wiki/log.md`", attributes: [.font: NSFont.systemFont(ofSize: 14)],
+                                                     options: TranscriptLinks.Options(chips: true, baseDirectory: folder))
+        .attribute(.attachment, at: 0, effectiveRange: nil) as? NSTextAttachment)
+    let retina = try #require(raster.image?.representations.compactMap { $0 as? NSBitmapImageRep }.first { $0.pixelsWide == 28 })
+    var maxX = -1, minY = retina.pixelsHigh
+    for y in 0..<retina.pixelsHigh {
+        for x in 0..<retina.pixelsWide where (retina.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.05 {
+            maxX = max(maxX, x); minY = min(minY, y)
+        }
+    }
+    #expect(maxX >= 18)
+    #expect(minY <= 8)
+
+    // Directory URLs must not share the generic extensionless file icon.
+    #expect(TranscriptLinks.fileIcon(nested) !== TranscriptLinks.fileIcon(folder.appendingPathComponent("Makefile")))
+    #expect(icon !== TranscriptLinks.fileIcon(nested))
+
+    // Wrapping must not orphan the chip icon on the previous line from its filename.
+    let rendered = TranscriptLinks.render("и правки `wiki/log.md`, `wiki/log.md`", attributes: [.font: NSFont.systemFont(ofSize: 14)],
+                                          options: TranscriptLinks.Options(chips: true, baseDirectory: folder))
+    let storage = NSTextStorage(attributedString: rendered)
+    let manager = NSLayoutManager(); storage.addLayoutManager(manager)
+    let container = NSTextContainer(size: NSSize(width: 195, height: 400)); manager.addTextContainer(container)
+    manager.ensureLayout(for: container)
+    manager.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: manager.numberOfGlyphs)) { _, _, _, glyphs, _ in
+        let text = (storage.string as NSString).substring(with: manager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil))
+        #expect(!text.hasSuffix("\u{FFFC}\u{202F}"))
+        #expect(!text.hasSuffix("\u{FFFC}"))
+    }
 }
 
 @Test @MainActor func transcriptLinkSchemesAndBareURLs() {

@@ -33,8 +33,22 @@ actor ClaudeGenerationRunner {
         if let process, process.isRunning { process.terminate() }
     }
 
+    static let defaultTimeout: TimeInterval = 180
+    static let maxOutputBytes = 2 * 1024 * 1024
+    enum LimitReason: Sendable { case timedOut, outputTooLarge }
+
+    static func limitMessage(for reason: LimitReason, language: AppLanguage = L10n.language) -> String {
+        switch reason {
+        case .timedOut:
+            L10n.text("Истекло время ожидания ответа модели; запрос не повторён.", "Model response timed out; the request was not retried.", language: language)
+        case .outputTooLarge:
+            L10n.text("Ответ модели превысил допустимый размер; запрос не повторён.", "Model output exceeded the size limit; the request was not retried.", language: language)
+        }
+    }
+
     func run(executable: URL, home: URL, workspace: URL, input: String, instructions: String, schema: JSONValue,
-             model: String, effort: ClaudeEffort = .low, willStart: @Sendable () async throws -> Void) async throws -> Output {
+             model: String, effort: ClaudeEffort = .low, timeout: TimeInterval = defaultTimeout,
+             maxOutputBytes: Int = maxOutputBytes, willStart: @Sendable () async throws -> Void) async throws -> Output {
         var dispatched = false
         func fail(_ message: String, delivery: AgentFailure.Delivery? = nil) -> ClaudeGenerationFailure {
             .init(delivery: delivery ?? (dispatched ? .uncertain : .notSent), message: message)
@@ -63,12 +77,13 @@ actor ClaudeGenerationRunner {
         do { try child.run() } catch { throw fail(error.localizedDescription, delivery: .notSent) }
         process = child
         defer { process = nil }
-        let deadline = started.addingTimeInterval(180)
-        var limited = false
+        let deadline = started.addingTimeInterval(timeout)
+        var limitReason: LimitReason?
         while child.isRunning {
             let size = (try? output.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-            if stopped || Task.isCancelled || Date() > deadline || size > 2 * 1024 * 1024 {
-                limited = !stopped && !Task.isCancelled
+            let reason: LimitReason? = size > maxOutputBytes ? .outputTooLarge : (Date() > deadline ? .timedOut : nil)
+            if stopped || Task.isCancelled || reason != nil {
+                if !stopped && !Task.isCancelled { limitReason = reason }
                 child.terminate(); try? await Task.sleep(for: .milliseconds(300))
                 if child.isRunning { kill(child.processIdentifier, SIGKILL) }
                 break
@@ -78,8 +93,8 @@ actor ClaudeGenerationRunner {
         if stopped || Task.isCancelled {
             throw fail(L10n.text("Подготовка итога остановлена; запрос мог выполниться и не повторён.", "Summary generation stopped; the request may have completed and was not retried."))
         }
-        if limited {
-            throw fail(L10n.text("Истекло время подготовки итога или ответ слишком большой; запрос не повторён.", "Summary timed out or its output was too large; the request was not retried."))
+        if let limitReason {
+            throw fail(Self.limitMessage(for: limitReason))
         }
         guard let value = try? JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: output)), value["type"].string == "result" else {
             throw fail(L10n.text("Claude Code не вернул распознаваемый итог; запрос не повторён.", "Claude Code returned no recognized summary; the request was not retried."))

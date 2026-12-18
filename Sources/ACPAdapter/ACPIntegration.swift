@@ -670,9 +670,13 @@ public actor ACPIntegration: AgentIntegration {
     static func refusalNotice(_ refusal: ACPTurn.AppRefusal, language: AppLanguage = L10n.language) -> String {
         switch refusal.reason {
         case "denyList":
-            L10n.text("Ход остановлен после отказа роли (denyList): \(refusal.target). Команда запрещена ролью; при необходимости измени роль чата или попроси агента продолжить без неё.",
-                      "Turn stopped after a role refusal (denyList): \(refusal.target). The command is forbidden by the role; change the chat's role if needed or ask the agent to continue without it.",
-                      language: language)
+            AgentCommandPolicy.containsSigningIdentityLookup(refusal.target)
+                ? L10n.text("Ход остановлен после отказа роли (denyList): \(refusal.target). Для проверки и подписи сертификатами Apple включи набор доступа «Подпись приложений Apple» (`apple-signing`) в настройках проекта или попроси агента продолжить без этой команды.",
+                            "Turn stopped after a role refusal (denyList): \(refusal.target). To inspect or sign with Apple certificates, enable the Apple code signing (`apple-signing`) access set in Project Settings, or ask the agent to continue without this command.",
+                            language: language)
+                : L10n.text("Ход остановлен после отказа роли (denyList): \(refusal.target). Команда запрещена ролью; при необходимости измени роль чата или попроси агента продолжить без неё.",
+                            "Turn stopped after a role refusal (denyList): \(refusal.target). The command is forbidden by the role; change the chat's role if needed or ask the agent to continue without it.",
+                            language: language)
         case "outsideBoundary", "outsideRoots":
             L10n.text("Ход остановлен после отказа границы (\(refusal.reason)): \(refusal.target). Действие выходит за разрешённые папки; при необходимости добавь папку в настройках проекта.",
                       "Turn stopped after a boundary refusal (\(refusal.reason)): \(refusal.target). The action is outside the allowed folders; add the folder in project settings if needed.",

@@ -3,6 +3,7 @@ import Testing
 import AgentContract
 @testable import ContextCore
 @testable import ClaudeAdapter
+@testable import CodexAdapter
 @testable import ContextDesk
 
 @Suite struct PlanReviewTests {
@@ -343,5 +344,30 @@ import AgentContract
     @Test func emptyReviewIsNotAccepted() throws {
         #expect(try PlanReview.findings(#"{"findings": "  Verify the rollback path.  "}"#) == "Verify the rollback path.")
         #expect(throws: AgentOperationFailure.self) { try PlanReview.findings(#"{"findings": "  "}"#) }
+    }
+
+    @Test func generationTimeoutsAndLimitMessagesMatchPlanReviewBudget() {
+        #expect(ClaudeIntegration.generationTimeout(for: .planReviewV1) == 600)
+        #expect(ClaudeIntegration.generationTimeout(for: .archiveSummaryV1) == 180)
+        #expect(ClaudeIntegration.generationTimeout(for: .contextHandoffV1) == 180)
+        #expect(ClaudeIntegration.generationTimeout(for: .chatTitleV1) == 30)
+
+        #expect(CodexIntegration.generationTimeout(for: .planReviewV1) == .seconds(600))
+        #expect(CodexIntegration.generationTimeout(for: .archiveSummaryV1) == .seconds(180))
+        #expect(CodexIntegration.generationTimeout(for: .chatTitleV1) == .seconds(30))
+
+        let config = CodexClient.chatDirectoryConfiguration(.object([:]), arguments: ["server.py"])
+        #expect(config["mcp_servers.switchboard_chats"]["tool_timeout_sec"] == .number(90))
+
+        let timeoutEN = ClaudeGenerationRunner.limitMessage(for: .timedOut, language: .english)
+        let timeoutRU = ClaudeGenerationRunner.limitMessage(for: .timedOut, language: .russian)
+        let sizeEN = ClaudeGenerationRunner.limitMessage(for: .outputTooLarge, language: .english)
+        let sizeRU = ClaudeGenerationRunner.limitMessage(for: .outputTooLarge, language: .russian)
+        #expect(timeoutEN != sizeEN)
+        #expect(timeoutRU != sizeRU)
+        #expect(!timeoutEN.localizedCaseInsensitiveContains("summary"))
+        #expect(!sizeEN.localizedCaseInsensitiveContains("summary"))
+        #expect(!timeoutRU.localizedCaseInsensitiveContains("итог"))
+        #expect(!sizeRU.localizedCaseInsensitiveContains("итог"))
     }
 }

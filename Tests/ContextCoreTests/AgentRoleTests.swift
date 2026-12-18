@@ -284,7 +284,7 @@ private func fallbackPolicy(_ profile: AgentPermissionProfile) -> ClaudeLaunchPo
                     "security find-generic-password -s isostudio-sentry -a auth-token -g",
                     "security find-generic-password -s isostudio-sentry -a auth-token",
                     "security find-internet-password -s isostudio-sentry -a auth-token -w",
-                    "security dump-keychain", "security find-identity -v -p codesigning", "security unlock-keychain",
+                    "security dump-keychain", "security find-certificate -c Apple", "security unlock-keychain",
                     "security find-generic-password -s deepgram -w > ~/secret.txt",
                     "security find-generic-password -s deepgram -w; security dump-keychain",
                     "echo $(security find-generic-password -s deepgram -w -k login.keychain)"] {
@@ -349,12 +349,17 @@ private func fallbackPolicy(_ profile: AgentPermissionProfile) -> ClaudeLaunchPo
                     "security find-identity -v && security dump-keychain"] {
         #expect(boundary.inspection(command: blocked, cwd: "/p/proj") == (denied, "denyList"), "\(blocked)")
     }
-    // Without the boundary (CLI sandbox fallback) or without apple-signing, `security find-identity` stays denied.
-    let fallback = ClaudeLaunchPolicy(signingProfile, scheduled: false, userChromeEnabled: false, boundary: false)
-    #expect(fallback.inspection(command: "security find-identity -v -p codesigning", cwd: "/p/proj") == (denied, "denyList"))
+    // Under the external boundary, nono closes Keychain when apple-signing is off (and mediates only `find-identity`
+    // when apple-signing is on), so bare unquoted `security find-identity …` reaches nono instead of stopping on denyList.
     let noSigningProfile = preset(AgentRoleID.developer).profile(for: Project(path: "/p/proj"))
     let noSigning = ClaudeLaunchPolicy(noSigningProfile, scheduled: false, userChromeEnabled: false, boundary: true)
-    #expect(noSigning.inspection(command: "security find-identity -v -p codesigning", cwd: "/p/proj") == (denied, "denyList"))
+    #expect(noSigning.inspection(command: "security find-identity -v -p codesigning 2>&1", cwd: "/p/proj") == (.allow, nil))
+    #expect(noSigning.inspection(command: "security dump-keychain", cwd: "/p/proj") == (denied, "denyList"))
+    // Without the boundary (CLI sandbox fallback), `security find-identity` stays denied with a hint naming `apple-signing`.
+    let fallback = ClaudeLaunchPolicy(signingProfile, scheduled: false, userChromeEnabled: false, boundary: false)
+    #expect(fallback.inspection(command: "security find-identity -v -p codesigning", cwd: "/p/proj") == (denied, "denyList"))
+    #expect(ClaudeIntegration.roleDenyRefusal("security", language: .russian).contains("apple-signing"))
+    #expect(ClaudeIntegration.roleDenyRefusal("security", language: .english).contains("apple-signing"))
 }
 
 @Test func commandHookMatchesTheResolvedCommandNameForEveryRestrictionList() {

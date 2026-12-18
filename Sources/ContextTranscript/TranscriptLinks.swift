@@ -81,7 +81,8 @@ extension NSAttributedString.Key {
         let url: URL
         if path.hasPrefix("/") { url = URL(fileURLWithPath: path) }
         else if let base = options.baseDirectory, path.contains("/") || line != nil || explicit {
-            url = URL(fileURLWithPath: path, relativeTo: base).standardizedFileURL
+            let directory = base.hasDirectoryPath ? base : URL(fileURLWithPath: base.path, isDirectory: true)
+            url = URL(fileURLWithPath: path, relativeTo: directory).standardizedFileURL
         } else { return nil }
         guard url.path.count > 1, options.fileExists(url.path) else { return nil }
         return (withAnchor(url, anchor), line)
@@ -248,7 +249,7 @@ extension NSAttributedString.Key {
                 title = url.lastPathComponent
             }
             if let line, !title.hasSuffix(line) { title += line }
-            result.append(NSAttributedString(string: "\u{2009}" + title, attributes: style))
+            result.append(NSAttributedString(string: "\u{202F}" + title, attributes: style))
             result.addAttributes(style, range: NSRange(location: 0, length: 1))
             if let font = style[.font] as? NSFont { result.addAttribute(.font, value: thinSpaceFont(for: font), range: NSRange(location: 1, length: 1)) }
         } else {
@@ -279,37 +280,45 @@ extension NSAttributedString.Key {
         }
     }
 
-    /// The font that draws the thin space after a chip's icon. SF Mono (inline code) has no U+2009, and text layout
-    /// substituted a fallback font object of its own, with a ~28 KB glyph cache, for every chip: about half of a
-    /// rendered chat's memory. The same fallback, looked up once per font, keeps the spacing as it was.
-    private static var thinSpaceFonts: [String: NSFont] = [:]
+    /// The proportional system font draws the narrow no-break space after a chip's icon: SF Mono lacks U+202F,
+    /// its monospace fallback (`Menlo-Regular`) makes the gap a full character wide, and leaving substitution to
+    /// text layout allocates a fallback font cache per chip.
     static func thinSpaceFont(for font: NSFont) -> NSFont {
-        let key = "\(font.fontName)@\(font.pointSize)"
-        if let known = thinSpaceFonts[key] { return known }
-        let fallback = CTFontCreateForString(font as CTFont, "\u{2009}" as CFString, CFRange(location: 0, length: 1)) as NSFont
-        thinSpaceFonts[key] = fallback
-        return fallback
+        NSFont.systemFont(ofSize: font.pointSize)
+    }
+
+    private static func iconKey(_ url: URL) -> String {
+        if url.hasDirectoryPath { return "/" }
+        let ext = url.pathExtension.lowercased()
+        if ext.isEmpty {
+            var isDirectory: ObjCBool = false
+            if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue {
+                return "/"
+            }
+        }
+        return ext
     }
 
     /// Icons by file type, cached: per-file icon lookups cost ~20 ms each and dominated long documents.
     private static var icons: [String: NSImage] = [:]
     public static func fileIcon(_ url: URL) -> NSImage {
-        let ext = url.pathExtension.lowercased()
-        if let icon = icons[ext] { return icon }
-        let icon = (UTType(filenameExtension: ext).map { NSWorkspace.shared.icon(for: $0) } ?? NSWorkspace.shared.icon(for: .data))
+        let key = iconKey(url)
+        if let icon = icons[key] { return icon }
+        let type = key == "/" ? UTType.folder : UTType(filenameExtension: key)
+        let icon = (type.map { NSWorkspace.shared.icon(for: $0) } ?? NSWorkspace.shared.icon(for: .data))
             .copy() as! NSImage
         icon.size = NSSize(width: 14, height: 14)
-        icons[ext] = icon
+        icons[key] = icon
         return icon
     }
 
     /// The 14 pt chip icon of a file type as plain bitmaps (`rasterized`), cached.
     private static var chipIcons: [String: NSImage] = [:]
     static func chipIcon(_ url: URL) -> NSImage {
-        let ext = url.pathExtension.lowercased()
-        if let icon = chipIcons[ext] { return icon }
+        let key = iconKey(url)
+        if let icon = chipIcons[key] { return icon }
         let icon = rasterized(fileIcon(url))
-        chipIcons[ext] = icon
+        chipIcons[key] = icon
         return icon
     }
 
@@ -321,11 +330,13 @@ extension NSAttributedString.Key {
         for scale in [1, 2] as [CGFloat] {
             guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * scale), pixelsHigh: Int(size.height * scale),
                                                 bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                                                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
-                  let context = NSGraphicsContext(bitmapImageRep: bitmap) else { return image }
+                                                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return image }
+            // Set point size before creating the graphics context so 2x bitmaps scale the draw transform to 2x.
             bitmap.size = size
+            guard let context = NSGraphicsContext(bitmapImageRep: bitmap) else { return image }
             NSGraphicsContext.saveGraphicsState()
             NSGraphicsContext.current = context
+            context.imageInterpolation = .high
             image.draw(in: NSRect(origin: .zero, size: size), from: .zero, operation: .copy, fraction: 1)
             NSGraphicsContext.restoreGraphicsState()
             result.addRepresentation(bitmap)

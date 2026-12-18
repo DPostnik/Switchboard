@@ -1782,6 +1782,10 @@ public actor ClaudeIntegration: AgentIntegration {
                 input = request.historicalInput; instructions = GitGeneration.commitInstructions; schema = GitGeneration.commitSchema
             case .pullRequestV1:
                 input = request.historicalInput; instructions = GitGeneration.pullRequestInstructions; schema = GitGeneration.pullRequestSchema
+            case .autoArchiveTriageV1:
+                input = request.historicalInput
+                instructions = AutoArchiveTriage.instructions + "\nWrite reason in " + languageLine
+                schema = AutoArchiveTriage.schema
             case .archiveSummaryV1:
                 guard let directory = environment.recipeDirectory else { return .rejected(.invalidInput) }
                 let fragments = try JSONDecoder().decode([AgentSummaryFragment].self, from: Data(request.historicalInput.utf8))
@@ -1816,10 +1820,11 @@ public actor ClaudeIntegration: AgentIntegration {
             try await self.checkGeneration(id, context: epoch)
         }
         do {
+            let timeout = Self.generationTimeout(for: request.recipe)
             let output = try await withTaskCancellationHandler {
                 try await runner.run(executable: executable, home: home, workspace: environment.workspace, input: input,
                                      instructions: instructions, schema: schema, model: request.model.model,
-                                     effort: effort, willStart: start)
+                                     effort: effort, timeout: timeout, willStart: start)
             } onCancel: { Task { await runner.stop() } }
             guard context == epoch else { return .failed(.init(delivery: .confirmed, diagnostic: L10n.text("Аккаунт изменился во время подготовки итога", "The account changed during summarization"))) }
             do {
@@ -1831,6 +1836,9 @@ public actor ClaudeIntegration: AgentIntegration {
                 case .pullRequestV1:
                     let draft = try GitGeneration.pullRequest(from: output.text)
                     return .success(.pullRequest(title: draft.title, body: draft.body))
+                case .autoArchiveTriageV1:
+                    let outcome = try AutoArchiveTriage.validate(output.text)
+                    return .success(.autoArchiveTriage(keepOpen: outcome.decision == .keepOpen, reason: outcome.reason))
                 case .archiveSummaryV1:
                     guard let recipe, let chunk else { return .rejected(.invalidInput) }
                     let content = try recipe.validate(output.text, chunk: chunk)
@@ -1861,6 +1869,14 @@ public actor ClaudeIntegration: AgentIntegration {
         guard request.recipe == .planReviewV1 else { return .low }
         guard let configured = request.model.effort, !configured.isEmpty else { return .high }
         return ClaudeEffort.accepted(configured)
+    }
+    /// Wall-clock timeout per isolated generation recipe (titles stay short; high-effort plan reviews get 10 min).
+    public static func generationTimeout(for recipe: AgentGenerationRequest.Recipe) -> TimeInterval {
+        switch recipe {
+        case .chatTitleV1, .autoArchiveTriageV1, .turnProgressV1: 30
+        case .planReviewV1: 600
+        case .archiveSummaryV1, .contextHandoffV1, .commitMessageV1, .pullRequestV1: 180
+        }
     }
     private func failed<T: Sendable>(_ error: any Error, uncertain: Bool = false) -> AgentResult<T> { .failed(.init(delivery: uncertain ? .uncertain : .notSent, diagnostic: error.localizedDescription)) }
 }

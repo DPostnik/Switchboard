@@ -61,13 +61,14 @@ public actor ArchiveSummaryRunner {
         catch { throw SummaryRunFailure(uncertain: false, message: error.localizedDescription) }
     }
 
-    /// One schema-constrained answer for app-owned recipes (git drafts); the caller validates the text.
+    /// One schema-constrained answer for app-owned recipes (plan review, git drafts); the caller validates the text.
     public func structured(input: String, instructions: String, schema: JSONValue, model: String, route: RequestRoute,
-                           effort: String = "low", executable: URL, home: URL, workspace: URL, providerArguments: [String],
+                           effort: String = "low", responseTimeout: Duration = .seconds(180),
+                           executable: URL, home: URL, workspace: URL, providerArguments: [String],
                            willStart: @Sendable () async throws -> Void) async throws -> String {
         try await generate(input: input, instructions: instructions, schema: schema, model: model, route: route,
                            executable: executable, home: home, workspace: workspace, providerArguments: providerArguments,
-                           effort: effort, willStart: willStart).text
+                           effort: effort, responseTimeout: responseTimeout, willStart: willStart).text
     }
 
     private func generate(input: String, instructions: String, schema: JSONValue, model: String,
@@ -186,7 +187,7 @@ public actor ArchiveSummaryRunner {
             }
             group.addTask {
                 try await Task.sleep(for: timeout)
-                throw SummaryRunFailure(uncertain: true, message: L10n.text("Истекло время подготовки итога; запрос не повторён", "Summary timed out; request was not retried"))
+                throw SummaryRunFailure(uncertain: true, message: L10n.text("Истекло время ожидания ответа модели; запрос не повторён.", "Model response timed out; the request was not retried."))
             }
             defer { group.cancelAll() }
             return try await group.next()!

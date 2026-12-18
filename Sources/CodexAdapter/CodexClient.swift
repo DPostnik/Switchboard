@@ -324,7 +324,7 @@ public actor CodexClient {
         config["mcp_servers.switchboard_chats"] = .object([
             "command": .string(enabled ? "/usr/bin/python3" : "/usr/bin/false"),
             "args": .array(arguments.map { (["-I"] + $0).map(JSONValue.string) } ?? []),
-            "enabled": .bool(enabled), "required": .bool(enabled), "tool_timeout_sec": .number(30)
+            "enabled": .bool(enabled), "required": .bool(enabled), "tool_timeout_sec": .number(90)
         ])
         if enabled {
             // Disabled MCP entries still need a valid transport when Codex parses configuration.

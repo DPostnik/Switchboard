@@ -1241,13 +1241,18 @@ Antigravity (`AntigravityProfile`, updated 2026-12-08, user decision: external b
   `.form` / `.link`, failing closed to `.unsupported` on non-HTTPS URLs or unknown schemas). Outside a running turn or when
   cancelled it answers `cancel`; in unattended turns (scheduled jobs, Routine operator) it declines automatically (`decline`,
   ledger `denied` with `reason: "unattended"`). No permission boundary or grant changes.
-- Mediated `security find-identity` and ACP refusal visibility (2026-12-11, channel 2 parity + UX fix):
-  - `AgentCommandPolicy.inspectRestriction` (shared by Claude's command hook and `ACPIntegration.decide`) now exempts bare
+- Mediated `security find-identity` and ACP refusal visibility (2026-12-11, updated 2026-12-12, channel 1/2 parity + UX fix):
+  - `AgentCommandPolicy.inspectRestriction` (shared by Claude's command hook and `ACPIntegration.decide`) exempts bare
     unquoted `security find-identity …` with safe redirections only (`AgentCommandPolicy.isSigningIdentityLookup`) from the
-    role's `security ` deny entry when running under the external boundary (`boundary == true`) with `apple-signing` enabled
-    (`codesign` in `commandSandbox.unsandboxed`), matching `ExternalSandboxPlanner`'s existing mediated `security` allow-list
-    (`.prefix(["find-identity"])`). `nono` remains the enforcement; absolute paths, quoted names, unsafe redirections, other
-    `security` forms, fallback paths and projects without `apple-signing` stay denied with `denyList`.
+    role's `security ` deny entry whenever running under the external boundary (`boundary == true`) with shell enabled
+    (`effective.shell == .on`), including projects without `apple-signing` (user decision 2026-12-12, seen live in `fringe`
+    chat `011E9F28`): when `apple-signing` is off, `nono` closes the entire Keychain at the OS level (`deny_keychains_macos`,
+    or refuses `find-identity` via `invocation_policy` when only `keychainItems` are listed), so letting the command reach
+    `nono` lets the agent see the real sandbox result, explain the missing signing access, and propose
+    `addPresets: ["apple-signing"]` instead of having Antigravity `1.5.26` abort the turn on `reject_once`. `nono` remains
+    the enforcement; absolute paths, quoted names, unsafe redirections, other `security` forms, and fallback paths
+    (`boundary == false`) stay denied with `denyList`, and both `ACPIntegration.refusalNotice` and
+    `ClaudeIntegration.roleDenyRefusal` now name `apple-signing` in RU/EN.
   - On `reject_once`, Antigravity CLI `1.5.26` cancels its own cascade (`CancelCascadeInvocation`) and resolves `session/prompt`
     with `stopReason: "end_turn"` without calling the planner again. `ACPIntegration` now detects an `end_turn` with no
     assistant text after an app-side refusal and finishes the turn as `.failed` (`stopReason: .refusal`) with a localized

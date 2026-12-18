@@ -524,11 +524,19 @@ public struct AgentCommandPolicy: Sendable {
         case network(String)
     }
 
-    /// Whether one command head is a mediated Apple signing identity lookup (`security find-identity …`), invoked by bare
-    /// unquoted `security` with only harmless redirections. Under the external boundary with `apple-signing` enabled, nono's
-    /// `invocation_policy` already admits `find-identity` and refuses every other form; the role hook only stops blocking it.
+    /// Strips shell descriptor-copy redirections (`2>&1`, `>&2`) so `&` does not split a command head into a dangling `2>`.
+    static func stripDescriptorCopies(_ command: String) -> String {
+        command.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: #"(^|\s)\d*>&\d+(?=\s|[;|&)]|$)"#, with: " ", options: .regularExpression)
+    }
+
+    /// Whether one command head is an Apple signing identity lookup (`security find-identity …`), invoked by bare
+    /// unquoted `security` with only harmless redirections. Under the external boundary (`nono`), the OS closes the
+    /// Keychain when `apple-signing` is off and `invocation_policy` admits only `find-identity` when `apple-signing` is
+    /// on (or refuses it when only `keychainItems` are listed), so the role hook lets it reach `nono` instead of
+    /// stopping the turn on `denyList` before the agent can diagnose missing signing access or propose `apple-signing`.
     public static func isSigningIdentityLookup(_ head: String) -> Bool {
-        guard let parsed = words(head),
+        guard let parsed = words(stripDescriptorCopies(head)),
               let cleaned = withoutSafeRedirections(parsed),
               cleaned.count >= 2,
               let first = cleaned.first, first.text == "security", !first.quoted,
@@ -536,20 +544,22 @@ public struct AgentCommandPolicy: Sendable {
         return true
     }
 
+    /// Whether any segment of a shell command line is a bare `security find-identity …` lookup.
+    public static func containsSigningIdentityLookup(_ command: String) -> Bool {
+        heads(stripDescriptorCopies(command)).contains(where: isSigningIdentityLookup)
+    }
+
     public static func inspectRestriction(command: String, profile: AgentPermissionProfile, cwd: String?, boundary: Bool) -> CommandRestriction {
         let effective = profile.effective
-        // Strip descriptor copies (`2>&1`, `>&2`) before segment splitting so `&` does not bisect a head like
-        // `security find-identity -v 2>&1 | head` into a dangling `2>` redirection.
-        let text = command.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: #"(^|\s)\d*>&\d+(?=\s|[;|&)]|$)"#, with: " ", options: .regularExpression) + " "
+        let text = stripDescriptorCopies(command) + " "
         let keychainItems = boundary && effective.shell == .on ? KeychainItemRule.usable(effective.commandSandbox?.keychainItems ?? []) : []
-        let signing = boundary && effective.shell == .on && effective.commandSandbox?.unsandboxed.contains("codesign") == true
+        let signingLookup = boundary && effective.shell == .on
         let heads = inspectedHeads(text)
         if let hit = effective.commandInspection.deny.first(where: { pattern in
             heads.contains { head in
                 (head.resolved + " ").hasPrefix(pattern)
                     && !(pattern == "security " && (KeychainItemRule.isItemRead(head.written, items: keychainItems)
-                                                    || (signing && isSigningIdentityLookup(head.written))))
+                                                    || (signingLookup && isSigningIdentityLookup(head.written))))
             }
         }) {
             return .deny(hit.trimmingCharacters(in: .whitespaces))

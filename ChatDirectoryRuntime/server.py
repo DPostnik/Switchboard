@@ -1187,6 +1187,10 @@ def instructions(path):
     return text.strip() or None
 
 
+# Poll wait stays below Claude's 90s MCP_TOOL_TIMEOUT, Codex's 90s tool_timeout_sec (60s default),
+# and Antigravity's 180s hard MCP deadline; submission stays immediate to confirm receipt creation.
+PLAN_REVIEW_POLL_SECONDS = 55
+
 PLAN_REVIEW_TOOL = {
     "name": "review_plan",
     "description": ("Request independent plan review in this chat. Submit material once per round (optionally specifying reviewer and effort if the user asked to override the default in this chat); omit material to check status. "
@@ -1255,7 +1259,7 @@ def plan_review(options, arguments):
         raise ValueError("Status check accepts only round / Проверка статуса принимает только round")
     if not request_path.is_file():
         raise ValueError("Review was not submitted / Ревью не было отправлено")
-    deadline = time.monotonic() + 15
+    deadline = time.monotonic() + PLAN_REVIEW_POLL_SECONDS
     while time.monotonic() < deadline and Path(directory).is_dir():
         if result := load(result_path):
             return result

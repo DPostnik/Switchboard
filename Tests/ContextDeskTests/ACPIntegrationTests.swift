@@ -1765,7 +1765,7 @@ func geminiLiveHandshakeWithoutSignIn() async throws {
     await adapter.disconnect()
 }
 
-@Test func acpSigningIdentityLookupPassesUnderBoundaryWithAppleSigningOnly() {
+@Test func acpSigningIdentityLookupPassesUnderBoundaryAndRefusalHintsAppleSigning() {
     var signingProject = Project(path: "/tmp/acp-signing-project")
     signingProject.accessPresets = ["apple-signing"]
     let signingDev = AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: signingProject)
@@ -1775,10 +1775,19 @@ func geminiLiveHandshakeWithoutSignIn() async throws {
         ACPTurn.ACPToolState(title: "Run command", kind: "execute", rawInput: .object(["CommandLine": .string(text)]), started: Date())
     }
     let lookup = "which xcodegen tuist swift; security find-identity -v -p codesigning 2>&1 | head -n 10"
+    let bare = "security find-identity -v -p codesigning 2>&1"
     #expect(ACPIntegration.decide(cmd(lookup), turn: turn, profile: signingDev, underBoundary: true) == .allow(reason: "boundary"))
+    #expect(ACPIntegration.decide(cmd(bare), turn: turn, profile: plainDev, underBoundary: true) == .allow(reason: "boundary"))
     #expect(ACPIntegration.decide(cmd("security dump-keychain"), turn: turn, profile: signingDev, underBoundary: true) == .deny(reason: "denyList"))
+    #expect(ACPIntegration.decide(cmd("security dump-keychain"), turn: turn, profile: plainDev, underBoundary: true) == .deny(reason: "denyList"))
     #expect(ACPIntegration.decide(cmd(lookup), turn: turn, profile: signingDev, underBoundary: false) == .deny(reason: "denyList"))
-    #expect(ACPIntegration.decide(cmd(lookup), turn: turn, profile: plainDev, underBoundary: true) == .deny(reason: "denyList"))
+    #expect(ACPIntegration.decide(cmd(bare), turn: turn, profile: plainDev, underBoundary: false) == .deny(reason: "denyList"))
+
+    let refusal = ACPTurn.AppRefusal(reason: "denyList", target: bare)
+    let ru = ACPIntegration.refusalNotice(refusal, language: .russian)
+    let en = ACPIntegration.refusalNotice(refusal, language: .english)
+    #expect(ru.contains("apple-signing") && ru.contains(bare) && ru != en)
+    #expect(en.contains("apple-signing") && en.contains(bare))
 }
 
 @Test func acpSystemPromptAppendUsesMetaWhenAdvertisedAndIncludesProposalsOnlyUnderBoundary() async throws {

@@ -65,6 +65,23 @@ class PlanReviewToolTests(unittest.TestCase):
         self.assertEqual(self.call(round=2)["status"], "failed")
         self.assertTrue(self.call(round=2, material="replay")["isError"])
 
+    def test_poll_window_is_extended_while_submit_stays_immediate(self):
+        import time
+        self.assertEqual(runtime.PLAN_REVIEW_POLL_SECONDS, 55)
+        original_wait = runtime.PLAN_REVIEW_POLL_SECONDS
+        try:
+            runtime.PLAN_REVIEW_POLL_SECONDS = 0.15
+            t0 = time.monotonic()
+            self.assertEqual(self.call(round=1, material="plan")["status"], "pending")
+            submit_elapsed = time.monotonic() - t0
+            self.assertLess(submit_elapsed, 0.1)
+            t1 = time.monotonic()
+            self.assertEqual(self.call(round=1), {"status": "pending", "round": 1})
+            poll_elapsed = time.monotonic() - t1
+            self.assertGreaterEqual(poll_elapsed, 0.12)
+        finally:
+            runtime.PLAN_REVIEW_POLL_SECONDS = original_wait
+
 
 if __name__ == "__main__":
     unittest.main()

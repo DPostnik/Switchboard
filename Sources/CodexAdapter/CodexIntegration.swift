@@ -686,6 +686,7 @@ public actor CodexIntegration: AgentIntegration {
                     let text = try await runner.structured(input: request.historicalInput,
                         instructions: PlanReview.instructions + (request.language == "ru" ? "\nWrite in Russian." : "\nWrite in English."),
                         schema: PlanReview.schema, model: request.model.model, route: route, effort: request.model.effort ?? "high",
+                        responseTimeout: Self.generationTimeout(for: request.recipe),
                         executable: executable, home: environment.home, workspace: environment.workspace,
                         providerArguments: providerArguments, willStart: start)
                     do { output = .planReview(try PlanReview.findings(text)) }
@@ -703,6 +704,18 @@ public actor CodexIntegration: AgentIntegration {
                     do {
                         let draft = try GitGeneration.pullRequest(from: text)
                         output = .pullRequest(title: draft.title, body: draft.body)
+                    } catch { throw SummaryRunFailure(uncertain: false, message: error.localizedDescription) }
+                case .autoArchiveTriageV1:
+                    let languageLine = (AppLanguage(rawValue: request.language) ?? .english) == .russian ? "Russian." : "English."
+                    let text = try await runner.structured(input: request.historicalInput,
+                        instructions: AutoArchiveTriage.instructions + "\nWrite reason in " + languageLine,
+                        schema: AutoArchiveTriage.schema, model: request.model.model, route: route,
+                        responseTimeout: Self.generationTimeout(for: request.recipe),
+                        executable: executable, home: environment.home, workspace: environment.workspace,
+                        providerArguments: providerArguments, willStart: start)
+                    do {
+                        let outcome = try AutoArchiveTriage.validate(text)
+                        output = .autoArchiveTriage(keepOpen: outcome.decision == .keepOpen, reason: outcome.reason)
                     } catch { throw SummaryRunFailure(uncertain: false, message: error.localizedDescription) }
                 case .archiveSummaryV1:
                     guard let directory = environment.recipeDirectory else { return .rejected(.invalidInput) }
@@ -745,6 +758,14 @@ public actor CodexIntegration: AgentIntegration {
     public func cancelGeneration(_ id: UUID) async {
         cancelledGenerations.insert(id)
         await generations[id]?.stop()
+    }
+    /// Wall-clock timeout per isolated generation recipe (titles stay short; high-effort plan reviews get 10 min).
+    public static func generationTimeout(for recipe: AgentGenerationRequest.Recipe) -> Duration {
+        switch recipe {
+        case .chatTitleV1, .autoArchiveTriageV1, .turnProgressV1: .seconds(30)
+        case .planReviewV1: .seconds(600)
+        case .archiveSummaryV1, .contextHandoffV1, .commitMessageV1, .pullRequestV1: .seconds(180)
+        }
     }
 }
 
