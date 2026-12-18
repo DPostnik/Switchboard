@@ -119,7 +119,7 @@ struct ArchiveView: View {
                 let listing = makeListing()
                 listTopBar(listing)
                 DeskPalette.border.frame(height: 1)
-                VStack(spacing: 0) {
+                VStack(alignment: .leading, spacing: 0) {
                     HStack(spacing: .ui(8)) {
                         DeskSearchField(
                             prompt: projectFilter.flatMap { listing.projects[$0] }.map { L10n.text("Найти чат в проекте \($0.name)", "Find a chat in \($0.name)") }
@@ -139,11 +139,8 @@ struct ArchiveView: View {
                                       : L10n.text("Подключи Claude, чтобы искать с агентом.", "Connect Claude to search with an agent."))
                         }
                     }
-                    .padding(.horizontal, .ui(20))
                     .padding(.top, .ui(14))
                     .padding(.bottom, listing.total > 0 ? .ui(2) : .ui(10))
-                    .frame(maxWidth: Self.contentMaxWidth)
-                    .frame(maxWidth: .infinity)
                     .task(id: search) {
                         // Debounced: the index query runs after typing pauses.
                         let query = search
@@ -158,6 +155,9 @@ struct ArchiveView: View {
                         projectChips(listing)
                     }
                 }
+                .frame(maxWidth: Self.contentMaxWidth)
+                .padding(.horizontal, .ui(20))
+                .frame(maxWidth: .infinity)
                 if listing.chats.isEmpty && listing.active.isEmpty {
                     EmptyState(icon: "archivebox", title: search.isEmpty ? L10n.text("Архив пуст", "Archive is empty") : L10n.text("Ничего не найдено", "No results"),
                                text: search.isEmpty ? L10n.text("Архивные чаты всех проектов появятся здесь.", "Archived chats from all projects will appear here.") : L10n.text("Попробуй другие слова или «Найти с агентом»: он учитывает синонимы и даты.", "Try other words or \"Find with agent\": it understands synonyms and dates."))
@@ -174,7 +174,7 @@ struct ArchiveView: View {
                                 entryView(entry, listing)
                                     .frame(maxWidth: Self.contentMaxWidth, alignment: .leading)
                                     .frame(maxWidth: .infinity)
-                                    .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 4, trailing: 20))
+                                    .listRowInsets(EdgeInsets(top: .ui(4), leading: .ui(20), bottom: .ui(4), trailing: .ui(20)))
                                     .listRowSeparator(.hidden)
                                     .listRowBackground(Color.clear)
                             }
@@ -381,10 +381,9 @@ struct ArchiveView: View {
                         projectFilter = projectFilter == project.id ? nil : project.id
                     }.help(project.path)
                 }
-            }.padding(.horizontal, .ui(20)).padding(.vertical, .ui(10))
+            }
+            .padding(.vertical, .ui(10))
         }
-        .frame(maxWidth: Self.contentMaxWidth)
-        .frame(maxWidth: .infinity)
     }
 
     /// The most chats the list holds at once.

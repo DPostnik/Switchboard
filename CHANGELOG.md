@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Fixed horizontal width alignment of the search field, project filter chips, and chat cards in the macOS Chat Archive (`ArchiveView`).
+
 - Added Antigravity support to the macOS composer `/` skill suggestions (`AgentID.antigravity`, `Locations.antigravityHome`, `SkillCatalog.antigravityRoots`, `SkillMentionSyntax.plainSlash`, `ProjectSkills.antigravitySources`): Antigravity chats now suggest workspace skills from `.agents/skills` and `.agent/skills` alongside global skills from `Switchboard/antigravity/.gemini/config/skills`, inserting plain `/<name> ` without Claude's `project:` namespace or Claude/Codex-only bundled `cross-review`.
 
 - Added built-in cross-project and task handoff cards (`list_projects` and `prepare_handoff` in `switchboard_chats`, `HandoffProposalInbox`, `HandoffProposalCard`, `HandoffParentBar`, `HandoffChildrenBar`, `AgentAutonomy`): agents in Claude, Codex, and Antigravity chats can stage one or more new-chat handoffs into any non-removed Switchboard project (including sidebar-hidden projects, automatically unhiding on launch, and optionally in a separate git worktree) with an automatic `switchboard-chat:<UUID>` parent-chat link and clickable parent/child navigation, launched only after the user confirms on the in-chat card.
