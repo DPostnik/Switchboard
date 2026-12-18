@@ -270,7 +270,15 @@ private struct ChatRunState: Equatable {
     var summaryWorkers: [SummaryWorker: Task<Void, Never>] = [:]
     var summaryTask: Task<Void, Never>? { summaryWorkers[.primary] ?? summaryWorkers[.additional] }
     var summaryParallelCapacity: (() -> Bool)?
-    var restartRequested = false
+    var restartRequested = false {
+        didSet {
+            if oldValue != restartRequested {
+                verificationObserver.reconcileAll(forceWritePaths: Set(state.projects.map(\.path)))
+            }
+        }
+    }
+    /// Observes `.build/verification/status.json` across projects, writes outbound host directives, and wakes waiting chats.
+    let verificationObserver = VerificationQueueObserver()
     /// Full-text index of chat dialogue for the archive search and the chat-search tools (`ChatSearch.swift`).
     let chatSearchIndex: ChatSearchIndex
     var chatIndexTask: Task<Void, Never>?
@@ -695,6 +703,9 @@ private struct ChatRunState: Equatable {
             }
         }
         watchSettingsProposals()
+        if Bundle.main.bundleURL.pathExtension == "app" {
+            verificationObserver.start(model: self)
+        }
         photoCleanupTask = Task { [weak self] in
             while !Task.isCancelled {
                 self?.cleanTemporaryPhotos()
@@ -757,6 +768,16 @@ private struct ChatRunState: Equatable {
                 self.releaseQueueHeldForRestart()
             }
         }
+    }
+    func connectForContinuation(_ id: AgentConnectionID) async {
+        await bootConnect(id)
+    }
+    func isChatBusy(_ id: String) -> Bool {
+        let run = runs[id]
+        return (run?.running ?? false) || (run?.sending ?? false)
+    }
+    var busyChatIDs: [String] {
+        runs.compactMap { id, run in (run.running || run.sending) ? id : nil }
     }
     private func bootConnect(_ id: AgentConnectionID) async {
         let started = ContinuousClock.now
@@ -2663,6 +2684,9 @@ private struct ChatRunState: Equatable {
         }
         if preparingHandoff || creatingHandoff { reasons.insert(L10n.text("Передача контекста", "Context handoff")) }
         if !deletingChatIDs.isEmpty || !archivingChatIDs.isEmpty { reasons.insert(L10n.text("Архивирование или удаление чатов", "Archiving or deleting chats")) }
+        for name in verificationObserver.activeExecutorProjects(in: state.projects) {
+            reasons.insert(L10n.text("Ждёт завершения проверки проекта: ", "Waiting for project verification: ") + name)
+        }
         return reasons.sorted()
     }
     func resumeQueue() {

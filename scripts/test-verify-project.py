@@ -247,5 +247,58 @@ class InstallLeaseTests(unittest.TestCase):
         self.assertIn('--take-over', parser_help)
 
 
+class ReleaseSlotCLIContractTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        from verification_queue import VerificationQueue
+        self.queue = VerificationQueue(self.temp.name)
+        self.addCleanup(self.queue.close)
+        self.req_a = {'antigravityConversation': 'conv-a'}
+        self.req_b = {'claudeSession': 'sess-b'}
+        self.active_directives = {'schemaVersion': 1, '_app_alive': True, '_observer_active': True, '_restart_pending': False}
+        self.restart_directives = {'schemaVersion': 1, '_app_alive': True, '_observer_active': True, '_restart_pending': True}
+
+    def test_wait_without_observer_returns_exit_2_deferred(self):
+        self.queue.acquire_slot(self.req_a, 'Task A', now=100.0)
+        with patch.object(module, 'emit') as emitted:
+            code = module.handle_wait(self.queue, Path(self.temp.name), 'Task B', False, self.req_b, None, 105.0)
+        self.assertEqual(code, 2)
+        self.assertEqual(emitted.call_args[0][0]['state'], 'deferred_no_observer')
+        self.assertEqual(self.queue.waitlist(), [])
+
+    def test_wait_with_observer_enqueues_and_returns_exit_0(self):
+        self.queue.acquire_slot(self.req_a, 'Task A', now=100.0)
+        with patch.object(module, 'emit') as emitted:
+            code = module.handle_wait(self.queue, Path(self.temp.name), 'Task B', False, self.req_b, self.active_directives, 105.0)
+        self.assertEqual(code, 0)
+        self.assertEqual(emitted.call_args[0][0]['state'], 'queued')
+        self.assertEqual(emitted.call_args[0][0]['position'], 1)
+
+    def test_wait_non_live_defers_only_while_restart_pending(self):
+        with patch.object(module, 'emit') as emitted:
+            code = module.handle_wait(self.queue, Path(self.temp.name), 'Web check', True, self.req_b, self.restart_directives, 105.0)
+        self.assertEqual(code, 0)
+        self.assertEqual(emitted.call_args[0][0]['state'], 'queued_non_live')
+        self.assertEqual(len(self.queue.waitlist('non_live')), 1)
+        with patch.object(module, 'emit') as emitted:
+            code = module.handle_wait(self.queue, Path(self.temp.name), 'Web check', True, self.req_b, self.active_directives, 110.0)
+        self.assertEqual(code, 0)
+        self.assertEqual(emitted.call_args[0][0]['state'], 'ready')
+        self.assertEqual(self.queue.waitlist('non_live'), [])
+
+    def test_run_returns_exit_2_when_slot_held_or_restart_pending(self):
+        self.queue.acquire_slot(self.req_a, 'Task A', now=100.0)
+        self.queue.submit(dict(id='b-live', base='base', snapshot_id='s1', checks=[dict(kind='build')], needs_live=True), requester=self.req_b)
+        with patch.object(module, 'emit') as emitted:
+            code = module.handle_run(self.queue, Path(self.temp.name), Path(self.temp.name), False, self.req_b, self.active_directives, 105.0)
+        self.assertEqual(code, 2)
+        self.assertEqual(emitted.call_args[0][0]['state'], 'queued_for_slot')
+        with patch.object(module, 'emit') as emitted:
+            code = module.handle_run(self.queue, Path(self.temp.name), Path(self.temp.name), False, self.req_a, self.restart_directives, 106.0)
+        self.assertEqual(code, 2)
+        self.assertEqual(emitted.call_args[0][0]['state'], 'queued_for_restart')
+
+
 if __name__ == '__main__':
     unittest.main()

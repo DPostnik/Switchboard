@@ -274,7 +274,7 @@ class VerificationIntegrationTests(unittest.TestCase):
         message = str(refusal)
         self.assertNotIn('\n', message)
         for expected in (first['id'], 'first (Title of first)', '12 min ago', 'live confirmation',
-                         'confirm-live (success) or fail-live (observed failure)', f'install {second["id"]} --take-over', '45 min'):
+                         'confirm-live (success) or fail-live (observed failure)', f'install {second["id"]} --take-over', '15 min'):
             self.assertIn(expected, message)
         self.assertEqual(refusal.details['state'], 'refused')
         self.assertEqual(refusal.details['holder']['batch_id'], first['id'])

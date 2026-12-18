@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Serialized project release verification cycles (`needs_live: true`) through a single `release_slot` and FIFO `waitlist` in `scripts/verify-project.py` (`wait`, `release-slot`, `dequeue`) with automatic Switchboard App wake-up (`VerificationQueueObserver`), `executor.lock` restart protection (`readyForRestart`), and RU/EN slot and waitlist controls in `ProjectVerificationView`.
+
 - Fixed the macOS usage limits popover (`AccountLimitsView`) and fixed-height popovers (`FixedHeightPopover`) to use thin overlay scrollbars (`OverlayScrollers`) instead of legacy scrollbar gutters, aligning the usage cards to full popover width and placing the fade-in overlay scroller in the trailing margin.
 
 - Unified the macOS handoff parent/child bars into a single top-pinned `HandoffNavigationBar` rendered above `localHistoryNotice` with identical prefix label, padding, and capsule chip geometry so jumping back and forth between a parent chat and its launched handoff keeps the click target in the exact same spot.

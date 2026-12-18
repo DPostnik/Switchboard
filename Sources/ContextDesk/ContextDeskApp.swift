@@ -215,6 +215,7 @@ private struct MainWindowContent: View {
             .modifier(MainWindowOpener(delegate: delegate))
             .task {
                 delegate.model = model
+                model.verificationObserver.onCancelPendingRestart = { [weak delegate] in delegate?.restart.cancel() }
                 model.restartRequested = delegate.restart.requested
                 model.mobileRemote.requestRestart = { [weak delegate] in delegate?.restart.enqueueRestart() }
                 TranscriptFlushTriggers.install(model)

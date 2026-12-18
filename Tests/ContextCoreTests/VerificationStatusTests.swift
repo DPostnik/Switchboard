@@ -20,3 +20,50 @@ import ContextCore
     #expect(status.batches?.first?.waitingSeconds == 0)
     #expect(status.batches?.first?.runningSeconds == 0)
 }
+
+@Test func verificationProjectionDecodesReleaseSlotAndWaitlistAndLocalizesStages() throws {
+    let json = """
+    {
+      "schemaVersion": 1,
+      "tasks": [],
+      "slot_generation": 4,
+      "release_slot": {
+        "slot_id": "11111111-1111-1111-1111-111111111111",
+        "generation": 4,
+        "holder_requester": {"antigravityConversation": "conv-1"},
+        "holder_title": "Voice input",
+        "batch_id": "batch-1",
+        "reserved_entry_id": null,
+        "stage": "awaiting_restart",
+        "acquired_at": 1000.0,
+        "stage_updated_at": 1050.0,
+        "expires_at": 1950.0,
+        "expired": false
+      },
+      "waitlist": [
+        {
+          "id": "22222222-2222-2222-2222-222222222222",
+          "kind": "live",
+          "requester": {"claudeSession": "sess-2"},
+          "title": "Archive fix",
+          "queued_at": 1060.0,
+          "attempts": 0,
+          "status": "waiting"
+        }
+      ]
+    }
+    """
+    let status = try VerificationStatus.decode(Data(json.utf8))
+    #expect(status.slot_generation == 4)
+    #expect(status.release_slot?.stage == "awaiting_restart")
+    #expect(status.release_slot?.isExpired(at: Date(timeIntervalSince1970: 1500)) == false)
+    #expect(status.release_slot?.isExpired(at: Date(timeIntervalSince1970: 2000)) == true)
+    #expect(status.release_slot?.remainingSeconds(at: Date(timeIntervalSince1970: 1900)) == 50)
+    #expect(status.waitlist?.count == 1)
+    #expect(VerificationStatus.isValidUUID("22222222-2222-2222-2222-222222222222") == true)
+    #expect(VerificationStatus.isValidUUID("not-a-uuid") == false)
+    #expect(VerificationStatus.stageTitle("awaiting_restart", language: .english) == "Awaiting restart and live check")
+    #expect(VerificationStatus.stageTitle("awaiting_restart", language: .russian) == "Ожидает перезапуска и проверки")
+    #expect(VerificationStatus.waitlistStatusTitle("missed", language: .english) == "Missed wake-up")
+    #expect(VerificationStatus.waitlistStatusTitle("missed", language: .russian) == "Не ответил на пробуждение")
+}

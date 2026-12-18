@@ -103,13 +103,32 @@ while the verified batch prepares its commits and push. A failed live check is r
 live tasks `blocked`, releases their hold, and prevents publication. Invalid or incomplete evidence
 keeps tasks awaiting live verification; a restart or an idle chat is not verification. Other final
 states (`published`, `failed`, `cancelled`, `interrupted`, `conflict`) do not hold either. A lease
-older than 45 minutes (`INSTALL_LEASE_LIMIT_SECONDS`) no longer blocks, so an abandoned chat cannot block
+older than 15 minutes (`INSTALL_LEASE_LIMIT_SECONDS`) no longer blocks (paused while Switchboard reports `restartPending: true`), so an abandoned chat cannot block
 everyone; the next install says it took over the stale lease. `install BATCH_ID --take-over` installs
 anyway and records the displaced batch in the lease and in `install-attempt.json`; it is never automatic
 and needs the user's approval, because the displaced chat's `confirm-live` can no longer match.
 Re-running `install` for the holder batch still stops at its existing attempt. `status` adds
-`install_lease` (holder, tasks, `age_seconds`, `holds`, `expired`, `expires_in_seconds`, `displaced`);
-`status.json` is unchanged.
+`install_lease` (holder, tasks, `age_seconds`, `holds`, `expired`, `expires_in_seconds`, `displaced`),
+plus `slot_generation`, `release_slot`, and `waitlist` (also projected into `status.json` as optional
+`schemaVersion: 1` fields).
+
+## Release slot and FIFO waitlist
+
+To prevent parallel chats from rebuilding against a stale `HEAD` while another chat awaits app
+restart and publication, `needs_live: true` cycles are serialized through a single `release_slot`:
+
+```sh
+python3 scripts/verify-project.py wait --title "Short task title"
+python3 scripts/verify-project.py release-slot [--force] [--reason "..."]
+python3 scripts/verify-project.py dequeue [ENTRY_ID]
+```
+
+- If the slot is free (or reserved for the calling chat), `wait` claims it in stage `preparing` and returns `state: "acquired"` with the current `HEAD`.
+- If another chat holds the slot and Switchboard App's `VerificationQueueObserver` is active (`host-directives.json` reports a live `appPid` and `supportsQueueWake: true`), `wait` enqueues the caller in `waitlist` and returns `state: "queued"`; the chat ends its turn immediately with no `schedule` polling timers.
+- Without a live observer, `wait` and `run` exit `2` (`deferred_no_observer`) instead of stranding the chat.
+- Build/test failures keep the slot in `fixing` (10 min, extended up to 30 min while the holder chat is busy). `awaiting_restart` shares `INSTALL_LEASE_LIMIT_SECONDS` (15 min, paused while `restartPending: true`).
+- On `publish`, `fail-live`, `cancel`, or `release-slot`, the slot atomically transitions to `reserved` for the head of `waitlist` and Switchboard App wakes that chat with a fixed app-owned continuation message.
+- `needs_live: false` tasks do not claim `release_slot` and run whenever `executor.lock` is free, except while `restartPending: true` (when they queue as `non_live` and wake after restart).
 
 After restart, `confirm-live` requires JSON evidence with `snapshot_digest`,
 `executable_sha256`, `running_executable` (absolute path), `pid`, `verified_by`, and

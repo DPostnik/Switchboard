@@ -18,6 +18,8 @@ import time
 import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 KINDS = {'build', 'native-tests', 'web-build', 'web-tests', 'verification-tests'}
 
 
@@ -128,6 +130,14 @@ def main():
     submit.add_argument('manifest', type=Path, help='JSON task with id, base, checks and explicit patch path')
     subs.add_parser('status')
     subs.add_parser('plan')
+    wait_cmd = subs.add_parser('wait', help='acquire the release slot or enqueue in the FIFO waitlist')
+    wait_cmd.add_argument('--title', default='Verification task')
+    wait_cmd.add_argument('--non-live', action='store_true', help='wait only for a pending app restart, without acquiring the release slot')
+    rel_cmd = subs.add_parser('release-slot', help='release the active release slot')
+    rel_cmd.add_argument('--force', action='store_true', help='force release another holder and block its awaiting_live tasks')
+    rel_cmd.add_argument('--reason', default='Released via CLI')
+    deq_cmd = subs.add_parser('dequeue', help='remove a waitlist entry by ID or current chat session')
+    deq_cmd.add_argument('entry_id', nargs='?')
     run = subs.add_parser('run', help='run compatible batches; never publish/restart')
     run.add_argument('--drain', action='store_true')
     live = subs.add_parser('confirm-live')
@@ -151,8 +161,11 @@ def main():
     reconcile.add_argument('batch_id')
     subs.add_parser('recover', help='mark interrupted work uncertain; never retry')
     args = parser.parse_args()
-    from verification_queue import VerificationQueue
+    from verification_queue import VerificationQueue, capture_requester, read_host_directives
     queue = VerificationQueue(args.state_dir)
+    requester = capture_requester()
+    now = time.time()
+    directives = read_host_directives(args.state_dir, now=now)
     try:
         if args.action == 'submit':
             task = json.loads(args.manifest.read_text())
@@ -190,42 +203,164 @@ def main():
             task['toolchain'] = fingerprint(args.repo)
             if any(c['kind'] == 'native-tests' for c in task['checks']) and not any(c['kind'] == 'build' for c in task['checks']):
                 task['checks'].insert(0, {'kind': 'build', 'filters': []})
-            emit(queue.submit(task))
+            emit(queue.submit(task, requester=requester))
         elif args.action == 'status':
-            emit(dict(queue.projection(), install_lease=lease_view(queue, time.time())))
+            if directives:
+                queue.reconcile_directives(directives, now=now)
+            emit(dict(
+                queue.projection(now=now),
+                install_lease=lease_view(queue, now),
+                observer_active=bool(directives and directives.get('_observer_active')),
+                restart_pending=bool(directives and directives.get('_restart_pending')),
+            ))
         elif args.action == 'plan':
-            emit(queue.plan_batch())
+            if directives:
+                queue.reconcile_directives(directives, now=now)
+            emit(queue.plan_batch(caller_requester=requester))
+        elif args.action == 'wait':
+            code = handle_wait(queue, args.repo, args.title, args.non_live, requester, directives, now)
+            if code:
+                sys.exit(code)
+        elif args.action == 'release-slot':
+            emit(queue.release_slot_cmd(requester=requester, force=args.force, reason=args.reason, now=now, directives=directives))
+        elif args.action == 'dequeue':
+            emit(queue.dequeue_waitlist(entry_id=args.entry_id, requester=requester, now=now, directives=directives))
         elif args.action == 'cancel':
-            emit(queue.cancel(args.task_id))
+            if directives:
+                queue.reconcile_directives(directives, now=now)
+            cancelled = queue.cancel(args.task_id)
+            if cancelled and cancelled.get('batch_id'):
+                batch = queue.batch(cancelled['batch_id'])
+                if batch and batch['status'] == 'cancelled':
+                    queue.complete_slot_for_batch(batch['id'], now=now)
+            emit(cancelled)
         elif args.action == 'recover':
+            if directives:
+                queue.reconcile_directives(directives, now=now)
             emit(queue.recover())
         elif args.action == 'install':
-            emit(install_batch(queue, args.repo, args.state_dir, args.batch_id, take_over=args.take_over))
+            emit(install_batch(queue, args.repo, args.state_dir, args.batch_id, take_over=args.take_over, requester=requester, directives=directives))
         elif args.action == 'publish':
-            emit(publish_batch(queue, args.repo, args.state_dir, args.batch_id, args.messages, args.expected_remote_base, args.branch))
+            emit(publish_batch(queue, args.repo, args.state_dir, args.batch_id, args.messages, args.expected_remote_base, args.branch, requester=requester, directives=directives))
         elif args.action == 'reconcile':
             from verification_snapshot import reconcile_publication
             with queue.executor():
+                queue.check_slot_ownership(args.batch_id, requester=requester, now=now, directives=directives)
                 result = reconcile_publication(args.repo, args.state_dir / 'batches' / args.batch_id / 'publication-attempt.json')
                 if result['state'] == 'published':
                     batch = queue.batch(args.batch_id)
                     for task_id in batch['spec']['task_ids']:
                         if queue.status(task_id)['status'] == 'verified':
                             queue.transition(task_id, 'published', 'Publication confirmed from remote tip')
+                    queue.complete_slot_for_batch(args.batch_id, now=time.time())
+                else:
+                    queue.advance_slot_stage(args.batch_id, 'publishing', now=time.time(), requester=requester)
                 emit(result)
         elif args.action == 'fail-live':
-            emit(fail_live(queue, args.batch_id, args.reason))
+            emit(fail_live(queue, args.batch_id, args.reason, requester=requester, directives=directives))
         elif args.action == 'confirm-live':
-            emit(confirm_live(queue, args.state_dir, args.batch_id, args.evidence))
+            emit(confirm_live(queue, args.state_dir, args.batch_id, args.evidence, requester=requester, directives=directives))
         else:
-            runner = make_runner(args.repo, args.state_dir, queue)
-            while True:
-                result = queue.execute_next(runner, resolve_identity=runner.resolve_identity)
-                emit(result)
-                if not args.drain or result is None or result['status'] not in ('verified', 'awaiting_live'):
-                    break
+            code = handle_run(queue, args.repo, args.state_dir, args.drain, requester, directives, now)
+            if code:
+                sys.exit(code)
     finally:
         queue.close()
+
+
+def handle_wait(queue, repo, title, non_live, requester, directives, now):
+    observer_active = bool(directives and directives.get('_observer_active'))
+    restart_pending = bool(directives and directives.get('_restart_pending'))
+    # Recover any dead building batch before evaluating slot ownership.
+    slot_before = queue.release_slot(now)
+    if slot_before and slot_before['stage'] == 'building':
+        try:
+            queue.recover()
+        except RuntimeError:
+            pass
+    if non_live:
+        if restart_pending:
+            if observer_active and requester:
+                entry, pos = queue.enqueue_waitlist(requester, title, kind='non_live', now=now, directives=directives)
+                emit({'state': 'queued_non_live', 'position': pos, 'entry': entry})
+                print('Restart is pending. You are queued for wake-up after restart; end this turn without timers.', file=sys.stderr, flush=True)
+                return 0
+            emit({'state': 'deferred_no_observer', 'reason': 'app restart is pending and queue observer is unavailable'})
+            return 2
+        if requester:
+            queue.dequeue_waitlist(requester=requester, now=now, directives=directives)
+        emit({'state': 'ready'})
+        return 0
+    if restart_pending:
+        if observer_active and requester:
+            entry, pos = queue.enqueue_waitlist(requester, title, kind='live', now=now, directives=directives)
+            emit({'state': 'queued', 'position': pos, 'entry': entry, 'holder': queue.release_slot(now), 'restart_pending': True})
+            print(f'App restart is pending. Queued at position {pos}; end this turn without timers and wait for Switchboard to wake you.', file=sys.stderr, flush=True)
+            return 0
+        emit({'state': 'deferred_no_observer', 'reason': 'app restart is pending and queue observer is unavailable', 'holder': queue.release_slot(now)})
+        return 2
+    result = queue.acquire_slot(requester, title, now=now, directives=directives, allow_enqueue=observer_active)
+    if result['state'] == 'acquired':
+        head = subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD'], text=True).strip()
+        result['head'] = head
+        emit(result)
+        return 0
+    if result['state'] == 'queued':
+        emit(result)
+        print(f"Release slot is held by {result['holder']['holder_title']} ({result['holder']['stage']}). Queued at position {result['position']}; end this turn without timers and wait for Switchboard to wake you.", file=sys.stderr, flush=True)
+        return 0
+    emit({'state': 'deferred_no_observer', 'reason': 'release slot is held and Switchboard queue observer is not active', 'holder': result.get('holder')})
+    return 2
+
+
+def handle_run(queue, repo, state_dir, drain, requester, directives, now):
+    observer_active = bool(directives and directives.get('_observer_active'))
+    restart_pending = bool(directives and directives.get('_restart_pending'))
+    if directives:
+        queue.reconcile_directives(directives, now=now)
+    # Inspect queued tasks for this caller to know if live verification is requested.
+    caller_tasks = [t for t in queue.status() if t['status'] in ('queued', 'planned')]
+    has_live = any(t['spec'].get('needs_live') for t in caller_tasks if requester is None or queue.task_requester(t['id']) in (None, requester))
+    if restart_pending:
+        kind = 'live' if has_live else 'non_live'
+        if observer_active and requester:
+            title = next((t['spec'].get('title') or t['id'] for t in caller_tasks), 'Verification task')
+            entry, pos = queue.enqueue_waitlist(requester, title, kind=kind, now=now)
+            emit({'state': 'queued_for_restart', 'kind': kind, 'position': pos, 'entry': entry})
+            print('App restart is pending. Queued for wake-up after restart; end this turn without timers.', file=sys.stderr, flush=True)
+            return 2
+        emit({'state': 'deferred_restart_pending', 'reason': 'app restart is pending'})
+        return 2
+    allow_live = True
+    if has_live:
+        title = next((t['spec'].get('title') or t['id'] for t in caller_tasks if t['spec'].get('needs_live')), 'Verification task')
+        acq = queue.acquire_slot(requester, title, now=now, directives=directives, allow_enqueue=observer_active, stage='building')
+        if acq['state'] == 'queued':
+            emit({'state': 'queued_for_slot', 'position': acq['position'], 'entry': acq['entry'], 'holder': acq['holder']})
+            print(f"Release slot is held by {acq['holder']['holder_title']} ({acq['holder']['stage']}). Queued at position {acq['position']}; end this turn without timers and wait for Switchboard to wake you.", file=sys.stderr, flush=True)
+            return 2
+        if acq['state'] == 'busy':
+            emit({'state': 'deferred_no_observer', 'reason': 'release slot is held and Switchboard queue observer is not active', 'holder': acq.get('holder')})
+            return 2
+    else:
+        slot = queue.release_slot(now)
+        if slot is not None and not queue._same_owner(slot, requester):
+            allow_live = False
+    runner = make_runner(repo, state_dir, queue)
+    while True:
+        result = queue.execute_next(runner, resolve_identity=runner.resolve_identity, caller_requester=requester, allow_live=allow_live)
+        if result and result['spec'].get('needs_live'):
+            finished_now = time.time()
+            if result['status'] == 'awaiting_live':
+                queue.advance_slot_stage(result['id'], 'awaiting_install', now=finished_now, requester=requester)
+            elif result['status'] in ('failed', 'conflict', 'interrupted'):
+                queue.advance_slot_stage(result['id'], 'fixing', now=finished_now, requester=requester)
+            elif result['status'] == 'planned':
+                queue.advance_slot_stage(result['id'], 'preparing', now=finished_now, requester=requester)
+        emit(result)
+        if not drain or result is None or result['status'] not in ('verified', 'awaiting_live'):
+            break
+    return 0
 
 
 def dependency_tasks(queue, ids):
@@ -246,23 +381,34 @@ def dependency_tasks(queue, ids):
     return ordered
 
 
-def fail_live(queue, batch_id, reason):
+def fail_live(queue, batch_id, reason, requester=None, directives=None):
     """Record an observed failure, never infer success from a restart or an idle chat."""
     if not reason.strip():
         raise ValueError('live failure requires a nonempty reason')
     with queue.executor():
+        now = time.time()
+        queue.check_slot_ownership(batch_id, requester=requester, now=now, directives=directives)
         batch = queue.batch(batch_id)
         if not batch or batch['status'] != 'awaiting_live':
             raise ValueError('batch is not awaiting live verification')
         for task_id in batch['spec']['task_ids']:
             if queue.status(task_id)['status'] == 'awaiting_live':
                 queue.transition(task_id, 'blocked', 'Live verification failed: ' + reason.strip())
+        queue.complete_slot_for_batch(batch_id, now=now)
         return queue.projection()
 
 
-def confirm_live(queue, state_dir, batch_id, evidence_path):
+def confirm_live(queue, state_dir, batch_id, evidence_path, requester=None, directives=None):
     with queue.executor():
-        return _confirm_live(queue, state_dir, batch_id, evidence_path)
+        now = time.time()
+        queue.check_slot_ownership(batch_id, requester=requester, now=now, directives=directives)
+        result = _confirm_live(queue, state_dir, batch_id, evidence_path)
+        batch = queue.batch(batch_id)
+        if batch and batch['spec']['restrictions'].get('allow_publish') is False:
+            queue.complete_slot_for_batch(batch_id, now=now)
+        else:
+            queue.advance_slot_stage(batch_id, 'publishing', now=now, requester=requester)
+        return queue.projection()
 
 
 def _confirm_live(queue, state_dir, batch_id, evidence_path):
@@ -342,7 +488,7 @@ def durable_attempt(path, value):
         os.close(descriptor)
 
 
-INSTALL_LEASE_LIMIT_SECONDS = 45 * 60
+from verification_queue import INSTALL_LEASE_LIMIT_SECONDS, SlotDisplaced
 
 
 class InstallRefused(ValueError):
@@ -422,13 +568,16 @@ def bundle_running_and_supports_staged_swap(destination):
         return False
 
 
-def install_batch(queue, repo, state_dir, batch_id, take_over=False, now=time.time):
+def install_batch(queue, repo, state_dir, batch_id, take_over=False, now=time.time, requester=None, directives=None):
     """Publish bundle locally once; stage beside a live bundle that promotes on exit, else retain old bundle."""
     with queue.executor():
+        ts = now()
+        if not take_over:
+            queue.check_slot_ownership(batch_id, requester=requester, now=ts, directives=directives, require_slot_for_live=False)
         batch = queue.batch(batch_id)
         if not batch or batch['status'] not in ('verified', 'awaiting_live'):
             raise ValueError('installation requires completed machine checks')
-        displaced = claim_install_lease(queue, batch_id, now(), take_over)
+        displaced = claim_install_lease(queue, batch_id, ts, take_over)
         directory = state_dir / 'batches' / batch_id
         artifact = directory / 'artifact/Switchboard.app'
         executable = artifact / 'Contents/MacOS/Switchboard'
@@ -508,6 +657,8 @@ def install_batch(queue, repo, state_dir, batch_id, take_over=False, now=time.ti
                     f"{minutes(displaced['age_seconds'])} ago): "
                     + ('the stale lease had expired' if displaced['reason'] == 'expired' else 'explicit --take-over'))
             print(note, file=sys.stderr, flush=True)
+        if batch['spec'].get('needs_live'):
+            queue.advance_slot_stage(batch_id, 'awaiting_restart', now=now(), requester=requester)
         result = request_restart(repo, directory / 'restart-attempt.json')
         if displaced:
             result['displaced'] = displaced
@@ -535,9 +686,11 @@ def request_restart(repo, restart, environ=None):
     return {'restart': 'requested'}
 
 
-def publish_batch(queue, repo, state_dir, batch_id, messages_path, expected_base, branch):
+def publish_batch(queue, repo, state_dir, batch_id, messages_path, expected_base, branch, requester=None, directives=None):
     from verification_snapshot import publication_plan, publish_plan
     with queue.executor():
+        now = time.time()
+        queue.check_slot_ownership(batch_id, requester=requester, now=now, directives=directives, require_slot_for_live=False)
         batch = queue.batch(batch_id)
         if not batch or not all(queue.status(t)['status'] == 'verified' for t in batch['spec']['task_ids']):
             raise ValueError('publication requires every task verified')
@@ -555,6 +708,7 @@ def publish_batch(queue, repo, state_dir, batch_id, messages_path, expected_base
         if result['state'] == 'published':
             for task_id in batch['spec']['task_ids']:
                 queue.transition(task_id, 'published', 'Published exact verified snapshot')
+            queue.complete_slot_for_batch(batch_id, now=time.time())
         return result
 
 
@@ -662,6 +816,10 @@ if __name__ == '__main__':
         emit(refusal.details)
         print(f'verify-project: {refusal}', file=sys.stderr)
         sys.exit(1)
+    except SlotDisplaced as displaced:
+        emit(displaced.details)
+        print(f'verify-project: {displaced}', file=sys.stderr)
+        sys.exit(3)
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.CalledProcessError) as error:
         print(f'verify-project: {error}', file=sys.stderr)
         sys.exit(1)

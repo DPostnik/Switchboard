@@ -157,5 +157,178 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(self.queue.batch(batch['id'])['status'], 'interrupted')
 
 
+class ReleaseSlotAndWaitlistTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.queue = module.VerificationQueue(self.temp.name)
+        self.req_a = {'antigravityConversation': 'conv-a'}
+        self.req_b = {'claudeSession': 'sess-b'}
+        self.req_c = {'codexThread': 'thread-c'}
+        self.t = 1_700_000_000.0
+
+    def tearDown(self):
+        self.queue.close()
+        self.temp.cleanup()
+
+    def task(self, name, requester=None, **values):
+        task = dict(id=name, base='base', snapshot_id=name, checks=[dict(kind='build')])
+        task.update(values)
+        return self.queue.submit(task, requester=requester)
+
+    def test_fifo_reservation_blocks_third_chat_from_jumping_queue(self):
+        a = self.queue.acquire_slot(self.req_a, 'Task A', now=self.t)
+        self.assertEqual(a['state'], 'acquired')
+        self.assertEqual(a['slot']['stage'], 'preparing')
+
+        b = self.queue.acquire_slot(self.req_b, 'Task B', now=self.t + 5)
+        self.assertEqual(b['state'], 'queued')
+        self.assertEqual(b['position'], 1)
+
+        # Deduplicate repeated wait from B without losing FIFO position.
+        b2 = self.queue.acquire_slot(self.req_b, 'Task B v2', now=self.t + 10)
+        self.assertEqual(b2['position'], 1)
+        self.assertEqual(b2['entry']['id'], b['entry']['id'])
+
+        # Release A -> slot automatically transitions to 'reserved' for B!
+        rel = self.queue.release_slot_cmd(requester=self.req_a, now=self.t + 20)
+        self.assertEqual(rel['state'], 'released')
+        self.assertEqual(rel['next_slot']['stage'], 'reserved')
+        self.assertEqual(rel['next_slot']['reserved_entry_id'], b['entry']['id'])
+
+        # Chat C tries to acquire while reserved for B -> must enqueue behind B, not jump ahead!
+        c = self.queue.acquire_slot(self.req_c, 'Task C', now=self.t + 25)
+        self.assertEqual(c['state'], 'queued')
+        self.assertEqual(c['position'], 2)
+
+        # Chat B wakes and acquires -> promotes reserved -> preparing and removes its waitlist entry.
+        b_acq = self.queue.acquire_slot(self.req_b, 'Task B v2', now=self.t + 30)
+        self.assertEqual(b_acq['state'], 'acquired')
+        self.assertEqual(b_acq['slot']['stage'], 'preparing')
+        self.assertEqual([w['requester'] for w in self.queue.waitlist('live')], [self.req_c])
+
+    def test_cas_displacement_blocks_old_holder_and_clears_install_lease(self):
+        self.queue.acquire_slot(self.req_a, 'Task A', now=self.t)
+        self.task('a-live', requester=self.req_a, needs_live=True)
+        batch = self.queue.execute_next(lambda *args: 0, caller_requester=self.req_a)
+        self.queue.advance_slot_stage(batch['id'], 'awaiting_restart', now=self.t + 10, requester=self.req_a)
+        self.queue.record_install_lease(batch['id'], self.t + 10)
+
+        # Expire after 15 minutes (INSTALL_LEASE_LIMIT_SECONDS) and take over with B.
+        later = self.t + 10 + module.INSTALL_LEASE_LIMIT_SECONDS + 1
+        b = self.queue.acquire_slot(self.req_b, 'Task B', now=later)
+        self.assertEqual(b['state'], 'acquired')
+        self.assertEqual(b['displaced']['batch_id'], batch['id'])
+        self.assertEqual(self.queue.status('a-live')['status'], 'blocked')
+        self.assertIsNone(self.queue.install_lease(later))
+
+        # Displaced owner A fails CAS ownership check.
+        with self.assertRaises(module.SlotDisplaced):
+            self.queue.check_slot_ownership(batch['id'], requester=self.req_a, now=later + 1)
+
+    def test_restart_pending_pauses_awaiting_restart_expiry(self):
+        self.queue.acquire_slot(self.req_a, 'Task A', now=self.t)
+        self.task('a-live', requester=self.req_a, needs_live=True)
+        batch = self.queue.execute_next(lambda *args: 0, caller_requester=self.req_a)
+        self.queue.advance_slot_stage(batch['id'], 'awaiting_restart', now=self.t + 10, requester=self.req_a)
+
+        later = self.t + 10 + module.INSTALL_LEASE_LIMIT_SECONDS + 60
+        directives = {'schemaVersion': 1, '_app_alive': True, '_observer_active': True, '_restart_pending': True}
+        b = self.queue.acquire_slot(self.req_b, 'Task B', now=later, directives=directives)
+        self.assertEqual(b['state'], 'queued')
+        self.assertEqual(self.queue.release_slot(later)['batch_id'], batch['id'])
+
+    def test_busy_holder_extends_preparing_up_to_hard_cap(self):
+        self.queue.acquire_slot(self.req_a, 'Task A', now=self.t)
+        directives = {'schemaVersion': 1, '_app_alive': True, '_observer_active': True, '_restart_pending': False,
+                      'busyChatRequesters': [self.req_a]}
+        # At +12 min (> 10 min preparing TTL), busy holder is still extended.
+        self.queue.reconcile_directives(directives, now=self.t + 12 * 60)
+        self.assertFalse(self.queue.release_slot(self.t + 12 * 60)['expired'])
+        # Past 30 min hard cap, slot expires even if busy.
+        self.queue.reconcile_directives(directives, now=self.t + 31 * 60)
+        self.assertTrue(self.queue.release_slot(self.t + 31 * 60)['expired'])
+
+    def test_demotion_gives_second_chance_then_marks_missed(self):
+        self.queue.acquire_slot(self.req_a, 'Task A', now=self.t)
+        b = self.queue.acquire_slot(self.req_b, 'Task B', now=self.t + 1)
+        c = self.queue.acquire_slot(self.req_c, 'Task C', now=self.t + 2)
+        self.queue.release_slot_cmd(requester=self.req_a, now=self.t + 10)
+        gen = self.queue.release_slot(self.t + 10)['generation']
+
+        # 1st demotion of B -> moves B to back of queue (attempts=1), reserves C.
+        self.queue.reconcile_directives({'demotedWaitlistIds': [{'id': b['entry']['id'], 'generation': gen, 'at': self.t + 200}]}, now=self.t + 200)
+        slot = self.queue.release_slot(self.t + 200)
+        self.assertEqual(slot['reserved_entry_id'], c['entry']['id'])
+        wl = self.queue.waitlist('live')
+        self.assertEqual([w['id'] for w in wl], [c['entry']['id'], b['entry']['id']])
+        self.assertEqual(wl[1]['attempts'], 1)
+        self.assertEqual(wl[1]['status'], 'waiting')
+
+        # 2nd demotion of B -> marks B as missed.
+        self.queue.reconcile_directives({'demotedWaitlistIds': [{'id': b['entry']['id'], 'generation': slot['generation'], 'at': self.t + 400}]}, now=self.t + 400)
+        b_row = next(w for w in self.queue.waitlist('live') if w['id'] == b['entry']['id'])
+        self.assertEqual(b_row['status'], 'missed')
+        self.assertEqual(b_row['attempts'], 2)
+
+    def test_host_directives_force_release_and_corrupt_file_ignored(self):
+        slot = self.queue.acquire_slot(self.req_a, 'Task A', now=self.t)['slot']
+        b = self.queue.acquire_slot(self.req_b, 'Task B', now=self.t + 1)['entry']
+        self.queue.reconcile_directives({
+            'forceReleasedSlots': [{'slot_id': slot['slot_id'], 'reason': 'crashed_executor', 'at': self.t + 5}],
+            'reservedWaitlist': {'entry_id': b['id'], 'generation': slot['generation'] + 1, 'expires_at': self.t + 185},
+        }, now=self.t + 5)
+        new_slot = self.queue.release_slot(self.t + 5)
+        self.assertEqual(new_slot['stage'], 'reserved')
+        self.assertEqual(new_slot['reserved_entry_id'], b['id'])
+
+        # Malformed and oversized host-directives.json are safely ignored.
+        path = Path(self.temp.name) / 'host-directives.json'
+        path.write_text('{broken')
+        self.assertIsNone(module.read_host_directives(self.temp.name, now=self.t))
+        path.write_text(' ' * (module.HOST_DIRECTIVES_MAX_BYTES + 10))
+        self.assertIsNone(module.read_host_directives(self.temp.name, now=self.t))
+
+    def test_v1_migration_synthesizes_slot_from_install_lease(self):
+        with tempfile.TemporaryDirectory() as d:
+            q1 = module.VerificationQueue(d)
+            q1.submit(dict(id='t1', base='base', snapshot_id='s1', checks=[dict(kind='build')], needs_live=True))
+            batch = q1.execute_next(lambda *args: 0)
+            q1.record_install_lease(batch['id'], self.t)
+            # Simulate a v1 DB before upgrade: clear release_slot and reset user_version to 1.
+            q1.db.execute('DELETE FROM release_slot')
+            q1.db.execute('PRAGMA user_version = 1')
+            q1.close()
+
+            q2 = module.VerificationQueue(d)
+            try:
+                slot = q2.release_slot(self.t + 5)
+                self.assertIsNotNone(slot)
+                self.assertEqual(slot['stage'], 'awaiting_restart')
+                self.assertEqual(slot['batch_id'], batch['id'])
+            finally:
+                q2.close()
+
+    def test_non_live_plan_does_not_steal_other_chats_live_task(self):
+        self.queue.acquire_slot(self.req_a, 'Task A', now=self.t)
+        self.task('a-live', requester=self.req_a, needs_live=True)
+        self.task('b-non-live', requester=self.req_b, needs_live=False)
+        batch = self.queue.plan_batch(caller_requester=self.req_b, allow_live=False)
+        self.assertIsNotNone(batch)
+        self.assertEqual(batch['spec']['task_ids'], ['b-non-live'])
+        self.assertEqual(self.queue.status('a-live')['status'], 'queued')
+
+    def test_manual_null_requester_holder_respected_by_agent_chats(self):
+        m = self.queue.acquire_slot(None, 'Manual run', now=self.t)
+        self.assertEqual(m['state'], 'acquired')
+        self.assertIsNone(m['slot']['holder_requester'])
+        # Agent chat cannot steal active manual slot.
+        a = self.queue.acquire_slot(self.req_a, 'Chat A', now=self.t + 10)
+        self.assertEqual(a['state'], 'queued')
+        # Manual release frees slot and reserves Chat A.
+        rel = self.queue.release_slot_cmd(requester=None, now=self.t + 20)
+        self.assertEqual(rel['state'], 'released')
+        self.assertEqual(rel['next_slot']['reserved_entry_id'], a['entry']['id'])
+
+
 if __name__ == '__main__':
     unittest.main()

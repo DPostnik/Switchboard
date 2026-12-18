@@ -413,7 +413,7 @@ struct DeskView: View {
                             moved: { model.chooseMovedProjectFolder(project.id) }, delete: { deletingProject = project },
                             folderMissing: model.projectFolderMissing(project)) + [
             SidebarMenuAction(title: L10n.text("Проверки проекта…", "Project verification…"), systemImage: "checkmark.shield") {
-                ProjectVerificationWindow.show(path: project.path)
+                ProjectVerificationWindow.show(path: project.path, model: model)
             }
         ]
     }

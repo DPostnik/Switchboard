@@ -1,11 +1,48 @@
 import Foundation
 
 /// Read-only projection written atomically by the project verification coordinator.
-public struct VerificationStatus: Decodable, Sendable {
+public struct VerificationStatus: Decodable, Equatable, Sendable {
     public let schemaVersion: Int
     public let tasks: [Entry]
     public let batches: [Batch]?
-    public struct Batch: Decodable, Identifiable, Sendable {
+    public let slot_generation: Int?
+    public let release_slot: ReleaseSlot?
+    public let waitlist: [WaitlistEntry]?
+    public struct ReleaseSlot: Decodable, Equatable, Sendable {
+        public let slot_id: String
+        public let generation: Int
+        public let holder_requester: [String: String]?
+        public let holder_title: String
+        public let batch_id: String?
+        public let reserved_entry_id: String?
+        public let stage: String
+        public let acquired_at: Double
+        public let stage_updated_at: Double
+        public let expires_at: Double?
+        public let expired: Bool?
+        public func isExpired(at now: Date = Date()) -> Bool {
+            if let expires_at, expires_at.isFinite {
+                return now.timeIntervalSince1970 >= expires_at
+            }
+            return expired ?? false
+        }
+        public func remainingSeconds(at now: Date = Date()) -> Int? {
+            guard let expires_at, expires_at.isFinite else { return nil }
+            let delta = expires_at - now.timeIntervalSince1970
+            guard delta.isFinite else { return nil }
+            return Int(max(0, min(delta, 315_576_000_000)))
+        }
+    }
+    public struct WaitlistEntry: Decodable, Identifiable, Equatable, Sendable {
+        public let id: String
+        public let kind: String
+        public let requester: [String: String]
+        public let title: String
+        public let queued_at: Double
+        public let attempts: Int
+        public let status: String
+    }
+    public struct Batch: Decodable, Identifiable, Equatable, Sendable {
         public let id: String
         public let status: String
         public let created_at: Double
@@ -21,7 +58,7 @@ public struct VerificationStatus: Decodable, Sendable {
             return Int(min(seconds, 315_576_000_000))
         }
     }
-    public struct Entry: Decodable, Identifiable, Sendable {
+    public struct Entry: Decodable, Identifiable, Equatable, Sendable {
         public let id: String
         public let title: String?
         public let status: String
@@ -51,5 +88,31 @@ public struct VerificationStatus: Decodable, Sendable {
         default: pair = ("Неизвестное состояние", "Unknown status")
         }
         return L10n.text(pair.0, pair.1, language: language)
+    }
+    public static func stageTitle(_ stage: String, language: AppLanguage = L10n.language) -> String {
+        let pair: (String, String)
+        switch stage {
+        case "reserved": pair = ("Зарезервирован за следующим чатом", "Reserved for next chat")
+        case "preparing": pair = ("Подготовка патча", "Preparing patch")
+        case "building": pair = ("Идёт сборка и тесты", "Building and testing")
+        case "fixing": pair = ("Исправление ошибки", "Fixing failure")
+        case "awaiting_install": pair = ("Ожидает установки", "Awaiting install")
+        case "awaiting_restart": pair = ("Ожидает перезапуска и проверки", "Awaiting restart and live check")
+        case "publishing": pair = ("Публикация в main", "Publishing to main")
+        default: pair = ("Неизвестная стадия", "Unknown stage")
+        }
+        return L10n.text(pair.0, pair.1, language: language)
+    }
+    public static func waitlistStatusTitle(_ status: String, language: AppLanguage = L10n.language) -> String {
+        let pair: (String, String)
+        switch status {
+        case "waiting": pair = ("В очереди", "Waiting")
+        case "missed": pair = ("Не ответил на пробуждение", "Missed wake-up")
+        default: pair = ("Неизвестно", "Unknown")
+        }
+        return L10n.text(pair.0, pair.1, language: language)
+    }
+    public static func isValidUUID(_ value: String) -> Bool {
+        UUID(uuidString: value) != nil
     }
 }
