@@ -86,13 +86,14 @@ private func writeSkill(_ folder: URL, name: String, description: String) throws
     // Without a project only the user's skills.
     #expect(SkillSuggestions.skills(.dollar, projectPath: nil, userRoots: [user], bundledReview: nil).map(\.origin) == [.user, .user])
 
-    // Antigravity scans `.agents/skills` and `.agent/skills` (not `.claude/skills`) and omits bundled cross-review.
+    // Antigravity scans `.agents/skills` and `.agent/skills` (not `.claude/skills`) and includes bundled cross-review first.
     try writeSkill(project.appendingPathComponent(".agent/skills/agent-only"), name: "agent-only", description: "Agent skill.")
+    try writeSkill(project.appendingPathComponent(".agents/skills/cross-review"), name: "cross-review", description: "Project copy.")
     let bundled = try temporaryFolder()
     try writeSkill(bundled, name: "cross-review", description: "Bundled review.")
     let antigravity = SkillSuggestions.skills(.plainSlash, projectPath: project.path, userRoots: [user], bundledReview: bundled)
-    #expect(antigravity.map(\.name) == ["agent-only", "clear-answers", "pdf", "review"])
-    #expect(antigravity.map(\.origin) == [.project, .project, .user, .user])
+    #expect(antigravity.map(\.name) == ["cross-review", "agent-only", "clear-answers", "pdf", "review"])
+    #expect(antigravity.map(\.origin) == [.bundled, .project, .project, .user, .user])
 }
 
 @Test func projectSkillInvocationFollowsTheEngine() {

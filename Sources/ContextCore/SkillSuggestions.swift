@@ -69,8 +69,7 @@ public enum SkillSuggestions {
         let projectSources = syntax == .plainSlash ? ProjectSkills.antigravitySources : ProjectSkills.sources
         let project = projectPath.map { projectSkills(projectPath: $0, sources: projectSources) } ?? []
         let skills = project + SkillCatalog.scan(userRoots ?? roots(syntax))
-        // Bundled cross-review is wired only for Claude and Codex (`AgentIntegrationFactory.planReviewer`).
-        guard syntax != .plainSlash, let bundledReview,
+        guard let bundledReview,
               FileManager.default.fileExists(atPath: bundledReview.appendingPathComponent("SKILL.md").path) else { return skills }
         let description = L10n.text("Составить план и проверить его моделью другого семейства.",
                                     "Draft a plan and review it with a model from the other provider.")

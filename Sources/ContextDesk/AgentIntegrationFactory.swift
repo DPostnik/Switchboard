@@ -8,18 +8,273 @@ import ACPAdapter
 /// Composition root only; orchestration and UI depend on the common contract.
 /// A new agent is one more `AgentProfile` in `profiles` and a case in `registrations`; the app iterates them.
 enum AgentIntegrationFactory {
-    struct PlanReviewer {
+    struct PlanReviewer: Equatable {
         let connection: AgentConnectionID
         let model: String
-        let effort = "high"
+        let effort: String
+
+        init(connection: AgentConnectionID, model: String, effort: String = "high") {
+            self.connection = connection
+            self.model = model
+            self.effort = effort
+        }
+    }
+
+    struct PlanAuthor: Equatable {
+        let connection: AgentConnectionID
+        let model: String
+        let effort: String
     }
 
     static func planReviewer(for author: AgentConnectionID) -> PlanReviewer? {
         switch author {
-        case claudeProfile.connection: PlanReviewer(connection: codexProfile.connection, model: "gpt-6.2-astra")
-        case codexProfile.connection: PlanReviewer(connection: claudeProfile.connection, model: "claude-fable-5-2")
+        case antigravityProfile.connection: PlanReviewer(connection: claudeProfile.connection, model: "claude-fable-5-2", effort: "high")
+        case codexProfile.connection: PlanReviewer(connection: claudeProfile.connection, model: "claude-fable-5-2", effort: "high")
+        case claudeProfile.connection: PlanReviewer(connection: codexProfile.connection, model: "gpt-6.2-astra", effort: "high")
         default: nil
         }
+    }
+
+    /// Raises an Antigravity author turn from `low`/`medium`/unset to `high` by default while preserving `high`/`xhigh`.
+    static func planAuthorDefaultEffort(for connection: AgentConnectionID, model: String, currentEffort: String,
+                                        models: [AgentModelInfo]) -> String {
+        guard connection == antigravityProfile.connection else { return currentEffort }
+        let normalized = PlanReview.normalizeEffort(currentEffort)
+        let listed = models.first(where: { $0.id == model })?.efforts ?? []
+        if let normalized, normalized == "high" || normalized == "xhigh" {
+            if listed.isEmpty || listed.contains(normalized) { return normalized }
+        }
+        if !listed.isEmpty, !listed.contains("high") { return currentEffort }
+        return "high"
+    }
+
+    static func resolvePlanAuthor(existingChat: AgentConnectionID?, currentConnection: AgentConnectionID,
+                                  currentModel: String, currentEffort: String, spec: PlanReview.ModelSpec?,
+                                  defaultEffort: (AgentConnectionID) -> String,
+                                  models: (AgentConnectionID) -> [AgentModelInfo],
+                                  installed: (AgentConnectionID) -> Bool) throws -> PlanAuthor {
+        let baseConnection = existingChat ?? currentConnection
+        if let spec, !spec.isEmpty {
+            let targetConnection: AgentConnectionID
+            let resolvedModel: String
+            if let rawModel = spec.model {
+                guard let matched = matchPlanModel(rawModel, preferredProvider: existingChat, allowAntigravity: true, models: models) else {
+                    throw ClientFailure(L10n.text("Неизвестная модель исполнителя «\(rawModel)». Примеры: neon, fable, opus, astra, sol.",
+                                                  "Unknown author model \"\(rawModel)\". Examples: neon, fable, opus, astra, sol."))
+                }
+                if let existingChat, matched.connection != existingChat {
+                    let currentName = profiles.first(where: { $0.connection == existingChat })?.name ?? existingChat.agent.rawValue
+                    let targetName = profiles.first(where: { $0.connection == matched.connection })?.name ?? matched.connection.agent.rawValue
+                    throw ClientFailure(L10n.text("Нельзя сменить провайдера исполнителя на \(targetName) внутри уже начатого чата \(currentName). Начни новый чат или укажи модель \(currentName).",
+                                                  "Cannot switch the author provider to \(targetName) inside an existing \(currentName) chat. Start a new chat or choose a \(currentName) model."))
+                }
+                guard planReviewer(for: matched.connection) != nil else {
+                    throw ClientFailure(L10n.text("Кросс-ревью доступно в чатах Antigravity, Claude и Codex.",
+                                                  "Cross-review is available in Antigravity, Claude, and Codex chats."))
+                }
+                if matched.connection != baseConnection, !installed(matched.connection) {
+                    let targetName = profiles.first(where: { $0.connection == matched.connection })?.name ?? matched.connection.agent.rawValue
+                    throw ClientFailure(L10n.text("Провайдер исполнителя \(targetName) не установлен. Проверь Настройки → Аккаунты.",
+                                                  "Author provider \(targetName) is not installed. Check Settings → Accounts."))
+                }
+                targetConnection = matched.connection
+                resolvedModel = matched.model
+            } else {
+                guard planReviewer(for: baseConnection) != nil else {
+                    throw ClientFailure(L10n.text("Кросс-ревью доступно в чатах Antigravity, Claude и Codex.",
+                                                  "Cross-review is available in Antigravity, Claude, and Codex chats."))
+                }
+                targetConnection = baseConnection
+                resolvedModel = currentModel
+            }
+
+            let resolvedEffort: String
+            if let rawEffort = spec.effort {
+                guard let normalized = PlanReview.normalizeEffort(rawEffort) else {
+                    throw ClientFailure(L10n.text("Неизвестный уровень усилий «\(rawEffort)». Доступны: low, medium, high, xhigh, max.",
+                                                  "Unknown effort level \"\(rawEffort)\". Supported: low, medium, high, xhigh, max."))
+                }
+                try validatePlanEffort(normalized, connection: targetConnection, model: resolvedModel, models: models(targetConnection))
+                resolvedEffort = normalized
+            } else if targetConnection != baseConnection {
+                let providerDefault = defaultEffort(targetConnection)
+                resolvedEffort = planAuthorDefaultEffort(for: targetConnection, model: resolvedModel, currentEffort: providerDefault,
+                                                         models: models(targetConnection))
+            } else {
+                resolvedEffort = planAuthorDefaultEffort(for: targetConnection, model: resolvedModel, currentEffort: currentEffort,
+                                                         models: models(targetConnection))
+            }
+            return PlanAuthor(connection: targetConnection, model: resolvedModel, effort: resolvedEffort)
+        }
+
+        guard planReviewer(for: baseConnection) != nil else {
+            throw ClientFailure(L10n.text("Кросс-ревью доступно в чатах Antigravity, Claude и Codex.",
+                                          "Cross-review is available in Antigravity, Claude, and Codex chats."))
+        }
+        let resolvedEffort = planAuthorDefaultEffort(for: baseConnection, model: currentModel, currentEffort: currentEffort,
+                                                     models: models(baseConnection))
+        return PlanAuthor(connection: baseConnection, model: currentModel, effort: resolvedEffort)
+    }
+
+    static func resolvePlanReviewer(for author: AgentConnectionID, spec: PlanReview.ModelSpec?,
+                                    base: PlanReviewer? = nil,
+                                    models: (AgentConnectionID) -> [AgentModelInfo]) throws -> PlanReviewer {
+        guard let fallback = base ?? planReviewer(for: author) else {
+            throw ClientFailure(L10n.text("Кросс-ревью доступно в чатах Antigravity, Claude и Codex.",
+                                          "Cross-review is available in Antigravity, Claude, and Codex chats."))
+        }
+        guard let spec, !spec.isEmpty else { return fallback }
+
+        let targetConnection: AgentConnectionID
+        let resolvedModel: String
+        if let rawModel = spec.model {
+            guard let matched = matchPlanModel(rawModel, preferredProvider: nil, allowAntigravity: true, models: models) else {
+                throw ClientFailure(L10n.text("Неизвестная модель ревьюера «\(rawModel)». Примеры: fable, opus, astra, sol.",
+                                              "Unknown reviewer model \"\(rawModel)\". Examples: fable, opus, astra, sol."))
+            }
+            if matched.connection == antigravityProfile.connection {
+                throw ClientFailure(L10n.text("Antigravity (Gemini) сейчас поддерживается только как исполнитель, не как ревьюер. Выбери модель Claude или Codex (например, fable, opus, astra или sol).",
+                                              "Antigravity (Gemini) is currently supported as an author only, not as an isolated reviewer. Choose a Claude or Codex model (for example, fable, opus, astra, or sol)."))
+            }
+            targetConnection = matched.connection
+            resolvedModel = matched.model
+        } else {
+            targetConnection = fallback.connection
+            resolvedModel = fallback.model
+        }
+
+        let resolvedEffort: String
+        if let rawEffort = spec.effort {
+            guard let normalized = PlanReview.normalizeEffort(rawEffort) else {
+                throw ClientFailure(L10n.text("Неизвестный уровень усилий ревьюера «\(rawEffort)». Доступны: low, medium, high, xhigh, max.",
+                                              "Unknown reviewer effort \"\(rawEffort)\". Supported: low, medium, high, xhigh, max."))
+            }
+            resolvedEffort = normalized
+        } else {
+            resolvedEffort = spec.model == nil ? fallback.effort : "high"
+        }
+        try validatePlanEffort(resolvedEffort, connection: targetConnection, model: resolvedModel, models: models(targetConnection))
+        return PlanReviewer(connection: targetConnection, model: resolvedModel, effort: resolvedEffort)
+    }
+
+    private static func validatePlanEffort(_ effort: String, connection: AgentConnectionID, model: String,
+                                           models: [AgentModelInfo]) throws {
+        if connection == claudeProfile.connection {
+            guard claudeCatalog.efforts.contains(where: { $0.id == effort }) else {
+                let valid = claudeCatalog.efforts.map(\.id).joined(separator: ", ")
+                throw ClientFailure(L10n.text("Уровень усилий «\(effort)» не поддерживается Claude. Доступны: \(valid).",
+                                              "Effort \"\(effort)\" is not supported by Claude. Supported: \(valid)."))
+            }
+            return
+        }
+        if let listed = models.first(where: { $0.id == model })?.efforts, !listed.isEmpty {
+            guard listed.contains(effort) else {
+                let valid = listed.joined(separator: ", ")
+                throw ClientFailure(L10n.text("Уровень усилий «\(effort)» не поддерживается для \(model). Доступны: \(valid).",
+                                              "Effort \"\(effort)\" is not supported for \(model). Supported: \(valid)."))
+            }
+            return
+        }
+        if connection == antigravityProfile.connection {
+            let valid = ["low", "medium", "high", "xhigh"]
+            guard valid.contains(effort) else {
+                throw ClientFailure(L10n.text("Уровень усилий «\(effort)» не поддерживается Antigravity. Доступны: low, medium, high, xhigh.",
+                                              "Effort \"\(effort)\" is not supported by Antigravity. Supported: low, medium, high, xhigh."))
+            }
+        }
+    }
+
+    private static func matchPlanModel(_ raw: String, preferredProvider: AgentConnectionID?,
+                                       allowAntigravity: Bool,
+                                       models: (AgentConnectionID) -> [AgentModelInfo]) -> (connection: AgentConnectionID, model: String)? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let explicitProvider: AgentConnectionID?
+        let modelToken: String
+        if let slash = trimmed.firstIndex(of: "/") {
+            let prefix = String(trimmed[..<slash]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let suffix = String(trimmed[trimmed.index(after: slash)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !suffix.isEmpty else { return nil }
+            switch prefix {
+            case "antigravity", "gemini", "google": explicitProvider = antigravityProfile.connection
+            case "claude", "anthropic": explicitProvider = claudeProfile.connection
+            case "codex", "openai", "gpt": explicitProvider = codexProfile.connection
+            default: return nil
+            }
+            modelToken = suffix
+        } else {
+            explicitProvider = nil
+            modelToken = trimmed
+        }
+
+        let key = modelToken.lowercased()
+        let claudeAliases: [String: String] = [
+            "claude": "claude-fable-5-2",
+            "fable": "claude-fable-5-2", "fable-5-2": "claude-fable-5-2", "fable-5.2": "claude-fable-5-2",
+            "claude-fable": "claude-fable-5-2", "claude-fable-5-2": "claude-fable-5-2",
+            "opus": "claude-opus-5-5", "opus-5-5": "claude-opus-5-5", "opus-5.5": "claude-opus-5-5",
+            "claude-opus": "claude-opus-5-5", "claude-opus-5-5": "claude-opus-5-5",
+            "sonnet": "claude-sonnet-5-5", "sonnet-5-5": "claude-sonnet-5-5", "sonnet-5.5": "claude-sonnet-5-5",
+            "claude-sonnet": "claude-sonnet-5-5", "claude-sonnet-5-5": "claude-sonnet-5-5"
+        ]
+        let codexAliases: [String: String] = [
+            "codex": "gpt-6.2-astra",
+            "astra": "gpt-6.2-astra", "gpt-astra": "gpt-6.2-astra", "gpt-6.2-astra": "gpt-6.2-astra", "gpt-6-2-astra": "gpt-6.2-astra",
+            "sol": "gpt-6.2-sol", "gpt-sol": "gpt-6.2-sol", "gpt-6.2-sol": "gpt-6.2-sol", "gpt-6-2-sol": "gpt-6.2-sol"
+        ]
+        let antigravityAliases: [String: String] = [
+            "antigravity": AntigravityProfile.defaultModel,
+            "gemini": AntigravityProfile.defaultModel,
+            "neon": "gemini-4-neon", "gemini-neon": "gemini-4-neon", "gemini-4-neon": "gemini-4-neon",
+            "carbon": "gemini-4-carbon", "gemini-carbon": "gemini-4-carbon", "gemini-4-carbon": "gemini-4-carbon",
+            "hydrogen": "gemini-4-hydrogen", "gemini-hydrogen": "gemini-4-hydrogen", "gemini-4-hydrogen": "gemini-4-hydrogen"
+        ]
+
+        func matchClaude() -> (AgentConnectionID, String)? {
+            if let mapped = claudeAliases[key], claudeCatalog.runnable.contains(where: { $0.id == mapped }) {
+                return (claudeProfile.connection, mapped)
+            }
+            if let exact = claudeCatalog.runnable.first(where: { $0.id.lowercased() == key }) {
+                return (claudeProfile.connection, exact.id)
+            }
+            return nil
+        }
+
+        func matchCodex() -> (AgentConnectionID, String)? {
+            if let mapped = codexAliases[key] { return (codexProfile.connection, mapped) }
+            if let exact = models(codexProfile.connection).first(where: { $0.id.lowercased() == key }) {
+                return (codexProfile.connection, exact.id)
+            }
+            if key.hasPrefix("gpt-") { return (codexProfile.connection, modelToken) }
+            return nil
+        }
+
+        func matchAntigravity() -> (AgentConnectionID, String)? {
+            guard allowAntigravity else { return nil }
+            if let mapped = antigravityAliases[key] { return (antigravityProfile.connection, mapped) }
+            if let exact = models(antigravityProfile.connection).first(where: { $0.id.lowercased() == key }) {
+                return (antigravityProfile.connection, exact.id)
+            }
+            if key.hasPrefix("gemini-") { return (antigravityProfile.connection, modelToken) }
+            return nil
+        }
+
+        if let explicitProvider {
+            switch explicitProvider {
+            case antigravityProfile.connection: return matchAntigravity()
+            case claudeProfile.connection: return matchClaude()
+            case codexProfile.connection: return matchCodex()
+            default: return nil
+            }
+        }
+
+        if preferredProvider == antigravityProfile.connection, allowAntigravity {
+            if let exact = models(antigravityProfile.connection).first(where: { $0.id.lowercased() == key }) {
+                return (antigravityProfile.connection, exact.id)
+            }
+        }
+        return matchClaude() ?? matchCodex() ?? matchAntigravity()
     }
 
     static func quotaProvider(_ engine: JobEngine) -> ScheduledLimitPolicy.Provider? {

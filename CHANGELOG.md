@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Expanded `/cross-review` to support Antigravity (`gemini-4-neon`, automatically raising `low`/`medium` effort to `high` while keeping `high`/`xhigh`) as an author with Claude Fable 5.2 High as default reviewer, enabled bundled `cross-review` in Antigravity `/` skill suggestions, added `--author`/`--executor` and `--reviewer` (plus effort) command arguments and conversational `reviewer`/`effort` overrides in `review_plan` across connected Claude and Codex reviewers, and honored explicit reviewer effort in `ClaudeIntegration`.
+
 - Fixed horizontal alignment drift between the search field, project filter chips, and chat cards in the macOS Chat Archive (`ArchiveView`) by moving the pinned search/chips header and chat rows into the same `ScrollView` + `LazyVStack`.
 
 - Separated background task indicators from active agent execution across the sidebar, chat bar, command palette, built-in notch island, and Fringe protocol (`ChatActivityStore`, `SidebarSnapshot`, `DeskView`, `SubagentsView`, `CommandPaletteView`, `NotchIsland`, `NotchIslandController`, `NotchIslandView`, `FringeProtocol`, `FringeLink`), showing a distinct terminal icon and "Chat ready" badge while background commands/dev servers run in an idle chat and transmitting the `background` phase (capability-gated for backwards compatibility) and `backgroundTasks` list to Fringe; also added `.taskCancellation` / `stopTasks` support for Antigravity isolated chat workers (`ACPIntegration`) so running background tasks can be stopped from the task inspector.

@@ -29,9 +29,19 @@ class PlanReviewToolTests(unittest.TestCase):
         self.assertTrue(self.call(round=1, material="plan")["isError"])
         self.options.plan_review = str(self.folder)
         self.assertEqual([item["name"] for item in runtime.handle({"method": "tools/list"}, self.options)["tools"]], ["review_plan"])
-        for args in ({"round": True}, {"round": 1, "path": "/tmp"}, {"round": 1, "material": "я" * 65_537}):
+        for args in ({"round": True}, {"round": 1, "path": "/tmp"}, {"round": 1, "material": "я" * 65_537},
+                     {"round": 1, "material": "plan", "reviewer": ""}, {"round": 1, "material": "plan", "reviewer": "a\nb"},
+                     {"round": 1, "material": "plan", "reviewer": "x" * 129}, {"round": 1, "material": "plan", "effort": 3},
+                     {"round": 1, "material": "plan", "effort": "high\n"}, {"round": 1, "reviewer": "astra"}):
             self.assertTrue(self.call(**args)["isError"])
         self.assertFalse(list(self.folder.iterdir()))
+
+    def test_optional_reviewer_and_effort_round_trip_and_rejected_on_poll(self):
+        self.assertEqual(self.call(round=1, material="plan", reviewer=" gpt-6.2-astra ", effort=" xhigh ")["status"], "pending")
+        stored = json.loads((self.folder / "1.request").read_text())
+        self.assertEqual(stored, {"material": "plan", "reviewer": "gpt-6.2-astra", "effort": "xhigh"})
+        self.assertTrue(self.call(round=1, reviewer="fable")["isError"])
+        self.assertTrue(self.call(round=1, effort="high")["isError"])
 
     def test_revocation_removes_tool_and_ends_polling(self):
         self.assertEqual(self.call(round=1, material="plan")["status"], "pending")

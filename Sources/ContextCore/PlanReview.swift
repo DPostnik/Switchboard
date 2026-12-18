@@ -2,17 +2,177 @@ import Foundation
 import AgentContract
 
 public enum PlanReview {
+    public struct ModelSpec: Equatable, Sendable {
+        public let model: String?
+        public let effort: String?
+
+        public init(model: String? = nil, effort: String? = nil) {
+            self.model = model
+            self.effort = effort
+        }
+
+        public var isEmpty: Bool { model == nil && effort == nil }
+
+        /// Parses `<model>`, `<model>:<effort>`, or a bare effort (`low|medium|high|xhigh|max`).
+        public static func parse(_ raw: String) -> ModelSpec? {
+            guard !raw.unicodeScalars.contains(where: { $0.value < 32 }) else { return nil }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            if let colon = trimmed.lastIndex(of: ":") {
+                let modelPart = String(trimmed[..<colon]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let effortPart = String(trimmed[trimmed.index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !modelPart.isEmpty, !effortPart.isEmpty else { return nil }
+                return ModelSpec(model: modelPart, effort: effortPart)
+            }
+            if let effort = PlanReview.normalizeEffort(trimmed) {
+                return ModelSpec(model: nil, effort: effort)
+            }
+            return ModelSpec(model: trimmed, effort: nil)
+        }
+
+        /// Combines an optional model string (which may carry `:effort`) with an optional explicit effort override.
+        public static func combine(model: String?, effort: String?) -> ModelSpec? {
+            let parsedModel: ModelSpec?
+            if let model {
+                guard let parsed = parse(model) else { return nil }
+                parsedModel = parsed
+            } else {
+                parsedModel = nil
+            }
+            let cleanedEffort: String?
+            if let effort {
+                guard !effort.unicodeScalars.contains(where: { $0.value < 32 }) else { return nil }
+                let trimmed = effort.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return nil }
+                cleanedEffort = trimmed
+            } else {
+                cleanedEffort = nil
+            }
+            let combined = ModelSpec(model: parsedModel?.model, effort: cleanedEffort ?? parsedModel?.effort)
+            return combined.isEmpty ? nil : combined
+        }
+    }
+
+    public static let supportedEfforts = ["low", "medium", "high", "xhigh", "max"]
+
+    /// Normalizes canonical reasoning effort names and common aliases (`x-high`, `extra` -> `xhigh`).
+    public static func normalizeEffort(_ raw: String) -> String? {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "low", "medium", "high", "xhigh", "max":
+            return raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        case "x-high", "extra", "extra-high", "extra_high":
+            return "xhigh"
+        default:
+            return nil
+        }
+    }
+
     public struct Invocation: Equatable, Sendable {
         public let task: String
         public let rounds: Int
+        public let author: ModelSpec?
+        public let reviewer: ModelSpec?
+        public let invalidOption: String?
 
         public init?(_ text: String) {
-            let words = text.split(maxSplits: 1, whereSeparator: \.isWhitespace)
-            guard let command = words.first, ["/cross-review", "/project:cross-review", "$cross-review"].contains(command) else { return nil }
-            let tail = words.dropFirst().first?.split(maxSplits: 1, whereSeparator: \.isWhitespace) ?? []
-            rounds = tail.first == "--rounds=3" ? 3 : 2
-            task = (rounds == 3 || tail.first == "--rounds=2"
-                ? tail.dropFirst().first.map(String.init) : words.dropFirst().first.map(String.init)) ?? ""
+            let trimmedStart = text.drop(while: \.isWhitespace)
+            let commandEnd = trimmedStart.firstIndex(where: \.isWhitespace) ?? trimmedStart.endIndex
+            let command = String(trimmedStart[..<commandEnd])
+            guard ["/cross-review", "/project:cross-review", "$cross-review"].contains(command) else { return nil }
+            var rest = trimmedStart[commandEnd...].drop(while: \.isWhitespace)
+            var rounds = 2
+            var authorModel: String?
+            var authorEffort: String?
+            var reviewerModel: String?
+            var reviewerEffort: String?
+            var invalidOption: String?
+            let valueFlags: Set<String> = [
+                "--rounds", "--author", "--executor", "--author-effort", "--executor-effort",
+                "--reviewer", "--reviewer-effort"
+            ]
+
+            func nextToken(in slice: Substring) -> (token: String, after: Substring)? {
+                let start = slice.drop(while: \.isWhitespace)
+                guard !start.isEmpty else { return nil }
+                let end = start.firstIndex(where: \.isWhitespace) ?? start.endIndex
+                return (String(start[..<end]), start[end...])
+            }
+
+            while let (token, afterToken) = nextToken(in: rest) {
+                if token == "--" {
+                    rest = afterToken.drop(while: \.isWhitespace)
+                    break
+                }
+                let flagName: String
+                let rawValue: String
+                let nextRest: Substring
+                if let eq = token.firstIndex(of: "=") {
+                    flagName = String(token[..<eq])
+                    guard valueFlags.contains(flagName) else { break }
+                    rawValue = String(token[token.index(after: eq)...])
+                    nextRest = afterToken
+                } else if valueFlags.contains(token) {
+                    flagName = token
+                    guard let (value, afterValue) = nextToken(in: afterToken), !value.hasPrefix("--") else {
+                        invalidOption = invalidOption ?? token
+                        rest = afterToken.drop(while: \.isWhitespace)
+                        break
+                    }
+                    rawValue = value
+                    nextRest = afterValue
+                } else {
+                    break
+                }
+                rest = nextRest.drop(while: \.isWhitespace)
+                switch flagName {
+                case "--rounds":
+                    if rawValue == "2" { rounds = 2 }
+                    else if rawValue == "3" { rounds = 3 }
+                    else { invalidOption = invalidOption ?? "\(flagName)=\(rawValue)" }
+                case "--author", "--executor":
+                    guard let parsed = ModelSpec.parse(rawValue) else {
+                        invalidOption = invalidOption ?? "\(flagName)=\(rawValue)"
+                        continue
+                    }
+                    if let effort = parsed.effort {
+                        guard let normalized = PlanReview.normalizeEffort(effort) else {
+                            invalidOption = invalidOption ?? "\(flagName)=\(rawValue)"
+                            continue
+                        }
+                        authorEffort = normalized
+                    }
+                    if let model = parsed.model { authorModel = model }
+                case "--author-effort", "--executor-effort":
+                    if let normalized = PlanReview.normalizeEffort(rawValue) { authorEffort = normalized }
+                    else { invalidOption = invalidOption ?? "\(flagName)=\(rawValue)" }
+                case "--reviewer":
+                    guard let parsed = ModelSpec.parse(rawValue) else {
+                        invalidOption = invalidOption ?? "\(flagName)=\(rawValue)"
+                        continue
+                    }
+                    if let effort = parsed.effort {
+                        guard let normalized = PlanReview.normalizeEffort(effort) else {
+                            invalidOption = invalidOption ?? "\(flagName)=\(rawValue)"
+                            continue
+                        }
+                        reviewerEffort = normalized
+                    }
+                    if let model = parsed.model { reviewerModel = model }
+                case "--reviewer-effort":
+                    if let normalized = PlanReview.normalizeEffort(rawValue) { reviewerEffort = normalized }
+                    else { invalidOption = invalidOption ?? "\(flagName)=\(rawValue)" }
+                default:
+                    break
+                }
+            }
+
+            self.rounds = rounds
+            let parsedAuthor = ModelSpec(model: authorModel, effort: authorEffort)
+            self.author = parsedAuthor.isEmpty ? nil : parsedAuthor
+            let parsedReviewer = ModelSpec(model: reviewerModel, effort: reviewerEffort)
+            self.reviewer = parsedReviewer.isEmpty ? nil : parsedReviewer
+            self.invalidOption = invalidOption
+            self.task = String(rest)
         }
     }
 

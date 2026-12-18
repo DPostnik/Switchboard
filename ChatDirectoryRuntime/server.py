@@ -1189,13 +1189,27 @@ def instructions(path):
 
 PLAN_REVIEW_TOOL = {
     "name": "review_plan",
-    "description": ("Request independent plan review in this chat. Submit material once per round; omit it to check status. "
-                    "Запросить независимое ревью плана. Передайте материал один раз за раунд; без материала проверяется статус."),
+    "description": ("Request independent plan review in this chat. Submit material once per round (optionally specifying reviewer and effort if the user asked to override the default in this chat); omit material to check status. "
+                    "Запросить независимое ревью плана. Передайте материал один раз за раунд (при желании с reviewer и effort, если пользователь указал замену в чате); без материала проверяется статус."),
     "inputSchema": {"type": "object", "properties": {
         "round": {"type": "integer", "minimum": 1, "maximum": 3},
-        "material": {"type": "string"}
+        "material": {"type": "string"},
+        "reviewer": {"type": "string", "description": "Optional Claude or Codex reviewer model ID or alias (e.g. claude-fable-5-2, gpt-6.2-astra, fable, opus, astra, sol)."},
+        "effort": {"type": "string", "description": "Optional reviewer reasoning effort (low, medium, high, xhigh, max)."}
     }, "required": ["round"], "additionalProperties": False}
 }
+
+
+def plan_review_option(arguments, key, max_bytes):
+    if key not in arguments or arguments[key] is None:
+        return None
+    value = arguments[key]
+    if not isinstance(value, str) or any(ord(ch) < 32 for ch in value):
+        raise ValueError(f"Invalid {key} / Недопустимый параметр {key}")
+    cleaned = value.strip()
+    if not cleaned or len(cleaned.encode("utf-8")) > max_bytes:
+        raise ValueError(f"Invalid {key} / Недопустимый параметр {key}")
+    return cleaned
 
 
 def plan_review(options, arguments):
@@ -1203,7 +1217,7 @@ def plan_review(options, arguments):
     if not directory or not Path(directory).is_dir():
         raise ValueError("Plan review is inactive / Кросс-ревью не запущено")
     number = arguments.get("round")
-    if type(number) is not int or not 1 <= number <= options.plan_review_rounds or arguments.keys() - {"round", "material"}:
+    if type(number) is not int or not 1 <= number <= options.plan_review_rounds or arguments.keys() - {"round", "material", "reviewer", "effort"}:
         raise ValueError("Invalid review round / Недопустимый раунд ревью")
     request_path = Path(directory) / f"{number}.request"
     result_path = Path(directory) / f"{number}.result"
@@ -1211,7 +1225,12 @@ def plan_review(options, arguments):
         material = arguments["material"]
         if not isinstance(material, str) or not material.strip():
             raise ValueError("Review material is required / Укажите материал для ревью")
-        payload = json.dumps({"material": material}, ensure_ascii=False).encode("utf-8")
+        body = {"material": material}
+        if (reviewer := plan_review_option(arguments, "reviewer", 128)) is not None:
+            body["reviewer"] = reviewer
+        if (effort := plan_review_option(arguments, "effort", 32)) is not None:
+            body["effort"] = effort
+        payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
         if len(payload) > 128 * 1024:
             raise ValueError("Review material is too large / Материал для ревью слишком большой")
         if number > 1:
@@ -1226,6 +1245,8 @@ def plan_review(options, arguments):
             except FileExistsError:
                 raise ValueError("Already submitted. Check status without material / Запрос уже отправлен. Проверьте статус без материала")
         return {"status": "pending", "round": number}
+    if "reviewer" in arguments or "effort" in arguments:
+        raise ValueError("Status check accepts only round / Проверка статуса принимает только round")
     if not request_path.is_file():
         raise ValueError("Review was not submitted / Ревью не было отправлено")
     deadline = time.monotonic() + 15

@@ -1798,6 +1798,7 @@ public actor ClaudeIntegration: AgentIntegration {
                 _ = try peek(source.nativeID)
             } else if request.recipe != .planReviewV1 && request.recipe != .archiveSummaryV1 { return .rejected(.wrongConnection) }
         } catch { return failed(error) }
+        guard let effort = Self.generationEffort(for: request) else { return .rejected(.invalidInput) }
         let runner = ClaudeGenerationRunner()
         generations[request.id] = runner
         defer { generations[request.id] = nil }
@@ -1812,7 +1813,7 @@ public actor ClaudeIntegration: AgentIntegration {
             let output = try await withTaskCancellationHandler {
                 try await runner.run(executable: executable, home: home, workspace: environment.workspace, input: input,
                                      instructions: instructions, schema: schema, model: request.model.model,
-                                     effort: request.recipe == .planReviewV1 ? .high : .low, willStart: start)
+                                     effort: effort, willStart: start)
             } onCancel: { Task { await runner.stop() } }
             guard context == epoch else { return .failed(.init(delivery: .confirmed, diagnostic: L10n.text("Аккаунт изменился во время подготовки итога", "The account changed during summarization"))) }
             do {
@@ -1842,6 +1843,13 @@ public actor ClaudeIntegration: AgentIntegration {
     public func cancelGeneration(_ id: UUID) async {
         cancelledGenerations.insert(id)
         await generations[id]?.stop()
+    }
+    /// Resolves the reasoning effort for isolated generation: `.planReviewV1` honors an explicit valid effort
+    /// (defaulting to `.high` when unset) and rejects unknown values; other recipes stay `.low`.
+    public static func generationEffort(for request: AgentGenerationRequest) -> ClaudeEffort? {
+        guard request.recipe == .planReviewV1 else { return .low }
+        guard let configured = request.model.effort, !configured.isEmpty else { return .high }
+        return ClaudeEffort.accepted(configured)
     }
     private func failed<T: Sendable>(_ error: any Error, uncertain: Bool = false) -> AgentResult<T> { .failed(.init(delivery: uncertain ? .uncertain : .notSent, diagnostic: error.localizedDescription)) }
 }

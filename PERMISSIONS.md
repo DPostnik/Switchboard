@@ -1094,18 +1094,28 @@ basename and remain local to the chat after the temporary transfer files expire.
 ### Plan cross-review
 
 An explicit `/cross-review`, `/project:cross-review` or `$cross-review` command in an
-interactive Claude or Codex chat authorizes that turn to send plan material to the
-opposite provider (user decision 2026-12-07). The fixed `review_plan` app-owned tool
-uses channel 3 through the existing chat MCP server. Its per-turn folder is supplied
-by the app and stays outside the project's grants. Arguments contain only a bounded
-text payload and round number. Each round can be submitted once, in order, within the
-user's two- or three-round budget. Status requests reuse the existing receipt.
+interactive Antigravity, Claude or Codex chat authorizes that turn to send plan material
+to an isolated reviewer (user decision 2026-12-07, updated 2026-12-18). The fixed
+`review_plan` app-owned tool uses channel 3 through the existing chat MCP server. Its
+per-turn folder is supplied by the app and stays outside the project's grants. Arguments
+contain only a bounded text payload, round number, and optional typed `reviewer` and
+`effort` overrides on submission (never on status polls). Each round can be submitted
+once, in order, within the user's two- or three-round budget. Status requests reuse the
+existing receipt.
 
-The reviewer uses the other provider's app-owned account and isolated generation
-recipe with tools disabled. The app supplies only the author's submitted material,
-without automatically accessing any chat history, files or credentials. A stopped
-or finished author turn revokes the tool. A worker retained for background tasks can keep its existing MCP configuration, but the revoked server no longer lists or serves review. A failed or uncertain provider call ends
-the loop without replay. Scheduled turns receive no review grant.
+The default reviewer is Claude Fable 5.2 High for Antigravity and Codex authors, and
+GPT-6.2 Astra High for Claude authors. Explicit `--author`/`--executor` and `--reviewer`
+command flags are authoritative: a command-specified reviewer/effort is locked and cannot
+be overridden by `review_plan` arguments; without a command flag, `review_plan` may select
+only an app-validated Claude or Codex model and effort (Antigravity remains author-only;
+unknown or unsupported targets fail closed without substitution). The reviewer uses that
+provider's app-owned account and isolated generation recipe with tools disabled. The app
+strips metadata keys and supplies only the author's submitted material, without
+automatically accessing any chat history, files or credentials. A stopped or finished
+author turn revokes the tool. A worker retained for background tasks can keep its existing
+MCP configuration, but the revoked server no longer lists or serves review. A failed or
+uncertain provider call ends the loop without replay. Scheduled turns receive no review
+grant.
 
 ### ACP agents: Antigravity and Gemini CLI (2026-12-08)
 

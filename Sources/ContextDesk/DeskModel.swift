@@ -2807,40 +2807,75 @@ private struct ChatRunState: Equatable {
         let newWorktree = threadID == nil && scheduledRun == nil ? worktree : nil
         // The chat's own folder (`Chat.workingDirectory(in:)`): engine cwd, permission root and checkpoints.
         let workingDirectory = newWorktree?.workingDirectory ?? threadID.flatMap { workingDirectory(forChat: $0) } ?? project.path
-        let newConnection = scheduledRun == nil ? currentAgent : scheduledAgent ?? currentAgent
-        let route = scheduledRoute ?? (threadID == nil ? newChatRoute(newConnection) : (state.chats.first { $0.id == threadID }?.route ?? .direct))
+        var newConnection = scheduledRun == nil ? currentAgent : scheduledAgent ?? currentAgent
+        var effectiveModel = selectedModel
+        var effectiveEffort = selectedEffort
+        var route = scheduledRoute ?? (threadID == nil ? newChatRoute(newConnection) : (state.chats.first { $0.id == threadID }?.route ?? .direct))
         do {
             if let threadID {
                 guard !isScheduledRecord(threadID) else { throw ClientFailure(Self.scheduledRecordReadOnly) }
                 _ = try nativeThread(threadID)
-            } else if !isRegistered(newConnection) { throw ConversationIdentity.unavailable }
+            }
             if workingDirectory != project.path, !FileManager.default.fileExists(atPath: workingDirectory) {
                 throw ClientFailure(L10n.text("Папка worktree этого чата не найдена: \(workingDirectory)", "This chat's worktree folder was not found: \(workingDirectory)"))
             }
-            guard let client = try threadID.map({ try clientForChat($0) }) ?? self.client(newConnection) else { throw ConversationIdentity.unavailable }
-            if route != .direct {
-                guard let runtime = pluginRuntimes[route.rawValue], routeIsAvailable(route) else { throw ClientFailure(routeMessage(route)) }
-                applyPluginStatus(try await runtime.status(), for: route.rawValue)
-            }
             let reservedChatID = threadID ?? UUID().uuidString
-            let author = threadID.flatMap(connectionOfChat) ?? newConnection
+            var author = threadID.flatMap(connectionOfChat) ?? newConnection
             if scheduledRun == nil, handoffContext == nil, let invocation = PlanReview.Invocation(text) {
-                guard let reviewer = AgentIntegrationFactory.planReviewer(for: author), let resources = Bundle.main.resourceURL else {
-                    throw ClientFailure(L10n.text("Кросс-ревью доступно в чатах Claude и Codex.",
-                                                  "Cross-review is available in Claude and Codex chats."))
+                if let invalid = invocation.invalidOption {
+                    throw ClientFailure(L10n.text("Недопустимый параметр команды кросс-ревью: \(invalid).",
+                                                  "Invalid cross-review option: \(invalid)."))
                 }
+                let resolvedAuthor = try AgentIntegrationFactory.resolvePlanAuthor(
+                    existingChat: threadID.flatMap(connectionOfChat),
+                    currentConnection: newConnection,
+                    currentModel: selectedModel,
+                    currentEffort: selectedEffort,
+                    spec: invocation.author,
+                    defaultEffort: { self.resolvedDefaultEffort($0, project: project.id) },
+                    models: { self.agentState($0).models },
+                    installed: { self.isRegistered($0) && self.agentState($0).installed }
+                )
+                author = resolvedAuthor.connection
+                if threadID == nil, resolvedAuthor.connection != newConnection {
+                    newConnection = resolvedAuthor.connection
+                    route = newChatRoute(newConnection)
+                }
+                effectiveModel = resolvedAuthor.model
+                effectiveEffort = resolvedAuthor.effort
                 if let threadID, hasReviewBackgroundWork(threadID) {
                     throw ClientFailure(L10n.text("Дождись завершения фоновой задачи перед запуском кросс-ревью.",
                                                   "Wait for the background task to finish before starting cross-review."))
                 }
-                if !traits(reviewer.connection).contains(.connectsAtLaunch), !agentState(reviewer.connection).connected {
+                let reviewer = try AgentIntegrationFactory.resolvePlanReviewer(
+                    for: author, spec: invocation.reviewer, models: { self.agentState($0).models }
+                )
+                guard let resources = Bundle.main.resourceURL else {
+                    throw ClientFailure(L10n.text("Ресурсы кросс-ревью не найдены.",
+                                                  "Cross-review resources were not found."))
+                }
+                if !agentState(author).connected {
+                    await connect(author)
+                }
+                if !agentState(reviewer.connection).connected {
                     await connect(reviewer.connection)
                 }
                 guard !shuttingDown, !Task.isCancelled, runs[initialKey]?.stopRequested != true else { throw CancellationError() }
-                let review = try CrossReview(invocation, reviewer: reviewer, resources: resources)
+                let review = try CrossReview(invocation, reviewer: reviewer, resources: resources,
+                                             reviewerModelLocked: invocation.reviewer?.model != nil,
+                                             reviewerEffortLocked: invocation.reviewer?.effort != nil)
+                if let targetContext = agentState(reviewer.connection).descriptor?.context {
+                    review.targetContexts[reviewer.connection] = targetContext
+                }
                 crossReviews.removeValue(forKey: reservedChatID)?.stop()
                 crossReviews[reservedChatID] = review
                 reviewChat = reservedChatID
+            }
+            if threadID == nil, !isRegistered(newConnection) { throw ConversationIdentity.unavailable }
+            guard let client = try threadID.map({ try clientForChat($0) }) ?? self.client(newConnection) else { throw ConversationIdentity.unavailable }
+            if route != .direct {
+                guard let runtime = pluginRuntimes[route.rawValue], routeIsAvailable(route) else { throw ClientFailure(routeMessage(route)) }
+                applyPluginStatus(try await runtime.status(), for: route.rawValue)
             }
             // Start the git turn-start checkpoint concurrently with grant, session creation/resume and state save.
             checkpointChatID = reservedChatID
@@ -2857,7 +2892,7 @@ private struct ChatRunState: Equatable {
                 let browserProfile = scheduledRun == nil && state.browserEnabled == true && newWorktree == nil
                     ? newChatBrowserProfiles[project.id].map { AgentBrowserProfile(id: $0) } : nil
                 let session = try await client.createSession(projectPath: workingDirectory, permissions: access,
-                                                                 model: selectedModel, route: route, browserProfile: browserProfile,
+                                                                 model: effectiveModel, route: route, browserProfile: browserProfile,
                                                                  kind: scheduledRun == nil ? .interactive : .scheduled, userChromeGrant: userChromeGrant,
                                                                  mailGrant: mailGrant,
                                                                  chatDirectory: initialChatDirectoryArguments(id: reservedChatID, agent: newConnection, projectPath: workingDirectory, permissions: access))
@@ -2866,9 +2901,9 @@ private struct ChatRunState: Equatable {
                 }
                 let nativeCreated = session.nativeID
                 guard ConversationIdentity.appID(for: nativeCreated, in: state, connection: session.connection) == nil else { throw ConversationIdentity.invalidStorage }
-                var chat = Chat(session: session, projectID: project.id, title: ChatTitle.placeholder(), model: selectedModel)
+                var chat = Chat(session: session, projectID: project.id, title: ChatTitle.placeholder(), model: effectiveModel)
                 chat.id = reservedChatID
-                chat.effort = selectedEffort
+                chat.effort = effectiveEffort
                 chat.useSubagents = useSubagents
                 chat.worktree = newWorktree
                 if let newWorktree { consumeNewChatWorktree(newWorktree, project: project.id) }
@@ -2974,21 +3009,21 @@ private struct ChatRunState: Equatable {
                 guard !shuttingDown, !Task.isCancelled, runs[id]?.stopRequested != true,
                       chatDirectoryArguments(for: id) != nil else { throw CancellationError() }
                 let authorContext = agentState(author).descriptor?.context
-                let targetContext = agentState(review.reviewer.connection).descriptor?.context
-                review.start { [weak self, weak review] round, input in
+                let activeAuthor = author
+                review.start { [weak self, weak review] request in
                     guard let self, let review else { throw CancellationError() }
-                    return try await self.runPlanReview(input, author: author, authorContext: authorContext,
-                                                        targetContext: targetContext, chatID: id, round: round, review: review)
+                    return try await self.runPlanReview(request, author: activeAuthor, authorContext: authorContext,
+                                                        chatID: id, review: review)
                 }
             } else if reviewChat != nil { throw CancellationError() }
             let submittedTurn = try await client.send(outgoing, to: sessionForChat(id), projectPath: workingDirectory,
-                                                          permissions: access, model: selectedModel, effort: selectedEffort,
-                                                          advisor: modelCatalog(threadID.flatMap { connectionOfChat($0) } ?? newConnection)?.advisor(state.claudeAdvisor, selectedModel),
+                                                          permissions: access, model: effectiveModel, effort: effectiveEffort,
+                                                          advisor: modelCatalog(threadID.flatMap { connectionOfChat($0) } ?? newConnection)?.advisor(state.claudeAdvisor, effectiveModel),
                                                           kind: scheduledRun == nil ? .interactive : .scheduled, conversation: ConversationID(id),
                                                           chatDirectory: chatDirectoryArguments(for: id), userChromeGrant: userChromeGrant,
                                                           mailGrant: mailGrant, useSubagents: useSubagents)
             if threadID == nil && scheduledRun == nil {
-                generateChatTitle(id, firstMessage: text, model: selectedModel, route: route)
+                generateChatTitle(id, firstMessage: text, model: effectiveModel, route: route)
             }
             if let scheduledRun {
                 guard let turn = submittedTurn else { throw ClientFailure(L10n.text("Не получен ID запуска", "No turn ID received")) }
