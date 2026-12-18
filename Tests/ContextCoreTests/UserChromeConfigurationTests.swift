@@ -327,4 +327,62 @@ import TestSupport
 @Test func userChromeInstructionsDescribeButtonAndCoordinateUploads() {
     #expect(UserChromeConfiguration.instructions.contains("switchboard_user_chrome_upload"))
     #expect(UserChromeConfiguration.instructions.contains("Upload resume"))
+    #expect(UserChromeConfiguration.instructions.contains("controlsOffset"))
+    #expect(UserChromeConfiguration.instructions.contains("actionId"))
+    #expect(!UserChromeConfiguration.instructions.contains("media_"))
+}
+
+@Test func browserGuidanceToolSpecsMatchLivePythonSchemas() throws {
+    let repoRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let script = """
+    import json, sys
+    sys.path.insert(0, sys.argv[1] + '/UserChromeRuntime')
+    import server as uc
+    uc_schemas = {}
+    for op in uc.OPERATIONS:
+        s = uc.tool_schema(op)
+        props = s['inputSchema']['properties']
+        param_props = props.get('params', {}).get('properties', {})
+        uc_schemas[s['name']] = {'top': sorted(props.keys()), 'params': sorted(param_props.keys())}
+    sys.path.pop(0)
+    sys.modules.pop('server', None)
+    sys.path.insert(0, sys.argv[1] + '/BrowserRuntime')
+    import server as br
+    br_schemas = {}
+    for t in br.catalog():
+        br_schemas[t['name']] = {'top': sorted(t['inputSchema'].get('properties', {}).keys()), 'params': []}
+    print(json.dumps({'uc': uc_schemas, 'br': br_schemas}))
+    """
+    let proc = Process()
+    proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+    proc.arguments = ["-B", "-c", script, repoRoot.path]
+    let pipe = Pipe()
+    proc.standardOutput = pipe
+    try proc.run()
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    proc.waitUntilExit()
+    #expect(proc.terminationStatus == 0)
+    let decoded = try JSONDecoder().decode(JSONValue.self, from: data)
+
+    let ucSchemas = decoded["uc"].object
+    for spec in BrowserGuidance.userChromeSpecs {
+        let entry = try #require(ucSchemas[spec.tool]?.object, "Missing UserChrome tool \(spec.tool)")
+        let top = Set(entry["top"]?.array.compactMap(\.string) ?? [])
+        let params = Set(entry["params"]?.array.compactMap(\.string) ?? [])
+        for key in spec.topLevelKeys {
+            #expect(top.contains(key), "UserChrome \(spec.tool) missing top-level key \(key)")
+        }
+        for key in spec.paramKeys {
+            #expect(params.contains(key), "UserChrome \(spec.tool) missing params key \(key)")
+        }
+    }
+
+    let brSchemas = decoded["br"].object
+    for spec in BrowserGuidance.browserSpecs {
+        let entry = try #require(brSchemas[spec.tool]?.object, "Missing BrowserRuntime tool \(spec.tool)")
+        let top = Set(entry["top"]?.array.compactMap(\.string) ?? [])
+        for key in spec.topLevelKeys {
+            #expect(top.contains(key), "BrowserRuntime \(spec.tool) missing key \(key)")
+        }
+    }
 }

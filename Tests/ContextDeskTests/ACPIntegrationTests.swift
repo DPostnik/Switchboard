@@ -1771,14 +1771,38 @@ func geminiLiveHandshakeWithoutSignIn() async throws {
 }
 
 @Test func acpSystemPromptAppendUsesMetaWhenAdvertisedAndIncludesProposalsOnlyUnderBoundary() async throws {
-    // 1. Bilingual unit check: autonomy always, settings proposals only under the external boundary.
+    // 1. Bilingual unit check & golden SHA-256 identity when no browser servers are attached.
     for lang in [AppLanguage.russian, .english] {
-        let underBoundary = ACPIntegration.systemPromptAppend(boundary: true, language: lang)
-        let outsideBoundary = ACPIntegration.systemPromptAppend(boundary: false, language: lang)
-        #expect(underBoundary.contains(AgentAutonomy.instructions(language: lang)))
-        #expect(underBoundary.contains(SettingsProposalInbox.instructions(language: lang)))
-        #expect(outsideBoundary.contains(AgentAutonomy.instructions(language: lang)))
-        #expect(!outsideBoundary.contains(SettingsProposalInbox.instructions(language: lang)))
+        let plainUnderBoundary = ACPIntegration.systemPromptAppend(.init(boundary: true, browserAttached: false, userChromeAttached: false), language: lang)
+        let plainOutsideBoundary = ACPIntegration.systemPromptAppend(.init(boundary: false, browserAttached: false, userChromeAttached: false), language: lang)
+        let expectedUnderBoundary = [AgentAutonomy.instructions(language: lang), SettingsProposalInbox.instructions(language: lang)].joined(separator: "\n\n")
+        let expectedOutsideBoundary = AgentAutonomy.instructions(language: lang)
+        #expect(SummarySource.hash(Data(plainUnderBoundary.utf8)) == SummarySource.hash(Data(expectedUnderBoundary.utf8)))
+        #expect(SummarySource.hash(Data(plainOutsideBoundary.utf8)) == SummarySource.hash(Data(expectedOutsideBoundary.utf8)))
+        #expect(plainUnderBoundary == expectedUnderBoundary)
+        #expect(plainOutsideBoundary == expectedOutsideBoundary)
+
+        // Length ceilings, single-language separation, and all 4 attachment combinations.
+        let uc = BrowserGuidance.antigravityUserChrome(language: lang)
+        let br = BrowserGuidance.antigravityBrowser(language: lang)
+        #expect(uc.count <= 2800)
+        #expect(br.count <= 1500)
+        #expect(uc.contains("media_*.jpg") && uc.contains("controlsOffset") && uc.contains("switchboard_user_chrome_upload") && uc.contains("actionId"))
+        #expect(br.contains("browser_eval") && br.contains("browser_read") && br.contains("browser_close"))
+        if lang == .russian {
+            #expect(!uc.contains("User's Chrome (`switchboard_user_chrome`):"))
+            #expect(!br.contains("Built-in browser (`switchboard_browser`):"))
+        } else {
+            #expect(!uc.contains("Chrome пользователя (`switchboard_user_chrome`):"))
+            #expect(!br.contains("Встроенный браузер (`switchboard_browser`):"))
+        }
+
+        let onlyBrowser = ACPIntegration.systemPromptAppend(.init(boundary: true, browserAttached: true, userChromeAttached: false), language: lang)
+        #expect(onlyBrowser.contains(br) && !onlyBrowser.contains(uc))
+        let onlyUC = ACPIntegration.systemPromptAppend(.init(boundary: true, browserAttached: false, userChromeAttached: true), language: lang)
+        #expect(onlyUC.contains(uc) && !onlyUC.contains(br))
+        let both = ACPIntegration.systemPromptAppend(.init(boundary: false, browserAttached: true, userChromeAttached: true), language: lang)
+        #expect(both.contains(uc) && both.contains(br) && !both.contains(SettingsProposalInbox.instructions(language: lang)))
     }
 
     // 2. Server advertising `_meta.antigravity.systemPrompt.append: true` (Antigravity 1.5.26 wire shape).
@@ -1821,7 +1845,7 @@ func geminiLiveHandshakeWithoutSignIn() async throws {
     let session = try await adapter.prepare(fixture.request(descriptor, permissions: .profile(developer, root: fixture.project.path))).value()
     let newReq = try #require(fixture.received().first { $0["method"].string == "session/new" })
     let newAppend = try #require(newReq["params"]["_meta"]["antigravity"]["systemPrompt"]["append"].string)
-    #expect(newAppend == ACPIntegration.systemPromptAppend(boundary: true))
+    #expect(newAppend == ACPIntegration.systemPromptAppend(.init(boundary: true, browserAttached: false, userChromeAttached: false)))
     #expect(newAppend.contains(SettingsProposalInbox.environmentKey))
 
     _ = try await adapter.submit(fixture.request(descriptor, prompt: "turn-1", session: session, permissions: .profile(developer, root: fixture.project.path))).value()
@@ -1834,10 +1858,11 @@ func geminiLiveHandshakeWithoutSignIn() async throws {
     try await waitFor { await events.completions().count == 2 }
     let resumes = fixture.received().filter { $0["method"].string == "session/resume" }
     let operatorAppend = try #require(resumes.last?["params"]["_meta"]["antigravity"]["systemPrompt"]["append"].string)
-    #expect(operatorAppend == ACPIntegration.systemPromptAppend(boundary: false))
+    let expectedOperator = ACPIntegration.systemPromptAppend(.init(boundary: false, browserAttached: false, userChromeAttached: false))
+    #expect(operatorAppend == expectedOperator)
     #expect(!operatorAppend.contains(SettingsProposalInbox.instructions()))
     let operatorPromptBlocks = try #require(fixture.received().last { $0["method"].string == "session/prompt" })["params"]["prompt"].array.compactMap { $0["text"].string }
-    #expect(operatorPromptBlocks == ["hi", ACPIntegration.resumedInstructionsBlock(ACPIntegration.systemPromptAppend(boundary: false))])
+    #expect(operatorPromptBlocks == ["hi", ACPIntegration.resumedInstructionsBlock(expectedOperator)])
 
     // Second turn in Operator does NOT repeat the instructions block.
     _ = try await adapter.submit(fixture.request(descriptor, prompt: "hi-2", session: session, permissions: .profile(operatorProfile, root: fixture.project.path))).value()
@@ -1850,9 +1875,10 @@ func geminiLiveHandshakeWithoutSignIn() async throws {
     try await waitFor { await events.completions().count == 4 }
     let boundaryResume = try #require(fixture.received().last { $0["method"].string == "session/resume" })
     let boundaryAppend = try #require(boundaryResume["params"]["_meta"]["antigravity"]["systemPrompt"]["append"].string)
-    #expect(boundaryAppend == ACPIntegration.systemPromptAppend(boundary: true))
+    let expectedBoundary = ACPIntegration.systemPromptAppend(.init(boundary: true, browserAttached: false, userChromeAttached: false))
+    #expect(boundaryAppend == expectedBoundary)
     let boundaryPromptBlocks = try #require(fixture.received().last { $0["method"].string == "session/prompt" })["params"]["prompt"].array.compactMap { $0["text"].string }
-    #expect(boundaryPromptBlocks == ["again", ACPIntegration.resumedInstructionsBlock(ACPIntegration.systemPromptAppend(boundary: true))])
+    #expect(boundaryPromptBlocks == ["again", ACPIntegration.resumedInstructionsBlock(expectedBoundary)])
     // Stopping background tasks on an idle boundary worker tears down the worker cleanly so the next turn resumes.
     try await adapter.stopTasks("bg-task-1", session: session, context: descriptor.context).value()
 
@@ -1866,7 +1892,7 @@ func geminiLiveHandshakeWithoutSignIn() async throws {
     _ = try await resumedAdapter.submit(fixture.request(resumedDesc, prompt: "legacy-resume", session: session, permissions: .profile(developer, root: fixture.project.path))).value()
     try await waitFor { await resumedEvents.completions().count == 1 }
     let legacyBlocks = try #require(fixture.received().last { $0["method"].string == "session/prompt" })["params"]["prompt"].array.compactMap { $0["text"].string }
-    #expect(legacyBlocks == ["legacy-resume", ACPIntegration.resumedInstructionsBlock(ACPIntegration.systemPromptAppend(boundary: true))])
+    #expect(legacyBlocks == ["legacy-resume", ACPIntegration.resumedInstructionsBlock(ACPIntegration.systemPromptAppend(.init(boundary: true, browserAttached: false, userChromeAttached: false)))])
     _ = try await resumedAdapter.submit(fixture.request(resumedDesc, prompt: "legacy-next", session: session, permissions: .profile(developer, root: fixture.project.path))).value()
     try await waitFor { await resumedEvents.completions().count == 2 }
     let legacyNextBlocks = try #require(fixture.received().last { $0["method"].string == "session/prompt" })["params"]["prompt"].array.compactMap { $0["text"].string }
@@ -1882,6 +1908,73 @@ func geminiLiveHandshakeWithoutSignIn() async throws {
     let plainNew = try #require(plainFixture.received().first { $0["method"].string == "session/new" })
     #expect(plainNew["params"]["_meta"] == .null)
     await plainAdapter.disconnect()
+}
+
+@Test func acpUserChromeServerPassesObservationBudgetAndMidChatToggleUpdatesInstructionsOnce() async throws {
+    let fixture = try ACPFixture(["capabilities": ["loadSession": true,
+                                                   "sessionCapabilities": ["resume": [:]],
+                                                   "_meta": ["antigravity": ["systemPrompt": ["append": true]]]],
+                                  "uniqueSessions": true],
+                                 roleRequirements: AntigravityProfile.roleRequirements,
+                                 enforcedRules: [.commandInspection],
+                                 supportsExternalBoundary: false)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+
+    let resources = fixture.root.appendingPathComponent("Resources", isDirectory: true)
+    let ucDir = resources.appendingPathComponent("UserChromeRuntime", isDirectory: true)
+    try FileManager.default.createDirectory(at: ucDir, withIntermediateDirectories: true)
+    try Data("#!/usr/bin/env python3\n".utf8).write(to: ucDir.appendingPathComponent("server.py"))
+
+    let stateDir = fixture.root.appendingPathComponent("uc-state", isDirectory: true)
+    try FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
+    let capFile = stateDir.appendingPathComponent("cap")
+    try Data(String(repeating: "a", count: 32).utf8).write(to: capFile)
+    let grant = AgentUserChromeGrant(chatID: "chat-uc", profileID: UUID().uuidString, stateDirectory: stateDir, capabilityFile: capFile)
+
+    var ucPerms = AgentRoleCatalog.preset(AgentRoleID.fullOperator).profile
+    ucPerms.browser = .appAndUserChrome
+    let plainPerms = AgentRoleCatalog.preset(AgentRoleID.fullOperator).profile
+
+    // Verify userChromeServer passes --max-observation-bytes matching BrowserGuidance.antigravityObservationBudgetBytes.
+    let server = try #require(ACPIntegration.userChromeServer(enabled: true, permissions: ucPerms, scheduled: false,
+                                                              resources: resources, grant: grant))
+    let flagIdx = try #require(server.arguments.firstIndex(of: "--max-observation-bytes"))
+    #expect(server.arguments[flagIdx + 1] == String(BrowserGuidance.antigravityObservationBudgetBytes))
+
+    let (adapter, events, reader, descriptor) = try await fixture.start(resources: resources, userChromeEnabled: true)
+    defer { reader.cancel() }
+
+    // Start without userChromeGrant -> no userChrome guidance in session/new, no duplicate in first prompt.
+    let session = try await adapter.prepare(fixture.request(descriptor, permissions: .profile(plainPerms, root: fixture.project.path))).value()
+    let expectedPlain = ACPIntegration.systemPromptAppend(.init(boundary: false, browserAttached: false, userChromeAttached: false))
+    let expectedUC = ACPIntegration.systemPromptAppend(.init(boundary: false, browserAttached: false, userChromeAttached: true))
+    #expect(expectedUC.contains(BrowserGuidance.antigravityUserChrome()))
+    #expect(!expectedPlain.contains(BrowserGuidance.antigravityUserChrome()))
+
+    _ = try await adapter.submit(fixture.request(descriptor, prompt: "t1", session: session, permissions: .profile(plainPerms, root: fixture.project.path))).value()
+    try await waitFor { await events.completions().count == 1 }
+    let t1Blocks = try #require(fixture.received().last { $0["method"].string == "session/prompt" })["params"]["prompt"].array.compactMap { $0["text"].string }
+    #expect(t1Blocks == ["t1"])
+
+    // Enable userChrome mid-chat -> resumedInstructionsBlock delivered once.
+    _ = try await adapter.submit(fixture.request(descriptor, prompt: "t2", session: session, permissions: .profile(ucPerms, root: fixture.project.path), userChromeGrant: grant)).value()
+    try await waitFor { await events.completions().count == 2 }
+    let t2Blocks = try #require(fixture.received().last { $0["method"].string == "session/prompt" })["params"]["prompt"].array.compactMap { $0["text"].string }
+    #expect(t2Blocks == ["t2", ACPIntegration.resumedInstructionsBlock(expectedUC)])
+
+    // Next turn with same userChromeGrant does not repeat instructions.
+    _ = try await adapter.submit(fixture.request(descriptor, prompt: "t3", session: session, permissions: .profile(ucPerms, root: fixture.project.path), userChromeGrant: grant)).value()
+    try await waitFor { await events.completions().count == 3 }
+    let t3Blocks = try #require(fixture.received().last { $0["method"].string == "session/prompt" })["params"]["prompt"].array.compactMap { $0["text"].string }
+    #expect(t3Blocks == ["t3"])
+
+    // Disable userChrome mid-chat -> resumedInstructionsBlock updates back to plain once.
+    _ = try await adapter.submit(fixture.request(descriptor, prompt: "t4", session: session, permissions: .profile(plainPerms, root: fixture.project.path))).value()
+    try await waitFor { await events.completions().count == 4 }
+    let t4Blocks = try #require(fixture.received().last { $0["method"].string == "session/prompt" })["params"]["prompt"].array.compactMap { $0["text"].string }
+    #expect(t4Blocks == ["t4", ACPIntegration.resumedInstructionsBlock(expectedPlain)])
+
+    await adapter.disconnect()
 }
 
 @Test func acpMailServerAndProjectMCPServersEncoding() throws {

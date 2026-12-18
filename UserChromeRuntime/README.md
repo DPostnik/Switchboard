@@ -43,7 +43,7 @@ paired profile. Its private stdout JSON contains `capability`, `chatId`, `profil
 regular file, then starts the per-chat adapter:
 
 ```sh
-python3 -I server.py mcp --state-dir STATE --chat-id CHAT --profile-id PROFILE --capability-file PRIVATE_FILE
+python3 -I server.py mcp --state-dir STATE --chat-id CHAT --profile-id PROFILE --capability-file PRIVATE_FILE [--max-observation-bytes BYTES]
 ```
 
 Do not put either secret in command arguments or logs. Grant renewal retains an
@@ -62,7 +62,7 @@ then exits and removes its socket within 250 ms. Before replacing runtime files,
 the installer must receive that acknowledgement and verify socket disappearance.
 Never retry a shutdown with an uncertain outcome; inspect status first.
 
-`status` is a bounded metadata snapshot with wire `version`, `runtimeRevision` (6),
+`status` is a bounded metadata snapshot with wire `version`, `runtimeRevision` (7),
 `shuttingDown`, `enabled`, `selectedProfileId`,
 `profiles` (`id`, `name`, `connected`, `paired`; compatibility `profileId`/`profileName`),
 and `leaseCount`. It never includes lease IDs, chat IDs, pairing secrets or capabilities.
@@ -129,10 +129,27 @@ The extension immediately invalidates queued work and detaches only its debugger
 An action already executed cannot be undone. Existing tabs stay open unless an
 explicit close targets an agent-created tab.
 
-The SQLite action journal stores only action ID, chat, operation and dispatch state.
-Dispatch is committed before sending. Duplicate IDs are always rejected. Disconnect,
-timeout or coordinator restart leaves `unknown`, never automatic replay. Observe the
-page before a new action. No page bodies, response payloads or upload bytes are logged.
+The SQLite action journal stores only action ID, chat, operation and dispatch state
+(`actions (id TEXT PRIMARY KEY, chat TEXT, operation TEXT, state TEXT)`).
+Explicit string `actionId` values are idempotently scoped per chat via `scoped_action_id(chat_id, action_id)`
+(`act_<32hex>`) in both `mcp()` and `Coordinator.execute()` so different chats never collide on short IDs
+like `list-1` while per-chat reuse is still rejected; omitting `actionId` generates a UUID, and non-string
+values fail closed with `invalid_params`. On startup, a one-time transactional migration (`PRAGMA user_version`
+`0 -> 1` with a `0600` `actions.sqlite.pre-v1.bak` backup, no `DROP TABLE`) inserts `act_...` counterparts for
+legacy rows (converting `dispatched` to `unknown`). Dispatch is committed before sending. Disconnect,
+timeout or coordinator restart leaves `unknown`, never automatic replay. After an `unknown` outcome on
+`input` or `upload`, the coordinator sets `observationRequired` on that tab lease and blocks further
+`input`/`upload` mutations with `unknown_outcome_observe_required` (before journaling) until a successful
+`read`, `find`, `screenshot`, or `verify` clears the fence (`release` stays allowed). No page bodies, response
+payloads or upload bytes are logged.
+
+`mcp` supports `--max-observation-bytes` (default `24000`; `9000` for Antigravity) and client-side shaping
+parameters inside `params` for `read` (`mode`: `full`|`controls`|`text`, `maxTextChars`, `textOffset`,
+`maxControls`, `controlsOffset`) and `find` (`maxControls`, `controlsOffset`), stripping them before
+forwarding to the coordinator and extension revision 4. Compact `read`/`find` responses paginate via
+`nextControlsOffset`/`nextTextOffset`, cap oversized control fields (`data:` URLs), compute `textExcerpt` in
+Python for `find`, and strictly fit within `--max-observation-bytes` UTF-8; `read` with `mode="full"` and no
+shaping parameters is returned unchanged.
 
 ## Validation and limits
 

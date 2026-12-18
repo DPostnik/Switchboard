@@ -547,7 +547,7 @@ class Transport(unittest.TestCase):
         self.assertEqual(result, {'value': {'uploaded': 1, 'method': 'chooser'}})
         # Only the final upload mutation is recorded in the action journal, never the chunk frames.
         rows = self.coordinator.database.execute('SELECT id, operation, state FROM actions WHERE operation IN (?,?)', ('upload', 'upload-chunk')).fetchall()
-        self.assertEqual(rows, [('chunk-up-1', 'upload', 'completed')])
+        self.assertEqual(rows, [(server.scoped_action_id('chat', 'chunk-up-1'), 'upload', 'completed')])
 
     def test_extension_error_detail_propagates_without_losing_code(self):
         _, output = self.execute_fake(self.request('open'), {'tabId': 5})
@@ -575,7 +575,7 @@ class Transport(unittest.TestCase):
     def test_unknown_outcome_is_durable_and_never_replayed(self):
         wire, output = self.execute_fake(self.request('open'), disconnect=True)
         self.assertEqual(output['error'], 'unknown_outcome_do_not_replay')
-        row = self.coordinator.database.execute('SELECT state FROM actions WHERE id=?', ('action',)).fetchone()
+        row = self.coordinator.database.execute('SELECT state FROM actions WHERE id=?', (server.scoped_action_id('chat', 'action'),)).fetchone()
         self.assertEqual(row[0], 'unknown')
 
     def test_disconnect_clears_unusable_session_leases(self):
@@ -661,6 +661,364 @@ class Transport(unittest.TestCase):
         restarted = server.Coordinator(self.root, 'a' * 32)
         self.assertNotIn('chat', restarted.state['grants'])
         restarted.database.close()
+
+    def test_per_chat_action_id_isolation_and_idempotence(self):
+        # scoped_action_id is idempotent and isolates identical raw IDs across chats.
+        first = server.scoped_action_id('chat-1', 'list-1')
+        self.assertRegex(first, r'^act_[0-9a-f]{32}$')
+        self.assertEqual(server.scoped_action_id('chat-1', first), first)
+        self.assertNotEqual(first, server.scoped_action_id('chat-2', 'list-1'))
+
+        grant2 = self.control('grant', chatId='chat-2', projectRoot=str(self.root))
+        req1 = self.request('list', 'list-1')
+        req2 = {'type': 'execute', 'id': 'list-1', 'operation': 'list', 'params': {},
+                'chatId': 'chat-2', 'profileId': 'profile', 'capability': grant2['capability']}
+        _, out1 = self.execute_fake(req1, {'tabs': []})
+        _, out2 = self.execute_fake(req2, {'tabs': []})
+        self.assertNotIn('error', out1)
+        self.assertNotIn('error', out2)
+        with self.assertRaisesRegex(server.Rejected, 'action_already_dispatched_observe_before_next_action'):
+            self.coordinator.execute(req1)
+
+    def test_chunked_upload_same_action_id_across_two_chats(self):
+        self.coordinator.links['profile']['revision'] = 4
+        grant2 = self.control('grant', chatId='chat-2', projectRoot=str(self.root))
+        payload = b'z' * (server.INLINE_UPLOAD_BYTES + 1024)
+        big = self.root / 'big.bin'
+        big.write_bytes(payload)
+
+        _, open1 = self.execute_fake(self.request('open', 'open-c1'), {'tabId': 11})
+        lease1 = open1['result']['leaseId']
+        open2_req = {'type': 'execute', 'id': 'open-c2', 'operation': 'open', 'params': {},
+                     'chatId': 'chat-2', 'profileId': 'profile', 'capability': grant2['capability']}
+        _, open2 = self.execute_fake(open2_req, {'tabId': 12})
+        lease2 = open2['result']['leaseId']
+
+        for chat_id, cap, lease_id in (('chat', self.grant['capability'], lease1), ('chat-2', grant2['capability'], lease2)):
+            req = {'type': 'execute', 'id': 'upload-1', 'operation': 'upload', 'leaseId': lease_id,
+                   'params': {'ref': 'ref_1', 'expectedURL': 'https://example.test/', 'documentToken': 'doc1', 'paths': [str(big)]},
+                   'chatId': chat_id, 'profileId': 'profile', 'capability': cap}
+            result = {}
+            def run(r=req, res=result):
+                try:
+                    res['value'] = self.coordinator.execute(r)
+                except Exception as err:
+                    res['error'] = str(err)
+            worker = threading.Thread(target=run)
+            worker.start()
+            for _ in range(2):
+                chunk = server.read_frame(self.stream)
+                self.assertEqual(chunk['type'], 'upload-chunk')
+                server.write_frame(self.stream, {'type': 'response', 'id': chunk['id'], 'result': {'staged': True}})
+            final = server.read_frame(self.stream)
+            self.assertEqual(final['operation'], 'upload')
+            server.write_frame(self.stream, {'type': 'response', 'id': final['id'], 'result': {'uploaded': 1}})
+            worker.join(2)
+            self.assertEqual(result, {'value': {'uploaded': 1}})
+
+        # Repeat upload-1 in chat-1 is rejected before staging.
+        dup = {'type': 'execute', 'id': 'upload-1', 'operation': 'upload', 'leaseId': lease1,
+               'params': {'ref': 'ref_1', 'expectedURL': 'https://example.test/', 'documentToken': 'doc1', 'paths': [str(big)]},
+               'chatId': 'chat', 'profileId': 'profile', 'capability': self.grant['capability']}
+        with self.assertRaisesRegex(server.Rejected, 'action_already_dispatched_observe_before_next_action'):
+            self.coordinator.execute(dup)
+
+    def test_lease_fence_blocks_mutations_after_unknown_until_observation_and_allows_release(self):
+        _, opened = self.execute_fake(self.request('open', 'open-fence'), {'tabId': 21})
+        lease = opened['result']['leaseId']
+        # Simulate send failure on input -> unknown outcome sets observationRequired on lease.
+        orig_send = self.coordinator.links['profile']['link'].send
+        def fail_once(wire):
+            raise OSError('broken pipe')
+        self.coordinator.links['profile']['link'].send = fail_once
+        inp1 = self.request('input', 'inp-unknown', action='click', ref='ref_1', expectedURL='https://e.test/', documentToken='d1')
+        inp1['leaseId'] = lease
+        with self.assertRaisesRegex(server.Rejected, 'unknown_outcome_do_not_replay'):
+            self.coordinator.execute(inp1)
+        self.coordinator.links['profile']['link'].send = orig_send
+        self.assertTrue(self.coordinator.state['leases'][lease].get('observationRequired'))
+
+        # Next input with brand-new actionId is blocked BEFORE writing to actions.
+        inp2 = self.request('input', 'inp-after-unknown', action='click', ref='ref_2', expectedURL='https://e.test/', documentToken='d1')
+        inp2['leaseId'] = lease
+        with self.assertRaisesRegex(server.Rejected, 'unknown_outcome_observe_required'):
+            self.coordinator.execute(inp2)
+        self.assertIsNone(self.coordinator.database.execute('SELECT 1 FROM actions WHERE id=?',
+                          (server.scoped_action_id('chat', 'inp-after-unknown'),)).fetchone())
+
+        # Upload is also blocked before writing to actions.
+        up_file = self.root / 'doc.txt'
+        up_file.write_text('hello')
+        up1 = self.request('upload', 'up-after-unknown', ref='ref_3', expectedURL='https://e.test/', documentToken='d1', paths=[str(up_file)])
+        up1['leaseId'] = lease
+        with self.assertRaisesRegex(server.Rejected, 'unknown_outcome_observe_required'):
+            self.coordinator.execute(up1)
+        self.assertIsNone(self.coordinator.database.execute('SELECT 1 FROM actions WHERE id=?',
+                          (server.scoped_action_id('chat', 'up-after-unknown'),)).fetchone())
+
+        # Failed read does NOT clear the fence.
+        read_fail = self.request('read', 'read-fail')
+        read_fail['leaseId'] = lease
+        result = {}
+        def run_fail():
+            try:
+                self.coordinator.execute(read_fail)
+            except server.Rejected as err:
+                result['error'] = str(err)
+        t = threading.Thread(target=run_fail)
+        t.start()
+        wire = server.read_frame(self.stream)
+        server.write_frame(self.stream, {'type': 'response', 'id': wire['id'], 'error': {'code': 'tab_unreachable'}})
+        t.join(2)
+        self.assertEqual(result['error'], 'tab_unreachable')
+        self.assertTrue(self.coordinator.state['leases'][lease].get('observationRequired'))
+
+        # Successful read clears the fence, and subsequent input succeeds.
+        read_ok = self.request('read', 'read-ok')
+        read_ok['leaseId'] = lease
+        _, read_res = self.execute_fake(read_ok, {'url': 'https://e.test/', 'documentToken': 'd2', 'text': 'ok', 'controls': []})
+        self.assertNotIn('error', read_res)
+        self.assertFalse(self.coordinator.state['leases'][lease].get('observationRequired'))
+
+        _, inp_res = self.execute_fake(inp2, {'ok': True})
+        self.assertEqual(inp_res, {'result': {'ok': True}})
+
+        # Fence again, and verify release is still allowed under fence.
+        self.coordinator.state['leases'][lease]['observationRequired'] = True
+        rel = self.request('release', 'rel-under-fence', close=True)
+        rel['leaseId'] = lease
+        _, rel_res = self.execute_fake(rel, {'released': True})
+        self.assertEqual(rel_res, {'result': {'released': True}})
+
+
+class MigrationAndShaping(unittest.TestCase):
+    def test_actions_migration_creates_backup_duplicates_legacy_and_is_rollback_safe(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            root.chmod(0o700)
+            db_path = root / 'actions.sqlite'
+            conn = sqlite3.connect(db_path)
+            conn.execute('CREATE TABLE actions (id TEXT PRIMARY KEY, chat TEXT, operation TEXT, state TEXT)')
+            conn.execute("INSERT INTO actions VALUES ('list-1', 'chat-a', 'list', 'completed')")
+            conn.execute("INSERT INTO actions VALUES ('inp-1', 'chat-a', 'input', 'dispatched')")
+            conn.execute("INSERT INTO actions VALUES ('up-1', 'chat-a', 'upload', 'unknown')")
+            conn.commit()
+            conn.close()
+
+            coord = server.Coordinator(root, 'a' * 32)
+            try:
+                backup = root / 'actions.sqlite.pre-v1.bak'
+                self.assertTrue(backup.exists())
+                self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(coord.database.execute('PRAGMA user_version').fetchone()[0], 1)
+                # Pre-upgrade rows have act_... counterparts; dispatched became unknown.
+                self.assertEqual(coord.database.execute('SELECT state FROM actions WHERE id=?',
+                                 (server.scoped_action_id('chat-a', 'list-1'),)).fetchone(), ('completed',))
+                self.assertEqual(coord.database.execute('SELECT state FROM actions WHERE id=?',
+                                 (server.scoped_action_id('chat-a', 'inp-1'),)).fetchone(), ('unknown',))
+                self.assertEqual(coord.database.execute('SELECT state FROM actions WHERE id=?',
+                                 (server.scoped_action_id('chat-a', 'up-1'),)).fetchone(), ('unknown',))
+                # Rollback safety: schema is unchanged (id TEXT PRIMARY KEY) and two chats' act_... rows coexist.
+                cols = [row[1] for row in coord.database.execute('PRAGMA table_info(actions)').fetchall()]
+                self.assertEqual(cols, ['id', 'chat', 'operation', 'state'])
+                coord.database.execute('INSERT INTO actions VALUES (?,?,?,?)',
+                                       (server.scoped_action_id('chat-b', 'list-1'), 'chat-b', 'list', 'completed'))
+                coord.database.commit()
+            finally:
+                coord.database.close()
+
+            # Second startup is idempotent and keeps user_version=1.
+            coord2 = server.Coordinator(root, 'a' * 32)
+            try:
+                self.assertEqual(coord2.database.execute('PRAGMA user_version').fetchone()[0], 1)
+            finally:
+                coord2.database.close()
+
+    def test_actions_migration_failure_rolls_back_and_fails_closed(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            root.chmod(0o700)
+            db_path = root / 'actions.sqlite'
+            conn = sqlite3.connect(db_path)
+            conn.execute('CREATE TABLE actions (id TEXT PRIMARY KEY, chat TEXT, operation TEXT, state TEXT)')
+            conn.execute("INSERT INTO actions VALUES ('legacy-1', 'chat-a', 'list', 'completed')")
+            conn.execute("CREATE TRIGGER fail_insert BEFORE INSERT ON actions BEGIN SELECT RAISE(ABORT, 'boom'); END")
+            conn.commit()
+            conn.close()
+
+            with self.assertRaisesRegex(server.Rejected, 'actions_migration_failed'):
+                server.migrate_actions_db(db_path)
+
+            verify = sqlite3.connect(db_path)
+            try:
+                self.assertEqual(verify.execute('PRAGMA user_version').fetchone()[0], 0)
+                self.assertIsNone(verify.execute('SELECT 1 FROM actions WHERE id=?',
+                                  (server.scoped_action_id('chat-a', 'legacy-1'),)).fetchone())
+            finally:
+                verify.close()
+
+    def test_mixed_version_mcp_against_legacy_coordinator_avoids_cross_chat_collision(self):
+        with tempfile.TemporaryDirectory(prefix='uc-mix-', dir='/tmp') as directory:
+            root = Path(directory)
+            root.chmod(0o700)
+            seen_ids = {}
+            listener = socket.socket(socket.AF_UNIX)
+            listener.bind(str(root / 'coordinator.sock'))
+            listener.listen(8)
+            stop = threading.Event()
+
+            def legacy_coordinator():
+                # Simulates pre-v7 Coordinator: raw PRIMARY KEY on request['id'] without chat scoping.
+                listener.settimeout(0.1)
+                while not stop.is_set():
+                    try:
+                        conn, _ = listener.accept()
+                    except socket.timeout:
+                        continue
+                    except OSError:
+                        break
+                    with conn, conn.makefile('rwb', buffering=0) as stream:
+                        req = server.read_frame(stream)
+                        rid = req['id']
+                        if rid in seen_ids:
+                            server.write_frame(stream, {'error': {'code': 'action_already_dispatched_observe_before_next_action'}})
+                        else:
+                            seen_ids[rid] = req['chatId']
+                            server.write_frame(stream, {'result': {'tabs': [], 'receivedId': rid, 'params': req.get('params', {})}})
+
+            host = threading.Thread(target=legacy_coordinator, daemon=True)
+            host.start()
+            try:
+                cap1 = root / 'cap1'
+                cap1.write_text('a' * 32)
+                cap1.chmod(0o600)
+                cap2 = root / 'cap2'
+                cap2.write_text('b' * 32)
+                cap2.chmod(0o600)
+
+                def call_mcp(chat_id, cap_path, tool_calls, extra_args=()):
+                    msgs = [{'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {}}]
+                    for idx, tc in enumerate(tool_calls, start=2):
+                        msgs.append({'jsonrpc': '2.0', 'id': idx, 'method': 'tools/call', 'params': tc})
+                    proc = subprocess.run([sys.executable, '-I', str(Path(server.__file__).resolve()), 'mcp',
+                        '--state-dir', str(root), '--chat-id', chat_id, '--profile-id', 'profile',
+                        '--capability-file', str(cap_path), *extra_args],
+                        input=''.join(json.dumps(m) + '\n' for m in msgs), text=True, capture_output=True, timeout=5)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    return [json.loads(line) for line in proc.stdout.splitlines()][1:]
+
+                r1 = call_mcp('chat-1', cap1, [
+                    {'name': 'switchboard_user_chrome_list', 'arguments': {'actionId': 'list-1'}},
+                    {'name': 'switchboard_user_chrome_list', 'arguments': {'actionId': 'list-1'}},
+                    {'name': 'switchboard_user_chrome_list', 'arguments': {'actionId': 123}},
+                    {'name': 'switchboard_user_chrome_list', 'arguments': {'actionId': True}},
+                    {'name': 'switchboard_user_chrome_read', 'arguments': {'leaseId': 'l1', 'params': {'mode': 'controls', 'maxTextChars': 999, 'maxControls': 50.0, 'waitSeconds': 1}}},
+                    {'name': 'switchboard_user_chrome_read', 'arguments': {'leaseId': 'l1', 'params': {'mode': 'controls', 'maxControls': True}}},
+                    {'name': 'switchboard_user_chrome_read', 'arguments': {'leaseId': 'l1', 'params': {'mode': 'controls', 'maxControls': 50.5}}},
+                    {'name': 'switchboard_user_chrome_read', 'arguments': {'leaseId': 'l1', 'params': {'mode': 'bogus'}}},
+                ])
+                r2 = call_mcp('chat-2', cap2, [
+                    {'name': 'switchboard_user_chrome_list', 'arguments': {'actionId': 'list-1'}},
+                ])
+                # Chat 1 first list-1 succeeds; second list-1 rejected; Chat 2 list-1 succeeds!
+                self.assertFalse(r1[0]['result'].get('isError', False))
+                self.assertTrue(r1[1]['result'].get('isError'))
+                self.assertIn('action_already_dispatched', r1[1]['result']['content'][0]['text'])
+                self.assertFalse(r2[0]['result'].get('isError', False))
+                # Non-string actionIds rejected with invalid_params.
+                self.assertEqual(r1[2]['result']['content'][0]['text'], 'invalid_params')
+                self.assertEqual(r1[3]['result']['content'][0]['text'], 'invalid_params')
+                # mode=controls ignores maxTextChars, accepts 50.0, strips shaping keys before forwarding.
+                self.assertFalse(r1[4]['result'].get('isError', False))
+                forwarded = json.loads(r1[4]['result']['content'][0]['text'])
+                self.assertEqual(forwarded['params'], {'waitSeconds': 1})
+                # bool, non-integer float, invalid mode rejected with invalid_params.
+                self.assertEqual(r1[5]['result']['content'][0]['text'], 'invalid_params')
+                self.assertEqual(r1[6]['result']['content'][0]['text'], 'invalid_params')
+                self.assertEqual(r1[7]['result']['content'][0]['text'], 'invalid_params')
+            finally:
+                stop.set()
+                listener.close()
+                host.join(2)
+
+    def test_format_observation_controls_pagination_text_data_url_and_find_emoji(self):
+        cyrillic_controls = [
+            {'ref': f'ref_{i}', 'role': 'textbox', 'type': 'text', 'name': f'Поле формы номер {i} с длинной подписью',
+             'value': f'Значение {i}', 'disabled': False, 'sensitive': False, 'placeholder': ''}
+            for i in range(200)
+        ]
+        big_text = ('Привет мир! ' * 2000)[:24000]
+        raw = {'url': 'https://invoice.example.test/form', 'title': 'Счёт-фактура', 'documentToken': 'tok-123',
+               'text': big_text, 'controls': cyrillic_controls, 'truncated': False}
+
+        # read(mode='full') without shaping returns exact same object.
+        self.assertIs(server.format_observation('read', raw), raw)
+
+        # Controls mode under 5500B budget paginates all the way to control #199 in bounded calls.
+        seen_refs = []
+        offset = 0
+        pages = 0
+        while True:
+            page = server.format_observation('read', raw, mode='controls', controls_offset=offset, max_bytes=5500)
+            encoded = server.encode_compact(page).encode('utf-8')
+            self.assertLessEqual(len(encoded), 5500)
+            self.assertNotIn('text', page)
+            self.assertEqual(page['textChars'], len(big_text))
+            self.assertEqual(page['controlCount'], 200)
+            seen_refs.extend(c['ref'] for c in page['controls'])
+            pages += 1
+            if not page['controlsTruncated']:
+                break
+            offset = page['nextControlsOffset']
+            self.assertLess(pages, 10)
+        self.assertEqual(seen_refs[-1], 'ref_199')
+        self.assertEqual(len(seen_refs), 200)
+
+        # Under 9000B Antigravity budget, 200 controls fit in <= 4 pages.
+        offset = 0
+        pages_9k = 0
+        while True:
+            page = server.format_observation('read', raw, mode='controls', controls_offset=offset, max_bytes=9000)
+            self.assertLessEqual(len(server.encode_compact(page).encode('utf-8')), 9000)
+            pages_9k += 1
+            if not page['controlsTruncated']:
+                break
+            offset = page['nextControlsOffset']
+        self.assertLessEqual(pages_9k, 4)
+
+        # Text mode respects max_bytes and maxTextChars=0.
+        txt_page = server.format_observation('read', raw, mode='text', max_bytes=5500)
+        self.assertLessEqual(len(server.encode_compact(txt_page).encode('utf-8')), 5500)
+        self.assertNotIn('controls', txt_page)
+        self.assertTrue(txt_page['textTruncated'])
+        self.assertGreater(txt_page['nextTextOffset'], 0)
+
+        txt_zero = server.format_observation('read', raw, mode='text', max_text_chars=0, max_bytes=5500)
+        self.assertEqual(txt_zero['text'], '')
+        self.assertTrue(txt_zero['textTruncated'])
+        self.assertEqual(txt_zero['nextTextOffset'], 0)
+
+        # Giant 10 KiB data: URL in a single control is compacted and stays within budget.
+        giant_raw = dict(raw, controls=[{'ref': 'ref_0', 'role': 'link', 'name': 'Download', 'href': 'data:image/png;base64,' + 'A' * 10240}])
+        giant_page = server.format_observation('read', giant_raw, mode='controls', max_bytes=5500)
+        self.assertLessEqual(len(server.encode_compact(giant_page).encode('utf-8')), 5500)
+        self.assertTrue(giant_page['controls'][0]['href'].startswith('data:...('))
+
+        # find with emoji (astral Unicode) before match computes accurate textExcerpt in Python.
+        emoji_text = '🚀🔥🎉 ' * 40 + 'Итого к оплате: 1 250 USD по счёту #42 ' + 'дополнительный текст ' * 30
+        find_raw = {'url': 'https://invoice.example.test/form', 'documentToken': 'tok-123',
+                    'text': emoji_text, 'matches': 999, 'controls': []}
+        found = server.format_observation('find', find_raw, query='к оплате', max_bytes=5500)
+        self.assertLessEqual(len(server.encode_compact(found).encode('utf-8')), 5500)
+        self.assertNotIn('text', found)
+        self.assertIn('Итого к оплате: 1 250 USD', found['textExcerpt'])
+        self.assertEqual(found['controls'], [])
+
+        # find with no match omits textExcerpt cleanly.
+        not_found = server.format_observation('find', dict(find_raw, matches=-1), query='несуществующее_слово', max_bytes=5500)
+        self.assertNotIn('textExcerpt', not_found)
 
 
 if __name__ == '__main__':

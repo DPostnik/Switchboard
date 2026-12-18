@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Optimized Antigravity (`gemini-4-neon`) and cross-provider browser automation (`BrowserGuidance`, `ACPIntegration`, `ClaudeIntegration`, `UserChromeConfiguration`, `BrowserRuntime`, `UserChromeRuntime` rev 7): added localized RU/EN Antigravity instructions and schema-verified parameter cheat-sheets for `switchboard_user_chrome` and `switchboard_browser`, added per-chat `actionId` scoping with rollback-safe SQLite migration and a server-side lease-fence after unknown mutation outcomes, and added paginated compact `read` (`mode="controls"|"text"`) and `find` responses bounded by `--max-observation-bytes` (9,000 B for Antigravity).
+
 - Cleaned up `ProjectVerificationView` to show only the active release slot, waitlist, and active queued/running verification tasks (excluding historical `verified` and abandoned `awaiting_live` batches, capped to 10 in a `LazyVStack`), switched its scroll area to thin `OverlayScrollers`, and improved light-mode surface/border/text contrast with live `AppThemeStore` theme reactivity.
 
 - Serialized project release verification cycles (`needs_live: true`) through a single `release_slot` and FIFO `waitlist` in `scripts/verify-project.py` (`wait`, `release-slot`, `dequeue`) with automatic Switchboard App wake-up (`VerificationQueueObserver`), `executor.lock` restart protection (`readyForRestart`), and RU/EN slot and waitlist controls in `ProjectVerificationView`.

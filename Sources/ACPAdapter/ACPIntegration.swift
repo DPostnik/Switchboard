@@ -822,7 +822,8 @@ public actor ACPIntegration: AgentIntegration {
         let script = resources.appendingPathComponent("UserChromeRuntime/server.py")
         guard FileManager.default.fileExists(atPath: script.path) else { return nil }
         let args = ["-I", script.path, "mcp", "--state-dir", grant.stateDirectory.path, "--chat-id", grant.chatID,
-                    "--profile-id", grant.profileID, "--capability-file", grant.capabilityFile.path]
+                    "--profile-id", grant.profileID, "--capability-file", grant.capabilityFile.path,
+                    "--max-observation-bytes", String(BrowserGuidance.antigravityObservationBudgetBytes)]
         return ExternalSandboxServer(command: "/usr/bin/python3", arguments: args)
     }
 
@@ -1122,7 +1123,10 @@ public actor ACPIntegration: AgentIntegration {
                 target = primary
             }
             let mcp = try Self.mcpServers(servers: servers, projectServers: projectServers, plan: decision.launch?.plan)
-            let (systemPrompt, meta) = sessionSystemPromptMeta(underBoundary: decision.launch != nil)
+            let promptContext = SystemPromptContext(boundary: decision.launch != nil,
+                                                    browserAttached: servers[Self.browserServerName] != nil,
+                                                    userChromeAttached: servers[Self.userChromeServerName] != nil)
+            let (systemPrompt, meta) = sessionSystemPromptMeta(promptContext)
             let raw = try await target.request("session/new", params: ACPCodec.encode(ACPSessionRequest(cwd: request.projectPath, mcpServers: mcp, meta: meta)),
                                                timeout: profile.sessionTimeout)
             let response = try ACPCodec.decode(ACPNewSessionResponse.self, from: raw)
@@ -1207,7 +1211,10 @@ public actor ACPIntegration: AgentIntegration {
             let servers = sessionServers(permissions: intent, scheduled: request.kind == .scheduled,
                                          browserGrant: browserGrant, userChromeGrant: request.userChromeGrant,
                                          mailGrant: request.mailGrant, chatDirectory: request.chatDirectory)
-            let (systemPrompt, meta) = sessionSystemPromptMeta(underBoundary: workers[id] != nil)
+            let promptContext = SystemPromptContext(boundary: workers[id] != nil,
+                                                    browserAttached: servers[Self.browserServerName] != nil,
+                                                    userChromeAttached: servers[Self.userChromeServerName] != nil)
+            let (systemPrompt, meta) = sessionSystemPromptMeta(promptContext)
             if live.contains(id), sessionMCP[id] != servers || sessionProjectMCP[id] != projectServers || sessionSystemPrompt[id] != systemPrompt { live.remove(id) }
             try await attach(id, cwd: record.cwd, transport: active, servers: servers, projectServers: projectServers,
                              plan: workers[id]?.plan, systemPrompt: systemPrompt, meta: meta)
@@ -1267,25 +1274,34 @@ public actor ACPIntegration: AgentIntegration {
     static let instructionsOpeningMarker = "<switchboard-instructions>"
     static let instructionsClosingMarker = "</switchboard-instructions>"
 
+    struct SystemPromptContext: Equatable {
+        let boundary: Bool
+        let browserAttached: Bool
+        let userChromeAttached: Bool
+    }
+
     /// App-owned instructions appended via `_meta.antigravity.systemPrompt.append` when the server advertises support.
     /// Includes settings-proposal instructions only under the external boundary, where `$SWITCHBOARD_SETTINGS_PROPOSALS`
-    /// points to this chat's writable inbox folder.
-    static func systemPromptAppend(boundary: Bool, language: AppLanguage = L10n.language) -> String {
+    /// points to this chat's writable inbox folder, and browser guidance only when those MCP servers are attached.
+    static func systemPromptAppend(_ context: SystemPromptContext, language: AppLanguage = L10n.language) -> String {
         var parts = [AgentAutonomy.instructions(language: language)]
-        if boundary { parts.append(SettingsProposalInbox.instructions(language: language)) }
+        if context.boundary { parts.append(SettingsProposalInbox.instructions(language: language)) }
+        if context.userChromeAttached { parts.append(BrowserGuidance.antigravityUserChrome(language: language)) }
+        if context.browserAttached { parts.append(BrowserGuidance.antigravityBrowser(language: language)) }
         return parts.joined(separator: "\n\n")
     }
 
     /// Delivered once on a resumed turn when `ACPSessionRecord.systemPromptDigest` is missing (pre-existing sessions) or
-    /// changed (boundary mode switch): Antigravity 1.5.26 merges `_meta.antigravity.systemPrompt.append` into
-    /// `sessionCustomAgent` on `session/new`, while `session/resume` only sets `TurnOverlay` and keeps earlier prompt sections.
+    /// changed (boundary mode switch or browser attachment change): Antigravity 1.5.26 merges
+    /// `_meta.antigravity.systemPrompt.append` into `sessionCustomAgent` on `session/new`, while `session/resume` only
+    /// sets `TurnOverlay` and keeps earlier prompt sections.
     static func resumedInstructionsBlock(_ instructions: String) -> String {
         instructionsOpeningMarker + "\n" + instructions + "\n" + instructionsClosingMarker
     }
 
-    private func sessionSystemPromptMeta(underBoundary: Bool) -> (prompt: String?, meta: JSONValue?) {
+    private func sessionSystemPromptMeta(_ context: SystemPromptContext) -> (prompt: String?, meta: JSONValue?) {
         guard capabilities.supportsAntigravitySystemPromptAppend else { return (nil, nil) }
-        let text = Self.systemPromptAppend(boundary: underBoundary)
+        let text = Self.systemPromptAppend(context)
         return (text, ACPSessionRequest.antigravitySystemPromptMeta(text))
     }
 
