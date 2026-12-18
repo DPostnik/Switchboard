@@ -30,6 +30,10 @@ public enum SkillCatalog {
         [FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/skills", isDirectory: true),
          Locations.codexHome.appendingPathComponent("skills", isDirectory: true)]
     }
+    /// Global skills under Switchboard's isolated Antigravity `--gemini-dir` (`Switchboard/antigravity/.gemini/config/skills`).
+    public static var antigravityRoots: [URL] {
+        [Locations.antigravityHome.appendingPathComponent(".gemini/config/skills", isDirectory: true)]
+    }
 
     /// Skills under the roots, sorted by name; a name in an earlier root hides the same name in a later one.
     /// A folder without `SKILL.md` or without a name is skipped; symbolic links to skill folders are followed.

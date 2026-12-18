@@ -1,14 +1,15 @@
 import AgentContract
 import Foundation
 
-/// How an engine's prompt invokes a skill (2026-11-04): Claude Code runs `/<name>`, Codex mentions `$<name>`.
+/// How an engine's prompt invokes a skill: Claude Code runs `/<name>` (and `/project:<name>` for project skills),
+/// Codex mentions `$<name>`, Antigravity runs `/<name>` without a `project:` namespace.
 public enum SkillMentionSyntax: Sendable, Hashable {
-    case slash, dollar
+    case slash, dollar, plainSlash
 
     /// What the composer inserts for the skill, with a trailing space so the user types the request after it.
     public func invocation(_ name: String) -> String {
         switch self {
-        case .slash: "/" + name + " "
+        case .slash, .plainSlash: "/" + name + " "
         case .dollar: "$" + name + " "
         }
     }
@@ -32,10 +33,11 @@ public enum SkillSuggestions {
         public init(range: NSRange, query: String) { self.range = range; self.query = query }
     }
 
-    /// The syntax of an engine with skills; nil for the others (Gemini and other ACP agents), which get no list.
+    /// The syntax of an engine with skills; nil for engines without a skill list (e.g. Gemini).
     public static func syntax(for agent: AgentID) -> SkillMentionSyntax? {
         if agent == .claudeCode { return .slash }
         if agent == .codex { return .dollar }
+        if agent == .antigravity { return .plainSlash }
         return nil
     }
 
@@ -44,6 +46,7 @@ public enum SkillSuggestions {
         switch syntax {
         case .slash: SkillCatalog.claudeRoots
         case .dollar: SkillCatalog.codexRoots
+        case .plainSlash: SkillCatalog.antigravityRoots
         }
     }
 
@@ -52,8 +55,8 @@ public enum SkillSuggestions {
 
     /// The project's skills for the list (2026-11-27): exactly the vetted set the agents load (`ProjectSkills.scan`),
     /// named by folder, with the description from the skill's `SKILL.md` front matter.
-    public static func projectSkills(projectPath: String) -> [SkillInfo] {
-        ProjectSkills.scan(projectPath: projectPath).map { skill in
+    public static func projectSkills(projectPath: String, sources: [String] = ProjectSkills.sources) -> [SkillInfo] {
+        ProjectSkills.scan(projectPath: projectPath, sources: sources).map { skill in
             let data = FileManager.default.contents(atPath: skill.folder + "/SKILL.md") ?? Data()
             let header = SkillCatalog.frontMatter(String(decoding: data.prefix(64 * 1024), as: UTF8.self))
             return SkillInfo(name: skill.name, description: header.description ?? "", path: skill.folder, origin: .project)
@@ -63,9 +66,12 @@ public enum SkillSuggestions {
     /// Everything the `/` list offers in a chat: the project's skills first (the chat's own context), then the user's.
     public static func skills(_ syntax: SkillMentionSyntax, projectPath: String?, userRoots: [URL]? = nil,
                               bundledReview: URL? = Bundle.main.resourceURL?.appendingPathComponent("Skills/cross-review")) -> [SkillInfo] {
-        let project = projectPath.map { projectSkills(projectPath: $0) } ?? []
+        let projectSources = syntax == .plainSlash ? ProjectSkills.antigravitySources : ProjectSkills.sources
+        let project = projectPath.map { projectSkills(projectPath: $0, sources: projectSources) } ?? []
         let skills = project + SkillCatalog.scan(userRoots ?? roots(syntax))
-        guard let bundledReview, FileManager.default.fileExists(atPath: bundledReview.appendingPathComponent("SKILL.md").path) else { return skills }
+        // Bundled cross-review is wired only for Claude and Codex (`AgentIntegrationFactory.planReviewer`).
+        guard syntax != .plainSlash, let bundledReview,
+              FileManager.default.fileExists(atPath: bundledReview.appendingPathComponent("SKILL.md").path) else { return skills }
         let description = L10n.text("Составить план и проверить его моделью другого семейства.",
                                     "Draft a plan and review it with a model from the other provider.")
         return [SkillInfo(name: "cross-review", description: description, path: bundledReview.path, origin: .bundled)]

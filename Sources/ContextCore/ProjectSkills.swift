@@ -12,6 +12,8 @@ import Foundation
 public enum ProjectSkills {
     /// Where the skills are looked up, first wins.
     public static let sources = [".agents/skills", ".claude/skills"]
+    /// Workspace skill folders Antigravity discovers natively (`.agents/skills`, `.agent/skills`).
+    public static let antigravitySources = [".agents/skills", ".agent/skills"]
     /// The app-owned folders of links, one per project.
     public static var directory: URL { Locations.root.appendingPathComponent("project-skills", isDirectory: true) }
     /// More entries than this inside one skill folder are not inspected: such a skill is skipped.
@@ -25,7 +27,7 @@ public enum ProjectSkills {
     }
 
     /// The project's skills that pass the checks, sorted by name.
-    public static func scan(projectPath: String) -> [Skill] {
+    public static func scan(projectPath: String, sources: [String] = sources) -> [Skill] {
         guard let project = realPath(projectPath) else { return [] }
         let manager = FileManager.default
         var seen = Set<String>(), result: [Skill] = []

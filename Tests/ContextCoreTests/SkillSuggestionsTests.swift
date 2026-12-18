@@ -39,9 +39,13 @@ private func skill(_ name: String) -> SkillInfo { SkillInfo(name: name, descript
 @Test func skillInvocationFollowsTheEngine() {
     #expect(SkillSuggestions.syntax(for: .claudeCode) == .slash)
     #expect(SkillSuggestions.syntax(for: .codex) == .dollar)
+    #expect(SkillSuggestions.syntax(for: .antigravity) == .plainSlash)
     #expect(SkillSuggestions.syntax(for: AgentID(rawValue: "gemini")) == nil)
     #expect(SkillMentionSyntax.slash.invocation("pdf") == "/pdf ")
     #expect(SkillMentionSyntax.dollar.invocation("pdf") == "$pdf ")
+    #expect(SkillMentionSyntax.plainSlash.invocation("pdf") == "/pdf ")
+    #expect(SkillSuggestions.roots(.plainSlash) == SkillCatalog.antigravityRoots)
+    #expect(SkillCatalog.antigravityRoots.first?.path.hasSuffix("/antigravity/.gemini/config/skills") == true)
 }
 
 // Project skills (2026-11-27): plain `SKILL.md` files in a temporary project and a temporary user root.
@@ -81,6 +85,14 @@ private func writeSkill(_ folder: URL, name: String, description: String) throws
     #expect(skills.filter { $0.name == "review" }.map(\.description) == ["Project review.", "User review."])
     // Without a project only the user's skills.
     #expect(SkillSuggestions.skills(.dollar, projectPath: nil, userRoots: [user], bundledReview: nil).map(\.origin) == [.user, .user])
+
+    // Antigravity scans `.agents/skills` and `.agent/skills` (not `.claude/skills`) and omits bundled cross-review.
+    try writeSkill(project.appendingPathComponent(".agent/skills/agent-only"), name: "agent-only", description: "Agent skill.")
+    let bundled = try temporaryFolder()
+    try writeSkill(bundled, name: "cross-review", description: "Bundled review.")
+    let antigravity = SkillSuggestions.skills(.plainSlash, projectPath: project.path, userRoots: [user], bundledReview: bundled)
+    #expect(antigravity.map(\.name) == ["agent-only", "clear-answers", "pdf", "review"])
+    #expect(antigravity.map(\.origin) == [.project, .project, .user, .user])
 }
 
 @Test func projectSkillInvocationFollowsTheEngine() {
@@ -89,10 +101,13 @@ private func writeSkill(_ folder: URL, name: String, description: String) throws
     #expect(project.id != user.id)
     #expect(SkillMentionSyntax.slash.invocation(project) == "/project:clear-answers ")
     #expect(SkillMentionSyntax.dollar.invocation(project) == "$clear-answers ")
+    #expect(SkillMentionSyntax.plainSlash.invocation(project) == "/clear-answers ")
     #expect(SkillMentionSyntax.slash.invocation(user) == "/clear-answers ")
     #expect(SkillMentionSyntax.dollar.invocation(user) == "$clear-answers ")
+    #expect(SkillMentionSyntax.plainSlash.invocation(user) == "/clear-answers ")
     #expect(SkillMentionSyntax.slash.invokedName(project) == "project:clear-answers")
     #expect(SkillMentionSyntax.dollar.invokedName(project) == "clear-answers")
+    #expect(SkillMentionSyntax.plainSlash.invokedName(project) == "clear-answers")
 }
 
 @Test func projectSkillMatchesItsPlainNameAndTheProjectPrefix() {

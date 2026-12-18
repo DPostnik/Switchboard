@@ -6,6 +6,7 @@ public struct AgentID: RawRepresentable, Codable, Hashable, Sendable {
     public init(rawValue: String) { self.rawValue = rawValue }
     public static let codex = Self(rawValue: "codex")
     public static let claudeCode = Self(rawValue: "claude-code")
+    public static let antigravity = Self(rawValue: "antigravity")
 }
 
 public struct AgentConnectionID: Codable, Hashable, Sendable {
