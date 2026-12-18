@@ -12,6 +12,7 @@ import SwiftUI
 
     @Published private(set) var phase = Phase.idle
     @Published private(set) var error: String?
+    @Published private(set) var preview = DictationPreview()
     let text = ComposerDictation()
     private let capture = DictationCapture()
     private var session: (any DictationSession)?
@@ -42,7 +43,7 @@ import SwiftUI
     }
 
     private func start(project: String?, branch: String?) {
-        error = nil; phase = .starting
+        error = nil; preview.reset(); phase = .starting
         run = Task {
             // A cancelled run must not end the dictation that replaced it.
             @MainActor func finish(_ reason: String?) { if !Task.isCancelled { self.finish(reason) } }
@@ -68,7 +69,10 @@ import SwiftUI
             watchSilence()
             for await event in session.events {
                 switch event {
-                case .transcript(let words, let final): text.update(words, final: final); watchSilence()
+                case .transcript(let words, let final):
+                    text.update(words, final: final)
+                    preview.update(words, final: final)
+                    watchSilence()
                 case .ended(let reason): finish(reason)
                 }
             }
@@ -97,7 +101,7 @@ import SwiftUI
 
     private func finish(_ reason: String?) {
         guard phase != .idle else { return }
-        capture.stop(); text.end()
+        capture.stop(); text.end(); preview.reset()
         total?.cancel(); silence?.cancel()
         session = nil; phase = .idle; error = reason
     }
@@ -181,5 +185,97 @@ struct DictationNotice: View {
                 .padding(.horizontal, 16).padding(.top, 6)
                 .textSelection(.enabled)
         }
+    }
+}
+
+/// Compact floating hint showing the last two lines of live dictated speech.
+/// Kept unmounted in Switchboard (user decision 2026-12-18: the composer already inserts live text directly)
+/// for reuse in Luma Type.
+struct DictationPreviewBubble: View {
+    @ObservedObject var controller: DictationController
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 0) {
+            if controller.isActive {
+                bubble
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 4)))
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .ui(380), alignment: .leading)
+        .animation(DeskMotion.standard(reduceMotion, response: 0.22), value: controller.isActive)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private var bubble: some View {
+        let fontSize = CGFloat.ui(12.5)
+        let lineSpacing = CGFloat.ui(2)
+        let singleLine = ceil(NSLayoutManager().defaultLineHeight(for: NSFont.systemFont(ofSize: fontSize)))
+        let twoLines = singleLine * 2 + lineSpacing
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+
+        return HStack(alignment: .center, spacing: .ui(8)) {
+            Group {
+                if controller.preview.isEmpty {
+                    Text(statusText)
+                        .foregroundStyle(DeskPalette.muted)
+                        .lineLimit(1)
+                } else {
+                    Text(styledTranscript(controller.preview.tail()))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxHeight: twoLines, alignment: .bottom)
+                        .clipped()
+                }
+            }
+            .font(.system(size: fontSize))
+            .lineSpacing(lineSpacing)
+            .multilineTextAlignment(.leading)
+
+            Image(systemName: "waveform")
+                .font(.ui(size: 11, weight: .medium))
+                .foregroundStyle(DeskPalette.accentDeep)
+                .symbolEffect(.variableColor.iterative, options: .repeating, isActive: controller.phase == .recording && !reduceMotion)
+                .frame(width: .ui(22), height: .ui(22))
+                .background(DeskPalette.accentWash, in: Circle())
+        }
+        .padding(.leading, .ui(12))
+        .padding(.trailing, .ui(7))
+        .padding(.vertical, .ui(6))
+        .background(.ultraThinMaterial, in: shape)
+        .background(DeskPalette.surface.opacity(DeskPalette.isDark ? 0.55 : 0.72), in: shape)
+        .overlay(shape.strokeBorder(DeskPalette.border, lineWidth: 1))
+        .shadow(color: DeskPalette.isDark ? .clear : DeskPalette.shadow, radius: 6, y: 2)
+    }
+
+    private var statusText: String {
+        switch controller.phase {
+        case .starting: L10n.text("Подключение…", "Connecting…")
+        case .recording: L10n.text("Слушаю…", "Listening…")
+        case .finishing: L10n.text("Завершение…", "Finishing…")
+        case .idle: ""
+        }
+    }
+
+    private func styledTranscript(_ tail: DictationPreview.Tail) -> AttributedString {
+        var result = AttributedString()
+        if tail.truncated {
+            var ellipsis = AttributedString("… ")
+            ellipsis.foregroundColor = DeskPalette.muted
+            result.append(ellipsis)
+        }
+        if !tail.committed.isEmpty {
+            var part = AttributedString(tail.committed)
+            part.foregroundColor = DeskPalette.inkSoft
+            result.append(part)
+        }
+        if !tail.interim.isEmpty {
+            if !tail.committed.isEmpty { result.append(AttributedString(" ")) }
+            var part = AttributedString(tail.interim)
+            part.foregroundColor = DeskPalette.accentDeep
+            result.append(part)
+        }
+        return result
     }
 }

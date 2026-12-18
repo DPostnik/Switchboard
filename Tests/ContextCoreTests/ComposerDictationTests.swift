@@ -1,4 +1,5 @@
 import AppKit
+import ContextCore
 import Testing
 @testable import ContextTranscript
 
@@ -97,4 +98,33 @@ import Testing
     used = false
     editor.cancelOperation(nil)
     #expect(cancelled == 1)
+}
+
+@Test func dictationPreviewTracksCommittedAndInterimTail() {
+    var preview = DictationPreview()
+    #expect(preview.isEmpty)
+    preview.update("  при  ", final: false)
+    #expect(preview.tail() == .init(committed: "", interim: "при", truncated: false))
+    preview.update("привет мир", final: false)
+    #expect(preview.tail() == .init(committed: "", interim: "привет мир", truncated: false))
+    preview.update("Привет, мир.", final: true)
+    #expect(preview.tail() == .init(committed: "Привет, мир.", interim: "", truncated: false))
+    preview.update("   ", final: true)
+    #expect(preview.tail() == .init(committed: "Привет, мир.", interim: "", truncated: false))
+    preview.update("вторая фраза", final: false)
+    #expect(preview.tail() == .init(committed: "Привет, мир.", interim: "вторая фраза", truncated: false))
+
+    // Trims older committed words on a word boundary while keeping the live interim phrase intact.
+    preview.update("one two three four five", final: true)
+    preview.update("six seven", final: false)
+    let trimmed = preview.tail(limit: 20)
+    #expect(trimmed == .init(committed: "four five", interim: "six seven", truncated: true))
+
+    // When interim alone exceeds the limit, drops committed text and keeps the interim tail.
+    preview.update("alpha beta gamma delta", final: false)
+    #expect(preview.tail(limit: 12) == .init(committed: "", interim: "gamma delta", truncated: true))
+
+    preview.reset()
+    #expect(preview.isEmpty)
+    #expect(preview.tail() == .init(committed: "", interim: "", truncated: false))
 }
