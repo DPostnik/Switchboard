@@ -323,7 +323,9 @@ private struct ChatRunState: Equatable {
     var autoArchiveInitialDelay: Duration = .seconds(120)
     var autoArchiveWakeDelay: Duration = .seconds(30)
     var autoArchiveInterval: Duration = .seconds(3600)
-    var autoArchiveInactivityThreshold: TimeInterval = 3600
+    var autoArchivePassRunning = false
+    var autoArchiveTriageOverride: (@MainActor (Chat) async -> AutoArchiveTriage.Outcome?)?
+    var autoArchiveInactivityThreshold: TimeInterval { state.resolvedAutoArchiveTimeout.interval }
     /// One-time launch pass that reduces the tool bodies of archived chats (`ActivityCleanup.swift`).
     var activityCleanupTask: Task<Void, Never>?
     /// The launch pass starts after this delay and, while any chat runs or sends, pauses before each chat so live turns
@@ -1873,7 +1875,7 @@ private struct ChatRunState: Equatable {
     }
     /// Confirms all chats with their agents concurrently, then commits the confirmed ones in one save.
     /// Failures keep the remaining chats and are reported once.
-    func archiveChats(_ ids: [String]) async {
+    func archiveChats(_ ids: [String], autoArchivedAt: Date? = nil) async {
         let ids = ids.filter { !isArchived($0) }
         var failures: [String?] = []
         var targets: [(id: String, client: AgentClient, session: AgentSessionReference, record: Bool)] = []
@@ -1904,7 +1906,7 @@ private struct ChatRunState: Equatable {
                 failures.append(L10n.text("Не удалось подтвердить архивирование: ", "Could not confirm archiving: ") + failure)
             } else { confirmed.append(target.id) }
         }
-        applyArchived(confirmed, archived: true, revealArchive: false)
+        applyArchived(confirmed, archived: true, revealArchive: false, autoArchivedAt: autoArchivedAt)
         await saveArchived(confirmed)
         if selectedChatIsArchived { newChat() }
         if !failures.isEmpty {
@@ -1931,7 +1933,7 @@ private struct ChatRunState: Equatable {
     }
     /// Applies agent-confirmed status changes in memory. Summaries are never queued here:
     /// they are generated only on explicit request from the archive.
-    private func applyArchived(_ ids: [String], archived: Bool, revealArchive: Bool) {
+    private func applyArchived(_ ids: [String], archived: Bool, revealArchive: Bool, autoArchivedAt: Date? = nil) {
         for id in ids {
             guard let index = state.chats.firstIndex(where: { $0.id == id }) else { continue }
             if archived {
@@ -1940,6 +1942,8 @@ private struct ChatRunState: Equatable {
                 clearChatNotifications(id)
             }
             state.chats[index].archived = archived
+            state.chats[index].autoArchiveHold = nil
+            state.chats[index].autoArchivedAt = archived ? autoArchivedAt : nil
             if archived { state.chats[index].limitResume = nil }
             // Further turns add bodies to the history file; the next archive pass reads it again.
             if !archived { state.chats[index].historyReduced = nil }
@@ -3143,6 +3147,7 @@ private struct ChatRunState: Equatable {
             }
             if let i = state.chats.firstIndex(where: { $0.id == id }) {
                 state.chats[i].updated = Date()
+                state.chats[i].autoArchiveHold = nil
                 if let jobNote { state.chats[i].job?.markAnnounced(jobNote) }
                 persist()
             }
@@ -3226,6 +3231,10 @@ private struct ChatRunState: Equatable {
         runs[threadID, default: ChatRunState()].running = false
         runs[threadID, default: ChatRunState()].turnID = nil
         runs[threadID, default: ChatRunState()].stopRequested = false
+        if let i = state.chats.firstIndex(where: { $0.id == threadID }) {
+            state.chats[i].updated = Date()
+            state.chats[i].autoArchiveHold = nil
+        }
         if let priority = runs[threadID]?.priorityMessageID, (status == .cancelled || status == .completed) && !hasError {
             runs[threadID, default: ChatRunState()].queuePaused = false
             runs[threadID, default: ChatRunState()].interruptedFor = status == .cancelled ? priority : nil

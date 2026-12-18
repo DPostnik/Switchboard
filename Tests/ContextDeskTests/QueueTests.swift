@@ -486,7 +486,17 @@ private func parallelChatFixture() throws -> (URL, URL) {
     let now = Date()
     let twoHoursAgo = now.addingTimeInterval(-7200)
     let thirtyMinAgo = now.addingTimeInterval(-1800)
-    var stale = Chat(id: "stale", projectID: project.id, title: "Stale", model: ""); stale.updated = twoHoursAgo; stale.unreadCompletionID = "turn:stale:1"
+    var stale = Chat(id: "stale", projectID: project.id, title: "Stale", model: ""); stale.updated = twoHoursAgo
+    var unreadChat = Chat(id: "unread", projectID: project.id, title: "Unread", model: "")
+    unreadChat.updated = twoHoursAgo; unreadChat.unreadCompletionID = "turn:unread:1"
+    var pinnedChat = Chat(id: "pinned", projectID: project.id, title: "Pinned", model: "")
+    pinnedChat.updated = twoHoursAgo; pinnedChat.pinned = true
+    var activeJobChat = Chat(id: "active-job", projectID: project.id, title: "Active job", model: "")
+    activeJobChat.updated = twoHoursAgo; activeJobChat.job = ChatJob(doneWhen: "Finish plan")
+    var failedChat = Chat(id: "failed", projectID: project.id, title: "Failed", model: "")
+    failedChat.updated = twoHoursAgo; failedChat.lastTurnFailed = true
+    var unfinishedChat = Chat(id: "unfinished", projectID: project.id, title: "Unfinished", model: "")
+    unfinishedChat.updated = twoHoursAgo
     var unarmedLimit = Chat(id: "unarmed-limit", projectID: project.id, title: "Unarmed limit", model: "")
     unarmedLimit.updated = twoHoursAgo; unarmedLimit.limitResume = LimitResume(resetsAt: now.addingTimeInterval(600))
     var armedLimit = Chat(id: "armed-limit", projectID: project.id, title: "Armed limit", model: "")
@@ -497,8 +507,15 @@ private func parallelChatFixture() throws -> (URL, URL) {
     var typingChat = Chat(id: "typing", projectID: project.id, title: "Typing", model: ""); typingChat.updated = twoHoursAgo
     var queuedChat = Chat(id: "queued", projectID: project.id, title: "Queued", model: ""); queuedChat.updated = twoHoursAgo
     var attentionChat = Chat(id: "attention", projectID: project.id, title: "Attention", model: ""); attentionChat.updated = twoHoursAgo
-    model.state.chats = [stale, unarmedLimit, armedLimit, protectedChat, fresh, busyChat, typingChat, queuedChat, attentionChat]
-    model.notices = [DeskNotice(threadID: stale.id, title: "Ответ готов", detail: "Stale", completionID: stale.unreadCompletionID)]
+    model.state.chats = [stale, unreadChat, pinnedChat, activeJobChat, failedChat, unfinishedChat, unarmedLimit, armedLimit, protectedChat, fresh, busyChat, typingChat, queuedChat, attentionChat]
+    var triageCalls: [String] = []
+    model.autoArchiveTriageOverride = { chat in
+        triageCalls.append(chat.id)
+        if chat.id == "unfinished" {
+            return .init(decision: .keepOpen, reason: "Waiting for plan option choice")
+        }
+        return .init(decision: .archive, reason: "Finished")
+    }
     model.toggleChatKeepActive(protectedChat.id)
     #expect(model.state.chats.first { $0.id == protectedChat.id }?.isProtectedFromAutoArchive == true)
     let blocker = AttentionItem(kind: .blocker, text: "Reply to recruiter", jobID: nil, jobName: "Gmail", runID: nil, threadID: attentionChat.id, now: twoHoursAgo)
@@ -510,9 +527,14 @@ private func parallelChatFixture() throws -> (URL, URL) {
     let archived = await model.runAutoArchivePass(now: now)
     #expect(archived == ["stale", "unarmed-limit"])
     #expect(model.isArchived("stale"))
-    #expect(model.state.chats.first { $0.id == "stale" }?.hasUnreadResponse == false)
-    #expect(model.notices.allSatisfy { $0.threadID != "stale" })
+    #expect(model.state.chats.first { $0.id == "stale" }?.isAutoArchived == true)
     #expect(model.isArchived("unarmed-limit"))
+    #expect(!model.isArchived("unread"))
+    #expect(!model.isArchived("pinned"))
+    #expect(!model.isArchived("active-job"))
+    #expect(!model.isArchived("failed"))
+    #expect(!model.isArchived("unfinished"))
+    #expect(model.state.chats.first { $0.id == "unfinished" }?.autoArchiveHold?.reason == "Waiting for plan option choice")
     #expect(!model.isArchived("armed-limit"))
     #expect(!model.isArchived("protected"))
     #expect(!model.isArchived("fresh"))
@@ -520,12 +542,25 @@ private func parallelChatFixture() throws -> (URL, URL) {
     #expect(!model.isArchived("typing"))
     #expect(!model.isArchived("queued"))
     #expect(!model.isArchived("attention"))
-    // Resolving the open important message makes the stale chat eligible on the next pass.
+    // Restoring an auto-archived chat clears its autoArchivedAt marker.
+    #expect(await model.setChatArchived("stale", archived: false))
+    #expect(model.state.chats.first { $0.id == "stale" }?.autoArchivedAt == nil)
+    // A held chat is not re-triaged on subsequent passes until updated or cleared.
+    let callsBeforeSecondPass = triageCalls.filter { $0 == "unfinished" }.count
+    #expect(callsBeforeSecondPass == 1)
+    // Resolving the open important message makes the stale chat eligible on the next pass; raising timeout to 4h defers it.
     let resolved = model.attention.resolve(blocker.id, now: now)
     #expect(resolved)
+    model.setAutoArchiveTimeout(.fourHours)
+    #expect(!model.autoArchiveCandidates(now: now).contains("attention"))
+    model.setAutoArchiveTimeout(.oneHour)
     let archivedAfterResolve = await model.runAutoArchivePass(now: now)
-    #expect(archivedAfterResolve == ["attention"])
+    #expect(archivedAfterResolve.contains("attention"))
     #expect(model.isArchived("attention"))
+    #expect(triageCalls.filter { $0 == "unfinished" }.count == 1)
+    // Clearing the hold allows re-evaluation on the next pass.
+    model.clearAutoArchiveHold("unfinished")
+    #expect(model.state.chats.first { $0.id == "unfinished" }?.autoArchiveHold == nil)
     // Turning the setting off skips even stale, unprotected chats.
     model.setAutoArchiveEnabled(false)
     model.toggleChatKeepActive(protectedChat.id)

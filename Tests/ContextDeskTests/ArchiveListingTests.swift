@@ -122,3 +122,18 @@ private func archive() -> (SavedState, Project, Project) {
     let plain = ArchiveView.page(listing, start: 0, size: 100, searching: false)
     #expect(!plain.hasBefore && !plain.hasAfter && plain.entries.map(\.id) == listing.chats.map { "archived:" + $0.id })
 }
+
+@Test func archiveListingFiltersAndSortsAutoArchivedChatsNewestFirst() {
+    var (state, _, _) = archive()
+    let earlier = Date(timeIntervalSince1970: 1_800_000_000)
+    let later = earlier.addingTimeInterval(3600)
+    // "a" is manually archived, "b" auto-archived earlier, "c" auto-archived later.
+    state.chats[1].autoArchivedAt = earlier
+    state.chats[2].autoArchivedAt = later
+    let all = ArchiveView.listing(state, project: nil, autoArchivedOnly: false, search: "")
+    #expect(all.autoArchivedCount == 2)
+    #expect(all.chats.count == 3)
+    let autoOnly = ArchiveView.listing(state, project: nil, autoArchivedOnly: true, search: "")
+    #expect(autoOnly.autoArchivedCount == 2)
+    #expect(autoOnly.chats.map(\.id) == ["c", "b"])
+}

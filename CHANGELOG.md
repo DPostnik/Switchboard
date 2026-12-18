@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Improved inactive-chat auto-archiving (`AutoArchivePolicy`, `AutoArchive`, `ArchiveView`, `DeskView`, `ClaudeIntegration`, `CodexIntegration`): added safety guards skipping unread, pinned, active-job, and failed chats, added isolated model triage (`.autoArchiveTriageV1`, reusing the configured archive summary model with offline question/choice heuristic fallback) that holds unfinished discussions open with a sidebar badge and tooltip reason, added configurable inactivity timeout (`1h / 4h / 24h / 3d`), and marked auto-archived chats with an "Auto-archived" filter chip and badge in the Chat Archive for one-click recovery.
+
 - Fixed Markdown callout card layout and SF Symbol icons in the native macOS transcript (`TranscriptMarkdown`, `NativeTranscript`): balanced top and bottom inner padding (12 pt each), header-to-body spacing (6 pt), and outer spacing before following blocks and message footers, and switched callout and checked task-list icons from single-color `paletteColors` to `hierarchicalColor` so inner glyphs remain legible across all callout types and themes.
 
 - Fixed macOS `TurnProgressPanel` and `CrossReviewPanel` popovers collapsing to a narrow 160–180 pt scroll box: both popovers now open at an explicit screen-fitted size (`560×540` and `580×560`, capped via `CompactPopoverPlacement`), keep multiline text unwrapped cleanly, and place `OverlayScrollers` inside the scrolled content so scrollbars stay unobtrusive.

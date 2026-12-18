@@ -254,4 +254,16 @@ public actor AgentGenerationRunner {
             Task { await integration.cancelGeneration(request.id) }
         }
     }
+    public func triageAutoArchive(source: AgentSessionReference?, input: String, model: String, route: RequestRoute,
+                                  environment: AgentGenerationEnvironment,
+                                  language: AppLanguage = L10n.language) async throws -> AutoArchiveTriage.Outcome {
+        let context = try await integration.descriptor().value().context
+        let request = AgentGenerationRequest(source: source, recipe: .autoArchiveTriageV1, historicalInput: input,
+            model: .init(context: context, model: model), route: route.agentRoute, language: language.rawValue)
+        active = request.id; defer { active = nil }
+        guard case .autoArchiveTriage(let keepOpen, let reason) = try await integration.generate(request, environment: environment, willStart: {}).value() else {
+            throw AgentOperationFailure(rejection: .invalidResponse, failure: nil)
+        }
+        return AutoArchiveTriage.Outcome(decision: keepOpen ? .keepOpen : .archive, reason: reason)
+    }
 }

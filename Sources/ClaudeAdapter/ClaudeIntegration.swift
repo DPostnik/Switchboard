@@ -1793,12 +1793,16 @@ public actor ClaudeIntegration: AgentIntegration {
                 instructions = loaded.instructions + "\nWrite summary text in " + languageLine; schema = loaded.schema
             case .turnProgressV1:
                 return .rejected(.unsupported(.liveProgressSummary))
+            case .autoArchiveTriageV1:
+                input = request.historicalInput
+                instructions = AutoArchiveTriage.instructions + "\nWrite reason in " + languageLine
+                schema = AutoArchiveTriage.schema
             }
             // Re-read the account so a changed login never receives another account's history.
             guard try await account().value().authenticated, request.model.context == context else { return .rejected(.staleContext) }
             if let source = request.source {
                 _ = try peek(source.nativeID)
-            } else if request.recipe != .planReviewV1 && request.recipe != .archiveSummaryV1 { return .rejected(.wrongConnection) }
+            } else if request.recipe != .planReviewV1 && request.recipe != .archiveSummaryV1 && request.recipe != .autoArchiveTriageV1 { return .rejected(.wrongConnection) }
         } catch { return failed(error) }
         guard let effort = Self.generationEffort(for: request) else { return .rejected(.invalidInput) }
         let runner = ClaudeGenerationRunner()
@@ -1834,6 +1838,9 @@ public actor ClaudeIntegration: AgentIntegration {
                     return .success(.summary(summary, usage: output.usage.map { .init(input: $0.input, cachedInput: $0.cached, output: $0.output) }, seconds: output.seconds))
                 case .turnProgressV1:
                     return .rejected(.unsupported(.liveProgressSummary))
+                case .autoArchiveTriageV1:
+                    let outcome = try AutoArchiveTriage.validate(output.text)
+                    return .success(.autoArchiveTriage(keepOpen: outcome.decision == .keepOpen, reason: outcome.reason))
                 }
             } catch { return .failed(.init(delivery: .confirmed, diagnostic: error.localizedDescription)) }
         } catch let failure as ClaudeGenerationFailure {

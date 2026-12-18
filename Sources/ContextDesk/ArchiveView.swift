@@ -10,6 +10,8 @@ struct ArchiveView: View {
     @State private var showingSettings = false
     /// Narrows the list and the search to one project; nil shows every project.
     @State private var projectFilter: UUID?
+    /// When true, shows only chats archived automatically by the hourly pass, newest first.
+    @State private var autoArchivedOnly = false
     /// Chats whose messages match the search, with a snippet, from the local chat index, and the search they answer.
     @State private var textMatches: (query: String, matches: [String: String]) = ("", [:])
     @State private var matchesRevision = 0
@@ -31,18 +33,22 @@ struct ArchiveView: View {
         /// Archived chats per project, independent of the search.
         var counts: [UUID: Int] = [:]
         var total = 0
+        var autoArchivedCount = 0
         /// Archived chats without a summary, across the whole archive.
         var missing = 0
         var shownMissing = false
         var canSummarizeShown = false
     }
 
-    nonisolated static func listing(_ state: SavedState, project filter: UUID?, search: String, textMatches: [String: String] = [:]) -> Listing {
+    nonisolated static func listing(_ state: SavedState, project filter: UUID?, autoArchivedOnly: Bool = false, search: String, textMatches: [String: String] = [:]) -> Listing {
         var result = Listing()
         // One pass over the chats instead of one per project; positions, so no chat is copied before it matches.
         var archivedByProject: [UUID: [Int]] = [:], activeByProject: [UUID: [Int]] = [:]
         for (position, chat) in state.chats.enumerated() {
-            if chat.isArchived { archivedByProject[chat.projectID, default: []].append(position) }
+            if chat.isArchived {
+                archivedByProject[chat.projectID, default: []].append(position)
+                if chat.isAutoArchived { result.autoArchivedCount += 1 }
+            }
             else if !search.isEmpty, filter == nil || filter == chat.projectID, !chat.isScheduledRecord, chat.chatSearch != true {
                 activeByProject[chat.projectID, default: []].append(position)
             }
@@ -55,17 +61,24 @@ struct ArchiveView: View {
             guard filter == nil || filter == project.id else { continue }
             let projectMatches = search.isEmpty || project.name.localizedCaseInsensitiveContains(search)
                 || project.path.localizedCaseInsensitiveContains(search)
-            func matching(_ positions: [Int]) -> [Chat] {
+            func matching(_ positions: [Int], autoOnly: Bool = false) -> [Chat] {
                 positions.compactMap { position in
                     let chat = state.chats[position]
+                    if autoOnly && !chat.isAutoArchived { return nil }
                     if projectMatches || chat.title.localizedCaseInsensitiveContains(search) { return chat }
                     guard let snippet = textMatches[chat.id] else { return nil }
                     result.snippets[chat.id] = snippet
                     return chat
                 }.sorted(by: sidebarOrder)
             }
-            result.chats += matching(archived)
-            if !search.isEmpty { result.active += matching(activeByProject[project.id] ?? []) }
+            result.chats += matching(archived, autoOnly: autoArchivedOnly)
+            if !search.isEmpty && !autoArchivedOnly { result.active += matching(activeByProject[project.id] ?? []) }
+        }
+        if autoArchivedOnly {
+            result.chats.sort { a, b in
+                let da = a.autoArchivedAt ?? a.updated, db = b.autoArchivedAt ?? b.updated
+                return da == db ? a.id < b.id : da > db
+            }
         }
         return result
     }
@@ -82,17 +95,17 @@ struct ArchiveView: View {
 
     /// The last listing and what it was built from; a class, so reusing it during a body run changes no view state.
     private final class ListingCache {
-        struct Key: Equatable { let state: Int; let filter: UUID?; let search: String; let matches: Int }
+        struct Key: Equatable { let state: Int; let filter: UUID?; let autoArchivedOnly: Bool; let search: String; let matches: Int }
         var key: Key?
         var listing = Listing()
     }
 
     private func makeListing() -> Listing {
         // Model publications that leave the chats alone (streaming in another chat) reuse the last listing.
-        let key = ListingCache.Key(state: model.state.listingFingerprint, filter: projectFilter, search: search, matches: matchesRevision)
+        let key = ListingCache.Key(state: model.state.listingFingerprint, filter: projectFilter, autoArchivedOnly: autoArchivedOnly, search: search, matches: matchesRevision)
         if cache.key != key {
             cache.key = key
-            cache.listing = Self.listing(model.state, project: projectFilter, search: search,
+            cache.listing = Self.listing(model.state, project: projectFilter, autoArchivedOnly: autoArchivedOnly, search: search,
                                          textMatches: search.isEmpty || textMatches.query != search ? [:] : textMatches.matches)
         }
         var result = cache.listing
@@ -200,6 +213,7 @@ struct ArchiveView: View {
         // A new search or project starts from the first page again.
         .onChange(of: search) { windowStart = 0 }
         .onChange(of: projectFilter) { windowStart = 0 }
+        .onChange(of: autoArchivedOnly) { windowStart = 0 }
         .sheet(item: $summary) { record in
             ArchiveSummaryDetail(record: record) {
                 summary = nil
@@ -333,14 +347,29 @@ struct ArchiveView: View {
                     get: { model.state.isAutoArchiveEnabled },
                     set: { model.setAutoArchiveEnabled($0) }
                 )) {
-                    Text(L10n.text("Автоархивация через 1 ч", "Auto-archive after 1h"))
+                    Text(L10n.text("Автоархивация неактивных чатов", "Auto-archive inactive chats"))
                         .font(.ui(.callout).weight(.medium))
                         .foregroundStyle(DeskPalette.ink)
                 }
                 .toggleStyle(.switch)
                 .controlSize(.small)
-                Text(L10n.text("Раз в час архивирует чаты, неактивные более 1 часа (кроме защищённых, занятых, ожидающих действия и с нерешёнными важными сообщениями).",
-                               "Archives chats inactive for more than 1 hour every hour (skipping protected chats, busy chats, chats waiting for action, and chats with unresolved important messages)."))
+                HStack(spacing: .ui(8)) {
+                    Text(L10n.text("Через", "After"))
+                        .font(.ui(.caption))
+                        .foregroundStyle(DeskPalette.muted)
+                    DeskSelect(
+                        title: L10n.text("Таймаут автоархивации", "Auto-archive timeout"),
+                        selection: Binding(
+                            get: { model.state.resolvedAutoArchiveTimeout },
+                            set: { model.setAutoArchiveTimeout($0) }
+                        ),
+                        options: AutoArchiveTimeout.allCases.map { DeskSelectOption(value: $0, title: $0.title()) },
+                        fullWidth: true
+                    )
+                    .disabled(!model.state.isAutoArchiveEnabled)
+                }
+                Text(L10n.text("Раз в час проверяет неактивные чаты. Пропускает закреплённые, непрочитанные, занятые, с ошибкой, активной задачей, ожидающие действия и незавершённые обсуждения (проверяет моделью сводок).",
+                               "Checks inactive chats every hour. Skips pinned, unread, busy, failed, active-job, action-waiting, and unfinished chats (checked with the summary model)."))
                     .font(.ui(.caption))
                     .foregroundStyle(DeskPalette.muted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -383,7 +412,15 @@ struct ArchiveView: View {
     private func projectChips(_ listing: Listing) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: .ui(6)) {
-                ProjectChip(title: L10n.text("Все", "All"), count: listing.total, selected: projectFilter == nil) { projectFilter = nil }
+                ProjectChip(title: L10n.text("Все", "All"), count: listing.total, selected: projectFilter == nil && !autoArchivedOnly) {
+                    projectFilter = nil
+                    autoArchivedOnly = false
+                }
+                if listing.autoArchivedCount > 0 || autoArchivedOnly {
+                    ProjectChip(title: L10n.text("Автоархив", "Auto-archived"), count: listing.autoArchivedCount, selected: autoArchivedOnly) {
+                        autoArchivedOnly.toggle()
+                    }
+                }
                 ForEach(model.state.projects.filter { listing.counts[$0.id, default: 0] > 0 }) { project in
                     ProjectChip(title: project.name, count: listing.counts[project.id, default: 0], selected: projectFilter == project.id) {
                         projectFilter = projectFilter == project.id ? nil : project.id
@@ -533,7 +570,7 @@ extension SavedState {
         hasher.combine(chats.count)
         for chat in chats {
             hasher.combine(chat.id); hasher.combine(chat.projectID); hasher.combine(chat.title); hasher.combine(chat.isArchived)
-            hasher.combine(chat.sidebarOrder); hasher.combine(chat.updated); hasher.combine(chat.isScheduledRecord); hasher.combine(chat.chatSearch)
+            hasher.combine(chat.sidebarOrder); hasher.combine(chat.updated); hasher.combine(chat.isScheduledRecord); hasher.combine(chat.chatSearch); hasher.combine(chat.autoArchivedAt)
         }
         return hasher.finalize()
     }
@@ -643,6 +680,13 @@ private struct ArchiveChatRow: View, Equatable {
                             .foregroundStyle(DeskPalette.accentDeep)
                             .padding(.horizontal, .ui(6)).padding(.vertical, .ui(2))
                             .background(DeskPalette.accentWash, in: Capsule())
+                    } else if let at = content.chat.autoArchivedAt {
+                        Text(L10n.text("Автоархив", "Auto-archived"))
+                            .font(.ui(.caption2).weight(.medium))
+                            .foregroundStyle(DeskPalette.attention)
+                            .padding(.horizontal, .ui(6)).padding(.vertical, .ui(2))
+                            .background(DeskPalette.attention.opacity(0.12), in: Capsule())
+                            .help(L10n.text("Автоархивирован: ", "Auto-archived: ") + L10n.date(at))
                     }
                 }
             }

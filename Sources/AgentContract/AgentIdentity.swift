@@ -118,7 +118,7 @@ public struct AgentDescriptor: Sendable {
         } else {
             let canReview = request.recipe == .planReviewV1 && request.route == .direct
                 && (context.connection.agent == .codex || context.connection.agent == .claudeCode)
-            let canSummarize = request.recipe == .archiveSummaryV1
+            let canSummarize = (request.recipe == .archiveSummaryV1 || request.recipe == .autoArchiveTriageV1)
                 && (context.connection.agent == .codex || context.connection.agent == .claudeCode)
             guard canReview || canSummarize else { return .wrongConnection }
         }

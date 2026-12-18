@@ -221,8 +221,14 @@ public struct Chat: Identifiable, Codable, Hashable, Sendable {
     /// When true, the hourly auto-archive pass skips this chat regardless of inactivity.
     public var keepActive: Bool?
     public var isProtectedFromAutoArchive: Bool { keepActive == true }
+    /// Set by auto-archive triage when an inactive chat is unfinished or waiting for the user.
+    public var autoArchiveHold: AutoArchiveHold?
+    public var isHeldFromAutoArchive: Bool { autoArchiveHold != nil }
     public var archived: Bool?
     public var isArchived: Bool { archived == true }
+    /// Non-nil when this chat was archived automatically by the hourly pass; cleared on restore or manual archive.
+    public var autoArchivedAt: Date?
+    public var isAutoArchived: Bool { isArchived && autoArchivedAt != nil }
     /// True once the agent's own history file was reduced to headlines and metadata (`ActivityRetention`), so the
     /// launch cleanup skips the file without reading it; cleared when the chat leaves the archive.
     public var historyReduced: Bool?
@@ -323,9 +329,14 @@ public struct SavedState: Codable, Sendable {
         }
         return nil
     }
-    /// Absent means on: Switchboard checks hourly and archives chats inactive for more than 1 hour.
+    /// Absent means on: Switchboard checks hourly and archives chats inactive longer than `resolvedAutoArchiveTimeout`.
     public var autoArchiveInactiveChats: Bool?
     public var isAutoArchiveEnabled: Bool { autoArchiveInactiveChats != false }
+    /// Inactivity timeout in hours (`AutoArchiveTimeout`); absent defaults to 1 hour.
+    public var autoArchiveTimeoutHours: Int?
+    public var resolvedAutoArchiveTimeout: AutoArchiveTimeout {
+        autoArchiveTimeoutHours.flatMap(AutoArchiveTimeout.init(rawValue:)) ?? .oneHour
+    }
     /// Default model of new chats for agents whose models come from their sessions (Gemini CLI), by agent ID; absent or
     /// empty keeps the agent's own default. `model` stays the setting of the first agent with listed models.
     public var agentModels: [String: String]?

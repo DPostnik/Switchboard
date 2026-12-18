@@ -613,6 +613,13 @@ struct DeskView: View {
             SidebarMenuAction(title: chat.isPinned ? L10n.text("Открепить из избранного", "Unpin from favorites") : L10n.text("Закрепить в избранном", "Pin to favorites")) { model.toggleChatPin(chat.id) },
             SidebarMenuAction(title: L10n.text("Не архивировать автоматически", "Keep from auto-archiving"),
                               state: chat.isProtectedFromAutoArchive ? .on : .off) { model.toggleChatKeepActive(chat.id) },
+        ]
+        if chat.autoArchiveHold != nil {
+            actions.append(SidebarMenuAction(title: L10n.text("Снять пометку «Не завершён»", "Clear “Unfinished” mark")) {
+                model.clearAutoArchiveHold(chat.id)
+            })
+        }
+        actions += [
             SidebarMenuAction(title: L10n.text("Переименовать…", "Rename…")) { renaming = chat; newTitle = chat.title },
             SidebarMenuAction(title: chat.isArchived ? L10n.text("Восстановить из архива", "Restore from archive") : L10n.text("Архивировать", "Archive"), enabled: model.canDeleteChat(chat.id)) {
                 Task {
@@ -820,6 +827,10 @@ struct DeskView: View {
                     Circle().fill(DeskPalette.unread).frame(width: .ui(7), height: .ui(7))
                         .help(L10n.text("Непрочитанный ответ", "Unread response"))
                         .accessibilityLabel(L10n.text("Непрочитанный ответ", "Unread response"))
+                } else if let hold = chat.autoArchiveHold {
+                    Image(systemName: "ellipsis.message.fill").font(.ui(.caption)).foregroundStyle(DeskPalette.attention)
+                        .help(L10n.text("Не завершён (защищён от автоархивации): ", "Unfinished (kept from auto-archive): ") + hold.reason)
+                        .accessibilityLabel(L10n.text("Не завершён", "Unfinished"))
                 }
                 // Read from the Observation store here: a changed count renders the list without a model publication.
                 let backgroundTaskSummary = model.activity.runningBackgroundTasksSummary(for: chat.id)

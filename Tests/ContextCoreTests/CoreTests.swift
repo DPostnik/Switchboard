@@ -108,3 +108,31 @@ import Testing
     #expect(CodexDecoding.transcriptItem(raw)?.kind == "compaction")
     #expect(CodexDecoding.transcriptItem(.object(["id": .string("unknown"), "type": .string("future")])) == nil)
 }
+
+@Test func autoArchiveTriageContractTimeoutAndHeuristic() throws {
+    var state = SavedState()
+    #expect(state.resolvedAutoArchiveTimeout == .oneHour)
+    state.autoArchiveTimeoutHours = 24
+    #expect(state.resolvedAutoArchiveTimeout == .oneDay)
+    #expect(AutoArchiveTimeout.threeDays.interval == 72 * 3600)
+    #expect(AutoArchiveTimeout.fourHours.title(language: .english) == "4h")
+    #expect(AutoArchiveTimeout.fourHours.title(language: .russian) == "4 ч")
+
+    let validated = try AutoArchiveTriage.validate(#"{"decision":"keep_open","reason":"Waiting for plan options\nfrom user"}"#)
+    #expect(validated == AutoArchiveTriage.Outcome(decision: .keepOpen, reason: "Waiting for plan options from user"))
+    let archived = try AutoArchiveTriage.validate(#"{"decision":"archive","reason":"Done"}"#)
+    #expect(archived == AutoArchiveTriage.Outcome(decision: .archive, reason: "Done"))
+    #expect(throws: Error.self) { try AutoArchiveTriage.validate(#"{"decision":"keep_open","reason":"   "}"#) }
+
+    let questionExcerpt = AutoArchiveTriage.Excerpt(title: "Plan", messages: [
+        .init(role: "user", text: "Let's design MCP"),
+        .init(role: "assistant", text: "Option 1 or Option 2?\nНапиши выбранные варианты.")
+    ])
+    #expect(AutoArchiveTriage.heuristic(questionExcerpt, language: .english).decision == .keepOpen)
+
+    let doneExcerpt = AutoArchiveTriage.Excerpt(title: "Fix", messages: [
+        .init(role: "user", text: "Fix build"),
+        .init(role: "assistant", text: "Fixed the build and pushed commit abc1234.")
+    ])
+    #expect(AutoArchiveTriage.heuristic(doneExcerpt, language: .english).decision == .archive)
+}
