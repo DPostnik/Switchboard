@@ -193,6 +193,7 @@ function waitingReason(chat: RemoteChat): string {
   const parts: string[] = []
   if (chat.approvals.length > 0) parts.push(s('waitingForApproval'))
   if ((chat.interactions ?? []).length > 0) parts.push(s('waitingForAnswer'))
+  if ((chat.handoffs ?? []).length > 0) parts.push(s('waitingForHandoff'))
   return parts.join(' · ') || s('actionRequired')
 }
 

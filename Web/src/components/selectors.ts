@@ -1,4 +1,4 @@
-import { createsChat, isQueueControlText } from '../protocol/commands'
+import { createsChat, handoffCommandProposalID, isQueueControlText } from '../protocol/commands'
 import { chatKey } from '../protocol/receipts'
 import type { RemoteCommand, RemoteDevice } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
@@ -28,6 +28,12 @@ export function latestOwnCommand(state: EngineState, device: string, chat: strin
 export function approvalCommand(state: EngineState, device: string, chat: string, approval: string): RemoteCommand | undefined {
   return state.commands.find((command) => command.device.toLowerCase() === device.toLowerCase() && command.chat === chat
     && (command.approval ?? '').toLowerCase() === approval.toLowerCase())
+}
+
+/** The latest launch or dismiss command sent for a staged handoff proposal in this chat. */
+export function handoffCommand(state: EngineState, device: string, chat: string, proposalID: string): RemoteCommand | undefined {
+  return state.commands.find((command) => command.device.toLowerCase() === device.toLowerCase() && command.chat === chat
+    && handoffCommandProposalID(command) === proposalID)
 }
 
 /** Messages queued from a browser or phone that the chat's published queue does not show yet. */

@@ -3564,6 +3564,7 @@ private struct ChatRunState: Equatable {
     static let remoteTimestampFormatter = ISO8601DateFormatter()
     func remoteSnapshot(projects: Set<String>) async -> RemoteSnapshot {
         await refreshSettingsProposalsAsync()
+        await refreshHandoffProposalsAsync()
         let selected = state.projects.filter { projects.contains($0.id.uuidString) }
         var chats: [RemoteChat] = []
         var projectApprovals: [String: [RemoteApproval]] = [:]
@@ -3571,7 +3572,9 @@ private struct ChatRunState: Equatable {
             let requests = remoteSettingsProposals.approvals(chat: chat.id, sharedProjects: projects)
             if !requests.isEmpty { projectApprovals[chat.id] = requests }
         }
-        let awaitingApproval = Set(pending.map(\.threadID)).union(projectApprovals.keys)
+        let handoffsByChat = handoffProposalsByChat
+        let defaultHandoffAgentTag = profile(defaultHandoffAgent())?.remoteAgent
+        let awaitingApproval = Set(pending.map(\.threadID)).union(projectApprovals.keys).union(handoffsByChat.keys)
         let enabled = state.chats.filter { projects.contains($0.projectID.uuidString) && !$0.isArchived }
         let phoneChats = enabled.sorted(by: {
             if awaitingApproval.contains($0.id) != awaitingApproval.contains($1.id) { return awaitingApproval.contains($0.id) }
@@ -3628,6 +3631,20 @@ private struct ChatRunState: Equatable {
             if !chat.isScheduledRecord, let project = selected.first(where: { $0.id == chat.projectID }), traits(chat.nativeSession?.connection).contains(.remoteChatSettings) {
                 remote.settings = remoteSettings(chat, project: project)
             }
+            let chatHandoffs = (handoffsByChat[chat.id] ?? []).prefix(RemoteHandoffProposal.chatLimit).map { proposal in
+                RemoteHandoffProposal(
+                    id: proposal.id,
+                    targetProjectID: proposal.targetProjectID.uuidString,
+                    targetProjectName: proposal.targetProjectName,
+                    title: proposal.title,
+                    prompt: proposal.prompt,
+                    useWorktree: proposal.wantsWorktree ? true : nil,
+                    createdAt: Self.remoteTimestampFormatter.string(from: proposal.createdAt),
+                    defaultAgent: defaultHandoffAgentTag,
+                    launching: launchingHandoffProposalIDs.contains(proposal.id) ? true : nil
+                )
+            }
+            if !chatHandoffs.isEmpty { remote.handoffs = chatHandoffs }
             publishRemoteWork(chat, into: &remote)
             chats.append(remote)
         }
@@ -4011,6 +4028,57 @@ private struct ChatRunState: Equatable {
                 guard await resolveAttention(attentionID) else { throw RemoteFailure.uncertain }
                 AppLog.lifecycle.notice("Remote client resolved attention item \(attentionID.uuidString, privacy: .public)")
                 return "submitted"
+            }
+            if command.text.hasPrefix(RemoteCommand.handoffDismissPrefix) {
+                let proposalID = try command.handoffDismissID()
+                refreshHandoffProposals()
+                guard let proposal = handoffProposals.first(where: { $0.id == proposalID }),
+                      proposal.sourceChatID == command.chat,
+                      state.chats.contains(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived }) else {
+                    throw RemoteFailure.invalidCommand
+                }
+                guard HandoffProposalInbox.remove(proposalID, directory: handoffProposalDirectory) else {
+                    return "uncertain"
+                }
+                refreshHandoffProposals()
+                AppLog.lifecycle.notice("Remote client dismissed handoff proposal \(proposalID, privacy: .public)")
+                return "submitted"
+            }
+            if command.text.hasPrefix(RemoteCommand.handoffLaunchPrefix) {
+                let payload = try command.handoffLaunchPayload()
+                refreshHandoffProposals()
+                guard let proposal = handoffProposals.first(where: { $0.id == payload.id }),
+                      proposal.sourceChatID == command.chat,
+                      state.chats.contains(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived }),
+                      !launchingHandoffProposalIDs.contains(payload.id),
+                      let targetProjectID = UUID(uuidString: payload.project),
+                      state.projects.contains(where: { $0.id == targetProjectID && !$0.isRemoved }),
+                      let agentID = agentIDs.first(where: { profile($0)?.remoteAgent == payload.agent }) else {
+                    throw RemoteFailure.invalidCommand
+                }
+                if let roleID = payload.role, !roleCatalog.interactive.contains(where: { $0.id == roleID }) {
+                    throw RemoteFailure.invalidCommand
+                }
+                let outcome = await launchHandoffProposalOutcome(
+                    payload.id,
+                    projectID: targetProjectID,
+                    agent: agentID,
+                    roleID: payload.role,
+                    title: payload.title,
+                    prompt: payload.prompt,
+                    useWorktree: payload.worktree == true,
+                    openAfterLaunch: false,
+                    markWebVisible: true
+                )
+                switch outcome {
+                case .launched:
+                    AppLog.lifecycle.notice("Remote client launched handoff proposal \(payload.id, privacy: .public)")
+                    return "submitted"
+                case .rejected:
+                    throw RemoteFailure.invalidCommand
+                case .uncertain:
+                    return "uncertain"
+                }
             }
         }
         guard let chat = state.chats.first(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived }),

@@ -70,11 +70,11 @@ export function openAttentionItems(device: RemoteDevice | undefined): Array<{ it
   return entries
 }
 
-/** Chats in the snapshot waiting for an approval or answer (including non-web chats prioritized by the Mac). */
+/** Chats in the snapshot waiting for an approval, answer, or handoff (including non-web chats prioritized by the Mac). */
 export function waitingChats(device: RemoteDevice | undefined): Array<{ chat: RemoteChat; project: RemoteProject | undefined }> {
   if (!device) return []
   return device.snapshot.chats
-    .filter((chat) => chat.approvals.length > 0 || (chat.interactions ?? []).length > 0)
+    .filter((chat) => chat.approvals.length > 0 || (chat.interactions ?? []).length > 0 || (chat.handoffs ?? []).length > 0)
     .map((chat) => ({ chat, project: findProject(device, chat.project) }))
 }
 

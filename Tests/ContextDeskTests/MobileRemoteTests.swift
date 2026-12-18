@@ -307,3 +307,62 @@ import ContextCore
     #expect(!MobileRemoteHost.allowsNewChatVoice("create:", enabledProjects: [enabled.uuidString], publishedProjects: published))
     #expect(!MobileRemoteHost.allowsNewChatVoice(enabled.uuidString, enabledProjects: [enabled.uuidString], publishedProjects: published))
 }
+
+@Test @MainActor func remoteSnapshotPublishesHandoffProposalsAndHandlesDismissAndInvalidLaunch() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let inbox = root.appendingPathComponent("handoffs", isDirectory: true)
+    try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+
+    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("store.sqlite")), pluginDirectory: root.appendingPathComponent("plugins"), summaryResources: nil)
+    model.handoffProposalDirectory = inbox
+    let project = Project(path: root.appendingPathComponent("Alpha").path)
+    let targetProject = Project(path: root.appendingPathComponent("Beta").path)
+    let chat = Chat(session: .init(connection: .appClaude, nativeID: "native"), projectID: project.id, title: "Parent", model: "claude")
+    model.state.projects = [project, targetProject]
+    model.state.chats = [chat]
+
+    let proposal = HandoffProposal(id: "handoff-remote-1", sourceChatID: chat.id, targetProjectID: targetProject.id,
+                                   targetProjectName: targetProject.name, title: "Build Web card",
+                                   prompt: "Add handoff card to Switchboard Web", useWorktree: true)
+    let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
+    let file = inbox.appendingPathComponent(proposal.id + ".json")
+    try encoder.encode(proposal).write(to: file)
+
+    let snapshot = await model.remoteSnapshot(projects: [project.id.uuidString])
+    let published = try #require(snapshot.chats.first { $0.id == chat.id })
+    let remoteHandoff = try #require(published.handoffs?.first)
+    #expect(remoteHandoff.id == proposal.id)
+    #expect(remoteHandoff.targetProjectID == targetProject.id.uuidString)
+    #expect(remoteHandoff.targetProjectName == targetProject.name)
+    #expect(remoteHandoff.title == proposal.title)
+    #expect(remoteHandoff.prompt == proposal.prompt)
+    #expect(remoteHandoff.useWorktree == true)
+
+    let owner = UUID().uuidString, device = UUID().uuidString
+    // Unknown role or unregistered target project fails closed without consuming the staged proposal file.
+    let badRole = try RemoteCommand.launchHandoff(owner: owner, device: device, project: project.id.uuidString, chat: chat.id,
+                                                  payload: RemoteHandoffLaunch(id: proposal.id, project: targetProject.id.uuidString,
+                                                                               agent: RemoteModelOption.claudeAgent, role: "unknown-role",
+                                                                               title: proposal.title, prompt: proposal.prompt))
+    await #expect(throws: RemoteFailure.self) { _ = try await model.executeRemote(badRole) }
+    #expect(FileManager.default.fileExists(atPath: file.path))
+
+    let badTarget = try RemoteCommand.launchHandoff(owner: owner, device: device, project: project.id.uuidString, chat: chat.id,
+                                                    payload: RemoteHandoffLaunch(id: proposal.id, project: UUID().uuidString,
+                                                                                 agent: RemoteModelOption.claudeAgent,
+                                                                                 title: proposal.title, prompt: proposal.prompt))
+    await #expect(throws: RemoteFailure.self) { _ = try await model.executeRemote(badTarget) }
+    #expect(FileManager.default.fileExists(atPath: file.path))
+
+    // Dismiss removes the staged file and clears the snapshot.
+    let dismiss = RemoteCommand.dismissHandoff(owner: owner, device: device, project: project.id.uuidString, chat: chat.id, proposalID: proposal.id)
+    let result = try await model.executeRemote(dismiss)
+    #expect(result == "submitted")
+    #expect(!FileManager.default.fileExists(atPath: file.path))
+    let after = await model.remoteSnapshot(projects: [project.id.uuidString])
+    #expect(after.chats.first { $0.id == chat.id }?.handoffs == nil)
+
+    // Repeating dismiss after consumption is rejected.
+    await #expect(throws: RemoteFailure.self) { _ = try await model.executeRemote(dismiss) }
+}

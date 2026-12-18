@@ -8,9 +8,10 @@ import { describeError } from '../sync/errors'
 import type { EngineState } from '../sync/engine'
 import type { EngineLike } from './engineLike'
 import { commandStatusText, statusTone } from './format'
+import { HandoffCard } from './HandoffCard'
 import { Icon } from './Icon'
 import { shouldSubmitOnEnter } from './keys'
-import { approvalCommand, unlistedQueueCommands } from './selectors'
+import { approvalCommand, handoffCommand, unlistedQueueCommands } from './selectors'
 
 /** Everything under a chat's transcript, in the composer's column: delivery notice, the request waiting for an answer
  *  (approval, then question), the desktop queue, then the composer. The working row sits at the end of the transcript. */
@@ -21,6 +22,8 @@ export function Dock({ engine, state, device, chat, children }: { engine: Engine
   const approval = chat.approvals.find((value) => (pending(value.id)?.status ?? 'rejected') === 'rejected') ?? chat.approvals[0]
   const interactions = chat.interactions ?? []
   const interaction = interactions.find((value) => (pending(value.id)?.status ?? 'rejected') === 'rejected') ?? interactions[0]
+  const handoffs = chat.handoffs ?? []
+  const handoff = handoffs.find((value) => (handoffCommand(state, device.id, chat.id, value.id)?.status ?? 'rejected') === 'rejected') ?? handoffs[0]
   return (
     <div className="dock">
       <DeliveryNotice engine={engine} state={state} keyValue={key} />
@@ -30,6 +33,9 @@ export function Dock({ engine, state, device, chat, children }: { engine: Engine
       ) : interaction ? (
         <QuestionCard key={interaction.id} engine={engine} state={state} device={device} chat={chat} interaction={interaction}
           position={interactions.indexOf(interaction) + 1} total={interactions.length} />
+      ) : handoff ? (
+        <HandoffCard key={handoff.id} engine={engine} state={state} device={device} chat={chat} proposal={handoff}
+          position={handoffs.indexOf(handoff) + 1} total={handoffs.length} />
       ) : null}
       <QueueList engine={engine} state={state} device={device} chat={chat} />
       {children}

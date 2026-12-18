@@ -274,6 +274,8 @@ public struct RemoteChat: Codable, Identifiable, Sendable, Equatable {
     public var progress: RemoteTurnProgress?
     /// Persistent `/cross-review` stage tracker; stays present across stops and restarts until dismissed.
     public var crossReview: RemoteCrossReview?
+    /// Pending handoff confirmation cards staged by `prepare_handoff`; nil on older hosts or when empty.
+    public var handoffs: [RemoteHandoffProposal]?
     public static let activityLimit = 160
     public init(id: String, project: String, title: String, running: Bool, messages: [RemoteMessage], approvals: [RemoteApproval], turn: String? = nil) { self.id = id; self.project = project; self.title = title; self.running = running; self.messages = messages; self.approvals = approvals; self.turn = turn; supportsPhotos = true }
     public static var readOnlyNotice: String {
@@ -703,6 +705,76 @@ public struct RemoteQuestionOption: Codable, Sendable, Equatable {
     public var preview: String?
     public init(label: String, description: String? = nil, preview: String? = nil) { self.label = label; self.description = description; self.preview = preview }
 }
+/// One pending handoff confirmation card staged by `prepare_handoff` on the Mac.
+/// Self-contained in `MobileRemote.swift` so the frozen iOS target compiles without `HandoffProposals.swift`.
+public struct RemoteHandoffProposal: Codable, Identifiable, Sendable, Equatable {
+    public static let chatLimit = 10
+    public static let maximumIDLength = 80
+    public static let maximumTitleLength = 160
+    public static let maximumPromptBytes = 65_536
+    public var id: String
+    public var targetProjectID: String
+    public var targetProjectName: String
+    public var title: String
+    public var prompt: String
+    public var useWorktree: Bool?
+    /// ISO 8601 timestamp.
+    public var createdAt: String
+    /// Default agent tag (`codex`, `claude`, `antigravity`) matching desktop `defaultHandoffAgent()`.
+    public var defaultAgent: String?
+    /// True while the Mac is currently launching this handoff.
+    public var launching: Bool?
+    public init(id: String, targetProjectID: String, targetProjectName: String, title: String, prompt: String,
+                useWorktree: Bool? = nil, createdAt: String, defaultAgent: String? = nil, launching: Bool? = nil) {
+        self.id = id
+        self.targetProjectID = targetProjectID
+        self.targetProjectName = targetProjectName
+        self.title = title
+        self.prompt = prompt
+        self.useWorktree = useWorktree
+        self.createdAt = createdAt
+        self.defaultAgent = defaultAgent
+        self.launching = launching
+    }
+    public static func isValidID(_ id: String) -> Bool {
+        !id.isEmpty && id.count <= maximumIDLength && !id.hasPrefix(".") && !id.contains("/") && !id.contains("\\") && !id.contains("..")
+            && id.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_" }
+    }
+}
+/// User-confirmed launch parameters sent by the Web client in a `handoff-launch:` command.
+public struct RemoteHandoffLaunch: Codable, Sendable, Equatable {
+    public var id: String
+    public var project: String
+    public var agent: String
+    /// nil inherits the target project's default role.
+    public var role: String?
+    public var title: String
+    public var prompt: String
+    public var worktree: Bool?
+    public init(id: String, project: String, agent: String, role: String? = nil, title: String, prompt: String, worktree: Bool? = nil) {
+        self.id = id
+        self.project = project
+        self.agent = agent
+        self.role = role
+        self.title = title
+        self.prompt = prompt
+        self.worktree = worktree
+    }
+    public func validate() throws {
+        guard RemoteHandoffProposal.isValidID(id),
+              UUID(uuidString: project) != nil,
+              !agent.isEmpty, agent.utf8.count <= 64 else { throw RemoteFailure.invalidCommand }
+        if let role {
+            guard !role.isEmpty, role.utf8.count <= 200 else { throw RemoteFailure.invalidCommand }
+        }
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTitle.isEmpty, trimmedTitle.count <= RemoteHandoffProposal.maximumTitleLength,
+              !trimmedPrompt.isEmpty, trimmedPrompt.utf8.count <= RemoteHandoffProposal.maximumPromptBytes else {
+            throw RemoteFailure.invalidCommand
+        }
+    }
+}
 /// One message waiting in a chat's desktop queue.
 public struct RemoteQueuedMessage: Codable, Identifiable, Sendable, Equatable {
     public static let chatLimit = 10
@@ -921,12 +993,17 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
     public static let progressRefreshPrefix = "progress-refresh:"
     /// Prefix of a `queue` command's `text` that dismisses a non-running cross-review tracker (`cross-review-dismiss:<reviewID>`).
     public static let crossReviewDismissPrefix = "cross-review-dismiss:"
+    /// Prefix of a `queue` command's `text` that dismisses a staged handoff card (`handoff-dismiss:<proposalID>`).
+    public static let handoffDismissPrefix = "handoff-dismiss:"
+    /// Prefix of a `queue` command's `text` that launches a staged handoff card (`handoff-launch:<json>`).
+    public static let handoffLaunchPrefix = "handoff-launch:"
     /// True when a `queue` or `interrupt` command's `text` is a control directive rather than a new queued message.
     public static func isQueueControlText(_ text: String) -> Bool {
         text.hasPrefix(queuePromotePrefix) || text.hasPrefix(queueEditPrefix) || text.hasPrefix(queueRemovePrefix)
             || text.hasPrefix(chatKeepActivePrefix) || text.hasPrefix(chatPinPrefix)
             || text.hasPrefix(attentionResolvePrefix) || text.hasPrefix(progressRefreshPrefix)
             || text.hasPrefix(crossReviewDismissPrefix)
+            || text.hasPrefix(handoffDismissPrefix) || text.hasPrefix(handoffLaunchPrefix)
     }
     public static let kinds = Set(["send", "stop", "allow", "deny", "create", "configure", "file", "restart"]).union(interactionKinds).union(webKinds)
     /// `restart` belongs to no chat: its chat column holds this prefix and the command ID, and its project is any project the
@@ -1023,6 +1100,33 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
         let id = attentionID.lowercased()
         return Self(owner: owner, device: device, project: project, chat: attentionChatPrefix + id, kind: "queue", text: attentionResolvePrefix + id)
     }
+    /// Dismisses a staged handoff confirmation card (`HandoffProposal`) on the Mac.
+    public static func dismissHandoff(owner: String, device: String, project: String, chat: String, proposalID: String) -> Self {
+        Self(owner: owner, device: device, project: project, chat: chat, kind: "queue", text: handoffDismissPrefix + proposalID)
+    }
+    /// Launches a staged handoff confirmation card (`HandoffProposal`) on the Mac with user-confirmed parameters.
+    public static func launchHandoff(owner: String, device: String, project: String, chat: String, payload: RemoteHandoffLaunch) throws -> Self {
+        try payload.validate()
+        let data = try JSONEncoder().encode(payload)
+        guard let encoded = String(data: data, encoding: .utf8) else { throw RemoteFailure.invalidCommand }
+        return Self(owner: owner, device: device, project: project, chat: chat, kind: "queue", text: handoffLaunchPrefix + encoded)
+    }
+    public func handoffDismissID() throws -> String {
+        guard kind == "queue", text.hasPrefix(Self.handoffDismissPrefix) else { throw RemoteFailure.invalidCommand }
+        let proposalID = String(text.dropFirst(Self.handoffDismissPrefix.count))
+        guard RemoteHandoffProposal.isValidID(proposalID) else { throw RemoteFailure.invalidCommand }
+        return proposalID
+    }
+    public func handoffLaunchPayload() throws -> RemoteHandoffLaunch {
+        guard kind == "queue", text.hasPrefix(Self.handoffLaunchPrefix) else { throw RemoteFailure.invalidCommand }
+        let raw = String(text.dropFirst(Self.handoffLaunchPrefix.count))
+        guard let data = raw.data(using: .utf8),
+              let payload = try? JSONDecoder().decode(RemoteHandoffLaunch.self, from: data) else {
+            throw RemoteFailure.invalidCommand
+        }
+        try payload.validate()
+        return payload
+    }
     /// The cloud schema must have the interactions migration before this command can be queued.
     public var needsInteractionSchema: Bool {
         Self.interactionKinds.contains(kind) || settings.map { $0.options.needsInteractionSchema || $0.expected?.needsInteractionSchema == true } == true
@@ -1070,6 +1174,18 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
             guard let id = UUID(uuidString: rawID),
                   chat == Self.attentionChatPrefix + id.uuidString.lowercased(),
                   turn == nil, (photos ?? []).isEmpty, (attachment_ids ?? []).isEmpty, settings == nil else {
+                throw RemoteFailure.invalidCommand
+            }
+        }
+        if kind == "queue", text.hasPrefix(Self.handoffDismissPrefix) {
+            _ = try handoffDismissID()
+            guard turn == nil, (photos ?? []).isEmpty, (attachment_ids ?? []).isEmpty, settings == nil else {
+                throw RemoteFailure.invalidCommand
+            }
+        }
+        if kind == "queue", text.hasPrefix(Self.handoffLaunchPrefix) {
+            _ = try handoffLaunchPayload()
+            guard turn == nil, (photos ?? []).isEmpty, (attachment_ids ?? []).isEmpty, settings == nil else {
                 throw RemoteFailure.invalidCommand
             }
         }

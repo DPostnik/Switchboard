@@ -322,6 +322,7 @@ import UniformTypeIdentifiers
             let shared = Set(model.state.chats.filter { !$0.isArchived && projects.contains($0.projectID.uuidString) }.map(\.id))
             return model.pending.filter { shared.contains($0.threadID) }.count
                 + model.settingsProposals.filter { $0.requestingChat(in: model.state.chats).map { shared.contains($0.id) } == true }.count
+                + model.handoffProposals.filter { shared.contains($0.sourceChatID) }.count
         }
         push.detail = pushDetail; push.onlyAway = pushOnlyAway
         pushSetup = Task { guard !Task.isCancelled else { return }; await push.enable(api: api, mac: device, keyID: pushKeyID, teamID: pushTeamID) }

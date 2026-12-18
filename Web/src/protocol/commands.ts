@@ -1,6 +1,6 @@
 // Command construction and validation, mirroring RemoteCommand in MobileRemote.swift.
 // A command ID is generated once; the row is immutable once stored.
-import type { RemoteChatOptions, RemoteChatSettings, RemoteCommand, RemoteInteraction } from './types'
+import type { RemoteChatOptions, RemoteChatSettings, RemoteCommand, RemoteHandoffLaunch, RemoteInteraction } from './types'
 
 export const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -27,6 +27,10 @@ export const limits = {
   answerKeyBytes: 8000,
   answersTotalBytes: 24_000,
   searchCharacters: 2000,
+  handoffIDLength: 80,
+  handoffTitleLength: 160,
+  handoffPromptBytes: 65_536,
+  handoffAgentBytes: 64,
 } as const
 
 /** Kinds that bring a message to the agent; the cloud queue runs them one at a time per chat. */
@@ -87,6 +91,14 @@ export const attentionResolvePrefix = 'attention-resolve:'
 export const attentionChatPrefix = 'attention:'
 export const progressRefreshPrefix = 'progress-refresh:'
 export const crossReviewDismissPrefix = 'cross-review-dismiss:'
+export const handoffDismissPrefix = 'handoff-dismiss:'
+export const handoffLaunchPrefix = 'handoff-launch:'
+
+const handoffIDPattern = /^[A-Za-z0-9_-]{1,80}$/
+
+export function isValidHandoffID(value: string | null | undefined): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= limits.handoffIDLength && handoffIDPattern.test(value)
+}
 
 export function isChatStateControlText(text: string | null | undefined): boolean {
   return typeof text === 'string' && (text.startsWith(chatKeepActivePrefix) || text.startsWith(chatPinPrefix))
@@ -104,10 +116,39 @@ export function isCrossReviewDismissControlText(text: string | null | undefined)
   return typeof text === 'string' && text.startsWith(crossReviewDismissPrefix)
 }
 
+export function isHandoffDismissText(text: string | null | undefined): boolean {
+  return typeof text === 'string' && text.startsWith(handoffDismissPrefix)
+}
+
+export function isHandoffLaunchText(text: string | null | undefined): boolean {
+  return typeof text === 'string' && text.startsWith(handoffLaunchPrefix)
+}
+
+export function isHandoffControlText(text: string | null | undefined): boolean {
+  return isHandoffDismissText(text) || isHandoffLaunchText(text)
+}
+
+export function handoffCommandProposalID(command: Pick<RemoteCommand, 'kind' | 'text'>): string | null {
+  if (command.kind !== 'queue') return null
+  if (isHandoffDismissText(command.text)) {
+    const id = command.text.slice(handoffDismissPrefix.length)
+    return isValidHandoffID(id) ? id : null
+  }
+  if (isHandoffLaunchText(command.text)) {
+    try {
+      const parsed = JSON.parse(command.text.slice(handoffLaunchPrefix.length)) as Partial<RemoteHandoffLaunch>
+      return isValidHandoffID(parsed?.id) ? parsed.id : null
+    } catch {
+      return null
+    }
+  }
+  return null
+}
+
 export function isQueueControlText(text: string): boolean {
   return text.startsWith(queuePromotePrefix) || text.startsWith(queueEditPrefix) || text.startsWith(queueRemovePrefix)
     || isChatStateControlText(text) || isAttentionControlText(text) || isProgressRefreshControlText(text)
-    || isCrossReviewDismissControlText(text)
+    || isCrossReviewDismissControlText(text) || isHandoffControlText(text)
 }
 
 export const commands = {
@@ -166,6 +207,23 @@ export const commands = {
   /** Dismisses a non-running cross-review tracker on the Mac and clears its saved artifacts. */
   dismissCrossReview(base: Base, chat: string, reviewID: string): RemoteCommand {
     return make(base, chat, 'queue', { text: crossReviewDismissPrefix + reviewID })
+  },
+  /** Dismisses a staged handoff confirmation card (`HandoffProposal`) on the Mac. */
+  dismissHandoff(base: Base, chat: string, proposalID: string): RemoteCommand {
+    return make(base, chat, 'queue', { text: handoffDismissPrefix + proposalID })
+  },
+  /** Launches a staged handoff confirmation card (`HandoffProposal`) on the Mac. */
+  launchHandoff(base: Base, chat: string, payload: RemoteHandoffLaunch): RemoteCommand {
+    const clean: RemoteHandoffLaunch = {
+      id: payload.id,
+      project: payload.project,
+      agent: payload.agent,
+      title: payload.title,
+      prompt: payload.prompt,
+    }
+    if (payload.role) clean.role = payload.role
+    if (payload.worktree) clean.worktree = true
+    return make(base, chat, 'queue', { text: handoffLaunchPrefix + JSON.stringify(clean) })
   },
   /** Answers a question or form with the exact request handle it was published with. */
   answer(base: Base, chat: string, interaction: string, answers: Record<string, string>): RemoteCommand {
@@ -287,6 +345,33 @@ export function validateCommand(command: RemoteCommand): void {
     if (!reviewID.trim() || utf8Length(reviewID) > limits.turnBytes || reviewID.includes('\n') || reviewID.includes('\0')
       || turn != null || photos.length > 0 || (command.attachment_ids?.length ?? 0) > 0 || settings != null) {
       fail('crossReview')
+    }
+  }
+  if (kind === 'queue' && text.startsWith(handoffDismissPrefix)) {
+    const proposalID = text.slice(handoffDismissPrefix.length)
+    if (!isValidHandoffID(proposalID) || turn != null || photos.length > 0 || (command.attachment_ids?.length ?? 0) > 0 || settings != null) {
+      fail('handoff dismiss')
+    }
+  }
+  if (kind === 'queue' && text.startsWith(handoffLaunchPrefix)) {
+    if (turn != null || photos.length > 0 || (command.attachment_ids?.length ?? 0) > 0 || settings != null) {
+      fail('handoff launch')
+    }
+    let parsed: Partial<RemoteHandoffLaunch>
+    try {
+      parsed = JSON.parse(text.slice(handoffLaunchPrefix.length)) as Partial<RemoteHandoffLaunch>
+    } catch {
+      fail('handoff launch json')
+    }
+    if (!parsed || typeof parsed !== 'object'
+      || !isValidHandoffID(parsed.id)
+      || !isUUID(parsed.project)
+      || typeof parsed.agent !== 'string' || !parsed.agent || utf8Length(parsed.agent) > limits.handoffAgentBytes
+      || (parsed.role != null && (typeof parsed.role !== 'string' || !parsed.role || utf8Length(parsed.role) > limits.roleBytes))
+      || typeof parsed.title !== 'string' || parsed.title.trim() === '' || [...parsed.title.trim()].length > limits.handoffTitleLength
+      || typeof parsed.prompt !== 'string' || parsed.prompt.trim() === '' || utf8Length(parsed.prompt.trim()) > limits.handoffPromptBytes
+      || (parsed.worktree != null && typeof parsed.worktree !== 'boolean')) {
+      fail('handoff launch payload')
     }
   }
   if (kind === 'file') {

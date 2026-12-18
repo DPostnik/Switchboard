@@ -247,3 +247,41 @@ private func fixtureAPI(_ fixture: RemoteAuthFixture, host: String) throws -> Re
     var broken = queue; broken.text = " "
     await #expect(throws: RemoteFailure.self) { try await api.preflight(broken) }
 }
+
+@Test func remoteHandoffCommandsValidateAndRejectInvalidPayloads() throws {
+    let owner = UUID().uuidString, device = UUID().uuidString, project = UUID().uuidString, target = UUID().uuidString
+    let dismiss = RemoteCommand.dismissHandoff(owner: owner, device: device, project: project, chat: "chat-1", proposalID: "handoff_1-abc")
+    #expect(dismiss.kind == "queue")
+    #expect(RemoteCommand.isQueueControlText(dismiss.text))
+    try dismiss.validate()
+    #expect(try dismiss.handoffDismissID() == "handoff_1-abc")
+
+    var badDismiss = dismiss; badDismiss.text = RemoteCommand.handoffDismissPrefix + "../escape"
+    #expect(throws: RemoteFailure.self) { try badDismiss.validate() }
+    var dismissWithTurn = dismiss; dismissWithTurn.turn = "turn-1"
+    #expect(throws: RemoteFailure.self) { try dismissWithTurn.validate() }
+
+    let payload = RemoteHandoffLaunch(id: "handoff_1-abc", project: target, agent: RemoteModelOption.claudeAgent,
+                                      role: "developer", title: "Follow up", prompt: "Implement feature", worktree: true)
+    let launch = try RemoteCommand.launchHandoff(owner: owner, device: device, project: project, chat: "chat-1", payload: payload)
+    #expect(launch.kind == "queue")
+    #expect(RemoteCommand.isQueueControlText(launch.text))
+    try launch.validate()
+    #expect(try launch.handoffLaunchPayload() == payload)
+
+    var badJSON = launch; badJSON.text = RemoteCommand.handoffLaunchPrefix + "{not-json"
+    #expect(throws: RemoteFailure.self) { try badJSON.validate() }
+    #expect(throws: RemoteFailure.self) {
+        try RemoteCommand.launchHandoff(owner: owner, device: device, project: project, chat: "chat-1",
+                                        payload: RemoteHandoffLaunch(id: "handoff-1", project: "not-a-uuid", agent: "codex", title: "T", prompt: "P"))
+    }
+    #expect(throws: RemoteFailure.self) {
+        try RemoteCommand.launchHandoff(owner: owner, device: device, project: project, chat: "chat-1",
+                                        payload: RemoteHandoffLaunch(id: "handoff-1", project: target, agent: "codex", title: "   ", prompt: "P"))
+    }
+    #expect(throws: RemoteFailure.self) {
+        try RemoteCommand.launchHandoff(owner: owner, device: device, project: project, chat: "chat-1",
+                                        payload: RemoteHandoffLaunch(id: "handoff-1", project: target, agent: "codex",
+                                                                     title: "T", prompt: String(repeating: "a", count: RemoteHandoffProposal.maximumPromptBytes + 1)))
+    }
+}

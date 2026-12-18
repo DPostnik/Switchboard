@@ -162,7 +162,7 @@ function OpenChat({ engine, state, device, chat, onOpen }: { engine: EngineLike;
   useLayoutEffect(() => {
     const element = scroller.current
     if (element && atBottom.current) element.scrollTop = element.scrollHeight
-  }, [lastText, chat.running, chat.approvals.length, chat.interactions?.length, chat.progress?.updatedAt, chat.progress?.current, chat.progress?.steps?.length])
+  }, [lastText, chat.running, chat.approvals.length, chat.interactions?.length, chat.handoffs?.length, chat.progress?.updatedAt, chat.progress?.current, chat.progress?.steps?.length])
   const jump = () => {
     const element = scroller.current
     if (element) element.scrollTo({ top: element.scrollHeight, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })

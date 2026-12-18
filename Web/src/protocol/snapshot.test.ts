@@ -113,13 +113,20 @@ describe('snapshot delta merge', () => {
             project: 'p2',
             interactions: [{ id: 'q1', kind: 'questions', questions: [], canAnswer: true, canDecline: false }],
           }),
+          chat('desk-handoff', {
+            project: 'p1',
+            handoffs: [{
+              id: 'h1', targetProjectID: 'p2', targetProjectName: 'Beta',
+              title: 'Follow up', prompt: 'Do the thing', createdAt: '2026-12-16T12:00:00Z',
+            }],
+          }),
         ],
       },
     }
     expect(webChats(value).map((c) => c.id)).toEqual(['web-idle', 'web-question'])
     expect(openAttentionItems(value).map((entry) => entry.item.id)).toEqual(['att-newer', 'att-older'])
-    expect(waitingChats(value).map((entry) => entry.chat.id)).toEqual(['desk-approval', 'web-question'])
-    expect(needsYouCount(value)).toBe(4)
+    expect(waitingChats(value).map((entry) => entry.chat.id)).toEqual(['desk-approval', 'web-question', 'desk-handoff'])
+    expect(needsYouCount(value)).toBe(5)
   })
 })
 

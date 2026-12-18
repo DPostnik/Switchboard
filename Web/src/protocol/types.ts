@@ -209,6 +209,28 @@ export interface RemoteCrossReview {
   rounds: RemoteCrossReviewRound[]
 }
 
+export interface RemoteHandoffProposal {
+  id: string
+  targetProjectID: string
+  targetProjectName: string
+  title: string
+  prompt: string
+  useWorktree?: boolean | null
+  createdAt: string
+  defaultAgent?: string | null
+  launching?: boolean | null
+}
+
+export interface RemoteHandoffLaunch {
+  id: string
+  project: string
+  agent: string
+  role?: string | null
+  title: string
+  prompt: string
+  worktree?: boolean | null
+}
+
 export interface RemoteChat {
   audioJobs?: { id: string; stage: string; path?: string }[]
   id: string
@@ -238,6 +260,7 @@ export interface RemoteChat {
   keepActive?: boolean | null
   progress?: RemoteTurnProgress | null
   crossReview?: RemoteCrossReview | null
+  handoffs?: RemoteHandoffProposal[] | null
 }
 
 export interface RemoteSnapshot {

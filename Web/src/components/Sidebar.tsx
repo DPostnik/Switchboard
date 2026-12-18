@@ -524,5 +524,5 @@ function ChatContextMenu({ engine, device, chat, point, onClose }: {
 }
 
 function needsYou(chat: RemoteChat): boolean {
-  return chat.approvals.length > 0 || (chat.interactions ?? []).length > 0
+  return chat.approvals.length > 0 || (chat.interactions ?? []).length > 0 || (chat.handoffs ?? []).length > 0
 }

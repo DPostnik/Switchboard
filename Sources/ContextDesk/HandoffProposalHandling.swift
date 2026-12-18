@@ -86,24 +86,42 @@ import ContextCore
         refreshHandoffProposals()
     }
 
+    enum HandoffLaunchOutcome {
+        case launched(Chat)
+        case rejected
+        case uncertain
+    }
+
     /// Creates and starts a new chat for a staged handoff card after the user explicitly clicks Launch.
     /// Removes the proposal file only once the new chat is created and persisted so a pre-launch error keeps the card
     /// intact while a post-creation crash can never launch the same handoff twice.
     @discardableResult
     func launchHandoffProposal(_ id: String, projectID: UUID, agent: AgentConnectionID, roleID: String? = nil,
                                title: String, prompt: String, useWorktree: Bool, openAfterLaunch: Bool) async -> Chat? {
-        guard !launchingHandoffProposalIDs.contains(id), !shuttingDown else { return nil }
+        if case .launched(let chat) = await launchHandoffProposalOutcome(
+            id, projectID: projectID, agent: agent, roleID: roleID,
+            title: title, prompt: prompt, useWorktree: useWorktree, openAfterLaunch: openAfterLaunch, markWebVisible: false
+        ) {
+            return chat
+        }
+        return nil
+    }
+
+    func launchHandoffProposalOutcome(_ id: String, projectID: UUID, agent: AgentConnectionID, roleID: String? = nil,
+                                      title: String, prompt: String, useWorktree: Bool, openAfterLaunch: Bool,
+                                      markWebVisible: Bool) async -> HandoffLaunchOutcome {
+        guard !launchingHandoffProposalIDs.contains(id), !shuttingDown else { return .rejected }
         refreshHandoffProposals()
-        guard let proposal = handoffProposals.first(where: { $0.id == id }) else { return nil }
+        guard let proposal = handoffProposals.first(where: { $0.id == id }) else { return .rejected }
         guard let targetProject = state.projects.first(where: { $0.id == projectID && !$0.isRemoved }) else {
             self.error = L10n.text("Целевой проект не найден.", "Target project not found.")
-            return nil
+            return .rejected
         }
         let trimmedTitle = String(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(HandoffProposal.maximumTitleLength))
         let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedTitle.isEmpty, !trimmedPrompt.isEmpty, trimmedPrompt.utf8.count <= HandoffProposal.maximumPromptBytes else {
             self.error = L10n.text("Укажи заголовок и текст хендоффа (до 64 КиБ).", "Enter a title and handoff prompt (up to 64 KiB).")
-            return nil
+            return .rejected
         }
 
         launchingHandoffProposalIDs.insert(id)
@@ -112,11 +130,11 @@ import ContextCore
         if !agentState(agent).connected, !traits(agent).contains(.connectsAtLaunch) {
             await connect(agent)
         }
-        guard !shuttingDown else { return nil }
+        guard !shuttingDown else { return .rejected }
         guard let client = self.client(agent), agentState(agent).connected && agentState(agent).authenticated else {
             self.error = L10n.text("Агент \(agentName(agent)) не подключён или не выполнен вход.",
                                    "\(agentName(agent)) is not connected or not signed in.")
-            return nil
+            return .rejected
         }
         let preferredRoute = newChatRoute(agent)
         let route: RequestRoute = (routeCompatibilityIssue(preferredRoute, agent: agent.agent) == nil && routeIsAvailable(preferredRoute))
@@ -130,7 +148,7 @@ import ContextCore
         if let support = agentState(agent).descriptor?.permissions, !support.unmet(permissions).isEmpty {
             self.error = L10n.text("Выбранная роль не поддерживается агентом \(agentName(agent)).",
                                    "The selected role is not supported by \(agentName(agent)).")
-            return nil
+            return .rejected
         }
 
         var worktree: ChatWorktree?
@@ -146,7 +164,7 @@ import ContextCore
                 worktree = created
             case .failure(let failure):
                 self.error = L10n.text("Не удалось создать worktree: ", "Could not create the worktree: ") + failure.message
-                return nil
+                return .rejected
             }
         }
         let workingDirectory = worktree?.workingDirectory ?? targetProject.path
@@ -177,6 +195,7 @@ import ContextCore
             chat.accessMode = explicitRole?.legacyAccessMode
             chat.inheritsProjectAccess = explicitRole == nil
             chat.handoffParentChatID = proposal.sourceChatID
+            if markWebVisible { chat.webSince = Date() }
             if let projectIndex = state.projects.firstIndex(where: { $0.id == targetProject.id }),
                state.projects[projectIndex].isHidden {
                 state.projects[projectIndex].hidden = nil
@@ -198,12 +217,17 @@ import ContextCore
             if openAfterLaunch {
                 await openChat(chat)
             }
+            let localID = (markWebVisible ? "local-user:remote:handoff:" : "local-user:handoff:") + id
             await deliver(text: fullPrompt, project: targetProject, threadID: chat.id,
-                          localID: "local-user:handoff:" + id, selectedModel: model, selectedEffort: effort)
-            return chat
+                          localID: localID, selectedModel: model, selectedEffort: effort)
+            if markWebVisible {
+                let submitted = remoteDeliveryResults.removeValue(forKey: localID) == true
+                return submitted ? .launched(chat) : .uncertain
+            }
+            return .launched(chat)
         } catch {
             self.error = error.localizedDescription
-            return nil
+            return .uncertain
         }
     }
 }

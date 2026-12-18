@@ -205,6 +205,8 @@ export const strings = {
   statusAnswered: ['Ответ передан агенту', 'Answer sent to the agent'],
   statusConfigured: ['Настройки чата обновлены', 'Chat settings updated'],
   statusAttentionResolved: ['Отмечено решённым', 'Marked as resolved'],
+  statusHandoffLaunched: ['Чат хендоффа запущен', 'Handoff chat launched'],
+  statusHandoffDismissed: ['Хендофф отклонён', 'Handoff dismissed'],
   statusRestored: ['Чат открыт в браузере', 'Chat opened in the browser'],
   statusCreated: ['Чат запущен', 'Chat started'],
 
@@ -277,6 +279,21 @@ export const strings = {
   openReport: ['Открыть отчёт', 'Open report'],
   waitingForApproval: ['Ждёт подтверждения', 'Waiting for approval'],
   waitingForAnswer: ['Ждёт ответа', 'Waiting for answer'],
+  waitingForHandoff: ['Ждёт запуска хендоффа', 'Waiting for handoff'],
+
+  // Handoff confirmation card
+  handoffCardTitle: ['Хендофф в новый чат', 'Handoff to a new chat'],
+  handoffTitlePlaceholder: ['Заголовок нового чата', 'New chat title'],
+  handoffPromptPlaceholder: ['Инструкция для нового чата', 'Instructions for the new chat'],
+  handoffWorktree: ['Отдельная ветка (worktree)', 'Separate branch (worktree)'],
+  handoffParentLinkHint: ['Ссылка на этот чат добавится автоматически', 'Parent chat link added automatically'],
+  handoffProjectDefault: ['По умолчанию проекта', 'Project default'],
+  handoffDismiss: ['Отклонить', 'Dismiss'],
+  handoffLaunch: ['Запустить', 'Launch'],
+  handoffLaunchChat: ['Запустить чат', 'Launch chat'],
+  handoffLaunching: ['Запускаю чат…', 'Launching chat…'],
+  handoffPromptTooLong: ['Промпт хендоффа превышает 64 КиБ. Сократи его.', 'Handoff prompt exceeds 64 KiB. Shorten it.'],
+  handoffProjectNotShared: ['Проект не открыт в браузере — чат запустится на Mac.', 'Project is not shared to the browser — the chat will launch on the Mac.'],
 
   // Live turn progress
   progressTitle: ['Ход работы', 'Turn progress'],
