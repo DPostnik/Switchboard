@@ -208,6 +208,120 @@ import ContextCore
     #expect(checked >= 3)
 }
 
+@Test @MainActor func calloutCardHasBalancedPaddingAndHierarchicalIcons() throws {
+    let view = TranscriptScrollView()
+    view.frame = NSRect(x: 0, y: 0, width: 700, height: 600)
+    let text = """
+    Вводный абзац.
+
+    > [!NOTE]
+    > Текст заметки для проверки геометрии карточки.
+    """
+    view.update(items: [TranscriptItem(id: "c1", kind: "assistant", text: text)],
+                conversationID: "callout-pad", followOutput: false)
+    view.layoutSubtreeIfNeeded()
+    let manager = try #require(view.transcript.layoutManager as? BubbleLayoutManager)
+    let container = try #require(view.transcript.textContainer)
+    let storage = try #require(view.transcript.textStorage)
+    manager.ensureLayout(for: container)
+
+    var cardRangeFound: NSRange?
+    storage.enumerateAttribute(.calloutCard, in: NSRange(location: 0, length: storage.length)) { value, range, stop in
+        guard value != nil else { return }
+        cardRangeFound = manager.cardRange(.calloutCard, at: range.location, in: storage)
+        stop.pointee = true
+    }
+    let full = try #require(cardRangeFound)
+    let cardExtent = manager.lineExtent(forGlyphRange: manager.glyphRange(forCharacterRange: full, actualCharacterRange: nil))
+    let cardTop = cardExtent.top - 2
+    let cardBottom = cardExtent.bottom + 12
+
+    let ns = storage.string as NSString
+    let headerRange = ns.range(of: "Текст заметки")
+    let titleRange = ns.range(of: L10n.text("Заметка", "Note"))
+    #expect(titleRange.location != NSNotFound)
+    #expect(headerRange.location != NSNotFound)
+    let titleRect = manager.lineFragmentUsedRect(forGlyphAt: manager.glyphIndexForCharacter(at: titleRange.location), effectiveRange: nil)
+    let bodyRect = manager.lineFragmentUsedRect(forGlyphAt: manager.glyphIndexForCharacter(at: headerRange.location), effectiveRange: nil)
+
+    // Symmetric 12pt inner vertical padding (10pt top spacer + 2pt card top overhang == 12pt bottom overhang) and 6pt header->body gap.
+    #expect(abs((titleRect.minY - cardTop) - (cardBottom - bodyRect.maxY)) < 1.0)
+    #expect((titleRect.minY - cardTop) >= 11.5)
+    #expect((bodyRect.minY - titleRect.maxY) >= 5.5)
+
+    // When a callout is the last block, the message footer sits cleanly below the card's bottom edge.
+    var footerRangeFound: NSRange?
+    storage.enumerateAttribute(.messageCopy, in: NSRange(location: 0, length: storage.length)) { value, range, stop in
+        guard value != nil else { return }
+        footerRangeFound = range
+        stop.pointee = true
+    }
+    let footerRange = try #require(footerRangeFound)
+    let footerRect = manager.lineFragmentUsedRect(forGlyphAt: manager.glyphIndexForCharacter(at: footerRange.location), effectiveRange: nil)
+    #expect((footerRect.minY - cardBottom) >= 12.0)
+
+    // All 5 callout icons + checked task checkbox must render hierarchically (never a solid 1-color blob).
+    let allKinds = """
+    > [!NOTE]
+    > Note body
+
+    > [!TIP]
+    > Tip body
+
+    > [!IMPORTANT]
+    > Important body
+
+    > [!WARNING]
+    > Warning body
+
+    > [!CAUTION]
+    > Caution body
+
+    - [x] Checked task
+    """
+    var iconsItem = TranscriptItem(id: "c2", kind: "assistant", text: allKinds)
+    iconsItem.showsCopyControl = false
+    view.update(items: [iconsItem],
+                conversationID: "callout-icons", followOutput: false)
+    view.layoutSubtreeIfNeeded()
+    let iconsStorage = try #require(view.transcript.textStorage)
+    var attachments: [NSImage] = []
+    iconsStorage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: iconsStorage.length)) { value, _, _ in
+        if let attachment = value as? NSTextAttachment, let image = attachment.image {
+            attachments.append(image)
+        }
+    }
+    #expect(attachments.count == 6)
+
+    func pixelCounts(_ image: NSImage) -> (opaque: Int, translucent: Int) {
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 30, pixelsHigh: 30, bitsPerSample: 8,
+                                   samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                   bytesPerRow: 0, bitsPerPixel: 0)!
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        image.draw(in: NSRect(x: 0, y: 0, width: 30, height: 30))
+        NSGraphicsContext.restoreGraphicsState()
+        var opaque = 0, translucent = 0
+        for y in 0..<30 {
+            for x in 0..<30 {
+                let alpha = rep.colorAt(x: x, y: y)?.alphaComponent ?? 0
+                if alpha > 0.85 { opaque += 1 }
+                else if alpha > 0.05 && alpha < 0.75 { translucent += 1 }
+            }
+        }
+        return (opaque, translucent)
+    }
+
+    for (index, image) in attachments.enumerated() {
+        let counts = pixelCounts(image)
+        #expect(counts.opaque > 5)
+        // Badge icons (note, important, warning, caution, checked task) have a translucent outer shape + opaque inner glyph.
+        if index != 1 {
+            #expect(counts.translucent > 150)
+        }
+    }
+}
+
 @Test @MainActor func openingALongChatLaysOutOnlyItsEndAndStylesOnce() throws {
     let view = TranscriptScrollView()
     let items = (0..<300).map { index in

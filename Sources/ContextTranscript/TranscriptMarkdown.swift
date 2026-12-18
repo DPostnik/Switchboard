@@ -214,7 +214,7 @@ final class TableBox: NSObject {
             attachment.image = NSImage(systemSymbolName: checked ? "checkmark.square.fill" : "square",
                                        accessibilityDescription: checked ? L10n.text("Выполнено", "Done") : L10n.text("Не выполнено", "Not done"))?
                 .withSymbolConfiguration(.init(pointSize: 13, weight: .regular)
-                    .applying(.init(paletteColors: [checked ? DeskPalette.ns.accent : DeskPalette.ns.muted])))
+                    .applying(.init(hierarchicalColor: checked ? DeskPalette.ns.accent : DeskPalette.ns.muted)))
             attachment.bounds = NSRect(x: 0, y: -2.5, width: 15, height: 15)
             line.append(NSAttributedString(attachment: attachment))
         } else {
@@ -443,11 +443,18 @@ final class TableBox: NSObject {
         let key = nextKey("n")
         let start = result.length
         let pad: CGFloat = 16
+        // Spacing before a paragraph is outside the card's drawn area; a short spacer row pads the top.
+        let topSpacer = paragraph(indent + pad, tail - pad) {
+            $0.minimumLineHeight = 10; $0.maximumLineHeight = 10; $0.lineSpacing = 0; $0.paragraphSpacingBefore = 6
+        }
+        result.append(NSAttributedString(string: "\n", attributes: [
+            .font: NSFont.systemFont(ofSize: 4), .paragraphStyle: topSpacer, .blockParagraphStyle: topSpacer
+        ]))
         let (symbol, color, title) = Self.calloutStyle(callout.kind)
         let line = NSMutableAttributedString()
         let attachment = NSTextAttachment()
         attachment.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 13, weight: .semibold).applying(.init(paletteColors: [color])))
+            .withSymbolConfiguration(.init(pointSize: 13, weight: .semibold).applying(.init(hierarchicalColor: color)))
         attachment.bounds = NSRect(x: 0, y: -2.5, width: 15, height: 15)
         line.append(NSAttributedString(attachment: attachment))
         line.append(NSAttributedString(string: "  ", attributes: body))
@@ -459,11 +466,11 @@ final class TableBox: NSObject {
         default: DeskPalette.ns.accentDeep
         }
         line.append(inline(callout.title ?? title, font: NSFont.systemFont(ofSize: 13, weight: .semibold), color: titleColor))
-        append(line, to: result, style: paragraph(indent + pad, tail - pad) { $0.lineSpacing = 0 }, after: 4, before: 10)
+        append(line, to: result, style: paragraph(indent + pad, tail - pad) { $0.lineSpacing = 0 }, after: 6)
         renderBlocks(callout.body, into: result, indent: indent + pad, tail: tail - pad)
         trimTrailingSpacing(result, from: start, to: 0)
         result.addAttribute(.calloutCard, value: callout.kind.rawValue + "|" + key, range: NSRange(location: start, length: result.length - start))
-        appendSpacer(to: result, height: 20)
+        appendSpacer(to: result, height: 24)
     }
 
     /// Front matter as a quiet two-column card; tags read as `#tag`.

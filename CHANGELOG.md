@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Fixed Markdown callout card layout and SF Symbol icons in the native macOS transcript (`TranscriptMarkdown`, `NativeTranscript`): balanced top and bottom inner padding (12 pt each), header-to-body spacing (6 pt), and outer spacing before following blocks and message footers, and switched callout and checked task-list icons from single-color `paletteColors` to `hierarchicalColor` so inner glyphs remain legible across all callout types and themes.
+
 - Fixed macOS `TurnProgressPanel` and `CrossReviewPanel` popovers collapsing to a narrow 160–180 pt scroll box: both popovers now open at an explicit screen-fitted size (`560×540` and `580×560`, capped via `CompactPopoverPlacement`), keep multiline text unwrapped cleanly, and place `OverlayScrollers` inside the scrolled content so scrollbars stay unobtrusive.
 
 - Added `prepare_handoff` confirmation card support to Switchboard Web and the Mac↔Web remote protocol (`RemoteHandoffProposal`, `RemoteHandoffLaunch`, `handoff-dismiss:` / `handoff-launch:` queue control commands, `HandoffCard.tsx`): staged handoff cards now sync to Switchboard Web (including Needs you indicators) where users can review or edit target project, agent, role, title, prompt, and worktree and explicitly launch or dismiss them with RU/EN localization and zero Supabase schema migration.

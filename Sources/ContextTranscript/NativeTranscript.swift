@@ -2344,14 +2344,14 @@ final class BubbleLayoutManager: NSLayoutManager {
         let clip = NSGraphicsContext.current.map { $0.cgContext.boundingBoxOfClipPath.insetBy(dx: 0, dy: -24) }
         /// A card spans its whole attribute run; its sides follow the first paragraph's indents. Its top and bottom
         /// come from its first and last line, so a long code block or previewed file costs the same as a short one.
-        func card(_ key: NSAttributedString.Key, at location: Int, inset: CGFloat) -> (NSRect, NSRange) {
+        func card(_ key: NSAttributedString.Key, at location: Int, inset: CGFloat, bottomPad: CGFloat = 10) -> (NSRect, NSRange) {
             let full = cardRange(key, at: location, in: storage)
             let extent = lineExtent(forGlyphRange: glyphRange(forCharacterRange: full, actualCharacterRange: nil))
             let style = storage.attribute(.paragraphStyle, at: full.location, effectiveRange: nil) as? NSParagraphStyle
             let left = padding + (style?.firstLineHeadIndent ?? inset) - inset
             let right = container.containerSize.width - padding + (style?.tailIndent ?? 0) + inset + 4
             // The last paragraph's spacing is not part of its line fragment; pad the card below.
-            var rect = NSRect(x: origin.x + left, y: origin.y + extent.top - 2, width: max(1, right - left), height: extent.bottom - extent.top + 12)
+            var rect = NSRect(x: origin.x + left, y: origin.y + extent.top - 2, width: max(1, right - left), height: extent.bottom - extent.top + 2 + bottomPad)
             if let clip, !clip.isNull, !clip.isInfinite {
                 let top = max(rect.minY, clip.minY), bottom = min(rect.maxY, clip.maxY)
                 if bottom > top { rect = NSRect(x: rect.minX, y: top, width: rect.width, height: bottom - top) }
@@ -2412,7 +2412,7 @@ final class BubbleLayoutManager: NSLayoutManager {
         }
         storage.enumerateAttribute(.calloutCard, in: characters) { value, range, _ in
             guard let value = value as? String else { return }
-            let (rect, _) = card(.calloutCard, at: range.location, inset: 16)
+            let (rect, _) = card(.calloutCard, at: range.location, inset: 16, bottomPad: 12)
             let kind = value.split(separator: "|").first.map(String.init) ?? ""
             Self.calloutWash(kind).setFill()
             NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10).fill()
