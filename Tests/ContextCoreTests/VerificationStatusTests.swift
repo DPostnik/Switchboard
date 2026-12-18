@@ -66,4 +66,10 @@ import ContextCore
     #expect(VerificationStatus.stageTitle("awaiting_restart", language: .russian) == "Ожидает перезапуска и проверки")
     #expect(VerificationStatus.waitlistStatusTitle("missed", language: .english) == "Missed wake-up")
     #expect(VerificationStatus.waitlistStatusTitle("missed", language: .russian) == "Не ответил на пробуждение")
+    #expect(VerificationStatus.isActiveTaskStatus("queued") == true)
+    #expect(VerificationStatus.isActiveTaskStatus("running") == true)
+    #expect(VerificationStatus.isActiveTaskStatus("awaiting_live") == true)
+    #expect(VerificationStatus.isActiveTaskStatus("published") == false)
+    #expect(VerificationStatus.isActiveTaskStatus("failed") == false)
+    #expect(VerificationStatus.isActiveTaskStatus("cancelled") == false)
 }

@@ -115,4 +115,12 @@ public struct VerificationStatus: Decodable, Equatable, Sendable {
     public static func isValidUUID(_ value: String) -> Bool {
         UUID(uuidString: value) != nil
     }
+    public static func isActiveTaskStatus(_ status: String) -> Bool {
+        switch status {
+        case "queued", "ready", "waiting", "waiting_dependencies", "planned", "running", "awaiting_live", "awaiting_live_verification", "verified":
+            return true
+        default:
+            return false
+        }
+    }
 }

@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Cleaned up `ProjectVerificationView` to show only the active release slot, waitlist, and active queued/running verification tasks (hiding historical finished tasks), switched its scroll area to thin `OverlayScrollers`, and improved light-mode surface/border/text contrast with live `AppThemeStore` theme reactivity.
+
 - Serialized project release verification cycles (`needs_live: true`) through a single `release_slot` and FIFO `waitlist` in `scripts/verify-project.py` (`wait`, `release-slot`, `dequeue`) with automatic Switchboard App wake-up (`VerificationQueueObserver`), `executor.lock` restart protection (`readyForRestart`), and RU/EN slot and waitlist controls in `ProjectVerificationView`.
 
 - Fixed the macOS usage limits popover (`AccountLimitsView`) and fixed-height popovers (`FixedHeightPopover`) to use thin overlay scrollbars (`OverlayScrollers`) instead of legacy scrollbar gutters, aligning the usage cards to full popover width and placing the fade-in overlay scroller in the trailing margin.
