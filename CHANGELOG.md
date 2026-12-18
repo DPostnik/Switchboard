@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Fixed macOS `TurnProgressPanel` and `CrossReviewPanel` popovers collapsing to a narrow 160–180 pt scroll box: both popovers now open at an explicit screen-fitted size (`560×540` and `580×560`, capped via `CompactPopoverPlacement`), keep multiline text unwrapped cleanly, and place `OverlayScrollers` inside the scrolled content so scrollbars stay unobtrusive.
+
 - Added `prepare_handoff` confirmation card support to Switchboard Web and the Mac↔Web remote protocol (`RemoteHandoffProposal`, `RemoteHandoffLaunch`, `handoff-dismiss:` / `handoff-launch:` queue control commands, `HandoffCard.tsx`): staged handoff cards now sync to Switchboard Web (including Needs you indicators) where users can review or edit target project, agent, role, title, prompt, and worktree and explicitly launch or dismiss them with RU/EN localization and zero Supabase schema migration.
 
 - Added a persistent, stage-by-stage `/cross-review` progress tracker across macOS (`CrossReviewState`, `CrossReviewBar`/`CrossReviewPanel`) and Switchboard Web (`RemoteCrossReview`, `CrossReviewCard`) with bilingual RU/EN copy: displays each round's three stages (author draft, isolated reviewer with model/effort and findings summary, and author feedback triage), accepts optional `summary`/`feedback_summary` fields in `review_plan` (stripped before the reviewer), mirrors round artifacts to an owner-only durable folder outside agent grants while preserving per-turn tool revocation on turn stop, survives user interruptions and app restarts, and supports resuming from the saved stage (`/cross-review --resume` or Resume button) and dismissing completed or paused trackers.

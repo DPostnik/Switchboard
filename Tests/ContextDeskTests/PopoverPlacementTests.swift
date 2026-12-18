@@ -93,3 +93,46 @@ struct PopoverPlacementTests {
     #expect(scroll.scrollerStyle == .overlay)
     window.close()
 }
+
+@MainActor @Test func turnProgressPanelKeepsExplicitSizeAndCapsToPlacement() {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")),
+                          jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
+    let entry = TurnProgressEntry(currentStep: "Analyzing verification queue state",
+                                  done: ["Read configuration", "Inspected active logs"],
+                                  nextStep: "Run unit tests",
+                                  elapsedSeconds: 95,
+                                  model: "gemini-helium")
+    model.activity.setTurnProgress(TurnProgressState(turnID: "turn-1", latest: entry, history: [entry]), for: "chat")
+
+    let spacious = TurnProgressPanel.height(for: CompactPopoverPlacement(edge: .top, maxHeight: 800))
+    #expect(spacious == TurnProgressPanel.preferredHeight)
+    let cramped = TurnProgressPanel.height(for: CompactPopoverPlacement(edge: .top, maxHeight: 340))
+    #expect(cramped == 340)
+
+    let size = NSHostingView(rootView: TurnProgressPanel(model: model, chatID: "chat", height: spacious)).fittingSize
+    #expect(size.width == TurnProgressPanel.width)
+    #expect(size.height == TurnProgressPanel.preferredHeight)
+}
+
+@MainActor @Test func crossReviewPanelKeepsExplicitSizeAndCapsToPlacement() {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")),
+                          jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
+    var chat = Chat(id: "chat", projectID: UUID(), title: "Review", model: "gemini-4-neon")
+    chat.crossReview = CrossReviewState(task: "Verify popover sizing", totalRounds: 2,
+                                        defaultReviewerModel: "claude-fable-5-2", defaultReviewerEffort: "high",
+                                        rounds: [CrossReviewRound(number: 1)])
+    model.state.chats.append(chat)
+
+    let spacious = CrossReviewPanel.height(for: CompactPopoverPlacement(edge: .top, maxHeight: 800))
+    #expect(spacious == CrossReviewPanel.preferredHeight)
+    let cramped = CrossReviewPanel.height(for: CompactPopoverPlacement(edge: .top, maxHeight: 360))
+    #expect(cramped == 360)
+
+    let size = NSHostingView(rootView: CrossReviewPanel(model: model, chatID: "chat", height: spacious)).fittingSize
+    #expect(size.width == CrossReviewPanel.width)
+    #expect(size.height == CrossReviewPanel.preferredHeight)
+}

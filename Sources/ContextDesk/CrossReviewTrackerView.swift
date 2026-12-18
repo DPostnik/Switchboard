@@ -10,6 +10,9 @@ struct CrossReviewBar: View {
     let chatID: String
     let columnWidth: CGFloat
     @State private var showing = false
+    @State private var edge = CompactPopoverPlacement.fallback.edge
+    @State private var panelHeight: CGFloat = CrossReviewPanel.preferredHeight
+    @State private var anchor = ScreenFrameProbe()
     @State private var themeStore = AppThemeStore.shared
 
     var body: some View {
@@ -17,7 +20,7 @@ struct CrossReviewBar: View {
         if let review = model.chat(chatID)?.crossReview {
             let busy = model.isBusy(threadID: chatID)
             HStack(spacing: .ui(8)) {
-                Button { showing = true } label: {
+                Button { openPanel() } label: {
                     HStack(spacing: .ui(6)) {
                         statusLeadingIcon(review: review, busy: busy)
                         Text(headline(for: review))
@@ -64,7 +67,7 @@ struct CrossReviewBar: View {
                     .help(L10n.text("Продолжить кросс-ревью с сохранённого этапа", "Resume cross-review from the saved stage"))
                 }
 
-                Button { showing = true } label: {
+                Button { openPanel() } label: {
                     HStack(spacing: .ui(3)) {
                         Text(L10n.text("Этапы", "Stages")).fontWeight(.medium)
                         Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
@@ -92,13 +95,21 @@ struct CrossReviewBar: View {
             .background(DeskPalette.surface, in: RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10).stroke(borderColor(for: review), lineWidth: 1))
             .help(L10n.text("Открыть трекер этапов кросс-ревью", "Open cross-review stage tracker"))
-            .popover(isPresented: $showing, arrowEdge: .top) {
-                CrossReviewPanel(model: model, chatID: chatID)
+            .background(ScreenFrameReader(probe: anchor))
+            .popover(isPresented: $showing, arrowEdge: edge) {
+                CrossReviewPanel(model: model, chatID: chatID, height: panelHeight)
                     .deskPopoverSurface(background: DeskPalette.canvas)
             }
             .frame(maxWidth: columnWidth, alignment: .leading)
             .padding(.horizontal, .ui(24)).padding(.vertical, .ui(4))
         }
+    }
+
+    private func openPanel() {
+        let placement = anchor.compactPlacement
+        edge = placement.edge
+        panelHeight = CrossReviewPanel.height(for: placement)
+        showing = true
     }
 
     @ViewBuilder
@@ -209,8 +220,16 @@ struct CrossReviewBar: View {
 
 /// Popover showing the full round-by-round `/cross-review` timeline: Author draft -> Isolated reviewer -> Feedback triage.
 struct CrossReviewPanel: View {
+    static let width: CGFloat = 580
+    static let preferredHeight: CGFloat = 560
+
+    static func height(for placement: CompactPopoverPlacement) -> CGFloat {
+        min(preferredHeight, max(CompactPopoverPlacement.minimumHeight, placement.maxHeight))
+    }
+
     @ObservedObject var model: DeskModel
     let chatID: String
+    var height: CGFloat = CrossReviewPanel.preferredHeight
     @State private var themeStore = AppThemeStore.shared
 
     var body: some View {
@@ -252,6 +271,7 @@ struct CrossReviewPanel: View {
                                     .font(.ui(.callout))
                                     .foregroundStyle(DeskPalette.inkSoft)
                                     .textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                             .padding(.ui(10))
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -269,6 +289,7 @@ struct CrossReviewPanel: View {
                                     .font(.ui(.callout))
                                     .foregroundStyle(DeskPalette.inkSoft)
                                     .textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                             .padding(.ui(10))
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -283,9 +304,10 @@ struct CrossReviewPanel: View {
                         }
                     }
                     .padding(.ui(16))
+                    .background(OverlayScrollers())
                 }
-                .background(OverlayScrollers())
                 .scrollBounceBehavior(.basedOnSize)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
                 if review.isResumable || !(busy && review.status == .running) {
                     Divider().overlay(DeskPalette.border)
@@ -312,10 +334,12 @@ struct CrossReviewPanel: View {
                     .font(.ui(.callout))
                     .foregroundStyle(.secondary)
                     .padding(.ui(16))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
         }
-        .frame(width: 480)
-        .frame(minHeight: 180, maxHeight: 520)
+        // Explicit height from frame 1: SwiftUI ScrollView inside NSPopover otherwise collapses to minHeight
+        // and resizes downward on macOS 26 when stage summaries arrive.
+        .frame(width: Self.width, height: height, alignment: .topLeading)
     }
 
     @ViewBuilder

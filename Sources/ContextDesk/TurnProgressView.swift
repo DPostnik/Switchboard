@@ -11,13 +11,16 @@ struct TurnProgressBar: View {
     let chatID: String
     let columnWidth: CGFloat
     @State private var showing = false
+    @State private var edge = CompactPopoverPlacement.fallback.edge
+    @State private var panelHeight: CGFloat = TurnProgressPanel.preferredHeight
+    @State private var anchor = ScreenFrameProbe()
     @State private var themeStore = AppThemeStore.shared
 
     var body: some View {
         let _ = themeStore.theme
         if model.isBusy(threadID: chatID), let progress = model.activity.turnProgress[chatID] {
             HStack(spacing: .ui(8)) {
-                Button { showing = true } label: {
+                Button { openPanel() } label: {
                     HStack(spacing: .ui(6)) {
                         if progress.isRefreshing {
                             ProgressView().controlSize(.mini).frame(width: 12, height: 12)
@@ -64,7 +67,7 @@ struct TurnProgressBar: View {
                 .help(L10n.text("Обновить сводку хода сейчас", "Refresh turn progress summary now"))
                 .accessibilityLabel(L10n.text("Обновить сводку хода", "Refresh turn progress"))
 
-                Button { showing = true } label: {
+                Button { openPanel() } label: {
                     HStack(spacing: .ui(3)) {
                         Text(L10n.text("Показать", "Show")).fontWeight(.medium)
                         Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
@@ -79,13 +82,21 @@ struct TurnProgressBar: View {
             .background(DeskPalette.surface, in: RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10).stroke(DeskPalette.border, lineWidth: 1))
             .help(L10n.text("Открыть промежуточную сводку хода на русском", "Open live turn progress summary"))
-            .popover(isPresented: $showing, arrowEdge: .top) {
-                TurnProgressPanel(model: model, chatID: chatID)
+            .background(ScreenFrameReader(probe: anchor))
+            .popover(isPresented: $showing, arrowEdge: edge) {
+                TurnProgressPanel(model: model, chatID: chatID, height: panelHeight)
                     .deskPopoverSurface(background: DeskPalette.canvas)
             }
             .frame(maxWidth: columnWidth, alignment: .leading)
             .padding(.horizontal, .ui(24)).padding(.vertical, .ui(4))
         }
+    }
+
+    private func openPanel() {
+        let placement = anchor.compactPlacement
+        edge = placement.edge
+        panelHeight = TurnProgressPanel.height(for: placement)
+        showing = true
     }
 
     private func headline(for progress: TurnProgressState) -> String {
@@ -115,8 +126,16 @@ struct TurnProgressBar: View {
 
 /// Popover showing the structured live progress digest: current step, completed milestones, checklist, and minute-by-minute history.
 struct TurnProgressPanel: View {
+    static let width: CGFloat = 560
+    static let preferredHeight: CGFloat = 540
+
+    static func height(for placement: CompactPopoverPlacement) -> CGFloat {
+        min(preferredHeight, max(CompactPopoverPlacement.minimumHeight, placement.maxHeight))
+    }
+
     @ObservedObject var model: DeskModel
     let chatID: String
+    var height: CGFloat = TurnProgressPanel.preferredHeight
     @State private var showHistory = false
     @State private var themeStore = AppThemeStore.shared
 
@@ -170,6 +189,7 @@ struct TurnProgressPanel: View {
                                     .font(.ui(.body))
                                     .foregroundStyle(DeskPalette.ink)
                                     .textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true)
                                 if let next = latest.nextStep, !next.isEmpty {
                                     HStack(alignment: .firstTextBaseline, spacing: .ui(6)) {
                                         Text(L10n.text("Дальше:", "Next:"))
@@ -179,6 +199,7 @@ struct TurnProgressPanel: View {
                                             .font(.ui(.caption))
                                             .foregroundStyle(DeskPalette.inkSoft)
                                             .textSelection(.enabled)
+                                            .fixedSize(horizontal: false, vertical: true)
                                     }
                                     .padding(.top, .ui(2))
                                 }
@@ -200,6 +221,7 @@ struct TurnProgressPanel: View {
                                                     .font(.ui(.callout))
                                                     .foregroundStyle(DeskPalette.inkSoft)
                                                     .textSelection(.enabled)
+                                                    .fixedSize(horizontal: false, vertical: true)
                                             }
                                         }
                                     }
@@ -212,10 +234,12 @@ struct TurnProgressPanel: View {
                                         ProgressView().controlSize(.small)
                                         Text(L10n.text("Собирает первый срез по ходу работы…", "Building the first progress summary…"))
                                             .font(.ui(.callout)).foregroundStyle(.secondary)
+                                            .fixedSize(horizontal: false, vertical: true)
                                     } else {
                                         Text(L10n.text("Автоматическая сводка появляется раз в минуту на долгих ходах. Можно нажать «Обновить» прямо сейчас.",
                                                        "Automatic summaries run once per minute during long turns. You can also click Refresh now."))
                                             .font(.ui(.callout)).foregroundStyle(.secondary)
+                                            .fixedSize(horizontal: false, vertical: true)
                                     }
                                 }
                             }
@@ -232,6 +256,7 @@ struct TurnProgressPanel: View {
                                                 .font(.ui(.callout).weight(step.status == .inProgress ? .medium : .regular))
                                                 .foregroundStyle(step.status == .completed ? .secondary : DeskPalette.inkSoft)
                                                 .strikethrough(step.status == .completed)
+                                                .fixedSize(horizontal: false, vertical: true)
                                         }
                                     }
                                 }
@@ -263,6 +288,7 @@ struct TurnProgressPanel: View {
                                                     .font(.ui(.caption))
                                                     .foregroundStyle(DeskPalette.inkSoft)
                                                     .textSelection(.enabled)
+                                                    .fixedSize(horizontal: false, vertical: true)
                                             }
                                             .padding(.horizontal, .ui(10)).padding(.vertical, .ui(6))
                                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -278,21 +304,25 @@ struct TurnProgressPanel: View {
                             Text(L10n.text("Последнее обновление не удалось: ", "Last refresh failed: ") + error)
                                 .font(.ui(.caption))
                                 .foregroundStyle(DeskPalette.problem)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     .padding(.ui(16))
+                    .background(OverlayScrollers())
                 }
-                .background(OverlayScrollers())
                 .scrollBounceBehavior(.basedOnSize)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
                 Text(L10n.text("Активного хода нет.", "No active turn."))
                     .font(.ui(.callout))
                     .foregroundStyle(.secondary)
                     .padding(.ui(16))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
         }
-        .frame(width: 460)
-        .frame(minHeight: 160, maxHeight: 460)
+        // Explicit height from frame 1: SwiftUI ScrollView inside NSPopover otherwise collapses to minHeight
+        // and resizes downward on macOS 26 when live updates arrive or sections expand.
+        .frame(width: Self.width, height: height, alignment: .topLeading)
     }
 
     @ViewBuilder
