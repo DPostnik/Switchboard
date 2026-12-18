@@ -790,6 +790,22 @@ class Transport(unittest.TestCase):
         _, rel_res = self.execute_fake(rel, {'released': True})
         self.assertEqual(rel_res, {'result': {'released': True}})
 
+    def test_batch_input_requires_extension_revision_5_before_journaling(self):
+        _, opened = self.execute_fake(self.request('open', 'open-batch'), {'tabId': 25})
+        lease = opened['result']['leaseId']
+        self.coordinator.links['profile']['revision'] = 4
+        batch_req = self.request('input', 'batch-1', action='batch', expectedURL='https://e.test/', documentToken='d1',
+                                 steps=[{'action': 'type', 'ref': 'ref_1', 'text': 'hello'}])
+        batch_req['leaseId'] = lease
+        with self.assertRaisesRegex(server.Rejected, 'extension_update_required'):
+            self.coordinator.execute(batch_req)
+        # Rejected before journaling so the same actionId works after extension reload to rev 5.
+        self.assertIsNone(self.coordinator.database.execute('SELECT 1 FROM actions WHERE id=?',
+                          (server.scoped_action_id('chat', 'batch-1'),)).fetchone())
+        self.coordinator.links['profile']['revision'] = 5
+        _, res = self.execute_fake(batch_req, {'performed': 'batch', 'completed': 1, 'total': 1})
+        self.assertEqual(res['result']['completed'], 1)
+
 
 class MigrationAndShaping(unittest.TestCase):
     def test_actions_migration_creates_backup_duplicates_legacy_and_is_rollback_safe(self):
@@ -930,10 +946,10 @@ class MigrationAndShaping(unittest.TestCase):
                 # Non-string actionIds rejected with invalid_params.
                 self.assertEqual(r1[2]['result']['content'][0]['text'], 'invalid_params')
                 self.assertEqual(r1[3]['result']['content'][0]['text'], 'invalid_params')
-                # mode=controls ignores maxTextChars, accepts 50.0, strips shaping keys before forwarding.
+                # mode=controls ignores maxTextChars, accepts 50.0, strips shaping keys, and sets controlsOnly.
                 self.assertFalse(r1[4]['result'].get('isError', False))
                 forwarded = json.loads(r1[4]['result']['content'][0]['text'])
-                self.assertEqual(forwarded['params'], {'waitSeconds': 1})
+                self.assertEqual(forwarded['params'], {'waitSeconds': 1, 'controlsOnly': True})
                 # bool, non-integer float, invalid mode rejected with invalid_params.
                 self.assertEqual(r1[5]['result']['content'][0]['text'], 'invalid_params')
                 self.assertEqual(r1[6]['result']['content'][0]['text'], 'invalid_params')

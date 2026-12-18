@@ -62,7 +62,7 @@ then exits and removes its socket within 250 ms. Before replacing runtime files,
 the installer must receive that acknowledgement and verify socket disappearance.
 Never retry a shutdown with an uncertain outcome; inspect status first.
 
-`status` is a bounded metadata snapshot with wire `version`, `runtimeRevision` (7),
+`status` is a bounded metadata snapshot with wire `version`, `runtimeRevision` (8),
 `shuttingDown`, `enabled`, `selectedProfileId`,
 `profiles` (`id`, `name`, `connected`, `paired`; compatibility `profileId`/`profileName`),
 and `leaseCount`. It never includes lease IDs, chat IDs, pairing secrets or capabilities.
@@ -99,7 +99,7 @@ The extension never receives the app's chat grant or control token. Responses ar
 
 Operations are status/list/select/open/read/find/screenshot/input/verify/upload/release.
 Their arguments are documented in `UserChromeExtension/README.md`. The extension's
-`hello` carries a feature `revision` (absent means 1; current 4). The coordinator refuses
+`hello` carries a feature `revision` (absent means 1; current 5). The coordinator refuses
 arguments newer than the connected extension with `extension_update_required` before
 the action journal, so the same action ID works after a reload: revision 2 covers
 coordinate input, double/triple/right click, `scroll_to`, `set_value`, type and key
@@ -108,7 +108,10 @@ Revision 3 supports selecting a chat's existing lease, app-only exact-lease rele
 and lease-tagged tab metadata. Revision 4 adds file-chooser interception on upload
 buttons/labels and `x,y` upload targets, chunked upload staging (`upload-chunk` frames
 up to 15 MiB combined without passing local paths), structured page error codes, and
-scanning past 200 controls during `find`. The MCP `initialize` response includes concise
+scanning past 200 controls during `find`. Revision 5 adds text-free `controlsOnly`
+scanning up to 800 interactive controls (filtering non-interactive ARIA layout roles),
+inline combobox `options` snapshots on `input`, and `input(action="batch", steps=[...])`
+for executing 1–15 sequential ref-based steps under one `documentToken`. The MCP `initialize` response includes concise
 usage and upload instructions, and MCP `list` gives the caller its own `leaseId`
 for recovery, and an `ownerChatId` for a tab held by another chat. Selecting a tab
 with no lease still requires explicit user selection.

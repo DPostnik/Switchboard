@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {Controller, validateFiles, validateInput, validateUpload, keyEvents, jpegSize, websiteURL} from './controller.js';
-import {installUploadNode, observePage, stageUploadChunk} from './page.js';
+import {installUploadNode, observePage, readComboboxOptions, stageUploadChunk} from './page.js';
 globalThis.crypto ||= webcrypto;
 const event = () => ({addListener() {}});
 // A minimal JPEG header: SOI and a baseline start-of-frame marker with the given size.
@@ -876,6 +876,12 @@ test('observePage flags truncation at 200 controls on read and scans past 200 on
     assert.equal(read.truncated, true);
     const found = observePage({query: 'Upload resume'});
     assert.equal(found.controls[0].name, 'Upload resume');
+    // controlsOnly scans up to 800 controls without text budget truncation and skips non-interactive roles.
+    const controlsOnly = observePage({controlsOnly: true});
+    assert.equal(controlsOnly.controls.length, 250);
+    assert.equal(controlsOnly.truncated, false);
+    assert.equal(controlsOnly.text, '');
+    assert.equal(controlsOnly.controls[249].name, 'Upload resume');
   } finally {
     globalThis.document = prevDoc;
     globalThis.Node = prevNode;
@@ -884,4 +890,105 @@ test('observePage flags truncation at 200 controls on read and scans past 200 on
     globalThis.getComputedStyle = prevStyle;
     delete globalThis.__switchboard_page_v1__;
   }
+});
+
+test('readComboboxOptions returns visible listbox options with live refs', () => {
+  const prevDoc = globalThis.document;
+  const prevStyle = globalThis.getComputedStyle;
+  const opt1 = {
+    innerText: 'Warsaw, Mazowieckie, Poland', textContent: 'Warsaw, Mazowieckie, Poland',
+    getAttribute: k => (k === 'aria-selected' ? 'true' : null),
+    closest: () => null, getBoundingClientRect: () => ({width: 200, height: 30})
+  };
+  const opt2 = {
+    innerText: 'Krakow, Poland', textContent: 'Krakow, Poland',
+    getAttribute: () => null,
+    closest: () => null, getBoundingClientRect: () => ({width: 200, height: 30})
+  };
+  const combo = {
+    isConnected: true,
+    getAttribute: k => ({role: 'combobox', 'aria-expanded': 'true', 'aria-controls': 'lb1'}[k] || null),
+    closest: () => null
+  };
+  const plain = {
+    isConnected: true, getAttribute: () => null, closest: () => null
+  };
+  globalThis.getComputedStyle = () => ({display: 'block', visibility: 'visible'});
+  globalThis.document = {
+    activeElement: combo,
+    getElementById: id => id === 'lb1' ? {querySelectorAll: () => [opt1, opt2]} : null,
+    querySelectorAll: () => []
+  };
+  const refs = new Map([['ref_1', new WeakRef(combo)], ['ref_2', new WeakRef(plain)]]);
+  const elements = new WeakMap([[combo, 'ref_1'], [plain, 'ref_2']]);
+  globalThis.__switchboard_page_v1__ = {token: 'tok-cb', next: 2, refs, elements};
+  try {
+    const res = readComboboxOptions({ref: 'ref_1', documentToken: 'tok-cb'});
+    assert.equal(res.optionsCount, 2);
+    assert.equal(res.options.length, 2);
+    assert.equal(res.options[0].name, 'Warsaw, Mazowieckie, Poland');
+    assert.equal(res.options[0].selected, true);
+    assert.match(res.options[0].ref, /^ref_\d+$/);
+    assert.equal(refs.get(res.options[0].ref)?.deref(), opt1);
+    assert.equal(readComboboxOptions({ref: 'ref_2', documentToken: 'tok-cb'}), null);
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.getComputedStyle = prevStyle;
+    delete globalThis.__switchboard_page_v1__;
+  }
+});
+
+test('batch input validates steps, runs multiple fields in one call, and stops on mid-batch error', async () => {
+  const controller = await paired(); await select(controller);
+  // Validation rejects empty, >15, coordinates, missing ref, nested batch.
+  for (const bad of [
+    {action: 'batch', steps: []},
+    {action: 'batch', ref: 'ref_1', steps: [{action: 'click', ref: 'ref_1'}]},
+    {action: 'batch', steps: [{action: 'click', ref: 'ref_1', x: 1, y: 2}]},
+    {action: 'batch', steps: [{action: 'batch', ref: 'ref_1'}]},
+    {action: 'batch', steps: Array.from({length: 16}, () => ({action: 'click', ref: 'ref_1'}))}
+  ]) {
+    await assert.rejects(controller.dispatch(request(controller, 'input', {...bad, ...observed}, {leaseId: 'lease1'})));
+  }
+
+  // Happy path: type + set_value + click in one batch call.
+  controller.chrome.page.selectOption = {selected: 'Poland'};
+  const ok = await controller.dispatch(request(controller, 'input', {
+    action: 'batch', ...observed,
+    steps: [
+      {action: 'type', ref: 'ref_1', text: 'Daniil'},
+      {action: 'set_value', ref: 'ref_3', value: 'Poland'},
+      {action: 'click', ref: 'ref_2'}
+    ]
+  }, {leaseId: 'lease1'}));
+  assert.equal(ok.performed, 'batch');
+  assert.equal(ok.completed, 3);
+  assert.equal(ok.total, 3);
+  assert.equal(ok.results.length, 3);
+  assert.equal(ok.results[1].selected, 'Poland');
+
+  // Mid-batch failure: second step hits stale_document; stops cleanly and reports completed=1, stoppedAt=1.
+  let infoCalls = 0;
+  const origSend = controller.chrome.debugger.sendCommand.bind(controller.chrome.debugger);
+  controller.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === 'Runtime.evaluate' && params.expression?.includes('pageInfo')) {
+      infoCalls++;
+      if (infoCalls >= 2) {
+        return {result: {value: {documentToken: 'different-token', url: 'https://example.test/', devicePixelRatio: 1, viewport: {width: 800, height: 600}}}};
+      }
+    }
+    return origSend(target, method, params);
+  };
+  const partial = await controller.dispatch(request(controller, 'input', {
+    action: 'batch', ...observed,
+    steps: [
+      {action: 'click', ref: 'ref_1'},
+      {action: 'click', ref: 'ref_2'},
+      {action: 'click', ref: 'ref_3'}
+    ]
+  }, {leaseId: 'lease1'}));
+  assert.equal(partial.performed, 'batch');
+  assert.equal(partial.completed, 1);
+  assert.equal(partial.stoppedAt, 1);
+  assert.equal(partial.error, 'stale_document');
 });

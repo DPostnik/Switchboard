@@ -1,11 +1,12 @@
-import {observePage, pageInfo, resolveElement, resolveFileInput, inspectPoint, inspectFocus, selectOption, stageUploadChunk, installUpload, installUploadNode, renderTabOverlay} from './page.js';
+import {observePage, pageInfo, resolveElement, resolveFileInput, inspectPoint, inspectFocus, selectOption, readComboboxOptions, stageUploadChunk, installUpload, installUploadNode, renderTabOverlay} from './page.js';
 
 export const HOST = 'local.daniil.switchboard.browser';
 export const VERSION = 1;
 // Feature revision of the extension's operations within wire version 1. The coordinator rejects
 // arguments newer than the connected extension with a reload hint instead of a vague failure.
-export const REVISION = 4;
-const INPUT_ACTIONS = new Set(['click', 'double_click', 'triple_click', 'right_click', 'type', 'key', 'scroll', 'scroll_to', 'set_value', 'dialog']);
+export const REVISION = 5;
+const INPUT_ACTIONS = new Set(['click', 'double_click', 'triple_click', 'right_click', 'type', 'key', 'scroll', 'scroll_to', 'set_value', 'dialog', 'batch']);
+const BATCH_STEP_ACTIONS = new Set(['click', 'type', 'key', 'set_value']);
 const POINTER = {click: ['left', 1], double_click: ['left', 2], triple_click: ['left', 3], right_click: ['right', 1]};
 const MAX_IMAGE_SIDE = 1280;
 const MUTATIONS = new Set(['open', 'select', 'input', 'upload', 'release']);
@@ -781,7 +782,7 @@ export class Controller {
     const world = await this.world(lease, live, p.frameId);
     if (['read', 'find', 'verify'].includes(request.operation)) {
       if (request.operation === 'find' && (typeof p.query !== 'string' || !p.query.trim() || p.query.length > 500)) throw fail('query_required');
-      const result = await this.evaluate(lease, live, world.contextId, observePage, {query: p.query});
+      const result = await this.evaluate(lease, live, world.contextId, observePage, {query: p.query, controlsOnly: p.controlsOnly === true});
       if (world.frame.main) this.documents.set(lease.tabId, result.documentToken);
       return {...result, tabId: lease.tabId, frameId: world.frame.frameId, frames: world.frames};
     }
@@ -793,18 +794,45 @@ export class Controller {
       return this.uploadFiles(lease, live, world, tab, p);
     }
     if (request.operation !== 'input') throw fail('unsupported_operation');
+    // Element positions inside a frame are local to it; Chrome dispatches input in main-viewport CSS pixels.
+    const offset = world.frame.main ? {x: 0, y: 0} : await this.frameOffset(lease, live, world.frame);
+    if (p.action === 'batch') {
+      if (!tab.active) {
+        await this.chrome.tabs.update(lease.tabId, {active: true});
+        this.assertLive(live, lease);
+      }
+      const results = [];
+      for (let i = 0; i < p.steps.length; i++) {
+        const step = p.steps[i];
+        try {
+          if (i > 0) {
+            this.assertLive(live, lease);
+            const liveTab = await this.chrome.tabs.get(lease.tabId);
+            if (liveTab.url !== p.expectedURL) throw fail('stale_navigation');
+            const liveInfo = await this.evaluate(lease, live, world.contextId, pageInfo, {});
+            if (liveInfo.documentToken !== p.documentToken) throw fail('stale_document');
+          }
+          const stepParams = {...step, expectedURL: p.expectedURL, documentToken: p.documentToken, frameId: p.frameId};
+          const res = await this.executeSingleInput(lease, live, world, offset, stepParams, null, false);
+          results.push({index: i, action: step.action, ref: step.ref, ...(res.selected ? {selected: res.selected} : {}),
+            ...(res.unchanged ? {unchanged: true} : {}), ...(res.dialogPending ? {dialogPending: true} : {})});
+          if (res.dialogPending) {
+            return {performed: 'batch', completed: i + 1, total: p.steps.length, dialogPending: true, results, observationRequired: true};
+          }
+        } catch (error) {
+          if (i === 0) throw error;
+          return {performed: 'batch', completed: i, total: p.steps.length, stoppedAt: i,
+            error: error.code || error.message || 'operation_failed', results, observationRequired: true};
+        }
+      }
+      return {performed: 'batch', completed: p.steps.length, total: p.steps.length, results, observationRequired: true};
+    }
     const byPoint = p.x !== undefined;
     // Coordinates are pixels of the latest screenshot of the whole tab: map them before anything can scroll.
     const shotPoint = byPoint || (p.action === 'scroll' && !p.ref) ? await this.mapPoint(lease, live, world, p) : null;
-    // Element positions inside a frame are local to it; Chrome dispatches input in main-viewport CSS pixels.
-    const offset = world.frame.main ? {x: 0, y: 0} : await this.frameOffset(lease, live, world.frame);
-    const resolve = async (args) => {
-      const found = await this.evaluate(lease, live, world.contextId, resolveElement, {ref: p.ref, documentToken: p.documentToken, ...args});
-      return {...found, x: found.x + offset.x, y: found.y + offset.y};
-    };
     if (p.action === 'scroll_to') {
-      const found = await resolve({allowObscured: true, allowDisabled: true});
-      return {performed: p.action, x: found.x, y: found.y, observationRequired: true, screenshotStale: true};
+      const found = await this.evaluate(lease, live, world.contextId, resolveElement, {ref: p.ref, documentToken: p.documentToken, allowObscured: true, allowDisabled: true});
+      return {performed: p.action, x: found.x + offset.x, y: found.y + offset.y, observationRequired: true, screenshotStale: true};
     }
     // Chrome acknowledges pointer/key dispatch to inactive tabs without delivering DOM events.
     // Select only this authorized lease; never foreground the browser window or switch back later.
@@ -812,6 +840,14 @@ export class Controller {
       await this.chrome.tabs.update(lease.tabId, {active: true});
       this.assertLive(live, lease);
     }
+    return this.executeSingleInput(lease, live, world, offset, p, shotPoint, true);
+  }
+  async executeSingleInput(lease, live, world, offset, p, shotPoint, includeOptions) {
+    const byPoint = p.x !== undefined;
+    const resolve = async (args) => {
+      const found = await this.evaluate(lease, live, world.contextId, resolveElement, {ref: p.ref, documentToken: p.documentToken, ...args});
+      return {...found, x: found.x + offset.x, y: found.y + offset.y};
+    };
     const pending = {dialogPending: true, observationRequired: true};
     const extra = {};
     if (POINTER[p.action] || (p.action === 'type' && p.ref) || p.action === 'set_value') {
@@ -864,6 +900,15 @@ export class Controller {
       }
       return {performed: p.action, observationRequired: true, screenshotStale: true};
     } else throw fail('unsupported_input');
+    if (includeOptions && ['click', 'type', 'key'].includes(p.action)) {
+      try {
+        const combo = await this.evaluate(lease, live, world.contextId, readComboboxOptions, {ref: p.ref, documentToken: p.documentToken});
+        if (combo?.options?.length) {
+          extra.options = combo.options;
+          if (combo.optionsCount > combo.options.length) extra.optionsCount = combo.optionsCount;
+        }
+      } catch { /* Best-effort combobox options snapshot; never fails a completed input. */ }
+    }
     return {performed: p.action, ...extra, observationRequired: true};
   }
   async viewport(lease, live) {
@@ -997,6 +1042,20 @@ export function validateInput(p) {
   if (ref && !/^ref_\d{1,9}$/.test(p.ref)) throw fail('invalid_ref');
   if (point && !(Number.isFinite(p.x) && Number.isFinite(p.y))) throw fail('invalid_coordinates');
   if (ref && point) throw fail('use_either_ref_or_coordinates');
+  if (p.action === 'batch') {
+    if (ref || point) throw fail('batch_uses_steps_only');
+    if (!Array.isArray(p.steps) || p.steps.length < 1 || p.steps.length > 15) throw fail('invalid_batch_steps');
+    for (const step of p.steps) {
+      if (!step || typeof step !== 'object' || !BATCH_STEP_ACTIONS.has(step.action)) throw fail('invalid_batch_step');
+      if (step.x !== undefined || step.y !== undefined) throw fail('coordinates_not_supported');
+      if (typeof step.ref !== 'string' || !/^ref_\d{1,9}$/.test(step.ref)) throw fail('ref_required');
+      if (step.action === 'type' && (typeof step.text !== 'string' || !step.text.length || step.text.length > 5000)) throw fail('text_too_large');
+      if (step.action === 'key' && !keyEvents(step.key)) throw fail('unsupported_key');
+      if (step.action === 'set_value' && !((typeof step.value === 'string' && step.value.length > 0 && step.value.length <= 500 && step.checked === undefined) ||
+          (typeof step.checked === 'boolean' && step.value === undefined))) throw fail('value_or_checked_required');
+    }
+    return;
+  }
   if (POINTER[p.action] && !ref && !point) throw fail('ref_or_coordinates_required');
   if (['type', 'key', 'scroll_to', 'set_value'].includes(p.action) && point) throw fail('coordinates_not_supported');
   if (['scroll_to', 'set_value'].includes(p.action) && !ref) throw fail('ref_required');

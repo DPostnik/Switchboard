@@ -55,24 +55,33 @@ export function observePage(args) {
   let nodes = 0, length = 0, truncated = false;
   const start = performance.now();
   const query = String(args.query || '').slice(0, 500);
-  const maxControls = query ? 2000 : 200;
-  const selector = 'button,a[href],input,textarea,select,[role],[contenteditable="true"],[contenteditable=""]';
+  const controlsOnly = args.controlsOnly === true && !query;
+  const maxControls = query ? 2000 : controlsOnly ? 800 : 200;
+  const maxNodes = (query || controlsOnly) ? 15000 : 5000;
+  const maxMs = (query || controlsOnly) ? 150 : 100;
+  const selector = 'button,a[href],input,textarea,select,[contenteditable="true"],[contenteditable=""],' +
+    '[role="button"],[role="link"],[role="textbox"],[role="searchbox"],[role="combobox"],[role="listbox"],' +
+    '[role="option"],[role="checkbox"],[role="radio"],[role="switch"],[role="tab"],[role="menuitem"],' +
+    '[role="menuitemcheckbox"],[role="menuitemradio"],[role="slider"],[role="spinbutton"],[role="treeitem"]';
   // Walk the document and every open shadow root in document order, within one shared budget.
   const walk = root => {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
     let node;
     while ((node = walker.nextNode())) {
-      if (++nodes > 5000 || length >= 24000 || performance.now() - start > 100) { truncated = true; return; }
+      if (++nodes > maxNodes || performance.now() - start > maxMs) { truncated = true; return; }
       const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
       if (!el || el.closest('script,style,noscript,template,[hidden],[aria-hidden="true"]')) continue;
-      if (node.nodeType === Node.TEXT_NODE && el.closest('textarea')) continue;
-      const style = getComputedStyle(el);
-      if (style.display === 'none' || style.visibility === 'hidden') continue;
       if (node.nodeType === Node.TEXT_NODE) {
+        if (controlsOnly || el.closest('textarea')) continue;
+        if (length >= 24000) { truncated = true; continue; }
+        const style = getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden') continue;
         const text = clip(node.nodeValue, 24000 - length);
         if (text) { texts.push(text); length += text.length + 1; }
         continue;
       }
+      const style = getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden') continue;
       if (el.matches(selector)) {
         if (controls.length < maxControls) controls.push(describe(el));
         else truncated = true;
@@ -232,6 +241,55 @@ export function selectOption(args) {
   el.dispatchEvent(new Event('input', {bubbles: true}));
   el.dispatchEvent(new Event('change', {bubbles: true}));
   return {selected: option.label.trim().slice(0, 120)};
+}
+
+// Return visible ARIA combobox/listbox options with live refs immediately after interacting with a combobox.
+export function readComboboxOptions(args) {
+  const state = globalThis.__switchboard_page_v1__;
+  if (!state || state.token !== args.documentToken) return null;
+  const target = (args.ref ? state.refs.get(args.ref)?.deref() : null) || document.activeElement;
+  if (!target?.isConnected) return null;
+  const role = (target.getAttribute('role') || '').toLowerCase();
+  const isCombobox = role === 'combobox' || target.getAttribute('aria-haspopup') === 'listbox' ||
+    target.getAttribute('aria-expanded') === 'true' || !!target.getAttribute('aria-autocomplete') ||
+    !!target.closest?.('[role="combobox"]');
+  if (!isCombobox) return null;
+  const clip = (value, max) => String(value || '').replace(/\s+/g, ' ').trim().slice(0, max);
+  const visible = el => {
+    if (!el || el.closest('script,style,noscript,template,[hidden],[aria-hidden="true"]')) return false;
+    const style = getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+  const refOf = el => {
+    let value = state.elements.get(el);
+    if (!value) { value = `ref_${++state.next}`; state.elements.set(el, value); state.refs.set(value, new WeakRef(el)); }
+    return value;
+  };
+  let candidates = [];
+  const ids = `${target.getAttribute('aria-controls') || ''} ${target.getAttribute('aria-owns') || ''}`.split(/\s+/).filter(Boolean);
+  for (const id of ids.slice(0, 4)) {
+    const box = document.getElementById(id);
+    if (box) candidates.push(...box.querySelectorAll('[role="option"]'));
+  }
+  if (!candidates.length) {
+    candidates = [...document.querySelectorAll('[role="listbox"] [role="option"]')];
+  }
+  const seen = new Set();
+  const visibleOptions = [];
+  for (const opt of candidates) {
+    if (seen.has(opt) || !visible(opt)) continue;
+    seen.add(opt);
+    visibleOptions.push(opt);
+  }
+  if (!visibleOptions.length) return null;
+  const options = visibleOptions.slice(0, 15).map(opt => {
+    const item = {ref: refOf(opt), name: clip(opt.getAttribute('aria-label') || opt.innerText || opt.textContent, 160)};
+    if (opt.getAttribute('aria-selected') === 'true') item.selected = true;
+    return item;
+  });
+  return {options, optionsCount: visibleOptions.length};
 }
 
 // Resolve a file input directly behind a ref (the input itself, its label, or a unique nested input).

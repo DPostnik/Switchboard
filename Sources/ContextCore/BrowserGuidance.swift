@@ -38,8 +38,8 @@ public enum BrowserGuidance {
                  paramKeys: ["waitSeconds", "clip"],
                  shape: "screenshot: {\"leaseId\":\"...\",\"params\":{\"waitSeconds\":1,\"clip\":{\"x\":0,\"y\":0,\"width\":400,\"height\":300}}}"),
         ToolSpec(tool: "switchboard_user_chrome_input", topLevelKeys: ["leaseId", "params"],
-                 paramKeys: ["action", "expectedURL", "documentToken", "ref", "x", "y", "text", "key", "value", "checked", "deltaX", "deltaY", "frameId"],
-                 shape: "input: {\"leaseId\":\"...\",\"params\":{\"action\":\"click|type|key|set_value|scroll|scroll_to\",\"expectedURL\":\"...\",\"documentToken\":\"...\",\"ref\":\"ref_N\",\"x\":0,\"y\":0,\"text\":\"...\",\"key\":\"Enter\",\"value\":\"...\",\"checked\":true,\"deltaX\":0,\"deltaY\":400,\"frameId\":\"...\"}}"),
+                 paramKeys: ["action", "expectedURL", "documentToken", "ref", "x", "y", "text", "key", "value", "checked", "deltaX", "deltaY", "frameId", "steps"],
+                 shape: "input: {\"leaseId\":\"...\",\"params\":{\"action\":\"click|type|key|set_value|batch|scroll|scroll_to\",\"expectedURL\":\"...\",\"documentToken\":\"...\",\"ref\":\"ref_N\",\"text\":\"...\",\"key\":\"Enter\",\"value\":\"...\",\"checked\":true,\"steps\":[{\"action\":\"type\",\"ref\":\"ref_1\",\"text\":\"...\"}]}}"),
         ToolSpec(tool: "switchboard_user_chrome_upload", topLevelKeys: ["leaseId", "params"],
                  paramKeys: ["expectedURL", "documentToken", "ref", "x", "y", "paths", "frameId"],
                  shape: "upload: {\"leaseId\":\"...\",\"params\":{\"expectedURL\":\"...\",\"documentToken\":\"...\",\"ref\":\"ref_N\",\"x\":0,\"y\":0,\"paths\":[\"/abs/file\"],\"frameId\":\"...\"}}"),
@@ -78,23 +78,23 @@ public enum BrowserGuidance {
         return L10n.text(
             """
             Chrome пользователя (`switchboard_user_chrome`):
-            - Приоритет: если пользователь просит его браузер/Chrome, работай здесь. Иначе начинай с `switchboard_browser`; переходи сюда сам (кратко сообщи почему), если нет входа, сайт блокирует встроенный браузер или действие/загрузка не удались.
-            - `actionId` опускай на обычных шагах (сервер ставит UUID); не выдумывай короткие ID (`list-1`, `open-gmail-1`).
-            - DOM сначала: используй `find` (по словам из подписи) и `read` с `params.mode="controls"` или `"text"`. При `controlsTruncated`/`textTruncated` листай `controlsOffset`/`textOffset` (используй `nextControlsOffset`/`nextTextOffset`); при `truncated: true` ищи через `find`.
-            - Скриншоты в Antigravity выгружаются в `media_*.jpg` и стоят 2 хода: бери `screenshot` только для canvas, нестандартных виджетов, визуальной проверки или сбоя DOM; не делай `full` + `clip` подряд, если первый кадр читаем.
-            - Действия по `ref` сами прокручивают элемент — не вызывай `scroll` перед `ref`. Для `<select>`, чекбоксов и радио используй `set_value`. Независимые поля заполняй под текущим `documentToken` без скриншота после каждого поля; мутации на одной вкладке не запускай параллельно; переиспользуй одну вкладку сайта.
-            - Безопасность: файлы загружай только через `switchboard_user_chrome_upload` (не кликай поле файла/кнопку загрузки). После неизвестного исхода не повторяй мутацию — сначала вызови `read`/`find`/`screenshot`/`verify` (сервер блокирует следующую мутацию до наблюдения). Закрывай только свои вкладки (`release`); вход на сайт не разрешает отправку, оплату или публикации без подтверждения.
-            - Шпаргалка `ServerName="switchboard_user_chrome"` (все поля операции строго внутри `params`):
+            - Приоритет: если пользователь просит его браузер/Chrome, работай здесь. Иначе начни с `switchboard_browser` и перейди сюда сам (кратко сообщи почему), если нет входа, сайт блокирует встроенный браузер или действие/загрузка не удались.
+            - `actionId` опускай (сервер ставит UUID); не выдумывай короткие ID (`list-1`, `open-gmail-1`).
+            - DOM сначала: `find` и `read` с `params.mode="controls"|"text"`. При `controlsTruncated`/`textTruncated` листай `controlsOffset`/`textOffset` (`nextControlsOffset`/`nextTextOffset`); при `truncated: true` используй `find`.
+            - Скриншоты выгружаются в `media_*.jpg` (2 хода): бери `screenshot` только для canvas, визуальной проверки или сбоя DOM; не делай `full` + `clip` подряд, если первый кадр читаем.
+            - `ref` сам прокручивает элемент (без `scroll`). `set_value` — только `<select>`/чекбоксы/радио (текст — `type`). Заполняй поля за 1 вызов `input(action="batch", steps=[...])` (до 15 `ref`-шагов); на комбобоксах бери `options` прямо из ответа `input` вместо цикла `find`. Мутации не распараллеливай; переиспользуй вкладку сайта.
+            - Безопасность: файлы только через `switchboard_user_chrome_upload` (не кликай поле файла). После неизвестного исхода сначала `read`/`find`/`screenshot`/`verify` (сервер блокирует мутацию до наблюдения). Закрывай только свои вкладки (`release`); вход не разрешает отправку/оплату без подтверждения.
+            - Шпаргалка `ServerName="switchboard_user_chrome"` (поля строго в `params`):
             \(sheet)
             """,
             """
             User's Chrome (`switchboard_user_chrome`):
-            - Priority: when the user asks for their browser/Chrome, work here. Otherwise start with `switchboard_browser` and switch here on your own (state why briefly) if sign-in is missing, the site blocks the built-in browser, or an action/upload fails.
-            - Omit `actionId` on ordinary steps (the server generates a UUID); never invent short IDs (`list-1`, `open-gmail-1`).
-            - DOM first: use `find` (label words) and `read` with `params.mode="controls"` or `"text"`. On `controlsTruncated`/`textTruncated`, paginate via `controlsOffset`/`textOffset` (`nextControlsOffset`/`nextTextOffset`); on `truncated: true`, use `find`.
-            - Screenshots in Antigravity offload to `media_*.jpg` and cost 2 turns: use `screenshot` only for canvas, custom widgets, visual checks, or DOM failure; never take `full` + `clip` back-to-back if the first frame is readable.
-            - `ref` actions auto-scroll the element — never call `scroll` before `ref`. Use `set_value` for `<select>`, checkboxes, and radios. Fill independent fields under the current `documentToken` without a screenshot after each field; never run mutations in parallel on the same tab; reuse one tab per site.
-            - Safety: upload files only via `switchboard_user_chrome_upload` (never click file inputs or upload buttons). Never replay a mutation with an unknown outcome — observe first with `read`/`find`/`screenshot`/`verify` (the server blocks the next mutation until observed). Close only your own tabs (`release`); sign-in does not authorize sends, purchases, or posts.
+            - Priority: when asked for the user's browser/Chrome, work here. Otherwise start with `switchboard_browser` and switch here (briefly state why) if sign-in is missing, the site blocks it, or an action/upload fails.
+            - Omit `actionId` (server generates UUID); never invent short IDs (`list-1`, `open-gmail-1`).
+            - DOM first: `find` and `read` with `params.mode="controls"|"text"`. On `controlsTruncated`/`textTruncated`, paginate via `controlsOffset`/`textOffset` (`nextControlsOffset`/`nextTextOffset`); on `truncated: true`, use `find`.
+            - Screenshots offload to `media_*.jpg` (2 turns): use `screenshot` only for canvas, visual checks, or DOM failure; never take `full` + `clip` if the first frame is readable.
+            - `ref` auto-scrolls (no `scroll`). `set_value` is only for `<select>`/checkboxes/radios (use `type` for text). Fill multiple fields in 1 call via `input(action="batch", steps=[...])` (up to 15 `ref` steps); on comboboxes, click from `options` returned by `input` instead of polling `find`. Never parallelize mutations; reuse one tab per site.
+            - Safety: upload only via `switchboard_user_chrome_upload` (never click file inputs). After an unknown outcome, observe first (`read`/`find`/`screenshot`/`verify` — server blocks mutations until observed). Close only own tabs (`release`); sign-in does not authorize sends/purchases.
             - Cheat-sheet `ServerName="switchboard_user_chrome"` (all operation fields go inside `params`):
             \(sheet)
             """, language: language)

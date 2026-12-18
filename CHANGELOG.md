@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Upgraded My Chrome (`UserChromeExtension` 1.4.0 / rev 5, `UserChromeRuntime` rev 8, `BrowserGuidance`, Claude/Codex instructions) with text-free `controlsOnly` scanning up to 800 interactive controls (filtering non-interactive ARIA layout roles), inline ARIA combobox `options` snapshots on `input`, and fail-fast `input(action="batch", steps=[...])` for filling up to 15 ref-based form fields in a single turn.
+
 - Optimized Antigravity (`gemini-4-neon`) and cross-provider browser automation (`BrowserGuidance`, `ACPIntegration`, `ClaudeIntegration`, `UserChromeConfiguration`, `BrowserRuntime`, `UserChromeRuntime` rev 7): added localized RU/EN Antigravity instructions and schema-verified parameter cheat-sheets for `switchboard_user_chrome` and `switchboard_browser`, added per-chat `actionId` scoping with rollback-safe SQLite migration and a server-side lease-fence after unknown mutation outcomes, and added paginated compact `read` (`mode="controls"|"text"`) and `find` responses bounded by `--max-observation-bytes` (9,000 B for Antigravity).
 
 - Cleaned up `ProjectVerificationView` to show only the active release slot, waitlist, and active queued/running verification tasks (excluding historical `verified` and abandoned `awaiting_live` batches, capped to 10 in a `LazyVStack`), switched its scroll area to thin `OverlayScrollers`, and improved light-mode surface/border/text contrast with live `AppThemeStore` theme reactivity.
