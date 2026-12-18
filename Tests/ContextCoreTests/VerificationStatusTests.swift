@@ -68,8 +68,37 @@ import ContextCore
     #expect(VerificationStatus.waitlistStatusTitle("missed", language: .russian) == "Не ответил на пробуждение")
     #expect(VerificationStatus.isActiveTaskStatus("queued") == true)
     #expect(VerificationStatus.isActiveTaskStatus("running") == true)
-    #expect(VerificationStatus.isActiveTaskStatus("awaiting_live") == true)
+    #expect(VerificationStatus.isActiveTaskStatus("awaiting_live") == false)
+    #expect(VerificationStatus.isActiveTaskStatus("verified") == false)
     #expect(VerificationStatus.isActiveTaskStatus("published") == false)
     #expect(VerificationStatus.isActiveTaskStatus("failed") == false)
     #expect(VerificationStatus.isActiveTaskStatus("cancelled") == false)
+
+    let queueJSON = """
+    {
+      "schemaVersion": 1,
+      "release_slot": {
+        "slot_id": "11111111-1111-1111-1111-111111111111",
+        "generation": 2,
+        "holder_requester": null,
+        "holder_title": "Current",
+        "batch_id": "current-batch",
+        "reserved_entry_id": null,
+        "stage": "awaiting_restart",
+        "acquired_at": 1000,
+        "stage_updated_at": 1000,
+        "expires_at": 1900,
+        "expired": false
+      },
+      "tasks": [
+        {"id": "old-awaiting", "title": "Old", "status": "awaiting_live", "blocker": null, "batch_id": "old-batch"},
+        {"id": "old-verified", "title": "Verified", "status": "verified", "blocker": null, "batch_id": "old-batch-2"},
+        {"id": "cur-awaiting", "title": "Current", "status": "awaiting_live", "blocker": null, "batch_id": "current-batch"},
+        {"id": "cur-running", "title": "Running", "status": "running", "blocker": null, "batch_id": "run-batch"}
+      ]
+    }
+    """
+    let queueStatus = try VerificationStatus.decode(Data(queueJSON.utf8))
+    #expect(queueStatus.activeQueueTasks().map(\.id) == ["cur-running", "cur-awaiting"])
+    #expect(queueStatus.activeQueueTasks(forceReleasedSlotIDs: ["11111111-1111-1111-1111-111111111111"]).map(\.id) == ["cur-running"])
 }

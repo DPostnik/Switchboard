@@ -4,7 +4,7 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
-- Cleaned up `ProjectVerificationView` to show only the active release slot, waitlist, and active queued/running verification tasks (hiding historical finished tasks), switched its scroll area to thin `OverlayScrollers`, and improved light-mode surface/border/text contrast with live `AppThemeStore` theme reactivity.
+- Cleaned up `ProjectVerificationView` to show only the active release slot, waitlist, and active queued/running verification tasks (excluding historical `verified` and abandoned `awaiting_live` batches, capped to 10 in a `LazyVStack`), switched its scroll area to thin `OverlayScrollers`, and improved light-mode surface/border/text contrast with live `AppThemeStore` theme reactivity.
 
 - Serialized project release verification cycles (`needs_live: true`) through a single `release_slot` and FIFO `waitlist` in `scripts/verify-project.py` (`wait`, `release-slot`, `dequeue`) with automatic Switchboard App wake-up (`VerificationQueueObserver`), `executor.lock` restart protection (`readyForRestart`), and RU/EN slot and waitlist controls in `ProjectVerificationView`.
 

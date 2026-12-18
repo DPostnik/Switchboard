@@ -195,7 +195,7 @@ private struct ProjectVerificationView: View {
 
     @ViewBuilder
     private func activeTasksSection(status: VerificationStatus) -> some View {
-        let activeTasks = status.tasks.filter { VerificationStatus.isActiveTaskStatus($0.status) }
+        let activeTasks = status.activeQueueTasks(forceReleasedSlotIDs: snapshot.forceReleasedSlotIDs, limit: 10)
         VStack(alignment: .leading, spacing: 8) {
             Text(L10n.text("Активные задачи (\(activeTasks.count))", "Active tasks (\(activeTasks.count))"))
                 .font(.ui(.subheadline).weight(.semibold))
@@ -209,25 +209,27 @@ private struct ProjectVerificationView: View {
                     .background(DeskPalette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(DeskPalette.border, lineWidth: 1))
             } else {
-                ForEach(activeTasks) { task in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(task.title ?? task.id)
-                            .font(.ui(.body).weight(.medium))
-                            .foregroundStyle(DeskPalette.ink)
-                        Text(VerificationStatus.title(task.status))
-                            .font(.ui(.caption))
-                            .foregroundStyle(DeskPalette.inkSoft)
-                        if let blocker = task.blocker {
-                            Text(blocker)
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    ForEach(activeTasks) { task in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(task.title ?? task.id)
+                                .font(.ui(.body).weight(.medium))
+                                .foregroundStyle(DeskPalette.ink)
+                            Text(VerificationStatus.title(task.status))
                                 .font(.ui(.caption))
-                                .foregroundStyle(DeskPalette.attentionInk)
-                                .textSelection(.enabled)
+                                .foregroundStyle(DeskPalette.inkSoft)
+                            if let blocker = task.blocker {
+                                Text(blocker)
+                                    .font(.ui(.caption))
+                                    .foregroundStyle(DeskPalette.attentionInk)
+                                    .textSelection(.enabled)
+                            }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                        .background(DeskPalette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(DeskPalette.borderStrong, lineWidth: 1))
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(10)
-                    .background(DeskPalette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(DeskPalette.borderStrong, lineWidth: 1))
                 }
             }
         }

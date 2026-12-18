@@ -63,6 +63,7 @@ public struct VerificationStatus: Decodable, Equatable, Sendable {
         public let title: String?
         public let status: String
         public let blocker: String?
+        public let batch_id: String?
     }
     public static func decode(_ data: Data) throws -> Self {
         let value = try JSONDecoder().decode(Self.self, from: data)
@@ -117,10 +118,28 @@ public struct VerificationStatus: Decodable, Equatable, Sendable {
     }
     public static func isActiveTaskStatus(_ status: String) -> Bool {
         switch status {
-        case "queued", "ready", "waiting", "waiting_dependencies", "planned", "running", "awaiting_live", "awaiting_live_verification", "verified":
+        case "queued", "ready", "waiting", "waiting_dependencies", "planned", "running":
             return true
         default:
             return false
         }
+    }
+    /// Returns only tasks truly in the live queue right now: queued/planned/running tasks,
+    /// plus `awaiting_live` tasks belonging to the current active `release_slot` batch.
+    /// Historical `verified` and abandoned `awaiting_live` tasks from earlier batches are excluded.
+    public func activeQueueTasks(forceReleasedSlotIDs: Set<String> = [], limit: Int = 10) -> [Entry] {
+        let activeBatchID: String? = {
+            guard let slot = release_slot, !forceReleasedSlotIDs.contains(slot.slot_id) else { return nil }
+            return slot.batch_id
+        }()
+        let filtered = tasks.filter { task in
+            if Self.isActiveTaskStatus(task.status) { return true }
+            if (task.status == "awaiting_live" || task.status == "awaiting_live_verification"),
+               let activeBatchID, task.batch_id == activeBatchID {
+                return true
+            }
+            return false
+        }
+        return Array(filtered.suffix(max(0, limit)).reversed())
     }
 }
