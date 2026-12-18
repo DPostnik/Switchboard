@@ -83,7 +83,7 @@ struct FixedHeightPopover<Content: View>: View {
 
     var body: some View {
         if let height {
-            ScrollView { content }.scrollBounceBehavior(.basedOnSize).frame(height: height)
+            ScrollView { content.background(OverlayScrollers()) }.scrollBounceBehavior(.basedOnSize).frame(height: height)
         } else {
             content.frame(maxHeight: maxHeight)
         }

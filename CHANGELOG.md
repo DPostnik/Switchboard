@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Fixed the macOS usage limits popover (`AccountLimitsView`) and fixed-height popovers (`FixedHeightPopover`) to use thin overlay scrollbars (`OverlayScrollers`) instead of legacy scrollbar gutters, aligning the usage cards to full popover width and placing the fade-in overlay scroller in the trailing margin.
+
 - Unified the macOS handoff parent/child bars into a single top-pinned `HandoffNavigationBar` rendered above `localHistoryNotice` with identical prefix label, padding, and capsule chip geometry so jumping back and forth between a parent chat and its launched handoff keeps the click target in the exact same spot.
 
 - Expanded `/cross-review` to support Antigravity (`gemini-4-neon`, automatically raising `low`/`medium` effort to `high` while keeping `high`/`xhigh`) as an author with Claude Fable 5.2 High as default reviewer, enabled bundled `cross-review` in Antigravity `/` skill suggestions, added `--author`/`--executor` and `--reviewer` (plus effort) command arguments and conversational `reviewer`/`effort` overrides in `review_plan` across connected Claude and Codex reviewers, and honored explicit reviewer effort in `ClaudeIntegration`.

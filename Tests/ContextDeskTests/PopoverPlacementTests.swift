@@ -79,3 +79,17 @@ struct PopoverPlacementTests {
     let height = FixedHeightPopover<EmptyView>.height(of: panel, placement: CompactPopoverPlacement(edge: .top, maxHeight: 800))
     #expect((height ?? 0) > 120)
 }
+
+@MainActor @Test func overlayScrollersSwitchLegacyScrollViewToOverlay() {
+    let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 200))
+    scroll.scrollerStyle = .legacy
+    let doc = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 400))
+    let probe = OverlayScrollers.Probe(frame: .zero)
+    doc.addSubview(probe)
+    scroll.documentView = doc
+    let window = NSWindow(contentRect: scroll.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = scroll
+    #expect(scroll.scrollerStyle == .overlay)
+    window.close()
+}

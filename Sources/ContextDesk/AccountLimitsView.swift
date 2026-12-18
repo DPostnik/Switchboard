@@ -84,7 +84,13 @@ struct AccountLimitsView: View {
                             }.padding(16).background(DeskPalette.subtle, in: RoundedRectangle(cornerRadius: 14))
                         }
                     }
-                }.frame(maxHeight: .infinity, alignment: .top)
+                    // Overlay scrollers sit in the popover's trailing margin and keep the cards' width.
+                    .padding(.horizontal, 24)
+                    .background(OverlayScrollers())
+                }
+                .padding(.horizontal, -24)
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: .infinity, alignment: .top)
                 Text(L10n.text("Проверено: \(localDate(snapshot.fetchedAt))", "Checked: \(localDate(snapshot.fetchedAt))"))
                     .font(.ui(.caption)).foregroundStyle(.secondary)
             } else if refreshing {
