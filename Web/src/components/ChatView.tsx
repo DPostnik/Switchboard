@@ -6,7 +6,7 @@ import { chatReferenceLink } from '../protocol/links'
 import { mergeTranscript, type TranscriptMessage } from '../protocol/messages'
 import { chatKey, creationKey } from '../protocol/receipts'
 import { agentTitle, elapsedSeconds, expiryDate, findProject } from '../protocol/snapshot'
-import type { RemoteChat, RemoteCommand, RemoteDevice } from '../protocol/types'
+import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteTurnProgress } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
 import { Composer } from './Composer'
 import { DeliveryNotice, Dock } from './Dock'
@@ -162,7 +162,7 @@ function OpenChat({ engine, state, device, chat, onOpen }: { engine: EngineLike;
   useLayoutEffect(() => {
     const element = scroller.current
     if (element && atBottom.current) element.scrollTop = element.scrollHeight
-  }, [lastText, chat.running, chat.approvals.length, chat.interactions?.length])
+  }, [lastText, chat.running, chat.approvals.length, chat.interactions?.length, chat.progress?.updatedAt, chat.progress?.current, chat.progress?.steps?.length])
   const jump = () => {
     const element = scroller.current
     if (element) element.scrollTo({ top: element.scrollHeight, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
@@ -228,6 +228,9 @@ function OpenChat({ engine, state, device, chat, onOpen }: { engine: EngineLike;
               </div>
             )}
             {restoreErrors.map((error, index) => <p key={index} className="transcript-note error">{error}</p>)}
+            {chat.running && chat.progress && (
+              <TurnProgressCard engine={engine} device={device} chat={chat} progress={chat.progress} />
+            )}
             {chat.running && <WorkingRow chat={chat} />}
           </div>
         </div>
@@ -247,6 +250,108 @@ function OpenChat({ engine, state, device, chat, onOpen }: { engine: EngineLike;
       <Dock engine={engine} state={state} device={device} chat={chat}>
         <Composer engine={engine} state={state} device={device} chat={chat} />
       </Dock>
+    </section>
+  )
+}
+
+/** Collapsible live turn progress card synced from the Mac during long Antigravity turns. */
+function TurnProgressCard({ engine, device, chat, progress }: { engine: EngineLike; device: RemoteDevice; chat: RemoteChat; progress: RemoteTurnProgress }) {
+  const [open, setOpen] = useState(false)
+  const [requesting, setRequesting] = useState(false)
+  const steps = progress.steps ?? []
+  const completedSteps = steps.filter((step) => step.status === 'completed').length
+  const history = progress.history ?? []
+  const activeStep = steps.find((step) => step.status === 'in_progress')
+  const headline = progress.current?.trim()
+    || (progress.refreshing ? s('progressRefreshing') : activeStep?.title || s('progressWaiting'))
+  const refreshing = progress.refreshing === true || requesting
+
+  const refresh = async () => {
+    if (refreshing || !progress.turnID) return
+    setRequesting(true)
+    try {
+      await engine.perform((owner) => commands.refreshProgress({ owner, device: device.id, project: chat.project }, chat.id, progress.turnID))
+    } finally {
+      setRequesting(false)
+    }
+  }
+
+  return (
+    <section className={'turn-progress' + (open ? ' open' : '')} aria-label={s('progressTitle')}>
+      <div className="turn-progress-head">
+        <button type="button" className="turn-progress-toggle" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+          <span className="turn-progress-icon" aria-hidden="true">
+            {refreshing ? <span className="pulse-dot" /> : <Icon name="sparkle" size={14} />}
+          </span>
+          <span className="turn-progress-headline">{headline}</span>
+          {steps.length > 0 && (
+            <span className="turn-progress-badge">{completedSteps}/{steps.length}</span>
+          )}
+          <Icon name="chevronRight" size={14} className={'turn-progress-chevron' + (open ? ' open' : '')} />
+        </button>
+        <button
+          type="button"
+          className="icon-button small turn-progress-refresh"
+          onClick={() => { void refresh() }}
+          disabled={refreshing}
+          aria-label={s('progressRefresh')}
+          title={s('progressRefresh')}
+        >
+          <Icon name="refresh" size={14} />
+        </button>
+      </div>
+      {open && (
+        <div className="turn-progress-body">
+          {progress.current && (
+            <div className="turn-progress-block">
+              <div className="turn-progress-label">{s('progressCurrent')}</div>
+              <p className="turn-progress-text">{progress.current}</p>
+              {progress.next && (
+                <p className="turn-progress-next"><strong>{s('progressNext')}:</strong> {progress.next}</p>
+              )}
+            </div>
+          )}
+          {progress.done.length > 0 && (
+            <div className="turn-progress-block">
+              <div className="turn-progress-label">{s('progressDone')}</div>
+              <ul className="turn-progress-list">
+                {progress.done.map((item, index) => (
+                  <li key={index} className="turn-progress-done-item">
+                    <Icon name="check" size={13} className="turn-progress-check" />
+                    <span>{item}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {steps.length > 0 && (
+            <div className="turn-progress-block">
+              <div className="turn-progress-label">{s('progressSteps')} ({completedSteps}/{steps.length})</div>
+              <ul className="turn-progress-list">
+                {steps.map((step, index) => (
+                  <li key={index} className={'turn-progress-step ' + step.status}>
+                    <span className="turn-progress-step-dot" aria-hidden="true" />
+                    <span>{step.title}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {history.length > 1 && (
+            <div className="turn-progress-block">
+              <div className="turn-progress-label">{s('progressHistory')} ({history.length})</div>
+              <ul className="turn-progress-history">
+                {[...history].reverse().map((entry) => (
+                  <li key={entry.id} className="turn-progress-history-item">
+                    <span className="turn-progress-elapsed">{formatElapsed(entry.elapsedSeconds)}</span>
+                    <span className="turn-progress-history-text">{entry.current}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
     </section>
   )
 }

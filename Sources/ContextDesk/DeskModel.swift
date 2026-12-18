@@ -156,6 +156,19 @@ private struct ChatRunState: Equatable {
     var crossReviews: [String: CrossReview] = [:]
     // A worker with live children may keep the old server after revocation. Its deleted folder disables review.
     private var revokedReviewArguments: [String: [String]] = [:]
+    var turnProgressBuffers: [String: TurnProgressBuffer] = [:]
+    var turnProgressTimers: [String: Task<Void, Never>] = [:]
+    var turnProgressTasks: [String: Task<Void, Never>] = [:]
+    var turnProgressRunners: [String: AgentGenerationRunner] = [:]
+    var turnProgressRevealDelay: Duration = .seconds(20)
+    var turnProgressInitialDelay: Duration = .seconds(45)
+    var turnProgressInterval: Duration = .seconds(60)
+    var turnProgressMinimumManualInterval: TimeInterval = 5
+
+    func runningTurnID(for chatID: String) -> String? {
+        guard let run = runs[chatID], run.running else { return nil }
+        return run.turnID
+    }
 
     private func hasReviewBackgroundWork(_ id: String) -> Bool {
         activity.hasBackgroundActivity(for: id)
@@ -3141,6 +3154,7 @@ private struct ChatRunState: Equatable {
         }
         guard runs[threadID]?.turnID == turnID else { return }
         stopCrossReview(threadID)
+        stopTurnProgress(for: threadID)
         runs[threadID, default: ChatRunState()].running = false
         runs[threadID, default: ChatRunState()].turnID = nil
         runs[threadID, default: ChatRunState()].stopRequested = false
@@ -3524,6 +3538,9 @@ private struct ChatRunState: Equatable {
                 // The host replaces this with the current tool call when it saw one.
                 remote.activity = activity.statuses[chat.id].map { String($0.prefix(RemoteChat.activityLimit)) }
                 remote.runningSince = run.turnID.flatMap { turnStarts[chat.id + ":" + $0] }.map { Self.remoteTimestampFormatter.string(from: $0) }
+                if let progress = activity.turnProgress[chat.id], progress.turnID == run.turnID, progress.hasVisibleContent {
+                    remote.progress = RemoteTurnProgress(state: progress, formatDate: Self.remoteTimestampFormatter.string(from:))
+                }
             }
             if chat.isScheduledRecord { remote.readOnly = true; remote.supportsPhotos = false }
             remote.agent = profile(chat.nativeSession?.connection)?.remoteAgent
@@ -3879,6 +3896,17 @@ private struct ChatRunState: Equatable {
                 }
                 return "submitted"
             }
+            if command.text.hasPrefix(RemoteCommand.progressRefreshPrefix) {
+                let requestedTurn = String(command.text.dropFirst(RemoteCommand.progressRefreshPrefix.count))
+                guard !requestedTurn.isEmpty,
+                      state.chats.contains(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived }),
+                      let run = runs[command.chat], run.running, run.turnID == requestedTurn,
+                      supportsLiveProgressSummary(for: command.chat) else {
+                    throw RemoteFailure.invalidCommand
+                }
+                refreshTurnProgress(chatID: command.chat, manual: true)
+                return "submitted"
+            }
             if command.text.hasPrefix(RemoteCommand.attentionResolvePrefix) {
                 let rawID = String(command.text.dropFirst(RemoteCommand.attentionResolvePrefix.count))
                 guard let attentionID = UUID(uuidString: rawID),
@@ -4136,6 +4164,7 @@ private struct ChatRunState: Equatable {
         step("handoff"); cancelHandoffPreparation()
         for review in crossReviews.values { review.stop() }
         crossReviews.removeAll()
+        stopAllTurnProgress()
         let titleIDs = Array(titleTasks.keys)
         let runners = agentIDs.compactMap { slots[$0]?.generationRunner }
         let shutdownChrome = Bundle.main.bundleURL.pathExtension == "app"
@@ -4259,6 +4288,7 @@ private struct ChatRunState: Equatable {
         for id in ids {
             crossReviews.removeValue(forKey: id)?.stop()
             revokedReviewArguments[id] = nil
+            stopTurnProgress(for: id)
             runs[id] = nil
             loadedThreads.remove(id)
             invalidateCachedTranscript(id)
@@ -4458,6 +4488,7 @@ private struct ChatRunState: Equatable {
                 activity.setStatus(nil, for: thread)
                 if backgroundWaits[thread] != nil { backgroundWaits[thread] = nil }
                 noteTurnStarted(chatID: thread, turnID: turn)
+                beginTurnProgress(chatID: thread, turnID: turn, connection: id, startedAt: turnStarts[thread + ":" + turn] ?? Date())
             }
         case .completed(let completion):
             flushDeltas()
@@ -4503,6 +4534,7 @@ private struct ChatRunState: Equatable {
             if let thread {
                 historyEventRevisions[thread, default: 0] += 1
                 invalidateCachedTranscript(thread)
+                observeTurnProgressItem(item, chatID: thread)
             }
             if let thread, item.kind == "assistant", !item.text.isEmpty { latestAnswers[thread] = item.text }
             if let thread, let source = event.session {
@@ -4516,6 +4548,7 @@ private struct ChatRunState: Equatable {
             if let thread {
                 historyEventRevisions[thread, default: 0] += 1
                 invalidateCachedTranscript(thread)
+                observeTurnProgressDelta(text, turnID: turn, chatID: thread)
             }
             guard thread == chatID else { return }
             transcript.enqueue(id: id, text: text, turn: turn) { $0.agentName = name }

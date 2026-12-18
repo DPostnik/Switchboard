@@ -1192,6 +1192,14 @@ Antigravity (`AntigravityProfile`, updated 2026-12-08, user decision: external b
   (invariant 9); Operator runs on the primary process without `nono` (`unrestrictedRole`).
 - Rollback switch: `defaults write local.daniil.switchboard AntigravityExternalBoundaryOff -bool YES`, then restart the
   app; Antigravity chats return to the primary process with prompts.
+- Live turn progress digests (2026-12-18, `AgentCapability.liveProgressSummary`, `AgentGenerationRequest.Recipe.turnProgressV1`,
+  `ACPGenerationRunner`): long-running Antigravity turns periodically (~every 60s after 45s) or on manual refresh summarize
+  bounded turn observations (thinking tail, tool headlines, `update_steps`) via a dedicated isolated `antigravity acp` worker
+  on a lightweight Antigravity model (`gemini-helium` at `low` effort, falling back to `gemini-4-hydrogen`/`gemini-4-carbon`).
+  The worker runs inside `nono` (`filesystem: .readOnly` on an empty `0o700` `.turn-progress-workspace`, `shell: .off`,
+  `browser: .off`, `connectors: .off`, `approvals: .blocked`, zero attachments/workflows/MCP servers, Keychain closed) and
+  fails closed immediately on any `tool_call` update or `session/request_permission`. It never copies credentials, never
+  crosses to another provider, and never replays a request ID.
 - Accepted residual (same as Codex `CODEX_HOME/auth.json` under `nono`): because `antigravity` itself runs inside the
   `nono` boundary and reads/refreshes its own file token under `providerHome` (`Switchboard/antigravity/`), shell
   commands inside the sandbox can technically read that token file, while the macOS login Keychain, `~/.gemini`,

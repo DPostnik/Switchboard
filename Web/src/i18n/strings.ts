@@ -277,6 +277,18 @@ export const strings = {
   openReport: ['Открыть отчёт', 'Open report'],
   waitingForApproval: ['Ждёт подтверждения', 'Waiting for approval'],
   waitingForAnswer: ['Ждёт ответа', 'Waiting for answer'],
+
+  // Live turn progress
+  progressTitle: ['Ход работы', 'Turn progress'],
+  progressCurrent: ['Сейчас делает', 'Currently doing'],
+  progressDone: ['Что уже сделано', 'Completed so far'],
+  progressNext: ['Дальше', 'Next'],
+  progressSteps: ['Шаги', 'Steps'],
+  progressHistory: ['Срезы по ходу', 'Checkpoints'],
+  progressRefreshing: ['Готовит сводку хода…', 'Preparing progress summary…'],
+  progressWaiting: ['Ход выполняется · сводка обновится автоматически', 'Turn in progress · summary updates automatically'],
+  progressRefresh: ['Обновить сводку хода', 'Refresh turn progress'],
+  statusProgressRefreshed: ['Сводка запрошена', 'Summary requested'],
 } as const satisfies Record<string, readonly [string, string]>
 
 export type StringKey = keyof typeof strings

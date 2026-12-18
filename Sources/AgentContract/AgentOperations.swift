@@ -62,7 +62,7 @@ public struct AgentExecutionRequest: Sendable {
 /// Deliberately closed recipes; JSON schemas and native tool-disabling flags live in adapters.
 public struct AgentGenerationRequest: Sendable {
     public static let maximumInputBytes = 128 * 1024
-    public enum Recipe: String, Sendable { case chatTitleV1, archiveSummaryV1, contextHandoffV1, planReviewV1, commitMessageV1, pullRequestV1 }
+    public enum Recipe: String, Sendable { case chatTitleV1, archiveSummaryV1, contextHandoffV1, planReviewV1, commitMessageV1, pullRequestV1, turnProgressV1 }
     public let id: UUID
     /// A Codex archive summary can receive bounded excerpts from another adapter without a Codex session.
     public let source: AgentSessionReference?
@@ -87,6 +87,8 @@ public enum AgentGenerationOutput: Sendable {
     case commitMessage(String)
     /// A pull request title and body drafted from a branch's commits and diff; the user reviews them before creating.
     case pullRequest(title: String, body: String)
+    /// A concise live progress digest JSON payload for a currently running turn.
+    case turnProgress(String)
 }
 
 public struct AgentSummary: Codable, Equatable, Sendable {

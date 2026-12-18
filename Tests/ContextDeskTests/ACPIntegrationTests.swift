@@ -55,7 +55,7 @@ for line in sys.stdin:
         if method == 'session/load':
             update(session, {'sessionUpdate': 'user_message_chunk', 'content': {'type': 'text', 'text': 'replayed'}})
             update(session, {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'replayed answer'}})
-        options = [{'id': 'model', 'name': 'Model', 'category': 'model', 'type': 'select', 'currentValue': 'fast',
+        options = config.get('configOptions') or [{'id': 'model', 'name': 'Model', 'category': 'model', 'type': 'select', 'currentValue': 'fast',
                     'options': [{'value': 'fast', 'name': 'Fast'}, {'group': 'more', 'name': 'More', 'options': [{'value': 'deep', 'name': 'Deep'}]}]}]
         if config.get('legacyModels'):
             # Gemini CLI 0.66.0: the older `models` list instead of config options.
@@ -147,6 +147,17 @@ for line in sys.stdin:
         elif text == 'hang': pending[session] = i
         elif text == 'exit': sys.exit(3)
         elif text == 'refuse': reply(i, {'stopReason': 'refusal'})
+        elif config.get('progressToolCall') and 'Turn observation JSON' in text:
+            update(session, {'sessionUpdate': 'tool_call', 'toolCallId': 'bad1', 'title': 'Read secret', 'kind': 'read', 'status': 'in_progress'})
+            pending[session] = i
+        elif config.get('progressPermission') and 'Turn observation JSON' in text:
+            pending[session] = i
+            send({'jsonrpc': '2.0', 'id': 'gp1', 'method': 'session/request_permission', 'params': {
+                'sessionId': session, 'toolCall': {'toolCallId': 'bad2'},
+                'options': [{'optionId': 'no', 'name': 'Reject', 'kind': 'reject_once'}]}})
+        elif config.get('progressResponse') and ('Turn observation JSON' in text or 'turn observation JSON' in text):
+            update(session, {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': config['progressResponse']}})
+            reply(i, {'stopReason': 'end_turn'})
         else:
             update(session, {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'ok'}})
             reply(i, {'stopReason': 'end_turn'})
@@ -2022,4 +2033,233 @@ func geminiLiveHandshakeWithoutSignIn() async throws {
     #expect(encoded["mcpServers"].array.count == 2)
     #expect(encoded["mcpServers"].array[1]["type"].string == "http")
     #expect(encoded["mcpServers"].array[1]["url"].string == "https://mcp.example.com/mcp")
+}
+
+@Test func acpTurnProgressGenerationUsesHeliumIsolatesAndFailsClosedOnTools() async throws {
+    // Pure model/effort fallback and boundary isolation checks.
+    let modelOpt = ACPConfigOption(id: "model", name: "Model", category: "model", type: "select",
+                                   currentValue: .string("gemini-4-neon"),
+                                   options: [.init(value: "gemini-4-neon", name: "Neon"),
+                                             .init(value: "gemini-4-hydrogen", name: "Hydrogen")])
+    #expect(ACPGenerationRunner.resolvedModel("gemini-helium", in: modelOpt) == "gemini-4-hydrogen")
+    let effortOpt = ACPConfigOption(id: "thought_level", name: "Effort", category: "thought_level", type: "select",
+                                    currentValue: .string("high"),
+                                    options: [.init(value: "low", name: "Low"), .init(value: "high", name: "High")])
+    #expect(ACPGenerationRunner.resolvedEffort("low", in: effortOpt) == "low")
+    #expect(ACPGenerationRunner.resolvedEffort("missing", in: effortOpt) == "low")
+
+    let tmpWorkspace = FileManager.default.temporaryDirectory.appendingPathComponent("acp-gen-iso-\(UUID().uuidString)", isDirectory: true)
+    let isoInput = ACPGenerationRunner.isolationBoundaryInput(workspace: tmpWorkspace, home: tmpWorkspace,
+                                                              executable: URL(fileURLWithPath: "/usr/bin/true"), resources: nil)
+    #expect(isoInput.profile.filesystem == .readOnly && isoInput.profile.shell == .off && isoInput.profile.approvals == .blocked)
+    #expect(isoInput.attachmentDirectories.isEmpty && isoInput.workflowDirectories.isEmpty)
+
+    // Antigravity advertises `.liveProgressSummary` without `.isolatedGeneration` and returns validated JSON digest.
+    let configOptions: [[String: Any]] = [
+        ["id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "gemini-4-neon",
+         "options": [["value": "gemini-4-neon", "name": "Gemini Neon"], ["value": "gemini-helium", "name": "Gemini Helium"]]],
+        ["id": "thought_level", "name": "Thinking Level", "category": "thought_level", "type": "select", "currentValue": "high",
+         "options": [["value": "low", "name": "Low"], ["value": "high", "name": "High"]]]
+    ]
+    let validJSON = #"{"current":"Проверяет обработчики ACP","done":["Прочитал ACPTurn"],"next":"Добавит тесты"}"#
+    let fixture = try ACPFixture(["configOptions": configOptions, "progressResponse": validJSON],
+                                 connection: AntigravityProfile.connection)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    try ACPAccountState(authenticated: true).save(home: fixture.home)
+
+    let adapter = ACPIntegration(profile: fixture.profile, drift: fixture.drift, boundaryHelper: nil)
+    let descriptor = try await adapter.connect(.init(executable: fixture.executable, home: fixture.home)).value()
+    #expect(descriptor.capabilities.contains(.liveProgressSummary))
+    #expect(!descriptor.capabilities.contains(.isolatedGeneration))
+
+    let source = AgentSessionReference(connection: AntigravityProfile.connection, nativeID: "sess-live")
+    let env = AgentGenerationEnvironment(executable: fixture.executable, home: fixture.home,
+                                         workspace: fixture.root.appendingPathComponent(".turn-progress-workspace", isDirectory: true))
+    let req = AgentGenerationRequest(source: source, recipe: .turnProgressV1, historicalInput: "{\"task\":\"test\"}",
+                                     model: .init(context: descriptor.context, model: "gemini-helium", effort: "low"),
+                                     route: .direct, language: "ru")
+    guard case .turnProgress(let raw) = try await adapter.generate(req, environment: env, willStart: {}).value() else {
+        Issue.record("Expected turnProgress output"); return
+    }
+    let parsed = try TurnProgress.validate(raw)
+    #expect(parsed.currentStep == "Проверяет обработчики ACP")
+    #expect(parsed.done == ["Прочитал ACPTurn"])
+
+    // Replaying the same request ID is rejected.
+    guard case .rejected(.unknownRequest) = await adapter.generate(req, environment: env, willStart: {}) else {
+        Issue.record("Expected replay rejection"); return
+    }
+    // Non-turnProgress recipes stay unsupported.
+    let titleReq = AgentGenerationRequest(source: source, recipe: .chatTitleV1, historicalInput: "hi",
+                                          model: .init(context: descriptor.context, model: "gemini-helium"),
+                                          route: .direct, language: "ru")
+    guard case .rejected(.unsupported(.isolatedGeneration)) = await adapter.generate(titleReq, environment: env, willStart: {}) else {
+        Issue.record("Expected isolatedGeneration rejection"); return
+    }
+
+    // Verified model/effort selection arrived on the isolated session with empty mcpServers.
+    let received = fixture.received()
+    let sessionNew = try #require(received.last { $0["method"].string == "session/new" })
+    #expect(sessionNew["params"]["mcpServers"].array.isEmpty)
+    #expect(received.contains { $0["method"].string == "session/set_config_option" && $0["params"]["value"].string == "gemini-helium" })
+    #expect(received.contains { $0["method"].string == "session/set_config_option" && $0["params"]["value"].string == "low" })
+    await adapter.disconnect()
+
+    // Tool call attempt during isolated progress generation fails closed.
+    let badFixture = try ACPFixture(["configOptions": configOptions, "progressToolCall": true],
+                                    connection: AntigravityProfile.connection)
+    defer { try? FileManager.default.removeItem(at: badFixture.root) }
+    try ACPAccountState(authenticated: true).save(home: badFixture.home)
+    let badAdapter = ACPIntegration(profile: badFixture.profile, drift: badFixture.drift, boundaryHelper: nil)
+    let badDesc = try await badAdapter.connect(.init(executable: badFixture.executable, home: badFixture.home)).value()
+    let badEnv = AgentGenerationEnvironment(executable: badFixture.executable, home: badFixture.home,
+                                            workspace: badFixture.root.appendingPathComponent(".turn-progress-workspace", isDirectory: true))
+    let badReq = AgentGenerationRequest(source: source, recipe: .turnProgressV1, historicalInput: "{\"task\":\"test\"}",
+                                        model: .init(context: badDesc.context, model: "gemini-helium", effort: "low"),
+                                        route: .direct, language: "ru")
+    guard case .failed = await badAdapter.generate(badReq, environment: badEnv, willStart: {}) else {
+        Issue.record("Expected tool call attempt to fail closed"); return
+    }
+    await badAdapter.disconnect()
+}
+
+private actor LiveProgressStubAgent: AgentIntegration {
+    nonisolated let events: AsyncStream<AgentEvent>
+    private let sink: AsyncStream<AgentEvent>.Continuation
+    let connection = AntigravityProfile.connection
+    let context: AgentContext
+    private(set) var requests: [AgentGenerationRequest] = []
+    private var counter = 0
+
+    init() {
+        context = AgentContext(connection: AntigravityProfile.connection, accountRevision: UUID())
+        (events, sink) = AsyncStream.makeStream()
+    }
+
+    func emit(_ event: AgentEvent) { sink.yield(event) }
+
+    private var desc: AgentDescriptor {
+        AgentDescriptor(context: context, identityMode: .appOwnedHome,
+                        capabilities: [.interactiveSessions, .streaming, .liveProgressSummary],
+                        permissions: .acpPromptPolicy([.network]), routes: [.direct])
+    }
+    func optimizerEnvironment(home: URL) async -> AgentResult<[String: String]> { .rejected(.routeUnavailable) }
+    func connect(_ configuration: AgentConnectionConfiguration) async -> AgentResult<AgentDescriptor> { .success(desc) }
+    func descriptor() async -> AgentResult<AgentDescriptor> { .success(desc) }
+    func disconnect() async {}
+    func observe(sessions: [AgentSessionReference]) async {}
+    func account() async -> AgentResult<AgentAccountInfo> { .success(.init(authenticated: true, plan: nil)) }
+    func authenticate(_ action: AgentAuthenticationAction) async -> AgentResult<AgentAuthenticationStep> { .unavailable }
+    func models() async -> AgentResult<[AgentModelInfo]> {
+        .success([.init(id: "gemini-4-neon", displayName: "Gemini Neon", efforts: ["high"]),
+                  .init(id: "gemini-helium", displayName: "Gemini Helium", efforts: ["low", "medium"])])
+    }
+    func limits() async -> AgentResult<AccountLimits> { .unavailable }
+    func configure(_ tools: AgentToolConfiguration, context: AgentContext) async -> AgentResult<Void> { .success(()) }
+    func prepare(_ request: AgentExecutionRequest) async -> AgentResult<AgentSessionReference> { .unavailable }
+    func submit(_ request: AgentExecutionRequest) async -> AgentResult<AgentExecutionHandle> { .unavailable }
+    func cancel(_ execution: AgentExecutionHandle) async -> AgentResult<AgentCancellation> { .unavailable }
+    func answer(_ id: UUID, session: AgentSessionReference, context: AgentContext, response: AgentInteractionResponse) async -> AgentResult<Void> { .unavailable }
+    func rejectInteraction(_ id: UUID) async {}
+    func history(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<[AgentHistoryTurn]> { .success([]) }
+    func summarySource(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<AgentSummarySource> { .unavailable }
+    func rename(_ session: AgentSessionReference, title: String, context: AgentContext) async -> AgentResult<Void> { .success(()) }
+    func setArchived(_ archived: Bool, session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> { .success(()) }
+    func delete(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> { .success(()) }
+    func generate(_ request: AgentGenerationRequest, environment: AgentGenerationEnvironment,
+                  willStart: @escaping @Sendable () async throws -> Void) async -> AgentResult<AgentGenerationOutput> {
+        if let reason = desc.validate(request) { return .rejected(reason) }
+        try? await willStart()
+        requests.append(request)
+        counter += 1
+        let json = #"{"current":"Срез \#(counter): разбирает код","done":["Шаг \#(counter) выполнен"],"next":"Следующий шаг"}"#
+        return .success(.turnProgress(json))
+    }
+    func cancelGeneration(_ id: UUID) async {}
+}
+
+@MainActor @Test func deskModelTurnProgressMonitorPublishesSkipsUnchangedAndClearsOnFinish() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("desk-progress-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let stub = LiveProgressStubAgent()
+    let store = AppStore(file: dir.appendingPathComponent("state.sqlite"))
+    let project = Project(path: dir.path)
+    let session = AgentSessionReference(connection: AntigravityProfile.connection, nativeID: "ag-sess-1")
+    let chat = Chat(session: session, projectID: project.id, title: "Long turn", model: "gemini-4-neon")
+    var initial = SavedState()
+    initial.projects = [project]
+    initial.chats = [chat]
+    try await store.save(initial)
+
+    var testProfile = AgentIntegrationFactory.antigravityProfile
+    testProfile.installation = nil
+    let model = DeskModel(agents: [
+        AgentRegistration(profile: testProfile, integration: stub, home: dir,
+                          generationHome: dir, generationExecutable: nil)
+    ], store: store, capabilityLedger: CapabilityLedger(file: dir.appendingPathComponent("ledger.sqlite")),
+       pluginDirectory: dir.appendingPathComponent("plugins"), summaryResources: nil, summaryHome: dir,
+       jobStore: JobStore(file: dir.appendingPathComponent("jobs.json")))
+    model.state = initial
+    model.projectID = project.id
+    model.chatID = nil // Background chat: not selected in UI!
+    model.turnProgressRevealDelay = .milliseconds(20)
+    model.turnProgressInitialDelay = .milliseconds(60)
+    model.turnProgressInterval = .milliseconds(80)
+    model.turnProgressMinimumManualInterval = 0
+
+    await model.connect(AntigravityProfile.connection)
+    #expect(model.agentState(AntigravityProfile.connection).connected)
+
+    // Start turn and feed thinking + plan in background chat.
+    await model.receive(.init(session: session, payload: .started(turn: "turn-1")), from: AntigravityProfile.connection)
+    var thought = TranscriptItem(id: "th-1", kind: ActivityDetail.thinkingKind, text: "Inspecting ACPTurn and Web ChatView")
+    thought.turnID = "turn-1"
+    await model.receive(.init(session: session, payload: .item(thought)), from: AntigravityProfile.connection)
+    await model.receive(.init(session: session, payload: .plan(turn: "turn-1", AgentPlan(entries: [
+        .init(content: "Прочитать код", status: .completed),
+        .init(content: "Обновить UI", status: .inProgress)
+    ]))), from: AntigravityProfile.connection)
+
+    // Steps appear immediately even before the first scheduled digest.
+    #expect(model.activity.turnProgress[chat.id]?.steps.count == 2)
+
+    // Wait for the first automatic Helium digest.
+    let deadline1 = ContinuousClock.now + .seconds(5)
+    while model.activity.turnProgress[chat.id]?.latest == nil && ContinuousClock.now < deadline1 {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    let firstState = try #require(model.activity.turnProgress[chat.id])
+    #expect(firstState.latest?.model == "gemini-helium")
+    #expect(firstState.latest?.currentStep == "Срез 1: разбирает код")
+    let callsAfterFirst = await stub.requests.count
+    #expect(callsAfterFirst == 1)
+    #expect(await stub.requests.first?.model.model == "gemini-helium")
+    #expect(await stub.requests.first?.model.effort == "low")
+
+    // Snapshot carries progress to Web.
+    let snapshot = await model.remoteSnapshot(projects: [project.id.uuidString])
+    let remoteChat = try #require(snapshot.chats.first { $0.id == chat.id })
+    #expect(remoteChat.progress?.current == "Срез 1: разбирает код")
+    #expect(remoteChat.progress?.steps?.count == 2)
+
+    // Without new activity, the periodic interval skips redundant model calls.
+    try await Task.sleep(for: .milliseconds(160))
+    #expect(await stub.requests.count == 1)
+
+    // Manual refresh triggers an immediate second digest.
+    model.refreshTurnProgress(chatID: chat.id, manual: true)
+    let deadline2 = ContinuousClock.now + .seconds(5)
+    while (model.activity.turnProgress[chat.id]?.history.count ?? 0) < 2 && ContinuousClock.now < deadline2 {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(await stub.requests.count == 2)
+
+    // Completing the turn stops timers and clears live progress cleanly.
+    let completed = AgentTurnCompletion(id: "turn-1", status: .completed, hasError: false, error: nil,
+                                        history: AgentHistoryTurn(id: "turn-1", items: [], startedAt: nil, completedAt: Date(), duration: nil, isComplete: true))
+    await model.receive(.init(session: session, payload: .completed(completed)), from: AntigravityProfile.connection)
+    #expect(model.activity.turnProgress[chat.id] == nil)
+    #expect(model.turnProgressBuffers[chat.id] == nil)
 }

@@ -235,4 +235,23 @@ public actor AgentGenerationRunner {
         }
         return SummaryPart(sourceDigest: chunk.digest, content: content, tokens: tokens, seconds: seconds)
     }
+    /// One live progress digest for an active turn (isolated, no tools, bounded input).
+    public func turnProgress(source: AgentSessionReference, input: String, model: String, effort: String? = "low",
+                             route: RequestRoute = .direct, environment: AgentGenerationEnvironment,
+                             language: AppLanguage, context: AgentContext) async throws -> TurnProgress.ParsedDigest {
+        let request = AgentGenerationRequest(source: source, recipe: .turnProgressV1, historicalInput: input,
+            model: .init(context: context, model: model, effort: effort), route: route.agentRoute, language: language.rawValue)
+        try Task.checkCancellation()
+        active = request.id; defer { active = nil }
+        return try await withTaskCancellationHandler {
+            let result = await integration.generate(request, environment: environment, willStart: { try Task.checkCancellation() })
+            try Task.checkCancellation()
+            guard case .turnProgress(let output) = try result.value() else {
+                throw AgentOperationFailure(rejection: .invalidResponse, failure: nil)
+            }
+            return try TurnProgress.validate(output)
+        } onCancel: { [integration] in
+            Task { await integration.cancelGeneration(request.id) }
+        }
+    }
 }

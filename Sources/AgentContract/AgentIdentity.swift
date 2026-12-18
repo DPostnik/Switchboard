@@ -64,7 +64,7 @@ public enum AgentIdentityMode: String, Codable, Sendable {
 }
 
 public enum AgentCapability: String, Codable, CaseIterable, Sendable {
-    case interactiveSessions, scheduledExecution, isolatedGeneration
+    case interactiveSessions, scheduledExecution, isolatedGeneration, liveProgressSummary
     case history, archive, streaming, approvals, userQuestions, interruption, taskCancellation
     case authenticationManagement, modelDiscovery, usage, accountLimits
     case toolRegistration, workflowRegistration
@@ -122,7 +122,8 @@ public struct AgentDescriptor: Sendable {
                 && (context.connection.agent == .codex || context.connection.agent == .claudeCode)
             guard canReview || canSummarize else { return .wrongConnection }
         }
-        guard capabilities.contains(.isolatedGeneration) else { return .unsupported(.isolatedGeneration) }
+        let requiredCapability: AgentCapability = request.recipe == .turnProgressV1 ? .liveProgressSummary : .isolatedGeneration
+        guard capabilities.contains(requiredCapability) else { return .unsupported(requiredCapability) }
         guard routes.contains(request.route) else { return .routeUnavailable }
         guard !request.model.model.isEmpty,
               request.historicalInput.utf8.count <= AgentGenerationRequest.maximumInputBytes else { return .invalidInput }

@@ -121,6 +121,9 @@ public actor ACPIntegration: AgentIntegration {
     private static let transcriptPollInterval: TimeInterval = 1.5
     /// Filenames present in the session's generated-images directory at turn start, so completion surfaces only new ones.
     var generatedImageBaselines: [String: Set<String>] = [:]
+    /// Dedicated isolated worker for lightweight live turn progress digests (Antigravity only).
+    private let generationRunner: ACPGenerationRunner
+    private var cancelledGenerations = Set<UUID>()
 
     public init(profile: ACPLaunchProfile, drift: CompatibilityDrift = .shared, clientVersion: String? = nil,
                 browserRoot: URL = BrowserEnvironmentStore.directory,
@@ -130,7 +133,9 @@ public actor ACPIntegration: AgentIntegration {
         self.warmWorkerLimit = max(1, warmWorkerLimit); self.warmWorkerTimeout = warmWorkerTimeout
         self.boundaryHelper = profile.supportsExternalBoundary ? boundaryHelper : nil
         let version = clientVersion ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "dev"
-        clientInfo = ACPImplementation(name: "switchboard", title: "Switchboard", version: version)
+        let info = ACPImplementation(name: "switchboard", title: "Switchboard", version: version)
+        clientInfo = info
+        generationRunner = ACPGenerationRunner(profile: profile, clientInfo: info)
         context = AgentContext(connection: profile.connection, accountRevision: UUID())
         let pair = AsyncStream<AgentEvent>.makeStream(); events = pair.stream; sink = pair.continuation
     }
@@ -205,6 +210,7 @@ public actor ACPIntegration: AgentIntegration {
         var capabilities: Set<AgentCapability> = [.interactiveSessions, .scheduledExecution, .history, .archive, .streaming, .approvals,
                                                   .interruption, .usage]
         if profile.supportsExternalBoundary && boundaryHelper != nil { capabilities.insert(.taskCancellation) }
+        if profile.agent == AntigravityProfile.agent { capabilities.insert(.liveProgressSummary) }
         if browserResources != nil { capabilities.insert(.browserProfiles) }
         if profile.limits != nil { capabilities.insert(.accountLimits) }
         if signInMethod() != nil || self.capabilities.auth.logout != nil { capabilities.insert(.authenticationManagement) }
@@ -246,6 +252,7 @@ public actor ACPIntegration: AgentIntegration {
     }
 
     private func stopAllWorkers() async {
+        await generationRunner.stop()
         let running = Array(workers.values)
         workers.removeAll(); workerSessions.removeAll(); idleWorkers.removeAll()
         await withTaskGroup(of: Void.self) { group in
@@ -302,6 +309,7 @@ public actor ACPIntegration: AgentIntegration {
     }
 
     public func releaseIdleWorkers() async {
+        await generationRunner.releaseIfIdle()
         for session in Array(workers.keys) where isWorkerIdle(session) {
             await stopWorker(session)
         }
@@ -1686,10 +1694,59 @@ public actor ACPIntegration: AgentIntegration {
     }
 
     public func generate(_ request: AgentGenerationRequest, environment: AgentGenerationEnvironment,
-                         willStart: @escaping @Sendable () async throws -> Void) -> AgentResult<AgentGenerationOutput> {
-        .rejected(.unsupported(.isolatedGeneration))
+                         willStart: @escaping @Sendable () async throws -> Void) async -> AgentResult<AgentGenerationOutput> {
+        guard request.recipe == .turnProgressV1 else { return .rejected(.unsupported(.isolatedGeneration)) }
+        guard case .success(let desc) = descriptor() else { return .unavailable }
+        if let reason = desc.validate(request) { return .rejected(reason) }
+        guard authenticated, let home, let executable else { return .unavailable }
+        guard environment.home.standardizedFileURL == home.standardizedFileURL,
+              environment.executable.map({ $0.standardizedFileURL == executable.standardizedFileURL }) ?? true else {
+            return .rejected(.wrongConnection)
+        }
+        guard !cancelledGenerations.contains(request.id), consumed.insert(request.id).inserted else {
+            return .rejected(.unknownRequest)
+        }
+        let epoch = request.model.context
+        let language = AppLanguage(rawValue: request.language) ?? .english
+        let instructions = TurnProgress.instructions(language: language)
+        let id = request.id
+        let check: @Sendable () async throws -> Void = { [weak self] in
+            guard let self else { throw CancellationError() }
+            try await self.checkGeneration(id, context: epoch)
+            try await willStart()
+            try await self.checkGeneration(id, context: epoch)
+        }
+        do {
+            let text = try await generationRunner.generateTurnProgress(
+                id: id, input: request.historicalInput, instructions: instructions,
+                model: request.model.model, effort: request.model.effort ?? AntigravityProfile.progressSummaryEffort,
+                home: home, executable: executable, workspace: environment.workspace,
+                resources: resources, boundaryHelper: boundaryHelper, willStart: check
+            )
+            guard context == epoch else {
+                return .failed(.init(delivery: .confirmed, diagnostic: L10n.text("Аккаунт изменился во время обновления сводки.", "The account changed during progress summarization.")))
+            }
+            return .success(.turnProgress(text))
+        } catch is CancellationError {
+            return .failed(.init(delivery: .uncertain, diagnostic: L10n.text("Обновление сводки остановлено.", "Progress summary stopped.")))
+        } catch let rejection as ACPGenerationRejection {
+            return .rejected(rejection.reason)
+        } catch let failure as ACPGenerationFailure {
+            return .failed(.init(delivery: failure.delivery, diagnostic: failure.message))
+        } catch {
+            return failure(error)
+        }
     }
-    public func cancelGeneration(_ id: UUID) {}
+
+    private func checkGeneration(_ id: UUID, context epoch: AgentContext) throws {
+        try Task.checkCancellation()
+        guard !cancelledGenerations.contains(id), context == epoch, authenticated else { throw CancellationError() }
+    }
+
+    public func cancelGeneration(_ id: UUID) async {
+        cancelledGenerations.insert(id)
+        await generationRunner.cancel(id: id)
+    }
 
     private func sessionFailure<T>(_ error: any Error) async -> AgentResult<T> {
         if let remote = error as? ACPTransportError, case .remote(-32000, _) = remote {

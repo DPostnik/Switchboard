@@ -140,6 +140,32 @@ export interface RemoteQueuedMessage {
   claimed?: boolean | null
 }
 
+export interface RemoteTurnProgressStep {
+  title: string
+  status: 'pending' | 'in_progress' | 'completed' | string
+}
+
+export interface RemoteTurnProgressCheckpoint {
+  id: string
+  current: string
+  done: string[]
+  next?: string | null
+  elapsedSeconds: number
+  generatedAt: string
+}
+
+export interface RemoteTurnProgress {
+  turnID: string
+  current?: string | null
+  done: string[]
+  next?: string | null
+  updatedAt?: string | null
+  refreshing?: boolean | null
+  model?: string | null
+  steps?: RemoteTurnProgressStep[] | null
+  history?: RemoteTurnProgressCheckpoint[] | null
+}
+
 export interface RemoteChat {
   audioJobs?: { id: string; stage: string; path?: string }[]
   id: string
@@ -167,6 +193,7 @@ export interface RemoteChat {
   chatSearch?: boolean | null
   pinned?: boolean | null
   keepActive?: boolean | null
+  progress?: RemoteTurnProgress | null
 }
 
 export interface RemoteSnapshot {

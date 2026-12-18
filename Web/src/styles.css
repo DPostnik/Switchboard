@@ -597,6 +597,46 @@ button:disabled { cursor: default; }
 .job-pill-stage { font-weight: 600; color: var(--ink); flex: none; }
 .job-pill-path { color: var(--muted); }
 
+/* Live turn progress card */
+.turn-progress {
+  margin: 4px 0 6px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border);
+  overflow: hidden;
+}
+.turn-progress-head { display: flex; align-items: center; gap: 4px; padding: 4px 6px 4px 10px; }
+.turn-progress-toggle {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px;
+  border: 0; background: transparent; color: var(--ink-soft); text-align: left;
+  padding: 5px 4px; font: inherit; font-size: 13px; cursor: pointer;
+}
+.turn-progress-icon { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 16px; color: var(--accent-deep); }
+.turn-progress-headline { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.turn-progress-badge {
+  flex: none; padding: 1px 7px; border-radius: 999px; background: var(--subtle);
+  font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--muted);
+}
+.turn-progress-chevron { flex: none; color: var(--muted); transition: transform 140ms ease; }
+.turn-progress-chevron.open { transform: rotate(90deg); }
+.turn-progress-refresh { flex: none; }
+.turn-progress-body {
+  border-top: 1px solid var(--border); padding: 10px 12px; display: flex; flex-direction: column; gap: 10px;
+  background: var(--subtle);
+}
+.turn-progress-block { display: flex; flex-direction: column; gap: 4px; }
+.turn-progress-label { font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.02em; }
+.turn-progress-text { margin: 0; font-size: 13px; line-height: 1.45; color: var(--ink); }
+.turn-progress-next { margin: 2px 0 0; font-size: 12px; line-height: 1.4; color: var(--muted); }
+.turn-progress-list, .turn-progress-history { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
+.turn-progress-done-item, .turn-progress-step { display: flex; align-items: flex-start; gap: 7px; font-size: 13px; line-height: 1.4; color: var(--ink-soft); }
+.turn-progress-check { flex: none; margin-top: 2px; color: var(--accent-deep); }
+.turn-progress-step-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; margin-top: 6px; background: var(--muted); opacity: 0.55; }
+.turn-progress-step.in_progress { font-weight: 500; color: var(--ink); }
+.turn-progress-step.in_progress .turn-progress-step-dot { background: var(--accent-deep); opacity: 1; }
+.turn-progress-step.completed { color: var(--muted); text-decoration: line-through; }
+.turn-progress-step.completed .turn-progress-step-dot { background: var(--accent-deep); opacity: 0.7; }
+.turn-progress-history-item { display: flex; align-items: baseline; gap: 8px; font-size: 12px; line-height: 1.4; color: var(--ink-soft); }
+.turn-progress-elapsed { flex: none; min-width: 44px; font-variant-numeric: tabular-nums; font-weight: 600; color: var(--muted); }
+.turn-progress-history-text { min-width: 0; }
+
 .working-row { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); min-height: 20px; }
 .working-row .pulse-dot { margin: 4px 2px 4px 4px; }
 .working-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

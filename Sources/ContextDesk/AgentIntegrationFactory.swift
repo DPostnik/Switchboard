@@ -281,6 +281,14 @@ enum AgentIntegrationFactory {
         switch engine { case .codex: .codex; case .claude: .claude; case .antigravity: .antigravity; case .gemini: .unreported; default: nil }
     }
 
+    static func progressSummaryModels(for connection: AgentConnectionID) -> [String] {
+        connection == antigravityProfile.connection ? AntigravityProfile.progressSummaryModels : []
+    }
+
+    static func progressSummaryEffort(for connection: AgentConnectionID) -> String? {
+        connection == antigravityProfile.connection ? AntigravityProfile.progressSummaryEffort : nil
+    }
+
     /// Session-scoped directory where an agent saves generated images, or nil for providers without one.
     static func generatedImagesRoot(for session: AgentSessionReference) -> URL? {
         switch session.connection {

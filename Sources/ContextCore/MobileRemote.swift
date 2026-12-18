@@ -270,6 +270,8 @@ public struct RemoteChat: Codable, Identifiable, Sendable, Equatable {
     public var pinned: Bool?
     /// True when protected from hourly auto-archiving on the Mac; nil on older hosts.
     public var keepActive: Bool?
+    /// Live turn progress digest and checklist while running; absent on older hosts or idle chats.
+    public var progress: RemoteTurnProgress?
     public static let activityLimit = 160
     public init(id: String, project: String, title: String, running: Bool, messages: [RemoteMessage], approvals: [RemoteApproval], turn: String? = nil) { self.id = id; self.project = project; self.title = title; self.running = running; self.messages = messages; self.approvals = approvals; self.turn = turn; supportsPhotos = true }
     public static var readOnlyNotice: String {
@@ -317,6 +319,67 @@ extension RemoteChat {
         return seconds >= 60
             ? L10n.text("\(seconds / 60) мин \(seconds % 60) с", "\(seconds / 60)m \(seconds % 60)s")
             : L10n.text("\(seconds) с", "\(seconds)s")
+    }
+}
+/// A bounded live progress snapshot published inside a running `RemoteChat` (optional; ignored by older clients).
+public struct RemoteTurnProgress: Codable, Sendable, Equatable {
+    public struct Step: Codable, Sendable, Equatable {
+        public var title: String
+        public var status: String
+        public init(title: String, status: String) { self.title = title; self.status = status }
+    }
+    public struct Checkpoint: Codable, Sendable, Equatable, Identifiable {
+        public var id: String
+        public var current: String
+        public var done: [String]
+        public var next: String?
+        public var elapsedSeconds: Int
+        public var generatedAt: String
+        public init(id: String, current: String, done: [String], next: String? = nil, elapsedSeconds: Int, generatedAt: String) {
+            self.id = id; self.current = current; self.done = done; self.next = next
+            self.elapsedSeconds = elapsedSeconds; self.generatedAt = generatedAt
+        }
+    }
+    public var turnID: String
+    public var current: String?
+    public var done: [String]
+    public var next: String?
+    public var updatedAt: String?
+    public var refreshing: Bool?
+    public var model: String?
+    public var steps: [Step]?
+    public var history: [Checkpoint]?
+
+    public init(turnID: String, current: String? = nil, done: [String] = [], next: String? = nil,
+                updatedAt: String? = nil, refreshing: Bool? = nil, model: String? = nil,
+                steps: [Step]? = nil, history: [Checkpoint]? = nil) {
+        self.turnID = turnID; self.current = current; self.done = done; self.next = next
+        self.updatedAt = updatedAt; self.refreshing = refreshing; self.model = model
+        self.steps = steps; self.history = history
+    }
+
+    public init(state: TurnProgressState, formatDate: (Date) -> String) {
+        let latest = state.latest
+        let remoteSteps = state.steps.prefix(TurnProgressBuffer.maxSteps).map {
+            Step(title: String($0.title.prefix(160)), status: $0.remoteStatus)
+        }
+        let remoteHistory = state.history.suffix(TurnProgress.maxRemoteHistoryEntries).map { entry in
+            Checkpoint(id: entry.id, current: String(entry.currentStep.prefix(TurnProgress.maxCurrentChars)),
+                       done: entry.done.prefix(TurnProgress.maxDoneItems).map { String($0.prefix(TurnProgress.maxDoneItemChars)) },
+                       next: entry.nextStep.map { String($0.prefix(TurnProgress.maxNextChars)) },
+                       elapsedSeconds: entry.elapsedSeconds, generatedAt: formatDate(entry.generatedAt))
+        }
+        self.init(
+            turnID: state.turnID,
+            current: latest.map { String($0.currentStep.prefix(TurnProgress.maxCurrentChars)) },
+            done: latest?.done.prefix(TurnProgress.maxDoneItems).map { String($0.prefix(TurnProgress.maxDoneItemChars)) } ?? [],
+            next: latest?.nextStep.map { String($0.prefix(TurnProgress.maxNextChars)) },
+            updatedAt: latest.map { formatDate($0.generatedAt) },
+            refreshing: state.isRefreshing ? true : nil,
+            model: latest?.model,
+            steps: remoteSteps.isEmpty ? nil : Array(remoteSteps),
+            history: remoteHistory.isEmpty ? nil : Array(remoteHistory)
+        )
     }
 }
 /// A bounded generated-image preview. Contains bytes, never a local path or remote URL.
@@ -749,11 +812,13 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
     public static let attentionResolvePrefix = "attention-resolve:"
     /// Synthetic chat column prefix for `resolveAttention` commands (`attention:<uuid>`).
     public static let attentionChatPrefix = "attention:"
+    /// Prefix of a `queue` command's `text` that requests an immediate live progress digest refresh (`progress-refresh:<turnID>`).
+    public static let progressRefreshPrefix = "progress-refresh:"
     /// True when a `queue` or `interrupt` command's `text` is a control directive rather than a new queued message.
     public static func isQueueControlText(_ text: String) -> Bool {
         text.hasPrefix(queuePromotePrefix) || text.hasPrefix(queueEditPrefix) || text.hasPrefix(queueRemovePrefix)
             || text.hasPrefix(chatKeepActivePrefix) || text.hasPrefix(chatPinPrefix)
-            || text.hasPrefix(attentionResolvePrefix)
+            || text.hasPrefix(attentionResolvePrefix) || text.hasPrefix(progressRefreshPrefix)
     }
     public static let kinds = Set(["send", "stop", "allow", "deny", "create", "configure", "file", "restart"]).union(interactionKinds).union(webKinds)
     /// `restart` belongs to no chat: its chat column holds this prefix and the command ID, and its project is any project the

@@ -24,6 +24,8 @@ import ContextCore
     private(set) var backgroundTasks: [String: [AgentBackgroundTask]] = [:]
     /// Thread ID -> running sub-agents silent longer than `SubagentWatch` allows; set by `SubagentWatching`.
     private(set) var stalledSubagents: [String: Set<String>] = [:]
+    /// Thread ID -> live Russian/English turn progress digest and checklist while the turn runs; never persisted.
+    private(set) var turnProgress: [String: TurnProgressState] = [:]
     /// Fires after every change.
     @ObservationIgnored let changes = PassthroughSubject<Void, Never>()
 
@@ -45,6 +47,11 @@ import ContextCore
     func replaceSubagents(_ value: [String: [AgentSubagent]]) { replace(\.subagents, with: value, "subagents") }
     func replaceBackgroundTasks(_ value: [String: [AgentBackgroundTask]]) { replace(\.backgroundTasks, with: value, "backgroundTasks") }
     func replaceStalledSubagents(_ value: [String: Set<String>]) { replace(\.stalledSubagents, with: value, "stalledSubagents") }
+    func setTurnProgress(_ state: TurnProgressState?, for chatID: String) {
+        guard turnProgress[chatID] != state else { return }
+        turnProgress[chatID] = state
+        changed("turnProgress")
+    }
 
     /// Number of active background items (running sub-agents, running background tasks, or explicit background waits)
     /// for a chat. Shared by the sidebar, notch island, restart readiness, and background-work checks.
@@ -131,6 +138,7 @@ import ContextCore
             if subagents[id] != nil { subagents[id] = nil; changed("subagents") }
             if backgroundTasks[id] != nil { backgroundTasks[id] = nil; changed("backgroundTasks") }
             if stalledSubagents[id] != nil { stalledSubagents[id] = nil; changed("stalledSubagents") }
+            if turnProgress[id] != nil { turnProgress[id] = nil; changed("turnProgress") }
         }
     }
 

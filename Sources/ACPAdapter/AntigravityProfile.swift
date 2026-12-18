@@ -49,6 +49,9 @@ public enum AntigravityProfile {
     /// defaults there were this model at `high`.
     public static let defaultModel = "gemini-4-neon"
     public static let defaultEffort = "medium"
+    /// Preferred lightweight models in the Antigravity family for isolated live progress digests (user decision 2026-12-18).
+    public static let progressSummaryModels = ["gemini-helium", "gemini-4-hydrogen", "gemini-4-carbon"]
+    public static let progressSummaryEffort = "low"
 
     static let baseArguments = ["acp", "--disable-telemetry"]
     static func arguments(home: URL) -> [String] {

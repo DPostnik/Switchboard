@@ -715,6 +715,8 @@ public actor CodexIntegration: AgentIntegration {
                         language: AppLanguage(rawValue: request.language) ?? .english, willStart: start)
                     let summary = try JSONDecoder().decode(AgentSummary.self, from: JSONEncoder().encode(part.content))
                     output = .summary(summary, usage: part.tokens.map { .init(input: $0.input, cachedInput: $0.cached, output: $0.output) }, seconds: part.seconds)
+                case .turnProgressV1:
+                    return .rejected(.unsupported(.liveProgressSummary))
                 }
                 try await checkGeneration(request.id, context: context, source: request.source)
                 return .success(output)
