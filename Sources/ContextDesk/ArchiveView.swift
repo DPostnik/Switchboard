@@ -119,70 +119,78 @@ struct ArchiveView: View {
                 let listing = makeListing()
                 listTopBar(listing)
                 DeskPalette.border.frame(height: 1)
-                VStack(alignment: .leading, spacing: 0) {
-                    HStack(spacing: .ui(8)) {
-                        DeskSearchField(
-                            prompt: projectFilter.flatMap { listing.projects[$0] }.map { L10n.text("Найти чат в проекте \($0.name)", "Find a chat in \($0.name)") }
-                                ?? L10n.text("Найти чат или проект", "Find a chat or project"),
-                            text: $search,
-                            clearable: true
-                        )
-                        if !search.trimmingCharacters(in: .whitespaces).isEmpty {
-                            Button {
-                                Task { await model.startChatSearch(query: search, projectID: projectFilter) }
-                            } label: {
-                                Label(L10n.text("Найти с агентом", "Find with agent"), systemImage: "sparkle.magnifyingglass")
-                            }.buttonStyle(DeskButtonStyle(kind: .wash, compact: true)).disabled(!model.canStartChatSearch)
-                                .help(model.canStartChatSearch
-                                      ? L10n.text("Открыть чат Claude, который ищет по смыслу, синонимам и датам. Использует модель и лимиты аккаунта Claude.",
-                                                  "Open a Claude chat that searches by meaning, synonyms and dates. Uses the model and your Claude allowance.")
-                                      : L10n.text("Подключи Claude, чтобы искать с агентом.", "Connect Claude to search with an agent."))
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
+                            Section {
+                                if listing.chats.isEmpty && listing.active.isEmpty {
+                                    EmptyState(icon: "archivebox", title: search.isEmpty ? L10n.text("Архив пуст", "Archive is empty") : L10n.text("Ничего не найдено", "No results"),
+                                               text: search.isEmpty ? L10n.text("Архивные чаты всех проектов появятся здесь.", "Archived chats from all projects will appear here.") : L10n.text("Попробуй другие слова или «Найти с агентом»: он учитывает синонимы и даты.", "Try other words or \"Find with agent\": it understands synonyms and dates."))
+                                        .padding(.vertical, .ui(48))
+                                } else {
+                                    let page = Self.page(listing, start: windowStart, size: Self.windowSize, searching: !search.isEmpty)
+                                    // `LazyVStack` materializes only visible rows, and it never holds more than `windowSize` chats:
+                                    // reaching an edge moves the window by `windowStep` and scrolls back to the row that was at that edge.
+                                    if page.hasBefore {
+                                        edgeRow { moveWindow(to: page.start - Self.windowStep, anchor: page.entries.first?.id, edge: .top, proxy) }
+                                    }
+                                    ForEach(page.entries) { entry in
+                                        entryView(entry, listing)
+                                            .frame(maxWidth: Self.contentMaxWidth, alignment: .leading)
+                                            .padding(.horizontal, .ui(20))
+                                            .padding(.vertical, .ui(4))
+                                            .frame(maxWidth: .infinity)
+                                    }
+                                    if page.hasAfter {
+                                        edgeRow { moveWindow(to: page.start + Self.windowStep, anchor: page.entries.last?.id, edge: .bottom, proxy) }
+                                    }
+                                }
+                            } header: {
+                                // Kept inside the same ScrollView as the rows so the search field, project chips,
+                                // and chat cards share the exact same horizontal bounds regardless of scrollbar width.
+                                VStack(alignment: .leading, spacing: 0) {
+                                    HStack(spacing: .ui(8)) {
+                                        DeskSearchField(
+                                            prompt: projectFilter.flatMap { listing.projects[$0] }.map { L10n.text("Найти чат в проекте \($0.name)", "Find a chat in \($0.name)") }
+                                                ?? L10n.text("Найти чат или проект", "Find a chat or project"),
+                                            text: $search,
+                                            clearable: true
+                                        )
+                                        if !search.trimmingCharacters(in: .whitespaces).isEmpty {
+                                            Button {
+                                                Task { await model.startChatSearch(query: search, projectID: projectFilter) }
+                                            } label: {
+                                                Label(L10n.text("Найти с агентом", "Find with agent"), systemImage: "sparkle.magnifyingglass")
+                                            }.buttonStyle(DeskButtonStyle(kind: .wash, compact: true)).disabled(!model.canStartChatSearch)
+                                                .help(model.canStartChatSearch
+                                                      ? L10n.text("Открыть чат Claude, который ищет по смыслу, синонимам и датам. Использует модель и лимиты аккаунта Claude.",
+                                                                  "Open a Claude chat that searches by meaning, synonyms and dates. Uses the model and your Claude allowance.")
+                                                      : L10n.text("Подключи Claude, чтобы искать с агентом.", "Connect Claude to search with an agent."))
+                                        }
+                                    }
+                                    .padding(.top, .ui(14))
+                                    .padding(.bottom, listing.total > 0 ? .ui(2) : .ui(10))
+                                    .task(id: search) {
+                                        // Debounced: the index query runs after typing pauses.
+                                        let query = search
+                                        guard !query.isEmpty else { textMatches = ("", [:]); matchesRevision &+= 1; return }
+                                        do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                                        let matches = await model.chatTextMatches(query)
+                                        // A newer search replaced this one while it ran: its matches would show under other text.
+                                        guard !Task.isCancelled, query == search else { return }
+                                        textMatches = (query, matches); matchesRevision &+= 1
+                                    }
+                                    if listing.total > 0 {
+                                        projectChips(listing)
+                                    }
+                                }
+                                .frame(maxWidth: Self.contentMaxWidth)
+                                .padding(.horizontal, .ui(20))
+                                .frame(maxWidth: .infinity)
+                                .background(DeskPalette.canvas)
+                            }
                         }
-                    }
-                    .padding(.top, .ui(14))
-                    .padding(.bottom, listing.total > 0 ? .ui(2) : .ui(10))
-                    .task(id: search) {
-                        // Debounced: the index query runs after typing pauses.
-                        let query = search
-                        guard !query.isEmpty else { textMatches = ("", [:]); matchesRevision &+= 1; return }
-                        do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
-                        let matches = await model.chatTextMatches(query)
-                        // A newer search replaced this one while it ran: its matches would show under other text.
-                        guard !Task.isCancelled, query == search else { return }
-                        textMatches = (query, matches); matchesRevision &+= 1
-                    }
-                    if listing.total > 0 {
-                        projectChips(listing)
-                    }
-                }
-                .frame(maxWidth: Self.contentMaxWidth)
-                .padding(.horizontal, .ui(20))
-                .frame(maxWidth: .infinity)
-                if listing.chats.isEmpty && listing.active.isEmpty {
-                    EmptyState(icon: "archivebox", title: search.isEmpty ? L10n.text("Архив пуст", "Archive is empty") : L10n.text("Ничего не найдено", "No results"),
-                               text: search.isEmpty ? L10n.text("Архивные чаты всех проектов появятся здесь.", "Archived chats from all projects will appear here.") : L10n.text("Попробуй другие слова или «Найти с агентом»: он учитывает синонимы и даты.", "Try other words or \"Find with agent\": it understands synonyms and dates."))
-                } else {
-                    let page = Self.page(listing, start: windowStart, size: Self.windowSize, searching: !search.isEmpty)
-                    // A `List` reuses the rows that scroll out of view, and it never holds more than `windowSize` chats:
-                    // reaching an edge moves the window by `windowStep` and scrolls back to the row that was at that edge.
-                    ScrollViewReader { proxy in
-                        List {
-                            if page.hasBefore {
-                                edgeRow { moveWindow(to: page.start - Self.windowStep, anchor: page.entries.first?.id, edge: .top, proxy) }
-                            }
-                            ForEach(page.entries) { entry in
-                                entryView(entry, listing)
-                                    .frame(maxWidth: Self.contentMaxWidth, alignment: .leading)
-                                    .frame(maxWidth: .infinity)
-                                    .listRowInsets(EdgeInsets(top: .ui(4), leading: .ui(20), bottom: .ui(4), trailing: .ui(20)))
-                                    .listRowSeparator(.hidden)
-                                    .listRowBackground(Color.clear)
-                            }
-                            if page.hasAfter {
-                                edgeRow { moveWindow(to: page.start + Self.windowStep, anchor: page.entries.last?.id, edge: .bottom, proxy) }
-                            }
-                        }.listStyle(.plain).scrollContentBackground(.hidden)
-                            .environment(\.defaultMinListRowHeight, 0)
+                        .padding(.bottom, .ui(12))
                     }
                 }
             }
@@ -393,7 +401,7 @@ struct ArchiveView: View {
 
     private func edgeRow(_ reached: @escaping () -> Void) -> some View {
         ProgressView().controlSize(.small).frame(maxWidth: .infinity)
-            .listRowSeparator(.hidden).listRowBackground(Color.clear)
+            .padding(.vertical, .ui(8))
             .onAppear { if !shifting { reached() } }
     }
 

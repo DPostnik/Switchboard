@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Fixed horizontal alignment drift between the search field, project filter chips, and chat cards in the macOS Chat Archive (`ArchiveView`) by moving the pinned search/chips header and chat rows into the same `ScrollView` + `LazyVStack`.
+
 - Separated background task indicators from active agent execution across the sidebar, chat bar, command palette, built-in notch island, and Fringe protocol (`ChatActivityStore`, `SidebarSnapshot`, `DeskView`, `SubagentsView`, `CommandPaletteView`, `NotchIsland`, `NotchIslandController`, `NotchIslandView`, `FringeProtocol`, `FringeLink`), showing a distinct terminal icon and "Chat ready" badge while background commands/dev servers run in an idle chat and transmitting the `background` phase (capability-gated for backwards compatibility) and `backgroundTasks` list to Fringe; also added `.taskCancellation` / `stopTasks` support for Antigravity isolated chat workers (`ACPIntegration`) so running background tasks can be stopped from the task inspector.
 
 - Fixed horizontal width alignment of the search field, project filter chips, and chat cards in the macOS Chat Archive (`ArchiveView`).
