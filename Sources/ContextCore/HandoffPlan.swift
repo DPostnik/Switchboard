@@ -466,8 +466,23 @@ public struct HandoffPlanInvocation: Equatable, Sendable {
     }
 }
 
-/// Read-only store for `~/Library/Application Support/Switchboard/handoff-plans/<planID>.json`
-/// (with `flock`-synchronized deletion for 30-day retention).
+/// Errors thrown when mutating a pending step in `HandoffPlanStore` under `flock`.
+public enum HandoffPlanStoreError: Error, Equatable, Sendable {
+    case invalidPlanID
+    case planNotFound
+    case stepNotFound
+    case stepNotPending
+    case invalidTitle
+    case invalidPrompt
+    case invalidAcceptanceCriteria
+    case invalidProjectName
+    case fileTooLarge
+    case lockFailed
+    case writeFailed
+}
+
+/// Store for `~/Library/Application Support/Switchboard/handoff-plans/<planID>.json`, synchronized with
+/// `ChatDirectoryRuntime/server.py` through exclusive `flock` on `<planID>.lock`.
 public enum HandoffPlanStore {
     public static let directoryName = "handoff-plans"
     public static var directory: URL { Locations.root.appendingPathComponent(directoryName, isDirectory: true) }
@@ -547,6 +562,128 @@ public enum HandoffPlanStore {
             }
         }
         return plan
+    }
+
+    /// Edits a `pending` step in `<planID>.json` under the same exclusive `flock` on `<planID>.lock` used by
+    /// `ChatDirectoryRuntime/server.py`, writing atomically (`0600` temp + `fsync` + `rename`, `<= 1 MiB`).
+    @discardableResult
+    public static func updatePendingStepLocked(
+        planID: String,
+        stepID: String,
+        title: String,
+        prompt: String,
+        acceptanceCriteria: String?,
+        targetProjectID: UUID,
+        targetProjectName: String,
+        useWorktree: Bool,
+        now: Date = Date(),
+        directory: URL = directory,
+        manager: FileManager = .default
+    ) throws -> HandoffPlan {
+        guard let normalizedID = HandoffPlan.normalizedUUID(planID) else {
+            throw HandoffPlanStoreError.invalidPlanID
+        }
+        guard let cleanTitle = HandoffPlan.sanitizeSingleLine(title, maxBytes: HandoffPlan.maximumTitleBytes) else {
+            throw HandoffPlanStoreError.invalidTitle
+        }
+        guard let cleanPrompt = HandoffPlan.sanitizeMultiLine(prompt, maxBytes: HandoffPlan.maximumPromptBytes) else {
+            throw HandoffPlanStoreError.invalidPrompt
+        }
+        let cleanCriteria: String?
+        if let rawCriteria = acceptanceCriteria,
+           !rawCriteria.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            guard let sanitized = HandoffPlan.sanitizeMultiLine(rawCriteria, maxBytes: HandoffPlan.maximumAcceptanceCriteriaBytes) else {
+                throw HandoffPlanStoreError.invalidAcceptanceCriteria
+            }
+            cleanCriteria = sanitized
+        } else {
+            cleanCriteria = nil
+        }
+        guard let cleanProjectName = HandoffPlan.sanitizeSingleLine(targetProjectName, maxBytes: HandoffPlan.maximumTitleBytes) else {
+            throw HandoffPlanStoreError.invalidProjectName
+        }
+
+        let lockPath = lockURL(id: normalizedID, directory: directory)
+        let planPath = planURL(id: normalizedID, directory: directory)
+        let lockFD = open(lockPath.path, O_CREAT | O_RDWR, 0o600)
+        guard lockFD >= 0 else { throw HandoffPlanStoreError.lockFailed }
+        defer {
+            _ = flock(lockFD, LOCK_UN)
+            close(lockFD)
+        }
+        while flock(lockFD, LOCK_EX) != 0 {
+            if errno == EINTR { continue }
+            throw HandoffPlanStoreError.lockFailed
+        }
+
+        guard var plan = decodePlan(at: planPath, expectedStem: normalizedID, projectNames: [:], manager: manager) else {
+            throw HandoffPlanStoreError.planNotFound
+        }
+        guard let stepIndex = plan.stepIndex(id: stepID) else {
+            throw HandoffPlanStoreError.stepNotFound
+        }
+        guard plan.steps[stepIndex].status == .pending else {
+            throw HandoffPlanStoreError.stepNotPending
+        }
+
+        plan.steps[stepIndex].title = cleanTitle
+        plan.steps[stepIndex].prompt = cleanPrompt
+        plan.steps[stepIndex].acceptanceCriteria = cleanCriteria
+        plan.steps[stepIndex].targetProjectID = targetProjectID
+        plan.steps[stepIndex].targetProjectName = cleanProjectName
+        plan.steps[stepIndex].useWorktree = useWorktree
+        plan.updatedAt = now
+
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        guard let encoded = try? encoder.encode(plan) else {
+            throw HandoffPlanStoreError.writeFailed
+        }
+        guard encoded.count <= HandoffPlan.maximumFileBytes else {
+            throw HandoffPlanStoreError.fileTooLarge
+        }
+
+        try writeAtomicPrivate(encoded, to: planPath, directory: directory)
+        return plan
+    }
+
+    private static func writeAtomicPrivate(_ data: Data, to target: URL, directory: URL) throws {
+        let tempURL = directory.appendingPathComponent(".\(target.lastPathComponent).\(UUID().uuidString.lowercased()).tmp")
+        let fd = open(tempURL.path, O_CREAT | O_EXCL | O_WRONLY, 0o600)
+        guard fd >= 0 else { throw HandoffPlanStoreError.writeFailed }
+        var closed = false
+        defer {
+            if !closed { close(fd) }
+        }
+        do {
+            try data.withUnsafeBytes { rawBuffer in
+                guard let base = rawBuffer.baseAddress else { return }
+                var written = 0
+                while written < rawBuffer.count {
+                    let n = write(fd, base.advanced(by: written), rawBuffer.count - written)
+                    if n < 0 {
+                        if errno == EINTR { continue }
+                        throw HandoffPlanStoreError.writeFailed
+                    }
+                    written += n
+                }
+            }
+            if fsync(fd) != 0 {
+                throw HandoffPlanStoreError.writeFailed
+            }
+            if close(fd) != 0 {
+                closed = true
+                throw HandoffPlanStoreError.writeFailed
+            }
+            closed = true
+            if rename(tempURL.path, target.path) != 0 {
+                throw HandoffPlanStoreError.writeFailed
+            }
+        } catch {
+            _ = unlink(tempURL.path)
+            throw error
+        }
     }
 
     /// Removes `<planID>.json` and `<planID>.lock` under the same `flock` used by `ChatDirectoryRuntime/server.py`.

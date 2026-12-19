@@ -1,4 +1,5 @@
 @_spi(NativeProtocol) import CodexAdapter
+import AgentContract
 import Foundation
 import Testing
 import TestSupport
@@ -365,4 +366,108 @@ import ContextCore
 
     // Repeating dismiss after consumption is rejected.
     await #expect(throws: RemoteFailure.self) { _ = try await model.executeRemote(dismiss) }
+}
+
+@MainActor
+@Test func remoteHandoffPlanSnapshotAndQueueCommandsEnforceDigestsAndOperatorGuard() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("remote-handoff-plan-\(UUID().uuidString)", isDirectory: true)
+    let plansDir = dir.appendingPathComponent("plans", isDirectory: true)
+    let inboxDir = dir.appendingPathComponent("inbox", isDirectory: true)
+    try FileManager.default.createDirectory(at: plansDir, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: inboxDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    var project = Project(path: dir.appendingPathComponent("Main").path)
+    project.chatRoleID = AgentRoleID.developer
+    let chat = Chat(id: "creator-chat", projectID: project.id, title: "Creator", model: "m")
+    let step1 = HandoffPlanStep(title: "Step 1", targetProjectID: project.id, targetProjectName: project.name, prompt: "Do step 1", status: .staged)
+    let step2 = HandoffPlanStep(title: "Step 2", targetProjectID: project.id, targetProjectName: project.name, prompt: "Do step 2", acceptanceCriteria: "All green", status: .pending)
+    let plan = HandoffPlan(sourceChatID: chat.id, title: "Remote Plan", documentPath: "docs/spec.md", steps: [step1, step2])
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .iso8601
+    try encoder.encode(plan).write(to: HandoffPlanStore.planURL(id: plan.id, directory: plansDir))
+
+    let det1 = HandoffPlan.deterministicProposalID(planID: plan.id, stepID: step1.id)
+    let prop1 = HandoffProposal(
+        id: det1, sourceChatID: chat.id, targetProjectID: project.id, targetProjectName: project.name,
+        title: step1.title, prompt: step1.prompt, useWorktree: false,
+        planID: plan.id, stepID: step1.id, stepPosition: 1, totalSteps: 2
+    )
+    try HandoffProposalInbox.write(prop1, directory: inboxDir)
+
+    let model = DeskModel(
+        store: AppStore(file: dir.appendingPathComponent("meta.sqlite")),
+        pluginDirectory: dir.appendingPathComponent("plugins"),
+        summaryResources: nil
+    )
+    model.handoffPlansDirectory = plansDir
+    model.handoffProposalDirectory = inboxDir
+    model.state.projects = [project]
+    model.state.chats = [chat]
+    model.refreshHandoffPlans()
+    model.refreshHandoffProposals()
+
+    // 1. Snapshot includes optional handoffPlan and plan metadata on RemoteHandoffProposal.
+    let snap = await model.remoteSnapshot(projects: [project.id.uuidString])
+    let publishedChat = try #require(snap.chats.first { $0.id == chat.id })
+    let remotePlan = try #require(publishedChat.handoffPlan)
+    #expect(remotePlan.id == plan.id)
+    #expect(remotePlan.documentPath == "docs/spec.md")
+    #expect(remotePlan.steps.count == 2)
+    #expect(remotePlan.planImmutableDigest == HandoffPlanAutoAdvance.planImmutableDigest(for: plan))
+    let remoteProp = try #require(publishedChat.handoffs?.first)
+    #expect(remoteProp.planID == plan.id)
+    #expect(remoteProp.stepID == step1.id)
+    #expect(remoteProp.stepPosition == 1)
+    #expect(remoteProp.totalSteps == 2)
+
+    // 2. Stale/mismatched digest on handoff-plan-auto: enable fails closed.
+    let owner = UUID().uuidString, device = UUID().uuidString
+    let staleEnable = try RemoteCommand.handoffPlanAuto(
+        owner: owner, device: device, project: project.id.uuidString, chat: chat.id,
+        payload: RemoteHandoffPlanAuto(planID: plan.id, action: "enable", planDigest: String(repeating: "0", count: 64), agent: RemoteModelOption.claudeAgent, openChat: false)
+    )
+    await #expect(throws: RemoteFailure.self) { _ = try await model.executeRemote(staleEnable) }
+    #expect(model.handoffPlanControl(for: plan.id).autoAdvanceEnabled == false)
+
+    // 3. Valid digest enables autoAdvance; pause and resume work; Operator role blocks enable.
+    let validEnable = try RemoteCommand.handoffPlanAuto(
+        owner: owner, device: device, project: project.id.uuidString, chat: chat.id,
+        payload: RemoteHandoffPlanAuto(planID: plan.id, action: "enable", planDigest: remotePlan.planImmutableDigest, agent: RemoteModelOption.claudeAgent, openChat: true)
+    )
+    #expect(try await model.executeRemote(validEnable) == "submitted")
+    #expect(model.handoffPlanControl(for: plan.id).autoAdvanceEnabled == true)
+    #expect(model.handoffPlanControl(for: plan.id).autoAdvanceOpenChat == true)
+
+    let pauseCmd = RemoteCommand.handoffPlanPause(owner: owner, device: device, project: project.id.uuidString, chat: chat.id, planID: plan.id)
+    #expect(try await model.executeRemote(pauseCmd) == "submitted")
+    #expect(model.handoffPlanControl(for: plan.id).pausedReason == .userPaused)
+
+    let resumeCmd = try RemoteCommand.handoffPlanAuto(
+        owner: owner, device: device, project: project.id.uuidString, chat: chat.id,
+        payload: RemoteHandoffPlanAuto(planID: plan.id, action: "resume", planDigest: remotePlan.planImmutableDigest)
+    )
+    #expect(try await model.executeRemote(resumeCmd) == "submitted")
+    #expect(model.handoffPlanControl(for: plan.id).pausedReason == nil)
+
+    // 4. Operator role on project blocks remote enable.
+    model.disableHandoffPlanAutoAdvance(planID: plan.id)
+    model.state.projects[0].chatRoleID = AgentRoleID.fullOperator
+    await #expect(throws: RemoteFailure.self) { _ = try await model.executeRemote(validEnable) }
+    #expect(model.handoffPlanControl(for: plan.id).autoAdvanceEnabled == false)
+    model.state.projects[0].chatRoleID = AgentRoleID.developer
+
+    // 5. Stage-next command stages step 2 card; cancel command cancels the plan.
+    let stageNextCmd = try RemoteCommand.handoffPlanStageNext(
+        owner: owner, device: device, project: project.id.uuidString, chat: chat.id,
+        payload: RemoteHandoffPlanStageNext(planID: plan.id, stepID: step1.id, summary: "Done from web")
+    )
+    #expect(try await model.executeRemote(stageNextCmd) == "submitted")
+    let det2 = HandoffPlan.deterministicProposalID(planID: plan.id, stepID: step2.id)
+    #expect(model.handoffProposals.contains { $0.id == det2 })
+
+    let cancelCmd = RemoteCommand.handoffPlanCancel(owner: owner, device: device, project: project.id.uuidString, chat: chat.id, planID: plan.id)
+    #expect(try await model.executeRemote(cancelCmd) == "submitted")
+    #expect(model.handoffPlanControl(for: plan.id).cancelledAt != nil)
+    #expect(!model.handoffProposals.contains { $0.id == det2 })
 }

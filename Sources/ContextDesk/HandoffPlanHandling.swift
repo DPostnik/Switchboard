@@ -371,6 +371,101 @@ struct HandoffPlanAutoAdvanceCountdown: Equatable, Identifiable {
         }
     }
 
+    /// Edits a `pending` step in `plan.json` under the shared `flock` (`<planID>.lock`).
+    /// When `autoAdvance` is enabled, pauses it with `.planModified` so the user re-confirms updated digests.
+    @discardableResult
+    func editPendingHandoffPlanStep(
+        planID: String,
+        stepID: String,
+        title: String,
+        prompt: String,
+        acceptanceCriteria: String?,
+        targetProjectID: UUID,
+        useWorktree: Bool
+    ) -> Bool {
+        let planKey = planID.lowercased()
+        let stepKey = stepID.lowercased()
+        guard let plan = handoffPlan(id: planKey) ?? HandoffPlanStore.load(id: planKey, projects: state.projects, directory: handoffPlansDirectory),
+              let step = plan.step(id: stepKey) else { return false }
+        let control = handoffPlanControl(for: planKey)
+        let activeChatIDs = Set(state.chats.filter { !$0.isArchived && !$0.isScheduledRecord }.map(\.id))
+        guard control.cancelledAt == nil,
+              plan.effectiveStatus(for: step, control: control, activeChatIDs: activeChatIDs) == .pending,
+              let targetProject = state.projects.first(where: { $0.id == targetProjectID && !$0.isRemoved }) else {
+            return false
+        }
+        do {
+            let updated = try HandoffPlanStore.updatePendingStepLocked(
+                planID: planKey,
+                stepID: stepKey,
+                title: title,
+                prompt: prompt,
+                acceptanceCriteria: acceptanceCriteria,
+                targetProjectID: targetProject.id,
+                targetProjectName: targetProject.name,
+                useWorktree: useWorktree,
+                directory: handoffPlansDirectory
+            )
+            if let existingIndex = handoffPlans.firstIndex(where: { $0.id.lowercased() == planKey }) {
+                handoffPlans[existingIndex] = updated
+            } else {
+                refreshHandoffPlans()
+            }
+            if control.autoAdvanceEnabled {
+                cancelHandoffPlanCountdown(planID: planKey)
+                mutateHandoffPlanControl(for: planKey) { current in
+                    current.pausedReason = .planModified
+                    current.approvedSteps.removeValue(forKey: stepKey)
+                }
+                persist()
+            }
+            return true
+        } catch {
+            self.error = L10n.text(
+                "Не удалось сохранить изменения шага плана.",
+                "Could not save changes to the plan step."
+            )
+            return false
+        }
+    }
+
+    /// Marks or unmarks a `pending` step as skipped in `SavedState.handoffPlanControls.skippedStepIDs`.
+    /// When `autoAdvance` is enabled, pauses it with `.planModified` so the user re-confirms remaining steps.
+    @discardableResult
+    func setHandoffPlanStepSkipped(planID: String, stepID: String, skipped: Bool) -> Bool {
+        let planKey = planID.lowercased()
+        let stepKey = stepID.lowercased()
+        guard let plan = handoffPlan(id: planKey) ?? HandoffPlanStore.load(id: planKey, projects: state.projects, directory: handoffPlansDirectory),
+              let step = plan.step(id: stepKey) else { return false }
+        let control = handoffPlanControl(for: planKey)
+        guard control.cancelledAt == nil else { return false }
+        let activeChatIDs = Set(state.chats.filter { !$0.isArchived && !$0.isScheduledRecord }.map(\.id))
+        let status = plan.effectiveStatus(for: step, control: control, activeChatIDs: activeChatIDs)
+        if skipped {
+            guard status == .pending else { return false }
+        } else {
+            guard status == .skipped else { return false }
+        }
+        mutateHandoffPlanControl(for: planKey) { current in
+            if skipped {
+                current.skippedStepIDs.insert(stepKey)
+                current.approvedSteps.removeValue(forKey: stepKey)
+            } else {
+                current.skippedStepIDs.remove(stepKey)
+                current.skippedStepIDs.remove(step.id)
+            }
+            if current.autoAdvanceEnabled {
+                current.pausedReason = .planModified
+            }
+        }
+        if control.autoAdvanceEnabled {
+            cancelHandoffPlanCountdown(planID: planKey)
+        }
+        persist()
+        refreshHandoffPlans()
+        return true
+    }
+
     /// UI recovery for `.uncertain` step when no chat was recorded: clears `.uncertain -> nil` and restages the step card.
     @discardableResult
     func resetAndRestageUncertainHandoffPlanStep(planID: String, stepID: String, sourceChatID: String? = nil) -> Bool {
@@ -786,6 +881,7 @@ struct HandoffPlanAutoAdvanceCountdown: Equatable, Identifiable {
             remainingSeconds: initialSeconds
         )
         handoffPlanCountdowns[planKey] = countdown
+        mobileRemote.requestPublication(immediate: true)
 
         let noticeID = Self.handoffPlanCountdownNoticeID(planID: planKey, stepID: nextKey)
         var bodyParts = ["\(nextStep.targetProjectName) · \(nextStep.title)"]
@@ -864,6 +960,7 @@ struct HandoffPlanAutoAdvanceCountdown: Equatable, Identifiable {
         handoffPlanCountdownTasks.removeValue(forKey: planKey)?.cancel()
         if let removed = handoffPlanCountdowns.removeValue(forKey: planKey) {
             removeHandoffPlanCountdownNotice(planID: planKey, stepID: removed.nextStepID)
+            mobileRemote.requestPublication(immediate: true)
         }
     }
 
@@ -881,6 +978,88 @@ struct HandoffPlanAutoAdvanceCountdown: Equatable, Identifiable {
         for planID in affected {
             pauseHandoffPlanAutoAdvance(planID: planID, reason: .userActivityInChat)
         }
+    }
+
+    /// Builds the optional `RemoteHandoffPlan` snapshot payload for Switchboard Web / Mobile.
+    func remoteHandoffPlan(for chat: Chat) -> RemoteHandoffPlan? {
+        guard let plan = handoffPlans(forChat: chat).first else { return nil }
+        let planKey = plan.id.lowercased()
+        let control = handoffPlanControl(for: planKey)
+        let activeChatIDs = Set(state.chats.filter { !$0.isArchived && !$0.isScheduledRecord }.map(\.id))
+        let cancelled = control.cancelledAt != nil
+        let finished = plan.isFinished(control: control)
+        let operatorBlocked = operatorBlockerForAutoAdvance(plan: plan, currentChatID: chat.id)
+        let planDigest = HandoffPlanAutoAdvance.planImmutableDigest(for: plan)
+
+        let remoteCountdown: RemoteHandoffPlanCountdown? = handoffPlanCountdowns[planKey].map { countdown in
+            RemoteHandoffPlanCountdown(
+                planID: countdown.planID,
+                nextStepID: countdown.nextStepID,
+                nextStepPosition: countdown.nextStepPosition,
+                totalSteps: countdown.totalSteps,
+                nextStepTitle: countdown.nextStepTitle,
+                targetProjectName: countdown.targetProjectName,
+                proposalID: countdown.proposalID,
+                remainingSeconds: countdown.remainingSeconds,
+                fireAt: Self.remoteTimestampFormatter.string(from: countdown.fireAt),
+                summary: countdown.summary,
+                nextStepNotes: countdown.nextStepNotes
+            )
+        }
+
+        let steps = plan.steps.enumerated().map { index, step -> RemoteHandoffPlanStep in
+            let stepKey = step.id.lowercased()
+            let status = plan.effectiveStatus(for: step, control: control, activeChatIDs: activeChatIDs)
+            let stepChatID = control.stepChatIDs[stepKey] ?? step.completedByChatID
+            let summary = step.summary ?? control.manualStepCompletions[stepKey]?.summary
+            let targetProject = state.projects.first { $0.id == step.targetProjectID && !$0.isRemoved }
+            let role = targetProject?.chatRole(roleCatalog)
+            let isOp = role.map { $0.id == AgentRoleID.fullOperator || $0.profile.effective.isUnrestricted } ?? false
+            let hasNextPending = plan.nextPendingStep(after: step.id, control: control) != nil
+            let canStageNext = !cancelled && status != .completed && status != .skipped && status != .pending && hasNextPending
+            return RemoteHandoffPlanStep(
+                id: stepKey,
+                position: index + 1,
+                title: step.title,
+                targetProjectID: step.targetProjectID.uuidString,
+                targetProjectName: step.targetProjectName,
+                prompt: step.prompt,
+                acceptanceCriteria: step.acceptanceCriteria,
+                useWorktree: step.useWorktree ? true : nil,
+                status: status.rawValue,
+                chatID: stepChatID,
+                summary: summary,
+                commitSHA: step.commitSHA,
+                effectiveRoleID: role?.id,
+                effectiveRoleName: role?.title,
+                isOperatorRole: isOp ? true : nil,
+                canStageNext: canStageNext ? true : nil,
+                isDismissed: control.dismissedStepIDs.contains(stepKey) ? true : nil
+            )
+        }
+
+        let autoAgentTag = control.approvedSteps.values.first.flatMap { profile($0.agent)?.remoteAgent }
+            ?? profile(defaultHandoffAgent())?.remoteAgent
+        return RemoteHandoffPlan(
+            id: planKey,
+            title: plan.title,
+            sourceChatID: plan.sourceChatID,
+            documentPath: plan.documentPath,
+            completedCount: plan.completedCount(control: control),
+            totalSteps: plan.steps.count,
+            cancelled: cancelled ? true : nil,
+            finished: finished ? true : nil,
+            autoAdvanceEnabled: control.autoAdvanceEnabled ? true : nil,
+            autoAdvanceOpenChat: control.autoAdvanceOpenChat ? true : nil,
+            autoAdvanceAgent: autoAgentTag,
+            pausedReason: control.pausedReason?.rawValue,
+            pausedRequiresReapproval: control.pausedReason?.requiresReapproval == true ? true : nil,
+            pausedIsTransient: control.pausedReason?.isTransient == true ? true : nil,
+            operatorBlocked: operatorBlocked ? true : nil,
+            planImmutableDigest: planDigest,
+            countdown: remoteCountdown,
+            steps: steps
+        )
     }
 
     private func removeHandoffPlanCountdownNotice(planID: String, stepID: String) {

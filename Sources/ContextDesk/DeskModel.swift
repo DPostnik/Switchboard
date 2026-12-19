@@ -3688,7 +3688,8 @@ struct ChatRunState: Equatable {
                 remote.settings = remoteSettings(chat, project: project)
             }
             let chatHandoffs = (handoffsByChat[chat.id] ?? []).prefix(RemoteHandoffProposal.chatLimit).map { proposal in
-                RemoteHandoffProposal(
+                let countdown = handoffPlanCountdown(forProposalID: proposal.id)
+                return RemoteHandoffProposal(
                     id: proposal.id,
                     targetProjectID: proposal.targetProjectID.uuidString,
                     targetProjectName: proposal.targetProjectName,
@@ -3697,10 +3698,17 @@ struct ChatRunState: Equatable {
                     useWorktree: proposal.wantsWorktree ? true : nil,
                     createdAt: Self.remoteTimestampFormatter.string(from: proposal.createdAt),
                     defaultAgent: defaultHandoffAgentTag,
-                    launching: launchingHandoffProposalIDs.contains(proposal.id) ? true : nil
+                    launching: launchingHandoffProposalIDs.contains(proposal.id) ? true : nil,
+                    planID: proposal.planID?.lowercased(),
+                    stepID: proposal.stepID?.lowercased(),
+                    stepPosition: proposal.stepPosition,
+                    totalSteps: proposal.totalSteps,
+                    countdownSeconds: countdown?.remainingSeconds,
+                    countdownFireAt: countdown.map { Self.remoteTimestampFormatter.string(from: $0.fireAt) }
                 )
             }
             if !chatHandoffs.isEmpty { remote.handoffs = chatHandoffs }
+            remote.handoffPlan = remoteHandoffPlan(for: chat)
             publishRemoteWork(chat, into: &remote)
             chats.append(remote)
         }
@@ -4093,14 +4101,14 @@ struct ChatRunState: Equatable {
                       state.chats.contains(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived }) else {
                     throw RemoteFailure.invalidCommand
                 }
-                guard HandoffProposalInbox.remove(proposalID, directory: handoffProposalDirectory) else {
-                    return "uncertain"
-                }
                 if let planID = proposal.planID, let stepID = proposal.stepID {
-                    mutateHandoffPlanControl(for: planID) { $0.dismissedStepIDs.insert(stepID.lowercased()) }
-                    persist()
+                    dismissHandoffPlanStep(planID: planID, stepID: stepID)
+                } else {
+                    guard HandoffProposalInbox.remove(proposalID, directory: handoffProposalDirectory) else {
+                        return "uncertain"
+                    }
+                    refreshHandoffProposals()
                 }
-                refreshHandoffProposals()
                 AppLog.lifecycle.notice("Remote client dismissed handoff proposal \(proposalID, privacy: .public)")
                 return "submitted"
             }
@@ -4139,6 +4147,95 @@ struct ChatRunState: Equatable {
                 case .uncertain:
                     return "uncertain"
                 }
+            }
+            if command.text.hasPrefix(RemoteCommand.handoffPlanAutoPrefix) {
+                let payload = try command.handoffPlanAutoPayload()
+                refreshHandoffPlans()
+                guard let chat = state.chats.first(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived }),
+                      handoffPlans(forChat: chat).contains(where: { $0.id.lowercased() == payload.planID }),
+                      let plan = HandoffPlanStore.load(id: payload.planID, projects: state.projects, directory: handoffPlansDirectory)
+                        ?? handoffPlan(id: payload.planID) else {
+                    throw RemoteFailure.invalidCommand
+                }
+                switch payload.action {
+                case "disable":
+                    disableHandoffPlanAutoAdvance(planID: payload.planID)
+                case "enable", "reapprove":
+                    let currentDigest = HandoffPlanAutoAdvance.planImmutableDigest(for: plan)
+                    guard payload.planDigest?.lowercased() == currentDigest,
+                          let agentTag = payload.agent,
+                          let agentID = agentIDs.first(where: { profile($0)?.remoteAgent == agentTag }),
+                          !operatorBlockerForAutoAdvance(plan: plan, currentChatID: chat.id) else {
+                        throw RemoteFailure.invalidCommand
+                    }
+                    let failure = payload.action == "reapprove"
+                        ? reapproveAndResumeHandoffPlanAutoAdvance(
+                            planID: payload.planID,
+                            agent: agentID,
+                            openChat: payload.openChat == true,
+                            currentChatID: chat.id
+                        )
+                        : enableHandoffPlanAutoAdvance(
+                            planID: payload.planID,
+                            agent: agentID,
+                            openChat: payload.openChat == true,
+                            currentChatID: chat.id
+                        )
+                    guard failure == nil else { throw RemoteFailure.invalidCommand }
+                case "resume":
+                    let currentDigest = HandoffPlanAutoAdvance.planImmutableDigest(for: plan)
+                    guard payload.planDigest?.lowercased() == currentDigest,
+                          !operatorBlockerForAutoAdvance(plan: plan, currentChatID: chat.id),
+                          resumeHandoffPlanAutoAdvance(planID: payload.planID) else {
+                        throw RemoteFailure.invalidCommand
+                    }
+                default:
+                    throw RemoteFailure.invalidCommand
+                }
+                AppLog.lifecycle.notice("Remote client updated handoff plan auto-advance (\(payload.action, privacy: .public)) for \(payload.planID, privacy: .public)")
+                return "submitted"
+            }
+            if command.text.hasPrefix(RemoteCommand.handoffPlanPausePrefix) {
+                let planID = try command.handoffPlanPauseID()
+                refreshHandoffPlans()
+                guard let chat = state.chats.first(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived }),
+                      handoffPlans(forChat: chat).contains(where: { $0.id.lowercased() == planID }) else {
+                    throw RemoteFailure.invalidCommand
+                }
+                pauseHandoffPlanAutoAdvance(planID: planID, reason: .userPaused)
+                AppLog.lifecycle.notice("Remote client paused handoff plan \(planID, privacy: .public)")
+                return "submitted"
+            }
+            if command.text.hasPrefix(RemoteCommand.handoffPlanCancelPrefix) {
+                let planID = try command.handoffPlanCancelID()
+                refreshHandoffPlans()
+                guard let chat = state.chats.first(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived }),
+                      handoffPlans(forChat: chat).contains(where: { $0.id.lowercased() == planID }) else {
+                    throw RemoteFailure.invalidCommand
+                }
+                cancelHandoffPlan(planID)
+                AppLog.lifecycle.notice("Remote client cancelled handoff plan \(planID, privacy: .public)")
+                return "submitted"
+            }
+            if command.text.hasPrefix(RemoteCommand.handoffPlanStageNextPrefix) {
+                let payload = try command.handoffPlanStageNextPayload()
+                refreshHandoffPlans()
+                guard let chat = state.chats.first(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived }),
+                      let plan = handoffPlans(forChat: chat).first(where: { $0.id.lowercased() == payload.planID }),
+                      plan.step(id: payload.stepID) != nil else {
+                    throw RemoteFailure.invalidCommand
+                }
+                let staged = stageNextHandoffPlanStep(
+                    planID: payload.planID,
+                    currentStepID: payload.stepID,
+                    summary: payload.summary,
+                    sourceChatID: chat.id
+                )
+                guard staged != nil || plan.isFinished(control: handoffPlanControl(for: payload.planID)) else {
+                    throw RemoteFailure.invalidCommand
+                }
+                AppLog.lifecycle.notice("Remote client staged next handoff plan step for \(payload.planID, privacy: .public)")
+                return "submitted"
             }
         }
         guard let chat = state.chats.first(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived }),

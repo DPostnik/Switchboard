@@ -191,3 +191,55 @@ import Testing
     #expect(FileManager.default.fileExists(atPath: HandoffPlanStore.planURL(id: recentPlan.id, directory: dir).path))
     #expect(FileManager.default.fileExists(atPath: HandoffPlanStore.planURL(id: activeRefPlan.id, directory: dir).path))
 }
+
+@Test func updatePendingStepLockedEditsPendingAndRejectsNonPending() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("handoff-plan-edit-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let pA = UUID(), pB = UUID()
+    let step1 = HandoffPlanStep(title: "Step 1", targetProjectID: pA, targetProjectName: "Alpha", prompt: "First", status: .staged)
+    let step2 = HandoffPlanStep(title: "Step 2", targetProjectID: pA, targetProjectName: "Alpha", prompt: "Second", status: .pending)
+    let plan = HandoffPlan(sourceChatID: "c1", title: "Plan", steps: [step1, step2])
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .iso8601
+    try encoder.encode(plan).write(to: HandoffPlanStore.planURL(id: plan.id, directory: dir))
+
+    // Editing a staged step fails with .stepNotPending.
+    #expect(throws: HandoffPlanStoreError.stepNotPending) {
+        try HandoffPlanStore.updatePendingStepLocked(
+            planID: plan.id, stepID: step1.id,
+            title: "Mutated", prompt: "Mutated", acceptanceCriteria: nil,
+            targetProjectID: pA, targetProjectName: "Alpha", useWorktree: false,
+            directory: dir
+        )
+    }
+
+    // Editing a pending step succeeds, writes 0600 atomically, and updates fields.
+    let updated = try HandoffPlanStore.updatePendingStepLocked(
+        planID: plan.id, stepID: step2.id,
+        title: "Step 2 revised", prompt: "Updated prompt\nLine 2",
+        acceptanceCriteria: "Tests pass",
+        targetProjectID: pB, targetProjectName: "Beta", useWorktree: true,
+        directory: dir
+    )
+    #expect(updated.steps[1].title == "Step 2 revised")
+    #expect(updated.steps[1].prompt == "Updated prompt\nLine 2")
+    #expect(updated.steps[1].acceptanceCriteria == "Tests pass")
+    #expect(updated.steps[1].targetProjectID == pB)
+    #expect(updated.steps[1].targetProjectName == "Beta")
+    #expect(updated.steps[1].useWorktree == true)
+
+    let attrs = try FileManager.default.attributesOfItem(atPath: HandoffPlanStore.planURL(id: plan.id, directory: dir).path)
+    #expect((attrs[.posixPermissions] as? Int) == 0o600)
+
+    // Control characters in title are rejected.
+    #expect(throws: HandoffPlanStoreError.invalidTitle) {
+        try HandoffPlanStore.updatePendingStepLocked(
+            planID: plan.id, stepID: step2.id,
+            title: "Bad\nTitle", prompt: "OK", acceptanceCriteria: nil,
+            targetProjectID: pB, targetProjectName: "Beta", useWorktree: false,
+            directory: dir
+        )
+    }
+}

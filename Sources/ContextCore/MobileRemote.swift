@@ -276,6 +276,8 @@ public struct RemoteChat: Codable, Identifiable, Sendable, Equatable {
     public var crossReview: RemoteCrossReview?
     /// Pending handoff confirmation cards staged by `prepare_handoff`; nil on older hosts or when empty.
     public var handoffs: [RemoteHandoffProposal]?
+    /// Multi-step `/handoff-plan` tracker associated with this chat (step chat or creator chat); nil on older hosts or when absent.
+    public var handoffPlan: RemoteHandoffPlan?
     public static let activityLimit = 160
     public init(id: String, project: String, title: String, running: Bool, messages: [RemoteMessage], approvals: [RemoteApproval], turn: String? = nil) { self.id = id; self.project = project; self.title = title; self.running = running; self.messages = messages; self.approvals = approvals; self.turn = turn; supportsPhotos = true }
     public static var readOnlyNotice: String {
@@ -730,8 +732,18 @@ public struct RemoteHandoffProposal: Codable, Identifiable, Sendable, Equatable 
     public var defaultAgent: String?
     /// True while the Mac is currently launching this handoff.
     public var launching: Bool?
+    /// Optional `/handoff-plan` metadata when this proposal represents a plan step; nil for standalone handoffs or older hosts.
+    public var planID: String?
+    public var stepID: String?
+    public var stepPosition: Int?
+    public var totalSteps: Int?
+    /// Active 5-second auto-advance countdown remaining seconds and ISO 8601 fire timestamp; nil when no countdown is active.
+    public var countdownSeconds: Int?
+    public var countdownFireAt: String?
     public init(id: String, targetProjectID: String, targetProjectName: String, title: String, prompt: String,
-                useWorktree: Bool? = nil, createdAt: String, defaultAgent: String? = nil, launching: Bool? = nil) {
+                useWorktree: Bool? = nil, createdAt: String, defaultAgent: String? = nil, launching: Bool? = nil,
+                planID: String? = nil, stepID: String? = nil, stepPosition: Int? = nil, totalSteps: Int? = nil,
+                countdownSeconds: Int? = nil, countdownFireAt: String? = nil) {
         self.id = id
         self.targetProjectID = targetProjectID
         self.targetProjectName = targetProjectName
@@ -741,6 +753,12 @@ public struct RemoteHandoffProposal: Codable, Identifiable, Sendable, Equatable 
         self.createdAt = createdAt
         self.defaultAgent = defaultAgent
         self.launching = launching
+        self.planID = planID
+        self.stepID = stepID
+        self.stepPosition = stepPosition
+        self.totalSteps = totalSteps
+        self.countdownSeconds = countdownSeconds
+        self.countdownFireAt = countdownFireAt
     }
     public static func isValidID(_ id: String) -> Bool {
         !id.isEmpty && id.count <= maximumIDLength && !id.hasPrefix(".") && !id.contains("/") && !id.contains("\\") && !id.contains("..")
@@ -778,6 +796,231 @@ public struct RemoteHandoffLaunch: Codable, Sendable, Equatable {
         guard !trimmedTitle.isEmpty, trimmedTitle.count <= RemoteHandoffProposal.maximumTitleLength,
               !trimmedPrompt.isEmpty, trimmedPrompt.utf8.count <= RemoteHandoffProposal.maximumPromptBytes else {
             throw RemoteFailure.invalidCommand
+        }
+    }
+}
+/// One step of a `/handoff-plan` published in `RemoteChat.handoffPlan`.
+/// Self-contained in `MobileRemote.swift` so the frozen iOS target compiles without `HandoffPlan.swift`.
+public struct RemoteHandoffPlanStep: Codable, Identifiable, Sendable, Equatable {
+    public var id: String
+    public var position: Int
+    public var title: String
+    public var targetProjectID: String
+    public var targetProjectName: String
+    public var prompt: String
+    public var acceptanceCriteria: String?
+    public var useWorktree: Bool?
+    /// Effective status (`pending | staged | running | preparing | launching | uncertain | completed | skipped | cancelled`).
+    public var status: String
+    public var chatID: String?
+    public var summary: String?
+    public var commitSHA: String?
+    public var effectiveRoleID: String?
+    public var effectiveRoleName: String?
+    public var isOperatorRole: Bool?
+    public var canStageNext: Bool?
+    public var isDismissed: Bool?
+    public init(
+        id: String,
+        position: Int,
+        title: String,
+        targetProjectID: String,
+        targetProjectName: String,
+        prompt: String,
+        acceptanceCriteria: String? = nil,
+        useWorktree: Bool? = nil,
+        status: String,
+        chatID: String? = nil,
+        summary: String? = nil,
+        commitSHA: String? = nil,
+        effectiveRoleID: String? = nil,
+        effectiveRoleName: String? = nil,
+        isOperatorRole: Bool? = nil,
+        canStageNext: Bool? = nil,
+        isDismissed: Bool? = nil
+    ) {
+        self.id = id
+        self.position = position
+        self.title = title
+        self.targetProjectID = targetProjectID
+        self.targetProjectName = targetProjectName
+        self.prompt = prompt
+        self.acceptanceCriteria = acceptanceCriteria
+        self.useWorktree = useWorktree
+        self.status = status
+        self.chatID = chatID
+        self.summary = summary
+        self.commitSHA = commitSHA
+        self.effectiveRoleID = effectiveRoleID
+        self.effectiveRoleName = effectiveRoleName
+        self.isOperatorRole = isOperatorRole
+        self.canStageNext = canStageNext
+        self.isDismissed = isDismissed
+    }
+}
+/// Active 5-second auto-advance countdown published in `RemoteHandoffPlan.countdown`.
+public struct RemoteHandoffPlanCountdown: Codable, Sendable, Equatable {
+    public var planID: String
+    public var nextStepID: String
+    public var nextStepPosition: Int
+    public var totalSteps: Int
+    public var nextStepTitle: String
+    public var targetProjectName: String
+    public var proposalID: String
+    public var remainingSeconds: Int
+    /// ISO 8601 fire timestamp so the Web client can tick smoothly between snapshot refreshes.
+    public var fireAt: String
+    public var summary: String?
+    public var nextStepNotes: String?
+    public init(
+        planID: String,
+        nextStepID: String,
+        nextStepPosition: Int,
+        totalSteps: Int,
+        nextStepTitle: String,
+        targetProjectName: String,
+        proposalID: String,
+        remainingSeconds: Int,
+        fireAt: String,
+        summary: String? = nil,
+        nextStepNotes: String? = nil
+    ) {
+        self.planID = planID
+        self.nextStepID = nextStepID
+        self.nextStepPosition = nextStepPosition
+        self.totalSteps = totalSteps
+        self.nextStepTitle = nextStepTitle
+        self.targetProjectName = targetProjectName
+        self.proposalID = proposalID
+        self.remainingSeconds = remainingSeconds
+        self.fireAt = fireAt
+        self.summary = summary
+        self.nextStepNotes = nextStepNotes
+    }
+}
+/// Multi-step `/handoff-plan` state published in `RemoteChat.handoffPlan`.
+public struct RemoteHandoffPlan: Codable, Identifiable, Sendable, Equatable {
+    public static let maximumSteps = 15
+    public var id: String
+    public var title: String
+    public var sourceChatID: String
+    public var documentPath: String?
+    public var completedCount: Int
+    public var totalSteps: Int
+    public var cancelled: Bool?
+    public var finished: Bool?
+    public var autoAdvanceEnabled: Bool?
+    public var autoAdvanceOpenChat: Bool?
+    public var autoAdvanceAgent: String?
+    public var pausedReason: String?
+    public var pausedRequiresReapproval: Bool?
+    public var pausedIsTransient: Bool?
+    public var operatorBlocked: Bool?
+    public var planImmutableDigest: String
+    public var countdown: RemoteHandoffPlanCountdown?
+    public var steps: [RemoteHandoffPlanStep]
+    public init(
+        id: String,
+        title: String,
+        sourceChatID: String,
+        documentPath: String? = nil,
+        completedCount: Int,
+        totalSteps: Int,
+        cancelled: Bool? = nil,
+        finished: Bool? = nil,
+        autoAdvanceEnabled: Bool? = nil,
+        autoAdvanceOpenChat: Bool? = nil,
+        autoAdvanceAgent: String? = nil,
+        pausedReason: String? = nil,
+        pausedRequiresReapproval: Bool? = nil,
+        pausedIsTransient: Bool? = nil,
+        operatorBlocked: Bool? = nil,
+        planImmutableDigest: String,
+        countdown: RemoteHandoffPlanCountdown? = nil,
+        steps: [RemoteHandoffPlanStep]
+    ) {
+        self.id = id
+        self.title = title
+        self.sourceChatID = sourceChatID
+        self.documentPath = documentPath
+        self.completedCount = completedCount
+        self.totalSteps = totalSteps
+        self.cancelled = cancelled
+        self.finished = finished
+        self.autoAdvanceEnabled = autoAdvanceEnabled
+        self.autoAdvanceOpenChat = autoAdvanceOpenChat
+        self.autoAdvanceAgent = autoAdvanceAgent
+        self.pausedReason = pausedReason
+        self.pausedRequiresReapproval = pausedRequiresReapproval
+        self.pausedIsTransient = pausedIsTransient
+        self.operatorBlocked = operatorBlocked
+        self.planImmutableDigest = planImmutableDigest
+        self.countdown = countdown
+        self.steps = steps
+    }
+}
+/// User-confirmed auto-advance control payload sent in a `handoff-plan-auto:` queue command.
+public struct RemoteHandoffPlanAuto: Codable, Sendable, Equatable {
+    public static let validActions = Set(["enable", "disable", "resume", "reapprove"])
+    public var planID: String
+    public var action: String
+    public var planDigest: String?
+    public var agent: String?
+    public var openChat: Bool?
+    public init(planID: String, action: String, planDigest: String? = nil, agent: String? = nil, openChat: Bool? = nil) {
+        self.planID = planID.lowercased()
+        self.action = action
+        self.planDigest = planDigest?.lowercased()
+        self.agent = agent
+        self.openChat = openChat
+    }
+    public static func isValidSHA256Hex(_ value: String) -> Bool {
+        value.count == 64 && value.unicodeScalars.allSatisfy { scalar in
+            (scalar.value >= 0x30 && scalar.value <= 0x39)
+                || (scalar.value >= 0x61 && scalar.value <= 0x66)
+                || (scalar.value >= 0x41 && scalar.value <= 0x46)
+        }
+    }
+    public func validate() throws {
+        guard UUID(uuidString: planID) != nil, Self.validActions.contains(action) else {
+            throw RemoteFailure.invalidCommand
+        }
+        if action == "enable" || action == "reapprove" {
+            guard let planDigest, Self.isValidSHA256Hex(planDigest),
+                  let agent, !agent.isEmpty, agent.utf8.count <= 64 else {
+                throw RemoteFailure.invalidCommand
+            }
+        } else if action == "resume" {
+            guard let planDigest, Self.isValidSHA256Hex(planDigest) else {
+                throw RemoteFailure.invalidCommand
+            }
+        } else if let planDigest {
+            guard Self.isValidSHA256Hex(planDigest) else { throw RemoteFailure.invalidCommand }
+        }
+        if let agent {
+            guard !agent.isEmpty, agent.utf8.count <= 64 else { throw RemoteFailure.invalidCommand }
+        }
+    }
+}
+/// Manual fallback payload sent in a `handoff-plan-stage-next:` queue command.
+public struct RemoteHandoffPlanStageNext: Codable, Sendable, Equatable {
+    public static let maximumSummaryBytes = 2_048
+    public var planID: String
+    public var stepID: String
+    public var summary: String?
+    public init(planID: String, stepID: String, summary: String? = nil) {
+        self.planID = planID.lowercased()
+        self.stepID = stepID.lowercased()
+        self.summary = summary
+    }
+    public func validate() throws {
+        guard UUID(uuidString: planID) != nil, UUID(uuidString: stepID) != nil else {
+            throw RemoteFailure.invalidCommand
+        }
+        if let summary {
+            guard summary.utf8.count <= Self.maximumSummaryBytes, !summary.contains("\0") else {
+                throw RemoteFailure.invalidCommand
+            }
         }
     }
 }
@@ -1003,6 +1246,14 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
     public static let handoffDismissPrefix = "handoff-dismiss:"
     /// Prefix of a `queue` command's `text` that launches a staged handoff card (`handoff-launch:<json>`).
     public static let handoffLaunchPrefix = "handoff-launch:"
+    /// Prefix of a `queue` command's `text` that enables/disables/resumes `/handoff-plan` auto-advance (`handoff-plan-auto:<json>`).
+    public static let handoffPlanAutoPrefix = "handoff-plan-auto:"
+    /// Prefix of a `queue` command's `text` that pauses `/handoff-plan` auto-advance or its 5-s countdown (`handoff-plan-pause:<planID>`).
+    public static let handoffPlanPausePrefix = "handoff-plan-pause:"
+    /// Prefix of a `queue` command's `text` that cancels a `/handoff-plan` (`handoff-plan-cancel:<planID>`).
+    public static let handoffPlanCancelPrefix = "handoff-plan-cancel:"
+    /// Prefix of a `queue` command's `text` that manually stages the next step of a `/handoff-plan` (`handoff-plan-stage-next:<json>`).
+    public static let handoffPlanStageNextPrefix = "handoff-plan-stage-next:"
     /// True when a `queue` or `interrupt` command's `text` is a control directive rather than a new queued message.
     public static func isQueueControlText(_ text: String) -> Bool {
         text.hasPrefix(queuePromotePrefix) || text.hasPrefix(queueEditPrefix) || text.hasPrefix(queueRemovePrefix)
@@ -1010,6 +1261,8 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
             || text.hasPrefix(attentionResolvePrefix) || text.hasPrefix(progressRefreshPrefix)
             || text.hasPrefix(crossReviewDismissPrefix)
             || text.hasPrefix(handoffDismissPrefix) || text.hasPrefix(handoffLaunchPrefix)
+            || text.hasPrefix(handoffPlanAutoPrefix) || text.hasPrefix(handoffPlanPausePrefix)
+            || text.hasPrefix(handoffPlanCancelPrefix) || text.hasPrefix(handoffPlanStageNextPrefix)
     }
     public static let kinds = Set(["send", "stop", "allow", "deny", "create", "configure", "file", "restart"]).union(interactionKinds).union(webKinds)
     /// `restart` belongs to no chat: its chat column holds this prefix and the command ID, and its project is any project the
@@ -1133,6 +1386,56 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
         try payload.validate()
         return payload
     }
+    public static func handoffPlanAuto(owner: String, device: String, project: String, chat: String, payload: RemoteHandoffPlanAuto) throws -> Self {
+        try payload.validate()
+        let data = try JSONEncoder().encode(payload)
+        guard let encoded = String(data: data, encoding: .utf8) else { throw RemoteFailure.invalidCommand }
+        return Self(owner: owner, device: device, project: project, chat: chat, kind: "queue", text: handoffPlanAutoPrefix + encoded)
+    }
+    public static func handoffPlanPause(owner: String, device: String, project: String, chat: String, planID: String) -> Self {
+        Self(owner: owner, device: device, project: project, chat: chat, kind: "queue", text: handoffPlanPausePrefix + planID.lowercased())
+    }
+    public static func handoffPlanCancel(owner: String, device: String, project: String, chat: String, planID: String) -> Self {
+        Self(owner: owner, device: device, project: project, chat: chat, kind: "queue", text: handoffPlanCancelPrefix + planID.lowercased())
+    }
+    public static func handoffPlanStageNext(owner: String, device: String, project: String, chat: String, payload: RemoteHandoffPlanStageNext) throws -> Self {
+        try payload.validate()
+        let data = try JSONEncoder().encode(payload)
+        guard let encoded = String(data: data, encoding: .utf8) else { throw RemoteFailure.invalidCommand }
+        return Self(owner: owner, device: device, project: project, chat: chat, kind: "queue", text: handoffPlanStageNextPrefix + encoded)
+    }
+    public func handoffPlanAutoPayload() throws -> RemoteHandoffPlanAuto {
+        guard kind == "queue", text.hasPrefix(Self.handoffPlanAutoPrefix) else { throw RemoteFailure.invalidCommand }
+        let raw = String(text.dropFirst(Self.handoffPlanAutoPrefix.count))
+        guard let data = raw.data(using: .utf8),
+              let payload = try? JSONDecoder().decode(RemoteHandoffPlanAuto.self, from: data) else {
+            throw RemoteFailure.invalidCommand
+        }
+        try payload.validate()
+        return payload
+    }
+    public func handoffPlanPauseID() throws -> String {
+        guard kind == "queue", text.hasPrefix(Self.handoffPlanPausePrefix) else { throw RemoteFailure.invalidCommand }
+        let raw = String(text.dropFirst(Self.handoffPlanPausePrefix.count))
+        guard let uuid = UUID(uuidString: raw) else { throw RemoteFailure.invalidCommand }
+        return uuid.uuidString.lowercased()
+    }
+    public func handoffPlanCancelID() throws -> String {
+        guard kind == "queue", text.hasPrefix(Self.handoffPlanCancelPrefix) else { throw RemoteFailure.invalidCommand }
+        let raw = String(text.dropFirst(Self.handoffPlanCancelPrefix.count))
+        guard let uuid = UUID(uuidString: raw) else { throw RemoteFailure.invalidCommand }
+        return uuid.uuidString.lowercased()
+    }
+    public func handoffPlanStageNextPayload() throws -> RemoteHandoffPlanStageNext {
+        guard kind == "queue", text.hasPrefix(Self.handoffPlanStageNextPrefix) else { throw RemoteFailure.invalidCommand }
+        let raw = String(text.dropFirst(Self.handoffPlanStageNextPrefix.count))
+        guard let data = raw.data(using: .utf8),
+              let payload = try? JSONDecoder().decode(RemoteHandoffPlanStageNext.self, from: data) else {
+            throw RemoteFailure.invalidCommand
+        }
+        try payload.validate()
+        return payload
+    }
     /// The cloud schema must have the interactions migration before this command can be queued.
     public var needsInteractionSchema: Bool {
         Self.interactionKinds.contains(kind) || settings.map { $0.options.needsInteractionSchema || $0.expected?.needsInteractionSchema == true } == true
@@ -1191,6 +1494,30 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
         }
         if kind == "queue", text.hasPrefix(Self.handoffLaunchPrefix) {
             _ = try handoffLaunchPayload()
+            guard turn == nil, (photos ?? []).isEmpty, (attachment_ids ?? []).isEmpty, settings == nil else {
+                throw RemoteFailure.invalidCommand
+            }
+        }
+        if kind == "queue", text.hasPrefix(Self.handoffPlanAutoPrefix) {
+            _ = try handoffPlanAutoPayload()
+            guard turn == nil, (photos ?? []).isEmpty, (attachment_ids ?? []).isEmpty, settings == nil else {
+                throw RemoteFailure.invalidCommand
+            }
+        }
+        if kind == "queue", text.hasPrefix(Self.handoffPlanPausePrefix) {
+            _ = try handoffPlanPauseID()
+            guard turn == nil, (photos ?? []).isEmpty, (attachment_ids ?? []).isEmpty, settings == nil else {
+                throw RemoteFailure.invalidCommand
+            }
+        }
+        if kind == "queue", text.hasPrefix(Self.handoffPlanCancelPrefix) {
+            _ = try handoffPlanCancelID()
+            guard turn == nil, (photos ?? []).isEmpty, (attachment_ids ?? []).isEmpty, settings == nil else {
+                throw RemoteFailure.invalidCommand
+            }
+        }
+        if kind == "queue", text.hasPrefix(Self.handoffPlanStageNextPrefix) {
+            _ = try handoffPlanStageNextPayload()
             guard turn == nil, (photos ?? []).isEmpty, (attachment_ids ?? []).isEmpty, settings == nil else {
                 throw RemoteFailure.invalidCommand
             }

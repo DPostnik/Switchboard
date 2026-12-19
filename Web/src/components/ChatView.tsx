@@ -12,6 +12,7 @@ import { Composer } from './Composer'
 import { DeliveryNotice, Dock } from './Dock'
 import type { EngineLike } from './engineLike'
 import { commandStatusText, formatDate, formatElapsed, formatRelative, statusTone } from './format'
+import { HandoffPlanCard } from './HandoffPlanCard'
 import { Icon } from './Icon'
 import { MessageImages } from './MessageImages'
 import { ProviderIcon, providerOf, type ProviderKind } from './ProviderIcon'
@@ -228,6 +229,9 @@ function OpenChat({ engine, state, device, chat, onOpen }: { engine: EngineLike;
               </div>
             )}
             {restoreErrors.map((error, index) => <p key={index} className="transcript-note error">{error}</p>)}
+            {chat.handoffPlan && (
+              <HandoffPlanCard engine={engine} device={device} chat={chat} plan={chat.handoffPlan} />
+            )}
             {chat.crossReview && (
               <CrossReviewCard engine={engine} device={device} chat={chat} review={chat.crossReview} />
             )}

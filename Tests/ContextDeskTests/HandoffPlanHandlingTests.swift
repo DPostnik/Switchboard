@@ -443,3 +443,72 @@ import AgentContract
     await model.evaluateHandoffPlanAutoAdvanceAfterTurn(threadID: step1Chat.id, status: .completed, hasError: false, wasStopped: capturedWasStopped)
     #expect(model.handoffPlanControl(for: plan.id).pausedReason == .turnStopped)
 }
+
+@MainActor
+@Test func editAndSkipPendingHandoffPlanStepsUnderFlockPauseAutoAdvance() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("hp-edit-skip-\(UUID().uuidString)", isDirectory: true)
+    let plansDir = dir.appendingPathComponent("plans", isDirectory: true)
+    let inboxDir = dir.appendingPathComponent("inbox", isDirectory: true)
+    try FileManager.default.createDirectory(at: plansDir, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: inboxDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let pA = Project(path: dir.appendingPathComponent("Alpha").path)
+    let pB = Project(path: dir.appendingPathComponent("Beta").path)
+    let creator = Chat(id: "creator", projectID: pA.id, title: "Creator", model: "m")
+    let step1 = HandoffPlanStep(title: "Step 1", targetProjectID: pA.id, targetProjectName: pA.name, prompt: "First", status: .staged)
+    let step2 = HandoffPlanStep(title: "Step 2", targetProjectID: pA.id, targetProjectName: pA.name, prompt: "Second", status: .pending)
+    let step3 = HandoffPlanStep(title: "Step 3", targetProjectID: pA.id, targetProjectName: pA.name, prompt: "Third", status: .pending)
+    let plan = HandoffPlan(sourceChatID: creator.id, title: "Editable Plan", steps: [step1, step2, step3])
+
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .iso8601
+    try encoder.encode(plan).write(to: HandoffPlanStore.planURL(id: plan.id, directory: plansDir))
+
+    let model = DeskModel(
+        store: AppStore(file: dir.appendingPathComponent("meta.sqlite")),
+        pluginDirectory: dir.appendingPathComponent("plugins"),
+        summaryResources: nil,
+        jobStore: JobStore(file: dir.appendingPathComponent("jobs.json"))
+    )
+    model.handoffPlansDirectory = plansDir
+    model.handoffProposalDirectory = inboxDir
+    model.state.projects = [pA, pB]
+    model.state.chats = [creator]
+    model.refreshHandoffPlans()
+
+    // Enable auto-advance first.
+    #expect(model.enableHandoffPlanAutoAdvance(planID: plan.id, agent: .appClaude, openChat: false, currentChatID: creator.id) == nil)
+    #expect(model.handoffPlanControl(for: plan.id).autoAdvanceEnabled == true)
+    #expect(model.handoffPlanControl(for: plan.id).pausedReason == nil)
+
+    // Cannot edit or skip a staged step.
+    #expect(model.editPendingHandoffPlanStep(
+        planID: plan.id, stepID: step1.id, title: "Nope", prompt: "Nope",
+        acceptanceCriteria: nil, targetProjectID: pA.id, useWorktree: false
+    ) == false)
+    #expect(model.setHandoffPlanStepSkipped(planID: plan.id, stepID: step1.id, skipped: true) == false)
+
+    // Editing pending step 2 updates disk + memory and pauses auto-advance with .planModified.
+    #expect(model.editPendingHandoffPlanStep(
+        planID: plan.id, stepID: step2.id, title: "Step 2 Edited", prompt: "Updated body",
+        acceptanceCriteria: "Green tests", targetProjectID: pB.id, useWorktree: true
+    ) == true)
+    let reloaded = try #require(HandoffPlanStore.load(id: plan.id, projects: [pA, pB], directory: plansDir))
+    #expect(reloaded.steps[1].title == "Step 2 Edited")
+    #expect(reloaded.steps[1].targetProjectID == pB.id)
+    #expect(reloaded.steps[1].useWorktree == true)
+    #expect(model.handoffPlanControl(for: plan.id).pausedReason == .planModified)
+
+    // Re-approve resumes, then skipping pending step 3 pauses with .planModified again.
+    #expect(model.reapproveAndResumeHandoffPlanAutoAdvance(planID: plan.id, agent: .appClaude, openChat: false, currentChatID: creator.id) == nil)
+    #expect(model.handoffPlanControl(for: plan.id).pausedReason == nil)
+
+    #expect(model.setHandoffPlanStepSkipped(planID: plan.id, stepID: step3.id, skipped: true) == true)
+    #expect(model.handoffPlanControl(for: plan.id).skippedStepIDs.contains(step3.id))
+    #expect(model.handoffPlanControl(for: plan.id).pausedReason == .planModified)
+
+    // Unskipping restores step 3 to pending.
+    #expect(model.setHandoffPlanStepSkipped(planID: plan.id, stepID: step3.id, skipped: false) == true)
+    #expect(!model.handoffPlanControl(for: plan.id).skippedStepIDs.contains(step3.id))
+}

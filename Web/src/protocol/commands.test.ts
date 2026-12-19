@@ -342,3 +342,34 @@ describe('photo delivery', () => {
     invalid({ ...commands.stop(base, 'c'), photos: [photo] })
   })
 })
+
+describe('handoff plan commands', () => {
+  const planID = '11111111-1111-4111-8111-111111111111'
+  const stepID = '22222222-2222-4222-8222-222222222222'
+  const digest = 'a'.repeat(64)
+
+  it('builds and validates handoff-plan-auto, pause, cancel, and stage-next commands', () => {
+    const enable = commands.handoffPlanAuto(base, 'chat-1', { planID, action: 'enable', planDigest: digest, agent: 'claude', openChat: true })
+    const resume = commands.handoffPlanAuto(base, 'chat-1', { planID, action: 'resume', planDigest: digest })
+    const disable = commands.handoffPlanAuto(base, 'chat-1', { planID, action: 'disable' })
+    const pause = commands.handoffPlanPause(base, 'chat-1', planID)
+    const cancel = commands.handoffPlanCancel(base, 'chat-1', planID)
+    const stageNext = commands.handoffPlanStageNext(base, 'chat-1', { planID, stepID, summary: 'Done manually' })
+
+    for (const command of [enable, resume, disable, pause, cancel, stageNext]) {
+      validateCommand(command)
+      expect(isQueueControlText(command.text)).toBe(true)
+    }
+  })
+
+  it('rejects malformed handoff-plan commands and missing digests', () => {
+    invalid(commands.handoffPlanAuto(base, 'chat-1', { planID, action: 'enable', agent: 'claude' }))
+    invalid(commands.handoffPlanAuto(base, 'chat-1', { planID, action: 'enable', planDigest: 'short', agent: 'claude' }))
+    invalid(commands.handoffPlanAuto(base, 'chat-1', { planID, action: 'enable', planDigest: digest }))
+    invalid(commands.handoffPlanAuto(base, 'chat-1', { planID, action: 'resume' }))
+    invalid(commands.handoffPlanPause(base, 'chat-1', 'not-a-uuid'))
+    invalid(commands.handoffPlanCancel(base, 'chat-1', 'not-a-uuid'))
+    invalid(commands.handoffPlanStageNext(base, 'chat-1', { planID: 'bad', stepID }))
+    invalid(commands.handoffPlanStageNext(base, 'chat-1', { planID, stepID, summary: 'x'.repeat(2049) }))
+  })
+})

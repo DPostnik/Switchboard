@@ -956,3 +956,73 @@ private actor HandoffTestAgent: AgentIntegration {
     let existingPlansAfter = try FileManager.default.contentsOfDirectory(at: plansDir, includingPropertiesForKeys: nil).filter { $0.pathExtension == "json" }.count
     #expect(existingPlansBefore == existingPlansAfter)
 }
+
+@Test func swiftAndPythonConcurrentFlockPreservesBothUpdates() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("hp-flock-race-\(UUID().uuidString)", isDirectory: true)
+    let inbox = root.appendingPathComponent("handoff-proposals", isDirectory: true)
+    let plansDir = root.appendingPathComponent("handoff-plans", isDirectory: true)
+    try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: plansDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let pA = Project(path: root.appendingPathComponent("Alpha").path)
+    let sourceChat = Chat(id: "creator", projectID: pA.id, title: "Creator", model: "m")
+    let step1 = HandoffPlanStep(title: "Step 1", targetProjectID: pA.id, targetProjectName: pA.name, prompt: "Do 1", status: .staged)
+    let step2 = HandoffPlanStep(title: "Step 2", targetProjectID: pA.id, targetProjectName: pA.name, prompt: "Do 2", status: .pending)
+    let step3 = HandoffPlanStep(title: "Step 3", targetProjectID: pA.id, targetProjectName: pA.name, prompt: "Do 3", status: .pending)
+    let plan = HandoffPlan(sourceChatID: sourceChat.id, title: "Concurrent Flock Plan", steps: [step1, step2, step3])
+
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .iso8601
+    try encoder.encode(plan).write(to: HandoffPlanStore.planURL(id: plan.id, directory: plansDir))
+
+    var step1Chat = Chat(id: "step1-chat", projectID: pA.id, title: "Step 1", model: "m")
+    step1Chat.handoffPlanRef = HandoffPlanRef(planID: plan.id, stepID: step1.id)
+    let store = AppStore(file: root.appendingPathComponent("metadata.sqlite"))
+    var state = SavedState()
+    state.projects = [pA]
+    state.chats = [sourceChat, step1Chat]
+    state.handoffPlanControls = [
+        plan.id: HandoffPlanControl(stepChatIDs: [step1.id: step1Chat.id], stepLaunchStates: [step1.id: .launched])
+    ]
+    try await store.save(state)
+
+    // Run Python complete_handoff_step(step 1) and Swift updatePendingStepLocked(step 3) concurrently under the same <planID>.lock.
+    let pythonTask = Task.detached { () throws -> (completed: Bool, staged: Bool) in
+        let replies = try serve([
+            ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "complete_handoff_step", "arguments": [
+                "summary": "Step 1 done from Python", "commit_sha": "1234567", "next_step_notes": "Carry on"
+            ]]],
+        ], arguments: ["--root", root.path, "--chat", step1Chat.id, "--handoff-inbox", inbox.path, "--handoff-plans", plansDir.path])
+        let comp = text(replies[1])
+        return (comp["completed"] as? Bool == true, comp["next_step_staged"] as? Bool == true)
+    }
+    let swiftTask = Task.detached { () throws -> HandoffPlan in
+        try HandoffPlanStore.updatePendingStepLocked(
+            planID: plan.id,
+            stepID: step3.id,
+            title: "Step 3 Edited From Swift",
+            prompt: "Updated prompt under flock",
+            acceptanceCriteria: "No lost writes",
+            targetProjectID: pA.id,
+            targetProjectName: pA.name,
+            useWorktree: true,
+            directory: plansDir
+        )
+    }
+
+    let pythonOutcome = try await pythonTask.value
+    _ = try await swiftTask.value
+
+    #expect(pythonOutcome.completed == true)
+    #expect(pythonOutcome.staged == true)
+
+    let finalPlan = try #require(HandoffPlanStore.load(id: plan.id, projects: [pA], directory: plansDir))
+    #expect(finalPlan.steps[0].status == .completed)
+    #expect(finalPlan.steps[0].summary == "Step 1 done from Python")
+    #expect(finalPlan.steps[1].status == .staged)
+    #expect(finalPlan.steps[2].status == .pending)
+    #expect(finalPlan.steps[2].title == "Step 3 Edited From Swift")
+    #expect(finalPlan.steps[2].prompt == "Updated prompt under flock")
+    #expect(finalPlan.steps[2].useWorktree == true)
+}

@@ -211,6 +211,7 @@ private struct HandoffPlanPopover: View {
 
     @State private var confirmCancel = false
     @State private var resetStepTarget: HandoffPlanStep?
+    @State private var editingStepTarget: HandoffPlanStep?
     @State private var showAutoAdvanceReview = false
     @State private var isReapproving = false
 
@@ -401,6 +402,21 @@ private struct HandoffPlanPopover: View {
                                     }
                                     .buttonStyle(DeskButtonStyle())
                                 }
+                                if !cancelled && status == .pending {
+                                    Button(L10n.text("Редактировать", "Edit")) {
+                                        editingStepTarget = step
+                                    }
+                                    .buttonStyle(DeskButtonStyle())
+                                    Button(L10n.text("Пропустить", "Skip")) {
+                                        model.setHandoffPlanStepSkipped(planID: plan.id, stepID: step.id, skipped: true)
+                                    }
+                                    .buttonStyle(DeskButtonStyle())
+                                } else if !cancelled && status == .skipped {
+                                    Button(L10n.text("Вернуть шаг", "Unskip")) {
+                                        model.setHandoffPlanStepSkipped(planID: plan.id, stepID: step.id, skipped: false)
+                                    }
+                                    .buttonStyle(DeskButtonStyle())
+                                }
                             }
                         }
                         .padding(.ui(8))
@@ -450,6 +466,9 @@ private struct HandoffPlanPopover: View {
                 chat: chat,
                 isReapproving: isReapproving
             )
+        }
+        .sheet(item: $editingStepTarget) { step in
+            HandoffPlanStepEditSheet(model: model, plan: plan, step: step)
         }
     }
 
@@ -630,5 +649,133 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
         }
         .padding(16)
         .frame(width: 560)
+    }
+}
+
+/// Sheet for editing a `pending` step in `plan.json` under the shared `flock` (`<planID>.lock`).
+private struct HandoffPlanStepEditSheet: View {
+    @ObservedObject var model: DeskModel
+    let plan: HandoffPlan
+    let step: HandoffPlanStep
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var title: String
+    @State private var targetProjectID: UUID
+    @State private var prompt: String
+    @State private var acceptanceCriteria: String
+    @State private var useWorktree: Bool
+
+    init(model: DeskModel, plan: HandoffPlan, step: HandoffPlanStep) {
+        self.model = model
+        self.plan = plan
+        self.step = step
+        _title = State(initialValue: step.title)
+        _targetProjectID = State(initialValue: step.targetProjectID)
+        _prompt = State(initialValue: step.prompt)
+        _acceptanceCriteria = State(initialValue: step.acceptanceCriteria ?? "")
+        _useWorktree = State(initialValue: step.useWorktree)
+    }
+
+    var body: some View {
+        let projects = model.state.projects.filter { !$0.isRemoved }
+        let titleValid = HandoffPlan.sanitizeSingleLine(title, maxBytes: HandoffPlan.maximumTitleBytes) != nil
+        let promptValid = HandoffPlan.sanitizeMultiLine(prompt, maxBytes: HandoffPlan.maximumPromptBytes) != nil
+        let trimmedCriteria = acceptanceCriteria.trimmingCharacters(in: .whitespacesAndNewlines)
+        let criteriaValid = trimmedCriteria.isEmpty
+            || HandoffPlan.sanitizeMultiLine(acceptanceCriteria, maxBytes: HandoffPlan.maximumAcceptanceCriteriaBytes) != nil
+        let projectValid = projects.contains { $0.id == targetProjectID }
+        let canSave = titleValid && promptValid && criteriaValid && projectValid
+
+        VStack(alignment: .leading, spacing: .ui(12)) {
+            Text(L10n.text("Редактировать шаг плана", "Edit plan step"))
+                .font(.ui(.headline))
+                .foregroundStyle(DeskPalette.ink)
+
+            if model.handoffPlanControl(for: plan.id).autoAdvanceEnabled {
+                Text(L10n.text(
+                    "После сохранения автозапуск встанет на паузу до повторного подтверждения обновлённых шагов.",
+                    "After saving, auto-advance will pause until you re-confirm the updated steps."
+                ))
+                .font(.ui(.caption))
+                .foregroundStyle(DeskPalette.attentionInk)
+            }
+
+            VStack(alignment: .leading, spacing: .ui(4)) {
+                Text(L10n.text("Название шага", "Step title"))
+                    .font(.ui(.caption).weight(.medium))
+                    .foregroundStyle(DeskPalette.muted)
+                TextField(L10n.text("Краткое название шага", "Short step title"), text: $title)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            HStack(spacing: .ui(12)) {
+                DeskSelect(
+                    title: L10n.text("Проект", "Project"),
+                    selection: $targetProjectID,
+                    options: projects.map { DeskSelectOption(value: $0.id, title: $0.name) }
+                )
+                Toggle(L10n.text("Отдельная ветка (worktree)", "Separate branch (worktree)"), isOn: $useWorktree)
+                    .toggleStyle(.checkbox)
+                    .font(.ui(.callout))
+                    .foregroundStyle(DeskPalette.ink)
+                Spacer(minLength: 0)
+            }
+
+            VStack(alignment: .leading, spacing: .ui(4)) {
+                Text(L10n.text("Промпт шага", "Step prompt"))
+                    .font(.ui(.caption).weight(.medium))
+                    .foregroundStyle(DeskPalette.muted)
+                TextEditor(text: $prompt)
+                    .font(.ui(.caption).monospaced())
+                    .frame(height: 150)
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(DeskPalette.border, lineWidth: 1))
+            }
+
+            VStack(alignment: .leading, spacing: .ui(4)) {
+                Text(L10n.text("Критерии приёмки (необязательно)", "Acceptance criteria (optional)"))
+                    .font(.ui(.caption).weight(.medium))
+                    .foregroundStyle(DeskPalette.muted)
+                TextEditor(text: $acceptanceCriteria)
+                    .font(.ui(.caption))
+                    .frame(height: 70)
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(DeskPalette.border, lineWidth: 1))
+            }
+
+            if !titleValid || !promptValid || !criteriaValid {
+                Text(L10n.text(
+                    "Проверь заполнение полей и лимиты длины (без управляющих символов).",
+                    "Check required fields and UTF-8 length limits (no control characters)."
+                ))
+                .font(.ui(.caption))
+                .foregroundStyle(DeskPalette.attentionInk)
+            }
+
+            HStack {
+                Spacer(minLength: 0)
+                Button(L10n.text("Отмена", "Cancel")) {
+                    dismiss()
+                }
+                .buttonStyle(DeskButtonStyle())
+
+                Button(L10n.text("Сохранить", "Save")) {
+                    let saved = model.editPendingHandoffPlanStep(
+                        planID: plan.id,
+                        stepID: step.id,
+                        title: title,
+                        prompt: prompt,
+                        acceptanceCriteria: trimmedCriteria.isEmpty ? nil : acceptanceCriteria,
+                        targetProjectID: targetProjectID,
+                        useWorktree: useWorktree
+                    )
+                    if saved {
+                        dismiss()
+                    }
+                }
+                .buttonStyle(DeskButtonStyle(kind: .primary))
+                .disabled(!canSave)
+            }
+        }
+        .padding(16)
+        .frame(width: 540)
     }
 }

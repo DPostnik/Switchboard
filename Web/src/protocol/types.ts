@@ -221,6 +221,83 @@ export interface RemoteHandoffProposal {
   createdAt: string
   defaultAgent?: string | null
   launching?: boolean | null
+  planID?: string | null
+  stepID?: string | null
+  stepPosition?: number | null
+  totalSteps?: number | null
+  countdownSeconds?: number | null
+  countdownFireAt?: string | null
+}
+
+export interface RemoteHandoffPlanStep {
+  id: string
+  position: number
+  title: string
+  targetProjectID: string
+  targetProjectName: string
+  prompt: string
+  acceptanceCriteria?: string | null
+  useWorktree?: boolean | null
+  status: 'pending' | 'staged' | 'running' | 'preparing' | 'launching' | 'uncertain' | 'completed' | 'skipped' | 'cancelled' | string
+  chatID?: string | null
+  summary?: string | null
+  commitSHA?: string | null
+  effectiveRoleID?: string | null
+  effectiveRoleName?: string | null
+  isOperatorRole?: boolean | null
+  canStageNext?: boolean | null
+  isDismissed?: boolean | null
+}
+
+export interface RemoteHandoffPlanCountdown {
+  planID: string
+  nextStepID: string
+  nextStepPosition: number
+  totalSteps: number
+  nextStepTitle: string
+  targetProjectName: string
+  proposalID: string
+  remainingSeconds: number
+  fireAt: string
+  summary?: string | null
+  nextStepNotes?: string | null
+}
+
+export interface RemoteHandoffPlan {
+  id: string
+  title: string
+  sourceChatID: string
+  documentPath?: string | null
+  completedCount: number
+  totalSteps: number
+  cancelled?: boolean | null
+  finished?: boolean | null
+  autoAdvanceEnabled?: boolean | null
+  autoAdvanceOpenChat?: boolean | null
+  autoAdvanceAgent?: string | null
+  pausedReason?: string | null
+  pausedRequiresReapproval?: boolean | null
+  pausedIsTransient?: boolean | null
+  operatorBlocked?: boolean | null
+  planImmutableDigest: string
+  countdown?: RemoteHandoffPlanCountdown | null
+  steps: RemoteHandoffPlanStep[]
+}
+
+export type RemoteHandoffPlanAutoAction = 'enable' | 'disable' | 'resume' | 'reapprove'
+
+export interface RemoteHandoffPlanAuto {
+  planID: string
+  action: RemoteHandoffPlanAutoAction
+  planDigest?: string | null
+  agent?: string | null
+  openChat?: boolean | null
+}
+
+export interface RemoteHandoffPlanStageNext {
+  planID: string
+  stepID: string
+  summary?: string | null
 }
 
 export interface RemoteHandoffLaunch {
@@ -263,6 +340,7 @@ export interface RemoteChat {
   progress?: RemoteTurnProgress | null
   crossReview?: RemoteCrossReview | null
   handoffs?: RemoteHandoffProposal[] | null
+  handoffPlan?: RemoteHandoffPlan | null
 }
 
 export interface RemoteSnapshot {

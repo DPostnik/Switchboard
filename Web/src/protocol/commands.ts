@@ -1,6 +1,14 @@
 // Command construction and validation, mirroring RemoteCommand in MobileRemote.swift.
 // A command ID is generated once; the row is immutable once stored.
-import type { RemoteChatOptions, RemoteChatSettings, RemoteCommand, RemoteHandoffLaunch, RemoteInteraction } from './types'
+import type {
+  RemoteChatOptions,
+  RemoteChatSettings,
+  RemoteCommand,
+  RemoteHandoffLaunch,
+  RemoteHandoffPlanAuto,
+  RemoteHandoffPlanStageNext,
+  RemoteInteraction,
+} from './types'
 
 export const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -31,6 +39,7 @@ export const limits = {
   handoffTitleLength: 160,
   handoffPromptBytes: 65_536,
   handoffAgentBytes: 64,
+  handoffPlanSummaryBytes: 2_048,
 } as const
 
 /** Kinds that bring a message to the agent; the cloud queue runs them one at a time per chat. */
@@ -93,8 +102,18 @@ export const progressRefreshPrefix = 'progress-refresh:'
 export const crossReviewDismissPrefix = 'cross-review-dismiss:'
 export const handoffDismissPrefix = 'handoff-dismiss:'
 export const handoffLaunchPrefix = 'handoff-launch:'
+export const handoffPlanAutoPrefix = 'handoff-plan-auto:'
+export const handoffPlanPausePrefix = 'handoff-plan-pause:'
+export const handoffPlanCancelPrefix = 'handoff-plan-cancel:'
+export const handoffPlanStageNextPrefix = 'handoff-plan-stage-next:'
 
 const handoffIDPattern = /^[A-Za-z0-9_-]{1,80}$/
+const sha256HexPattern = /^[0-9a-f]{64}$/i
+const handoffPlanAutoActions = new Set(['enable', 'disable', 'resume', 'reapprove'])
+
+export function isValidSHA256Hex(value: string | null | undefined): value is string {
+  return typeof value === 'string' && sha256HexPattern.test(value)
+}
 
 export function isValidHandoffID(value: string | null | undefined): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= limits.handoffIDLength && handoffIDPattern.test(value)
@@ -126,6 +145,12 @@ export function isHandoffLaunchText(text: string | null | undefined): boolean {
 
 export function isHandoffControlText(text: string | null | undefined): boolean {
   return isHandoffDismissText(text) || isHandoffLaunchText(text)
+    || (typeof text === 'string' && (
+      text.startsWith(handoffPlanAutoPrefix)
+      || text.startsWith(handoffPlanPausePrefix)
+      || text.startsWith(handoffPlanCancelPrefix)
+      || text.startsWith(handoffPlanStageNextPrefix)
+    ))
 }
 
 export function handoffCommandProposalID(command: Pick<RemoteCommand, 'kind' | 'text'>): string | null {
@@ -224,6 +249,34 @@ export const commands = {
     if (payload.role) clean.role = payload.role
     if (payload.worktree) clean.worktree = true
     return make(base, chat, 'queue', { text: handoffLaunchPrefix + JSON.stringify(clean) })
+  },
+  /** Enables, disables, resumes, or re-approves `/handoff-plan` auto-advance on the Mac. */
+  handoffPlanAuto(base: Base, chat: string, payload: RemoteHandoffPlanAuto): RemoteCommand {
+    const clean: RemoteHandoffPlanAuto = {
+      planID: payload.planID.toLowerCase(),
+      action: payload.action,
+    }
+    if (payload.planDigest) clean.planDigest = payload.planDigest.toLowerCase()
+    if (payload.agent) clean.agent = payload.agent
+    if (payload.openChat != null) clean.openChat = payload.openChat
+    return make(base, chat, 'queue', { text: handoffPlanAutoPrefix + JSON.stringify(clean) })
+  },
+  /** Pauses `/handoff-plan` auto-advance and cancels any active 5-second countdown on the Mac. */
+  handoffPlanPause(base: Base, chat: string, planID: string): RemoteCommand {
+    return make(base, chat, 'queue', { text: handoffPlanPausePrefix + planID.toLowerCase() })
+  },
+  /** Cancels a `/handoff-plan` on the Mac. */
+  handoffPlanCancel(base: Base, chat: string, planID: string): RemoteCommand {
+    return make(base, chat, 'queue', { text: handoffPlanCancelPrefix + planID.toLowerCase() })
+  },
+  /** Manually marks the current step complete and stages the next step card on the Mac. */
+  handoffPlanStageNext(base: Base, chat: string, payload: RemoteHandoffPlanStageNext): RemoteCommand {
+    const clean: RemoteHandoffPlanStageNext = {
+      planID: payload.planID.toLowerCase(),
+      stepID: payload.stepID.toLowerCase(),
+    }
+    if (payload.summary) clean.summary = payload.summary
+    return make(base, chat, 'queue', { text: handoffPlanStageNextPrefix + JSON.stringify(clean) })
   },
   /** Answers a question or form with the exact request handle it was published with. */
   answer(base: Base, chat: string, interaction: string, answers: Record<string, string>): RemoteCommand {
@@ -372,6 +425,65 @@ export function validateCommand(command: RemoteCommand): void {
       || typeof parsed.prompt !== 'string' || parsed.prompt.trim() === '' || utf8Length(parsed.prompt.trim()) > limits.handoffPromptBytes
       || (parsed.worktree != null && typeof parsed.worktree !== 'boolean')) {
       fail('handoff launch payload')
+    }
+  }
+  if (kind === 'queue' && text.startsWith(handoffPlanAutoPrefix)) {
+    if (turn != null || photos.length > 0 || (command.attachment_ids?.length ?? 0) > 0 || settings != null) {
+      fail('handoff plan auto')
+    }
+    let parsed: Partial<RemoteHandoffPlanAuto>
+    try {
+      parsed = JSON.parse(text.slice(handoffPlanAutoPrefix.length)) as Partial<RemoteHandoffPlanAuto>
+    } catch {
+      fail('handoff plan auto json')
+    }
+    if (!parsed || typeof parsed !== 'object'
+      || !isUUID(parsed.planID)
+      || typeof parsed.action !== 'string' || !handoffPlanAutoActions.has(parsed.action)
+      || (parsed.openChat != null && typeof parsed.openChat !== 'boolean')) {
+      fail('handoff plan auto payload')
+    }
+    if (parsed.action === 'enable' || parsed.action === 'reapprove') {
+      if (!isValidSHA256Hex(parsed.planDigest)
+        || typeof parsed.agent !== 'string' || !parsed.agent || utf8Length(parsed.agent) > limits.handoffAgentBytes) {
+        fail('handoff plan auto payload')
+      }
+    } else if (parsed.action === 'resume') {
+      if (!isValidSHA256Hex(parsed.planDigest)) fail('handoff plan auto payload')
+    } else if (parsed.planDigest != null && !isValidSHA256Hex(parsed.planDigest)) {
+      fail('handoff plan auto payload')
+    }
+    if (parsed.agent != null && (typeof parsed.agent !== 'string' || !parsed.agent || utf8Length(parsed.agent) > limits.handoffAgentBytes)) {
+      fail('handoff plan auto payload')
+    }
+  }
+  if (kind === 'queue' && text.startsWith(handoffPlanPausePrefix)) {
+    const planID = text.slice(handoffPlanPausePrefix.length)
+    if (!isUUID(planID) || turn != null || photos.length > 0 || (command.attachment_ids?.length ?? 0) > 0 || settings != null) {
+      fail('handoff plan pause')
+    }
+  }
+  if (kind === 'queue' && text.startsWith(handoffPlanCancelPrefix)) {
+    const planID = text.slice(handoffPlanCancelPrefix.length)
+    if (!isUUID(planID) || turn != null || photos.length > 0 || (command.attachment_ids?.length ?? 0) > 0 || settings != null) {
+      fail('handoff plan cancel')
+    }
+  }
+  if (kind === 'queue' && text.startsWith(handoffPlanStageNextPrefix)) {
+    if (turn != null || photos.length > 0 || (command.attachment_ids?.length ?? 0) > 0 || settings != null) {
+      fail('handoff plan stage next')
+    }
+    let parsed: Partial<RemoteHandoffPlanStageNext>
+    try {
+      parsed = JSON.parse(text.slice(handoffPlanStageNextPrefix.length)) as Partial<RemoteHandoffPlanStageNext>
+    } catch {
+      fail('handoff plan stage next json')
+    }
+    if (!parsed || typeof parsed !== 'object'
+      || !isUUID(parsed.planID)
+      || !isUUID(parsed.stepID)
+      || (parsed.summary != null && (typeof parsed.summary !== 'string' || utf8Length(parsed.summary) > limits.handoffPlanSummaryBytes || parsed.summary.includes('\0')))) {
+      fail('handoff plan stage next payload')
     }
   }
   if (kind === 'file') {

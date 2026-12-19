@@ -11,6 +11,7 @@ import type { EngineLike } from './engineLike'
 import { commandStatusText, statusTone } from './format'
 import { Icon } from './Icon'
 import { handoffCommand } from './selectors'
+import { useNow } from './useNow'
 
 interface Props {
   engine: EngineLike
@@ -96,6 +97,23 @@ export function HandoffCard({ engine, state, device, chat, proposal, position, t
   const promptTooLong = utf8Length(trimmedPrompt) > limits.handoffPromptBytes
   const canLaunch = !locked && trimmedTitle.length > 0 && trimmedPrompt.length > 0 && !promptTooLong
   const base = { owner: engine.owner, device: device.id, project: chat.project }
+  const hasCountdown = Boolean(proposal.planID && (proposal.countdownFireAt || proposal.countdownSeconds != null))
+  const now = useNow(500, hasCountdown)
+  const countdownRemaining = (() => {
+    if (!hasCountdown) return null
+    if (proposal.countdownFireAt) {
+      const fireMs = Date.parse(proposal.countdownFireAt)
+      if (Number.isFinite(fireMs)) {
+        return Math.max(1, Math.ceil((fireMs - now) / 1000))
+      }
+    }
+    return proposal.countdownSeconds != null ? Math.max(1, proposal.countdownSeconds) : null
+  })()
+
+  const pauseCountdown = () => {
+    if (!proposal.planID || engine.isBlocked(chatKey(device.id, chat.id))) return
+    void engine.perform(() => commands.handoffPlanPause(base, chat.id, proposal.planID!))
+  }
 
   const dismiss = () => {
     if (locked) return
@@ -120,8 +138,27 @@ export function HandoffCard({ engine, state, device, chat, proposal, position, t
       <div className="action-head">
         <Icon name="external" size={17} className="action-icon" />
         <strong className="action-title">{s('handoffCardTitle')}</strong>
+        {proposal.stepPosition != null && proposal.totalSteps != null && (
+          <span className="handoff-plan-step-badge">
+            {t(`Шаг ${proposal.stepPosition}/${proposal.totalSteps}`, `Step ${proposal.stepPosition}/${proposal.totalSteps}`)}
+          </span>
+        )}
         {total > 1 && <span className="card-counter">{t(`${position} из ${total}`, `${position} of ${total}`)}</span>}
       </div>
+
+      {countdownRemaining != null && (
+        <div className="handoff-countdown-banner" role="status">
+          <span>
+            {t(
+              `Автозапуск шага через ${countdownRemaining} с`,
+              `Auto-launching step in ${countdownRemaining}s`,
+            )}
+          </span>
+          <button type="button" className="button small" onClick={pauseCountdown}>
+            {s('handoffPlanPause')}
+          </button>
+        </div>
+      )}
 
       <div className="handoff-controls">
         <ChoiceMenu

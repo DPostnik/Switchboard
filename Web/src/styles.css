@@ -1445,3 +1445,216 @@ button:disabled { cursor: default; }
   .attention-card { padding: 12px; gap: 10px; }
   .attention-card-actions .button { min-height: 36px; }
 }
+
+/* Handoff plan tracker & auto-advance countdown */
+.handoff-plan-step-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft, rgba(59, 130, 246, 0.14));
+  color: var(--accent, #2563eb);
+}
+
+.handoff-countdown-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--accent-soft, rgba(59, 130, 246, 0.12));
+  border: 1px solid var(--accent, #2563eb);
+  font-size: 13px;
+}
+
+.handoff-countdown-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.handoff-plan {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  overflow: hidden;
+  margin: 8px 0;
+}
+
+.handoff-plan-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+}
+
+.handoff-plan-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: transparent;
+  border: 0;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0;
+  min-width: 0;
+  flex: 1;
+  text-align: left;
+}
+
+.handoff-plan-title {
+  min-width: 0;
+}
+
+.handoff-plan-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--subtle, rgba(127, 127, 127, 0.14));
+  color: var(--ink-soft);
+  flex-shrink: 0;
+}
+
+.handoff-plan-pill.good {
+  color: var(--ok, #16a34a);
+}
+
+.handoff-plan-pill.warn {
+  color: var(--problem, #d97706);
+}
+
+.handoff-plan-head-countdown {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.handoff-plan-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 12px 12px;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+
+.handoff-plan-meta,
+.handoff-plan-note {
+  font-size: 12px;
+  margin: 0;
+}
+
+.handoff-plan-warn {
+  font-size: 12px;
+  color: var(--problem, #d97706);
+  margin: 0;
+}
+
+.handoff-plan-auto-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--subtle, rgba(127, 127, 127, 0.08));
+}
+
+.handoff-plan-auto-row,
+.handoff-plan-auto-actions,
+.handoff-plan-step-head,
+.handoff-plan-step-meta,
+.handoff-plan-review-controls,
+.handoff-plan-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.handoff-plan-step-meta,
+.handoff-plan-auto-actions,
+.handoff-plan-review-controls {
+  justify-content: flex-start;
+}
+
+.handoff-plan-paused {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.handoff-plan-review {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.handoff-plan-review-list,
+.handoff-plan-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.handoff-plan-review-step,
+.handoff-plan-step {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 13px;
+}
+
+.handoff-plan-review-prompt {
+  margin: 4px 0 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--subtle, rgba(127, 127, 127, 0.08));
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 160px;
+  overflow: auto;
+}
+
+.handoff-plan-step-status {
+  font-size: 11px;
+  color: var(--ink-soft);
+}
+
+.handoff-plan-step-summary {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--ink-soft);
+  white-space: pre-wrap;
+}
+
+.handoff-plan-step-actions {
+  margin-top: 4px;
+}
+
+.handoff-plan-chevron {
+  transition: transform 0.15s ease;
+}
+
+.handoff-plan-chevron.open {
+  transform: rotate(90deg);
+}
