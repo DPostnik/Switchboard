@@ -55,18 +55,22 @@ struct AttentionView: View {
     }
 
     private func waitingRow(_ chat: Chat, _ attention: ChatAttention) -> some View {
-        let tint: Color = switch attention {
-        case .needsApproval, .needsAnswer: DeskPalette.attention
-        case .failed: DeskPalette.problem
-        case .finishedUnread: DeskPalette.accent
+        let (icon, iconColor, captionColor): (String, Color, Color) = switch attention {
+        case .needsApproval, .needsAnswer: ("exclamationmark.circle.fill", DeskPalette.attention, DeskPalette.attentionInk)
+        case .failed: ("xmark.octagon.fill", DeskPalette.problem, DeskPalette.problemInk)
+        case .finishedUnread: ("circle.fill", DeskPalette.unread, DeskPalette.muted)
         }
         let project = model.state.projects.first { $0.id == chat.projectID }?.name
         return HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Circle().fill(tint).frame(width: 7, height: 7).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
+            Image(systemName: icon)
+                .font(.ui(size: attention == .finishedUnread ? 7 : 11, weight: .semibold))
+                .foregroundStyle(iconColor)
+                .frame(width: 12)
+                .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
             VStack(alignment: .leading, spacing: 3) {
                 Text(chat.title).font(.ui(.body).weight(.medium)).foregroundStyle(DeskPalette.ink).lineLimit(1)
                 Text([attention.title, project].compactMap { $0 }.joined(separator: " · "))
-                    .font(.ui(.caption).weight(.semibold)).foregroundStyle(attention == .finishedUnread ? Color.secondary : tint)
+                    .font(.ui(.caption).weight(.semibold)).foregroundStyle(captionColor)
                 if let detail = model.attentionDetail(chat) {
                     Text(detail).font(.ui(.callout)).foregroundStyle(.secondary).lineLimit(1)
                 }

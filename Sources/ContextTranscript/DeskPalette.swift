@@ -55,6 +55,7 @@ public final class DeskThemeNS: @unchecked Sendable {
     public let syntaxNumber: NSColor
     public let syntaxVariable: NSColor
     public let syntaxAttribute: NSColor
+    public let spinner: NSColor
 
     init(isDark: Bool, canvas: NSColor, surface: NSColor, sidebar: NSColor, subtle: NSColor, selection: NSColor,
          rowHover: NSColor, border: NSColor, borderStrong: NSColor, stepRule: NSColor, ink: NSColor, muted: NSColor,
@@ -66,7 +67,7 @@ public final class DeskThemeNS: @unchecked Sendable {
          attentionInk: NSColor, attentionBadgeText: NSColor, problem: NSColor, problemWash: NSColor,
          problemInk: NSColor, browser: NSColor, merged: NSColor, shadow: NSColor, syntaxKeyword: NSColor,
          syntaxType: NSColor, syntaxComment: NSColor, syntaxString: NSColor, syntaxNumber: NSColor,
-         syntaxVariable: NSColor, syntaxAttribute: NSColor) {
+         syntaxVariable: NSColor, syntaxAttribute: NSColor, spinner: NSColor? = nil) {
         self.isDark = isDark; self.canvas = canvas; self.surface = surface; self.sidebar = sidebar
         self.subtle = subtle; self.selection = selection; self.rowHover = rowHover; self.border = border
         self.borderStrong = borderStrong; self.stepRule = stepRule; self.ink = ink; self.muted = muted
@@ -82,7 +83,7 @@ public final class DeskThemeNS: @unchecked Sendable {
         self.problemInk = problemInk; self.browser = browser; self.merged = merged; self.shadow = shadow
         self.syntaxKeyword = syntaxKeyword; self.syntaxType = syntaxType; self.syntaxComment = syntaxComment
         self.syntaxString = syntaxString; self.syntaxNumber = syntaxNumber; self.syntaxVariable = syntaxVariable
-        self.syntaxAttribute = syntaxAttribute
+        self.syntaxAttribute = syntaxAttribute; self.spinner = spinner ?? inkSoft
     }
 
     static func rgb(_ hex: UInt32, alpha: CGFloat = 1) -> NSColor {
@@ -102,41 +103,41 @@ public final class DeskThemeNS: @unchecked Sendable {
         borderStrong: rgb(0xD4D4DC),
         stepRule: rgb(0xDCDCE3),
         ink: rgb(0x18181B),
-        muted: rgb(0x71717A),
-        inkSoft: rgb(0x52525B),
+        muted: rgb(0x5B5B64),
+        inkSoft: rgb(0x46464F),
         quoteBar: rgb(0xC7C7D1),
         outgoingBubble: rgb(0xEFEFF3),
         bubbleBorder: rgb(0x18181B, alpha: 0.05),
         code: rgb(0xF3F3F6),
         accent: rgb(0x27272A),
-        accentDeep: rgb(0x2563EB),
+        accentDeep: rgb(0x1D4ED8),
         accentWash: rgb(0xEEF3FE),
         accentRing: rgb(0x18181B, alpha: 0.28),
         primaryAction: rgb(0x18181B),
         primaryActionHover: rgb(0x323238),
         primaryActionForeground: rgb(0xFFFFFF),
-        positive: rgb(0x16A34A),
-        unread: rgb(0x16A34A),
-        diffAdd: rgb(0x16A34A),
-        diffAddText: rgb(0x15803D),
-        diffAddWash: rgb(0x16A34A, alpha: 0.12),
-        diffDel: rgb(0xDC2626),
-        diffDelText: rgb(0xB91C1C),
-        diffDelWash: rgb(0xDC2626, alpha: 0.11),
-        attention: rgb(0xD97706),
-        attentionWash: rgb(0xD97706, alpha: 0.10),
-        attentionBorder: rgb(0xD97706, alpha: 0.22),
+        positive: rgb(0x15803D),
+        unread: rgb(0x15803D),
+        diffAdd: rgb(0x15803D),
+        diffAddText: rgb(0x166534),
+        diffAddWash: rgb(0x15803D, alpha: 0.12),
+        diffDel: rgb(0xC81E1E),
+        diffDelText: rgb(0x991B1B),
+        diffDelWash: rgb(0xC81E1E, alpha: 0.11),
+        attention: rgb(0xB45309),
+        attentionWash: rgb(0xB45309, alpha: 0.10),
+        attentionBorder: rgb(0xB45309, alpha: 0.24),
         attentionInk: rgb(0x78350F),
         attentionBadgeText: rgb(0xFFFFFF),
-        problem: rgb(0xDC2626),
+        problem: rgb(0xC81E1E),
         problemWash: rgb(0xFEECEB),
         problemInk: rgb(0x991B1B),
-        browser: rgb(0x0D7490),
+        browser: rgb(0x0E7490),
         merged: rgb(0x7A5C99),
         shadow: rgb(0x18181B, alpha: 0.07),
         syntaxKeyword: rgb(0x6D28D9),
         syntaxType: rgb(0x0369A1),
-        syntaxComment: rgb(0x71717A),
+        syntaxComment: rgb(0x5B5B64),
         syntaxString: rgb(0x15803D),
         syntaxNumber: rgb(0xC2410C),
         syntaxVariable: rgb(0x0F766E),
@@ -155,8 +156,8 @@ public final class DeskThemeNS: @unchecked Sendable {
         borderStrong: rgb(0xCFD8E8),
         stepRule: rgb(0xD6DFEE),
         ink: rgb(0x141926),
-        muted: rgb(0x748099),
-        inkSoft: rgb(0x4A556B),
+        muted: rgb(0x525D73),
+        inkSoft: rgb(0x3F4A61),
         quoteBar: rgb(0xBCC8DF),
         outgoingBubble: rgb(0xECF1FA),
         bubbleBorder: rgb(0x4358D6, alpha: 0.08),
@@ -169,31 +170,31 @@ public final class DeskThemeNS: @unchecked Sendable {
         primaryActionHover: rgb(0x3547B5),
         primaryActionForeground: rgb(0xFFFFFF),
         positive: rgb(0x15803D),
-        unread: rgb(0x4358D6),
+        unread: rgb(0x3B4FCC),
         diffAdd: rgb(0x15803D),
         diffAddText: rgb(0x166534),
         diffAddWash: rgb(0x15803D, alpha: 0.12),
-        diffDel: rgb(0xDC2626),
-        diffDelText: rgb(0xB91C1C),
-        diffDelWash: rgb(0xDC2626, alpha: 0.11),
-        attention: rgb(0xCA8A04),
-        attentionWash: rgb(0xCA8A04, alpha: 0.10),
-        attentionBorder: rgb(0xCA8A04, alpha: 0.22),
-        attentionInk: rgb(0x714908),
+        diffDel: rgb(0xC81E1E),
+        diffDelText: rgb(0x991B1B),
+        diffDelWash: rgb(0xC81E1E, alpha: 0.11),
+        attention: rgb(0xA16207),
+        attentionWash: rgb(0xA16207, alpha: 0.10),
+        attentionBorder: rgb(0xA16207, alpha: 0.24),
+        attentionInk: rgb(0x713F12),
         attentionBadgeText: rgb(0xFFFFFF),
-        problem: rgb(0xDC2626),
+        problem: rgb(0xC81E1E),
         problemWash: rgb(0xFEECEB),
         problemInk: rgb(0x991B1B),
         browser: rgb(0x0E7490),
-        merged: rgb(0x7A5C99),
+        merged: rgb(0x6D4FA1),
         shadow: rgb(0x141926, alpha: 0.07),
         syntaxKeyword: rgb(0x6D48A8),
         syntaxType: rgb(0x2563A6),
-        syntaxComment: rgb(0x748099),
+        syntaxComment: rgb(0x525D73),
         syntaxString: rgb(0x15803D),
         syntaxNumber: rgb(0xC2410C),
         syntaxVariable: rgb(0x0F766E),
-        syntaxAttribute: rgb(0xB45309)
+        syntaxAttribute: rgb(0x92400E)
     )
 
     static let midnightSlate = DeskThemeNS(
@@ -208,21 +209,21 @@ public final class DeskThemeNS: @unchecked Sendable {
         borderStrong: rgb(0xB8C7FF, alpha: 0.16),
         stepRule: rgb(0xB8C7FF, alpha: 0.08),
         ink: rgb(0xEDF0F7),
-        muted: rgb(0x828DA6),
-        inkSoft: rgb(0xADB6CC),
+        muted: rgb(0x939EB8),
+        inkSoft: rgb(0xB7C0D6),
         quoteBar: rgb(0x465475),
         outgoingBubble: rgb(0x1A202E),
         bubbleBorder: rgb(0xB8C7FF, alpha: 0.11),
         code: rgb(0x141822),
-        accent: rgb(0x7A86F5),
+        accent: rgb(0x828EF8),
         accentDeep: rgb(0xB4BEFF),
         accentWash: rgb(0x5E6AD2, alpha: 0.18),
-        accentRing: rgb(0x7A86F5, alpha: 0.45),
-        primaryAction: rgb(0x5E6AD2),
-        primaryActionHover: rgb(0x6F7BE0),
+        accentRing: rgb(0x828EF8, alpha: 0.48),
+        primaryAction: rgb(0x5865CC),
+        primaryActionHover: rgb(0x6B77DE),
         primaryActionForeground: rgb(0xFFFFFF),
         positive: rgb(0x4ADE80),
-        unread: rgb(0x7A86F5),
+        unread: rgb(0x828EF8),
         diffAdd: rgb(0x4ADE80),
         diffAddText: rgb(0x86EFAC),
         diffAddWash: rgb(0x4ADE80, alpha: 0.14),
@@ -242,18 +243,62 @@ public final class DeskThemeNS: @unchecked Sendable {
         shadow: rgb(0x000000, alpha: 0.42),
         syntaxKeyword: rgb(0xC4B5FD),
         syntaxType: rgb(0x7DD3FC),
-        syntaxComment: rgb(0x78839C),
+        syntaxComment: rgb(0x8A95B0),
         syntaxString: rgb(0x86EFAC),
         syntaxNumber: rgb(0xFCA5A5),
         syntaxVariable: rgb(0x5EEAD4),
         syntaxAttribute: rgb(0xFDE047)
     )
 
-    public static func palette(for theme: AppTheme) -> DeskThemeNS {
-        switch theme {
-        case .swissZinc: swissZinc
-        case .nordicMist: nordicMist
-        case .midnightSlate: midnightSlate
+    private func highContrast(border: NSColor, borderStrong: NSColor, stepRule: NSColor, ink: NSColor,
+                              muted: NSColor, inkSoft: NSColor, accentRing: NSColor) -> DeskThemeNS {
+        DeskThemeNS(
+            isDark: isDark, canvas: canvas, surface: surface, sidebar: sidebar, subtle: subtle,
+            selection: selection, rowHover: rowHover, border: border, borderStrong: borderStrong,
+            stepRule: stepRule, ink: ink, muted: muted, inkSoft: inkSoft, quoteBar: borderStrong,
+            outgoingBubble: outgoingBubble, bubbleBorder: borderStrong, code: code, accent: accent,
+            accentDeep: accentDeep, accentWash: accentWash, accentRing: accentRing,
+            primaryAction: primaryAction, primaryActionHover: primaryActionHover,
+            primaryActionForeground: primaryActionForeground, positive: positive, unread: unread,
+            diffAdd: diffAdd, diffAddText: diffAddText, diffAddWash: diffAddWash,
+            diffDel: diffDel, diffDelText: diffDelText, diffDelWash: diffDelWash,
+            attention: attention, attentionWash: attentionWash, attentionBorder: attention,
+            attentionInk: attentionInk, attentionBadgeText: attentionBadgeText,
+            problem: problem, problemWash: problemWash, problemInk: problemInk,
+            browser: browser, merged: merged, shadow: shadow,
+            syntaxKeyword: syntaxKeyword, syntaxType: syntaxType, syntaxComment: muted,
+            syntaxString: syntaxString, syntaxNumber: syntaxNumber, syntaxVariable: syntaxVariable,
+            syntaxAttribute: syntaxAttribute, spinner: ink
+        )
+    }
+
+    static let swissZincHighContrast = swissZinc.highContrast(
+        border: rgb(0x8E8E98), borderStrong: rgb(0x52525B), stepRule: rgb(0x8E8E98),
+        ink: rgb(0x09090B), muted: rgb(0x3F3F46), inkSoft: rgb(0x27272A),
+        accentRing: rgb(0x09090B, alpha: 0.65)
+    )
+
+    static let nordicMistHighContrast = nordicMist.highContrast(
+        border: rgb(0x7C8BA6), borderStrong: rgb(0x475569), stepRule: rgb(0x7C8BA6),
+        ink: rgb(0x0B0F1A), muted: rgb(0x364156), inkSoft: rgb(0x1E293B),
+        accentRing: rgb(0x3547B5, alpha: 0.72)
+    )
+
+    static let midnightSlateHighContrast = midnightSlate.highContrast(
+        border: rgb(0xB8C7FF, alpha: 0.34), borderStrong: rgb(0xB8C7FF, alpha: 0.52),
+        stepRule: rgb(0xB8C7FF, alpha: 0.28),
+        ink: rgb(0xFFFFFF), muted: rgb(0xB8C2DA), inkSoft: rgb(0xDCE2F2),
+        accentRing: rgb(0xB4BEFF, alpha: 0.85)
+    )
+
+    public static func palette(for theme: AppTheme, increasedContrast: Bool = false) -> DeskThemeNS {
+        switch (theme, increasedContrast) {
+        case (.swissZinc, false): swissZinc
+        case (.swissZinc, true): swissZincHighContrast
+        case (.nordicMist, false): nordicMist
+        case (.nordicMist, true): nordicMistHighContrast
+        case (.midnightSlate, false): midnightSlate
+        case (.midnightSlate, true): midnightSlateHighContrast
         }
     }
 }
@@ -262,7 +307,9 @@ public final class DeskThemeNS: @unchecked Sendable {
 /// SwiftUI tokens read `AppThemeStore.shared.theme`, so Observation redraws views automatically when the theme changes.
 /// AppKit code uses the `ns` variants, which read the synchronized theme snapshot without requiring MainActor isolation.
 public enum DeskPalette {
-    @MainActor private static var current: DeskThemeNS { DeskThemeNS.palette(for: AppThemeStore.shared.theme) }
+    @MainActor private static var current: DeskThemeNS {
+        DeskThemeNS.palette(for: AppThemeStore.shared.theme, increasedContrast: AppThemeStore.shared.increasedContrast)
+    }
 
     @MainActor public static var isDark: Bool { current.isDark }
 
@@ -318,12 +365,16 @@ public enum DeskPalette {
     @MainActor public static var problemInk: Color { Color(nsColor: current.problemInk) }
     @MainActor public static var browser: Color { Color(nsColor: current.browser) }
     @MainActor public static var merged: Color { Color(nsColor: current.merged) }
+    /// High-contrast activity spinner colour on sidebar, selection, and canvas surfaces.
+    @MainActor public static var spinner: Color { Color(nsColor: current.spinner) }
 
     /// Soft shadow under raised surfaces (composer, floating buttons).
     @MainActor public static var shadow: Color { Color(nsColor: current.shadow) }
 
     public enum ns {
-        private static var current: DeskThemeNS { DeskThemeNS.palette(for: AppThemeStore.current) }
+        private static var current: DeskThemeNS {
+            DeskThemeNS.palette(for: AppThemeStore.current, increasedContrast: AppThemeStore.isIncreasedContrast)
+        }
 
         public static var isDark: Bool { current.isDark }
         public static var canvas: NSColor { current.canvas }
@@ -370,6 +421,7 @@ public enum DeskPalette {
         public static var syntaxNumber: NSColor { current.syntaxNumber }
         public static var syntaxVariable: NSColor { current.syntaxVariable }
         public static var syntaxAttribute: NSColor { current.syntaxAttribute }
+        public static var spinner: NSColor { current.spinner }
 
         static func rgb(_ hex: UInt32, alpha: CGFloat = 1) -> NSColor {
             DeskThemeNS.rgb(hex, alpha: alpha)
@@ -381,8 +433,18 @@ public extension AppTheme {
     /// SwiftUI colour scheme matching this theme.
     var colorScheme: ColorScheme { isDark ? .dark : .light }
 
-    /// AppKit appearance matching this theme.
-    var nsAppearance: NSAppearance? { NSAppearance(named: isDark ? .darkAqua : .aqua) }
+    /// AppKit appearance matching this theme and current Increase Contrast setting.
+    var nsAppearance: NSAppearance? {
+        nsAppearance(increasedContrast: AppThemeStore.isIncreasedContrast)
+    }
+
+    func nsAppearance(increasedContrast: Bool) -> NSAppearance? {
+        if increasedContrast,
+           let highContrast = NSAppearance(named: isDark ? .accessibilityHighContrastDarkAqua : .accessibilityHighContrastAqua) {
+            return highContrast
+        }
+        return NSAppearance(named: isDark ? .darkAqua : .aqua)
+    }
 
     /// Three representative swatches (canvas, sidebar, primary action) for theme pickers.
     var previewSwatches: [Color] {

@@ -7,26 +7,29 @@ import SwiftUI
 /// preventing system grey/charcoal from bleeding into titlebars, sheets, and overscroll margins.
 struct DeskWindowBackground: NSViewRepresentable {
     let theme = AppThemeStore.shared.theme
+    let increasedContrast = AppThemeStore.shared.increasedContrast
     var color: NSColor? = nil
 
     func makeNSView(context: Context) -> NSView {
         let view = ObserverView()
         let targetColor = color ?? DeskPalette.ns.canvas
-        view.apply = { [theme, targetColor] window in
-            Self.apply(to: window, appearance: theme.nsAppearance, color: targetColor)
+        let appearance = theme.nsAppearance(increasedContrast: increasedContrast)
+        view.apply = { [appearance, targetColor] window in
+            Self.apply(to: window, appearance: appearance, color: targetColor)
         }
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
         let targetColor = color ?? DeskPalette.ns.canvas
+        let appearance = theme.nsAppearance(increasedContrast: increasedContrast)
         if let observer = nsView as? ObserverView {
-            observer.apply = { [theme, targetColor] window in
-                Self.apply(to: window, appearance: theme.nsAppearance, color: targetColor)
+            observer.apply = { [appearance, targetColor] window in
+                Self.apply(to: window, appearance: appearance, color: targetColor)
             }
         }
         if let window = nsView.window {
-            Self.apply(to: window, appearance: theme.nsAppearance, color: targetColor)
+            Self.apply(to: window, appearance: appearance, color: targetColor)
         }
     }
 
@@ -54,6 +57,7 @@ struct DeskPopoverSurface: ViewModifier {
         content
             .background(fill)
             .presentationBackground(fill)
+            .progressViewStyle(DeskSpinnerProgressViewStyle())
             .tint(DeskPalette.accent)
             .preferredColorScheme(AppThemeStore.shared.theme.colorScheme)
             .environment(\.locale, L10n.locale)
@@ -69,6 +73,7 @@ struct DeskSheetSurface: ViewModifier {
         content
             .background(fill)
             .background(DeskWindowBackground())
+            .progressViewStyle(DeskSpinnerProgressViewStyle())
             .tint(DeskPalette.accent)
             .preferredColorScheme(AppThemeStore.shared.theme.colorScheme)
             .environment(\.locale, L10n.locale)

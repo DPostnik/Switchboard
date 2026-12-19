@@ -19,6 +19,7 @@ struct DeskView: View {
     @State private var permissionsProject: Project?
     @State private var deleting: Chat?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
     @State private var dropTargetProjectID: UUID?
     @State private var dropTargetChatID: String?
     /// Sidebar row whose context menu is open; it stays marked until the menu closes.
@@ -188,7 +189,7 @@ struct DeskView: View {
     private var sidebarListState: SidebarListState {
         SidebarListState(selection: selection, menuRowID: menuRowID, dropTargetProjectID: dropTargetProjectID,
                          dropTargetChatID: dropTargetChatID, pressedRowID: pressedRowID, searching: !appliedSearch.isEmpty,
-                         reduceMotion: reduceMotion)
+                         reduceMotion: reduceMotion, differentiateWithoutColor: differentiateWithoutColor)
     }
     /// The rows read only `snapshot` and `list` (and Observation stores); actions read the current state when they run.
     @ViewBuilder private func sidebarRows(_ snapshot: SidebarSnapshot, _ list: SidebarListState) -> some View {
@@ -328,8 +329,7 @@ struct DeskView: View {
             SidebarThemeButton()
             Spacer(minLength: .ui(4))
             HStack(spacing: .ui(5)) {
-                Circle().fill(!model.currentAgentConnected ? DeskPalette.muted : model.currentAgentAuthenticated ? DeskPalette.positive : DeskPalette.attention)
-                    .frame(width: .ui(6), height: .ui(6))
+                agentConnectionIndicator(connected: model.currentAgentConnected, authenticated: model.currentAgentAuthenticated)
                 Text(model.currentAgentName).font(.ui(.caption)).foregroundStyle(.secondary).lineLimit(1)
                 if versionWarning != nil {
                     Image(systemName: "exclamationmark.triangle.fill").font(.ui(.caption2)).foregroundStyle(DeskPalette.attention)
@@ -341,6 +341,33 @@ struct DeskView: View {
             .accessibilityLabel(status)
         }
         .padding(.horizontal, .ui(10)).padding(.bottom, .ui(10))
+    }
+
+    /// Distinguishes connected, sign-in required, and offline states by shape as well as colour.
+    @ViewBuilder private func agentConnectionIndicator(connected: Bool, authenticated: Bool) -> some View {
+        if !connected {
+            if differentiateWithoutColor {
+                Image(systemName: "slash.circle").font(.ui(size: 9, weight: .semibold)).foregroundStyle(DeskPalette.muted)
+            } else {
+                Circle().strokeBorder(DeskPalette.muted, lineWidth: 1.5).frame(width: .ui(7), height: .ui(7))
+            }
+        } else if authenticated {
+            if differentiateWithoutColor {
+                Image(systemName: "checkmark.circle.fill").font(.ui(size: 9)).foregroundStyle(DeskPalette.positive)
+            } else {
+                Circle().fill(DeskPalette.positive).frame(width: .ui(7), height: .ui(7))
+            }
+        } else {
+            Image(systemName: "exclamationmark.circle.fill").font(.ui(size: 9)).foregroundStyle(DeskPalette.attention)
+        }
+    }
+
+    @ViewBuilder private func unreadStatusIndicator(differentiateWithoutColor: Bool) -> some View {
+        if differentiateWithoutColor {
+            Image(systemName: "circle.inset.filled").font(.ui(size: 9)).foregroundStyle(DeskPalette.unread)
+        } else {
+            Circle().fill(DeskPalette.unread).frame(width: .ui(7), height: .ui(7))
+        }
     }
     private var sidebarListing: SidebarListing {
         SidebarListing(search: appliedSearch, expanded: expandedProjects, collapsedInSearch: collapsedSearchProjects,
@@ -489,11 +516,11 @@ struct DeskView: View {
                         Image(systemName: "exclamationmark.triangle.fill").font(.ui(.caption)).foregroundStyle(DeskPalette.attention)
                     }
                     if entry.waiting {
-                        Circle().fill(DeskPalette.attention).frame(width: .ui(7), height: .ui(7))
+                        Image(systemName: "exclamationmark.circle.fill").font(.ui(.caption)).foregroundStyle(DeskPalette.attention)
                             .help(L10n.text("Есть чаты, которые ждут действия или перезапуска", "Chats are waiting for action or a restart"))
                             .accessibilityLabel(L10n.text("Есть чаты, которые ждут действия или перезапуска", "Chats are waiting for action or a restart"))
                     } else if entry.unread {
-                        Circle().fill(DeskPalette.unread).frame(width: .ui(7), height: .ui(7))
+                        unreadStatusIndicator(differentiateWithoutColor: list.differentiateWithoutColor)
                             .help(L10n.text("Есть непрочитанные ответы", "Unread responses"))
                             .accessibilityLabel(L10n.text("Есть непрочитанные ответы", "Unread responses"))
                     }
@@ -825,14 +852,14 @@ struct DeskView: View {
                     .accessibilityLabel(L10n.text("Автозапуск шага через \(secs) с",
                                                   "Auto-launching step in \(secs)s"))
                 }
-                // Amber: the chat waits for the user or for the app restart. Moss: an unread response.
+                // Amber exclamation: the chat waits for the user or for the app restart. Unread dot: an unread response.
                 if row.restartWaiting {
                     Image(systemName: "arrow.clockwise.circle.fill").font(.ui(.caption)).foregroundStyle(DeskPalette.attention)
                         .help(L10n.text("Ждёт перезапуска приложения", "Waiting for the app restart"))
                         .accessibilityLabel(L10n.text("Ждёт перезапуска приложения", "Waiting for the app restart"))
                 }
                 if row.pending {
-                    Circle().fill(DeskPalette.attention).frame(width: .ui(7), height: .ui(7))
+                    Image(systemName: "exclamationmark.circle.fill").font(.ui(.caption)).foregroundStyle(DeskPalette.attention)
                         .help(L10n.text("Требуется действие", "Action required"))
                         .accessibilityLabel(L10n.text("Требуется действие", "Action required"))
                 } else if let due = chat.limitResume?.continueAt {
@@ -840,7 +867,7 @@ struct DeskView: View {
                     let text = LimitResume.armedText(due, now: Date())
                     Image(systemName: "clock").font(.ui(.caption)).foregroundStyle(.secondary).help(text).accessibilityLabel(text)
                 } else if chat.hasUnreadResponse {
-                    Circle().fill(DeskPalette.unread).frame(width: .ui(7), height: .ui(7))
+                    unreadStatusIndicator(differentiateWithoutColor: list.differentiateWithoutColor)
                         .help(L10n.text("Непрочитанный ответ", "Unread response"))
                         .accessibilityLabel(L10n.text("Непрочитанный ответ", "Unread response"))
                 } else if let hold = chat.autoArchiveHold {
@@ -1105,6 +1132,7 @@ struct RoundControlStyle: ButtonStyle {
     private struct StyledBody: View {
         let configuration: ButtonStyleConfiguration
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
 
         var body: some View {
             configuration.label
@@ -1182,6 +1210,7 @@ struct ChatView: View {
     @State private var composerFocused = false
     @State private var composerHeight: CGFloat = 22
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
     @State private var handoff: ContextHandoff?
     @State private var showingJob = false
     @State private var fileDropTargeted = false

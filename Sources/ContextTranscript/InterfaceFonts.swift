@@ -23,10 +23,11 @@ public extension CGFloat {
 }
 
 public extension View {
-    /// A small spinner (16 pt at actual size) that grows with the interface zoom; control sizes jump 16 → 32 pt.
+    /// A small spinner (16 pt frame at actual size) that grows with the interface zoom and renders with
+    /// high-contrast theme colours in both Light and Dark themes.
     @MainActor func uiSmallSpinner() -> some View {
-        let scale = InterfaceZoom.shared.scale
-        return controlSize(.small).scaleEffect(scale).frame(width: .ui(16), height: .ui(16))
+        progressViewStyle(DeskSpinnerProgressViewStyle(diameter: .ui(14)))
+            .frame(width: .ui(16), height: .ui(16))
     }
 }
 

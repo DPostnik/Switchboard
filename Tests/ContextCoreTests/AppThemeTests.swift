@@ -130,6 +130,209 @@ import Testing
         #expect(count == 2)
     }
 
+    private func sRGBComponents(_ color: NSColor) throws -> (r: Double, g: Double, b: Double, a: Double) {
+        let rgb = try #require(color.usingColorSpace(.sRGB))
+        return (Double(rgb.redComponent), Double(rgb.greenComponent), Double(rgb.blueComponent), Double(rgb.alphaComponent))
+    }
+
+    private func composite(_ fg: NSColor, over bg: NSColor) throws -> (r: Double, g: Double, b: Double) {
+        let f = try sRGBComponents(fg)
+        let b = try sRGBComponents(bg)
+        let a = f.a
+        return (f.r * a + b.r * (1 - a), f.g * a + b.g * (1 - a), f.b * a + b.b * (1 - a))
+    }
+
+    private func linearize(_ channel: Double) -> Double {
+        channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+    }
+
+    private func delinearize(_ linear: Double) -> Double {
+        let clamped = max(0, min(1, linear))
+        return clamped <= 0.0031308 ? 12.92 * clamped : 1.055 * pow(clamped, 1 / 2.4) - 0.055
+    }
+
+    private func relativeLuminance(_ rgb: (r: Double, g: Double, b: Double)) -> Double {
+        0.2126 * linearize(rgb.r) + 0.7152 * linearize(rgb.g) + 0.0722 * linearize(rgb.b)
+    }
+
+    private func contrastRatio(_ fg: (r: Double, g: Double, b: Double), _ bg: (r: Double, g: Double, b: Double)) -> Double {
+        let l1 = relativeLuminance(fg), l2 = relativeLuminance(bg)
+        return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+    }
+
+    private func contrastRatio(_ fg: NSColor, on bg: NSColor) throws -> Double {
+        let bgRGB = try composite(bg, over: .black)
+        let fgRGB = try composite(fg, over: bg)
+        return contrastRatio(fgRGB, bgRGB)
+    }
+
+    private enum ColorVisionDeficiency: CaseIterable {
+        case protanopia, deuteranopia, tritanopia
+
+        /// Machado (2009) severity-1.0 linear RGB simulation matrices.
+        var matrix: ((Double, Double, Double), (Double, Double, Double), (Double, Double, Double)) {
+            switch self {
+            case .protanopia:
+                ((0.152286, 1.052583, -0.204868), (0.114503, 0.786281, 0.099216), (-0.003882, -0.048116, 1.051998))
+            case .deuteranopia:
+                ((0.367322, 0.860646, -0.227968), (0.280085, 0.672501, 0.047413), (-0.011820, 0.042940, 0.968881))
+            case .tritanopia:
+                ((1.255528, -0.076749, -0.178779), (-0.078411, 0.930809, 0.147602), (0.004733, 0.691367, 0.303900))
+            }
+        }
+    }
+
+    private func simulate(_ rgb: (r: Double, g: Double, b: Double), cvd: ColorVisionDeficiency) -> (r: Double, g: Double, b: Double) {
+        let r = linearize(rgb.r), g = linearize(rgb.g), b = linearize(rgb.b)
+        let (m0, m1, m2) = cvd.matrix
+        return (
+            delinearize(m0.0 * r + m0.1 * g + m0.2 * b),
+            delinearize(m1.0 * r + m1.1 * g + m1.2 * b),
+            delinearize(m2.0 * r + m2.1 * g + m2.2 * b)
+        )
+    }
+
+    @Test func paletteMeetsWCAGContrastAcrossAllThemesAndModes() throws {
+        for theme in AppTheme.allCases {
+            for highContrast in [false, true] {
+                let p = DeskThemeNS.palette(for: theme, increasedContrast: highContrast)
+                let label = "\(theme.rawValue)(hc=\(highContrast))"
+
+                // Text contrast: WCAG AA >= 4.5:1
+                let textPairs: [(String, NSColor, NSColor)] = [
+                    ("ink/canvas", p.ink, p.canvas),
+                    ("ink/surface", p.ink, p.surface),
+                    ("ink/sidebar", p.ink, p.sidebar),
+                    ("ink/selection", p.ink, p.selection),
+                    ("ink/subtle", p.ink, p.subtle),
+                    ("ink/outgoingBubble", p.ink, p.outgoingBubble),
+                    ("inkSoft/canvas", p.inkSoft, p.canvas),
+                    ("inkSoft/surface", p.inkSoft, p.surface),
+                    ("inkSoft/sidebar", p.inkSoft, p.sidebar),
+                    ("inkSoft/selection", p.inkSoft, p.selection),
+                    ("muted/canvas", p.muted, p.canvas),
+                    ("muted/surface", p.muted, p.surface),
+                    ("muted/sidebar", p.muted, p.sidebar),
+                    ("muted/subtle", p.muted, p.subtle),
+                    ("muted/selection", p.muted, p.selection),
+                    ("accentDeep/canvas", p.accentDeep, p.canvas),
+                    ("accentDeep/surface", p.accentDeep, p.surface),
+                    ("accentDeep/sidebar", p.accentDeep, p.sidebar),
+                    ("accentDeep/selection", p.accentDeep, p.selection),
+                    ("primaryActionForeground/primaryAction", p.primaryActionForeground, p.primaryAction),
+                    ("attentionBadgeText/attention", p.attentionBadgeText, p.attention),
+                    ("problem/canvas", p.problem, p.canvas),
+                    ("problem/surface", p.problem, p.surface),
+                    ("problem/sidebar", p.problem, p.sidebar),
+                    ("diffAddText/canvas", p.diffAddText, p.canvas),
+                    ("diffDelText/canvas", p.diffDelText, p.canvas),
+                    ("syntaxKeyword/code", p.syntaxKeyword, p.code),
+                    ("syntaxType/code", p.syntaxType, p.code),
+                    ("syntaxComment/code", p.syntaxComment, p.code),
+                    ("syntaxString/code", p.syntaxString, p.code),
+                    ("syntaxNumber/code", p.syntaxNumber, p.code),
+                    ("syntaxVariable/code", p.syntaxVariable, p.code),
+                    ("syntaxAttribute/code", p.syntaxAttribute, p.code),
+                ]
+                for (name, fg, bg) in textPairs {
+                    let ratio = try contrastRatio(fg, on: bg)
+                    #expect(ratio >= 4.5, "\(label) \(name) contrast \(ratio) < 4.5")
+                }
+
+                // Composited wash surfaces: >= 4.5:1
+                let accentWashBG = try composite(p.accentWash, over: p.canvas)
+                #expect(contrastRatio(try composite(p.accentDeep, over: p.canvas), accentWashBG) >= 4.5, "\(label) accentDeep/accentWash")
+                let attentionWashBG = try composite(p.attentionWash, over: p.canvas)
+                #expect(contrastRatio(try composite(p.attentionInk, over: p.canvas), attentionWashBG) >= 4.5, "\(label) attentionInk/attentionWash")
+                let problemWashBG = try composite(p.problemWash, over: p.canvas)
+                #expect(contrastRatio(try composite(p.problemInk, over: p.canvas), problemWashBG) >= 4.5, "\(label) problemInk/problemWash")
+
+                // UI indicators & icons: WCAG >= 3.0:1
+                let uiPairs: [(String, NSColor, NSColor)] = [
+                    ("positive/sidebar", p.positive, p.sidebar),
+                    ("positive/selection", p.positive, p.selection),
+                    ("unread/sidebar", p.unread, p.sidebar),
+                    ("unread/selection", p.unread, p.selection),
+                    ("attention/sidebar", p.attention, p.sidebar),
+                    ("attention/selection", p.attention, p.selection),
+                    ("problem/selection", p.problem, p.selection),
+                    ("browser/sidebar", p.browser, p.sidebar),
+                    ("browser/selection", p.browser, p.selection),
+                    ("merged/sidebar", p.merged, p.sidebar),
+                ]
+                for (name, fg, bg) in uiPairs {
+                    let ratio = try contrastRatio(fg, on: bg)
+                    #expect(ratio >= 3.0, "\(label) \(name) contrast \(ratio) < 3.0")
+                }
+
+                // Activity spinner must stay crisp and clearly visible on sidebar and selection in every theme.
+                for (surfaceName, bg) in [("canvas", p.canvas), ("sidebar", p.sidebar), ("selection", p.selection)] {
+                    let ratio = try contrastRatio(p.spinner, on: bg)
+                    #expect(ratio >= 6.0, "\(label) spinner/\(surfaceName) contrast \(ratio) < 6.0")
+                }
+            }
+        }
+    }
+
+    @Test func increasedContrastBoostsTextAndBordersAndAppearance() throws {
+        for theme in AppTheme.allCases {
+            let normal = DeskThemeNS.palette(for: theme, increasedContrast: false)
+            let hc = DeskThemeNS.palette(for: theme, increasedContrast: true)
+            #expect(try contrastRatio(hc.muted, on: hc.canvas) >= 7.0)
+            #expect(try contrastRatio(hc.muted, on: hc.canvas) > contrastRatio(normal.muted, on: normal.canvas))
+            #expect(try contrastRatio(hc.borderStrong, on: hc.canvas) > contrastRatio(normal.borderStrong, on: normal.canvas))
+            let appearance = try #require(theme.nsAppearance(increasedContrast: true))
+            let expectedBase: NSAppearance.Name = theme.isDark ? .darkAqua : .aqua
+            #expect(appearance.bestMatch(from: [.darkAqua, .aqua]) == expectedBase)
+        }
+    }
+
+    @Test func statusIndicatorsAndSpinnerRemainLegibleUnderColorVisionDeficiency() throws {
+        for theme in AppTheme.allCases {
+            let p = DeskThemeNS.palette(for: theme)
+            let sidebar = try composite(p.sidebar, over: .black)
+            let selection = try composite(p.selection, over: .black)
+            let tokens: [(String, NSColor)] = [
+                ("spinner", p.spinner),
+                ("attention", p.attention),
+                ("unread", p.unread),
+                ("problem", p.problem),
+                ("browser", p.browser),
+            ]
+            for cvd in ColorVisionDeficiency.allCases {
+                let simSidebar = simulate(sidebar, cvd: cvd)
+                let simSelection = simulate(selection, cvd: cvd)
+                for (name, color) in tokens {
+                    let simFG = simulate(try composite(color, over: p.sidebar), cvd: cvd)
+                    let sidebarRatio = contrastRatio(simFG, simSidebar)
+                    let selectionRatio = contrastRatio(simFG, simSelection)
+                    #expect(sidebarRatio >= 2.8, "\(theme.rawValue) \(cvd) \(name)/sidebar \(sidebarRatio)")
+                    #expect(selectionRatio >= 2.4, "\(theme.rawValue) \(cvd) \(name)/selection \(selectionRatio)")
+                }
+            }
+        }
+    }
+
+    @Test func deskSpinnerTracksThemeAndIncreasedContrast() {
+        let originalTheme = AppThemeStore.shared.theme
+        let originalHC = AppThemeStore.shared.increasedContrast
+        defer {
+            AppThemeStore.shared.set(originalTheme)
+            AppThemeStore.shared.setIncreasedContrast(originalHC)
+        }
+
+        AppThemeStore.shared.setIncreasedContrast(false)
+        AppThemeStore.shared.set(.swissZinc)
+        let spinner = DeskSpinnerView(diameter: 14)
+        #expect(spinner.tickColor == DeskThemeNS.palette(for: .swissZinc).spinner.cgColor)
+
+        AppThemeStore.shared.set(.midnightSlate)
+        #expect(spinner.tickColor == DeskThemeNS.palette(for: .midnightSlate).spinner.cgColor)
+
+        AppThemeStore.shared.setIncreasedContrast(true)
+        #expect(spinner.tickColor == DeskThemeNS.palette(for: .midnightSlate, increasedContrast: true).spinner.cgColor)
+    }
+
     @Test func bundleAccentAssetProvidesCurrentLightAndDarkColors() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()

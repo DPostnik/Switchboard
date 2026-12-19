@@ -137,11 +137,21 @@ struct ContextDeskApp: App {
     init() {
         // Establish the app-scoped language before SwiftUI constructs native menus.
         L10n.language.save()
-        // Keep native controls and TextKit aligned with the selected theme.
+        // Keep native controls and TextKit aligned with the selected theme and Increase Contrast setting.
         let themeStore = AppThemeStore.shared
+        themeStore.setIncreasedContrast(NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast)
         NSApplication.shared.appearance = themeStore.theme.nsAppearance
         themeStore.onThemeChange = { theme in
             NSApplication.shared.appearance = theme.nsAppearance
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            MainActor.assumeIsolated {
+                AppThemeStore.shared.setIncreasedContrast(NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast)
+            }
         }
         _model = State(initialValue: DeskModel())
     }
@@ -205,6 +215,7 @@ private struct MainWindowContent: View {
             }
         }
             .buttonStyle(PointerButtonStyle(base: .automatic))
+            .progressViewStyle(DeskSpinnerProgressViewStyle())
             .tint(DeskPalette.accent)
             .modifier(InterfaceZoomed())
             .preferredColorScheme(AppThemeStore.shared.theme.colorScheme)
@@ -295,6 +306,7 @@ private struct SettingsContent: View {
             }
         }
             .buttonStyle(PointerButtonStyle(base: .automatic))
+            .progressViewStyle(DeskSpinnerProgressViewStyle())
             .tint(DeskPalette.accent)
             .modifier(InterfaceZoomed())
             .preferredColorScheme(AppThemeStore.shared.theme.colorScheme)

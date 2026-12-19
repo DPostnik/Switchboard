@@ -46,18 +46,26 @@ public enum AppTheme: String, CaseIterable, Identifiable, Sendable {
     public static let didChangeNotification = Notification.Name("SwitchboardAppThemeDidChange")
 
     public private(set) var theme: AppTheme
+    public private(set) var increasedContrast: Bool
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let syncGlobal: Bool
-    /// Invoked on the main actor when the theme changes (used by the app shell to update `NSApplication.appearance`).
+    /// Invoked on the main actor when the theme or contrast changes (used by the app shell to update `NSApplication.appearance`).
     @ObservationIgnored public var onThemeChange: ((AppTheme) -> Void)?
 
     private nonisolated static let lock = NSLock()
     nonisolated(unsafe) private static var activeTheme: AppTheme = .defaultTheme
+    nonisolated(unsafe) private static var activeIncreasedContrast = false
 
     /// Thread-safe snapshot of the shared store's active theme for AppKit drawing callbacks.
     public nonisolated static var current: AppTheme {
         lock.lock(); defer { lock.unlock() }
         return activeTheme
+    }
+
+    /// Thread-safe snapshot of whether macOS Increase Contrast is active.
+    public nonisolated static var isIncreasedContrast: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return activeIncreasedContrast
     }
 
     private nonisolated static func storeActive(_ theme: AppTheme) {
@@ -66,12 +74,22 @@ public enum AppTheme: String, CaseIterable, Identifiable, Sendable {
         lock.unlock()
     }
 
-    public init(defaults: UserDefaults = .standard, syncGlobal: Bool = false) {
+    private nonisolated static func storeIncreasedContrast(_ value: Bool) {
+        lock.lock()
+        activeIncreasedContrast = value
+        lock.unlock()
+    }
+
+    public init(defaults: UserDefaults = .standard, syncGlobal: Bool = false, increasedContrast: Bool = false) {
         self.defaults = defaults
         self.syncGlobal = syncGlobal
         let initial = Self.resolve(defaults.string(forKey: Self.preferenceKey))
         self.theme = initial
-        if syncGlobal { Self.storeActive(initial) }
+        self.increasedContrast = increasedContrast
+        if syncGlobal {
+            Self.storeActive(initial)
+            Self.storeIncreasedContrast(increasedContrast)
+        }
     }
 
     public func set(_ value: AppTheme) {
@@ -80,6 +98,16 @@ public enum AppTheme: String, CaseIterable, Identifiable, Sendable {
         theme = value
         defaults.set(value.rawValue, forKey: Self.preferenceKey)
         onThemeChange?(value)
+        if syncGlobal {
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
+    }
+
+    public func setIncreasedContrast(_ value: Bool) {
+        guard value != increasedContrast else { return }
+        if syncGlobal { Self.storeIncreasedContrast(value) }
+        increasedContrast = value
+        onThemeChange?(theme)
         if syncGlobal {
             NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
         }

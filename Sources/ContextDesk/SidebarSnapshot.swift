@@ -91,6 +91,7 @@ struct SidebarListState: Equatable {
     var pressedRowID: String?
     var searching = false
     var reduceMotion = false
+    var differentiateWithoutColor = false
 }
 
 /// Renders `content` only when the snapshot or the list state changed; the content closure must read nothing else that

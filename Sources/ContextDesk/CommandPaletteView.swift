@@ -157,14 +157,16 @@ private struct CommandPalette: View {
     }
 
     @ViewBuilder private func statusLabel(_ status: PaletteEntry.Status) -> some View {
-        let (title, color): (String, Color) = switch status {
-        case .needsYou: (L10n.text("Ждёт тебя", "Needs you"), DeskPalette.attention)
-        case .running: (L10n.text("Работает", "Running"), DeskPalette.muted)
-        case .background: (L10n.text("Фоновая задача", "Background task"), DeskPalette.browser)
-        case .unread: (L10n.text("Непрочитано", "Unread"), DeskPalette.unread)
+        let (title, icon, color): (String, String, Color) = switch status {
+        case .needsYou: (L10n.text("Ждёт тебя", "Needs you"), "exclamationmark.circle.fill", DeskPalette.attention)
+        case .running: (L10n.text("Работает", "Running"), "circle.dotted", DeskPalette.muted)
+        case .background: (L10n.text("Фоновая задача", "Background task"), "terminal.fill", DeskPalette.browser)
+        case .unread: (L10n.text("Непрочитано", "Unread"), "circle.fill", DeskPalette.unread)
         }
         HStack(spacing: .ui(4)) {
-            Circle().fill(color).frame(width: .ui(7), height: .ui(7))
+            Image(systemName: icon)
+                .font(.ui(size: status == .unread ? 7 : 10, weight: .semibold))
+                .foregroundStyle(color)
             Text(title).font(.ui(.caption)).foregroundStyle(.secondary)
         }
     }

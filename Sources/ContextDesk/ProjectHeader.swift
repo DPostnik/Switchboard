@@ -21,9 +21,18 @@ struct ProjectHeader<Content: View>: NSViewRepresentable {
     var details: String? = nil
     @ViewBuilder var content: Content
 
+    private struct ThemedHostContent: View {
+        let content: Content
+        var body: some View {
+            content
+                .progressViewStyle(DeskSpinnerProgressViewStyle())
+                .preferredColorScheme(AppThemeStore.shared.theme.colorScheme)
+        }
+    }
+
     func makeNSView(context: Context) -> ProjectHeaderView {
         let view = ProjectHeaderView()
-        let host = NSHostingView(rootView: content)
+        let host = NSHostingView(rootView: ThemedHostContent(content: content))
         host.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(host)
         NSLayoutConstraint.activate([
@@ -36,7 +45,7 @@ struct ProjectHeader<Content: View>: NSViewRepresentable {
     }
 
     func updateNSView(_ view: ProjectHeaderView, context: Context) {
-        (view.subviews.first as? NSHostingView<Content>)?.rootView = content
+        (view.subviews.first as? NSHostingView<ThemedHostContent>)?.rootView = ThemedHostContent(content: content)
         view.projectID = project.id
         view.title = project.name
         view.toolTip = [project.path, details].compactMap { $0 }.joined(separator: "\n")
