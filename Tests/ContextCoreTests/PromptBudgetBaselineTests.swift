@@ -1,0 +1,286 @@
+import Foundation
+import Testing
+import AgentContract
+@testable import ContextCore
+@testable import ACPAdapter
+@testable import ClaudeAdapter
+@testable import CodexAdapter
+
+/// Wave 0 baseline prompt-budget snapshot tests and regression ceilings across Antigravity, Claude, and Codex.
+/// Metric: exact UTF-8 byte length and `ceil(bytes / 4)` estimated tokens.
+/// Reference report: `guides/archive/prompt-budget-baseline-2026-12.md`.
+/// Pass `PRINT_PROMPT_BUDGET=1` with `--verbose` to print the full live table.
+private enum PromptBudgetMeasurement {
+    static let repoRoot = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+
+    static func bytes(_ text: String) -> Int { text.utf8.count }
+    static func tokens(_ bytes: Int) -> Int { (bytes + 3) / 4 }
+
+    static let developerNormalChatCaps = ChatDirectory.Capabilities(
+        coreChats: true, search: true, inspect: true,
+        diagnostics: true, hostTools: true, mobileInstall: true,
+        handoff: true, handoffPlan: true, planReview: false,
+        backlogRead: true, backlogWrite: true, appState: true
+    )
+
+    static let readerChatCaps = ChatDirectory.Capabilities(
+        coreChats: true, search: true, inspect: true,
+        diagnostics: false, hostTools: false, mobileInstall: false,
+        handoff: true, handoffPlan: true, planReview: false,
+        backlogRead: true, backlogWrite: false, appState: false
+    )
+
+    static let routineOperatorChatCaps = ChatDirectory.Capabilities(
+        coreChats: true, search: true, inspect: true,
+        diagnostics: true, hostTools: false, mobileInstall: false,
+        handoff: false, handoffPlan: false, planReview: false,
+        backlogRead: false, backlogWrite: false, appState: false
+    )
+
+    static let editorChatCaps = ChatDirectory.Capabilities(
+        coreChats: true, search: true, inspect: true,
+        diagnostics: false, hostTools: false, mobileInstall: false,
+        handoff: true, handoffPlan: true, planReview: false,
+        backlogRead: true, backlogWrite: true, appState: false
+    )
+
+    static func claudeAppSystemPrompt(roleID: String, scheduled: Bool, userChrome: Bool, projectSkills: Bool,
+                                      language: AppLanguage) -> String {
+        var profile = AgentPermissionSupport.claudeRestrictedFiles(enforcesAuditRoles: true)
+            .running(AgentRoleCatalog.preset(roleID).profile)
+        if userChrome { profile.browser = .appAndUserChrome }
+        let policy = ClaudeLaunchPolicy(profile, scheduled: scheduled, userChromeEnabled: userChrome, boundary: true)
+        let delegation = policy.delegation ? ClaudeIntegration.delegationInstructions(language: language) : nil
+        let proposals = policy.sandbox != nil || policy.boundary ? ClaudeIntegration.settingsProposalInstructions(language: language) : nil
+        let sandboxRules = policy.boundary ? ClaudeIntegration.boundaryCommandInstructions(language: language) : nil
+        let chromeText = (userChrome && !scheduled) ? ClaudeIntegration.appChromeInstructions(language: language) : nil
+        let skillsText = projectSkills ? ClaudeSkills.projectInstructions(language: language) : nil
+        return [AgentAutonomy.instructions(language: language), delegation, chromeText, sandboxRules, proposals, skillsText]
+            .compactMap { $0 }
+            .joined(separator: "\n\n")
+    }
+
+    static func codexRawGuidance(boundary: Bool, userChrome: Bool, language: AppLanguage) -> String {
+        AgentAutonomy.instructions(language: language)
+            + (userChrome ? "\n" + UserChromeConfiguration.instructions : "")
+            + (CodexClient.settingsProposalInstructions(boundary: boundary, language: language).map { "\n" + $0 } ?? "")
+    }
+
+    static func codexChunkedStats(_ guidance: String, language: AppLanguage) throws -> (chunks: Int, valuesBytes: Int, jsonBytes: Int) {
+        let value = CodexClient.applicationGuidance(guidance, language: language)
+        guard case .object(let dict) = value else { return (0, 0, 0) }
+        var valuesBytes = 0
+        for (_, entry) in dict {
+            if let text = entry["value"].string {
+                valuesBytes += text.utf8.count
+            }
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes, .sortedKeys]
+        let jsonData = try encoder.encode(value)
+        return (dict.count, valuesBytes, jsonData.count)
+    }
+}
+
+@Test func wave0PromptBudgetCeilingsForAllAdapters() throws {
+    let dump = ProcessInfo.processInfo.environment["PRINT_PROMPT_BUDGET"] == "1"
+    func log(_ line: String) { if dump { print(line) } }
+
+    let agentsMD = try String(contentsOf: PromptBudgetMeasurement.repoRoot.appendingPathComponent("AGENTS.md"), encoding: .utf8)
+    let agentsBytes = PromptBudgetMeasurement.bytes(agentsMD)
+    log("AGENTS.md: \(agentsBytes) B / \(PromptBudgetMeasurement.tokens(agentsBytes)) tok")
+    #expect(agentsBytes <= 23_842, "AGENTS.md grew past Wave 0 baseline (23,842 B): \(agentsBytes) B")
+
+    // Exact Wave 0 baseline upper bounds (tightened in Waves 1 and 3 as reductions land).
+    let expectedCeilings: [AppLanguage: (
+        autonomy: Int,
+        proposals: Int,
+        agyDev: Int,
+        agyDevAll: Int,
+        agyReaderNoMail: Int,
+        agyRoutineNoMail: Int,
+        agyEditor: Int,
+        claudeDev: Int,
+        claudeReader: Int,
+        claudeRoutine: Int,
+        claudeEditor: Int,
+        codexDevRaw: Int,
+        codexDevChunks: Int,
+        codexDevChunkedValues: Int,
+        codexMinRaw: Int,
+        codexMinChunks: Int,
+        codexMinChunkedValues: Int
+    )] = [
+        .english: (
+            autonomy: 11_661,
+            proposals: 3_410,
+            agyDev: 22_357,
+            agyDevAll: 22_499,
+            agyReaderNoMail: 17_646,
+            agyRoutineNoMail: 17_205,
+            agyEditor: 16_503,
+            claudeDev: 21_342,
+            claudeReader: 17_500,
+            claudeRoutine: 17_500,
+            claudeEditor: 16_418,
+            codexDevRaw: 17_490,
+            codexDevChunks: 10,
+            codexDevChunkedValues: 18_727,
+            codexMinRaw: 15_072,
+            codexMinChunks: 9,
+            codexMinChunkedValues: 16_200
+        ),
+        .russian: (
+            autonomy: 20_137,
+            proposals: 5_341,
+            agyDev: 33_852,
+            agyDevAll: 33_994,
+            agyReaderNoMail: 28_377,
+            agyRoutineNoMail: 27_936,
+            agyEditor: 26_967,
+            claudeDev: 35_759,
+            claudeReader: 29_697,
+            claudeRoutine: 29_697,
+            claudeEditor: 27_668,
+            codexDevRaw: 27_897,
+            codexDevChunks: 16,
+            codexDevChunkedValues: 30_210,
+            codexMinRaw: 25_479,
+            codexMinChunks: 15,
+            codexMinChunkedValues: 27_674
+        ),
+    ]
+
+    for lang in [AppLanguage.english, .russian] {
+        let ceiling = try #require(expectedCeilings[lang])
+        let tag = lang == .english ? "EN" : "RU"
+
+        let autonomyBytes = PromptBudgetMeasurement.bytes(AgentAutonomy.instructions(language: lang))
+        let proposalsBytes = PromptBudgetMeasurement.bytes(SettingsProposalInbox.instructions(language: lang))
+        #expect(autonomyBytes <= ceiling.autonomy, "AgentAutonomy [\(tag)] \(autonomyBytes) > \(ceiling.autonomy)")
+        #expect(proposalsBytes <= ceiling.proposals, "SettingsProposalInbox [\(tag)] \(proposalsBytes) > \(ceiling.proposals)")
+
+        // Antigravity
+        let agyDev = PromptBudgetMeasurement.bytes(ACPIntegration.systemPromptAppend(.init(
+            boundary: true, browserAttached: true, userChromeAttached: true,
+            chatDirectory: PromptBudgetMeasurement.developerNormalChatCaps,
+            mail: .init(allowWrites: true)
+        ), language: lang))
+        let agyDevAll = PromptBudgetMeasurement.bytes(ACPIntegration.systemPromptAppend(.init(
+            boundary: true, browserAttached: true, userChromeAttached: true,
+            chatDirectory: .all,
+            mail: .init(allowWrites: true)
+        ), language: lang))
+        let agyReader = PromptBudgetMeasurement.bytes(ACPIntegration.systemPromptAppend(.init(
+            boundary: true, browserAttached: true, userChromeAttached: false,
+            chatDirectory: PromptBudgetMeasurement.readerChatCaps,
+            mail: nil
+        ), language: lang))
+        let agyRoutine = PromptBudgetMeasurement.bytes(ACPIntegration.systemPromptAppend(.init(
+            boundary: true, browserAttached: true, userChromeAttached: false,
+            chatDirectory: PromptBudgetMeasurement.routineOperatorChatCaps,
+            mail: nil
+        ), language: lang))
+        let agyEditor = PromptBudgetMeasurement.bytes(ACPIntegration.systemPromptAppend(.init(
+            boundary: true, browserAttached: false, userChromeAttached: false,
+            chatDirectory: PromptBudgetMeasurement.editorChatCaps,
+            mail: nil
+        ), language: lang))
+
+        #expect(agyDev <= ceiling.agyDev, "Antigravity Dev [\(tag)] \(agyDev) > \(ceiling.agyDev)")
+        #expect(agyDevAll <= ceiling.agyDevAll, "Antigravity Dev+planReview [\(tag)] \(agyDevAll) > \(ceiling.agyDevAll)")
+        #expect(agyReader <= ceiling.agyReaderNoMail, "Antigravity Reader [\(tag)] \(agyReader) > \(ceiling.agyReaderNoMail)")
+        #expect(agyRoutine <= ceiling.agyRoutineNoMail, "Antigravity RoutineOp [\(tag)] \(agyRoutine) > \(ceiling.agyRoutineNoMail)")
+        #expect(agyEditor <= ceiling.agyEditor, "Antigravity Editor [\(tag)] \(agyEditor) > \(ceiling.agyEditor)")
+
+        // Claude (with enforcesAuditRoles: true matching active external boundary)
+        let claudeDev = PromptBudgetMeasurement.bytes(PromptBudgetMeasurement.claudeAppSystemPrompt(
+            roleID: AgentRoleID.developer, scheduled: false, userChrome: true, projectSkills: true, language: lang))
+        let claudeReader = PromptBudgetMeasurement.bytes(PromptBudgetMeasurement.claudeAppSystemPrompt(
+            roleID: AgentRoleID.reader, scheduled: false, userChrome: false, projectSkills: false, language: lang))
+        let claudeRoutine = PromptBudgetMeasurement.bytes(PromptBudgetMeasurement.claudeAppSystemPrompt(
+            roleID: AgentRoleID.routineOperator, scheduled: true, userChrome: false, projectSkills: false, language: lang))
+        let claudeEditor = PromptBudgetMeasurement.bytes(PromptBudgetMeasurement.claudeAppSystemPrompt(
+            roleID: AgentRoleID.editor, scheduled: false, userChrome: false, projectSkills: false, language: lang))
+
+        #expect(claudeDev <= ceiling.claudeDev, "Claude Dev [\(tag)] \(claudeDev) > \(ceiling.claudeDev)")
+        #expect(claudeReader <= ceiling.claudeReader, "Claude Reader [\(tag)] \(claudeReader) > \(ceiling.claudeReader)")
+        #expect(claudeRoutine <= ceiling.claudeRoutine, "Claude RoutineOp [\(tag)] \(claudeRoutine) > \(ceiling.claudeRoutine)")
+        #expect(claudeEditor <= ceiling.claudeEditor, "Claude Editor [\(tag)] \(claudeEditor) > \(ceiling.claudeEditor)")
+
+        // Codex (raw developerGuidance + chunked applicationGuidance)
+        let codexDevRaw = PromptBudgetMeasurement.codexRawGuidance(boundary: true, userChrome: true, language: lang)
+        let codexMinRaw = PromptBudgetMeasurement.codexRawGuidance(boundary: true, userChrome: false, language: lang)
+        let codexDevChunk = try PromptBudgetMeasurement.codexChunkedStats(codexDevRaw, language: lang)
+        let codexMinChunk = try PromptBudgetMeasurement.codexChunkedStats(codexMinRaw, language: lang)
+
+        #expect(PromptBudgetMeasurement.bytes(codexDevRaw) <= ceiling.codexDevRaw)
+        #expect(codexDevChunk.chunks <= ceiling.codexDevChunks)
+        #expect(codexDevChunk.valuesBytes <= ceiling.codexDevChunkedValues)
+        #expect(PromptBudgetMeasurement.bytes(codexMinRaw) <= ceiling.codexMinRaw)
+        #expect(codexMinChunk.chunks <= ceiling.codexMinChunks)
+        #expect(codexMinChunk.valuesBytes <= ceiling.codexMinChunkedValues)
+
+        log("[\(tag)] AGY dev=\(agyDev) reader=\(agyReader) routine=\(agyRoutine) editor=\(agyEditor) | Claude dev=\(claudeDev) reader=\(claudeReader) routine=\(claudeRoutine) editor=\(claudeEditor) | Codex dev=\(codexDevChunk.valuesBytes)(\(codexDevChunk.chunks)ch) min=\(codexMinChunk.valuesBytes)(\(codexMinChunk.chunks)ch)")
+    }
+}
+
+@Test func wave0TwentyTurnAgentModelContextBaseline() {
+    // Baseline before Wave 1B: AgentModelContext is injected on every turn (20 of 20 turns).
+    struct Case {
+        let model: String
+        let provider: AgentModelContext.Provider
+        let useSubagents: Bool?
+        let en20TurnCeiling: Int
+        let ru20TurnCeiling: Int
+    }
+    let cases: [Case] = [
+        .init(model: "gemini-4-neon", provider: .antigravity, useSubagents: nil, en20TurnCeiling: 24_080, ru20TurnCeiling: 42_600),
+        .init(model: "gemini-4-neon", provider: .antigravity, useSubagents: true, en20TurnCeiling: 29_680, ru20TurnCeiling: 53_700),
+        .init(model: "claude-fable-5-2", provider: .claude, useSubagents: nil, en20TurnCeiling: 26_680, ru20TurnCeiling: 47_940),
+        .init(model: "claude-opus-4-7", provider: .claude, useSubagents: nil, en20TurnCeiling: 22_000, ru20TurnCeiling: 38_820),
+        .init(model: "gpt-6.2-astra", provider: .codex, useSubagents: nil, en20TurnCeiling: 26_780, ru20TurnCeiling: 48_040),
+        .init(model: "gpt-6.2-sol", provider: .codex, useSubagents: nil, en20TurnCeiling: 21_920, ru20TurnCeiling: 38_740),
+    ]
+    for item in cases {
+        let enOne = PromptBudgetMeasurement.bytes(AgentModelContext.instructions(
+            model: item.model, provider: item.provider, useSubagents: item.useSubagents, language: .english))
+        let ruOne = PromptBudgetMeasurement.bytes(AgentModelContext.instructions(
+            model: item.model, provider: item.provider, useSubagents: item.useSubagents, language: .russian))
+        #expect(enOne * 20 == item.en20TurnCeiling, "EN 20-turn baseline for \(item.model): \(enOne * 20)")
+        #expect(ruOne * 20 == item.ru20TurnCeiling, "RU 20-turn baseline for \(item.model): \(ruOne * 20)")
+    }
+}
+
+@Test func claudeArgumentsAssemblyMatchesBaselinePromptFormula() throws {
+    // Verify our Claude Developer baseline matches the exact `--append-system-prompt` produced by ClaudeIntegration.arguments.
+    let profile = AgentRoleCatalog.preset(AgentRoleID.developer).profile
+    var devWithChrome = profile
+    devWithChrome.browser = .appAndUserChrome
+    let args = try ClaudeIntegration.arguments(
+        id: "baseline-test-session",
+        resumed: false,
+        permissions: devWithChrome,
+        model: "claude-fable-5-2",
+        effort: "high",
+        userChrome: true,
+        userChromeServer: ["-I", "/tmp/server.py"],
+        skills: "/tmp/skills",
+        projectSkills: true,
+        cwd: "/tmp",
+        boundary: true
+    )
+    let index = try #require(args.firstIndex(of: "--append-system-prompt"))
+    let actualPrompt = args[index + 1]
+    let expectedPrompt = PromptBudgetMeasurement.claudeAppSystemPrompt(
+        roleID: AgentRoleID.developer,
+        scheduled: false,
+        userChrome: true,
+        projectSkills: true,
+        language: L10n.language
+    )
+    #expect(actualPrompt == expectedPrompt)
+}
