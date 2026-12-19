@@ -44,6 +44,7 @@ private struct HandoffPlanRow: View {
         let activeChatIDs = Set(model.state.chats.filter { !$0.isArchived && !$0.isScheduledRecord }.map(\.id))
         let completed = plan.completedCount(control: control)
         let cancelled = control.cancelledAt != nil
+        let finished = plan.isFinished(control: control)
         let countdown = model.handoffPlanCountdowns[plan.id.lowercased()]
 
         ScrollView(.horizontal, showsIndicators: false) {
@@ -67,7 +68,7 @@ private struct HandoffPlanRow: View {
                             .padding(.horizontal, .ui(5))
                             .padding(.vertical, .ui(1))
                             .background(cancelled ? DeskPalette.subtle : DeskPalette.accentWash, in: Capsule())
-                        if !cancelled && control.autoAdvanceEnabled {
+                        if !cancelled && !finished && control.autoAdvanceEnabled {
                             if let paused = control.pausedReason {
                                 Text(L10n.text("Пауза", "Paused"))
                                     .font(.ui(.caption2).weight(.medium))

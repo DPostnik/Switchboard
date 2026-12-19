@@ -83,7 +83,7 @@ function availableAgents(device: RemoteDevice, chat: RemoteChat, preferred: stri
 
 /** Multi-step `/handoff-plan` tracker synced from the Mac with auto-advance review, 5s countdown, and controls. */
 export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
-  const [open, setOpen] = useState(Boolean(plan.countdown || plan.pausedReason))
+  const [open, setOpen] = useState(Boolean(!plan.finished && (plan.countdown || plan.pausedReason)))
   const [reviewMode, setReviewMode] = useState<'enable' | 'reapprove' | null>(null)
   const [confirmCancel, setConfirmCancel] = useState(false)
   const [acting, setActing] = useState(false)
@@ -164,7 +164,7 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
           <span className="handoff-plan-pill">
             {cancelled ? s('handoffPlanCancelled') : `${plan.completedCount}/${plan.totalSteps}`}
           </span>
-          {!cancelled && plan.autoAdvanceEnabled && (
+          {!cancelled && !finished && plan.autoAdvanceEnabled && (
             <span className={'handoff-plan-pill ' + (plan.pausedReason ? 'warn' : 'good')}>
               {plan.pausedReason ? s('handoffPlanPausedBadge') : s('handoffPlanAutoBadge')}
             </span>
