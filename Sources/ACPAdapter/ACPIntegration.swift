@@ -118,7 +118,8 @@ public actor ACPIntegration: AgentIntegration {
     private(set) var unsurfaced: [String: Int] = [:]
     /// Per-session incremental native transcript tail readers (Antigravity only; nil when the profile declares none).
     private var transcriptReaders: [String: (reader: AntigravityTranscriptReader, lastPoll: Date)] = [:]
-    private static let transcriptPollInterval: TimeInterval = 1.5
+    private var transcriptWatchers: [String: Task<Void, Never>] = [:]
+    private let transcriptPollInterval: TimeInterval
     /// Filenames present in the session's generated-images directory at turn start, so completion surfaces only new ones.
     var generatedImageBaselines: [String: Set<String>] = [:]
     /// Dedicated isolated worker for lightweight live turn progress digests (Antigravity only).
@@ -128,9 +129,11 @@ public actor ACPIntegration: AgentIntegration {
     public init(profile: ACPLaunchProfile, drift: CompatibilityDrift = .shared, clientVersion: String? = nil,
                 browserRoot: URL = BrowserEnvironmentStore.directory,
                 warmWorkerLimit: Int = 4, warmWorkerTimeout: Duration = .seconds(480),
+                transcriptPollInterval: TimeInterval = 1.5,
                 boundaryHelper: (@Sendable () -> Result<ExternalSandboxHelper, ExternalSandboxHelper.Failure>)? = { ExternalSandboxHelper.bundled() }) {
         self.profile = profile; self.drift = drift; self.browserRoot = browserRoot
         self.warmWorkerLimit = max(1, warmWorkerLimit); self.warmWorkerTimeout = warmWorkerTimeout
+        self.transcriptPollInterval = max(0.01, transcriptPollInterval)
         self.boundaryHelper = profile.supportsExternalBoundary ? boundaryHelper : nil
         let version = clientVersion ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "dev"
         let info = ACPImplementation(name: "switchboard", title: "Switchboard", version: version)
@@ -139,7 +142,12 @@ public actor ACPIntegration: AgentIntegration {
         context = AgentContext(connection: profile.connection, accountRevision: UUID())
         let pair = AsyncStream<AgentEvent>.makeStream(); events = pair.stream; sink = pair.continuation
     }
-    deinit { reader?.cancel(); for worker in workers.values { worker.reader.cancel() }; sink.finish() }
+    deinit {
+        reader?.cancel()
+        for worker in workers.values { worker.reader.cancel() }
+        for watcher in transcriptWatchers.values { watcher.cancel() }
+        sink.finish()
+    }
 
     // MARK: connection
 
@@ -273,6 +281,7 @@ public actor ACPIntegration: AgentIntegration {
         sessionMCP.removeValue(forKey: session)
         sessionProjectMCP.removeValue(forKey: session)
         sessionSystemPrompt.removeValue(forKey: session)
+        stopTranscriptWatcher(session: session)
         stopTranscriptTasks(session: session)
         resolvePermissions(session: session)
         await worker.connection.stop()
@@ -280,8 +289,7 @@ public actor ACPIntegration: AgentIntegration {
 
     private func isWorkerIdle(_ session: String) -> Bool {
         turns[session] == nil && !busy.contains(session) && !permissions.values.contains { $0.session == session }
-            && transcriptReaders[session]?.reader.subagents.contains(where: { $0.status == .running }) != true
-            && transcriptReaders[session]?.reader.backgroundTasks.contains(where: { $0.status == .running }) != true
+            && !hasRunningTranscriptActivity(session)
     }
 
     private func parkWorkerIfIdle(_ session: String) async {
@@ -334,6 +342,8 @@ public actor ACPIntegration: AgentIntegration {
                                         "The agent process ended. Review history before sending again; nothing was retried.")
         prompts.removeAll(); unclaimed.removeAll()
         for id in Array(turns.keys) { finish(id, outcome: .uncertain, error: error) }
+        for task in transcriptWatchers.values { task.cancel() }
+        transcriptWatchers.removeAll()
         for id in Array(transcriptReaders.keys) { stopTranscriptTasks(session: id) }
         for id in Array(permissions.keys) { permissions[id] = nil; sink.yield(.init(session: nil, payload: .resolved(id))) }
         for id in Array(elicitations.keys) { elicitations[id] = nil; sink.yield(.init(session: nil, payload: .resolved(id))) }
@@ -356,6 +366,7 @@ public actor ACPIntegration: AgentIntegration {
         let message = reason ?? L10n.text("Процесс этого чата отключился. Результат действия неизвестен; повторной отправки не было.",
                                           "This chat's process disconnected. The action outcome is unknown; nothing was resent.")
         if turns[session] != nil { finish(session, outcome: .uncertain, error: message) }
+        stopTranscriptWatcher(session: session)
         stopTranscriptTasks(session: session)
         resolvePermissions(session: session)
         sink.yield(.init(session: reference(session), payload: .diagnostic(message)))
@@ -473,11 +484,52 @@ public actor ACPIntegration: AgentIntegration {
             let reader = AntigravityTranscriptReader(url: url, contextWindow: profile.contextWindow ?? { _ in nil }, startAtEnd: true)
             transcriptReaders[session] = (reader, .distantPast)
         }
+        ensureTranscriptWatcher(session: session)
+    }
+
+    private func hasRunningTranscriptActivity(_ session: String) -> Bool {
+        transcriptReaders[session]?.reader.hasRunningActivity == true
+    }
+
+    private func ensureTranscriptWatcher(session: String) {
+        guard transcriptReaders[session] != nil, transcriptWatchers[session] == nil else { return }
+        let interval = Duration.milliseconds(max(10, Int((transcriptPollInterval * 1000).rounded())))
+        transcriptWatchers[session] = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: interval)
+                guard !Task.isCancelled, let self else { break }
+                if !(await self.tickTranscriptWatcher(session: session)) { break }
+            }
+        }
+    }
+
+    private func stopTranscriptWatcher(session: String) {
+        transcriptWatchers.removeValue(forKey: session)?.cancel()
+    }
+
+    private func tickTranscriptWatcher(session: String) async -> Bool {
+        guard transcriptReaders[session] != nil else {
+            transcriptWatchers[session] = nil
+            return false
+        }
+        if let turn = turns[session] {
+            pollTranscript(session: session, turnID: turn.id, at: Date(), force: false)
+            return true
+        }
+        if hasRunningTranscriptActivity(session) {
+            pollTranscript(session: session, turnID: "", at: Date(), force: true)
+            if hasRunningTranscriptActivity(session) { return true }
+            transcriptWatchers[session] = nil
+            if workers[session] != nil { await parkWorkerIfIdle(session) }
+            return false
+        }
+        transcriptWatchers[session] = nil
+        return false
     }
 
     private func pollTranscript(session: String, turnID: String, at now: Date, force: Bool) {
         guard var entry = transcriptReaders[session] else { return }
-        if !force, now.timeIntervalSince(entry.lastPoll) < Self.transcriptPollInterval { return }
+        if !force, now.timeIntervalSince(entry.lastPoll) < transcriptPollInterval { return }
         let polled = entry.reader.poll(turnID: turnID, at: now)
         entry.lastPoll = now
         transcriptReaders[session] = entry
@@ -1444,6 +1496,7 @@ public actor ACPIntegration: AgentIntegration {
         if let activeTurn = turns[id] { pollTranscript(session: id, turnID: activeTurn.id, at: Date(), force: true) }
         if outcome == .cancelled || outcome == .uncertain { stopTranscriptTasks(session: id) }
         guard var turn = turns.removeValue(forKey: id) else { return }
+        if !hasRunningTranscriptActivity(id) { stopTranscriptWatcher(session: id) }
         handles[id] = nil; sessionProfiles[id] = nil; finishedTurns.insert(turn.id)
         let session = reference(id)
         for payload in turn.close(outcome: outcome) { sink.yield(.init(session: session, payload: payload)) }
@@ -1530,9 +1583,7 @@ public actor ACPIntegration: AgentIntegration {
             await stopWorker(id)
             return .success(())
         }
-        let hasRunning = transcriptReaders[id]?.reader.backgroundTasks.contains(where: { $0.status == .running }) == true
-            || transcriptReaders[id]?.reader.subagents.contains(where: { $0.status == .running }) == true
-        guard !hasRunning else {
+        guard !hasRunningTranscriptActivity(id) else {
             return .failed(.init(delivery: .notSent, diagnostic: L10n.text(
                 "Остановка фоновых задач для \(profile.productName) доступна только в изолированном режиме чата.",
                 "Stopping background tasks in \(profile.productName) is only available for isolated chat workers.")))
@@ -1713,6 +1764,7 @@ public actor ACPIntegration: AgentIntegration {
         guard checked(session, context: context) else { return .rejected(.wrongConnection) }
         if archived, isWorkerIdle(session.nativeID) {
             await stopWorker(session.nativeID)
+            stopTranscriptWatcher(session: session.nativeID)
             records[session.nativeID] = nil
             transcriptReaders[session.nativeID] = nil
         }
@@ -1722,6 +1774,7 @@ public actor ACPIntegration: AgentIntegration {
     public func delete(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> {
         guard checked(session, context: context), turns[session.nativeID] == nil else { return .rejected(.wrongConnection) }
         await stopWorker(session.nativeID)
+        stopTranscriptWatcher(session: session.nativeID)
         records[session.nativeID] = nil
         transcriptReaders[session.nativeID] = nil
         return .success(())

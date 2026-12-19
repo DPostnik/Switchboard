@@ -125,6 +125,11 @@ import ContextCore
     var doneTask = runningTask; doneTask.status = .completed; doneTask.endedAt = Date()
     var doneAgent = runningAgent; doneAgent.status = .completed; doneAgent.endedAt = Date()
     await model.receive(.init(session: session, payload: .backgroundTasks([doneTask])))
+    // Sub-agent alone (idle main turn, background task finished): project header shows agent spinner only.
+    #expect(projectDuringTask.runningAgentChatTitles(activity: model.activity) == [chat.title])
+    #expect(projectDuringTask.backgroundTaskChatTitles(activity: model.activity) == [])
+    #expect(model.activity.runningSubagentsSummary(for: chat.id)?.isEmpty == false)
+    #expect(model.activity.runningBackgroundTasksSummary(for: chat.id) == nil)
     await model.receive(.init(session: session, payload: .subagents([doneAgent])))
     #expect(projectDuringTask.activeChatTitles(activity: model.activity) == [])
     #expect(projectDuringTask.runningAgentChatTitles(activity: model.activity) == [])
@@ -133,4 +138,24 @@ import ContextCore
     #expect(model.backgroundWorkChatIDs.isEmpty)
     #expect(!NotchIslandController.snapshot(model: model).working.contains(chat.id))
     #expect(NotchIslandController.snapshot(model: model).ordered.isEmpty)
+
+    // Active Antigravity turn alongside a running background task (case 79C030E4): both chat row and
+    // expanded/collapsed project headers report both the running turn and the background task.
+    let expanded = SidebarListing(expanded: [project.id])
+    await model.receive(.init(session: session, payload: .started(turn: "turn-bg")))
+    await model.receive(.init(session: session, payload: .backgroundTasks([runningTask])))
+    let activeExpanded = model.sidebarSnapshot(expanded)
+    let activeProject = try #require(activeExpanded.projects.first)
+    let activeRow = try #require(activeProject.rows.first { $0.id == chat.id })
+    #expect(activeRow.busy == true)
+    #expect(activeProject.runningAgentChatTitles(activity: model.activity) == [chat.title])
+    #expect(activeProject.backgroundTaskChatTitles(activity: model.activity) == [chat.title])
+    #expect(model.activity.runningBackgroundTasksSummary(for: chat.id)?.isEmpty == false)
+    await model.receive(.init(session: session, payload: .completed(.init(
+        id: "turn-bg", status: .completed, hasError: false, error: nil,
+        history: AgentHistoryTurn(id: "turn-bg", items: [], startedAt: nil, completedAt: nil, duration: nil, isComplete: true)))))
+    await model.receive(.init(session: session, payload: .backgroundTasks([doneTask])))
+    let clearedProject = try #require(model.sidebarSnapshot(expanded).projects.first)
+    #expect(clearedProject.runningAgentChatTitles(activity: model.activity) == [])
+    #expect(clearedProject.backgroundTaskChatTitles(activity: model.activity) == [])
 }

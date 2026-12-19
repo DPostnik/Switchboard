@@ -1471,6 +1471,45 @@ func geminiLiveHandshakeWithoutSignIn() async throws {
     let output = try #require(AntigravityTranscriptReader.readTaskOutput(sessionTranscript: file, taskID: "sess/task-155"))
     #expect(output.text.contains("✔ Test run passed.") && !output.truncated)
     #expect(AntigravityTranscriptReader.readTaskOutput(sessionTranscript: file, taskID: "../escape") == nil)
+    // sub-42 is still running after task-155 finishes.
+    #expect(reader.hasRunningActivity)
+
+    // Synchronous commands earlier in a turn must not corrupt later background task titles, and non-shell
+    // background tasks (like `schedule` timers) must use `Task Description:` instead of popping a command.
+    reader.beginTurn()
+    let handle = try FileHandle(forWritingTo: file)
+    try handle.seekToEnd()
+    let turn2 = [
+        #"{"step_index":5,"type":"PLANNER_RESPONSE","model":"gemini-4-neon","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"git status -sb\"","toolSummary":"\"Check git status\""}}]}"#,
+        #"{"step_index":6,"type":"GENERIC","content":"Created At: 2026-12-12T17:18:30+01:00\nCompleted At: 2026-12-12T17:18:31+01:00\nCommand exited with code 0.\n\nCommand output:\n## main...origin/main"}"#,
+        #"{"step_index":7,"type":"PLANNER_RESPONSE","model":"gemini-4-neon","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"python3 scripts/verify-project.py run\"","toolSummary":"\"Build and test batch\""}}]}"#,
+        #"{"step_index":8,"type":"GENERIC","content":"Created At: 2026-12-12T17:18:41+01:00\nTool is running as a background task with task id: sess/task-382\nTask Description: python3 scripts/verify-project.py run\nTask logs are available at: file:///tmp/task-382.log"}"#,
+        #"{"step_index":9,"type":"GENERIC","content":"Created At: 2026-12-12T17:18:45+01:00\nTool is running as a background task with task id: sess/task-383\nTask Description: Timer: 30s, Prompt: Check host load"}"#
+    ].joined(separator: "\n") + "\n"
+    try handle.write(contentsOf: Data(turn2.utf8))
+    _ = reader.poll(turnID: "turn-2")
+    #expect(reader.hasRunningActivity)
+    let verifyTask = try #require(reader.backgroundTasks.first { $0.id == "sess/task-382" })
+    #expect(verifyTask.title == "Build and test batch")
+    #expect(verifyTask.command == "python3 scripts/verify-project.py run")
+    #expect(verifyTask.status == .running)
+    let timerTask = try #require(reader.backgroundTasks.first { $0.id == "sess/task-383" })
+    #expect(timerTask.title == "Timer: 30s, Prompt: Check host load")
+    #expect(timerTask.command == nil)
+    #expect(timerTask.status == .running)
+
+    let turn2Done = [
+        #"{"step_index":10,"type":"SYSTEM_MESSAGE","content":"[Message] timestamp=2026-12-12T16:19:42Z sender=sess/task-382 priority=MESSAGE_PRIORITY_HIGH content=Task id \"sess/task-382\" finished with result:\nDuration: 1m0s\nCommand exited with code 0."}"#,
+        #"{"step_index":11,"type":"SYSTEM_MESSAGE","content":"[Message] timestamp=2026-12-12T16:19:45Z sender=sess/task-383 priority=MESSAGE_PRIORITY_HIGH content=Check host load"}"#,
+        #"{"step_index":12,"type":"SYSTEM_MESSAGE","content":"[Message] timestamp=2026-12-12T16:19:46Z sender=sub-42 priority=MESSAGE_PRIORITY_HIGH content=Review complete."}"#
+    ].joined(separator: "\n") + "\n"
+    try handle.write(contentsOf: Data(turn2Done.utf8))
+    try handle.close()
+    _ = reader.poll(turnID: "turn-2")
+    #expect(!reader.hasRunningActivity)
+    #expect(reader.backgroundTasks.first { $0.id == "sess/task-382" }?.status == .completed)
+    #expect(reader.backgroundTasks.first { $0.id == "sess/task-383" }?.status == .completed)
+    #expect(reader.subagents.first { $0.id == "sub-42" }?.status == .completed)
 }
 
 @Test func antigravityTranscriptReaderHonorsSubagentListStateIdleNoticeAndKills() throws {

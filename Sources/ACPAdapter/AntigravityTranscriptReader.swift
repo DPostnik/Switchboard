@@ -6,8 +6,9 @@ import ContextCore
 ///
 /// Antigravity 1.5.26 omits several signals from its ACP stream (`usage_update`, `compaction_update`, subagent/task
 /// lifecycle updates and `SYSTEM_MESSAGE` completions) while writing them to its own session transcript under the
-/// isolated Switchboard home. Reading newly appended lines during an active turn (never in idle) surfaces token usage,
-/// context compaction dividers, subagents and background tasks without polling loops or mutating agent state.
+/// isolated Switchboard home. Reading newly appended lines during an active turn (and while a subagent or
+/// background task stays running after a turn, never in otherwise-idle chats) surfaces token usage, context
+/// compaction dividers, subagents and background tasks without mutating agent state.
 struct AntigravityTranscriptReader: Sendable {
     /// Maximum bytes read in a single poll so a huge burst cannot spike memory.
     static let maxChunkBytes = 2 * 1024 * 1024
@@ -25,6 +26,9 @@ struct AntigravityTranscriptReader: Sendable {
     private var pendingCommands: [(command: String, summary: String?)] = []
     private(set) var subagents: [AgentSubagent] = []
     private(set) var backgroundTasks: [AgentBackgroundTask] = []
+    var hasRunningActivity: Bool {
+        subagents.contains { $0.status == .running } || backgroundTasks.contains { $0.status == .running }
+    }
     private var lastEmittedSubagents: [AgentSubagent] = []
     private var lastEmittedTasks: [AgentBackgroundTask] = []
     /// Per-subagent read offset and open tool call queue for tailing child `transcript.jsonl` files.
@@ -272,8 +276,20 @@ struct AntigravityTranscriptReader: Sendable {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let id = rest.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).first.map(String.init) ?? ""
             if !id.isEmpty {
-                let meta = pendingCommands.isEmpty ? nil : pendingCommands.removeFirst()
-                let title = meta?.summary ?? meta?.command ?? L10n.text("Фоновая задача", "Background task")
+                let description = lineValue(after: "Task Description:", in: body)
+                let meta: (command: String, summary: String?)?
+                if let description {
+                    if let index = pendingCommands.lastIndex(where: {
+                        $0.command == description || $0.command.hasPrefix(description) || description.hasPrefix($0.command)
+                    }) {
+                        meta = pendingCommands.remove(at: index)
+                    } else {
+                        meta = nil
+                    }
+                } else {
+                    meta = pendingCommands.isEmpty ? nil : pendingCommands.removeLast()
+                }
+                let title = meta?.summary ?? meta?.command ?? description ?? L10n.text("Фоновая задача", "Background task")
                 upsertTask(id: id, title: title, command: meta?.command, status: .running, report: nil, at: now)
             }
             return
