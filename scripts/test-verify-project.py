@@ -300,5 +300,124 @@ class ReleaseSlotCLIContractTests(unittest.TestCase):
         self.assertEqual(emitted.call_args[0][0]['state'], 'queued_for_restart')
 
 
+class Wave2CLITests(unittest.TestCase):
+    def setUp(self):
+        sys.path.insert(0, str(Path(__file__).parent))
+        self.addCleanup(sys.path.remove, str(Path(__file__).parent))
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        from verification_queue import VerificationQueue
+        self.queue = VerificationQueue(self.temp.name)
+        self.addCleanup(self.queue.close)
+        self.req_a = {'antigravityConversation': 'conv-a'}
+        self.req_b = {'claudeSession': 'sess-b'}
+
+    def test_compact_status_stays_under_6000_utf8_bytes_with_500_cyrillic_records_and_preserves_pinned(self):
+        import json as _json
+        now = 1_800_000_000.0
+        long_title = 'Кириллический заголовок задачи верификации ' * 4  # >160 chars
+        long_blocker = 'Ошибка проверки сборки и тестов в кириллице ' * 25  # >1 KB
+        # Populate 500 tasks + 500 batches directly for speed.
+        with self.queue.transaction():
+            for i in range(500):
+                tid = f'task-{i:04d}'
+                bid = f'batch-{i:04d}'
+                status = 'failed' if i < 495 else 'awaiting_live'
+                spec = {'id': tid, 'title': f'{tid}: {long_title}', 'base': 'a' * 40, 'snapshot_id': f's{i}',
+                        'checks': [{'kind': 'build', 'filters': []}], 'dependencies': [], 'restrictions': {},
+                        'toolchain': {}, 'needs_live': i >= 495}
+                bspec = {'id': bid, 'task_ids': [tid], 'checks': [{'kind': 'build', 'filters': []}], 'needs_live': i >= 495}
+                self.queue.db.execute('INSERT INTO tasks VALUES (?,?,?,?,?,?,?)',
+                                      (tid, f'fp{i}', _json.dumps(spec), status, bid, now + i, long_blocker))
+                self.queue.db.execute('INSERT INTO batches VALUES (?,?,?,?,?)',
+                                      (bid, _json.dumps(bspec), status, now + i, long_blocker))
+                if i == 497:
+                    self.queue.db.execute('INSERT INTO task_requesters VALUES (?,?)',
+                                          (tid, _json.dumps(self.req_a, sort_keys=True, separators=(',', ':'))))
+            self.queue.db.execute(
+                'INSERT OR REPLACE INTO release_slot VALUES (1,?,?,?,?,?,?,?,?,?,?,?)',
+                ('slot-1', 2, _json.dumps(self.req_a, sort_keys=True, separators=(',', ':')),
+                 long_title, 'batch-0497', None, 'awaiting_install', now, now, now + 600, None),
+            )
+        out = module.compact_status_output(self.queue, now=now + 600, requester=self.req_a,
+                                           directives={'_observer_active': True, '_restart_pending': False},
+                                           install_lease=module.lease_view(self.queue, now + 600))
+        serialized = _json.dumps(out, indent=2, ensure_ascii=False, default=str).encode('utf-8')
+        self.assertLessEqual(len(serialized), 6000)
+        self.assertEqual(out['compactVersion'], 1)
+        self.assertEqual(out['view'], 'compact')
+        self.assertIn('--full', out['full_command'])
+        self.assertTrue(out['status_file'].endswith('status.json'))
+        # Pinned task and batch of the calling requester + slot batch must be preserved.
+        self.assertIn('batch-0497', [b['id'] for b in out['active_batches']])
+        self.assertIn('task-0497', [t['id'] for t in out['active_tasks']])
+        # status.json stays full schemaVersion: 1.
+        status_file = _json.loads((Path(self.temp.name) / 'status.json').read_text())
+        self.assertEqual(status_file['schemaVersion'], 1)
+        self.assertEqual(len(status_file['tasks']), 500)
+        # Detail views work for single batch/task.
+        b_detail = module.batch_detail_output(self.queue, 'batch-0497', now=now + 600)
+        self.assertEqual(b_detail['view'], 'batch')
+        self.assertEqual(b_detail['batch']['id'], 'batch-0497')
+        t_detail = module.task_detail_output(self.queue, 'task-0497', now=now + 600)
+        self.assertEqual(t_detail['view'], 'task')
+        self.assertEqual(t_detail['task']['id'], 'task-0497')
+
+    def test_submit_files_security_validation(self):
+        repo = Path(self.temp.name) / 'repo'
+        repo.mkdir()
+        subprocess.run(['git', '-C', str(repo), 'init', '-q'], check=True)
+        (repo / '.gitignore').write_text('ignored.log\n')
+        (repo / 'ignored.log').write_text('ignore me\n')
+        (repo / '.env').write_text('SECRET=1\n')
+        (repo / '.env.local').write_text('SECRET=2\n')
+        (repo / '.env.example').write_text('EXAMPLE=1\n')
+        (repo / 'ok.txt').write_text('ok\n')
+        outside = Path(self.temp.name) / 'outside.txt'
+        outside.write_text('nope\n')
+        os.symlink(outside, repo / 'escape_link')
+        os.symlink('ok.txt', repo / 'safe_link')
+
+        for bad in ('/etc/passwd', '../outside.txt', '*.py', 'src/*.swift', 'docs/note.md', '.build/x',
+                    'build/Switchboard.app', '.git/HEAD', '.env', '.env.local', 'sub/.env.production',
+                    'escape_link', 'safe_link', 'ignored.log', ''):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                module.validate_submit_file(repo, bad)
+        self.assertEqual(module.validate_submit_file(repo, '.env.example'), '.env.example')
+        self.assertEqual(module.validate_submit_file(repo, './ok.txt'), 'ok.txt')
+
+    def test_wait_worktree_validation_and_nonfatal_fetch(self):
+        repo = Path(self.temp.name) / 'repo'
+        other = Path(self.temp.name) / 'other'
+        wt = Path(self.temp.name) / 'wt'
+        for r in (repo, other):
+            r.mkdir()
+            subprocess.run(['git', '-C', str(r), 'init', '-q'], check=True)
+            subprocess.run(['git', '-C', str(r), 'config', 'user.name', 'T'], check=True)
+            subprocess.run(['git', '-C', str(r), 'config', 'user.email', 't@l'], check=True)
+            (r / 'f.txt').write_text('hi\n')
+            subprocess.run(['git', '-C', str(r), 'add', '.'], check=True)
+            subprocess.run(['git', '-C', str(r), 'commit', '-qm', 'init'], check=True)
+        subprocess.run(['git', '-C', str(repo), 'worktree', 'add', '-q', str(wt), '-b', 'wt-branch'], check=True)
+        self.assertEqual(module.validate_worktree(repo, wt), wt.resolve())
+        with self.assertRaises(ValueError):
+            module.validate_worktree(repo, other)
+        # Non-fatal fetch failure still returns state='acquired' with head and fetch_error.
+        with patch.object(module, 'emit') as emitted:
+            code = module.handle_wait(self.queue, repo, 'WT Task', False, self.req_a, None, 100.0, worktree=wt, fetch=True)
+        self.assertEqual(code, 0)
+        payload = emitted.call_args[0][0]
+        self.assertEqual(payload['state'], 'acquired')
+        self.assertIn('fetch_error', payload)
+        self.assertEqual(payload['worktree'], str(wt.resolve()))
+        self.assertEqual(len(payload['head']), 40)
+
+    def test_publish_message_validation(self):
+        with self.assertRaises(ValueError):
+            module.publish_batch(self.queue, Path(self.temp.name), Path(self.temp.name), 'b1', None, '0' * 40, 'main', message=None)
+        with self.assertRaises(ValueError):
+            module.publish_batch(self.queue, Path(self.temp.name), Path(self.temp.name), 'b1', Path('m.json'), '0' * 40, 'main', message='hi')
+
+
 if __name__ == '__main__':
     unittest.main()

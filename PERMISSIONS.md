@@ -318,6 +318,15 @@ Delivered in steps 2-4 (live status in the paragraph above):
   boundary it skips the count and says so, and the shared build lock still runs builds one at a
   time. Under the boundary `install` does not run the restart script: it records the attempt and
   tells the agent to call `request_app_restart` once. Builds and tests stay in channel 1.
+  Follow-up (2026-12-19, user decision `5.1`): `confirm-live BATCH_ID --check "..." [--verified-by ...] [--pid INT]`
+  may auto-assemble `live-evidence.json` (`evidence_source: "cli_auto_assembled"`, `install_lease_at`) in channel 1
+  using `libproc` (`proc_listallpids`/`proc_pidpath`/`proc_pidinfo`, which works under the boundary without `ps`)
+  and mediated `codesign --verify --deep --strict` (channel 2). It requires at least one non-empty `--check`,
+  an active matching `install_lease`, `restart_pending == false` in `host-directives.json`, exact bundle/executable
+  digest parity, and `process_started_at >= install_lease.installed_at` (blocking confirmation before restart).
+  `submit-files` runs index-free (`GIT_OPTIONAL_LOCKS=0`) inside channel 1 and rejects `.env*` secrets (except
+  templates), `docs/`, `.build/`, `build/`, symlinks, globs, gitignored files, and foreign worktrees. No new
+  grants, roles, or boundary exceptions are added.
 - `request_app_restart` (`ChatDirectoryRuntime/server.py`): posts the app's own restart notification
   once per chat server, no arguments, no retry, also after an error; the continuation goes to the
   requesting chat by its Switchboard chat ID (both providers, when the chat directory server is

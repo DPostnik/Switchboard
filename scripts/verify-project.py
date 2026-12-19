@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Explicit persistent verification queue. Publication is a separate gated command."""
 import argparse
+import copy
 import ctypes
 from datetime import datetime
 import fcntl
@@ -21,6 +22,11 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 KINDS = {'build', 'native-tests', 'web-build', 'web-tests', 'verification-tests'}
+COMPACT_STATUS_MAX_BYTES = 6000
+WAIT_FETCH_TIMEOUT_SECONDS = 15
+ALLOWED_ENV_TEMPLATES = frozenset(('.env.example', '.env.sample', '.env.template'))
+FORBIDDEN_SUBMIT_TOP_DIRS = frozenset(('docs', '.build', 'build', '.git'))
+GLOB_CHARS = frozenset(('*?[]'))
 
 
 LEASE_GUARD = '''
@@ -121,6 +127,536 @@ def emit(value):
     print(json.dumps(value, indent=2, ensure_ascii=False, default=str))
 
 
+def serialized_utf8_len(value):
+    return len(json.dumps(value, indent=2, ensure_ascii=False, default=str).encode('utf-8'))
+
+
+def _git_env():
+    env = dict(os.environ)
+    env['GIT_OPTIONAL_LOCKS'] = '0'
+    return env
+
+
+def _origin_main_sha(repo):
+    if repo is None:
+        return None
+    try:
+        result = subprocess.run(
+            ['git', '-C', str(repo), 'rev-parse', '--verify', 'origin/main^{commit}'],
+            capture_output=True, text=True, env=_git_env(),
+        )
+        if result.returncode == 0:
+            return result.stdout.strip() or None
+    except OSError:
+        pass
+    return None
+
+
+def validate_worktree(repo, worktree_path):
+    """Verify worktree_path is a checkout belonging to the same git common dir as repo."""
+    wt = Path(worktree_path)
+    if not wt.is_dir():
+        raise ValueError(f'worktree does not exist: {worktree_path}')
+    env = _git_env()
+    repo_res = subprocess.run(['git', '-C', str(repo), 'rev-parse', '--git-common-dir'], capture_output=True, text=True, env=env)
+    if repo_res.returncode != 0:
+        raise ValueError(f'not a git repository: {repo}')
+    wt_res = subprocess.run(['git', '-C', str(wt), 'rev-parse', '--git-common-dir'], capture_output=True, text=True, env=env)
+    if wt_res.returncode != 0:
+        raise ValueError(f'worktree is not a git checkout: {worktree_path}')
+    repo_common = os.path.realpath(os.path.join(str(repo), repo_res.stdout.strip()))
+    wt_common = os.path.realpath(os.path.join(str(wt), wt_res.stdout.strip()))
+    if repo_common != wt_common:
+        raise ValueError(f'worktree {worktree_path} does not belong to repository {repo}')
+    return wt.resolve()
+
+
+def _truncate_str(value, limit):
+    if not isinstance(value, str) or len(value) <= limit:
+        return value, False
+    if limit <= 1:
+        return value[:limit], True
+    return value[:limit - 1] + '…', True
+
+
+def compact_status_output(queue, now, requester=None, directives=None, install_lease=None, max_bytes=COMPACT_STATUS_MAX_BYTES):
+    """Build a bounded compact status view (<= max_bytes UTF-8) without altering status.json."""
+    from verification_queue import TERMINAL, requester_key
+    proj = queue.projection(now=now)
+    caller_key = requester_key(requester)
+    slot = copy.deepcopy(proj['release_slot'])
+    slot_batch_id = slot['batch_id'] if slot else None
+
+    pinned_task_ids = set()
+    for t in proj['tasks']:
+        t_req = queue.task_requester(t['id']) if caller_key is not None else None
+        if (caller_key is not None and requester_key(t_req) == caller_key) or (slot_batch_id is not None and t['batch_id'] == slot_batch_id):
+            pinned_task_ids.add(t['id'])
+    pinned_batch_ids = set()
+    if slot_batch_id is not None:
+        pinned_batch_ids.add(slot_batch_id)
+    for t in proj['tasks']:
+        if t['id'] in pinned_task_ids and t['batch_id']:
+            pinned_batch_ids.add(t['batch_id'])
+
+    active_tasks_all = [t for t in proj['tasks'] if t['status'] not in TERMINAL]
+    terminal_tasks_all = [t for t in proj['tasks'] if t['status'] in TERMINAL]
+    active_tasks_all.sort(key=lambda t: (t['id'] not in pinned_task_ids, -(t.get('updated_at') or t.get('created_at') or 0)))
+    terminal_tasks_all.sort(key=lambda t: (t['id'] not in pinned_task_ids, -(t.get('updated_at') or t.get('created_at') or 0)))
+
+    active_batches_all = [b for b in proj['batches'] if b['status'] not in TERMINAL]
+    terminal_batches_all = [b for b in proj['batches'] if b['status'] in TERMINAL]
+    active_batches_all.sort(key=lambda b: (b['id'] not in pinned_batch_ids, -(b.get('created_at') or 0)))
+    terminal_batches_all.sort(key=lambda b: (b['id'] not in pinned_batch_ids, -(b.get('finished_at') or b.get('created_at') or 0)))
+
+    recent_limit = 5
+    recent_tasks = copy.deepcopy(terminal_tasks_all[:recent_limit])
+    recent_batches = copy.deepcopy(terminal_batches_all[:recent_limit])
+    active_tasks = copy.deepcopy(active_tasks_all)
+    active_batches = copy.deepcopy(active_batches_all)
+    waitlist = copy.deepcopy(proj['waitlist'])
+    truncated = {}
+    if len(terminal_tasks_all) > recent_limit:
+        truncated['recent_tasks'] = len(terminal_tasks_all) - recent_limit
+    if len(terminal_batches_all) > recent_limit:
+        truncated['recent_batches'] = len(terminal_batches_all) - recent_limit
+
+    payload = {
+        'compactVersion': 1,
+        'view': 'compact',
+        'full_command': 'python3 scripts/verify-project.py status --full',
+        'status_file': str(queue.root / 'status.json'),
+        'slot_generation': proj['slot_generation'],
+        'release_slot': slot,
+        'waitlist': waitlist,
+        'install_lease': copy.deepcopy(install_lease),
+        'observer_active': bool(directives and directives.get('_observer_active')),
+        'restart_pending': bool(directives and directives.get('_restart_pending')),
+        'active_batches': active_batches,
+        'active_tasks': active_tasks,
+        'recent_batches': recent_batches,
+        'recent_tasks': recent_tasks,
+        'counts': {
+            'tasks_total': len(proj['tasks']),
+            'tasks_active': len(active_tasks_all),
+            'batches_total': len(proj['batches']),
+            'batches_active': len(active_batches_all),
+        },
+        'truncated_counts': truncated,
+    }
+
+    def bump(key, n=1):
+        truncated[key] = truncated.get(key, 0) + n
+
+    def drop_from(items, key, is_pinned, allow_pinned=False, keep_min=0):
+        while len(items) > keep_min and serialized_utf8_len(payload) > max_bytes:
+            idx = None
+            for i in range(len(items) - 1, -1, -1):
+                if not is_pinned(items[i]):
+                    idx = i
+                    break
+            if idx is None:
+                if not allow_pinned:
+                    break
+                idx = len(items) - 1
+            items.pop(idx)
+            bump(key)
+
+    def is_pinned_batch(b):
+        return b['id'] in pinned_batch_ids
+
+    def is_pinned_task(t):
+        return t['id'] in pinned_task_ids
+
+    def is_pinned_waiter(w):
+        return caller_key is not None and requester_key(w.get('requester')) == caller_key
+
+    if serialized_utf8_len(payload) > max_bytes:
+        drop_from(payload['recent_batches'], 'recent_batches', is_pinned_batch, allow_pinned=False)
+        drop_from(payload['recent_batches'], 'recent_batches', is_pinned_batch, allow_pinned=True)
+    if serialized_utf8_len(payload) > max_bytes:
+        drop_from(payload['recent_tasks'], 'recent_tasks', is_pinned_task, allow_pinned=False)
+        drop_from(payload['recent_tasks'], 'recent_tasks', is_pinned_task, allow_pinned=True)
+    if serialized_utf8_len(payload) > max_bytes:
+        drop_from(payload['active_batches'], 'active_batches', is_pinned_batch, allow_pinned=False)
+    if serialized_utf8_len(payload) > max_bytes:
+        drop_from(payload['active_tasks'], 'active_tasks', is_pinned_task, allow_pinned=False)
+    if serialized_utf8_len(payload) > max_bytes:
+        drop_from(payload['waitlist'], 'waitlist', is_pinned_waiter, allow_pinned=False)
+
+    # Trim long text fields (blocker/title) before dropping pinned items.
+    for limit in (160, 80, 40):
+        if serialized_utf8_len(payload) <= max_bytes:
+            break
+        trimmed = 0
+        for section in ('active_batches', 'active_tasks', 'recent_batches', 'recent_tasks', 'waitlist'):
+            for item in payload[section]:
+                for field in ('blocker', 'title'):
+                    if field in item and isinstance(item[field], str):
+                        new_val, changed = _truncate_str(item[field], limit)
+                        if changed:
+                            item[field] = new_val
+                            trimmed += 1
+        if isinstance(payload['release_slot'], dict) and isinstance(payload['release_slot'].get('holder_title'), str):
+            new_val, changed = _truncate_str(payload['release_slot']['holder_title'], limit)
+            if changed:
+                payload['release_slot']['holder_title'] = new_val
+                trimmed += 1
+        if isinstance(payload['install_lease'], dict) and isinstance(payload['install_lease'].get('tasks'), list):
+            for t in payload['install_lease']['tasks']:
+                if isinstance(t.get('title'), str):
+                    new_val, changed = _truncate_str(t['title'], limit)
+                    if changed:
+                        t['title'] = new_val
+                        trimmed += 1
+        if trimmed:
+            bump('fields_trimmed', trimmed)
+
+    # Last resort if pinned items alone exceed max_bytes: trim pinned lists from the tail while preserving slot batch.
+    if serialized_utf8_len(payload) > max_bytes:
+        drop_from(payload['active_tasks'], 'active_tasks', lambda t: False, allow_pinned=True, keep_min=1 if payload['active_tasks'] else 0)
+    if serialized_utf8_len(payload) > max_bytes:
+        drop_from(payload['active_batches'], 'active_batches', lambda b: b['id'] == slot_batch_id, allow_pinned=True, keep_min=1 if payload['active_batches'] else 0)
+    if serialized_utf8_len(payload) > max_bytes:
+        drop_from(payload['waitlist'], 'waitlist', lambda w: False, allow_pinned=True, keep_min=0)
+    if serialized_utf8_len(payload) > max_bytes:
+        for b in payload['active_batches']:
+            if isinstance(b.get('checks'), list):
+                b['checks'] = [c.get('kind', c) if isinstance(c, dict) else c for c in b['checks']]
+        drop_from(payload['active_tasks'], 'active_tasks', lambda t: False, allow_pinned=True, keep_min=0)
+        drop_from(payload['active_batches'], 'active_batches', lambda b: False, allow_pinned=True, keep_min=0)
+
+    return payload
+
+
+def batch_detail_output(queue, batch_id, now, install_lease=None):
+    batch = queue.batch(batch_id)
+    if batch is None:
+        raise KeyError(f'unknown batch: {batch_id}')
+    tasks = [queue.status(tid) for tid in batch['spec'].get('task_ids', [])]
+    return {
+        'compactVersion': 1,
+        'view': 'batch',
+        'batch': batch,
+        'tasks': [t for t in tasks if t is not None],
+        'release_slot': queue.release_slot(now),
+        'install_lease': install_lease,
+    }
+
+
+def task_detail_output(queue, task_id, now, install_lease=None):
+    task = queue.status(task_id)
+    if task is None:
+        raise KeyError(f'unknown task: {task_id}')
+    batch = queue.batch(task['batch_id']) if task.get('batch_id') else None
+    return {
+        'compactVersion': 1,
+        'view': 'task',
+        'task': task,
+        'batch': batch,
+        'release_slot': queue.release_slot(now),
+        'install_lease': install_lease,
+    }
+
+
+def _compact_batch_result(queue, batch_id, now, **extra):
+    batch = queue.batch(batch_id)
+    task_ids = batch['spec'].get('task_ids', []) if batch else []
+    tasks = []
+    for tid in task_ids:
+        t = queue.status(tid)
+        if t is not None:
+            tasks.append({'id': tid, 'status': t['status'], 'detail': t['detail']})
+    result = {
+        'compactVersion': 1,
+        'batch_id': batch_id,
+        'status': batch['status'] if batch else None,
+        'tasks': tasks,
+        'release_slot': queue.release_slot(now),
+        'install_lease': lease_view(queue, now),
+    }
+    result.update(extra)
+    return result
+
+
+def submit_task_object(queue, repo, state_dir, task, requester=None):
+    """Validate checks/restrictions, materialize snapshot, fingerprint toolchain and submit task."""
+    for check in task.get('checks', []):
+        command_for(check, task.get('scope_reason'))
+    if not task.get('checks'):
+        raise ValueError('task requires checks')
+    patch = Path(task['patch'])
+    task['patch'] = str(patch.resolve(strict=True))
+    task['patch_digest'] = digest(patch)
+    restrictions = task.get('restrictions', {})
+    if set(restrictions) - {'allow_tests', 'allow_publish'} or any(type(v) is not bool for v in restrictions.values()):
+        raise ValueError('unsupported restriction policy')
+    if restrictions.get('allow_tests') is False and any(c['kind'].endswith('tests') for c in task['checks']):
+        raise ValueError('tests prohibited by task restrictions')
+    from verification_snapshot import create_snapshot
+    task['base'] = subprocess.check_output(
+        ['git', '-C', str(repo), 'rev-parse', '--verify', task['base'] + '^{commit}'],
+        text=True, env=_git_env(),
+    ).strip()
+    ancestors = dependency_tasks(queue, task.get('dependencies', []))
+    if any(t['base'] != task['base'] for t in ancestors):
+        raise ValueError('dependencies must share the task base commit')
+    snapshot_key = hashlib.sha256(
+        json.dumps([task['base'], task['id'], task['patch_digest'], [t['snapshot_id'] for t in ancestors]]).encode()
+    ).hexdigest()
+    destination = state_dir.resolve() / 'snapshots' / snapshot_key
+    if destination.exists():
+        from verification_snapshot import verify_snapshot
+        manifest = verify_snapshot(repo, destination / 'manifest.json')
+    else:
+        from verification_queue import canonical_snapshot_tasks
+        snapshot_tasks, aliases = canonical_snapshot_tasks(ancestors + [task])
+        manifest = create_snapshot(repo, task['base'], snapshot_tasks, destination)
+    task['snapshot_id'] = manifest['digest']
+    task['base'] = manifest['base']
+    task['patch'] = str(destination.resolve() / manifest['tasks'][-1]['patch'])
+    task['toolchain'] = fingerprint(repo)
+    if any(c['kind'] == 'native-tests' for c in task['checks']) and not any(c['kind'] == 'build' for c in task['checks']):
+        task['checks'].insert(0, {'kind': 'build', 'filters': []})
+    return queue.submit(task, requester=requester)
+
+
+def validate_submit_file(src_root, raw_path):
+    """Validate a repo-relative path for submit-files. Rejects secrets, ignored files, globs, and escapes."""
+    if not isinstance(raw_path, str) or not raw_path or '\x00' in raw_path:
+        raise ValueError(f'invalid file path: {raw_path!r}')
+    if any(ch in raw_path for ch in GLOB_CHARS):
+        raise ValueError(f'glob patterns are not allowed in --files: {raw_path}')
+    if raw_path.startswith('~') or Path(raw_path).is_absolute():
+        raise ValueError(f'file path must be relative to the repository: {raw_path}')
+    p = Path(raw_path)
+    if '..' in p.parts or not p.parts:
+        raise ValueError(f'path traversal is not allowed in --files: {raw_path}')
+    rel = p.as_posix()
+    while rel.startswith('./'):
+        rel = rel[2:]
+    if not rel or rel == '.':
+        raise ValueError(f'invalid file path: {raw_path!r}')
+    parts = Path(rel).parts
+    if parts[0] in FORBIDDEN_SUBMIT_TOP_DIRS:
+        raise ValueError(f'forbidden path in --files: {rel}')
+    for part in parts:
+        if part == '.env' or (part.startswith('.env.') and part not in ALLOWED_ENV_TEMPLATES):
+            raise ValueError(f'secret env file cannot be submitted: {rel}')
+    src_resolved = src_root.resolve()
+    full = src_root / rel
+    cur = src_root
+    for part in parts[:-1]:
+        cur = cur / part
+        if cur.exists() or cur.is_symlink():
+            if not cur.resolve().is_relative_to(src_resolved):
+                raise ValueError(f'symlink escape in parent path: {rel}')
+    if full.is_symlink():
+        raise ValueError(f'symlinks cannot be submitted: {rel}')
+    elif full.exists():
+        if full.is_dir():
+            raise ValueError(f'directories cannot be submitted directly (list files explicitly): {rel}')
+        if not full.resolve().is_relative_to(src_resolved):
+            raise ValueError(f'path escapes repository: {rel}')
+    ignored = subprocess.run(
+        ['git', '-C', str(src_root), 'check-ignore', '-q', '--', rel],
+        capture_output=True, env=_git_env(),
+    )
+    if ignored.returncode == 0:
+        raise ValueError(f'gitignored file cannot be submitted: {rel}')
+    return rel
+
+
+def generate_files_patch(src_root, base_sha, rel_files):
+    """Build an explicit git patch for rel_files relative to base_sha without mutating .git/index."""
+    env = _git_env()
+    deduped = list(dict.fromkeys(rel_files))
+    in_base = subprocess.run(
+        ['git', '-C', str(src_root), 'ls-tree', '-r', '--name-only', '-z', base_sha, '--', *deduped],
+        capture_output=True, env=env, check=True,
+    ).stdout
+    base_set = {p for p in in_base.decode('utf-8', errors='surrogateescape').split('\x00') if p}
+    in_index = subprocess.run(
+        ['git', '-C', str(src_root), 'ls-files', '-z', '--', *deduped],
+        capture_output=True, env=env, check=True,
+    ).stdout
+    index_set = {p for p in in_index.decode('utf-8', errors='surrogateescape').split('\x00') if p}
+    tracked_set = base_set | index_set
+    tracked = [f for f in deduped if f in tracked_set]
+    untracked = [f for f in deduped if f not in tracked_set]
+
+    chunks = []
+    if tracked:
+        diff_res = subprocess.run(
+            ['git', '-C', str(src_root), 'diff', '--binary', '--no-ext-diff', '--full-index', base_sha, '--', *tracked],
+            capture_output=True, env=env, check=True,
+        )
+        if diff_res.stdout:
+            chunks.append(diff_res.stdout)
+    for rel in untracked:
+        full = src_root / rel
+        if not full.exists() and not full.is_symlink():
+            raise ValueError(f'file not found in base or working tree: {rel}')
+        diff_res = subprocess.run(
+            ['git', '-C', str(src_root), 'diff', '--no-index', '--binary', '--no-ext-diff', '--full-index', '--', '/dev/null', rel],
+            capture_output=True, env=env,
+        )
+        if diff_res.returncode not in (0, 1):
+            raise RuntimeError(diff_res.stderr.decode('utf-8', errors='replace').strip() or f'git diff --no-index failed for {rel}')
+        if diff_res.stdout:
+            chunks.append(diff_res.stdout)
+    combined = b''.join(chunks)
+    if not combined:
+        raise ValueError('no changes found in specified files relative to base')
+    return combined
+
+
+def list_omitted_dirty_files(src_root, included_files):
+    """List dirty tracked/untracked files in src_root that were not included in --files."""
+    included = set(included_files)
+    res = subprocess.run(
+        ['git', '-C', str(src_root), 'status', '--porcelain=v1', '-z', '-uall'],
+        capture_output=True, env=_git_env(), check=True,
+    )
+    tokens = res.stdout.decode('utf-8', errors='surrogateescape').split('\x00')
+    omitted = set()
+    i = 0
+    while i < len(tokens):
+        entry = tokens[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        code = entry[:2]
+        path = entry[3:]
+        if path and path not in included:
+            omitted.add(path)
+        if 'R' in code or 'C' in code:
+            if i < len(tokens):
+                old_path = tokens[i]
+                i += 1
+                if old_path and old_path not in included:
+                    omitted.add(old_path)
+    return sorted(omitted)
+
+
+def handle_submit_files(queue, repo, state_dir, args, requester, directives, now):
+    from verification_queue import TERMINAL, requester_key
+    src_root = validate_worktree(repo, args.worktree) if args.worktree else repo.resolve()
+    rel_files = [validate_submit_file(src_root, raw) for raw in args.files]
+    base_sha = subprocess.check_output(
+        ['git', '-C', str(src_root), 'rev-parse', '--verify', args.base + '^{commit}'],
+        text=True, env=_git_env(),
+    ).strip()
+    patch_bytes = generate_files_patch(src_root, base_sha, rel_files)
+    patch_digest = hashlib.sha256(patch_bytes).hexdigest()
+    omitted_dirty = list_omitted_dirty_files(src_root, rel_files)
+
+    checks = []
+    if args.build:
+        checks.append({'kind': 'build', 'filters': []})
+    if args.native_tests:
+        checks.append({'kind': 'native-tests', 'filters': list(args.native_tests)})
+    elif args.full_native_tests:
+        checks.append({'kind': 'native-tests', 'filters': []})
+    if args.web_build:
+        checks.append({'kind': 'web-build', 'filters': []})
+    if args.web_tests:
+        checks.append({'kind': 'web-tests', 'filters': list(args.web_tests)})
+    if args.verification_tests:
+        checks.append({'kind': 'verification-tests', 'filters': []})
+    if not checks:
+        raise ValueError('submit-files requires at least one check flag (--build, --native-tests, --web-build, --web-tests, --verification-tests)')
+
+    needs_live = bool(args.needs_live and not args.no_live)
+    caller_key = requester_key(requester)
+    previous_attempt = None
+    deduplicated = False
+
+    if args.id:
+        task_id = args.id
+        existing = queue.status(task_id)
+        if existing is not None:
+            existing_key = requester_key(queue.task_requester(task_id))
+            if existing_key != caller_key:
+                raise ValueError(f'task ID {task_id} already belongs to another requester')
+            if existing['status'] in TERMINAL:
+                raise ValueError(f'task ID {task_id} is already terminal ({existing["status"]}); omit --id or choose a new ID')
+    else:
+        slug = re.sub(r'[^a-z0-9]+', '-', args.title.lower()).strip('-')[:32] or 'task'
+        base_id = f'{slug}-{base_sha[:8]}-{patch_digest[:10]}'
+        existing = queue.status(base_id)
+        if existing is not None and requester_key(queue.task_requester(base_id)) != caller_key:
+            owner_hash = hashlib.sha256((caller_key or 'manual').encode()).hexdigest()[:4]
+            base_id = f'{base_id}-o{owner_hash}'
+        attempt = 1
+        while True:
+            candidate = base_id if attempt == 1 else f'{base_id}-r{attempt}'
+            existing = queue.status(candidate)
+            if existing is None:
+                task_id = candidate
+                break
+            existing_key = requester_key(queue.task_requester(candidate))
+            if existing_key != caller_key:
+                attempt += 1
+                continue
+            if existing['status'] not in TERMINAL:
+                task_id = candidate
+                deduplicated = True
+                break
+            previous_attempt = {
+                'id': existing['id'],
+                'status': existing['status'],
+                'batch_id': existing['batch_id'],
+            }
+            attempt += 1
+
+    with tempfile.TemporaryDirectory(prefix='submit-files-') as tmp_dir:
+        patch_path = Path(tmp_dir) / 'task.patch'
+        patch_path.write_bytes(patch_bytes)
+        task = {
+            'id': task_id,
+            'title': args.title,
+            'base': base_sha,
+            'patch': str(patch_path),
+            'checks': checks,
+            'needs_live': needs_live,
+            'restrictions': {},
+            'dependencies': list(args.dep or []),
+        }
+        if args.scope_reason is not None:
+            task['scope_reason'] = args.scope_reason
+        if deduplicated:
+            # Verify existing non-terminal task matches or bump if checks/restrictions differ.
+            try:
+                submitted = submit_task_object(queue, repo, state_dir, task, requester=requester)
+            except ValueError as err:
+                if 'different immutable input' not in str(err) or args.id:
+                    raise
+                deduplicated = False
+                attempt = 2
+                while True:
+                    candidate = f'{base_id}-r{attempt}'
+                    if queue.status(candidate) is None:
+                        task['id'] = candidate
+                        break
+                    attempt += 1
+                submitted = submit_task_object(queue, repo, state_dir, task, requester=requester)
+        else:
+            submitted = submit_task_object(queue, repo, state_dir, task, requester=requester)
+
+    response = dict(submitted, omitted_dirty_files=omitted_dirty)
+    if previous_attempt is not None:
+        response['previous_attempt'] = previous_attempt
+    if deduplicated:
+        response['deduplicated'] = True
+    if not args.run:
+        emit(response)
+        return 0
+    code, run_payload = handle_run(queue, repo, state_dir, False, requester, directives, time.time(), emit_output=False)
+    emit({'task': response, 'run': run_payload, 'omitted_dirty_files': omitted_dirty})
+    return code
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--state-dir', type=Path, default=ROOT / '.build/verification')
@@ -128,11 +664,33 @@ def main():
     subs = parser.add_subparsers(dest='action', required=True)
     submit = subs.add_parser('submit')
     submit.add_argument('manifest', type=Path, help='JSON task with id, base, checks and explicit patch path')
-    subs.add_parser('status')
+    sf = subs.add_parser('submit-files', help='generate an index-free patch from explicit files and submit a task')
+    sf.add_argument('--title', required=True)
+    sf.add_argument('--files', nargs='+', required=True)
+    sf.add_argument('--base', default='HEAD')
+    sf.add_argument('--worktree', type=Path, default=None)
+    sf.add_argument('--id', default=None)
+    sf.add_argument('--build', action='store_true')
+    sf.add_argument('--native-tests', action='append', default=[])
+    sf.add_argument('--full-native-tests', action='store_true')
+    sf.add_argument('--web-build', action='store_true')
+    sf.add_argument('--web-tests', action='append', default=[])
+    sf.add_argument('--verification-tests', action='store_true')
+    sf.add_argument('--scope-reason', default=None)
+    sf.add_argument('--needs-live', action='store_true')
+    sf.add_argument('--no-live', action='store_true')
+    sf.add_argument('--dep', action='append', default=[])
+    sf.add_argument('--run', action='store_true')
+    status_cmd = subs.add_parser('status')
+    status_cmd.add_argument('--full', action='store_true', help='print the full projection without compact trimming')
+    status_cmd.add_argument('--batch', dest='batch_id', default=None, help='inspect one batch by ID')
+    status_cmd.add_argument('--task', dest='task_id', default=None, help='inspect one task by ID')
     subs.add_parser('plan')
     wait_cmd = subs.add_parser('wait', help='acquire the release slot or enqueue in the FIFO waitlist')
     wait_cmd.add_argument('--title', default='Verification task')
     wait_cmd.add_argument('--non-live', action='store_true', help='wait only for a pending app restart, without acquiring the release slot')
+    wait_cmd.add_argument('--worktree', type=Path, default=None, help='worktree path whose HEAD is checked against origin/main')
+    wait_cmd.add_argument('--fetch', action='store_true', help='fetch origin main (15s timeout, non-fatal) after acquiring the slot')
     rel_cmd = subs.add_parser('release-slot', help='release the active release slot')
     rel_cmd.add_argument('--force', action='store_true', help='force release another holder and block its awaiting_live tasks')
     rel_cmd.add_argument('--reason', default='Released via CLI')
@@ -142,7 +700,10 @@ def main():
     run.add_argument('--drain', action='store_true')
     live = subs.add_parser('confirm-live')
     live.add_argument('batch_id')
-    live.add_argument('evidence', type=Path)
+    live.add_argument('evidence', nargs='?', type=Path, default=None)
+    live.add_argument('--check', dest='checks', action='append', default=[], help='observed live verification check (repeatable)')
+    live.add_argument('--verified-by', default=None, help='verifier identifier (defaults to current chat requester)')
+    live.add_argument('--pid', type=int, default=None, help='explicit Switchboard PID override')
     failed_live = subs.add_parser('fail-live', help='record an observed live failure and release the install hold')
     failed_live.add_argument('batch_id')
     failed_live.add_argument('--reason', required=True)
@@ -154,7 +715,8 @@ def main():
                          help='install even while another batch holds the installed bundle; only with the user')
     publish = subs.add_parser('publish')
     publish.add_argument('batch_id')
-    publish.add_argument('messages', type=Path, help='JSON map of task IDs to commit messages')
+    publish.add_argument('messages', nargs='?', type=Path, default=None, help='JSON map of task IDs to commit messages')
+    publish.add_argument('--message', default=None, help='single-task commit message (alternative to messages.json)')
     publish.add_argument('--expected-remote-base', required=True)
     publish.add_argument('--branch', default='main')
     reconcile = subs.add_parser('reconcile')
@@ -169,56 +731,38 @@ def main():
     try:
         if args.action == 'submit':
             task = json.loads(args.manifest.read_text())
-            for check in task.get('checks', []):
-                command_for(check, task.get('scope_reason'))
-            if not task.get('checks'):
-                raise ValueError('task requires checks')
             patch = Path(task['patch'])
             if not patch.is_absolute():
                 patch = args.manifest.resolve().parent / patch
-            task['patch'] = str(patch.resolve(strict=True))
-            task['patch_digest'] = digest(patch)
-            restrictions = task.get('restrictions', {})
-            if set(restrictions) - {'allow_tests', 'allow_publish'} or any(type(v) is not bool for v in restrictions.values()):
-                raise ValueError('unsupported restriction policy')
-            if restrictions.get('allow_tests') is False and any(c['kind'].endswith('tests') for c in task['checks']):
-                raise ValueError('tests prohibited by task restrictions')
-            from verification_snapshot import create_snapshot
-            task['base'] = subprocess.check_output(['git', '-C', str(args.repo), 'rev-parse', '--verify', task['base'] + '^{commit}'], text=True).strip()
-            ancestors = dependency_tasks(queue, task.get('dependencies', []))
-            if any(t['base'] != task['base'] for t in ancestors):
-                raise ValueError('dependencies must share the task base commit')
-            snapshot_key = hashlib.sha256(json.dumps([task['base'], task['id'], task['patch_digest'], [t['snapshot_id'] for t in ancestors]]).encode()).hexdigest()
-            destination = args.state_dir.resolve() / 'snapshots' / snapshot_key
-            if destination.exists():
-                from verification_snapshot import verify_snapshot
-                manifest = verify_snapshot(args.repo, destination / 'manifest.json')
-            else:
-                from verification_queue import canonical_snapshot_tasks
-                snapshot_tasks, aliases = canonical_snapshot_tasks(ancestors + [task])
-                manifest = create_snapshot(args.repo, task['base'], snapshot_tasks, destination)
-            task['snapshot_id'] = manifest['digest']
-            task['base'] = manifest['base']
-            task['patch'] = str(destination.resolve() / manifest['tasks'][-1]['patch'])
-            task['toolchain'] = fingerprint(args.repo)
-            if any(c['kind'] == 'native-tests' for c in task['checks']) and not any(c['kind'] == 'build' for c in task['checks']):
-                task['checks'].insert(0, {'kind': 'build', 'filters': []})
-            emit(queue.submit(task, requester=requester))
+            task['patch'] = str(patch)
+            emit(submit_task_object(queue, args.repo, args.state_dir, task, requester=requester))
+        elif args.action == 'submit-files':
+            code = handle_submit_files(queue, args.repo, args.state_dir, args, requester, directives, now)
+            if code:
+                sys.exit(code)
         elif args.action == 'status':
             if directives:
                 queue.reconcile_directives(directives, now=now)
-            emit(dict(
-                queue.projection(now=now),
-                install_lease=lease_view(queue, now),
-                observer_active=bool(directives and directives.get('_observer_active')),
-                restart_pending=bool(directives and directives.get('_restart_pending')),
-            ))
+            lease = lease_view(queue, now)
+            if args.batch_id is not None:
+                emit(batch_detail_output(queue, args.batch_id, now=now, install_lease=lease))
+            elif args.task_id is not None:
+                emit(task_detail_output(queue, args.task_id, now=now, install_lease=lease))
+            elif args.full:
+                emit(dict(
+                    queue.projection(now=now),
+                    install_lease=lease,
+                    observer_active=bool(directives and directives.get('_observer_active')),
+                    restart_pending=bool(directives and directives.get('_restart_pending')),
+                ))
+            else:
+                emit(compact_status_output(queue, now=now, requester=requester, directives=directives, install_lease=lease))
         elif args.action == 'plan':
             if directives:
                 queue.reconcile_directives(directives, now=now)
             emit(queue.plan_batch(caller_requester=requester))
         elif args.action == 'wait':
-            code = handle_wait(queue, args.repo, args.title, args.non_live, requester, directives, now)
+            code = handle_wait(queue, args.repo, args.title, args.non_live, requester, directives, now, worktree=args.worktree, fetch=args.fetch)
             if code:
                 sys.exit(code)
         elif args.action == 'release-slot':
@@ -241,7 +785,7 @@ def main():
         elif args.action == 'install':
             emit(install_batch(queue, args.repo, args.state_dir, args.batch_id, take_over=args.take_over, requester=requester, directives=directives))
         elif args.action == 'publish':
-            emit(publish_batch(queue, args.repo, args.state_dir, args.batch_id, args.messages, args.expected_remote_base, args.branch, requester=requester, directives=directives))
+            emit(publish_batch(queue, args.repo, args.state_dir, args.batch_id, args.messages, args.expected_remote_base, args.branch, requester=requester, directives=directives, message=args.message))
         elif args.action == 'reconcile':
             from verification_snapshot import reconcile_publication
             with queue.executor():
@@ -259,7 +803,8 @@ def main():
         elif args.action == 'fail-live':
             emit(fail_live(queue, args.batch_id, args.reason, requester=requester, directives=directives))
         elif args.action == 'confirm-live':
-            emit(confirm_live(queue, args.state_dir, args.batch_id, args.evidence, requester=requester, directives=directives))
+            emit(confirm_live(queue, args.state_dir, args.batch_id, args.evidence, requester=requester, directives=directives,
+                              repo=args.repo, checks=args.checks, verified_by=args.verified_by, pid=args.pid))
         else:
             code = handle_run(queue, args.repo, args.state_dir, args.drain, requester, directives, now)
             if code:
@@ -268,9 +813,10 @@ def main():
         queue.close()
 
 
-def handle_wait(queue, repo, title, non_live, requester, directives, now):
+def handle_wait(queue, repo, title, non_live, requester, directives, now, worktree=None, fetch=False):
     observer_active = bool(directives and directives.get('_observer_active'))
     restart_pending = bool(directives and directives.get('_restart_pending'))
+    target_dir = validate_worktree(repo, worktree) if worktree is not None else repo
     # Recover any dead building batch before evaluating slot ownership.
     slot_before = queue.release_slot(now)
     if slot_before and slot_before['stage'] == 'building':
@@ -301,8 +847,36 @@ def handle_wait(queue, repo, title, non_live, requester, directives, now):
         return 2
     result = queue.acquire_slot(requester, title, now=now, directives=directives, allow_enqueue=observer_active)
     if result['state'] == 'acquired':
-        head = subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD'], text=True).strip()
+        if fetch:
+            try:
+                fetched = subprocess.run(
+                    ['git', 'fetch', 'origin', 'main'],
+                    cwd=str(repo),
+                    capture_output=True, text=True, timeout=WAIT_FETCH_TIMEOUT_SECONDS,
+                )
+                if fetched.returncode != 0:
+                    err = (fetched.stderr or fetched.stdout or f'git fetch returned {fetched.returncode}').strip()
+                    result['fetch_error'] = err
+                    print(f'wait: non-fatal fetch error: {err}', file=sys.stderr, flush=True)
+            except (subprocess.TimeoutExpired, OSError) as err:
+                result['fetch_error'] = str(err)
+                print(f'wait: non-fatal fetch error: {err}', file=sys.stderr, flush=True)
+        head = subprocess.check_output(['git', '-C', str(target_dir), 'rev-parse', 'HEAD'], text=True, env=_git_env()).strip()
+        origin_sha = _origin_main_sha(repo)
+        behind = None
+        if origin_sha:
+            rev_count = subprocess.run(
+                ['git', '-C', str(target_dir), 'rev-list', '--count', f'HEAD..{origin_sha}'],
+                capture_output=True, text=True, env=_git_env(),
+            )
+            if rev_count.returncode == 0 and rev_count.stdout.strip().isdigit():
+                behind = int(rev_count.stdout.strip())
         result['head'] = head
+        result['origin_main_sha'] = origin_sha
+        result['head_matches_origin_main'] = bool(origin_sha and head == origin_sha)
+        result['behind_origin_main'] = behind
+        if worktree is not None:
+            result['worktree'] = str(target_dir)
         emit(result)
         return 0
     if result['state'] == 'queued':
@@ -313,7 +887,11 @@ def handle_wait(queue, repo, title, non_live, requester, directives, now):
     return 2
 
 
-def handle_run(queue, repo, state_dir, drain, requester, directives, now):
+def handle_run(queue, repo, state_dir, drain, requester, directives, now, emit_output=True):
+    def out(value):
+        if emit_output:
+            emit(value)
+        return value
     observer_active = bool(directives and directives.get('_observer_active'))
     restart_pending = bool(directives and directives.get('_restart_pending'))
     if directives:
@@ -326,27 +904,28 @@ def handle_run(queue, repo, state_dir, drain, requester, directives, now):
         if observer_active and requester:
             title = next((t['spec'].get('title') or t['id'] for t in caller_tasks), 'Verification task')
             entry, pos = queue.enqueue_waitlist(requester, title, kind=kind, now=now)
-            emit({'state': 'queued_for_restart', 'kind': kind, 'position': pos, 'entry': entry})
+            payload = out({'state': 'queued_for_restart', 'kind': kind, 'position': pos, 'entry': entry})
             print('App restart is pending. Queued for wake-up after restart; end this turn without timers.', file=sys.stderr, flush=True)
-            return 2
-        emit({'state': 'deferred_restart_pending', 'reason': 'app restart is pending'})
-        return 2
+            return 2 if emit_output else (2, payload)
+        payload = out({'state': 'deferred_restart_pending', 'reason': 'app restart is pending'})
+        return 2 if emit_output else (2, payload)
     allow_live = True
     if has_live:
         title = next((t['spec'].get('title') or t['id'] for t in caller_tasks if t['spec'].get('needs_live')), 'Verification task')
         acq = queue.acquire_slot(requester, title, now=now, directives=directives, allow_enqueue=observer_active, stage='building')
         if acq['state'] == 'queued':
-            emit({'state': 'queued_for_slot', 'position': acq['position'], 'entry': acq['entry'], 'holder': acq['holder']})
+            payload = out({'state': 'queued_for_slot', 'position': acq['position'], 'entry': acq['entry'], 'holder': acq['holder']})
             print(f"Release slot is held by {acq['holder']['holder_title']} ({acq['holder']['stage']}). Queued at position {acq['position']}; end this turn without timers and wait for Switchboard to wake you.", file=sys.stderr, flush=True)
-            return 2
+            return 2 if emit_output else (2, payload)
         if acq['state'] == 'busy':
-            emit({'state': 'deferred_no_observer', 'reason': 'release slot is held and Switchboard queue observer is not active', 'holder': acq.get('holder')})
-            return 2
+            payload = out({'state': 'deferred_no_observer', 'reason': 'release slot is held and Switchboard queue observer is not active', 'holder': acq.get('holder')})
+            return 2 if emit_output else (2, payload)
     else:
         slot = queue.release_slot(now)
         if slot is not None and not queue._same_owner(slot, requester):
             allow_live = False
     runner = make_runner(repo, state_dir, queue)
+    last_result = None
     while True:
         result = queue.execute_next(runner, resolve_identity=runner.resolve_identity, caller_requester=requester, allow_live=allow_live)
         if result and result['spec'].get('needs_live'):
@@ -357,10 +936,10 @@ def handle_run(queue, repo, state_dir, drain, requester, directives, now):
                 queue.advance_slot_stage(result['id'], 'fixing', now=finished_now, requester=requester)
             elif result['status'] == 'planned':
                 queue.advance_slot_stage(result['id'], 'preparing', now=finished_now, requester=requester)
-        emit(result)
+        last_result = out(result)
         if not drain or result is None or result['status'] not in ('verified', 'awaiting_live'):
             break
-    return 0
+    return 0 if emit_output else (0, last_result)
 
 
 def dependency_tasks(queue, ids):
@@ -395,27 +974,105 @@ def fail_live(queue, batch_id, reason, requester=None, directives=None):
             if queue.status(task_id)['status'] == 'awaiting_live':
                 queue.transition(task_id, 'blocked', 'Live verification failed: ' + reason.strip())
         queue.complete_slot_for_batch(batch_id, now=now)
-        return queue.projection()
+        return _compact_batch_result(queue, batch_id, now, reason=reason.strip())
 
 
-def confirm_live(queue, state_dir, batch_id, evidence_path, requester=None, directives=None):
+def find_running_pids(executable_path):
+    """Find all running PIDs whose executable realpath matches executable_path via libproc."""
+    target = os.path.realpath(executable_path)
+    libproc = ctypes.CDLL('/usr/lib/libproc.dylib')
+    count = libproc.proc_listallpids(None, 0)
+    if count <= 0:
+        raise OSError('process list unavailable')
+    pids = (ctypes.c_int * (count + 256))()
+    count = libproc.proc_listallpids(pids, ctypes.sizeof(pids))
+    if count <= 0:
+        raise OSError('process list unavailable')
+    matched = []
+    for pid in pids[:count]:
+        if pid <= 0:
+            continue
+        buffer = ctypes.create_string_buffer(4096)
+        if libproc.proc_pidpath(pid, buffer, len(buffer)) > 0:
+            if os.path.realpath(buffer.value.decode()) == target:
+                matched.append(int(pid))
+    return sorted(set(matched))
+
+
+def _format_requester_verifier(requester):
+    if not isinstance(requester, dict) or not requester:
+        return None
+    for key in ('antigravityConversation', 'claudeSession', 'codexThread'):
+        val = requester.get(key)
+        if isinstance(val, str) and val.strip():
+            return f'{key}:{val.strip()}'
+    return None
+
+
+def confirm_live(queue, state_dir, batch_id, evidence_path=None, requester=None, directives=None,
+                 *, repo=None, checks=None, verified_by=None, pid=None):
     with queue.executor():
         now = time.time()
         queue.check_slot_ownership(batch_id, requester=requester, now=now, directives=directives)
-        result = _confirm_live(queue, state_dir, batch_id, evidence_path)
+        assembled = None
+        if evidence_path is not None:
+            if checks or pid is not None:
+                raise ValueError('pass either evidence.json or --check/--pid flags, not both')
+        else:
+            clean_checks = [c.strip() for c in (checks or []) if isinstance(c, str) and c.strip()]
+            if not clean_checks:
+                raise ValueError('confirm-live without evidence.json requires at least one non-empty --check')
+            verifier = (verified_by.strip() if isinstance(verified_by, str) and verified_by.strip() else None) or _format_requester_verifier(requester)
+            if not verifier:
+                raise ValueError('confirm-live without evidence.json requires --verified-by or an active chat requester')
+            if directives and directives.get('_restart_pending'):
+                raise ValueError('cannot confirm live verification while app restart is still pending')
+            lease = queue.install_lease(now)
+            if lease is None or lease['batch_id'] != batch_id or not lease['active']:
+                raise ValueError('cannot auto-assemble live evidence: batch does not hold the active install lease')
+            base_repo = repo if repo is not None else ROOT
+            running_executable = (Path(base_repo) / 'build/Switchboard.app/Contents/MacOS/Switchboard').resolve(strict=True)
+            if pid is None:
+                pids = find_running_pids(running_executable)
+                if not pids:
+                    raise ValueError(f'no running Switchboard process found for {running_executable}')
+                if len(pids) > 1:
+                    raise ValueError(f'multiple running Switchboard processes found ({pids}); pass --pid explicitly')
+                resolved_pid = pids[0]
+            else:
+                resolved_pid = int(pid)
+            _, started_at = process_identity(resolved_pid)
+            if started_at < int(lease['installed_at']):
+                raise ValueError('running process predates install lease (app has not restarted yet)')
+            manifest = json.loads((state_dir / 'batches' / batch_id / 'snapshot/manifest.json').read_text())
+            executable = state_dir / 'batches' / batch_id / 'artifact/Switchboard.app/Contents/MacOS/Switchboard'
+            assembled = {
+                'snapshot_digest': manifest['digest'],
+                'executable_sha256': digest(executable),
+                'running_executable': str(running_executable),
+                'pid': resolved_pid,
+                'verified_by': verifier,
+                'checks': clean_checks,
+                'evidence_source': 'cli_auto_assembled',
+                'install_lease_at': lease['installed_at'],
+            }
+        result = _confirm_live(queue, state_dir, batch_id, evidence_path, evidence_data=assembled, repo=repo, now=now)
         batch = queue.batch(batch_id)
         if batch and batch['spec']['restrictions'].get('allow_publish') is False:
             queue.complete_slot_for_batch(batch_id, now=now)
         else:
             queue.advance_slot_stage(batch_id, 'publishing', now=now, requester=requester)
-        return queue.projection()
+        result['release_slot'] = queue.release_slot(now)
+        result['install_lease'] = lease_view(queue, now)
+        return result
 
 
-def _confirm_live(queue, state_dir, batch_id, evidence_path):
+def _confirm_live(queue, state_dir, batch_id, evidence_path=None, *, evidence_data=None, repo=None, now=None):
+    now = time.time() if now is None else float(now)
     batch = queue.batch(batch_id)
     if not batch or batch['status'] != 'awaiting_live':
         raise ValueError('batch is not awaiting live verification')
-    evidence = json.loads(evidence_path.read_text())
+    evidence = dict(evidence_data) if evidence_data is not None else json.loads(evidence_path.read_text())
     manifest = json.loads((state_dir / 'batches' / batch_id / 'snapshot/manifest.json').read_text())
     executable = state_dir / 'batches' / batch_id / 'artifact/Switchboard.app/Contents/MacOS/Switchboard'
     archived = json.loads((executable.parents[3] / 'identity.json').read_text())
@@ -440,7 +1097,11 @@ def _confirm_live(queue, state_dir, batch_id, evidence_path):
     destination.write_text(json.dumps(evidence, indent=2))
     for task_id in batch['spec']['task_ids']:
         queue.transition(task_id, 'verified', 'Live evidence: ' + str(destination))
-    return queue.projection()
+    return _compact_batch_result(
+        queue, batch_id, now,
+        evidence_path=str(destination),
+        origin_main_sha=_origin_main_sha(repo),
+    )
 
 
 def process_identity(pid):
@@ -686,8 +1347,10 @@ def request_restart(repo, restart, environ=None):
     return {'restart': 'requested'}
 
 
-def publish_batch(queue, repo, state_dir, batch_id, messages_path, expected_base, branch, requester=None, directives=None):
+def publish_batch(queue, repo, state_dir, batch_id, messages_path=None, expected_base=None, branch='main', requester=None, directives=None, message=None):
     from verification_snapshot import publication_plan, publish_plan
+    if (messages_path is None) == (message is None):
+        raise ValueError('publish requires either messages.json or --message (not both)')
     with queue.executor():
         now = time.time()
         queue.check_slot_ownership(batch_id, requester=requester, now=now, directives=directives, require_slot_for_live=False)
@@ -699,7 +1362,16 @@ def publish_batch(queue, repo, state_dir, batch_id, messages_path, expected_base
         directory = state_dir / 'batches' / batch_id
         if batch['spec']['needs_live'] and not (directory / 'live-evidence.json').is_file():
             raise ValueError('publication requires recorded live evidence')
-        messages = json.loads(messages_path.read_text())
+        if message is not None:
+            clean_msg = message.strip()
+            if not clean_msg:
+                raise ValueError('--message must be non-empty')
+            task_ids = batch['spec']['task_ids']
+            if len(task_ids) != 1:
+                raise ValueError('--message is only supported for single-task batches; pass a messages.json map')
+            messages = {task_ids[0]: clean_msg}
+        else:
+            messages = json.loads(messages_path.read_text())
         from verification_snapshot import prepare_checkout
         prepare_checkout(repo, directory / 'snapshot/manifest.json', checkout=state_dir / 'worktree')
         plan = publication_plan(repo, directory / 'snapshot/manifest.json', messages,

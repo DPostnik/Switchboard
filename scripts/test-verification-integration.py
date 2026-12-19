@@ -447,6 +447,190 @@ class VerificationIntegrationTests(unittest.TestCase):
         self.assertEqual(attempt['state'], 'staged')
         self.assertEqual(attempt['pending'], str(pending))
 
+    def test_submit_files_patch_equivalence_no_index_mutation_and_omitted_dirty(self):
+        import hashlib as _hashlib, os as _os, stat as _stat
+        # Prepare a rich set of edge cases in a worktree without mutating .git/index during submit-files.
+        (self.repo / 'to_delete.txt').write_text('delete me\n')
+        (self.repo / 'rename_staged_old.txt').write_text('staged rename\n')
+        (self.repo / 'rename_unstaged_old.txt').write_text('unstaged rename\n')
+        self.git('add', 'to_delete.txt', 'rename_staged_old.txt', 'rename_unstaged_old.txt')
+        self.git('commit', '-qm', 'add edge fixtures')
+        base = self.git('rev-parse', 'HEAD').strip()
+
+        # Modify tracked, delete, staged rename, unstaged rename, exec file, empty file, spaces+Cyrillic, symlink, binary, plus an omitted dirty file.
+        (self.repo / 'a').write_text('tracked changed\n')
+        (self.repo / 'to_delete.txt').unlink()
+        self.git('mv', 'rename_staged_old.txt', 'rename_staged_new.txt')
+        (self.repo / 'rename_unstaged_old.txt').rename(self.repo / 'rename_unstaged_new.txt')
+        (self.repo / 'exec.sh').write_text('#!/bin/sh\necho ok\n')
+        _os.chmod(self.repo / 'exec.sh', 0o755)
+        (self.repo / 'empty.txt').write_bytes(b'')
+        cyrillic_name = 'кириллица пробел.txt'
+        (self.repo / cyrillic_name).write_text('привет мир\n')
+        _os.symlink('a', self.repo / 'inrepo_link')
+        binary_bytes = bytes(range(256))
+        (self.repo / 'blob.bin').write_bytes(binary_bytes)
+        (self.repo / 'b').write_text('unrelated dirty edit\n')
+
+        index_path = self.repo / '.git/index'
+        index_before = _hashlib.sha256(index_path.read_bytes()).hexdigest()
+
+        # Symlinks are rejected explicitly (matching verification_snapshot.create_snapshot).
+        with self.assertRaises(ValueError):
+            project.validate_submit_file(self.repo, 'inrepo_link')
+
+        files = [
+            'a', 'to_delete.txt',
+            'rename_staged_old.txt', 'rename_staged_new.txt',
+            'rename_unstaged_old.txt', 'rename_unstaged_new.txt',
+            'exec.sh', 'empty.txt', cyrillic_name, 'blob.bin',
+        ]
+        argv = ['verify-project.py', '--repo', str(self.repo), '--state-dir', str(self.state),
+                'submit-files', '--title', 'Edge equivalence', '--base', 'HEAD', '--build', '--files', *files]
+        buf = io.StringIO()
+        with patch.object(sys, 'argv', argv), contextlib.redirect_stdout(buf):
+            project.main()
+        submitted = json.loads(buf.getvalue())
+        self.assertEqual(submitted['omitted_dirty_files'], ['b', 'inrepo_link'])
+        self.assertEqual(submitted['spec']['base'], base)
+        # .git/index must not have been mutated by submit-files.
+        self.assertEqual(_hashlib.sha256(index_path.read_bytes()).hexdigest(), index_before)
+
+        # Materialize the batch and verify every single file's bytes, mode, and deletions.
+        batch = self.run_batch()
+        self.assertEqual(batch['status'], 'verified')
+        checkout = self.state / 'worktree'
+        self.assertEqual((checkout / 'a').read_text(), 'tracked changed\n')
+        self.assertEqual((checkout / 'b').read_text(), 'base\n')  # omitted dirty edit excluded!
+        self.assertFalse((checkout / 'to_delete.txt').exists())
+        self.assertFalse((checkout / 'rename_staged_old.txt').exists())
+        self.assertEqual((checkout / 'rename_staged_new.txt').read_text(), 'staged rename\n')
+        self.assertFalse((checkout / 'rename_unstaged_old.txt').exists())
+        self.assertEqual((checkout / 'rename_unstaged_new.txt').read_text(), 'unstaged rename\n')
+        self.assertTrue(_stat.S_IMODE((checkout / 'exec.sh').stat().st_mode) & 0o111)
+        self.assertEqual((checkout / 'empty.txt').read_bytes(), b'')
+        self.assertEqual((checkout / cyrillic_name).read_text(), 'привет мир\n')
+        self.assertEqual((checkout / 'blob.bin').read_bytes(), binary_bytes)
+
+    def test_submit_files_dedup_retry_r2_owner_suffix_and_sigterm_recover(self):
+        (self.repo / 'a').write_text('retry change\n')
+        req_a = {'ANTIGRAVITY_CONVERSATION_ID': 'chat-a'}
+        req_b = {'ANTIGRAVITY_CONVERSATION_ID': 'chat-b'}
+
+        def call_sf(env_extra, *extra_args):
+            argv = ['verify-project.py', '--repo', str(self.repo), '--state-dir', str(self.state),
+                    'submit-files', '--title', 'Retry Task', '--base', 'HEAD', '--build', '--files', 'a', *extra_args]
+            buf = io.StringIO()
+            with patch.dict('os.environ', env_extra, clear=False), patch.object(sys, 'argv', argv), contextlib.redirect_stdout(buf):
+                project.main()
+            return json.loads(buf.getvalue())
+
+        first = call_sf(req_a)
+        tid1 = first['id']
+        # Resolved base SHA prefix in ID.
+        self.assertIn(self.base[:8], tid1)
+        # Non-terminal same owner -> idempotent deduplication.
+        dup = call_sf(req_a)
+        self.assertEqual(dup['id'], tid1)
+        self.assertTrue(dup.get('deduplicated'))
+        # Foreign owner -> owner suffix -o<hash4>.
+        foreign = call_sf(req_b)
+        self.assertNotEqual(foreign['id'], tid1)
+        self.assertIn('-o', foreign['id'])
+        # Manual --id owned by another requester is refused.
+        with self.assertRaises(ValueError):
+            call_sf(req_b, '--id', tid1)
+
+        # Simulate SIGTERM -> batch/task stuck running -> recover marks interrupted -> retry creates -r2 with previous_attempt.
+        batch = self.queue.plan_batch(caller_requester={'antigravityConversation': 'chat-a'})
+        self.queue.db.execute("UPDATE batches SET status='running' WHERE id=?", (batch['id'],))
+        self.queue.db.execute("UPDATE tasks SET status='running' WHERE id=?", (tid1,))
+        self.queue.recover()
+        self.assertEqual(self.queue.status(tid1)['status'], 'interrupted')
+
+        second = call_sf(req_a)
+        self.assertEqual(second['id'], tid1 + '-r2')
+        self.assertEqual(second['previous_attempt']['id'], tid1)
+        self.assertEqual(second['previous_attempt']['status'], 'interrupted')
+
+    def test_confirm_live_auto_assembled_and_confirm_before_restart_refused(self):
+        first, _ = self.lease_fixture()
+        executable = self.repo / 'build/Switchboard.app/Contents/MacOS/Switchboard'
+        lease = self.queue.install_lease(self.clock)
+        installed_at = int(lease['installed_at'])
+
+        # 1. confirm-before-restart MUST FAIL (process started before install_lease.installed_at).
+        with patch.object(project, 'find_running_pids', return_value=[4242]), \
+             patch.object(project, 'process_identity', return_value=(str(executable), installed_at - 5)):
+            with self.assertRaisesRegex(ValueError, 'predates install lease'):
+                project.confirm_live(self.queue, self.state, first['id'], None,
+                                     requester={'antigravityConversation': 'conv-a'},
+                                     directives={'_restart_pending': False},
+                                     repo=self.repo, checks=['Verified UI'])
+
+        # 2. restart_pending == True MUST FAIL.
+        with patch.object(project, 'find_running_pids', return_value=[4242]), \
+             patch.object(project, 'process_identity', return_value=(str(executable), installed_at + 10)):
+            with self.assertRaisesRegex(ValueError, 'restart is still pending'):
+                project.confirm_live(self.queue, self.state, first['id'], None,
+                                     requester={'antigravityConversation': 'conv-a'},
+                                     directives={'_restart_pending': True},
+                                     repo=self.repo, checks=['Verified UI'])
+
+        # 3. Post-restart process with matching bundle succeeds and writes cli_auto_assembled evidence.
+        with patch.object(project, 'find_running_pids', return_value=[4242]), \
+             patch.object(project, 'process_identity', return_value=(str(executable), installed_at + 10)):
+            out = project.confirm_live(self.queue, self.state, first['id'], None,
+                                       requester={'antigravityConversation': 'conv-a'},
+                                       directives={'_restart_pending': False},
+                                       repo=self.repo, checks=['Verified UI', 'Checked logs'])
+        self.assertEqual(out['compactVersion'], 1)
+        self.assertEqual(out['status'], 'verified')
+        self.assertIn('evidence_path', out)
+        self.assertIn('origin_main_sha', out)
+        saved = json.loads((self.state / 'batches' / first['id'] / 'live-evidence.json').read_text())
+        self.assertEqual(saved['evidence_source'], 'cli_auto_assembled')
+        self.assertEqual(saved['install_lease_at'], lease['installed_at'])
+        self.assertEqual(saved['pid'], 4242)
+        self.assertEqual(saved['checks'], ['Verified UI', 'Checked logs'])
+
+    def test_publish_single_task_message_flag(self):
+        self.submit('one')
+        batch = self.run_batch()
+        plans = []
+        with patch('verification_snapshot.publish_plan', side_effect=lambda repo, plan, attempt: plans.append(plan) or {'state': 'published'}):
+            res = project.publish_batch(self.queue, self.repo, self.state, batch['id'], None, self.base, 'main', message='Fix fixture cleanly')
+        self.assertEqual(res['state'], 'published')
+        commit_msg = self.git('log', '-1', '--format=%B', plans[0]['commits'][0]['commit']).strip()
+        self.assertEqual(commit_msg, 'Fix fixture cleanly')
+        self.assertEqual(self.queue.status('one')['status'], 'published')
+
+    def test_end_to_end_fixing_failed_retry_rebinds_slot_for_install(self):
+        self.restarts, self.clock = [], 1_900_000_000.0
+        req = {'antigravityConversation': 'chat-rebind'}
+        self.queue.acquire_slot(req, 'Rebind E2E', now=self.clock)
+        # v1 fails
+        self.submit('v1', file='a', after='broken', needs_live=True)
+        self.queue.db.execute('INSERT OR REPLACE INTO task_requesters VALUES (?,?)', ('v1', json.dumps(req, sort_keys=True, separators=(',', ':'))))
+        self.return_code = 1
+        with patch.object(project, 'emit'):
+            project.handle_run(self.queue, self.repo, self.state, False, req, None, self.clock + 1)
+        self.assertEqual(self.queue.release_slot(self.clock + 2)['stage'], 'fixing')
+        # v2 succeeds
+        self.submit('v2', file='a', after='fixed', needs_live=True)
+        self.queue.db.execute('INSERT OR REPLACE INTO task_requesters VALUES (?,?)', ('v2', json.dumps(req, sort_keys=True, separators=(',', ':'))))
+        self.return_code = 0
+        with patch.object(project, 'emit'):
+            project.handle_run(self.queue, self.repo, self.state, False, req, None, self.clock + 10)
+        b2 = self.queue.batch(self.queue.status('v2')['batch_id'])
+        self.assertEqual(b2['status'], 'awaiting_live')
+        self.assertEqual(self.queue.release_slot(self.clock + 15)['batch_id'], b2['id'])
+        # install succeeds without SlotDisplaced!
+        with patch.object(project.Path, 'home', return_value=Path(self.temp.name) / 'home'), \
+             patch.object(project, 'request_restart', return_value={'restart': 'requested'}):
+            res = project.install_batch(self.queue, self.repo, self.state, b2['id'], now=lambda: self.clock + 20, requester=req)
+        self.assertEqual(res['state'], 'waiting_for_restart')
+
 
 if __name__ == '__main__':
     unittest.main()

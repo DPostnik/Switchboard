@@ -118,28 +118,25 @@ To prevent parallel chats from rebuilding against a stale `HEAD` while another c
 restart and publication, `needs_live: true` cycles are serialized through a single `release_slot`:
 
 ```sh
-python3 scripts/verify-project.py wait --title "Short task title"
+python3 scripts/verify-project.py wait --title "Short task title" [--worktree PATH] [--fetch]
+python3 scripts/verify-project.py submit-files --title "Short title" --files path/a path/b [--worktree PATH] [--build] [--native-tests Filter] [--verification-tests] [--needs-live] [--run]
+python3 scripts/verify-project.py status [--full | --batch ID | --task ID]
 python3 scripts/verify-project.py release-slot [--force] [--reason "..."]
 python3 scripts/verify-project.py dequeue [ENTRY_ID]
 ```
 
-- If the slot is free (or reserved for the calling chat), `wait` claims it in stage `preparing` and returns `state: "acquired"` with the current `HEAD`.
+- If the slot is free (or reserved for the calling chat), `wait` claims it in stage `preparing` and returns `state: "acquired"` with `head`, `origin_main_sha`, `head_matches_origin_main`, and `behind_origin_main`. With `--fetch`, it runs a non-fatal `git fetch origin main` (15 s timeout) after acquiring the slot.
 - If another chat holds the slot and Switchboard App's `VerificationQueueObserver` is active (`host-directives.json` reports a live `appPid` and `supportsQueueWake: true`), `wait` enqueues the caller in `waitlist` and returns `state: "queued"`; the chat ends its turn immediately with no `schedule` polling timers.
 - Without a live observer, `wait` and `run` exit `2` (`deferred_no_observer`) instead of stranding the chat.
-- Build/test failures keep the slot in `fixing` (10 min, extended up to 30 min while the holder chat is busy). `awaiting_restart` shares `INSTALL_LEASE_LIMIT_SECONDS` (15 min, paused while `restartPending: true`).
+- Build/test failures keep the slot in `fixing` (10 min, extended up to 30 min while the holder chat is busy). When the same holder retries a failed/cancelled/interrupted/conflict/blocked batch in `preparing`/`building`/`fixing`/`awaiting_install`, the slot rebinds atomically inside `BEGIN IMMEDIATE` without displacing the holder or bumping `slot_generation`. `awaiting_restart` shares `INSTALL_LEASE_LIMIT_SECONDS` (15 min, paused while `restartPending: true`).
+- `status` defaults to a compact view (`compactVersion: 1`, `<= 6 000` UTF-8 bytes) that pins the calling chat's and active slot's tasks/batches; `.build/verification/status.json` stays full (`schemaVersion: 1`). Use `status --batch ID`, `status --task ID`, or `status --full` for full inspection.
+- `submit-files` builds an explicit patch relative to `--base` (default `HEAD`, resolved to a full SHA) without mutating `.git/index` (`GIT_OPTIONAL_LOCKS=0`), reports `omitted_dirty_files`, rejects secrets (`.env*` except templates), `docs/`, `.build/`, `build/`, symlinks, globs, and gitignored files, deduplicates matching non-terminal tasks, and automatically creates `-r2` retries after terminal failures/interruptions.
 - On `publish`, `fail-live`, `cancel`, or `release-slot`, the slot atomically transitions to `reserved` for the head of `waitlist` and Switchboard App wakes that chat with a fixed app-owned continuation message.
 - `needs_live: false` tasks do not claim `release_slot` and run whenever `executor.lock` is free, except while `restartPending: true` (when they queue as `non_live` and wake after restart).
 
-After restart, `confirm-live` requires JSON evidence with `snapshot_digest`,
-`executable_sha256`, `running_executable` (absolute path), `pid`, `verified_by`, and
-`checks` (concrete observed behavior). It verifies exact archived identity, matching
-running executable and process start after the build. The verifier remains responsible
-for the actual UI/behavior observations. Evidence is saved under the batch directory.
+After restart, `confirm-live` accepts either an explicit JSON evidence file (`confirm-live BATCH_ID evidence.json`) or CLI flags (`confirm-live BATCH_ID --check "Observed check" [--verified-by ...] [--pid INT]`). In CLI flag mode, it auto-assembles `live-evidence.json` (`evidence_source: "cli_auto_assembled"`) via `libproc`, requires at least one non-empty `--check`, `restart_pending == false`, an active matching `install_lease`, exact archived bundle/executable digest and `codesign --verify --deep --strict` parity, and `process_started_at >= install_lease.installed_at` (rejecting confirmation before restart). Evidence is saved under the batch directory.
 
-`publish` requires verified tasks, allowed publication policy and recorded live evidence
-when requested. The commit-message JSON maps task IDs to English commit messages. It
-creates per-task commits with the exact final verified tree, then pushes with an exact
-remote-base lease. After confirmation, it fast-forwards the checked-out target branch.
+`publish` accepts either `messages.json` or `--message "Commit message"` (for single-task batches) with a mandatory `--expected-remote-base FULL_COMMIT`. It requires verified tasks, allowed publication policy and recorded live evidence when requested. It creates per-task commits with the exact final verified tree, then pushes with an exact remote-base lease. After confirmation, it fast-forwards the checked-out target branch.
 Edits already present in the published commit stop appearing in `git status`, and
 unrelated staged, unstaged, and untracked work stays in place. The result reports
 `local_sync.state` separately from remote publication. A different checked-out branch,
@@ -147,6 +144,12 @@ divergent history, or conflicting local edits can block synchronization.
 An exclusive durable publication attempt prevents blind push retries. `reconcile` reads
 the remote tip and can finish local synchronization for that exact published commit
 without repeating the push. Existing permissions and project restart rules still apply.
+
+### Emergency slot recovery and DB backup rollback
+
+- If a `run` process died mid-batch (`status == 'running'`), run `python3 scripts/verify-project.py recover` to mark it `interrupted`, then resubmit (or let `submit-files` create `-r2`).
+- If a slot is wedged by a dead or abandoned holder, release it explicitly with `python3 scripts/verify-project.py release-slot --force --reason "..."`.
+- Before rolling out queue changes, back up `.build/verification/queue.sqlite3` and `.build/verification/status.json` into `.build/verification/backups/pre-<tag>-<ts>/`. To roll back in an idle window (no active `run`), restore both files from the backup directory and run `python3 scripts/verify-project.py status` to verify.
 
 Cheap policy checks: `python3 scripts/test-verify-project.py`. Snapshot and queue tests
 are separate Python checks. These checks do not build or launch the app.

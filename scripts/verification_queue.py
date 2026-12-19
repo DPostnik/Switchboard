@@ -18,7 +18,15 @@ import uuid
 
 KINDS = frozenset(('build', 'native-tests', 'web-build', 'web-tests', 'verification-tests'))
 TERMINAL = frozenset(('verified', 'published', 'failed', 'cancelled', 'interrupted', 'blocked', 'conflict'))
+REBINDABLE_TERMINAL = TERMINAL - frozenset(('verified', 'published'))
 SLOT_STAGES = frozenset(('reserved', 'preparing', 'building', 'fixing', 'awaiting_install', 'awaiting_restart', 'publishing'))
+REBIND_TARGET_STAGES = frozenset(('preparing', 'building', 'fixing', 'awaiting_install'))
+_REBIND_COMPATIBLE_BATCH_STATUSES = {
+    'preparing': frozenset(('planned',)),
+    'building': frozenset(('planned', 'running')),
+    'fixing': frozenset(('failed', 'conflict', 'interrupted', 'blocked')),
+    'awaiting_install': frozenset(('awaiting_live',)),
+}
 INSTALL_LEASE_LIMIT_SECONDS = 15 * 60
 STAGE_TTL_SECONDS = {
     'reserved': 3 * 60,
@@ -550,6 +558,53 @@ class VerificationQueue:
                         self._reserve_next_tx(now)
             return {'removed': removed, 'waitlist': self.waitlist()}
 
+    def _can_rebind_slot_tx(self, slot, requester, new_batch_id, new_stage, now):
+        """Strict 6-condition check inside BEGIN IMMEDIATE before rebinding a slot to a new retry batch."""
+        norm = normalize_requester(requester)
+        if norm is None or not self._same_owner(slot, norm):
+            return False
+        if slot['stage'] not in ('preparing', 'building', 'fixing'):
+            return False
+        if new_stage not in REBIND_TARGET_STAGES:
+            return False
+        if new_batch_id is not None:
+            new_batch = self.batch(new_batch_id)
+            if new_batch is None:
+                return False
+            task_ids = new_batch['spec'].get('task_ids') or []
+            if not task_ids:
+                return False
+            caller_key = canonical(norm)
+            if any(requester_key(self.task_requester(tid)) != caller_key for tid in task_ids):
+                return False
+            if new_batch['status'] not in _REBIND_COMPATIBLE_BATCH_STATUSES.get(new_stage, frozenset()):
+                return False
+        old_batch_id = slot['batch_id']
+        if old_batch_id is not None:
+            old_batch = self.batch(old_batch_id)
+            if old_batch is not None and old_batch['status'] not in REBINDABLE_TERMINAL:
+                return False
+            lease = self.install_lease(now)
+            if lease is not None and lease['active'] and lease['batch_id'] == old_batch_id:
+                return False
+        return True
+
+    def _check_running_old_batch_tx(self, slot, requester, new_batch_id, new_stage):
+        old_batch_id = slot['batch_id']
+        if old_batch_id is None or old_batch_id == new_batch_id or new_stage not in REBIND_TARGET_STAGES:
+            return
+        norm = normalize_requester(requester)
+        if norm is None or not self._same_owner(slot, norm):
+            return
+        old_batch = self.batch(old_batch_id)
+        if old_batch is not None and old_batch['status'] == 'running':
+            raise SlotDisplaced({
+                'state': 'displaced',
+                'batch_id': new_batch_id,
+                'reason': f"previous batch {old_batch_id} is still running; if its process died, run verify-project.py recover first",
+                'current_slot': slot,
+            })
+
     def acquire_slot(self, requester, title, now=None, directives=None, allow_enqueue=True, stage='preparing', batch_id=None):
         now = time.time() if now is None else float(now)
         norm = normalize_requester(requester)
@@ -563,7 +618,14 @@ class VerificationQueue:
                     target_stage = stage if slot['stage'] == 'reserved' else (stage if stage == 'building' else slot['stage'])
                     ttl = STAGE_TTL_SECONDS[target_stage]
                     new_exp = (now + ttl) if ttl is not None else None
-                    new_batch = batch_id if batch_id is not None else slot['batch_id']
+                    if slot['batch_id'] is not None and slot['batch_id'] != batch_id:
+                        self._check_running_old_batch_tx(slot, norm, batch_id, target_stage)
+                        if self._can_rebind_slot_tx(slot, norm, batch_id, target_stage, now):
+                            new_batch = batch_id
+                        else:
+                            new_batch = slot['batch_id']
+                    else:
+                        new_batch = batch_id if batch_id is not None else slot['batch_id']
                     if slot['reserved_entry_id']:
                         self.db.execute('DELETE FROM waitlist WHERE id=?', (slot['reserved_entry_id'],))
                     if norm:
@@ -645,7 +707,7 @@ class VerificationQueue:
         return slot
 
     def advance_slot_stage(self, batch_id, new_stage, now=None, requester=None, directives=None):
-        """Move the active slot to a new stage if it still belongs to batch_id."""
+        """Move the active slot to a new stage if it belongs to batch_id or passes strict rebind checks."""
         now = time.time() if now is None else float(now)
         if new_stage not in SLOT_STAGES:
             raise ValueError('Invalid slot stage: ' + str(new_stage))
@@ -655,7 +717,9 @@ class VerificationQueue:
             if slot is None:
                 return None
             if slot['batch_id'] not in (None, batch_id):
-                return slot
+                self._check_running_old_batch_tx(slot, requester, batch_id, new_stage)
+                if not self._can_rebind_slot_tx(slot, requester, batch_id, new_stage, now):
+                    return slot
             ttl = STAGE_TTL_SECONDS[new_stage]
             self.db.execute(
                 'UPDATE release_slot SET stage=?, batch_id=?, stage_updated_at=?, expires_at=? WHERE singleton=1',

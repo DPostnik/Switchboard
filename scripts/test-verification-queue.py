@@ -329,6 +329,133 @@ class ReleaseSlotAndWaitlistTests(unittest.TestCase):
         self.assertEqual(rel['state'], 'released')
         self.assertEqual(rel['next_slot']['reserved_entry_id'], a['entry']['id'])
 
+    def test_rebind_after_failed_batch_for_all_four_real_chat_fixtures(self):
+        # All 4 real chats that hit SlotDisplaced after (stage='fixing', status='failed').
+        fixtures = [
+            ('307ebfaf', 'a71366df'),
+            ('8dcfed78', 'b3bd72ee'),
+            ('bee3b948', '4db32518'),
+            ('c8d5f8ad', 'de668935'),
+        ]
+        for chat_id, old_label in fixtures:
+            with self.subTest(chat=chat_id, old=old_label):
+                with tempfile.TemporaryDirectory() as d:
+                    q = module.VerificationQueue(d)
+                    try:
+                        req = {'antigravityConversation': chat_id}
+                        acq = q.acquire_slot(req, f'Fix {chat_id}', now=self.t)
+                        gen0 = acq['slot']['generation']
+                        q.submit(dict(id=f'{old_label}-v1', base='base', snapshot_id='s1', checks=[dict(kind='build')], needs_live=True), requester=req)
+                        b1 = q.execute_next(lambda *args: 1, caller_requester=req)
+                        self.assertEqual(b1['status'], 'failed')
+                        q.advance_slot_stage(b1['id'], 'fixing', now=self.t + 5, requester=req)
+                        self.assertEqual(q.release_slot(self.t + 5)['batch_id'], b1['id'])
+
+                        # Retry v2: acquire_slot(stage='building') + execute_next + advance_slot_stage('awaiting_install').
+                        q.submit(dict(id=f'{old_label}-v2', base='base', snapshot_id='s2', checks=[dict(kind='build')], needs_live=True), requester=req)
+                        acq2 = q.acquire_slot(req, f'Fix {chat_id}', now=self.t + 10, stage='building')
+                        self.assertEqual(acq2['state'], 'acquired')
+                        self.assertIsNone(acq2['slot']['batch_id'])
+                        self.assertEqual(acq2['slot']['generation'], gen0)
+                        b2 = q.execute_next(lambda *args: 0, caller_requester=req)
+                        self.assertEqual(b2['status'], 'awaiting_live')
+                        slot = q.advance_slot_stage(b2['id'], 'awaiting_install', now=self.t + 20, requester=req)
+                        self.assertEqual(slot['batch_id'], b2['id'])
+                        self.assertEqual(slot['stage'], 'awaiting_install')
+                        self.assertEqual(slot['generation'], gen0)
+                        # Ownership check passes for b2!
+                        q.check_slot_ownership(b2['id'], requester=req, now=self.t + 21)
+                    finally:
+                        q.close()
+
+    def test_direct_advance_rebind_and_refusals(self):
+        self.assertEqual(module.REBINDABLE_TERMINAL, module.TERMINAL - frozenset(('verified', 'published')))
+        acq = self.queue.acquire_slot(self.req_a, 'Task A', now=self.t)
+        gen0 = acq['slot']['generation']
+        self.task('a-v1', requester=self.req_a, needs_live=True)
+        b1 = self.queue.execute_next(lambda *args: 1, caller_requester=self.req_a)
+        self.queue.advance_slot_stage(b1['id'], 'fixing', now=self.t + 5, requester=self.req_a)
+
+        self.task('a-v2', requester=self.req_a, needs_live=True)
+        b2 = self.queue.execute_next(lambda *args: 0, caller_requester=self.req_a)
+        # Disallowed target stages (publishing / awaiting_restart) must NOT rebind even for the same owner.
+        for bad_stage in ('publishing', 'awaiting_restart'):
+            unchanged = self.queue.advance_slot_stage(b2['id'], bad_stage, now=self.t + 10, requester=self.req_a)
+            self.assertEqual(unchanged['batch_id'], b1['id'])
+            self.assertEqual(unchanged['stage'], 'fixing')
+        # Foreign requester cannot rebind.
+        unchanged = self.queue.advance_slot_stage(b2['id'], 'awaiting_install', now=self.t + 11, requester=self.req_b)
+        self.assertEqual(unchanged['batch_id'], b1['id'])
+        # Active install lease on old_batch blocks rebind.
+        self.queue.db.execute("UPDATE tasks SET status='awaiting_live' WHERE id='a-v1'")
+        self.queue.record_install_lease(b1['id'], self.t + 12)
+        unchanged = self.queue.advance_slot_stage(b2['id'], 'awaiting_install', now=self.t + 13, requester=self.req_a)
+        self.assertEqual(unchanged['batch_id'], b1['id'])
+        self.queue.db.execute("UPDATE tasks SET status='failed' WHERE id='a-v1'")
+        self.queue.restore_install_lease(None)
+        # Valid direct rebind into awaiting_install succeeds without bumping generation.
+        rebound = self.queue.advance_slot_stage(b2['id'], 'awaiting_install', now=self.t + 15, requester=self.req_a)
+        self.assertEqual(rebound['batch_id'], b2['id'])
+        self.assertEqual(rebound['stage'], 'awaiting_install')
+        self.assertEqual(rebound['generation'], gen0)
+
+    def test_rebind_refused_when_old_batch_is_running_with_recover_hint(self):
+        self.queue.acquire_slot(self.req_a, 'Task A', now=self.t)
+        self.task('a-v1', requester=self.req_a, needs_live=True)
+        b1 = self.queue.plan_batch(caller_requester=self.req_a)
+        self.queue.db.execute("UPDATE batches SET status='running' WHERE id=?", (b1['id'],))
+        self.queue.db.execute("UPDATE tasks SET status='running' WHERE id='a-v1'")
+        self.queue.advance_slot_stage(b1['id'], 'building', now=self.t + 5, requester=self.req_a)
+        with self.assertRaises(module.SlotDisplaced) as caught:
+            self.queue.acquire_slot(self.req_a, 'Task A', now=self.t + 10, stage='building')
+        self.assertIn('recover', str(caught.exception))
+
+    def test_mixed_version_db_and_status_json_compatibility(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        res = subprocess.run(['git', '-C', str(repo_root), 'show', 'HEAD:scripts/verification_queue.py'],
+                             capture_output=True, text=True)
+        if res.returncode != 0:
+            self.skipTest('HEAD:scripts/verification_queue.py unavailable')
+        with tempfile.TemporaryDirectory() as d:
+            old_mod_path = Path(d) / 'old_vq.py'
+            old_mod_path.write_text(res.stdout, encoding='utf-8')
+            old_spec = importlib.util.spec_from_file_location('old_verification_queue', old_mod_path)
+            old_mod = importlib.util.module_from_spec(old_spec)
+            old_spec.loader.exec_module(old_mod)
+
+            state = Path(d) / 'state'
+            q_old = old_mod.VerificationQueue(state)
+            try:
+                q_old.acquire_slot(self.req_a, 'Old Task', now=self.t)
+                q_old.submit(dict(id='old-1', base='base', snapshot_id='s1', checks=[dict(kind='build')], needs_live=True), requester=self.req_a)
+                b1 = q_old.execute_next(lambda *args: 1, caller_requester=self.req_a)
+                q_old.advance_slot_stage(b1['id'], 'fixing', now=self.t + 5, requester=self.req_a)
+            finally:
+                q_old.close()
+
+            # New module reads old DB and performs rebind without schema migration.
+            q_new = module.VerificationQueue(state)
+            try:
+                self.assertEqual(q_new.release_slot(self.t + 6)['batch_id'], b1['id'])
+                q_new.submit(dict(id='new-2', base='base', snapshot_id='s2', checks=[dict(kind='build')], needs_live=True), requester=self.req_a)
+                q_new.acquire_slot(self.req_a, 'New Task', now=self.t + 10, stage='building')
+                b2 = q_new.execute_next(lambda *args: 0, caller_requester=self.req_a)
+                q_new.advance_slot_stage(b2['id'], 'awaiting_install', now=self.t + 15, requester=self.req_a)
+                status_json = __import__('json').loads((state / 'status.json').read_text())
+                self.assertEqual(status_json['schemaVersion'], 1)
+                self.assertEqual(status_json['release_slot']['batch_id'], b2['id'])
+            finally:
+                q_new.close()
+
+            # Old module can still read the DB written by the new module.
+            q_old2 = old_mod.VerificationQueue(state)
+            try:
+                proj = q_old2.projection(now=self.t + 20)
+                self.assertEqual(proj['schemaVersion'], 1)
+                self.assertEqual(proj['release_slot']['batch_id'], b2['id'])
+            finally:
+                q_old2.close()
+
 
 if __name__ == '__main__':
     unittest.main()
