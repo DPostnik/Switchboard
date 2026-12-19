@@ -95,7 +95,7 @@ struct ClaudeLaunchPolicy: Equatable {
         if let cap = profile.subagentRole {
             // A capped worker gets no scratch writes: the parent's edit mode would widen them beyond the scratch folder.
             var capped = AgentRoleCatalog.preset(cap).profile.effective; capped.scratch = nil
-            subagentTools = Self.toolList(capped).map { $0.filter { $0 != "AskUserQuestion" && $0 != "SendMessage" } }
+            subagentTools = Self.toolList(capped).map { $0.filter { $0 != "SendMessage" } }
         } else { subagentTools = [] }
         delegation = profile.subagentRole != nil
         inspectsCommands = profile.shell == .on && !unrestricted && (!profile.commandInspection.isEmpty || !profile.network)
@@ -114,7 +114,8 @@ struct ClaudeLaunchPolicy: Equatable {
         // `SendMessage` continues a sub-agent (new instructions, a resumed finished one); the send hook limits its targets.
         if profile.subagentRole != nil { list += ["Agent", "SendMessage"] }
         // `Skill` only loads a skill's instructions into the turn; the tools the skill then uses keep this list's limits.
-        list += ["Skill", "AskUserQuestion"]
+        // `AskUserQuestion` is excluded (D5): clarifying questions use plain text in chat per `AgentAutonomy`.
+        list.append("Skill")
         return list
     }
     /// `permissions` for `--settings`; nil when the launch carries none.

@@ -67,7 +67,7 @@ private func skill(_ name: String, in root: URL, header: String) throws {
     let settings = try #require(skilled.firstIndex(of: "--settings").map { skilled[$0 + 1] })
     let object = try JSONSerialization.jsonObject(with: Data(settings.utf8)) as? [String: Any]
     #expect(object?["disableBundledSkills"] as? Bool == true)
-    #expect(skilled.contains { $0.contains("Skill,AskUserQuestion") })
+    #expect(skilled.contains { $0.hasSuffix(",Skill") && !$0.contains("AskUserQuestion") })
 
     let full = AgentRoleCatalog.preset(AgentRoleID.routineOperator).profile
     let connectors = try ClaudeIntegration.arguments(id: "s", resumed: false, permissions: full, model: "", effort: nil, skills: "/tmp/plugins")

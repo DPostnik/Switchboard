@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Removed `AskUserQuestion` from the built-in tool allow-list for restricted Claude Code roles (`ClaudeLaunchPolicy.toolList(_:)`, D5): interactive (`Reader`, `Editor`, `Developer`) and headless/scheduled (`Routine operator`) Claude sessions no longer expose interactive question cards and instead ask clarifying questions as plain text in chat per `AgentAutonomy`.
+
 - Consolidated User Chrome (`switchboard_user_chrome`) operational guidance across Claude Code, Codex, and Antigravity into a single localized RU/EN builder (`BrowserGuidance.userChrome(style:language:)`), removing duplicate copies in `ClaudeIntegration.appChromeInstructions` and EN-only `UserChromeConfiguration.instructions` and cutting All-On Developer prompt injection by 19.4%–31.3% (32.0%–37.9% with compressed `AGENTS.md`).
 
 - Modularized shared agent prompt guidance (`AgentAutonomy.Context`, `SettingsProposalInbox.instructions(shellEnabled:)`, `ACPIntegration`, `ClaudeIntegration`, `CodexClient`) into a compact core plus capability-gated addenda (`heavyWork`, `browsers`, granular `switchboardTools` with Antigravity dedup against `AntigravityToolGuidance`, and shell-only boundary/SwiftPM/Postgres rules), cutting minimal-role prompt injection by >=35% across Antigravity, Claude, and Codex while preserving Invariant 10 worker replacement and prompt rebuild on role/settings changes.

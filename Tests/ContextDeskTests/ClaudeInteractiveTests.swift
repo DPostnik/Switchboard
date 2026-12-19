@@ -110,7 +110,7 @@ private func interactiveFixture(_ root: URL) throws -> URL {
     twice=False
     sandboxed=False
     late=False
-    editor='--restricted' in sys.argv and sys.argv[sys.argv.index('--tools')+1]=='Read,Glob,Grep,Write,Edit,Skill,AskUserQuestion'
+    editor='--restricted' in sys.argv and sys.argv[sys.argv.index('--tools')+1]=='Read,Glob,Grep,Write,Edit,Skill'
     connectors='--strict-mcp-config' not in sys.argv
     assert ('--safe-mode' in sys.argv) == (not browser and not connectors) and '--setting-sources' in sys.argv
     # The editor and operator roles keep the old standard/full flags; scheduled operator turns run without connector approval rules.
@@ -561,7 +561,7 @@ private func interactiveRequest(context: AgentContext, root: URL, session: Agent
     #expect(refusals.allSatisfy { $0.reason == "notOwnSubagent" })
     let launch = try String(contentsOf: home.appendingPathComponent("submitted"), encoding: .utf8)
     #expect(launch.contains("acceptEdits") && launch.contains("Grep,Write,Edit,Bash,WebFetch") && !launch.contains("--restricted"))
-    #expect(launch.contains("Agent,SendMessage,Skill,AskUserQuestion"))
+    #expect(launch.contains("Agent,SendMessage,Skill") && !launch.contains("Skill,AskUserQuestion"))
     let controls = try String(contentsOf: home.appendingPathComponent("controls"), encoding: .utf8).split(separator: "\n")
         .map { try JSONDecoder().decode(JSONValue.self, from: Data($0.utf8)) }
     let initialize = try #require(controls.first { $0["request"]["subtype"].string == "initialize" })
@@ -937,7 +937,9 @@ private func interactiveRequest(context: AgentContext, root: URL, session: Agent
     defer { reader.cancel() }
     let descriptor = try await adapter.connect(.init(executable: binary, home: home)).value()
     // A role that still asks for project writes, so the fixture's in-project Write reaches the user.
-    var asking = AgentPermissionProfile.workspace(); asking.projectWrites = .ask
+    // Restricted roles no longer allow AskUserQuestion (D5); exercise the question card round-trip on Operator.
+    var asking = prompt == "question" ? AgentRoleCatalog.preset(AgentRoleID.fullOperator).profile : AgentPermissionProfile.workspace()
+    asking.projectWrites = .ask
     let session = try await adapter.prepare(interactiveRequest(context: descriptor.context, root: root, role: asking)).value()
     _ = try await adapter.submit(interactiveRequest(context: descriptor.context, root: root, session: session, prompt: prompt, role: asking)).value()
     if prompt != "outside" {
