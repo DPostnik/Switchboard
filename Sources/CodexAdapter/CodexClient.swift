@@ -50,6 +50,7 @@ public actor CodexClient {
     /// Tool servers the user allowed for the rest of a chat. Memory only: a reset or restart asks again.
     var chatToolGrants = Set<CodexChatToolGrant>()
     var compactions = CodexCompactionMeter()
+    var modelContextCache = AgentModelContextCache<AgentSessionReference>()
     var reasoning = CodexReasoningStream()
     var backgroundTerminals: [AgentSessionReference: [CodexBackgroundTerminal]] = [:]
     var terminalWatches: [AgentSessionReference: Task<Void, Never>] = [:]
@@ -85,7 +86,7 @@ public actor CodexClient {
         }
         generatedImagesHome = home.appendingPathComponent("generated_images", isDirectory: true)
         generatedImageBaselines.removeAll()
-        diagnosticScopes.removeAll(); chatDirectories.removeAll(); sessionGuidance.removeAll()
+        diagnosticScopes.removeAll(); chatDirectories.removeAll(); sessionGuidance.removeAll(); modelContextCache.invalidateAll()
         self.diagnosticsResources = diagnosticsResources
         self.browserResources = browserResources
         self.browserRoot = browserRoot
@@ -134,7 +135,7 @@ public actor CodexClient {
         if rootChanged { try await registerWorkflows(at: workflowDirectories) }
         else { _ = try await transport.request("skills/list", params: .object(["cwds": .array([.string(projectPath)]), "forceReload": .bool(true)])) }
     }
-    public func stop() async { resetInteractions(); sessionGuidance.removeAll(); await transport.stop(); await stopBoundary() }
+    public func stop() async { resetInteractions(); sessionGuidance.removeAll(); modelContextCache.invalidateAll(); await transport.stop(); await stopBoundary() }
     deinit {
         for task in terminalWatches.values { task.cancel() }
         for task in subagentHistoryTasks.values { task.cancel() }
@@ -162,7 +163,7 @@ public actor CodexClient {
         }
         return url
     }
-    public func signOut() async throws { resetInteractions(); _ = try await transport.request("account/logout") }
+    public func signOut() async throws { resetInteractions(); modelContextCache.invalidateAll(); _ = try await transport.request("account/logout") }
     public func models() async throws -> [CodexModel] {
         let result = try await transport.request("model/list", params: .object(["limit": .number(100), "includeHidden": .bool(false)]))
         return result["data"].array.compactMap(CodexModel.init)
@@ -205,6 +206,7 @@ public actor CodexClient {
         }
         let session = AgentSessionReference(connection: .originalCodex, nativeID: id)
         sessionGuidance[session] = guidance
+        modelContextCache.invalidate(session)
         try await verifyUserChromeDiscovery(session: session, permissions: permissions, scheduled: scheduled, grant: userChromeGrant)
         if let grant { try profiles.acknowledge(grant, session: session) }
         chatDirectories[session] = chatDirectory
@@ -234,6 +236,7 @@ public actor CodexClient {
         params["excludeTurns"] = .bool(true)
         _ = try await transport.request("thread/resume", params: .object(params))
         sessionGuidance[session] = guidance
+        modelContextCache.invalidate(session)
         try await verifyUserChromeDiscovery(session: session, permissions: permissions, scheduled: scheduled, grant: userChromeGrant)
         if let grant { try profiles.acknowledge(grant, session: session) }
         chatDirectories[session] = chatDirectory
@@ -246,7 +249,7 @@ public actor CodexClient {
         let id = try nativeID(session)
         let status = try await transport.request("thread/unsubscribe", params: .object(["threadId": .string(id)]))["status"].string
         clearBackgroundTerminals(session)
-        diagnosticScopes[session] = nil; chatDirectories[session] = nil; sessionGuidance[session] = nil
+        diagnosticScopes[session] = nil; chatDirectories[session] = nil; sessionGuidance[session] = nil; modelContextCache.invalidate(session)
         guard status == "unsubscribed" else { return }
         for _ in 0..<50 {
             let loaded = try await transport.request("thread/loaded/list", params: .object([:]))["data"].array
@@ -368,12 +371,16 @@ public actor CodexClient {
                 try await resume(session, projectPath: projectPath, permissions: permissions, route: scope.route, scheduled: scope.scheduled, userChromeGrant: userChromeGrant, mailGrant: mailGrant, chatDirectory: chatDirectories[session])
             }
         }
+        let prepared = modelContextCache.prepare(session: session, model: model, provider: .codex, useSubagents: useSubagents)
+        var inputItems: [JSONValue] = [
+            .object(["type": .string("text"), "text": .string(text), "text_elements": .array([])])
+        ]
+        if let contextBlock = prepared.block {
+            inputItems.append(.object(["type": .string("text"), "text": .string(contextBlock), "text_elements": .array([])]))
+        }
         var params: [String: JSONValue] = [
             "threadId": .string(try nativeID(session)),
-            "input": .array([
-                .object(["type": .string("text"), "text": .string(text), "text_elements": .array([])]),
-                .object(["type": .string("text"), "text": .string(AgentModelContext.instructions(model: model, provider: .codex, useSubagents: useSubagents)), "text_elements": .array([])])
-            ])
+            "input": .array(inputItems)
         ]
         params.merge(permissions.codexTurnParameters(projectPath: projectPath, external: boundary != nil)) { _, new in new }
         if !model.isEmpty { params["model"] = .string(model) }
@@ -382,7 +389,14 @@ public actor CodexClient {
            let guidance = sessionGuidance[session] {
             params["additionalContext"] = Self.applicationGuidance(guidance)
         }
-        return try await transport.request("turn/start", params: .object(params), timeout: 60)["turn"]["id"].string
+        do {
+            let turnID = try await transport.request("turn/start", params: .object(params), timeout: 60)["turn"]["id"].string
+            if turnID?.isEmpty != false { modelContextCache.invalidate(session) }
+            return turnID
+        } catch {
+            modelContextCache.invalidate(session)
+            throw error
+        }
     }
 
     private func developerGuidance(permissions: AgentPermissionProfile, scheduled: Bool, userChromeGrant: AgentUserChromeGrant?) -> String {
@@ -436,6 +450,7 @@ public actor CodexClient {
         try await send(text, to: session, projectPath: projectPath, permissions: AgentRoleCatalog.preset(access.legacyRoleID).profile, model: model, effort: effort)
     }
     public func interrupt(_ session: AgentSessionReference, turn: String) async throws {
+        modelContextCache.invalidate(session)
         _ = try await transport.request("turn/interrupt", params: .object([
             "threadId": .string(try nativeID(session)), "turnId": .string(turn)
         ]))
@@ -479,7 +494,7 @@ public actor CodexClient {
             // Codex confirms there is no persisted rollout for this thread (including an unused new or web chat).
             // Match only this thread's exact response; transport failures and other errors still fail closed.
         }
-        if archived { sessionGuidance[session] = nil }
+        if archived { sessionGuidance[session] = nil; modelContextCache.invalidate(session) }
     }
     public func delete(_ session: AgentSessionReference) async throws {
         let id = try nativeID(session)
@@ -489,7 +504,7 @@ public actor CodexClient {
             // Codex confirms there is no persisted thread to delete (including an unused new chat).
             // Match only this thread's exact response; transport failures and other errors still fail closed.
         }
-        sessionGuidance[session] = nil
+        sessionGuidance[session] = nil; modelContextCache.invalidate(session)
     }
     private static func isMissingRollout(_ failure: ClientFailure, threadID: String, archived: Bool) -> Bool {
         if failure.message == "no rollout found for thread id \(threadID)" { return true }

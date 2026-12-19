@@ -101,17 +101,36 @@ extension CodexClient {
             return
         }
         if method == "turn/completed", p["turn"]["id"].string != nil {
+            if let native = p["threadId"].string, !native.isEmpty {
+                let session = AgentSessionReference(connection: .originalCodex, nativeID: native)
+                if p["turn"]["status"].string == "completed" && p["turn"]["error"] == .null {
+                    modelContextCache.complete(session)
+                } else {
+                    modelContextCache.invalidate(session)
+                }
+            }
             resolve { $0.interaction.session.nativeID == p["threadId"].string && $0.interaction.turn == p["turn"]["id"].string }
             for (key, var record) in capabilityItems where key.session.nativeID == p["threadId"].string && key.turn == p["turn"]["id"].string {
                 capabilityItems[key] = nil; record.stage = .completed; record.outcome = .unknown; record.source = method
                 eventSink.yield(.init(session: key.session, payload: .capability(record)))
             }
         }
-        if ["client/disconnected", "account/login/completed", "account/updated"].contains(method) { resetInteractions() }
+        if method == "thread/compacted", let native = p["threadId"].string, !native.isEmpty {
+            modelContextCache.invalidate(AgentSessionReference(connection: .originalCodex, nativeID: native))
+        }
+        if ["client/disconnected", "account/login/completed", "account/updated"].contains(method) {
+            resetInteractions()
+            modelContextCache.invalidateAll()
+        }
         await observeBackgroundTerminals(method: method, params: p)
         publishGeneratedImages(method: method, params: p)
         if let event = CodexEventDecoder.notification(raw) {
-            for event in compactions.observe(event) { eventSink.yield(event) }
+            for event in compactions.observe(event) {
+                if case .item(let item) = event.payload, item.kind == "compaction", let session = event.session {
+                    modelContextCache.invalidate(session)
+                }
+                eventSink.yield(event)
+            }
         }
         if let event = CodexEventDecoder.commandResult(raw) { eventSink.yield(event) }
         if let event = reasoning.receive(raw, at: Date()) { eventSink.yield(event) }

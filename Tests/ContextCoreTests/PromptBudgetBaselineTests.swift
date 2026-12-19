@@ -252,6 +252,25 @@ private enum PromptBudgetMeasurement {
             model: item.model, provider: item.provider, useSubagents: item.useSubagents, language: .russian))
         #expect(enOne * 20 == item.en20TurnCeiling, "EN 20-turn baseline for \(item.model): \(enOne * 20)")
         #expect(ruOne * 20 == item.ru20TurnCeiling, "RU 20-turn baseline for \(item.model): \(ruOne * 20)")
+
+        // Wave 1B deduplication: across 20 unchanged turns, only turn 1 emits the block (95% reduction >= 80%).
+        for (lang, baseline) in [(AppLanguage.english, item.en20TurnCeiling), (.russian, item.ru20TurnCeiling)] {
+            var cache = AgentModelContextCache<String>()
+            var delivered = 0
+            for _ in 1...20 {
+                let prepared = cache.prepare(session: "s", model: item.model, provider: item.provider,
+                                             useSubagents: item.useSubagents, language: lang)
+                delivered += prepared.block?.utf8.count ?? 0
+                if item.provider == .antigravity {
+                    cache.observeTranscript(session: "s", inputTokens: 10_000)
+                    cache.complete("s", requireTranscriptConfirmation: true)
+                } else {
+                    cache.complete("s")
+                }
+            }
+            #expect(delivered == (lang == .english ? enOne : ruOne))
+            #expect(delivered * 100 <= baseline * 20, "Expected >=80% 20-turn reduction for \(item.model) [\(lang)]")
+        }
     }
 }
 

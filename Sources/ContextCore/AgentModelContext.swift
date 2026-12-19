@@ -66,3 +66,112 @@ public enum AgentModelContext {
                         "This selection describes the primary chat, not a verified provider backend model. In this chat, new current-turn context replaces older model-selection and subagent settings. Subagents do not inherit this identity or role: if you are a subagent, execute your assigned task directly. Permissions and approval requirements do not change.", language: language) + "\n" + role + "\n" + precedence + progressGuidance + "\n" + closingMarker
     }
 }
+
+/// Per-session in-memory deduplication cache for `AgentModelContext.instructions(...)`.
+/// Never persisted: cold resume, app restart, fork (new session ID), or worker replacement
+/// starts empty and re-emits the full rendered context block on the next turn.
+public struct AgentModelContextCache<Session: Hashable & Sendable>: Sendable {
+    public struct Prepared: Sendable, Equatable {
+        /// Full rendered `AgentModelContext` block when delivery is required, or `nil` when unchanged (0 bytes).
+        public let block: String?
+        /// SHA-256 hex digest of the full rendered block.
+        public let digest: String
+    }
+
+    private struct Entry: Sendable {
+        var confirmedDigest: String?
+        var inFlightDigest: String?
+        /// High-water prompt input token count in the current context epoch (Antigravity >25% drop guard).
+        var peakInputTokens: Int?
+        /// Whether a fresh transcript read confirmed observation of the active turn (Antigravity guard).
+        var transcriptConfirmed = false
+    }
+
+    private var entries: [Session: Entry] = [:]
+
+    public init() {}
+
+    /// SHA-256 hex digest of the full rendered `AgentModelContext` block.
+    public static func digest(_ block: String) -> String {
+        SummarySource.hash(Data(block.utf8))
+    }
+
+    /// Computes whether `AgentModelContext.instructions(...)` must be included on this turn.
+    /// Does not mark the digest as confirmed until `complete(_:requireTranscriptConfirmation:)` runs.
+    public mutating func prepare(
+        session: Session,
+        model: String,
+        provider: AgentModelContext.Provider,
+        useSubagents: Bool? = nil,
+        language: AppLanguage = L10n.language
+    ) -> Prepared {
+        let block = AgentModelContext.instructions(model: model, provider: provider, useSubagents: useSubagents, language: language)
+        let digest = Self.digest(block)
+        var entry = entries[session] ?? Entry()
+        entry.transcriptConfirmed = false
+        if entry.confirmedDigest == digest {
+            entry.inFlightDigest = nil
+            entries[session] = entry
+            return Prepared(block: nil, digest: digest)
+        }
+        entry.inFlightDigest = digest
+        entries[session] = entry
+        return Prepared(block: block, digest: digest)
+    }
+
+    /// Marks the active turn as successfully completed. If the session was invalidated during the turn
+    /// (compaction, cancel, error, token drop), `inFlightDigest` is already nil so it is not confirmed.
+    /// When `requireTranscriptConfirmation` is true (Antigravity 1.5.26), an unconfirmed/stale transcript
+    /// read invalidates the cache so the next turn re-sends the full block.
+    public mutating func complete(_ session: Session, requireTranscriptConfirmation: Bool = false) {
+        guard var entry = entries[session] else { return }
+        if requireTranscriptConfirmation && !entry.transcriptConfirmed {
+            entries.removeValue(forKey: session)
+            return
+        }
+        if let pending = entry.inFlightDigest {
+            entry.confirmedDigest = pending
+            entry.inFlightDigest = nil
+        }
+        entries[session] = entry
+    }
+
+    /// Records a confirmed transcript observation for the active turn, checking for compaction or a
+    /// >25% drop in prompt `inputTokens` relative to the previous high-water mark in this context epoch.
+    /// Returns `true` when compaction or a >25% input-token drop invalidated the cached digest.
+    @discardableResult
+    public mutating func observeTranscript(session: Session, inputTokens: Int? = nil, compacted: Bool = false) -> Bool {
+        var entry = entries[session] ?? Entry()
+        entry.transcriptConfirmed = true
+        if compacted {
+            entry.confirmedDigest = nil
+            entry.inFlightDigest = nil
+            entry.peakInputTokens = inputTokens.flatMap { $0 > 0 ? $0 : nil }
+            entries[session] = entry
+            return true
+        }
+        if let tokens = inputTokens, tokens > 0 {
+            if let peak = entry.peakInputTokens, peak > 0, tokens < peak, 4 * (peak - tokens) > peak {
+                entry.confirmedDigest = nil
+                entry.inFlightDigest = nil
+                entry.peakInputTokens = tokens
+                entries[session] = entry
+                return true
+            }
+            entry.peakInputTokens = max(entry.peakInputTokens ?? 0, tokens)
+        }
+        entries[session] = entry
+        return false
+    }
+
+    /// Resets cached state for one session (cancel, error, steering, edit, rollback, fork,
+    /// checkpoint restore, cold resume, compaction, or worker replacement).
+    public mutating func invalidate(_ session: Session) {
+        entries.removeValue(forKey: session)
+    }
+
+    /// Resets cached state for all sessions (disconnect, account change, stop, new worker).
+    public mutating func invalidateAll() {
+        entries.removeAll()
+    }
+}

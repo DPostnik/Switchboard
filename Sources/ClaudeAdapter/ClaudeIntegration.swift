@@ -97,6 +97,7 @@ public actor ClaudeIntegration: AgentIntegration {
     /// Session -> a compaction whose boundary carried no `post_tokens`, and the main-thread call current at the boundary;
     /// the next call's context is its size after.
     private var compactionsAwaitingSize: [String: (item: String, message: String?)] = [:]
+    private var modelContextCache = AgentModelContextCache<String>()
     private var generations: [UUID: ClaudeGenerationRunner] = [:]
     /// Session -> commands with the details `commands_changed` reported, by name; `init` lists names only.
     private var commandDetails: [String: [String: AgentCommand]] = [:]
@@ -180,7 +181,7 @@ public actor ClaudeIntegration: AgentIntegration {
         for wire in wires.values { await wire.close() }
         for id in Array(wires.keys) { finish(id, outcome: .uncertain) }
         wires.removeAll(); readers.removeAll(); interactions.removeAll(); seenRequests.removeAll()
-        sessions.removeAll(); messageIDs.removeAll(); summaries.removeAll(); interrupted.removeAll(); commands.removeAll(); meters.removeAll(); limitStops.removeAll()
+        sessions.removeAll(); messageIDs.removeAll(); summaries.removeAll(); interrupted.removeAll(); commands.removeAll(); meters.removeAll(); limitStops.removeAll(); modelContextCache.invalidateAll()
         backgroundTasks.removeAll(); waiting.removeAll(); wireArguments.removeAll(); warm.removeAll(); pendingSaves.removeAll()
         for id in subagents.keys { sink.yield(.init(session: reference(id), payload: .subagents([]))) }
         for id in tasks.keys { sink.yield(.init(session: reference(id), payload: .backgroundTasks([]))) }
@@ -215,7 +216,7 @@ public actor ClaudeIntegration: AgentIntegration {
                 for runner in generations.values { await runner.stop() }
                 for wire in wires.values { await wire.close() }
                 for id in Array(wires.keys) { finish(id, outcome: .uncertain); abandonWait(id) }
-                wires.removeAll(); interactions.removeAll(); warm.removeAll()
+                wires.removeAll(); interactions.removeAll(); warm.removeAll(); modelContextCache.invalidateAll()
                 context = .init(connection: .appClaude, accountRevision: UUID())
                 sink.yield(.init(session: nil, payload: .accountChanged(error: nil)))
             }
@@ -410,6 +411,7 @@ public actor ClaudeIntegration: AgentIntegration {
             if let current = wires[id] { wire = current; stopWaiting(id) }
             else {
                 // The account is verified whenever a process starts; a live process keeps its signed-in identity.
+                modelContextCache.invalidate(id)
                 _ = try await probeAccount().value()
                 guard request.model.context == context, signedIn else { return .rejected(.staleContext) }
                 wire = ClaudeWire()
@@ -494,13 +496,16 @@ public actor ClaudeIntegration: AgentIntegration {
             sink.yield(.init(session: reference(id), payload: .item(prompt)))
             let command = UUID().uuidString.lowercased()
             commands[id] = (command, false, false)
+            let prepared = modelContextCache.prepare(session: id, model: selection.model, provider: .claude, useSubagents: request.useSubagents)
+            var content: [JSONValue] = [.object(["type": .string("text"), "text": .string(request.prompt)])]
+            if let contextBlock = prepared.block {
+                content.append(.object(["type": .string("text"), "text": .string(contextBlock)]))
+            }
             try await wire.send(.object(["type": .string("user"), "session_id": .string(id), "uuid": .string(command),
-                "message": .object(["role": .string("user"), "content": .array([
-                    .object(["type": .string("text"), "text": .string(request.prompt)]),
-                    .object(["type": .string("text"), "text": .string(AgentModelContext.instructions(model: selection.model, provider: .claude, useSubagents: request.useSubagents))])
-                ])])]))
+                "message": .object(["role": .string("user"), "content": .array(content)])]))
             return .success(.init(context: context, requestID: request.id, session: reference(id), turnID: turn))
         } catch {
+            modelContextCache.invalidate(id)
             if delivered { finish(id, outcome: .uncertain) }
             if let wire = wires.removeValue(forKey: id) { await wire.close() }
             return failed(error, uncertain: delivered)
@@ -717,6 +722,7 @@ public actor ClaudeIntegration: AgentIntegration {
               execution.session?.connection == .appClaude, sessions[id]?.active == execution.turnID,
               let wire = wires[id] else { return .rejected(.unknownRequest) }
         interrupted.insert(id)
+        modelContextCache.invalidate(id)
         do { _ = try await wire.control(.object(["subtype": .string("interrupt")])) }
         catch { await wire.close(); return .success(.uncertain) }
         let turn = execution.turnID
@@ -984,7 +990,9 @@ public actor ClaudeIntegration: AgentIntegration {
                 commandDetails[id] = Dictionary(commands.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
                 sink.yield(.init(session: reference(id), payload: .commands(commands)))
             case "compact_boundary":
-                guard sessions[id]?.active != nil, value["parent_tool_use_id"].string == nil, let item = Self.compactionItem(value) else { return }
+                guard value["parent_tool_use_id"].string == nil else { return }
+                modelContextCache.invalidate(id)
+                guard sessions[id]?.active != nil, let item = Self.compactionItem(value) else { return }
                 emit(item, session: id)
                 compactionsAwaitingSize[id] = item.compaction?.after == nil ? (item.id, meters[id]?.current) : nil
             case "background_tasks_changed":
@@ -1507,13 +1515,13 @@ public actor ClaudeIntegration: AgentIntegration {
         guard let entry = warm[id], entry.token == token else { return }
         warm[id] = nil
         guard sessions[id]?.active == nil, waiting[id] == nil, wires[id] === entry.wire else { return }
-        wires.removeValue(forKey: id); await entry.wire.close()
+        wires.removeValue(forKey: id); modelContextCache.invalidate(id); await entry.wire.close()
         release(id)
     }
     private func closeWarm() async {
         var closed: [String] = []
         for (id, entry) in warm where wires[id] === entry.wire && sessions[id]?.active == nil && waiting[id] == nil {
-            wires.removeValue(forKey: id); closed.append(id); await entry.wire.close()
+            wires.removeValue(forKey: id); modelContextCache.invalidate(id); closed.append(id); await entry.wire.close()
         }
         warm.removeAll()
         for id in closed { release(id) }
@@ -1538,7 +1546,7 @@ public actor ClaudeIntegration: AgentIntegration {
                 "Фоновые задачи Claude не завершились за отведённое время; процесс остановлен, их результат не получен. Ничего не повторялось.",
                 "Claude's background tasks did not finish in time; the process was stopped and their result was not received. Nothing was retried."))))
         }
-        wires.removeValue(forKey: id); stopSubagents(id); await wire.close()
+        wires.removeValue(forKey: id); modelContextCache.invalidate(id); stopSubagents(id); await wire.close()
         release(id)
     }
     /// Starts the turn the CLI began on its own: there is no user message, and it is never resent.
@@ -1591,6 +1599,7 @@ public actor ClaudeIntegration: AgentIntegration {
         let history = AgentHistoryTurn(id: turn, items: (sessions[id]?.current ?? []).map(ActivityRetention.cap), startedAt: nil, completedAt: Date(), duration: nil, isComplete: false)
         sessions[id]?.turns.append(history); sessions[id]?.active = nil; sessions[id]?.current = []
         summaries.removeValue(forKey: id); pendingSaves.remove(id); compactionsAwaitingSize.removeValue(forKey: id)
+        if outcome == .completed { modelContextCache.complete(id) } else { modelContextCache.invalidate(id) }
         let usageLimit = limitStops.removeValue(forKey: id)?.stop(outcome: outcome)
         if var meter = meters.removeValue(forKey: id) {
             meter.abandon() // No-op after a terminal result; otherwise observed calls still count.
@@ -1663,8 +1672,11 @@ public actor ClaudeIntegration: AgentIntegration {
     public func rename(_ session: AgentSessionReference, title: String, context: AgentContext) -> AgentResult<Void> { checked(session, context: context) ? .success(()) : .rejected(.wrongConnection) }
     public func setArchived(_ archived: Bool, session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> {
         guard checked(session, context: context) else { return .rejected(.wrongConnection) }
-        if archived, let entry = warm[session.nativeID] {
-            await expireWarm(session.nativeID, token: entry.token)
+        if archived {
+            modelContextCache.invalidate(session.nativeID)
+            if let entry = warm[session.nativeID] {
+                await expireWarm(session.nativeID, token: entry.token)
+            }
         }
         return .success(())
     }
@@ -1673,6 +1685,7 @@ public actor ClaudeIntegration: AgentIntegration {
         guard checked(session, context: context), sessions[session.nativeID]?.active == nil else { return .rejected(.wrongConnection) }
         warm[session.nativeID] = nil
         if let wire = wires.removeValue(forKey: session.nativeID) { waiting.removeValue(forKey: session.nativeID); await wire.close() }
+        modelContextCache.invalidate(session.nativeID)
         subagents.removeValue(forKey: session.nativeID); tasks.removeValue(forKey: session.nativeID)
         // Native execution files stay in the isolated engine home; app deletion only hides the chat.
         return .success(())

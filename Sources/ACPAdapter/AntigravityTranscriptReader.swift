@@ -86,10 +86,18 @@ struct AntigravityTranscriptReader: Sendable {
         pendingCommands.removeAll()
     }
 
+    enum ContextSignal: Sendable, Equatable {
+        case entry
+        case inputTokens(Int)
+        case compaction
+    }
+
     struct PollResult: Sendable {
         var payloads: [AgentEvent.Payload] = []
         /// Compaction items to persist in the turn's history record.
         var historyItems: [TranscriptItem] = []
+        /// Ordered transcript signals used to confirm live transcript observation and detect compaction/token drops.
+        var contextSignals: [ContextSignal] = []
     }
 
     /// Reads any newly completed JSONL lines since `offset` and translates them into contract events.
@@ -97,17 +105,20 @@ struct AntigravityTranscriptReader: Sendable {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return PollResult() }
         defer { try? handle.close() }
         let fileSize = (try? handle.seekToEnd()) ?? 0
-        if fileSize < offset { offset = 0 } // Truncated or recreated file.
-        guard fileSize > offset else { return PollResult() }
-        do { try handle.seek(toOffset: offset) } catch { return PollResult() }
+        var result = PollResult()
+        if fileSize < offset {
+            offset = 0 // Truncated or recreated file.
+            result.contextSignals.append(.compaction)
+        }
+        guard fileSize > offset else { return result }
+        do { try handle.seek(toOffset: offset) } catch { return result }
         let toRead = Int(min(fileSize - offset, UInt64(Self.maxChunkBytes)))
-        guard let chunk = try? handle.read(upToCount: toRead), !chunk.isEmpty else { return PollResult() }
+        guard let chunk = try? handle.read(upToCount: toRead), !chunk.isEmpty else { return result }
         // Advance only through the last newline so a half-written trailing line waits for the next poll.
-        guard let lastNewline = chunk.lastIndex(of: 0x0A) else { return PollResult() }
+        guard let lastNewline = chunk.lastIndex(of: 0x0A) else { return result }
         let complete = chunk[...lastNewline]
         offset += UInt64(complete.count)
 
-        var result = PollResult()
         var latestUsage: (total: TokenCounters, snapshot: UsageSnapshot)?
         var start = complete.startIndex
         while start < complete.endIndex {
@@ -116,6 +127,7 @@ struct AntigravityTranscriptReader: Sendable {
             start = end < complete.endIndex ? complete.index(after: end) : complete.endIndex
             guard !lineData.isEmpty,
                   let entry = try? JSONDecoder().decode(JSONValue.self, from: Data(lineData)) else { continue }
+            result.contextSignals.append(.entry)
             process(entry, turnID: turnID, at: now, latestUsage: &latestUsage, into: &result)
         }
         if let usage = latestUsage {
@@ -144,6 +156,7 @@ struct AntigravityTranscriptReader: Sendable {
             if let model = entry["model"].string, !model.isEmpty { lastModel = model }
             let inputTotal = uncached + cached
             if inputTotal > 0 || output > 0 {
+                if inputTotal > 0 { result.contextSignals.append(.inputTokens(inputTotal)) }
                 totalInput += inputTotal
                 totalCached += cached
                 totalOutput += output
@@ -189,6 +202,7 @@ struct AntigravityTranscriptReader: Sendable {
             let cached = max(0, entry["cache_read_tokens"].int ?? 0)
             let before = (uncached + cached) > 0 ? (uncached + cached) : nil
             pendingCompaction = (step, before)
+            result.contextSignals.append(.compaction)
             let item = compactionItem(turnID: turnID, step: step, before: before, after: nil)
             result.historyItems.append(item)
             result.payloads.append(.item(item))

@@ -6,18 +6,20 @@ package func codexTurnUserText(_ request: JSONValue) throws -> String {
     let params = request["params"]
     let input = params["input"].array
     try #require(request["method"].string == "turn/start")
-    try #require(input.count == 2)
+    try #require(input.count == 1 || input.count == 2)
 
-    let appContext = input[1]
-    let model = params["model"].string ?? ""
-    let expectedContexts = AppLanguage.allCases.map { language in
-        JSONValue.object([
-            "type": .string("text"),
-            "text": .string(AgentModelContext.instructions(model: model, provider: .codex, language: language)),
-            "text_elements": .array([])
-        ])
+    if input.count == 2 {
+        let appContext = input[1]
+        let model = params["model"].string ?? ""
+        let expectedContexts = AppLanguage.allCases.map { language in
+            JSONValue.object([
+                "type": .string("text"),
+                "text": .string(AgentModelContext.instructions(model: model, provider: .codex, language: language)),
+                "text_elements": .array([])
+            ])
+        }
+        try #require(expectedContexts.contains(appContext))
     }
-    try #require(expectedContexts.contains(appContext))
 
     let userInput = input[0]
     try #require(userInput["type"].string == "text")

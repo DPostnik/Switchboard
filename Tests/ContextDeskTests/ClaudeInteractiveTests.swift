@@ -1220,6 +1220,51 @@ func claudeBashUnderTheSandboxFollowsTheCLIFlag(_ command: String, _ flag: Bool,
     await adapter.disconnect()
 }
 
+@Test func claudeDeduplicatesModelContextOnWarmWireAndResetsOnCompactionAndSubagentChange() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let binary = try interactiveFixture(root), home = root.appendingPathComponent("home")
+    let adapter = ClaudeIntegration(), events = ClaudeEvents()
+    let reader = Task { for await event in adapter.events { await events.append(event) } }
+    defer { reader.cancel() }
+    func submittedLines() throws -> [JSONValue] {
+        try String(contentsOf: home.appendingPathComponent("submitted"), encoding: .utf8).split(separator: "\n")
+            .map { try JSONDecoder().decode(JSONValue.self, from: Data($0.utf8)) }
+    }
+    let descriptor = try await adapter.connect(.init(executable: binary, home: home)).value()
+    let session = try await adapter.prepare(interactiveRequest(context: descriptor.context, root: root)).value()
+    let expected = AgentModelContext.instructions(model: "claude-fable-5-2", provider: .claude, useSubagents: false)
+
+    // Turn 1 sends full block; Turn 2 unchanged on same warm wire omits it.
+    _ = try await adapter.submit(interactiveRequest(context: descriptor.context, root: root, session: session,
+                                                    prompt: "one", model: "claude-fable-5-2", effort: "high", useSubagents: false)).value()
+    try await waitFor { await events.completionCount() == 1 }
+    _ = try await adapter.submit(interactiveRequest(context: descriptor.context, root: root, session: session,
+                                                    prompt: "two", model: "claude-fable-5-2", effort: "high", useSubagents: false)).value()
+    try await waitFor { await events.completionCount() == 2 }
+    // Turn 3 triggers mid-turn compact_boundary (omits on entry because Turn 2 was valid, then invalidates cache).
+    _ = try await adapter.submit(interactiveRequest(context: descriptor.context, root: root, session: session,
+                                                    prompt: "compact", model: "claude-fable-5-2", effort: "high", useSubagents: false)).value()
+    try await waitFor { await events.completionCount() == 3 }
+    // Turn 4 after compaction re-sends the full block.
+    _ = try await adapter.submit(interactiveRequest(context: descriptor.context, root: root, session: session,
+                                                    prompt: "four", model: "claude-fable-5-2", effort: "high", useSubagents: false)).value()
+    try await waitFor { await events.completionCount() == 4 }
+    // Turn 5 changes useSubagents -> re-sends new block.
+    _ = try await adapter.submit(interactiveRequest(context: descriptor.context, root: root, session: session,
+                                                    prompt: "five", model: "claude-fable-5-2", effort: "high", useSubagents: true)).value()
+    try await waitFor { await events.completionCount() == 5 }
+
+    let submitted = try submittedLines()
+    #expect(submitted.count == 5 && Set(submitted.map { $0["pid"] }).count == 1)
+    #expect(submitted[0]["model_context"].string == expected)
+    #expect(submitted[1]["model_context"].string == "")
+    #expect(submitted[2]["model_context"].string == "")
+    #expect(submitted[3]["model_context"].string == expected)
+    #expect(submitted[4]["model_context"].string == AgentModelContext.instructions(model: "claude-fable-5-2", provider: .claude, useSubagents: true))
+    await adapter.disconnect()
+}
+
 @Test func claudeLiveSelectionSendsOnlyChangedParts() {
     let old = (model: "claude-opus-5-5", effort: Optional("high"), advisor: Optional("claude-fable-5-1"))
     #expect(ClaudeIntegration.liveSelection(from: old, to: old) == .object([:]))
@@ -2349,8 +2394,10 @@ private func boundaryFixture(token: Result<ClaudeAccessToken, ClaudeTokenFailure
             content=v['message']['content']
             p=content[0]['text'] if isinstance(content,list) else content
             if isinstance(content,list):
-                assert len(content)==2 and content[1]['type']=='text'
-                assert content[1]['text'].startswith('<switchboard-current-turn-context>\n')
+                assert len(content) in (1, 2)
+                if len(content)==2:
+                    assert content[1]['type']=='text'
+                    assert content[1]['text'].startswith('<switchboard-current-turn-context>\n')
             n+=1
             if p.startswith('tool:'):
                 name,inp=p[5:].split(' ',1)

@@ -79,3 +79,142 @@ import ClaudeAdapter
     #expect((fields["useSubagents"] as? Bool) == choice)
     #expect(try JSONDecoder().decode(Chat.self, from: data).useSubagents == choice)
 }
+
+@Test func modelContextCacheSendsFirstTurnAndOmitsUnchangedTurns() {
+    var cache = AgentModelContextCache<String>()
+    let first = cache.prepare(session: "s1", model: "gemini-4-neon", provider: .antigravity, useSubagents: nil, language: .english)
+    let expected = AgentModelContext.instructions(model: "gemini-4-neon", provider: .antigravity, useSubagents: nil, language: .english)
+    #expect(first.block == expected)
+    #expect(first.digest == AgentModelContextCache<String>.digest(expected))
+
+    // Before turn completion, the digest is NOT yet confirmed: a re-prepare still sends.
+    let unconfirmed = cache.prepare(session: "s1", model: "gemini-4-neon", provider: .antigravity, useSubagents: nil, language: .english)
+    #expect(unconfirmed.block == expected)
+
+    cache.complete("s1")
+    // Subsequent 19 unchanged turns emit 0 bytes (95% reduction over 20 turns).
+    var totalBytes = expected.utf8.count
+    for _ in 2...20 {
+        let next = cache.prepare(session: "s1", model: "gemini-4-neon", provider: .antigravity, useSubagents: nil, language: .english)
+        #expect(next.block == nil)
+        #expect(next.digest == first.digest)
+        totalBytes += next.block?.utf8.count ?? 0
+        cache.complete("s1")
+    }
+    #expect(totalBytes == expected.utf8.count)
+    #expect(totalBytes * 100 <= expected.utf8.count * 20 * 20) // >= 80% reduction
+}
+
+@Test func modelContextCacheResetsOnCancelOrError() {
+    var cache = AgentModelContextCache<String>()
+    let turn1 = cache.prepare(session: "s1", model: "claude-fable-5-2", provider: .claude, language: .english)
+    #expect(turn1.block != nil)
+    // Turn 1 cancelled/failed -> invalidate -> Turn 2 re-sends.
+    cache.invalidate("s1")
+    let turn2 = cache.prepare(session: "s1", model: "claude-fable-5-2", provider: .claude, language: .english)
+    #expect(turn2.block == turn1.block)
+    cache.complete("s1")
+
+    // Turn 3 omits, then fails/cancels -> Turn 4 re-sends conservatively.
+    let turn3 = cache.prepare(session: "s1", model: "claude-fable-5-2", provider: .claude, language: .english)
+    #expect(turn3.block == nil)
+    cache.invalidate("s1")
+    let turn4 = cache.prepare(session: "s1", model: "claude-fable-5-2", provider: .claude, language: .english)
+    #expect(turn4.block == turn1.block)
+}
+
+@Test func modelContextCacheResendsWhenModelSubagentsOrLanguageChange() {
+    var cache = AgentModelContextCache<String>()
+    let initial = cache.prepare(session: "s1", model: "gpt-6.2-astra", provider: .codex, useSubagents: nil, language: .english)
+    #expect(initial.block != nil)
+    cache.complete("s1")
+
+    let modelChanged = cache.prepare(session: "s1", model: "gpt-6.2-sol", provider: .codex, useSubagents: nil, language: .english)
+    #expect(modelChanged.block != nil && modelChanged.digest != initial.digest)
+    cache.complete("s1")
+    let modelUnchanged = cache.prepare(session: "s1", model: "gpt-6.2-sol", provider: .codex, useSubagents: nil, language: .english)
+    #expect(modelUnchanged.block == nil)
+    cache.complete("s1")
+
+    let subagentsChanged = cache.prepare(session: "s1", model: "gpt-6.2-sol", provider: .codex, useSubagents: true, language: .english)
+    #expect(subagentsChanged.block != nil && subagentsChanged.digest != modelChanged.digest)
+    cache.complete("s1")
+    let subagentsUnchanged = cache.prepare(session: "s1", model: "gpt-6.2-sol", provider: .codex, useSubagents: true, language: .english)
+    #expect(subagentsUnchanged.block == nil)
+    cache.complete("s1")
+
+    let languageChanged = cache.prepare(session: "s1", model: "gpt-6.2-sol", provider: .codex, useSubagents: true, language: .russian)
+    #expect(languageChanged.block != nil && languageChanged.digest != subagentsChanged.digest)
+}
+
+@Test func modelContextCacheResetsOnCompactionCheckpointForkAndMidTurnCompaction() {
+    var cache = AgentModelContextCache<String>()
+    // Mid-turn compaction during Turn 1 clears inFlightDigest so Turn 1 completion cannot confirm it.
+    let turn1 = cache.prepare(session: "s1", model: "claude-fable-5-2", provider: .claude, language: .english)
+    #expect(turn1.block != nil)
+    cache.invalidate("s1") // compact_boundary / contextCompaction / checkpoint during Turn 1
+    cache.complete("s1")
+    let turn2 = cache.prepare(session: "s1", model: "claude-fable-5-2", provider: .claude, language: .english)
+    #expect(turn2.block == turn1.block)
+    cache.complete("s1")
+
+    // Compaction between turns forces re-send on s1, while unrelated session s2 is unaffected.
+    let s2First = cache.prepare(session: "s2", model: "claude-fable-5-2", provider: .claude, language: .english)
+    #expect(s2First.block != nil)
+    cache.complete("s2")
+    cache.invalidate("s1")
+    let s1After = cache.prepare(session: "s1", model: "claude-fable-5-2", provider: .claude, language: .english)
+    let s2After = cache.prepare(session: "s2", model: "claude-fable-5-2", provider: .claude, language: .english)
+    #expect(s1After.block != nil)
+    #expect(s2After.block == nil)
+
+    // Fork (new session ID) always starts fresh.
+    let forked = cache.prepare(session: "s1-fork", model: "claude-fable-5-2", provider: .claude, language: .english)
+    #expect(forked.block != nil)
+}
+
+@Test func modelContextCacheAntigravityTokenDropOver25PercentForcesResend() {
+    var cache = AgentModelContextCache<String>()
+    let turn1 = cache.prepare(session: "ag", model: "gemini-4-neon", provider: .antigravity, language: .english)
+    #expect(turn1.block != nil)
+    let drop0 = cache.observeTranscript(session: "ag", inputTokens: 10_000)
+    #expect(!drop0)
+    cache.complete("ag", requireTranscriptConfirmation: true)
+
+    // Exact 25% drop (10_000 -> 7_500) is NOT >25% and does not falsely invalidate.
+    let turn2 = cache.prepare(session: "ag", model: "gemini-4-neon", provider: .antigravity, language: .english)
+    #expect(turn2.block == nil)
+    let drop25 = cache.observeTranscript(session: "ag", inputTokens: 7_500)
+    #expect(!drop25)
+    cache.complete("ag", requireTranscriptConfirmation: true)
+    let turn3 = cache.prepare(session: "ag", model: "gemini-4-neon", provider: .antigravity, language: .english)
+    #expect(turn3.block == nil)
+
+    // Strictly >25% drop (10_000 -> 7_499) invalidates so the next turn re-sends.
+    let dropOver25 = cache.observeTranscript(session: "ag", inputTokens: 7_499)
+    #expect(dropOver25)
+    cache.complete("ag", requireTranscriptConfirmation: true)
+    let turn4 = cache.prepare(session: "ag", model: "gemini-4-neon", provider: .antigravity, language: .english)
+    #expect(turn4.block != nil)
+}
+
+@Test func modelContextCacheAntigravityStaleTranscriptForcesResend() {
+    var cache = AgentModelContextCache<String>()
+    // Turn 1 completes without any confirmed transcript observation -> invalidated.
+    let turn1 = cache.prepare(session: "ag", model: "gemini-4-neon", provider: .antigravity, language: .english)
+    #expect(turn1.block != nil)
+    cache.complete("ag", requireTranscriptConfirmation: true)
+    let turn2 = cache.prepare(session: "ag", model: "gemini-4-neon", provider: .antigravity, language: .english)
+    #expect(turn2.block != nil)
+
+    // Turn 2 confirms transcript -> Turn 3 omits.
+    cache.observeTranscript(session: "ag", inputTokens: 5_000)
+    cache.complete("ag", requireTranscriptConfirmation: true)
+    let turn3 = cache.prepare(session: "ag", model: "gemini-4-neon", provider: .antigravity, language: .english)
+    #expect(turn3.block == nil)
+
+    // Turn 3 has a stale/unreadable transcript (no observeTranscript) -> Turn 4 re-sends.
+    cache.complete("ag", requireTranscriptConfirmation: true)
+    let turn4 = cache.prepare(session: "ag", model: "gemini-4-neon", provider: .antigravity, language: .english)
+    #expect(turn4.block != nil)
+}

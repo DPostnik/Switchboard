@@ -118,6 +118,7 @@ public actor ACPIntegration: AgentIntegration {
     private(set) var unsurfaced: [String: Int] = [:]
     /// Per-session incremental native transcript tail readers (Antigravity only; nil when the profile declares none).
     private var transcriptReaders: [String: (reader: AntigravityTranscriptReader, lastPoll: Date)] = [:]
+    private var modelContextCache = AgentModelContextCache<String>()
     private var transcriptWatchers: [String: Task<Void, Never>] = [:]
     private let transcriptPollInterval: TimeInterval
     /// Filenames present in the session's generated-images directory at turn start, so completion surfaces only new ones.
@@ -245,7 +246,7 @@ public actor ACPIntegration: AgentIntegration {
         reader?.cancel(); reader = nil
         home = nil; resources = nil; browserResources = nil; userChromeEnabled = false; engine = nil; executable = nil
         capabilities = ACPAgentCapabilities(); authMethods = []; authenticated = false
-        records.removeAll(); replaying.removeAll(); lastUpdate.removeAll(); sessionProfiles.removeAll(); commands.removeAll(); sessionMCP.removeAll(); sessionProjectMCP.removeAll(); sessionSystemPrompt.removeAll()
+        records.removeAll(); replaying.removeAll(); lastUpdate.removeAll(); sessionProfiles.removeAll(); commands.removeAll(); sessionMCP.removeAll(); sessionProjectMCP.removeAll(); sessionSystemPrompt.removeAll(); modelContextCache.invalidateAll()
         loggedBoundaryReasons.removeAll(); boundaryNotices.removeAll()
         context = AgentContext(connection: profile.connection, accountRevision: UUID())
     }
@@ -278,6 +279,7 @@ public actor ACPIntegration: AgentIntegration {
         workerSessions.removeValue(forKey: ObjectIdentifier(worker.connection))
         worker.reader.cancel()
         live.remove(session)
+        modelContextCache.invalidate(session)
         sessionMCP.removeValue(forKey: session)
         sessionProjectMCP.removeValue(forKey: session)
         sessionSystemPrompt.removeValue(forKey: session)
@@ -347,7 +349,7 @@ public actor ACPIntegration: AgentIntegration {
         for id in Array(transcriptReaders.keys) { stopTranscriptTasks(session: id) }
         for id in Array(permissions.keys) { permissions[id] = nil; sink.yield(.init(session: nil, payload: .resolved(id))) }
         for id in Array(elicitations.keys) { elicitations[id] = nil; sink.yield(.init(session: nil, payload: .resolved(id))) }
-        live.removeAll(); busy.removeAll(); sessionMCP.removeAll(); sessionProjectMCP.removeAll(); sessionSystemPrompt.removeAll(); transcriptReaders.removeAll(); generatedImageBaselines.removeAll()
+        live.removeAll(); busy.removeAll(); sessionMCP.removeAll(); sessionProjectMCP.removeAll(); sessionSystemPrompt.removeAll(); transcriptReaders.removeAll(); generatedImageBaselines.removeAll(); modelContextCache.invalidateAll()
     }
 
     private func lostWorker(session: String, connection: ACPConnection, reason: String?) {
@@ -358,6 +360,7 @@ public actor ACPIntegration: AgentIntegration {
             workers.removeValue(forKey: session)
         }
         live.remove(session)
+        modelContextCache.invalidate(session)
         sessionMCP.removeValue(forKey: session)
         sessionProjectMCP.removeValue(forKey: session)
         sessionSystemPrompt.removeValue(forKey: session)
@@ -536,6 +539,16 @@ public actor ACPIntegration: AgentIntegration {
         if !polled.historyItems.isEmpty, var turn = turns[session], turn.id == turnID {
             for item in polled.historyItems { turn.recordHistoryItem(item) }
             turns[session] = turn
+        }
+        for signal in polled.contextSignals {
+            switch signal {
+            case .entry:
+                modelContextCache.observeTranscript(session: session)
+            case .inputTokens(let tokens):
+                modelContextCache.observeTranscript(session: session, inputTokens: tokens)
+            case .compaction:
+                modelContextCache.observeTranscript(session: session, compacted: true)
+            }
         }
         for payload in polled.payloads { sink.yield(.init(session: reference(session), payload: payload)) }
     }
@@ -801,7 +814,7 @@ public actor ACPIntegration: AgentIntegration {
         // Another account may offer other models: every session attaches again and reports its own before any is offered.
         if let home { try? FileManager.default.removeItem(at: ACPOptionCache.file(home: home)) }
         for id in records.keys { records[id]?.configOptions = nil }
-        live.removeAll()
+        live.removeAll(); modelContextCache.invalidateAll()
         context = AgentContext(connection: profile.connection, accountRevision: UUID())
         sink.yield(.init(session: nil, payload: .accountChanged(error: error)))
         if case .success(let value) = descriptor() { sink.yield(.init(session: nil, payload: .descriptor(value))) }
@@ -829,7 +842,7 @@ public actor ACPIntegration: AgentIntegration {
             do {
                 await stopAllWorkers()
                 _ = try await transport.request("logout", params: .object([:]), timeout: profile.sessionTimeout)
-                live.removeAll()
+                live.removeAll(); modelContextCache.invalidateAll()
                 await setAuthenticated(false)
                 return .success(.complete)
             } catch { return failure(error) }
@@ -1313,8 +1326,11 @@ public actor ACPIntegration: AgentIntegration {
                 promptBlocks.append(.text(Self.resumedInstructionsBlock(systemPrompt)))
             }
             if profile.agent == AntigravityProfile.agent {
-                promptBlocks.append(.text(AgentModelContext.instructions(model: request.model.model, provider: .antigravity,
-                                                                         useSubagents: request.useSubagents)))
+                let prepared = modelContextCache.prepare(session: id, model: request.model.model, provider: .antigravity,
+                                                         useSubagents: request.useSubagents)
+                if let contextBlock = prepared.block {
+                    promptBlocks.append(.text(contextBlock))
+                }
             }
             let params = try ACPCodec.encode(ACPPromptRequest(sessionId: id, prompt: promptBlocks))
             // A turn has no deadline; a cancelled one that does not answer is closed by `cancel`. The response comes as an
@@ -1326,6 +1342,7 @@ public actor ACPIntegration: AgentIntegration {
             } else { prompts[key] = (id, turn) }
             return .success(handle)
         } catch {
+            modelContextCache.invalidate(id)
             guard delivered else { return await sessionFailure(error) }
             if turns[id] != nil {
                 finish(id, outcome: .uncertain, error: L10n.text("Не удалось подтвердить отправку. Проверь историю; повторов не было.",
@@ -1407,6 +1424,7 @@ public actor ACPIntegration: AgentIntegration {
     private func attach(_ id: String, cwd: String, transport: ACPConnection, servers: [String: ExternalSandboxServer],
                         projectServers: [ACPMCPServer], plan: ExternalSandboxPlan?, systemPrompt: String?, meta: JSONValue?) async throws {
         guard !live.contains(id) else { return }
+        modelContextCache.invalidate(id)
         let mcp = try Self.mcpServers(servers: servers, projectServers: projectServers, plan: plan)
         let params = try ACPCodec.encode(ACPSessionRequest(sessionId: id, cwd: cwd, mcpServers: mcp, meta: meta))
         if capabilities.sessionCapabilities.resume != nil {
@@ -1498,6 +1516,13 @@ public actor ACPIntegration: AgentIntegration {
 
     private func finish(_ id: String, outcome: AgentExecutionOutcome, error: String?, stopReason: AgentStopReason? = nil) {
         if let activeTurn = turns[id] { pollTranscript(session: id, turnID: activeTurn.id, at: Date(), force: true) }
+        if profile.agent == AntigravityProfile.agent {
+            if outcome == .completed {
+                modelContextCache.complete(id, requireTranscriptConfirmation: true)
+            } else {
+                modelContextCache.invalidate(id)
+            }
+        }
         if outcome == .cancelled || outcome == .uncertain { stopTranscriptTasks(session: id) }
         guard var turn = turns.removeValue(forKey: id) else { return }
         if !hasRunningTranscriptActivity(id) { stopTranscriptWatcher(session: id) }
@@ -1552,6 +1577,7 @@ public actor ACPIntegration: AgentIntegration {
         guard let active = workers[id]?.connection ?? transport else { return .success(.uncertain) }
         if turn.cancelRequested { return .success(.requested) }
         turns[id]?.cancelRequested = true
+        modelContextCache.invalidate(id)
         // Pending prompts of the turn are answered `cancelled`, as the protocol requires.
         for (token, value) in permissions where value.session == id {
             permissions[token] = nil
@@ -1771,6 +1797,7 @@ public actor ACPIntegration: AgentIntegration {
             stopTranscriptWatcher(session: session.nativeID)
             records[session.nativeID] = nil
             transcriptReaders[session.nativeID] = nil
+            modelContextCache.invalidate(session.nativeID)
         }
         return .success(())
     }
@@ -1781,6 +1808,7 @@ public actor ACPIntegration: AgentIntegration {
         stopTranscriptWatcher(session: session.nativeID)
         records[session.nativeID] = nil
         transcriptReaders[session.nativeID] = nil
+        modelContextCache.invalidate(session.nativeID)
         return .success(())
     }
 

@@ -158,6 +158,20 @@ for line in sys.stdin:
         elif config.get('progressResponse') and ('Turn observation JSON' in text or 'turn observation JSON' in text):
             update(session, {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': config['progressResponse']}})
             reply(i, {'stopReason': 'end_turn'})
+        elif text.startswith('transcript:'):
+            # Format: transcript:<tokens> or transcript:checkpoint:<tokens>
+            path = os.path.join(home, 'transcripts', session + '.jsonl')
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            spec = text[len('transcript:'):]
+            with open(path, 'a') as f:
+                if spec.startswith('checkpoint:'):
+                    tok = int(spec[len('checkpoint:'):])
+                    f.write(json.dumps({'step_index': 1, 'type': 'CHECKPOINT', 'input_tokens': tok, 'cache_read_tokens': 0, 'output_tokens': 10}) + '\n')
+                else:
+                    tok = int(spec)
+                    f.write(json.dumps({'step_index': 1, 'type': 'PLANNER_RESPONSE', 'model': 'gemini-4-neon', 'input_tokens': tok, 'cache_read_tokens': 0, 'output_tokens': 10}) + '\n')
+            update(session, {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'ok'}})
+            reply(i, {'stopReason': 'end_turn'})
         else:
             update(session, {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'ok'}})
             reply(i, {'stopReason': 'end_turn'})
@@ -202,6 +216,7 @@ private struct ACPFixture {
          roleRequirements: Set<AgentRoleRequirement> = [],
          enforcedRules: Set<AgentPermissionRule> = [],
          supportsExternalBoundary: Bool = false,
+         nativeTranscript: (@Sendable (URL, String) -> URL?)? = nil,
          limits: (@Sendable (URL, [String: String], URL) async throws -> AccountLimits)? = nil) throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("acp-" + UUID().uuidString)
         home = root.appendingPathComponent("home"); project = root.appendingPathComponent("project")
@@ -220,6 +235,7 @@ private struct ACPFixture {
             },
             verifiedVersions: ["1.0.0"], signInMethod: "login", roleRequirements: roleRequirements,
             enforcedRules: enforcedRules, supportsExternalBoundary: supportsExternalBoundary, limits: limits,
+            nativeTranscript: nativeTranscript,
             replaySettle: .milliseconds(100), cancelGrace: cancelGrace,
             startupTimeout: .seconds(20), sessionTimeout: .seconds(20), signInTimeout: .seconds(20))
     }
@@ -1685,6 +1701,59 @@ func geminiLiveHandshakeWithoutSignIn() async throws {
     let secondBlocks = prompts[1]["params"]["prompt"].array.compactMap { $0["text"].string }
     #expect(firstBlocks == ["first", AgentModelContext.instructions(model: "fast", provider: .antigravity, useSubagents: true)])
     #expect(secondBlocks == ["second", AgentModelContext.instructions(model: "fast", provider: .antigravity, useSubagents: false)])
+    await adapter.disconnect()
+}
+
+@Test func antigravityDeduplicatesModelContextAndResetsOnCheckpointTokenDropAndStaleTranscript() async throws {
+    let fixture = try ACPFixture(["capabilities": ["loadSession": true, "sessionCapabilities": ["resume": [:]]]],
+                                 connection: AntigravityProfile.connection,
+                                 roleRequirements: AntigravityProfile.roleRequirements,
+                                 nativeTranscript: { home, session in
+                                     home.appendingPathComponent("transcripts/\(session).jsonl")
+                                 })
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let (adapter, events, reader, descriptor) = try await fixture.start()
+    defer { reader.cancel() }
+    let devPermissions = AgentPermissionIntent.profile(AgentRoleCatalog.preset(AgentRoleID.developer).profile, root: fixture.project.path)
+    let session = try await adapter.prepare(fixture.request(descriptor, prompt: "init", permissions: devPermissions)).value()
+    func send(_ prompt: String, expectedCompletions: Int) async throws {
+        let req = AgentExecutionRequest(conversation: ConversationID(), session: session, kind: .interactive, prompt: prompt,
+                                        projectPath: fixture.project.path, permissions: devPermissions,
+                                        model: AgentModelSelection(context: descriptor.context, model: "fast"),
+                                        route: .direct, useSubagents: nil)
+        _ = try await adapter.submit(req).value()
+        try await waitFor { await events.completions().count == expectedCompletions }
+    }
+
+    // Turn 1: sends block + confirms transcript (10_000 tokens).
+    try await send("transcript:10000", expectedCompletions: 1)
+    // Turn 2: unchanged -> omits block, confirms transcript (12_000 tokens).
+    try await send("transcript:12000", expectedCompletions: 2)
+    // Turn 3: CHECKPOINT during turn -> omits on entry, then invalidates cache.
+    try await send("transcript:checkpoint:12000", expectedCompletions: 3)
+    // Turn 4: re-sends after CHECKPOINT, confirms transcript (10_000 tokens).
+    try await send("transcript:10000", expectedCompletions: 4)
+    // Turn 5: >25% input_tokens drop (10_000 -> 6_000) -> omits on entry, then invalidates cache.
+    try await send("transcript:6000", expectedCompletions: 5)
+    // Turn 6: re-sends after >25% token drop, confirms transcript (7_000 tokens).
+    try await send("transcript:7000", expectedCompletions: 6)
+    // Turn 7: stale/unadvanced transcript (plain "ok" writes nothing to transcript.jsonl) -> omits on entry, then invalidates.
+    try await send("stale-turn", expectedCompletions: 7)
+    // Turn 8: re-sends because Turn 7 had an unconfirmed transcript read.
+    try await send("transcript:8000", expectedCompletions: 8)
+
+    let prompts = fixture.received().filter { $0["method"].string == "session/prompt" }
+    #expect(prompts.count == 8)
+    let expectedContext = AgentModelContext.instructions(model: "fast", provider: .antigravity, useSubagents: nil)
+    let blocks = prompts.map { $0["params"]["prompt"].array.compactMap { $0["text"].string } }
+    #expect(blocks[0] == ["transcript:10000", expectedContext])
+    #expect(blocks[1] == ["transcript:12000"])
+    #expect(blocks[2] == ["transcript:checkpoint:12000"])
+    #expect(blocks[3] == ["transcript:10000", expectedContext])
+    #expect(blocks[4] == ["transcript:6000"])
+    #expect(blocks[5] == ["transcript:7000", expectedContext])
+    #expect(blocks[6] == ["stale-turn"])
+    #expect(blocks[7] == ["transcript:8000", expectedContext])
     await adapter.disconnect()
 }
 

@@ -34,6 +34,8 @@ private func commandFixture() throws -> (URL, URL) {
                 result = {'data': ([{'name': 'switchboard_user_chrome', 'tools': {'status': {'name': 'status'}}}]
                                    if chrome_enabled and not (root/'missing-chrome-tools').exists() else []), 'nextCursor': None}
             if method == 'turn/start': result = {'turn': {'id': 'native-turn'}}
+            if method == 'test/notify':
+                print(json.dumps({'method': p['method'], 'params': p['params']}), flush=True)
             if method == 'test/complete-with-terminal':
                 (root/'terminal-live').touch()
                 print(json.dumps({'method': 'turn/completed', 'params': {'threadId': 'native-session',
@@ -608,6 +610,59 @@ private func commandFixture() throws -> (URL, URL) {
         }
         let calls = try await wire.request("test/calls").array
         #expect(calls.filter { $0["method"].string == "thread/backgroundTerminals/terminate" }.count == 1)
+        await client.stop()
+    } catch { await client.stop(); throw error }
+}
+
+@Test func codexDeduplicatesModelContextAcross20TurnsAndResetsOnCancelModelChangeAndCompaction() async throws {
+    let (root, executable) = try commandFixture()
+    defer { try? FileManager.default.removeItem(at: root) }
+    try Data("codex/0.160.0".utf8).write(to: root.appendingPathComponent("user-agent"))
+    let wire = CodexConnection()
+    let client = CodexClient(transport: wire)
+    try await client.start(executable: executable, home: root)
+    do {
+        let session = try await client.createSession(projectPath: root.path, permissions: AgentRoleCatalog.preset(AgentRoleID.developer).profile,
+                                                     model: "gpt-6.2-sol", route: .direct)
+        let dev = AgentRoleCatalog.preset(AgentRoleID.developer).profile
+        func completeTurn(status: String = "completed") async throws {
+            _ = try await wire.request("test/notify", params: .object([
+                "method": .string("turn/completed"),
+                "params": .object(["threadId": .string(session.nativeID), "turn": .object(["id": .string("native-turn"), "status": .string(status), "items": .array([])])])
+            ]))
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        // 20 unchanged turns: only turn 1 includes AgentModelContext (95% reduction >= 80%).
+        for i in 1...20 {
+            _ = try await client.send("turn \(i)", to: session, projectPath: root.path, permissions: dev, model: "gpt-6.2-sol", effort: "")
+            try await completeTurn()
+        }
+        // Turn 21: model changes -> re-sends, then turn 22 fails -> turn 23 re-sends.
+        _ = try await client.send("switch", to: session, projectPath: root.path, permissions: dev, model: "gpt-6.2-astra", effort: "")
+        try await completeTurn()
+        _ = try await client.send("will-fail", to: session, projectPath: root.path, permissions: dev, model: "gpt-6.2-astra", effort: "")
+        try await completeTurn(status: "interrupted")
+        _ = try await client.send("after-fail", to: session, projectPath: root.path, permissions: dev, model: "gpt-6.2-astra", effort: "")
+        try await completeTurn()
+        // Compaction resets cache -> next turn re-sends.
+        _ = try await wire.request("test/notify", params: .object([
+            "method": .string("item/completed"),
+            "params": .object(["threadId": .string(session.nativeID), "turnId": .string("native-turn"),
+                               "item": .object(["id": .string("cmp-1"), "type": .string("contextCompaction")])])
+        ]))
+        try await Task.sleep(for: .milliseconds(25))
+        _ = try await client.send("after-compaction", to: session, projectPath: root.path, permissions: dev, model: "gpt-6.2-astra", effort: "")
+        try await completeTurn()
+
+        let starts = try await wire.request("test/calls").array.filter { $0["method"].string == "turn/start" }
+        #expect(starts.count == 24)
+        // First 20 turns: exactly 1 context block sent (turn 0), turns 1..19 have only user text.
+        #expect(starts[0]["params"]["input"].array.count == 2)
+        for idx in 1..<20 { #expect(starts[idx]["params"]["input"].array.count == 1) }
+        #expect(starts[20]["params"]["input"].array.count == 2) // model changed
+        #expect(starts[21]["params"]["input"].array.count == 1) // unchanged before interrupt
+        #expect(starts[22]["params"]["input"].array.count == 2) // re-sent after interrupted turn
+        #expect(starts[23]["params"]["input"].array.count == 2) // re-sent after contextCompaction
         await client.stop()
     } catch { await client.stop(); throw error }
 }
