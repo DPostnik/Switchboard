@@ -18,6 +18,7 @@ struct HandoffProposalCard: View {
     @State private var title: String
     @State private var prompt: String
     @State private var useWorktree: Bool
+    @State private var unmergedWorktreeBranch: String?
     @FocusState private var titleFocused: Bool
     @FocusState private var promptFocused: Bool
 
@@ -72,14 +73,23 @@ struct HandoffProposalCard: View {
         VStack(alignment: .leading, spacing: .ui(10)) {
             HStack(alignment: .firstTextBaseline, spacing: .ui(8)) {
                 Label {
-                    Text(L10n.text("Хендофф в новый чат", "Handoff to a new chat"))
+                    Text(proposal.isPlanStep
+                         ? L10n.text("Шаг плана хендоффов", "Handoff plan step")
+                         : L10n.text("Хендофф в новый чат", "Handoff to a new chat"))
                         .foregroundStyle(DeskPalette.ink)
                 } icon: {
-                    Image(systemName: "arrow.up.right.square")
+                    Image(systemName: proposal.isPlanStep ? "list.number" : "arrow.up.right.square")
                         .foregroundStyle(DeskPalette.accentDeep)
                 }
                 .font(.ui(.headline))
-                if remainingCount > 1 {
+                if let pos = proposal.stepPosition, let total = proposal.totalSteps {
+                    Text(L10n.text("Шаг \(pos) из \(total)", "Step \(pos) of \(total)"))
+                        .font(.ui(.caption).weight(.medium))
+                        .foregroundStyle(DeskPalette.accentDeep)
+                        .padding(.horizontal, .ui(7))
+                        .padding(.vertical, .ui(2))
+                        .background(DeskPalette.accentWash, in: Capsule())
+                } else if remainingCount > 1 {
                     Text(L10n.text("1 из \(remainingCount)", "1 of \(remainingCount)"))
                         .font(.ui(.caption).weight(.medium))
                         .foregroundStyle(DeskPalette.accentDeep)
@@ -88,6 +98,38 @@ struct HandoffProposalCard: View {
                         .background(DeskPalette.accentWash, in: Capsule())
                 }
                 Spacer(minLength: 0)
+            }
+
+            if let planID = proposal.planID, let plan = model.handoffPlan(id: planID) {
+                HStack(spacing: .ui(6)) {
+                    Text(plan.title)
+                        .font(.ui(.caption).weight(.medium))
+                        .foregroundStyle(DeskPalette.inkSoft)
+                        .lineLimit(1)
+                    if let docPath = plan.documentPath, !docPath.isEmpty {
+                        Text("· \(docPath)")
+                            .font(.ui(.caption))
+                            .foregroundStyle(DeskPalette.muted)
+                            .lineLimit(1)
+                    }
+                }
+            }
+
+            if !useWorktree, let branch = unmergedWorktreeBranch {
+                HStack(spacing: .ui(6)) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(DeskPalette.attention)
+                    Text(L10n.text(
+                        "Предыдущий шаг работал в worktree-ветке `\(branch)`, и её коммиты ещё не слиты в текущий HEAD.",
+                        "The previous step ran in worktree branch `\(branch)`, and its commits are not merged into current HEAD."
+                    ))
+                    .font(.ui(.caption))
+                    .foregroundStyle(DeskPalette.attentionInk)
+                }
+                .padding(.horizontal, .ui(8))
+                .padding(.vertical, .ui(6))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(DeskPalette.attentionWash, in: RoundedRectangle(cornerRadius: 8))
             }
 
             // Target project, agent, and role controls in one compact wrapping/horizontal bar.
@@ -179,6 +221,18 @@ struct HandoffProposalCard: View {
         .padding(16)
         .background(DeskPalette.surface, in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(DeskPalette.borderStrong, lineWidth: 1))
+        .task(id: "\(proposal.id):\(projectID.uuidString):\(useWorktree)") {
+            guard !useWorktree,
+                  let planID = proposal.planID,
+                  let stepID = proposal.stepID,
+                  let plan = model.handoffPlan(id: planID),
+                  let targetProject else {
+                unmergedWorktreeBranch = nil
+                return
+            }
+            let info = await model.previousWorktreeInfoForPlanStep(plan: plan, stepID: stepID, targetProject: targetProject)
+            unmergedWorktreeBranch = info.unmergedIntoHead ? info.branch : nil
+        }
     }
 }
 

@@ -56,6 +56,7 @@ extension DeskModel {
                   !restartWaiting.contains(chat.id),
                   settingsProposalsByChat[chat.id] == nil,
                   handoffProposalsByChat[chat.id] == nil,
+                  !isChatInActiveHandoffPlan(chat),
                   !attentionThreads.contains(chat.id),
                   !pullRequestAlertChats.contains(chat.id),
                   !(chat.id == chatID && composer.hasMessage) else { return nil }

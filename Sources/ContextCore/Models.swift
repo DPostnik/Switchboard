@@ -215,6 +215,8 @@ public struct Chat: Identifiable, Codable, Hashable, Sendable {
     public var job: ChatJob?
     /// Persistent stage-by-stage progress for `/cross-review`, surviving turn stops and app restarts.
     public var crossReview: CrossReviewState?
+    /// Link to the handoff plan and step this chat executes, when launched from a `/handoff-plan` card.
+    public var handoffPlanRef: HandoffPlanRef?
     public var sidebarOrder: Int?
     public var pinned: Bool?
     public var isPinned: Bool { pinned == true }
@@ -365,6 +367,8 @@ public struct SavedState: Codable, Sendable {
     public var codexSolDefaultApplied: Bool?
     /// One-time move of GPT-6.1 Sol defaults to GPT-6.2 Sol (`applyCodexSol62Default`).
     public var codexSol62DefaultApplied: Bool?
+    /// App-owned control state for multi-step `/handoff-plan` workflows, keyed by lowercase `planID`.
+    public var handoffPlanControls: [String: HandoffPlanControl]?
     public init() {}
 
     /// Move onto a project's position: before it when moving up, after it when moving down.

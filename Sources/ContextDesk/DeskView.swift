@@ -1225,6 +1225,7 @@ struct ChatView: View {
                 }.padding()
             }
             if let chat = model.selectedChat {
+                HandoffPlanBar(model: model, chat: chat)
                 HandoffNavigationBar(model: model, chat: chat)
             }
             if let notice = model.localHistoryNotice {

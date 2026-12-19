@@ -163,15 +163,25 @@ public struct GitWorktrees: Sendable {
         return (top, subfolder)
     }
 
-    /// `git worktree add -b switchboard/chat-<hex> <root>/<project>/chat-<hex> <base>` once, where base is the
-    /// project's current branch (or its commit when HEAD is detached). Throws git's error; nothing is retried.
-    public func create(projectPath: String) async throws(Failure) -> ChatWorktree {
+    /// `git worktree add -b switchboard/chat-<hex> <root>/<project>/chat-<hex> <base>` once, where base is `baseRef`
+    /// (verified as an existing commit) or the project's current branch (or its commit when HEAD is detached).
+    /// Throws git's error; nothing is retried.
+    public func create(projectPath: String, baseRef: String? = nil) async throws(Failure) -> ChatWorktree {
         let (top, subfolder) = try await location(of: projectPath)
-        let head = try await run(["symbolic-ref", "--quiet", "--short", "HEAD"], in: top)
         let base: String
-        if let branch = line(head) { base = branch }
-        else if let commit = line(try await run(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], in: top)) { base = commit }
-        else { throw Failure(L10n.text("В репозитории ещё нет коммитов: worktree не из чего создать", "The repository has no commits yet, so there is nothing to create a worktree from")) }
+        if let requested = baseRef?.trimmingCharacters(in: .whitespacesAndNewlines), !requested.isEmpty {
+            guard !requested.hasPrefix("-"),
+                  line(try await run(["rev-parse", "--verify", "--quiet", "\(requested)^{commit}"], in: top)) != nil else {
+                throw Failure(L10n.text("Базовая ветка или коммит для worktree не найдены: \(requested)",
+                                        "Base branch or commit for the worktree was not found: \(requested)"))
+            }
+            base = requested
+        } else {
+            let head = try await run(["symbolic-ref", "--quiet", "--short", "HEAD"], in: top)
+            if let branch = line(head) { base = branch }
+            else if let commit = line(try await run(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], in: top)) { base = commit }
+            else { throw Failure(L10n.text("В репозитории ещё нет коммитов: worktree не из чего создать", "The repository has no commits yet, so there is nothing to create a worktree from")) }
+        }
         let existing = try await branches(in: top)
         let folderName = Self.slug(URL(fileURLWithPath: top).lastPathComponent)
         let folder = root.appendingPathComponent(folderName.isEmpty ? "project" : folderName, isDirectory: true)
@@ -189,6 +199,32 @@ public struct GitWorktrees: Sendable {
         let result = try await run(["worktree", "add", "-b", branch, path, base], in: top)
         guard result.succeeded else { throw Failure(Self.message(result, "git worktree add")) }
         return ChatWorktree(path: path, branch: branch, subfolder: subfolder)
+    }
+
+    /// Resolves `ref` to its commit SHA inside `projectPath`, returning nil if it does not exist or is invalid.
+    public func verifyRef(_ ref: String, in projectPath: String) async -> String? {
+        let trimmed = ref.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("-") else { return nil }
+        guard let (top, _) = try? await location(of: projectPath),
+              let result = try? await run(["rev-parse", "--verify", "--quiet", "\(trimmed)^{commit}"], in: top) else {
+            return nil
+        }
+        return line(result)
+    }
+
+    /// Returns whether `commitOrRef` is an ancestor of `targetRef` (`HEAD` by default) in `projectPath`,
+    /// or nil if git cannot evaluate the relationship.
+    public func isAncestor(_ commitOrRef: String, of targetRef: String = "HEAD", in projectPath: String) async -> Bool? {
+        let trimmed = commitOrRef.trimmingCharacters(in: .whitespacesAndNewlines)
+        let target = targetRef.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("-"), !target.isEmpty, !target.hasPrefix("-") else { return nil }
+        guard let (top, _) = try? await location(of: projectPath),
+              let result = try? await run(["merge-base", "--is-ancestor", trimmed, target], in: top) else {
+            return nil
+        }
+        if result.status == 0 { return true }
+        if result.status == 1 { return false }
+        return nil
     }
 
     /// The repository's other worktrees (`git worktree list --porcelain`), for "existing worktree". The project's

@@ -65,16 +65,27 @@ public enum SkillSuggestions {
 
     /// Everything the `/` list offers in a chat: the project's skills first (the chat's own context), then the user's.
     public static func skills(_ syntax: SkillMentionSyntax, projectPath: String?, userRoots: [URL]? = nil,
-                              bundledReview: URL? = Bundle.main.resourceURL?.appendingPathComponent("Skills/cross-review")) -> [SkillInfo] {
+                              bundledReview: URL? = Bundle.main.resourceURL?.appendingPathComponent("Skills/cross-review"),
+                              bundledHandoffPlan: URL? = Bundle.main.resourceURL?.appendingPathComponent("Skills/handoff-plan")) -> [SkillInfo] {
         let projectSources = syntax == .plainSlash ? ProjectSkills.antigravitySources : ProjectSkills.sources
         let project = projectPath.map { projectSkills(projectPath: $0, sources: projectSources) } ?? []
         let skills = project + SkillCatalog.scan(userRoots ?? roots(syntax))
-        guard let bundledReview,
-              FileManager.default.fileExists(atPath: bundledReview.appendingPathComponent("SKILL.md").path) else { return skills }
-        let description = L10n.text("Составить план и проверить его моделью другого семейства.",
-                                    "Draft a plan and review it with a model from the other provider.")
-        return [SkillInfo(name: "cross-review", description: description, path: bundledReview.path, origin: .bundled)]
-            + skills.filter { $0.name != "cross-review" }
+        var bundled: [SkillInfo] = []
+        if let bundledReview,
+           FileManager.default.fileExists(atPath: bundledReview.appendingPathComponent("SKILL.md").path) {
+            let description = L10n.text("Составить план и проверить его моделью другого семейства.",
+                                        "Draft a plan and review it with a model from the other provider.")
+            bundled.append(SkillInfo(name: "cross-review", description: description, path: bundledReview.path, origin: .bundled))
+        }
+        if let bundledHandoffPlan,
+           FileManager.default.fileExists(atPath: bundledHandoffPlan.appendingPathComponent("SKILL.md").path) {
+            let description = L10n.text("Разбить задачу на пошаговый план хендоффов с отдельными чатами.",
+                                        "Split a task into a step-by-step handoff plan across separate chats.")
+            bundled.append(SkillInfo(name: "handoff-plan", description: description, path: bundledHandoffPlan.path, origin: .bundled))
+        }
+        guard !bundled.isEmpty else { return skills }
+        let bundledNames = Set(bundled.map(\.name))
+        return bundled + skills.filter { !bundledNames.contains($0.name) }
     }
 
     /// The token that ends at the caret (a UTF-16 offset, as `NSTextView` reports it): a `/` at the start of the text

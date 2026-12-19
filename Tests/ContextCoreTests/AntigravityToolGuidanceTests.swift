@@ -142,7 +142,8 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
             ChatDirectory.serverArguments(script: script.path, snapshot: root.appendingPathComponent("snap.json").path,
                                           chat: "c1", index: root.appendingPathComponent("idx.sqlite").path,
                                           root: root.path, diagnosticsProject: root.path, host: host,
-                                          mobileInstall: true, handoffInbox: root.appendingPathComponent("inbox").path)
+                                          mobileInstall: true, handoffInbox: root.appendingPathComponent("inbox").path,
+                                          handoffPlans: root.appendingPathComponent("plans").path)
                 + [ChatDirectory.Flag.planReview, planReviewDir.path],
             .all
         ),
@@ -174,5 +175,62 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
         let ru = AntigravityToolGuidance.antigravityMail(cap, language: .russian)
         let en = AntigravityToolGuidance.antigravityMail(cap, language: .english)
         try assertBidirectionalMatch(liveTools: liveTools, specs: specs, renderedRU: ru, renderedEN: en, allKnownTools: allKnown)
+    }
+}
+
+@Test func handoffPlanToolsRejectAutoAdvanceAndExtraFields() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let script = repoRoot.appendingPathComponent("ChatDirectoryRuntime/server.py")
+    let args = [
+        "--root", root.path,
+        "--chat", "c1",
+        "--handoff-inbox", root.appendingPathComponent("inbox").path,
+        "--handoff-plans", root.appendingPathComponent("plans").path,
+    ]
+    let liveTools = try fetchLiveTools(script: script, arguments: args)
+    let byName = Dictionary(uniqueKeysWithValues: liveTools.compactMap { t -> (String, [String: Any])? in
+        guard let name = t["name"] as? String else { return nil }
+        return (name, t)
+    })
+    for toolName in ["create_handoff_plan", "complete_handoff_step"] {
+        let tool = try #require(byName[toolName])
+        let schema = try #require(tool["inputSchema"] as? [String: Any])
+        #expect(schema["additionalProperties"] as? Bool == false)
+        let props = try #require(schema["properties"] as? [String: Any])
+        #expect(props["auto_advance"] == nil)
+        #expect(props["autoAdvance"] == nil)
+    }
+
+    // Also verify runtime rejection of `auto_advance` on both tools.
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+    process.arguments = ["-I", script.path] + args
+    let input = Pipe(), output = Pipe()
+    process.standardInput = input
+    process.standardOutput = output
+    try process.run()
+    let calls: [[String: Any]] = [
+        ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "create_handoff_plan", "arguments": [
+            "title": "Plan", "auto_advance": true,
+            "steps": [["project": "p", "title": "S1", "prompt": "Do"]]
+        ]]],
+        ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["name": "complete_handoff_step", "arguments": [
+            "summary": "Done", "auto_advance": true
+        ]]],
+    ]
+    for call in calls {
+        input.fileHandleForWriting.write(try JSONSerialization.data(withJSONObject: call) + Data("\n".utf8))
+    }
+    try input.fileHandleForWriting.close()
+    process.waitUntilExit()
+    let lines = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).split(separator: "\n")
+    #expect(lines.count == 2)
+    for line in lines {
+        let reply = try #require(try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+        let result = try #require(reply["result"] as? [String: Any])
+        #expect(result["isError"] as? Bool == true)
     }
 }

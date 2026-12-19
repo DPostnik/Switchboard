@@ -1,0 +1,589 @@
+import Darwin
+import Foundation
+
+/// Status of one step stored inside `handoff-plans/<planID>.json` (written only by `ChatDirectoryRuntime/server.py`
+/// in Stages 1a/1b).
+public enum HandoffPlanStepStatus: String, Codable, Equatable, Sendable {
+    case pending
+    case staged
+    case completed
+}
+
+/// Effective step status resolved by combining `plan.json` with app-owned `SavedState.handoffPlanControls`
+/// and live chats, ordered from highest to lowest priority.
+public enum HandoffPlanEffectiveStepStatus: String, Codable, Equatable, Sendable {
+    case cancelled
+    case skipped
+    case completed
+    case uncertain
+    case launching
+    case preparing
+    case running
+    case staged
+    case pending
+}
+
+/// App-owned launch-gate state for a plan step (`SavedState.handoffPlanControls`).
+public enum HandoffPlanStepLaunchState: String, Codable, Equatable, Sendable {
+    case preparing
+    case launching
+    case launched
+    case uncertain
+}
+
+/// Persisted link on `Chat` identifying which handoff plan step the chat executes.
+public struct HandoffPlanRef: Codable, Equatable, Hashable, Sendable {
+    public var planID: String
+    public var stepID: String
+
+    public init(planID: String, stepID: String) {
+        self.planID = planID.lowercased()
+        self.stepID = stepID.lowercased()
+    }
+}
+
+/// Record of a manual fallback completion in `SavedState` (never mutates `plan.json`).
+public struct HandoffPlanManualCompletion: Codable, Equatable, Sendable {
+    public var summary: String?
+    public var completedAt: Date
+
+    public init(summary: String? = nil, completedAt: Date = Date()) {
+        self.summary = summary
+        self.completedAt = completedAt
+    }
+}
+
+/// App-owned control state for one handoff plan, stored in `SavedState.handoffPlanControls` (written only by Swift;
+/// read-only from `metadata.sqlite` by `ChatDirectoryRuntime/server.py`).
+public struct HandoffPlanControl: Codable, Equatable, Sendable {
+    public var stepChatIDs: [String: String]
+    public var stepLaunchStates: [String: HandoffPlanStepLaunchState]
+    public var dismissedStepIDs: Set<String>
+    public var skippedStepIDs: Set<String>
+    public var manualStepCompletions: [String: HandoffPlanManualCompletion]
+    public var cancelledAt: Date?
+    public var finishedAt: Date?
+
+    public init(
+        stepChatIDs: [String: String] = [:],
+        stepLaunchStates: [String: HandoffPlanStepLaunchState] = [:],
+        dismissedStepIDs: Set<String> = [],
+        skippedStepIDs: Set<String> = [],
+        manualStepCompletions: [String: HandoffPlanManualCompletion] = [:],
+        cancelledAt: Date? = nil,
+        finishedAt: Date? = nil
+    ) {
+        self.stepChatIDs = stepChatIDs
+        self.stepLaunchStates = stepLaunchStates
+        self.dismissedStepIDs = dismissedStepIDs
+        self.skippedStepIDs = skippedStepIDs
+        self.manualStepCompletions = manualStepCompletions
+        self.cancelledAt = cancelledAt
+        self.finishedAt = finishedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case stepChatIDs, stepLaunchStates, dismissedStepIDs, skippedStepIDs, manualStepCompletions, cancelledAt, finishedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        stepChatIDs = try container.decodeIfPresent([String: String].self, forKey: .stepChatIDs) ?? [:]
+        stepLaunchStates = try container.decodeIfPresent([String: HandoffPlanStepLaunchState].self, forKey: .stepLaunchStates) ?? [:]
+        dismissedStepIDs = try container.decodeIfPresent(Set<String>.self, forKey: .dismissedStepIDs) ?? []
+        skippedStepIDs = try container.decodeIfPresent(Set<String>.self, forKey: .skippedStepIDs) ?? []
+        manualStepCompletions = try container.decodeIfPresent([String: HandoffPlanManualCompletion].self, forKey: .manualStepCompletions) ?? [:]
+        cancelledAt = try container.decodeIfPresent(Date.self, forKey: .cancelledAt)
+        finishedAt = try container.decodeIfPresent(Date.self, forKey: .finishedAt)
+    }
+}
+
+/// One step inside a multi-step handoff plan (`handoff-plans/<planID>.json`).
+public struct HandoffPlanStep: Codable, Identifiable, Equatable, Sendable {
+    public var id: String
+    public var title: String
+    public var targetProjectID: UUID
+    public var targetProjectName: String
+    public var prompt: String
+    public var useWorktree: Bool
+    public var acceptanceCriteria: String?
+    public var status: HandoffPlanStepStatus
+    public var proposalID: String?
+    public var summary: String?
+    public var commitSHA: String?
+    public var nextStepNotes: String?
+    public var completedAt: Date?
+    public var completedByChatID: String?
+
+    public init(
+        id: String = UUID().uuidString.lowercased(),
+        title: String,
+        targetProjectID: UUID,
+        targetProjectName: String,
+        prompt: String,
+        useWorktree: Bool = false,
+        acceptanceCriteria: String? = nil,
+        status: HandoffPlanStepStatus = .pending,
+        proposalID: String? = nil,
+        summary: String? = nil,
+        commitSHA: String? = nil,
+        nextStepNotes: String? = nil,
+        completedAt: Date? = nil,
+        completedByChatID: String? = nil
+    ) {
+        self.id = id.lowercased()
+        self.title = title
+        self.targetProjectID = targetProjectID
+        self.targetProjectName = targetProjectName
+        self.prompt = prompt
+        self.useWorktree = useWorktree
+        self.acceptanceCriteria = acceptanceCriteria
+        self.status = status
+        self.proposalID = proposalID
+        self.summary = summary
+        self.commitSHA = commitSHA
+        self.nextStepNotes = nextStepNotes
+        self.completedAt = completedAt
+        self.completedByChatID = completedByChatID
+    }
+}
+
+/// A multi-step handoff plan stored in `~/Library/Application Support/Switchboard/handoff-plans/<planID>.json`.
+public struct HandoffPlan: Codable, Identifiable, Equatable, Sendable {
+    public static let currentVersion = 1
+    public static let maximumFileBytes = 1_048_576
+    public static let maximumTitleBytes = 240
+    public static let maximumDocumentPathBytes = 512
+    public static let maximumSharedContextBytes = 8_192
+    public static let maximumPromptBytes = 16_384
+    public static let maximumAcceptanceCriteriaBytes = 4_096
+    public static let maximumSummaryBytes = 2_048
+    public static let maximumNextStepNotesBytes = 4_096
+    public static let maximumSteps = 15
+    public static let maximumActivePlansPerChat = 10
+    public static let perStepReservationBytes = 12_800
+    public static let maximumPreviousReportsBytes = 8_192
+    public static let earlierReportTruncationBytes = 200
+    public static let retentionDays = 30
+
+    public var version: Int
+    public var id: String
+    public var sourceChatID: String
+    public var title: String
+    public var documentPath: String?
+    public var documentProjectID: UUID?
+    public var documentProjectName: String?
+    public var sharedContext: String?
+    public var steps: [HandoffPlanStep]
+    public var createdAt: Date
+    public var updatedAt: Date
+
+    public init(
+        id: String = UUID().uuidString.lowercased(),
+        sourceChatID: String,
+        title: String,
+        documentPath: String? = nil,
+        documentProjectID: UUID? = nil,
+        documentProjectName: String? = nil,
+        sharedContext: String? = nil,
+        steps: [HandoffPlanStep],
+        createdAt: Date = Date(),
+        updatedAt: Date = Date(),
+        version: Int = HandoffPlan.currentVersion
+    ) {
+        self.version = version
+        self.id = id.lowercased()
+        self.sourceChatID = sourceChatID
+        self.title = title
+        self.documentPath = documentPath
+        self.documentProjectID = documentProjectID
+        self.documentProjectName = documentProjectName
+        self.sharedContext = sharedContext
+        self.steps = steps
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+
+    /// Normalizes a UUID string to lowercase canonical form, returning nil for non-UUID strings.
+    public static func normalizedUUID(_ raw: String) -> String? {
+        UUID(uuidString: raw.trimmingCharacters(in: .whitespacesAndNewlines))?.uuidString.lowercased()
+    }
+
+    /// Deterministic proposal ID shared by Swift and Python: `hp-<planHex12>-<stepHex12>` (all lowercase).
+    public static func deterministicProposalID(planID: String, stepID: String) -> String {
+        let planHex = planID.lowercased().filter(\.isHexDigit).prefix(12)
+        let stepHex = stepID.lowercased().filter(\.isHexDigit).prefix(12)
+        return "hp-\(planHex)-\(stepHex)"
+    }
+
+    /// Effective status of a step combining `plan.json` and `SavedState.handoffPlanControls`.
+    /// Priority: cancelled -> skipped -> completed -> uncertain -> launching -> preparing -> running -> staged -> pending.
+    public func effectiveStatus(
+        for step: HandoffPlanStep,
+        control: HandoffPlanControl?,
+        activeChatIDs: Set<String>
+    ) -> HandoffPlanEffectiveStepStatus {
+        let stepKey = step.id.lowercased()
+        if control?.cancelledAt != nil { return .cancelled }
+        if control?.skippedStepIDs.contains(stepKey) == true || control?.skippedStepIDs.contains(step.id) == true {
+            return .skipped
+        }
+        if step.status == .completed
+            || control?.manualStepCompletions[stepKey] != nil
+            || control?.manualStepCompletions[step.id] != nil {
+            return .completed
+        }
+        let launchState = control?.stepLaunchStates[stepKey] ?? control?.stepLaunchStates[step.id]
+        switch launchState {
+        case .uncertain: return .uncertain
+        case .launching: return .launching
+        case .preparing: return .preparing
+        case .launched, nil: break
+        }
+        if let chatID = control?.stepChatIDs[stepKey] ?? control?.stepChatIDs[step.id],
+           activeChatIDs.contains(chatID) {
+            return .running
+        }
+        if step.status == .staged { return .staged }
+        return .pending
+    }
+
+    public func step(id stepID: String) -> HandoffPlanStep? {
+        let target = stepID.lowercased()
+        return steps.first { $0.id.lowercased() == target }
+    }
+
+    public func stepIndex(id stepID: String) -> Int? {
+        let target = stepID.lowercased()
+        return steps.firstIndex { $0.id.lowercased() == target }
+    }
+
+    /// First step after `stepID` that is neither completed (in plan or manually) nor skipped.
+    public func nextPendingStep(after stepID: String, control: HandoffPlanControl?) -> HandoffPlanStep? {
+        guard let index = stepIndex(id: stepID) else { return nil }
+        let afterIndex = steps.index(after: index)
+        guard afterIndex < steps.endIndex else { return nil }
+        for candidate in steps[afterIndex...] {
+            let key = candidate.id.lowercased()
+            let skipped = control?.skippedStepIDs.contains(key) == true || control?.skippedStepIDs.contains(candidate.id) == true
+            let completed = candidate.status == .completed
+                || control?.manualStepCompletions[key] != nil
+                || control?.manualStepCompletions[candidate.id] != nil
+            if !skipped && !completed {
+                return candidate
+            }
+        }
+        return nil
+    }
+
+    /// Whether every step in the plan is completed or skipped, or the plan is cancelled.
+    public func isFinished(control: HandoffPlanControl?) -> Bool {
+        if control?.cancelledAt != nil { return true }
+        return steps.allSatisfy { step in
+            let key = step.id.lowercased()
+            return step.status == .completed
+                || control?.manualStepCompletions[key] != nil
+                || control?.manualStepCompletions[step.id] != nil
+                || control?.skippedStepIDs.contains(key) == true
+                || control?.skippedStepIDs.contains(step.id) == true
+        }
+    }
+
+    public func completedCount(control: HandoffPlanControl?) -> Int {
+        steps.filter { step in
+            let key = step.id.lowercased()
+            return step.status == .completed
+                || control?.manualStepCompletions[key] != nil
+                || control?.manualStepCompletions[step.id] != nil
+        }.count
+    }
+
+    // MARK: - Sanitization & Prompt Isolation Helpers
+
+    /// Rejects control characters `< 0x20` (including newlines and tabs), trims whitespace, and enforces UTF-8 byte cap.
+    public static func sanitizeSingleLine(_ raw: String, maxBytes: Int) -> String? {
+        guard !raw.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.utf8.count <= maxBytes else { return nil }
+        return trimmed
+    }
+
+    /// Rejects control characters `< 0x20` except `\n` and `\t` (and `\r`, which is normalized to `\n`), trims, and enforces UTF-8 byte cap.
+    public static func sanitizeMultiLine(_ raw: String, maxBytes: Int) -> String? {
+        let normalized = raw.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        guard !normalized.unicodeScalars.contains(where: { scalar in
+            (scalar.value < 0x20 && scalar != "\n" && scalar != "\t") || scalar.value == 0x7F
+        }) else { return nil }
+        let trimmed = normalized.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.utf8.count <= maxBytes else { return nil }
+        return trimmed
+    }
+
+    /// Validates a repository-relative document path reference (never grants filesystem access).
+    /// Rejects leading `/`, `~`, `\`, `..` segments, NUL, newlines, control characters, and lengths > 512 UTF-8 bytes.
+    public static func sanitizeDocumentPath(_ raw: String) -> String? {
+        guard let cleaned = sanitizeSingleLine(raw, maxBytes: maximumDocumentPathBytes) else { return nil }
+        if cleaned.hasPrefix("/") || cleaned.hasPrefix("~") || cleaned.contains("\\") { return nil }
+        let components = cleaned.split(separator: "/", omittingEmptySubsequences: false)
+        if components.contains(where: { $0 == ".." }) { return nil }
+        return cleaned
+    }
+
+    /// Validates an optional git commit SHA or branch/tag ref (no `..`, no leading `-`, no whitespace/control chars).
+    public static func sanitizeCommitSHA(_ raw: String) -> String? {
+        guard let cleaned = sanitizeSingleLine(raw, maxBytes: 64) else { return nil }
+        if cleaned.hasPrefix("-") || cleaned.hasPrefix("/") || cleaned.hasSuffix("/") || cleaned.contains("..") {
+            return nil
+        }
+        let hexAllowed = cleaned.count >= 7 && cleaned.count <= 64 && cleaned.unicodeScalars.allSatisfy { scalar in
+            (scalar.value >= 0x30 && scalar.value <= 0x39)
+                || (scalar.value >= 0x41 && scalar.value <= 0x46)
+                || (scalar.value >= 0x61 && scalar.value <= 0x66)
+        }
+        if hexAllowed { return cleaned }
+        let refAllowed = cleaned.unicodeScalars.allSatisfy { scalar in
+            (scalar.value >= 0x30 && scalar.value <= 0x39)
+                || (scalar.value >= 0x41 && scalar.value <= 0x5A)
+                || (scalar.value >= 0x61 && scalar.value <= 0x7A)
+                || scalar == "." || scalar == "_" || scalar == "/" || scalar == "-"
+        }
+        return refAllowed ? cleaned : nil
+    }
+
+    /// Truncates `text` so its UTF-8 representation fits in `maxBytes` without splitting multi-byte characters.
+    public static func truncateUTF8(_ text: String, maxBytes: Int, ellipsis: String = "…") -> String {
+        guard maxBytes > 0 else { return "" }
+        if text.utf8.count <= maxBytes { return text }
+        let ellipsisBytes = ellipsis.utf8.count
+        guard maxBytes > ellipsisBytes else {
+            return prefixUTF8(text, maxBytes: maxBytes)
+        }
+        return prefixUTF8(text, maxBytes: maxBytes - ellipsisBytes) + ellipsis
+    }
+
+    private static func prefixUTF8(_ text: String, maxBytes: Int) -> String {
+        var bytes = 0
+        var end = text.startIndex
+        for index in text.indices {
+            let charBytes = text[index].utf8.count
+            if bytes + charBytes > maxBytes { break }
+            bytes += charBytes
+            end = text.index(after: index)
+        }
+        return String(text[..<end])
+    }
+
+    /// Generates 12 lowercase hex characters for per-prompt untrusted-data wrapper tags.
+    public static func randomNonceHex12() -> String {
+        var rng = SystemRandomNumberGenerator()
+        let value = rng.next() & 0xFFFF_FFFF_FFFF
+        return String(format: "%012llx", value)
+    }
+
+    /// Neutralizes any attempt to close or spoof `<previous-step-report-...>` tags inside untrusted text.
+    public static func neutralizeReportTags(_ text: String, nonce: String) -> String {
+        var cleaned = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        cleaned = String(cleaned.unicodeScalars.filter { scalar in
+            (scalar.value >= 0x20 || scalar == "\n" || scalar == "\t") && scalar.value != 0x7F
+        })
+        // Case-insensitive replacement of `previous-step-report` so no opening/closing tag variant can break out.
+        if let regex = try? NSRegularExpression(pattern: "previous-step-report", options: [.caseInsensitive]) {
+            let range = NSRange(cleaned.startIndex..<cleaned.endIndex, in: cleaned)
+            cleaned = regex.stringByReplacingMatches(in: cleaned, options: [], range: range, withTemplate: "previous_step_report")
+        }
+        if !nonce.isEmpty {
+            cleaned = cleaned.replacingOccurrences(of: nonce, with: "[redacted-nonce]", options: [.caseInsensitive])
+        }
+        return cleaned
+    }
+}
+
+/// Parses `/handoff-plan`, `$handoff-plan`, and `/project:handoff-plan` user invocations.
+public struct HandoffPlanInvocation: Equatable, Sendable {
+    public let task: String
+
+    public init(task: String) {
+        self.task = task
+    }
+
+    public init?(_ text: String) {
+        let trimmedStart = text.drop(while: \.isWhitespace)
+        let commandEnd = trimmedStart.firstIndex(where: \.isWhitespace) ?? trimmedStart.endIndex
+        let command = String(trimmedStart[..<commandEnd])
+        guard ["/handoff-plan", "/project:handoff-plan", "$handoff-plan"].contains(command) else { return nil }
+        self.task = trimmedStart[commandEnd...].trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Combines the bundled `Skills/handoff-plan/SKILL.md` instructions with the user's task.
+    public func prompt(skillMarkdown: String, language: AppLanguage = L10n.language) -> String {
+        let instructions = Self.stripFrontMatter(skillMarkdown).trimmingCharacters(in: .whitespacesAndNewlines)
+        let taskSection: String
+        if task.isEmpty {
+            taskSection = L10n.text(
+                "Пользователь вызвал `/handoff-plan` без описания. Уточни задачу или разбей текущую обсуждаемую работу на пошаговый план.",
+                "The user invoked `/handoff-plan` without extra text. Clarify the task or break the current discussion into a step-by-step plan.",
+                language: language
+            )
+        } else {
+            taskSection = L10n.text("Задача пользователя:\n\(task)", "User task:\n\(task)", language: language)
+        }
+        guard !instructions.isEmpty else { return taskSection }
+        return instructions + "\n\n" + taskSection
+    }
+
+    private static func stripFrontMatter(_ text: String) -> String {
+        let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
+        guard normalized.hasPrefix("---\n"),
+              let closing = normalized.range(of: "\n---\n", range: normalized.index(normalized.startIndex, offsetBy: 4)..<normalized.endIndex) else {
+            return normalized
+        }
+        return String(normalized[closing.upperBound...])
+    }
+}
+
+/// Read-only store for `~/Library/Application Support/Switchboard/handoff-plans/<planID>.json`
+/// (with `flock`-synchronized deletion for 30-day retention).
+public enum HandoffPlanStore {
+    public static let directoryName = "handoff-plans"
+    public static var directory: URL { Locations.root.appendingPathComponent(directoryName, isDirectory: true) }
+
+    public static func isValidPlanID(_ id: String) -> Bool {
+        HandoffPlan.normalizedUUID(id) != nil
+    }
+
+    public static func planURL(id: String, directory: URL = directory) -> URL {
+        directory.appendingPathComponent(id.lowercased() + ".json")
+    }
+
+    public static func lockURL(id: String, directory: URL = directory) -> URL {
+        directory.appendingPathComponent(id.lowercased() + ".lock")
+    }
+
+    public static func load(
+        id: String,
+        projects: [Project] = [],
+        directory: URL = directory,
+        manager: FileManager = .default
+    ) -> HandoffPlan? {
+        guard let normalizedID = HandoffPlan.normalizedUUID(id) else { return nil }
+        let file = planURL(id: normalizedID, directory: directory)
+        let projectNames = Dictionary(uniqueKeysWithValues: projects.filter { !$0.isRemoved }.map { ($0.id, $0.name) })
+        return decodePlan(at: file, expectedStem: normalizedID, projectNames: projectNames, manager: manager)
+    }
+
+    public static func loadAll(
+        projects: [Project] = [],
+        directory: URL = directory,
+        manager: FileManager = .default
+    ) -> [HandoffPlan] {
+        guard let entries = try? manager.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey],
+            options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
+        ) else { return [] }
+        let projectNames = Dictionary(uniqueKeysWithValues: projects.filter { !$0.isRemoved }.map { ($0.id, $0.name) })
+        var plans: [HandoffPlan] = []
+        for file in entries where file.pathExtension == "json" {
+            let stem = file.deletingPathExtension().lastPathComponent
+            guard let normalized = HandoffPlan.normalizedUUID(stem), normalized == stem else { continue }
+            if let plan = decodePlan(at: file, expectedStem: normalized, projectNames: projectNames, manager: manager) {
+                plans.append(plan)
+            }
+        }
+        return plans.sorted { $0.createdAt == $1.createdAt ? $0.id < $1.id : $0.createdAt > $1.createdAt }
+    }
+
+    private static func decodePlan(
+        at file: URL,
+        expectedStem: String,
+        projectNames: [UUID: String],
+        manager: FileManager
+    ) -> HandoffPlan? {
+        let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard values?.isSymbolicLink != true, values?.isRegularFile == true else { return nil }
+        if let size = values?.fileSize, size > HandoffPlan.maximumFileBytes { return nil }
+        guard let data = try? Data(contentsOf: file), data.count <= HandoffPlan.maximumFileBytes else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard var plan = try? decoder.decode(HandoffPlan.self, from: data),
+              plan.version == HandoffPlan.currentVersion,
+              plan.id.lowercased() == expectedStem,
+              !plan.steps.isEmpty, plan.steps.count <= HandoffPlan.maximumSteps else {
+            return nil
+        }
+        plan.id = expectedStem
+        if let docID = plan.documentProjectID, let currentName = projectNames[docID] {
+            plan.documentProjectName = currentName
+        }
+        for index in plan.steps.indices {
+            plan.steps[index].id = plan.steps[index].id.lowercased()
+            if let currentName = projectNames[plan.steps[index].targetProjectID] {
+                plan.steps[index].targetProjectName = currentName
+            }
+        }
+        return plan
+    }
+
+    /// Removes `<planID>.json` and `<planID>.lock` under the same `flock` used by `ChatDirectoryRuntime/server.py`.
+    @discardableResult
+    public static func deletePlanLocked(
+        id: String,
+        directory: URL = directory,
+        manager: FileManager = .default
+    ) -> Bool {
+        guard let normalizedID = HandoffPlan.normalizedUUID(id) else { return false }
+        let lockPath = lockURL(id: normalizedID, directory: directory)
+        let planPath = planURL(id: normalizedID, directory: directory)
+        let fd = open(lockPath.path, O_CREAT | O_RDWR, 0o600)
+        guard fd >= 0 else { return false }
+        defer {
+            _ = flock(fd, LOCK_UN)
+            close(fd)
+        }
+        guard flock(fd, LOCK_EX) == 0 else { return false }
+        var removed = false
+        let values = try? planPath.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey])
+        if values?.isSymbolicLink != true, values?.isRegularFile == true {
+            removed = (try? manager.removeItem(at: planPath)) != nil
+        }
+        try? manager.removeItem(at: lockPath)
+        return removed
+    }
+
+    /// Deletes completed or cancelled plans older than `retentionDays` when no active (non-archived) chat references them.
+    /// Returns the set of plan IDs removed from disk so callers can prune `SavedState.handoffPlanControls`.
+    public static func sweepExpiredPlans(
+        controls: [String: HandoffPlanControl],
+        activeChats: [Chat],
+        now: Date = Date(),
+        retentionDays: Int = HandoffPlan.retentionDays,
+        directory: URL = directory,
+        manager: FileManager = .default
+    ) -> Set<String> {
+        let cutoff = now.addingTimeInterval(-Double(retentionDays) * 86_400)
+        let activePlanIDs = Set(activeChats.compactMap { chat -> String? in
+            guard !chat.isArchived else { return nil }
+            return chat.handoffPlanRef?.planID.lowercased()
+        })
+        let plans = loadAll(directory: directory, manager: manager)
+        var removed: Set<String> = []
+        for plan in plans {
+            let planID = plan.id.lowercased()
+            guard !activePlanIDs.contains(planID) else { continue }
+            let control = controls[planID] ?? controls[plan.id]
+            let terminalDate: Date?
+            if let cancelledAt = control?.cancelledAt {
+                terminalDate = cancelledAt
+            } else if plan.isFinished(control: control) {
+                terminalDate = control?.finishedAt ?? plan.updatedAt
+            } else {
+                terminalDate = nil
+            }
+            guard let terminalDate, terminalDate < cutoff else { continue }
+            if deletePlanLocked(id: planID, directory: directory, manager: manager) {
+                removed.insert(planID)
+            }
+        }
+        return removed
+    }
+}

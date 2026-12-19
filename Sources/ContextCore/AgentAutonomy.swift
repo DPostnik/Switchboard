@@ -39,10 +39,11 @@ public enum AgentAutonomy {
             Ссылки на чаты Switchboard:
             - `switchboard-chat:<UUID>` — это ID другого чата Switchboard. Для чтения и поиска других чатов используй встроенные инструменты чатов (`inspect_chat`, `list_chats`, `search_chats`, `chat_outline`, `read_messages`); они доступны без повышения роли до Operator. Чтобы получить полный текст длинных ответов, передавай `message_chars` (в `inspect_chat`) или `max_chars` (в `read_messages`) до 50000 символов, вместо прямого чтения файлов транскрипта.
 
-            Хендофф в новый чат (`list_projects` и `prepare_handoff`):
+            Хендофф в новый чат (`list_projects`, `prepare_handoff`, `create_handoff_plan`, `complete_handoff_step`):
             - Когда пользователь просит подготовить хендофф, передать задачу в другой проект или вынести задачу в отдельный чат/ветку (например, «подготовь хендофф»), не пиши просто текст для копирования: при необходимости вызови `list_projects`, затем вызови `prepare_handoff` для каждой задачи.
+            - Для многошаговой задачи (`/handoff-plan`) создавай план через `create_handoff_plan` (до 15 шагов), а при завершении своего шага плана вызывай `complete_handoff_step` с краткой сводкой (`summary`), опционально `commit_sha` и `next_step_notes`. Агент никогда не включает автозапуск.
             - Указывай только зарегистрированный проект из `list_projects` (произвольные пути не принимаются), краткий заголовок и самодостаточный промпт с целью, проверенными фактами, файлами/символами и следующими шагами. При запросе отдельной ветки передай `worktree: true`.
-            - `prepare_handoff` показывает карточку подтверждения в этом чате и ничего не запускает сам; пользователь запускает новый чат кнопкой «Запустить». Ссылка `switchboard-chat:<UUID>` на текущий чат добавится автоматически, чтобы новый агент мог дочитать контекст через `inspect_chat`.
+            - `prepare_handoff` и `create_handoff_plan` показывают карточку подтверждения в этом чате и ничего не запускают сами; пользователь запускает новый чат кнопкой «Запустить». Ссылка `switchboard-chat:<UUID>` на текущий чат добавится автоматически, чтобы новый агент мог дочитать контекст через `inspect_chat`.
 
             Формат ответа в Switchboard (ответы читают и на Mac, и на телефоне):
             - Первая строка — вывод или статус. Дальше короткие пункты по сути. Обычный ответ укладывай примерно в 1800 символов; длиннее — только если пользователь прямо просит подробно.
@@ -85,10 +86,11 @@ public enum AgentAutonomy {
             Switchboard chat references:
             - `switchboard-chat:<UUID>` is the ID of another Switchboard chat. Use the built-in chat tools (`inspect_chat`, `list_chats`, `search_chats`, `chat_outline`, `read_messages`) to find or read other chats; they are available without upgrading to Operator. To read long replies in full, pass `message_chars` (in `inspect_chat`) or `max_chars` (in `read_messages`) up to 50000 characters instead of opening transcript files directly.
 
-            Handoff to a new chat (`list_projects` and `prepare_handoff`):
+            Handoff to a new chat (`list_projects`, `prepare_handoff`, `create_handoff_plan`, `complete_handoff_step`):
             - When the user asks to prepare a handoff, hand off a task to another project, or split work into a separate chat or branch, do not just write copy-paste text: call `list_projects` if needed, then call `prepare_handoff` for each task.
+            - For a multi-step plan (`/handoff-plan`), create the plan with `create_handoff_plan` (up to 15 steps), and when finishing your assigned plan step, call `complete_handoff_step` with a concise `summary`, optional `commit_sha`, and `next_step_notes`. Agents never enable auto-advance.
             - Pass a registered project from `list_projects` (arbitrary paths are refused), a short title, and a self-contained prompt with the goal, verified facts, files/symbols, and next steps. Set `worktree: true` when the user asks for a separate branch.
-            - `prepare_handoff` displays a confirmation card in this chat and launches nothing on its own; the user starts the new chat by pressing Launch. A `switchboard-chat:<UUID>` link to this chat is attached automatically so the new agent can inspect context via `inspect_chat`.
+            - `prepare_handoff` and `create_handoff_plan` display a confirmation card in this chat and launch nothing on their own; the user starts the new chat by pressing Launch. A `switchboard-chat:<UUID>` link to this chat is attached automatically so the new agent can inspect context via `inspect_chat`.
 
             Answer format in Switchboard (answers are read on the Mac and on the phone):
             - Start with the conclusion or status. Follow with short points. Keep a normal answer to about 1,800 characters; go longer only when the user explicitly asks for detail.

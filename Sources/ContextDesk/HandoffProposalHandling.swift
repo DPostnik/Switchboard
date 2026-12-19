@@ -82,6 +82,11 @@ import ContextCore
     }
 
     func dismissHandoffProposal(_ id: String) {
+        if let proposal = handoffProposals.first(where: { $0.id == id }),
+           let planID = proposal.planID, let stepID = proposal.stepID {
+            dismissHandoffPlanStep(planID: planID, stepID: stepID)
+            return
+        }
         HandoffProposalInbox.remove(id, directory: handoffProposalDirectory)
         refreshHandoffProposals()
     }
@@ -127,11 +132,58 @@ import ContextCore
         launchingHandoffProposalIDs.insert(id)
         defer { launchingHandoffProposalIDs.remove(id) }
 
+        // Unified synchronous launch gate for handoff plan steps (no await between checks and `.preparing`).
+        var planSnapshot: (plan: HandoffPlan, step: HandoffPlanStep, position: Int)?
+        if let rawPlanID = proposal.planID, let rawStepID = proposal.stepID {
+            let planKey = rawPlanID.lowercased()
+            let stepKey = rawStepID.lowercased()
+            guard let loadedPlan = HandoffPlanStore.load(id: planKey, projects: state.projects, directory: handoffPlansDirectory),
+                  let stepIndex = loadedPlan.stepIndex(id: stepKey) else {
+                self.error = L10n.text("План хендоффов не найден.", "Handoff plan not found.")
+                return .rejected
+            }
+            let step = loadedPlan.steps[stepIndex]
+            let control = handoffPlanControl(for: planKey)
+            let expectedID = HandoffPlan.deterministicProposalID(planID: loadedPlan.id, stepID: step.id)
+            let stepManuallyStaged: Bool = {
+                guard stepIndex > 0 else { return false }
+                let prevKey = loadedPlan.steps[stepIndex - 1].id.lowercased()
+                return control.manualStepCompletions[prevKey] != nil
+            }()
+            guard control.cancelledAt == nil,
+                  proposal.id == expectedID,
+                  (step.status == .staged || stepManuallyStaged),
+                  control.stepLaunchStates[stepKey] == nil,
+                  !state.chats.contains(where: { $0.handoffPlanRef == HandoffPlanRef(planID: planKey, stepID: stepKey) }) else {
+                self.error = L10n.text("Этот шаг плана уже запущен, отменён или недоступен.",
+                                       "This plan step is already launched, cancelled, or unavailable.")
+                return .rejected
+            }
+            planSnapshot = (loadedPlan, step, stepIndex + 1)
+            mutateHandoffPlanControl(for: planKey) { $0.stepLaunchStates[stepKey] = .preparing }
+            do { try await store.save(state) } catch {
+                mutateHandoffPlanControl(for: planKey) { $0.stepLaunchStates.removeValue(forKey: stepKey) }
+                self.error = error.localizedDescription
+                return .rejected
+            }
+        }
+
+        func rollbackPreparing() async {
+            guard let snap = planSnapshot else { return }
+            mutateHandoffPlanControl(for: snap.plan.id) {
+                if $0.stepLaunchStates[snap.step.id] == .preparing {
+                    $0.stepLaunchStates.removeValue(forKey: snap.step.id)
+                }
+            }
+            try? await store.save(state)
+        }
+
         if !agentState(agent).connected, !traits(agent).contains(.connectsAtLaunch) {
             await connect(agent)
         }
-        guard !shuttingDown else { return .rejected }
+        guard !shuttingDown else { await rollbackPreparing(); return .rejected }
         guard let client = self.client(agent), agentState(agent).connected && agentState(agent).authenticated else {
+            await rollbackPreparing()
             self.error = L10n.text("Агент \(agentName(agent)) не подключён или не выполнен вход.",
                                    "\(agentName(agent)) is not connected or not signed in.")
             return .rejected
@@ -146,16 +198,31 @@ import ContextCore
         let addOns = Self.projectAddOns(targetProject)
         let permissions = resolvedRole.profile(for: targetProject, addOns: addOns, sharedRoots: sharedRoots)
         if let support = agentState(agent).descriptor?.permissions, !support.unmet(permissions).isEmpty {
+            await rollbackPreparing()
             self.error = L10n.text("Выбранная роль не поддерживается агентом \(agentName(agent)).",
                                    "The selected role is not supported by \(agentName(agent)).")
             return .rejected
         }
 
+        var previousWorktreeBranch: String?
+        if let snap = planSnapshot {
+            let prevInfo = await previousWorktreeInfoForPlanStep(plan: snap.plan, stepID: snap.step.id, targetProject: targetProject)
+            previousWorktreeBranch = prevInfo.branch
+        }
+
         var worktree: ChatWorktree?
         if useWorktree {
             let engine = worktrees, path = targetProject.path
+            var baseRef: String?
+            if let branch = previousWorktreeBranch {
+                let verified = await Task.detached(priority: .utility) {
+                    await engine.verifyRef(branch, in: path)
+                }.value
+                if verified != nil { baseRef = branch }
+            }
+            let resolvedBaseRef = baseRef
             let outcome = await Task.detached { () async -> Result<ChatWorktree, GitWorktrees.Failure> in
-                do { return .success(try await engine.create(projectPath: path)) } catch {
+                do { return .success(try await engine.create(projectPath: path, baseRef: resolvedBaseRef)) } catch {
                     return .failure(error as? GitWorktrees.Failure ?? GitWorktrees.Failure(error.localizedDescription))
                 }
             }.value
@@ -163,6 +230,7 @@ import ContextCore
             case .success(let created):
                 worktree = created
             case .failure(let failure):
+                await rollbackPreparing()
                 self.error = L10n.text("Не удалось создать worktree: ", "Could not create the worktree: ") + failure.message
                 return .rejected
             }
@@ -171,14 +239,39 @@ import ContextCore
 
         let sourceChat = state.chats.first { $0.id == proposal.sourceChatID }
         let sourceProject = sourceChat.flatMap { self.project($0.projectID) }
-        let fullPrompt = HandoffProposal.resolvedPrompt(prompt: trimmedPrompt, sourceChatID: proposal.sourceChatID,
+        let fullPrompt: String
+        if let snap = planSnapshot {
+            fullPrompt = HandoffProposal.resolvedPlanStepPrompt(
+                plan: snap.plan,
+                step: snap.step,
+                stepPosition: snap.position,
+                control: handoffPlanControl(for: snap.plan.id),
+                promptOverride: trimmedPrompt,
+                sourceChatID: proposal.sourceChatID,
+                sourceChatTitle: sourceChat?.title,
+                sourceProjectName: sourceProject?.name,
+                targetProjectID: targetProject.id,
+                targetProjectName: targetProject.name,
+                useWorktree: useWorktree,
+                previousStepBranch: previousWorktreeBranch
+            )
+        } else {
+            fullPrompt = HandoffProposal.resolvedPrompt(prompt: trimmedPrompt, sourceChatID: proposal.sourceChatID,
                                                         sourceChatTitle: sourceChat?.title, sourceProjectName: sourceProject?.name)
+        }
         let reservedID = UUID().uuidString
         do {
             let chromeGrant = try await UserChromeControl.shared.grant(chat: reservedID, projectRoot: workingDirectory,
                 allowed: state.userChromeEnabled != false && permissions.effective.browser == .appAndUserChrome)
             let mailGrant = try await MailBroker.shared.grant(chat: reservedID, connectors: permissions.effective.connectors, scheduled: false)
             noteChatReferences(chatID: reservedID, text: fullPrompt)
+
+            // Point of no return: persist `.launching` immediately before `createSession`.
+            if let snap = planSnapshot {
+                mutateHandoffPlanControl(for: snap.plan.id) { $0.stepLaunchStates[snap.step.id] = .launching }
+                try await store.save(state)
+            }
+
             let session = try await client.createSession(projectPath: workingDirectory, permissions: permissions,
                                                          model: model, route: route, userChromeGrant: chromeGrant, mailGrant: mailGrant,
                                                          chatDirectory: initialChatDirectoryArguments(id: reservedID, agent: agent, projectPath: workingDirectory, permissions: permissions))
@@ -195,6 +288,14 @@ import ContextCore
             chat.accessMode = explicitRole?.legacyAccessMode
             chat.inheritsProjectAccess = explicitRole == nil
             chat.handoffParentChatID = proposal.sourceChatID
+            if let snap = planSnapshot {
+                chat.handoffPlanRef = HandoffPlanRef(planID: snap.plan.id, stepID: snap.step.id)
+                mutateHandoffPlanControl(for: snap.plan.id) { control in
+                    control.stepLaunchStates[snap.step.id] = .launched
+                    control.stepChatIDs[snap.step.id] = reservedID
+                    control.dismissedStepIDs.remove(snap.step.id)
+                }
+            }
             if markWebVisible { chat.webSince = Date() }
             if let projectIndex = state.projects.firstIndex(where: { $0.id == targetProject.id }),
                state.projects[projectIndex].isHidden {
@@ -222,10 +323,18 @@ import ContextCore
                           localID: localID, selectedModel: model, selectedEffort: effort)
             if markWebVisible {
                 let submitted = remoteDeliveryResults.removeValue(forKey: localID) == true
+                if !submitted, let snap = planSnapshot {
+                    mutateHandoffPlanControl(for: snap.plan.id) { $0.stepLaunchStates[snap.step.id] = .uncertain }
+                    try? await store.save(state)
+                }
                 return submitted ? .launched(chat) : .uncertain
             }
             return .launched(chat)
         } catch {
+            if let snap = planSnapshot {
+                mutateHandoffPlanControl(for: snap.plan.id) { $0.stepLaunchStates[snap.step.id] = .uncertain }
+                try? await store.save(state)
+            }
             self.error = error.localizedDescription
             return .uncertain
         }

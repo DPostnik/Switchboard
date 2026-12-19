@@ -588,6 +588,9 @@ private struct ChatRunState: Equatable {
     @Published var launchingHandoffProposalIDs: Set<String> = []
     var handoffProposalDirectory = HandoffProposalInbox.directory
     var handoffProposalsLoaded = false
+    @Published var handoffPlans: [HandoffPlan] = []
+    var handoffPlansDirectory = HandoffPlanStore.directory
+    var handoffPlansLoaded = false
     /// Warnings for added trusted commands under the external boundary, by proposal id; recomputed when the proposals change.
     @Published private(set) var settingsProposalBoundaryNotes: [String: [SettingsProposalBoundaryNote]] = [:]
     /// The helper and resources the review plans with: the bundled ones, as both adapters use; tests inject fixtures.
@@ -721,8 +724,10 @@ private struct ChatRunState: Equatable {
             }
         }
         watchSettingsProposals()
+        recoverHandoffPlanLaunchStatesOnLaunch()
         if Bundle.main.bundleURL.pathExtension == "app" {
             verificationObserver.start(model: self)
+            Task { await self.sweepExpiredHandoffPlans() }
         }
         photoCleanupTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -2145,9 +2150,10 @@ private struct ChatRunState: Equatable {
             while !Task.isCancelled {
                 guard let self else { return }
                 let activeWork = self.anyBusy || !self.settingsProposals.isEmpty || !self.handoffProposals.isEmpty
-                if activeWork || NSApplication.shared.isActive || !self.settingsProposalsLoaded || !self.handoffProposalsLoaded {
+                if activeWork || NSApplication.shared.isActive || !self.settingsProposalsLoaded || !self.handoffProposalsLoaded || !self.handoffPlansLoaded {
                     await self.refreshSettingsProposalsAsync()
                     await self.refreshHandoffProposalsAsync()
+                    await self.refreshHandoffPlansAsync()
                     guard !Task.isCancelled else { return }
                 }
                 let delay: Duration = (self.anyBusy || !self.settingsProposals.isEmpty || !self.handoffProposals.isEmpty) ? .seconds(2) : .seconds(10)
@@ -2562,7 +2568,8 @@ private struct ChatRunState: Equatable {
         return ChatDirectory.serverArguments(script: script.path, snapshot: chatDirectoryFile.path, chat: id, index: chatSearchIndexFile.path,
                                              recipe: chat.chatSearch == true ? chatSearchRecipe.path : nil, root: root, diagnosticsProject: diagnostics, host: host,
                                              mobileInstall: mobile,
-                                             handoffInbox: chat.chatSearch == true ? nil : handoffProposalDirectory.path) + review
+                                             handoffInbox: chat.chatSearch == true ? nil : handoffProposalDirectory.path,
+                                             handoffPlans: chat.chatSearch == true ? nil : handoffPlansDirectory.path) + review
     }
     /// Reserve the final tool scope before Codex creates an in-memory-only empty thread.
     func initialChatDirectoryArguments(id: String, agent: AgentConnectionID, projectPath: String,
@@ -2575,7 +2582,8 @@ private struct ChatRunState: Equatable {
         return ChatDirectory.serverArguments(script: script.path, snapshot: chatDirectoryFile.path, chat: id, index: chatSearchIndexFile.path,
                                              root: Locations.root.path, diagnosticsProject: diagnostics, host: host,
                                              mobileInstall: ChatDirectory.mobileInstallationAllowed(permissions),
-                                             handoffInbox: handoffProposalDirectory.path) + (crossReviews[id]?.arguments ?? [])
+                                             handoffInbox: handoffProposalDirectory.path,
+                                             handoffPlans: handoffPlansDirectory.path) + (crossReviews[id]?.arguments ?? [])
     }
     /// Remembers the chats the user names in a message to this chat (`switchboard-chat:<ID>`, a chat ID or its agent
     /// session ID), so this chat may inspect them. IDs of unknown chats are ignored.
@@ -3062,7 +3070,14 @@ private struct ChatRunState: Equatable {
                 try Task.checkCancellation()
                 guard !schedulerStopping else { throw CancellationError() }
             }
-            let authorPrompt = reviewChat.flatMap { crossReviews[$0]?.prompt } ?? text
+            let planPrompt: String? = {
+                guard scheduledRun == nil, handoffContext == nil, reviewChat == nil,
+                      let planInvocation = HandoffPlanInvocation(text) else { return nil }
+                let skillURL = Bundle.main.resourceURL?.appendingPathComponent("Skills/handoff-plan/SKILL.md")
+                let markdown = skillURL.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+                return planInvocation.prompt(skillMarkdown: markdown)
+            }()
+            let authorPrompt = reviewChat.flatMap { crossReviews[$0]?.prompt } ?? planPrompt ?? text
             var outgoing = afterInterrupt ? InterruptedTurnNote.applying(L10n.text(InterruptedTurnNote.russian, InterruptedTurnNote.english), to: authorPrompt) : authorPrompt
             // Before the launch arguments are built: a newly named chat attaches `inspect_chat` to this turn.
             if scheduledRun == nil && handoffContext == nil { noteChatReferences(chatID: id, text: text) }
@@ -4063,6 +4078,10 @@ private struct ChatRunState: Equatable {
                 guard HandoffProposalInbox.remove(proposalID, directory: handoffProposalDirectory) else {
                     return "uncertain"
                 }
+                if let planID = proposal.planID, let stepID = proposal.stepID {
+                    mutateHandoffPlanControl(for: planID) { $0.dismissedStepIDs.insert(stepID.lowercased()) }
+                    persist()
+                }
                 refreshHandoffProposals()
                 AppLog.lifecycle.notice("Remote client dismissed handoff proposal \(proposalID, privacy: .public)")
                 return "submitted"
@@ -4805,7 +4824,7 @@ private struct ChatRunState: Equatable {
             watch($attention, "attention"), watch($showingAttention, "showingAttention"), watch($archiveSummaries, "archiveSummaries"),
             watch($activeArchiveSummaries, "activeArchiveSummaries"), watch($localHistoryNotice, "localHistoryNotice"), watch($routines, "routines"),
             watch($creatingHandoff, "creatingHandoff"), watch($preparingHandoff, "preparingHandoff"), watch($handoffProgress, "handoffProgress"),
-            watch($handoffProposals, "handoffProposals"), watch($launchingHandoffProposalIDs, "launchingHandoffProposalIDs"),
+            watch($handoffProposals, "handoffProposals"), watch($launchingHandoffProposalIDs, "launchingHandoffProposalIDs"), watch($handoffPlans, "handoffPlans"),
             watch($pending, "pending"), watch($restartWaitingChatIDs, "restartWaitingChatIDs"),
             watch($draftEffort, "draftEffort"), watch($newChatModelChoices, "newChatModelChoices"), watch($agentStates, "agentStates"), watch($isBootstrapping, "isBootstrapping"),
             watch($runs, "runs"), watch($stoppingTasks, "stoppingTasks"), watch($deletingChatIDs, "deletingChatIDs"),

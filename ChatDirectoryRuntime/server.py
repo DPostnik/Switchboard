@@ -11,6 +11,7 @@ executable, inside that project) and --log-subsystem, it adds app_log and reques
 the app, never from the agent. Standard library only.
 """
 import argparse
+import fcntl
 import hashlib
 import shutil
 import tempfile
@@ -1500,6 +1501,541 @@ def prepare_handoff(options, arguments):
     }
 
 
+HANDOFF_PLAN_MAX_FILE_BYTES = 1_048_576
+HANDOFF_PLAN_MAX_TITLE_BYTES = 240
+HANDOFF_PLAN_MAX_DOC_PATH_BYTES = 512
+HANDOFF_PLAN_MAX_SHARED_CONTEXT_BYTES = 8_192
+HANDOFF_PLAN_MAX_PROMPT_BYTES = 16_384
+HANDOFF_PLAN_MAX_ACCEPTANCE_BYTES = 4_096
+HANDOFF_PLAN_MAX_SUMMARY_BYTES = 2_048
+HANDOFF_PLAN_MAX_NOTES_BYTES = 4_096
+HANDOFF_PLAN_MAX_STEPS = 15
+HANDOFF_PLAN_MAX_ACTIVE_PER_CHAT = 10
+HANDOFF_PLAN_STEP_RESERVE_BYTES = 12_800
+COMMIT_SHA_HEX_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
+COMMIT_REF_RE = re.compile(r"^[A-Za-z0-9._/-]{1,64}$")
+
+CREATE_HANDOFF_PLAN_TOOL = {
+    "name": "create_handoff_plan",
+    "description": "Create a sequential multi-step handoff plan (1-15 steps) and stage a confirmation card for Step 1 in this chat. "
+                   "Never launches chats and never enables auto-advance: the user reviews and launches each step. "
+                   "/ Создать пошаговый план хендоффов (1–15 шагов) и показать карточку подтверждения для шага 1 в этом чате.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "title": {"type": "string", "minLength": 1, "description": "Concise plan title (<= 240 UTF-8 bytes)"},
+            "steps": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": HANDOFF_PLAN_MAX_STEPS,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "project": {"type": "string", "minLength": 1, "description": "Registered project name or UUID from list_projects"},
+                        "title": {"type": "string", "minLength": 1, "description": "Step title (<= 240 UTF-8 bytes)"},
+                        "prompt": {"type": "string", "minLength": 1, "description": "Self-contained step prompt (<= 16 KiB)"},
+                        "worktree": {"type": "boolean", "default": False, "description": "Run step in a separate git worktree branch"},
+                        "acceptance_criteria": {"type": "string", "description": "Optional verification criteria (<= 4 KiB)"},
+                    },
+                    "required": ["project", "title", "prompt"],
+                    "additionalProperties": False,
+                },
+            },
+            "document_path": {"type": "string", "description": "Optional repo-relative spec path (<= 512 UTF-8 bytes, no leading / or ..)"},
+            "shared_context": {"type": "string", "description": "Optional shared context across all steps (<= 8 KiB)"},
+        },
+        "required": ["title", "steps"],
+        "additionalProperties": False,
+    },
+    "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False},
+}
+
+COMPLETE_HANDOFF_STEP_TOOL = {
+    "name": "complete_handoff_step",
+    "description": "Mark the current handoff plan step completed and stage the confirmation card for the next pending step (if any). "
+                   "Idempotent; fails closed if this chat is not a plan step or the plan was cancelled. "
+                   "/ Отметить текущий шаг плана выполненным и выставить карточку следующего шага (если он есть).",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "summary": {"type": "string", "minLength": 1, "description": "Concise summary of what was completed (<= 2 KiB)"},
+            "commit_sha": {"type": "string", "description": "Optional git commit SHA or branch ref"},
+            "next_step_notes": {"type": "string", "description": "Optional notes for the next step (<= 4 KiB)"},
+            "plan_id": {"type": "string", "description": "Optional plan UUID to cross-check against this chat's plan"},
+        },
+        "required": ["summary"],
+        "additionalProperties": False,
+    },
+    "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True},
+}
+
+
+def handoff_plans_available(options):
+    return bool(getattr(options, "handoff_plans", None) and handoff_available(options) and options.root)
+
+
+def _normalize_uuid(raw):
+    if not isinstance(raw, str):
+        return None
+    try:
+        return str(uuid.UUID(raw.strip())).lower()
+    except ValueError:
+        return None
+
+
+def _deterministic_proposal_id(plan_id, step_id):
+    plan_hex = re.sub(r"[^0-9a-f]", "", plan_id.lower())[:12]
+    step_hex = re.sub(r"[^0-9a-f]", "", step_id.lower())[:12]
+    return f"hp-{plan_hex}-{step_hex}"
+
+
+def _sanitize_single_line(raw, max_bytes, field_name):
+    if not isinstance(raw, str) or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        raise ValueError(f"Invalid {field_name} / Недопустимое поле {field_name}")
+    cleaned = raw.strip()
+    if not cleaned or len(cleaned.encode("utf-8")) > max_bytes:
+        raise ValueError(f"Invalid {field_name} (1..{max_bytes} UTF-8 bytes) / Недопустимое поле {field_name}")
+    return cleaned
+
+
+def _sanitize_multi_line(raw, max_bytes, field_name, required=True):
+    if raw is None:
+        if required:
+            raise ValueError(f"{field_name} is required / Поле {field_name} обязательно")
+        return None
+    if not isinstance(raw, str):
+        raise ValueError(f"Invalid {field_name} / Недопустимое поле {field_name}")
+    normalized = raw.replace("\r\n", "\n").replace("\r", "\n")
+    if any((ord(ch) < 32 and ch not in ("\n", "\t")) or ord(ch) == 127 for ch in normalized):
+        raise ValueError(f"Invalid control characters in {field_name} / Недопустимые управляющие символы в {field_name}")
+    cleaned = normalized.strip()
+    if not cleaned:
+        if required:
+            raise ValueError(f"{field_name} is required / Поле {field_name} обязательно")
+        return None
+    if len(cleaned.encode("utf-8")) > max_bytes:
+        raise ValueError(f"{field_name} exceeds {max_bytes} UTF-8 bytes / Поле {field_name} превышает {max_bytes} байт")
+    return cleaned
+
+
+def _sanitize_document_path(raw):
+    if raw is None:
+        return None
+    cleaned = _sanitize_single_line(raw, HANDOFF_PLAN_MAX_DOC_PATH_BYTES, "document_path")
+    if cleaned.startswith("/") or cleaned.startswith("~") or "\\" in cleaned:
+        raise ValueError("Invalid document_path: must be repository-relative / Недопустимый document_path: путь должен быть относительным")
+    if any(part == ".." for part in cleaned.split("/")):
+        raise ValueError("Invalid document_path: '..' is forbidden / Недопустимый document_path: сегмент '..' запрещён")
+    return cleaned
+
+
+def _sanitize_commit_sha(raw):
+    if raw is None:
+        return None
+    cleaned = _sanitize_single_line(raw, 64, "commit_sha")
+    if cleaned.startswith("-") or cleaned.startswith("/") or cleaned.endswith("/") or ".." in cleaned:
+        raise ValueError("Invalid commit_sha / Недопустимый commit_sha")
+    if not (COMMIT_SHA_HEX_RE.fullmatch(cleaned) or COMMIT_REF_RE.fullmatch(cleaned)):
+        raise ValueError("Invalid commit_sha / Недопустимый commit_sha")
+    return cleaned
+
+
+def _resolve_project(raw_project, projects):
+    if not isinstance(raw_project, str) or not raw_project.strip():
+        raise ValueError("Project name or ID is required / Укажи имя или ID проекта")
+    target = raw_project.strip()
+    target_lower = target.lower()
+    by_id = [p for p in projects if p["id"].lower() == target_lower]
+    by_name = [p for p in projects if p["name"].lower() == target_lower]
+    if len(by_id) == 1:
+        return by_id[0]
+    if len(by_name) == 1:
+        return by_name[0]
+    if len(by_name) > 1:
+        ids = ", ".join(f"{p['name']} ({p['id']})" for p in by_name)
+        raise ValueError(f"Project name is ambiguous; pass a project ID from list_projects: {ids} / Имя проекта неоднозначно; передай ID из list_projects: {ids}")
+    names = ", ".join(p["name"] for p in projects) or "(none)"
+    raise ValueError(f"Unknown project '{target}'. Use list_projects; available: {names} / Неизвестный проект '{target}'. Доступные проекты: {names}")
+
+
+def _ensure_owner_dir(path_obj, label):
+    if path_obj.is_symlink():
+        raise ValueError(f"Invalid {label} / Недопустимая папка {label}")
+    os.makedirs(path_obj, mode=0o700, exist_ok=True)
+    if path_obj.is_symlink() or not path_obj.is_dir():
+        raise ValueError(f"Invalid {label} / Недопустимая папка {label}")
+
+
+def _atomic_write_json(target_path, encoded_bytes):
+    temp_path = target_path.parent / f".{target_path.name}.{uuid.uuid4().hex[:8]}.tmp"
+    descriptor = os.open(temp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(encoded_bytes)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp_path, target_path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(temp_path)
+        raise
+
+
+@contextlib.contextmanager
+def _exclusive_file_lock(lock_path):
+    descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+        with contextlib.suppress(OSError):
+            os.close(descriptor)
+
+
+def _count_pending_handoffs(inbox, chat_id, exclude_id=None):
+    count = 0
+    for entry in inbox.iterdir():
+        if entry.name.startswith(".") or entry.suffix != ".json" or entry.is_symlink() or not entry.is_file():
+            continue
+        if exclude_id and entry.stem == exclude_id:
+            continue
+        existing = load(entry)
+        if isinstance(existing, dict) and existing.get("sourceChatID") == chat_id:
+            count += 1
+    return count
+
+
+def _lookup_plan_control(app, plan_id):
+    controls = app.get("handoffPlanControls")
+    if not isinstance(controls, dict):
+        return {}
+    if plan_id in controls and isinstance(controls[plan_id], dict):
+        return controls[plan_id]
+    for key, value in controls.items():
+        if isinstance(key, str) and key.lower() == plan_id and isinstance(value, dict):
+            return value
+    return {}
+
+
+def _plan_is_finished(plan, control):
+    if control.get("cancelledAt") is not None:
+        return True
+    manual = {k.lower() for k in (control.get("manualStepCompletions") or {}).keys() if isinstance(k, str)}
+    skipped = {k.lower() for k in (control.get("skippedStepIDs") or []) if isinstance(k, str)}
+    for step in plan.get("steps") or []:
+        sid = str(step.get("id") or "").lower()
+        if step.get("status") != "completed" and sid not in manual and sid not in skipped:
+            return False
+    return True
+
+
+def _build_plan_proposal(plan_id, step, step_position, total_steps, source_chat_id, created_at):
+    proposal_id = _deterministic_proposal_id(plan_id, step["id"])
+    card_title = step["title"][:HANDOFF_MAX_TITLE]
+    return {
+        "version": 1,
+        "id": proposal_id,
+        "sourceChatID": source_chat_id,
+        "targetProjectID": step["targetProjectID"],
+        "targetProjectName": step["targetProjectName"],
+        "title": card_title,
+        "prompt": step["prompt"],
+        "useWorktree": bool(step.get("useWorktree", False)),
+        "createdAt": created_at,
+        "planID": plan_id,
+        "stepID": step["id"],
+        "stepPosition": step_position,
+        "totalSteps": total_steps,
+    }
+
+
+def create_handoff_plan(options, arguments):
+    if not handoff_plans_available(options):
+        raise ValueError("Handoff plans are unavailable in this chat / Планы хендоффов недоступны в этом чате")
+    if arguments.keys() - {"title", "steps", "document_path", "shared_context"}:
+        raise ValueError("Unexpected arguments / Недопустимые аргументы")
+    title = _sanitize_single_line(arguments.get("title"), HANDOFF_PLAN_MAX_TITLE_BYTES, "title")
+    document_path = _sanitize_document_path(arguments.get("document_path"))
+    shared_context = _sanitize_multi_line(arguments.get("shared_context"), HANDOFF_PLAN_MAX_SHARED_CONTEXT_BYTES, "shared_context", required=False)
+    raw_steps = arguments.get("steps")
+    if not isinstance(raw_steps, list) or not (1 <= len(raw_steps) <= HANDOFF_PLAN_MAX_STEPS):
+        raise ValueError(f"steps must contain 1..{HANDOFF_PLAN_MAX_STEPS} items / steps должен содержать от 1 до {HANDOFF_PLAN_MAX_STEPS} шагов")
+
+    app = state_value(options.root, "app")
+    if not isinstance(app, dict):
+        raise ValueError("Switchboard state is unavailable / Состояние Switchboard недоступно")
+    projects = available_projects(options)
+    if not projects:
+        raise ValueError("No registered Switchboard projects found / Не найдены зарегистрированные проекты Switchboard")
+
+    # Resolve documentProjectID / documentProjectName from the calling chat's project.
+    doc_project_id = None
+    doc_project_name = None
+    for chat_entry in (app.get("chats") or []):
+        if isinstance(chat_entry, dict) and chat_entry.get("id") == options.chat:
+            doc_project_id = chat_entry.get("projectID")
+            break
+    if doc_project_id:
+        for p in projects:
+            if p["id"].lower() == str(doc_project_id).lower():
+                doc_project_id = p["id"]
+                doc_project_name = p["name"]
+                break
+
+    plan_id = str(uuid.uuid4()).lower()
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    steps = []
+    for idx, raw_step in enumerate(raw_steps):
+        if not isinstance(raw_step, dict):
+            raise ValueError(f"Step {idx + 1} must be an object / Шаг {idx + 1} должен быть объектом")
+        if raw_step.keys() - {"project", "title", "prompt", "worktree", "acceptance_criteria"}:
+            raise ValueError(f"Unexpected fields in step {idx + 1} / Недопустимые поля в шаге {idx + 1}")
+        matched = _resolve_project(raw_step.get("project"), projects)
+        step_title = _sanitize_single_line(raw_step.get("title"), HANDOFF_PLAN_MAX_TITLE_BYTES, f"steps[{idx}].title")
+        step_prompt = _sanitize_multi_line(raw_step.get("prompt"), HANDOFF_PLAN_MAX_PROMPT_BYTES, f"steps[{idx}].prompt", required=True)
+        worktree = raw_step.get("worktree", False)
+        if not isinstance(worktree, bool):
+            raise ValueError(f"steps[{idx}].worktree must be boolean / worktree должен быть boolean")
+        criteria = _sanitize_multi_line(raw_step.get("acceptance_criteria"), HANDOFF_PLAN_MAX_ACCEPTANCE_BYTES, f"steps[{idx}].acceptance_criteria", required=False)
+        step_id = str(uuid.uuid4()).lower()
+        step_obj = {
+            "id": step_id,
+            "title": step_title,
+            "targetProjectID": matched["id"],
+            "targetProjectName": matched["name"],
+            "prompt": step_prompt,
+            "useWorktree": worktree,
+            "status": "staged" if idx == 0 else "pending",
+        }
+        if criteria is not None:
+            step_obj["acceptanceCriteria"] = criteria
+        if idx == 0:
+            step_obj["proposalID"] = _deterministic_proposal_id(plan_id, step_id)
+        steps.append(step_obj)
+
+    plan_payload = {
+        "version": 1,
+        "id": plan_id,
+        "sourceChatID": options.chat,
+        "title": title,
+        "steps": steps,
+        "createdAt": now_iso,
+        "updatedAt": now_iso,
+    }
+    if document_path is not None:
+        plan_payload["documentPath"] = document_path
+    if doc_project_id is not None:
+        plan_payload["documentProjectID"] = doc_project_id
+    if doc_project_name is not None:
+        plan_payload["documentProjectName"] = doc_project_name
+    if shared_context is not None:
+        plan_payload["sharedContext"] = shared_context
+
+    encoded_plan = json.dumps(plan_payload, ensure_ascii=False).encode("utf-8")
+    if len(encoded_plan) + len(steps) * HANDOFF_PLAN_STEP_RESERVE_BYTES > HANDOFF_PLAN_MAX_FILE_BYTES:
+        raise ValueError("Handoff plan exceeds 1 MiB size budget / План хендоффов превышает лимит 1 МиБ")
+
+    plans_dir = Path(options.handoff_plans)
+    inbox = Path(options.handoff_inbox)
+    _ensure_owner_dir(plans_dir, "handoff plans directory")
+    _ensure_owner_dir(inbox, "handoff inbox")
+
+    first_proposal = _build_plan_proposal(plan_id, steps[0], 1, len(steps), options.chat, now_iso)
+    encoded_proposal = json.dumps(first_proposal, ensure_ascii=False).encode("utf-8")
+
+    create_lock = plans_dir / f".create-{options.chat}.lock"
+    plan_lock = plans_dir / f"{plan_id}.lock"
+    with _exclusive_file_lock(create_lock):
+        # Count active plans for this chat before writing anything.
+        active_plans = 0
+        for entry in plans_dir.iterdir():
+            if entry.name.startswith(".") or entry.suffix != ".json" or entry.is_symlink() or not entry.is_file():
+                continue
+            existing_plan = load(entry)
+            if not isinstance(existing_plan, dict) or existing_plan.get("sourceChatID") != options.chat:
+                continue
+            existing_id = str(existing_plan.get("id") or "").lower()
+            existing_control = _lookup_plan_control(app, existing_id)
+            if not _plan_is_finished(existing_plan, existing_control):
+                active_plans += 1
+        if active_plans >= HANDOFF_PLAN_MAX_ACTIVE_PER_CHAT:
+            raise ValueError(f"Too many active handoff plans for this chat (max {HANDOFF_PLAN_MAX_ACTIVE_PER_CHAT}) / Слишком много активных планов в этом чате (макс. {HANDOFF_PLAN_MAX_ACTIVE_PER_CHAT})")
+        if _count_pending_handoffs(inbox, options.chat) >= HANDOFF_MAX_PENDING_PER_CHAT:
+            raise ValueError(f"Too many pending handoffs for this chat (max {HANDOFF_MAX_PENDING_PER_CHAT}) / Слишком много неподтверждённых хендоффов в этом чате (макс. {HANDOFF_MAX_PENDING_PER_CHAT})")
+        with _exclusive_file_lock(plan_lock):
+            _atomic_write_json(plans_dir / f"{plan_id}.json", encoded_plan)
+            _atomic_write_json(inbox / f"{first_proposal['id']}.json", encoded_proposal)
+
+    return {
+        "created": True,
+        "plan_id": plan_id,
+        "title": title,
+        "step_count": len(steps),
+        "first_step_id": steps[0]["id"],
+        "proposal_id": first_proposal["id"],
+        "status": "awaiting_user_confirmation",
+        "message": "Handoff plan created and Step 1 card staged. Nothing has been launched yet; wait for the user to confirm. / "
+                   "План хендоффов создан, карточка шага 1 показана в этом чате. Ничего не запущено; жди подтверждения пользователя.",
+    }
+
+
+def complete_handoff_step(options, arguments):
+    if not handoff_plans_available(options):
+        raise ValueError("Handoff plans are unavailable in this chat / Планы хендоффов недоступны в этом чате")
+    if arguments.keys() - {"summary", "commit_sha", "next_step_notes", "plan_id"}:
+        raise ValueError("Unexpected arguments / Недопустимые аргументы")
+    summary = _sanitize_multi_line(arguments.get("summary"), HANDOFF_PLAN_MAX_SUMMARY_BYTES, "summary", required=True)
+    commit_sha = _sanitize_commit_sha(arguments.get("commit_sha"))
+    next_step_notes = _sanitize_multi_line(arguments.get("next_step_notes"), HANDOFF_PLAN_MAX_NOTES_BYTES, "next_step_notes", required=False)
+    requested_plan_id = None
+    if arguments.get("plan_id") is not None:
+        requested_plan_id = _normalize_uuid(arguments.get("plan_id"))
+        if not requested_plan_id:
+            raise ValueError("Invalid plan_id / Недопустимый plan_id")
+
+    app = state_value(options.root, "app")
+    if not isinstance(app, dict):
+        raise ValueError("Switchboard state is unavailable / Состояние Switchboard недоступно")
+    calling_chat = None
+    for chat_entry in (app.get("chats") or []):
+        if isinstance(chat_entry, dict) and chat_entry.get("id") == options.chat:
+            calling_chat = chat_entry
+            break
+    if not isinstance(calling_chat, dict) or not isinstance(calling_chat.get("handoffPlanRef"), dict):
+        raise ValueError("This chat is not assigned to a handoff plan step / Этот чат не привязан к шагу плана хендоффов")
+    ref = calling_chat["handoffPlanRef"]
+    plan_id = _normalize_uuid(ref.get("planID"))
+    step_id = _normalize_uuid(ref.get("stepID"))
+    if not plan_id or not step_id:
+        raise ValueError("Invalid handoffPlanRef on chat / Некорректная ссылка на план хендоффов в чате")
+    if requested_plan_id is not None and requested_plan_id != plan_id:
+        raise ValueError("plan_id does not match this chat's assigned handoff plan / plan_id не совпадает с планом этого чата")
+
+    control = _lookup_plan_control(app, plan_id)
+    if control.get("cancelledAt") is not None:
+        raise ValueError("This handoff plan was cancelled / Этот план хендоффов отменён")
+
+    plans_dir = Path(options.handoff_plans)
+    inbox = Path(options.handoff_inbox)
+    _ensure_owner_dir(plans_dir, "handoff plans directory")
+    _ensure_owner_dir(inbox, "handoff inbox")
+
+    plan_path = plans_dir / f"{plan_id}.json"
+    lock_path = plans_dir / f"{plan_id}.lock"
+    with _exclusive_file_lock(lock_path):
+        if plan_path.is_symlink() or not plan_path.is_file():
+            raise ValueError("Handoff plan file not found / Файл плана хендоффов не найден")
+        if plan_path.stat().st_size > HANDOFF_PLAN_MAX_FILE_BYTES:
+            raise ValueError("Handoff plan file exceeds size limit / Файл плана превышает лимит размера")
+        plan = load(plan_path)
+        if not isinstance(plan, dict) or plan.get("version") != 1 or not isinstance(plan.get("steps"), list):
+            raise ValueError("Handoff plan file is corrupted / Файл плана хендоффов повреждён")
+        steps = plan["steps"]
+        current_index = next((i for i, s in enumerate(steps) if isinstance(s, dict) and str(s.get("id") or "").lower() == step_id), None)
+        if current_index is None:
+            raise ValueError("Step not found in handoff plan / Шаг не найден в плане хендоффов")
+        current_step = steps[current_index]
+
+        manual_done = {k.lower() for k in (control.get("manualStepCompletions") or {}).keys() if isinstance(k, str)}
+        skipped_ids = {k.lower() for k in (control.get("skippedStepIDs") or []) if isinstance(k, str)}
+        dismissed_ids = {k.lower() for k in (control.get("dismissedStepIDs") or []) if isinstance(k, str)}
+        launch_states = {str(k).lower(): str(v) for k, v in (control.get("stepLaunchStates") or {}).items()}
+        launched_step_ids = set()
+        for chat_entry in (app.get("chats") or []):
+            if not isinstance(chat_entry, dict):
+                continue
+            cref = chat_entry.get("handoffPlanRef")
+            if isinstance(cref, dict) and str(cref.get("planID") or "").lower() == plan_id and cref.get("stepID"):
+                launched_step_ids.add(str(cref["stepID"]).lower())
+
+        next_index = None
+        for idx in range(current_index + 1, len(steps)):
+            cand = steps[idx]
+            cand_id = str(cand.get("id") or "").lower()
+            if cand.get("status") != "completed" and cand_id not in manual_done and cand_id not in skipped_ids:
+                next_index = idx
+                break
+        next_step = steps[next_index] if next_index is not None else None
+        next_step_id = str(next_step["id"]).lower() if next_step is not None else None
+        next_already_launched = bool(
+            next_step_id and (
+                next_step_id in launched_step_ids
+                or launch_states.get(next_step_id) in ("preparing", "launching", "launched", "uncertain")
+            )
+        )
+        next_dismissed = bool(next_step_id and next_step_id in dismissed_ids)
+        det_id = _deterministic_proposal_id(plan_id, next_step_id) if next_step_id else None
+        should_stage_card = bool(next_step is not None and not next_already_launched and not next_dismissed)
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        if current_step.get("status") == "completed":
+            # Idempotent repeat call: recover missing card after a crash, but never resurrect a dismissed or launched step.
+            card_staged = False
+            if should_stage_card:
+                card_path = inbox / f"{det_id}.json"
+                if not card_path.is_file():
+                    if _count_pending_handoffs(inbox, options.chat, exclude_id=det_id) >= HANDOFF_MAX_PENDING_PER_CHAT:
+                        raise ValueError(f"Too many pending handoffs for this chat (max {HANDOFF_MAX_PENDING_PER_CHAT}) / Слишком много неподтверждённых хендоффов в этом чате (макс. {HANDOFF_MAX_PENDING_PER_CHAT})")
+                    proposal = _build_plan_proposal(plan_id, next_step, next_index + 1, len(steps), options.chat, now_iso)
+                    _atomic_write_json(card_path, json.dumps(proposal, ensure_ascii=False).encode("utf-8"))
+                card_staged = True
+            return {
+                "completed": True,
+                "already_completed": True,
+                "plan_id": plan_id,
+                "step_id": step_id,
+                "next_step_id": next_step_id,
+                "next_proposal_id": det_id if card_staged else None,
+                "next_step_staged": card_staged,
+                "next_step_dismissed": next_dismissed,
+                "next_step_already_launched": next_already_launched,
+                "plan_finished": next_step is None,
+            }
+
+        # First completion: check pending card limit and 1 MiB plan budget BEFORE mutating plan.json.
+        if should_stage_card:
+            if _count_pending_handoffs(inbox, options.chat, exclude_id=det_id) >= HANDOFF_MAX_PENDING_PER_CHAT:
+                raise ValueError(f"Too many pending handoffs for this chat (max {HANDOFF_MAX_PENDING_PER_CHAT}) / Слишком много неподтверждённых хендоффов в этом чате (макс. {HANDOFF_MAX_PENDING_PER_CHAT})")
+
+        current_step["status"] = "completed"
+        current_step["summary"] = summary
+        if commit_sha is not None:
+            current_step["commitSHA"] = commit_sha
+        if next_step_notes is not None:
+            current_step["nextStepNotes"] = next_step_notes
+        current_step["completedAt"] = now_iso
+        current_step["completedByChatID"] = options.chat
+
+        if next_step is not None and not next_already_launched:
+            next_step["status"] = "staged"
+            next_step["proposalID"] = det_id
+        plan["updatedAt"] = now_iso
+
+        encoded_plan = json.dumps(plan, ensure_ascii=False).encode("utf-8")
+        if len(encoded_plan) > HANDOFF_PLAN_MAX_FILE_BYTES:
+            raise ValueError("Updated handoff plan exceeds 1 MiB size limit / Обновлённый план превышает лимит 1 МиБ")
+        _atomic_write_json(plan_path, encoded_plan)
+
+        if should_stage_card:
+            proposal = _build_plan_proposal(plan_id, next_step, next_index + 1, len(steps), options.chat, now_iso)
+            _atomic_write_json(inbox / f"{det_id}.json", json.dumps(proposal, ensure_ascii=False).encode("utf-8"))
+
+    return {
+        "completed": True,
+        "already_completed": False,
+        "plan_id": plan_id,
+        "step_id": step_id,
+        "next_step_id": next_step_id,
+        "next_proposal_id": det_id if should_stage_card else None,
+        "next_step_staged": should_stage_card,
+        "next_step_dismissed": next_dismissed,
+        "next_step_already_launched": next_already_launched,
+        "plan_finished": next_step is None,
+    }
+
+
 def handle(request, options):
     method, params = request.get("method"), request.get("params") or {}
     if method == "initialize":
@@ -1517,6 +2053,7 @@ def handle(request, options):
                 + ([DIAGNOSTICS_TOOL] if getattr(options, "diagnostics_project", None) else []) + ([APP_LOG_TOOL, RESTART_TOOL] if host else [])
                 + ([MOBILE_INSTALL_TOOL] if mobile_install_available(options) else [])
                 + ([LIST_PROJECTS_TOOL, PREPARE_HANDOFF_TOOL] if handoff_available(options) else [])
+                + ([CREATE_HANDOFF_PLAN_TOOL, COMPLETE_HANDOFF_STEP_TOOL] if handoff_plans_available(options) else [])
                 + ([PLAN_REVIEW_TOOL] if getattr(options, "plan_review", None) and Path(options.plan_review).is_dir() else [])}
     if method == "tools/call":
         name, arguments = params.get("name"), params.get("arguments")
@@ -1534,6 +2071,14 @@ def handle(request, options):
                 if not handoff_available(options):
                     raise ValueError("Unknown tool")
                 result = prepare_handoff(options, arguments)
+            elif name == "create_handoff_plan":
+                if not handoff_plans_available(options):
+                    raise ValueError("Unknown tool")
+                result = create_handoff_plan(options, arguments)
+            elif name == "complete_handoff_step":
+                if not handoff_plans_available(options):
+                    raise ValueError("Unknown tool")
+                result = complete_handoff_step(options, arguments)
             elif name == "install_mobile_app":
                 result = install_mobile_app(options, arguments)
             elif name in ("app_log", "request_app_restart"):
@@ -1598,6 +2143,7 @@ def main():
     parser.add_argument("--plan-review")
     parser.add_argument("--plan-review-rounds", type=int, choices=[2, 3], default=2)
     parser.add_argument("--handoff-inbox", help="owner-only folder for staged handoff confirmation cards")
+    parser.add_argument("--handoff-plans", help="owner-only folder for multi-step handoff plan files")
     parser.add_argument("--mobile-install", action="store_true", help="app-granted fixed iPhone installer")
     parser.add_argument("--host-app", help="the running app's executable; offered tools need it inside the diagnostics project")
     parser.add_argument("--log-subsystem")

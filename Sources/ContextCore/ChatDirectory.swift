@@ -94,6 +94,7 @@ public enum ChatDirectory {
         public static let logSubsystem = "--log-subsystem"
         public static let mobileInstall = "--mobile-install"
         public static let handoffInbox = "--handoff-inbox"
+        public static let handoffPlans = "--handoff-plans"
         public static let planReview = "--plan-review"
     }
 
@@ -106,11 +107,12 @@ public enum ChatDirectory {
         public var hostTools: Bool
         public var mobileInstall: Bool
         public var handoff: Bool
+        public var handoffPlan: Bool
         public var planReview: Bool
 
         public init(coreChats: Bool = false, search: Bool = false, inspect: Bool = false,
                     diagnostics: Bool = false, hostTools: Bool = false, mobileInstall: Bool = false,
-                    handoff: Bool = false, planReview: Bool = false) {
+                    handoff: Bool = false, handoffPlan: Bool = false, planReview: Bool = false) {
             self.coreChats = coreChats
             self.search = search
             self.inspect = inspect
@@ -118,15 +120,16 @@ public enum ChatDirectory {
             self.hostTools = hostTools
             self.mobileInstall = mobileInstall
             self.handoff = handoff
+            self.handoffPlan = handoffPlan
             self.planReview = planReview
         }
 
         public static let all = Capabilities(coreChats: true, search: true, inspect: true,
                                              diagnostics: true, hostTools: true, mobileInstall: true,
-                                             handoff: true, planReview: true)
+                                             handoff: true, handoffPlan: true, planReview: true)
 
         public var isEmpty: Bool {
-            !(coreChats || search || inspect || diagnostics || hostTools || mobileInstall || handoff || planReview)
+            !(coreChats || search || inspect || diagnostics || hostTools || mobileInstall || handoff || handoffPlan || planReview)
         }
 
         /// Derives enabled capabilities from `ChatDirectoryRuntime/server.py` argv (including `--plan-review`).
@@ -144,10 +147,12 @@ public enum ChatDirectory {
             let hasHost = hasDiagnostics && value(after: Flag.hostApp) != nil && value(after: Flag.logSubsystem) != nil
             let hasMobileInstall = hasDiagnostics && args.contains(Flag.mobileInstall)
             let hasHandoff = value(after: Flag.handoffInbox) != nil && hasChat && (hasSnapshot || hasRoot)
+            let hasHandoffPlan = value(after: Flag.handoffPlans) != nil && hasHandoff && hasRoot
             let hasPlanReview = value(after: Flag.planReview) != nil
             return Capabilities(coreChats: hasSnapshot, search: hasIndex, inspect: hasRoot,
                                 diagnostics: hasDiagnostics, hostTools: hasHost,
                                 mobileInstall: hasMobileInstall, handoff: hasHandoff,
+                                handoffPlan: hasHandoffPlan,
                                 planReview: hasPlanReview)
         }
     }
@@ -158,7 +163,8 @@ public enum ChatDirectory {
     /// `handoffInbox` adds `list_projects` and `prepare_handoff` (confirmation card only, never auto-launches).
     public static func serverArguments(script: String, snapshot: String?, chat: String, index: String? = nil, recipe: String? = nil,
                                        root: String? = nil, references: String? = nil, diagnosticsProject: String? = nil,
-                                       host: HostApplication? = nil, mobileInstall: Bool = false, handoffInbox: String? = nil) -> [String] {
+                                       host: HostApplication? = nil, mobileInstall: Bool = false, handoffInbox: String? = nil,
+                                       handoffPlans: String? = nil) -> [String] {
         var diagnostics: [String] = []
         if let diagnosticsProject {
             diagnostics = [Flag.diagnosticsProject, diagnosticsProject, Flag.language, L10n.language.rawValue] + (host?.arguments ?? [])
@@ -167,6 +173,7 @@ public enum ChatDirectory {
         return [script] + (snapshot.map { [Flag.snapshot, $0] } ?? []) + [Flag.chat, chat] + (index.map { [Flag.index, $0] } ?? []) + diagnostics
             + (recipe.map { [Flag.recipe, $0] } ?? []) + (root.map { [Flag.root, $0] } ?? []) + (references.map { [Flag.references, $0] } ?? [])
             + (handoffInbox.map { [Flag.handoffInbox, $0] } ?? [])
+            + (handoffPlans.map { [Flag.handoffPlans, $0] } ?? [])
     }
 
     /// The running app as the diagnostics server sees it: its executable and log subsystem. Present only when the app

@@ -823,3 +823,136 @@ private actor HandoffTestAgent: AgentIntegration {
     #expect(repeatLaunch == nil)
     #expect((await agent.prepared).count == 1)
 }
+
+@MainActor
+@Test func handoffPlanCrossLanguageSQLitePythonContractAndEdgeCases() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let inbox = root.appendingPathComponent("handoff-proposals", isDirectory: true)
+    let plansDir = root.appendingPathComponent("handoff-plans", isDirectory: true)
+    try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: plansDir, withIntermediateDirectories: true)
+
+    let store = AppStore(file: root.appendingPathComponent("metadata.sqlite"))
+    let pA = Project(path: root.appendingPathComponent("alpha").path)
+    let pB = Project(path: root.appendingPathComponent("beta").path)
+    let sourceChat = Chat(id: "source-plan-chat", projectID: pA.id, title: "Planner", model: "m")
+    var state = SavedState()
+    state.projects = [pA, pB]
+    state.chats = [sourceChat]
+    try await store.save(state)
+
+    // 1. Fail-closed without --root: tools/list must not expose plan tools.
+    let noRootReplies = try serve([
+        ["jsonrpc": "2.0", "id": 1, "method": "tools/list"],
+    ], arguments: ["--chat", sourceChat.id, "--handoff-inbox", inbox.path, "--handoff-plans", plansDir.path])
+    let noRootTools = ((noRootReplies[1]?["result"] as? [String: Any])?["tools"] as? [[String: Any]])?.compactMap { $0["name"] as? String } ?? []
+    #expect(!noRootTools.contains("create_handoff_plan"))
+    #expect(!noRootTools.contains("complete_handoff_step"))
+
+    // 2. Create a 2-step cross-project plan from Swift-persisted metadata.sqlite.
+    let createReplies = try serve([
+        ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "create_handoff_plan", "arguments": [
+            "title": "Cross-project Plan",
+            "document_path": "docs/spec.md",
+            "shared_context": "Keep API stable.",
+            "steps": [
+                ["project": pA.name, "title": "Step 1", "prompt": "Build core", "worktree": true],
+                ["project": pB.name, "title": "Step 2", "prompt": "Wire UI", "worktree": false, "acceptance_criteria": "UI renders"],
+            ],
+        ]]],
+    ], arguments: ["--root", root.path, "--chat", sourceChat.id, "--handoff-inbox", inbox.path, "--handoff-plans", plansDir.path])
+    let created = text(createReplies[1])
+    let planID = try #require(created["plan_id"] as? String)
+    let step1ID = try #require(created["first_step_id"] as? String)
+    let proposal1ID = try #require(created["proposal_id"] as? String)
+    #expect(proposal1ID == HandoffPlan.deterministicProposalID(planID: planID, stepID: step1ID))
+
+    let loadedPlan = try #require(HandoffPlanStore.load(id: planID, projects: [pA, pB], directory: plansDir))
+    #expect(loadedPlan.steps.count == 2)
+    #expect(loadedPlan.documentProjectID == pA.id)
+    let step2ID = loadedPlan.steps[1].id
+
+    // 3. Swift persists step1Chat with handoffPlanRef into metadata.sqlite -> Python completes step 1.
+    var step1Chat = Chat(id: "step1-chat", projectID: pA.id, title: "Step 1", model: "m")
+    step1Chat.handoffPlanRef = HandoffPlanRef(planID: planID, stepID: step1ID)
+    state.chats.append(step1Chat)
+    state.handoffPlanControls = [
+        planID: HandoffPlanControl(stepChatIDs: [step1ID: step1Chat.id], stepLaunchStates: [step1ID: .launched])
+    ]
+    try await store.save(state)
+
+    // Wrong plan_id fails closed.
+    let wrongPlanReply = try serve([
+        ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "complete_handoff_step", "arguments": [
+            "summary": "Done", "plan_id": UUID().uuidString.lowercased()
+        ]]],
+    ], arguments: ["--root", root.path, "--chat", step1Chat.id, "--handoff-inbox", inbox.path, "--handoff-plans", plansDir.path])
+    #expect((wrongPlanReply[1]?["result"] as? [String: Any])?["isError"] as? Bool == true)
+
+    // Complete step 1 -> stages step 2 card.
+    let completeReplies = try serve([
+        ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "complete_handoff_step", "arguments": [
+            "summary": "Core implemented", "commit_sha": "abcdef1", "next_step_notes": "Use new API"
+        ]]],
+    ], arguments: ["--root", root.path, "--chat", step1Chat.id, "--handoff-inbox", inbox.path, "--handoff-plans", plansDir.path])
+    let comp = text(completeReplies[1])
+    #expect(comp["completed"] as? Bool == true)
+    #expect(comp["next_step_staged"] as? Bool == true)
+    let det2 = HandoffPlan.deterministicProposalID(planID: planID, stepID: step2ID)
+    #expect(comp["next_proposal_id"] as? String == det2)
+    #expect(FileManager.default.fileExists(atPath: inbox.appendingPathComponent("\(det2).json").path))
+
+    // 4. Crash recovery: remove step 2 card while step 1 is already completed, repeat call restores it.
+    HandoffProposalInbox.remove(det2, directory: inbox)
+    #expect(!FileManager.default.fileExists(atPath: inbox.appendingPathComponent("\(det2).json").path))
+    let recoverReplies = try serve([
+        ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "complete_handoff_step", "arguments": [
+            "summary": "Core implemented"
+        ]]],
+    ], arguments: ["--root", root.path, "--chat", step1Chat.id, "--handoff-inbox", inbox.path, "--handoff-plans", plansDir.path])
+    #expect(text(recoverReplies[1])["already_completed"] as? Bool == true)
+    #expect(text(recoverReplies[1])["next_step_staged"] as? Bool == true)
+    #expect(FileManager.default.fileExists(atPath: inbox.appendingPathComponent("\(det2).json").path))
+
+    // 5. Dismiss step 2 -> repeat complete_handoff_step does NOT resurrect the card.
+    HandoffProposalInbox.remove(det2, directory: inbox)
+    state.handoffPlanControls?[planID]?.dismissedStepIDs.insert(step2ID)
+    try await store.save(state)
+    let dismissedReplies = try serve([
+        ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "complete_handoff_step", "arguments": [
+            "summary": "Core implemented"
+        ]]],
+    ], arguments: ["--root", root.path, "--chat", step1Chat.id, "--handoff-inbox", inbox.path, "--handoff-plans", plansDir.path])
+    #expect(text(dismissedReplies[1])["next_step_dismissed"] as? Bool == true)
+    #expect(text(dismissedReplies[1])["next_step_staged"] as? Bool == false)
+    #expect(!FileManager.default.fileExists(atPath: inbox.appendingPathComponent("\(det2).json").path))
+
+    // 6. Cancelled plan fails closed on complete_handoff_step.
+    state.handoffPlanControls?[planID]?.cancelledAt = Date()
+    try await store.save(state)
+    let cancelledReplies = try serve([
+        ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "complete_handoff_step", "arguments": [
+            "summary": "Should fail"
+        ]]],
+    ], arguments: ["--root", root.path, "--chat", step1Chat.id, "--handoff-inbox", inbox.path, "--handoff-plans", plansDir.path])
+    #expect((cancelledReplies[1]?["result"] as? [String: Any])?["isError"] as? Bool == true)
+
+    // 7. Pending 10-card limit blocks create_handoff_plan BEFORE writing any new plan file.
+    let existingPlansBefore = try FileManager.default.contentsOfDirectory(at: plansDir, includingPropertiesForKeys: nil).filter { $0.pathExtension == "json" }.count
+    for i in 0..<10 {
+        let dummy = HandoffProposal(id: "dummy-\(i)", sourceChatID: sourceChat.id, targetProjectID: pA.id, targetProjectName: pA.name, title: "D\(i)", prompt: "P")
+        try HandoffProposalInbox.write(dummy, directory: inbox)
+    }
+    let overLimitReplies = try serve([
+        ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "create_handoff_plan", "arguments": [
+            "title": "Blocked Plan",
+            "steps": [["project": pA.name, "title": "S1", "prompt": "Do"]]
+        ]]],
+    ], arguments: ["--root", root.path, "--chat", sourceChat.id, "--handoff-inbox", inbox.path, "--handoff-plans", plansDir.path])
+    #expect((overLimitReplies[1]?["result"] as? [String: Any])?["isError"] as? Bool == true)
+    let existingPlansAfter = try FileManager.default.contentsOfDirectory(at: plansDir, includingPropertiesForKeys: nil).filter { $0.pathExtension == "json" }.count
+    #expect(existingPlansBefore == existingPlansAfter)
+}
