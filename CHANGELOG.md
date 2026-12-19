@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-19
+
 - Modularized `switchboard_chats` (`ChatDirectoryRuntime/`), upgraded chat search/inspection with Antigravity inline byte-budget shaping, and added `--app-state` read-only Switchboard state MCP tools (`ChatDirectoryRuntime/{server,_common,chats,jobs,projects,usage,ledger}.py`, `ChatDirectory`, `DeskModel`, `ACPIntegration`, `AntigravityToolGuidance`, `AgentAutonomy`): split chat/state logic into lazy fail-soft stdlib modules (keeping host, handoff, backlog, and plan-review tools autonomous in `server.py`), added B-tree turn lookup, `agent`/`project_id`/`offset`/`OR` and `--app-state`-gated `scheduled` filters in `search_chats`, `kinds`/`query` filters with raw `next_before` cursor and `--app-state` metadata enrichment in `inspect_chat`, `--max-observation-bytes 9000` shaping for Antigravity chats, and five read-only state tools (`list_scheduled_jobs`, `get_scheduled_job`, `get_project_settings`, `usage_summary` including optional Claude subagent JSONL scanning, and `query_capability_ledger`) gated strictly to interactive `Developer`/`Operator` chats with secret redaction, non-secret `keychainItems`/`proxyCredentials` metadata (never returning secrets or `mailAccount`), and RU/EN guidance.
 
 - Enhanced `/handoff-plan` `autoAdvance` with planned-restart survival and model + reasoning/effort selection across macOS and Switchboard Web (`HandoffPlanAutoAdvance`, `HandoffPlanHandling`, `HandoffProposalHandling`, `HandoffPlanView`, `HandoffProposalView`, `DeskModel`, `MobileRemote`, `Web/src/protocol/handoffModelSelection.ts`, `HandoffPlanCard.tsx`, `HandoffCard.tsx`): planned app restarts requested by the plan's active uncompleted step (`request_app_restart` or `scripts/request-app-restart.sh`) now preserve approved `autoAdvance` state across restart while keeping unexpected crashes, `Cmd+Q`, expired continuations, unrelated restarts, interrupted launches, and continuation/delivery failures fail-closed; added Model and Reasoning/effort selectors (pre-filled from saved approval or the current chat on the same agent, or explicit "Project default") with backward-compatible `v1`/`v2` step digests, launch-time revalidation (including deferred `.sessionModels` discovery and zero silent fallback), `useDefaultModel` protection on `handoff-plan-auto:` and `handoff-launch:` (note: legacy/frozen `Mobile/` clients cannot re-approve plans that hold an explicit model or effort), and full RU/EN copy.
@@ -719,6 +721,7 @@ First numbered release. Switchboard has been its author's daily client for Codex
 
 - Repository layout for the release: design documents moved to `design/`, performance probes to `scripts/perf/`; the September browser research scripts and the workflow prototype were removed; the skill checks run with the test suite.
 
-[Unreleased]: https://github.com/DPostnik/Switchboard/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/DPostnik/Switchboard/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/DPostnik/Switchboard/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/DPostnik/Switchboard/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/DPostnik/Switchboard/releases/tag/v1.0.0
