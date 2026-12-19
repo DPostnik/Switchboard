@@ -280,6 +280,17 @@ private enum PromptBudgetMeasurement {
         expectDrop(codexRoutineChunk.valuesBytes, baseline: ceiling.codexMinChunkedValues, minPercent: 35.0, label: "Codex RoutineOp")
         expectDrop(codexEditorChunk.valuesBytes, baseline: ceiling.codexMinChunkedValues, minPercent: 35.0, label: "Codex Editor")
 
+        // Wave 3A-2 + 3B Criterion 3: max-config (All-On Developer) drops >= 15% app-injection, >= 20% with AGENTS.md.
+        if lang == .english {
+            let agentsBaseline = 23_842
+            expectDrop(agyDev, baseline: ceiling.agyDev, minPercent: 15.0, label: "Antigravity Dev")
+            expectDrop(claudeDev, baseline: ceiling.claudeDev, minPercent: 15.0, label: "Claude Dev")
+            expectDrop(codexDevChunk.valuesBytes, baseline: ceiling.codexDevChunkedValues, minPercent: 15.0, label: "Codex Dev")
+            expectDrop(agyDev + agentsBytes, baseline: ceiling.agyDev + agentsBaseline, minPercent: 20.0, label: "Antigravity Dev + AGENTS.md")
+            expectDrop(claudeDev + agentsBytes, baseline: ceiling.claudeDev + agentsBaseline, minPercent: 20.0, label: "Claude Dev + AGENTS.md")
+            expectDrop(codexDevChunk.valuesBytes + agentsBytes, baseline: ceiling.codexDevChunkedValues + agentsBaseline, minPercent: 20.0, label: "Codex Dev + AGENTS.md")
+        }
+
         log("[\(tag)] AGY dev=\(agyDev) reader=\(agyReader) routine=\(agyRoutine) editor=\(agyEditor) | Claude dev=\(claudeDev) reader=\(claudeReader) routine=\(claudeRoutine) editor=\(claudeEditor) | Codex dev=\(codexDevChunk.valuesBytes)(\(codexDevChunk.chunks)ch) reader=\(codexReaderChunk.valuesBytes)(\(codexReaderChunk.chunks)ch) routine=\(codexRoutineChunk.valuesBytes)(\(codexRoutineChunk.chunks)ch) editor=\(codexEditorChunk.valuesBytes)(\(codexEditorChunk.chunks)ch)")
     }
 }
