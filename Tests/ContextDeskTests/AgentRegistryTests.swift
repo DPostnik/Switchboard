@@ -112,7 +112,6 @@ private let thirdProfile = AgentProfile(
 
 @MainActor private func model(root: URL, third: ThirdAgent) -> DeskModel {
     let agents = AgentIntegrationFactory.registrations(summaryHome: root.appendingPathComponent("codex"), claudeHome: root.appendingPathComponent("claude"),
-                                                       geminiHome: root.appendingPathComponent("gemini"),
                                                        antigravityHome: root.appendingPathComponent("antigravity"))
         + [AgentRegistration(profile: thirdProfile, integration: third, home: root.appendingPathComponent("third"),
                              generationHome: root.appendingPathComponent("third"), generationExecutable: nil)]
@@ -244,13 +243,11 @@ private let thirdProfile = AgentProfile(
 
 @Test @MainActor func registryKeepsTheFactoryOrderAndProfiles() {
     let model = DeskModel(summaryResources: nil)
-    let gemini = AgentIntegrationFactory.geminiProfile.connection, antigravity = AgentIntegrationFactory.antigravityProfile.connection
-    #expect(model.agentIDs == [.originalCodex, .appClaude, antigravity, gemini])
+    let antigravity = AgentIntegrationFactory.antigravityProfile.connection
+    #expect(model.agentIDs == [.originalCodex, .appClaude, antigravity])
     #expect(model.agentIDs == AgentIntegrationFactory.profiles.map(\.connection))
-    #expect(model.agentName(.originalCodex) == "Codex" && model.agentName(.appClaude) == "Claude" && model.agentName(gemini) == "Gemini")
+    #expect(model.agentName(.originalCodex) == "Codex" && model.agentName(.appClaude) == "Claude")
     #expect(model.agentName(antigravity) == "Antigravity" && model.traits(antigravity) == [.sharedEngine, .sessionModels, .remoteChatSettings, .chatDirectory, .adapterHistory])
-    #expect(model.traits(gemini) == [.sharedEngine, .sessionModels, .adapterHistory] && model.profile(gemini)?.productName == "Gemini CLI")
-    #expect(model.profile(gemini)?.systemImage != nil && model.profile(gemini)?.remoteAgent == nil && model.profile(gemini)?.restartRequester == nil)
     #expect(model.connection(for: .codex) == .originalCodex && model.connection(for: .claude) == .appClaude)
     #expect(model.connection(for: JobEngine(rawValue: "unknown")) == nil)
     // Only the factory's traits tell agents apart.
@@ -263,10 +260,10 @@ private let thirdProfile = AgentProfile(
     // An unknown connection is never served, never named as another agent and has no traits.
     let unknown = AgentConnectionID(agent: AgentID(rawValue: "other"), id: UUID())
     #expect(!model.isRegistered(unknown) && model.client(unknown) == nil && model.traits(unknown).isEmpty && model.agentName(unknown) == "other")
-    // Every registered agent runs scheduled jobs (ACP agents: user request 2026-12-09), and only those the build knows.
+    // Every registered agent runs scheduled jobs (ACP agent: user request 2026-12-09), and only those the build knows.
     #expect(Set(AgentIntegrationFactory.scheduled.keys) == Set(JobEngine.known) && Set(AgentIntegrationFactory.scheduledReadiness.keys) == Set(JobEngine.known))
     #expect(Set(AgentIntegrationFactory.profiles.map(\.engine)) == Set(JobEngine.known))
-    #expect(AgentIntegrationFactory.quotaProvider(.antigravity) == .antigravity && AgentIntegrationFactory.quotaProvider(.gemini) == .unreported)
+    #expect(AgentIntegrationFactory.quotaProvider(.antigravity) == .antigravity && AgentIntegrationFactory.quotaProvider(.gemini) == nil)
     #expect(AgentIntegrationFactory.quotaProvider(JobEngine(rawValue: "unknown")) == nil)
 }
 
@@ -288,7 +285,7 @@ private let thirdProfile = AgentProfile(
     let third = ThirdAgent()
     let model = model(root: root, third: third)
     #expect(model.agentIDs == [.originalCodex, .appClaude, AgentIntegrationFactory.antigravityProfile.connection,
-                               AgentIntegrationFactory.geminiProfile.connection, thirdConnection])
+                               thirdConnection])
     model.state.model = "codex-default"
 
     await model.connect(thirdConnection)
@@ -396,39 +393,41 @@ private final class Flag: @unchecked Sendable { var value = false }
     defer { try? FileManager.default.removeItem(at: root) }
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     let installed = Flag(), counting = CountingAgent()
-    var profile = AgentIntegrationFactory.geminiProfile
+    var profile = AgentIntegrationFactory.antigravityProfile
     let copy = try #require(profile.installation)
     profile.installation = AgentInstallation(isInstalled: { installed.value }, missing: copy.missing, hint: copy.hint)
-    let gemini = profile.connection
-    let agents = AgentIntegrationFactory.registrations(gemini: counting, geminiProfile: profile, summaryHome: root.appendingPathComponent("codex"),
-                                                       claudeHome: root.appendingPathComponent("claude"), geminiHome: root.appendingPathComponent("gemini"),
+    profile.legacy = true
+    let antigravity = profile.connection
+    let agents = AgentIntegrationFactory.registrations(antigravity: counting, antigravityProfile: profile,
+                                                       summaryHome: root.appendingPathComponent("codex"),
+                                                       claudeHome: root.appendingPathComponent("claude"),
                                                        antigravityHome: root.appendingPathComponent("antigravity"))
     let model = DeskModel(agents: agents, store: AppStore(file: root.appendingPathComponent("state.sqlite")),
                           capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")), summaryResources: nil,
                           summaryHome: root.appendingPathComponent("codex"), jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
     // Registered (stored chats keep routing to it) but not selectable, and nothing starts.
-    #expect(model.agentIDs.contains(gemini) && !model.selectableAgentIDs.contains(gemini) && !model.agentState(gemini).installed)
+    #expect(model.agentIDs.contains(antigravity) && !model.selectableAgentIDs.contains(antigravity) && !model.agentState(antigravity).installed)
     // A legacy agent nobody uses has no Settings section; a stored chat of it brings the section (and its install row) back.
-    #expect(profile.legacy && !model.accountAgentIDs.contains(gemini))
-    #expect(model.accountAgentIDs == model.agentIDs.filter { $0 != gemini })
-    let stored = Chat(session: AgentSessionReference(connection: gemini, nativeID: "legacy-session"), projectID: UUID(), title: "Old", model: "")
+    #expect(profile.legacy && !model.accountAgentIDs.contains(antigravity))
+    #expect(model.accountAgentIDs == model.agentIDs.filter { $0 != antigravity })
+    let stored = Chat(session: AgentSessionReference(connection: antigravity, nativeID: "legacy-session"), projectID: UUID(), title: "Old", model: "")
     model.state.chats = [stored]
-    #expect(model.accountAgentIDs.contains(gemini))
+    #expect(model.accountAgentIDs.contains(antigravity))
     model.state.chats = []
-    #expect(copy.missing() == L10n.text("Gemini CLI не установлен", "Gemini CLI not installed"))
-    #expect(copy.hint().contains("gemini-cli") && profile.accountLine(model.agentState(gemini)).contains("Gemini"))
-    model.state.defaultConnection = gemini
+    #expect(copy.missing() == L10n.text("Antigravity не установлен", "Antigravity not installed"))
+    #expect(profile.accountLine(model.agentState(antigravity)).contains("Antigravity"))
+    model.state.defaultConnection = antigravity
     #expect(model.currentAgent == .originalCodex)
-    model.selectAgent(gemini)
-    await model.connect(gemini)
-    await model.login(gemini)
-    #expect(await counting.connects == 0 && !model.agentState(gemini).connected)
+    model.selectAgent(antigravity)
+    await model.connect(antigravity)
+    await model.login(antigravity)
+    #expect(await counting.connects == 0 && !model.agentState(antigravity).connected)
     #expect(profile.scheduledJobs && AgentIntegrationFactory.scheduled[profile.engine] != nil)
     // Once the CLI appears, a check lists it and a connect starts it.
     installed.value = true
     model.refreshInstallations()
-    #expect(model.selectableAgentIDs.contains(gemini) && model.currentAgent == gemini && model.accountAgentIDs.contains(gemini))
-    await model.connect(gemini)
+    #expect(model.selectableAgentIDs.contains(antigravity) && model.currentAgent == antigravity && model.accountAgentIDs.contains(antigravity))
+    await model.connect(antigravity)
     #expect(await counting.connects == 1)
     await model.shutdown()
 }
@@ -438,7 +437,7 @@ private final class Flag: @unchecked Sendable { var value = false }
     defer { try? FileManager.default.removeItem(at: root) }
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     let model = model(root: root, third: ThirdAgent())
-    let antigravity = AgentIntegrationFactory.antigravityProfile.connection, gemini = AgentIntegrationFactory.geminiProfile.connection
+    let antigravity = AgentIntegrationFactory.antigravityProfile.connection
     model.draftEffort = "xhigh"
     // No session listed the model yet: the agent's own default, never an ID it might refuse.
     model.agentStates[antigravity]?.models = []
@@ -454,7 +453,7 @@ private final class Flag: @unchecked Sendable { var value = false }
     #expect(model.resolvedDefaultModel(antigravity) == "gemini-4-carbon")
     model.setDefaultModelSetting("", agent: antigravity)
     // An agent without a built-in default keeps the composer's level.
-    #expect(model.defaultEffortSetting(gemini) == "xhigh" && model.defaultModelSetting(gemini) == "")
+    #expect(model.defaultEffortSetting(thirdConnection) == "xhigh")
     await model.shutdown()
 }
 

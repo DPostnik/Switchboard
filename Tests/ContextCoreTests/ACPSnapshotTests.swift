@@ -100,16 +100,12 @@ private struct ACPSnapshot {
     #expect(requests == ACPProtocolSurface.answeredRequests.union(ACPProtocolSurface.refusedRequests))
 }
 
-/// The older session model API Gemini CLI 0.66.0 uses stays outside the pinned schema; if a schema release declares it
-/// again, it moves into the regular surface.
-@Test func acpLegacyModelSurfaceIsOutsideThePinnedSchema() throws {
+/// Model switching uses standard ACP config options (`session/set_config_option`), never legacy `session/set_model`.
+@Test func acpUsesConfigOptionsInsteadOfLegacySetModel() throws {
     let snapshot = try ACPSnapshot()
-    #expect(ACPProtocolSurface.legacyRequests.isDisjoint(with: snapshot.agentMethods.keys))
-    #expect(ACPProtocolSurface.legacyRequests.isDisjoint(with: ACPProtocolSurface.sentRequests))
-    for (root, paths) in ACPProtocolSurface.legacyReads {
-        let start = try #require(snapshot.root(root))
-        #expect(paths.allSatisfy { !snapshot.resolves($0, from: start) }, "\(root)")
-    }
+    #expect(!ACPProtocolSurface.sentRequests.contains("session/set_model"))
+    #expect(ACPProtocolSurface.sentRequests.contains("session/set_config_option"))
+    #expect(snapshot.agentMethods["session/set_config_option"] != nil)
 }
 
 /// Guards the walker itself, so the containment test cannot pass vacuously.

@@ -202,8 +202,8 @@ Do not reopen these without the user.
 
   Routine operator: when the external boundary (`nono`) is active (Claude, Codex and Antigravity; `enforcesAuditRoles`),
   the role runs as written (`running`), never unrestricted, with its own roots, command sandbox and deny list; unattended
-  actions outside the boundary or on the ask list are refused. When the boundary is unavailable or rolled back (and on
-  Gemini CLI), Claude and Codex fall back to audit mode (`wouldDeny`).
+  actions outside the boundary or on the ask list are refused. When the boundary is unavailable or rolled back, Claude
+  and Codex fall back to audit mode (`wouldDeny`).
 
 - Developer keeps asking for `rm -r`, `git reset --hard`, `git clean`. Developer is denied, with a
   reason and without a prompt: `sudo`, `launchctl`, `defaults write`, `diskutil`, `security`,
@@ -819,7 +819,7 @@ Known gaps. Check this list before you treat a failure as a new defect.
   `unsupportedTool`, `notOwnSubagent`. Codex: the app answers approvals with protocol decisions
   (`decline`, `cancel`) that carry no text, and an engine refusal under `approvalPolicy: never`
   has no app text. A nono OS refusal carries no text for either provider. These paths are covered
-  only by the `AgentAutonomy` rule. ACP (Gemini) refusals are unchanged.
+  only by the `AgentAutonomy` rule. ACP (Antigravity) refusals are unchanged.
 - `addCommands` under the boundary (2026-11-12, defect: psy-wiki Claude chat 9D550E53 applied a trusted
   `scripts/transcribe-audio` that reads the Keychain; nothing changed and the chat retried). The review (card and
   sheet) now plans the requesting chat's provider and role (unknown author: every provider, project default role) for
@@ -1161,21 +1161,22 @@ MCP configuration, but the revoked server no longer lists or serves review. A fa
 uncertain provider call ends the loop without replay. Scheduled turns receive no review
 grant.
 
-### ACP agents: Antigravity and Gemini CLI (2026-12-08)
+### ACP agent: Antigravity (2026-12-08; Gemini CLI retired 2026-12-19)
 
-ACP agents (`Sources/ACPAdapter`) run **outside the external boundary**: the agent's own process executes its
-tools, and Switchboard sees an action only when the agent sends `session/request_permission`. The app answers such a
-request from the profile (refusal for a read-only role, a write outside the roots, shell off, network off, an
-unattended turn) or with the user's click, always `allow_once` or `reject_once`. A request outside a running turn is
-answered `cancelled`. Restricted roles without prompts (Reader; Routine operator outside Antigravity) are refused for
-every ACP agent, because they would need automatic approval of actions the role does not cover. The refusal is part of
-the descriptor (`AgentPermissionSupport.requires`, `AgentRoleRequirement`), so the composer shows it in red and does not
-send; the adapter checks it again on every turn.
+ACP (`Sources/ACPAdapter`, Antigravity) runs under the external boundary (`nono`) for eligible restricted roles and falls
+back outside it when ineligible: the agent's own process executes its tools, and Switchboard sees an action only when the
+agent sends `session/request_permission`. The app answers such a request from the profile (refusal for a read-only role,
+a write outside the roots, shell off, network off, an unattended turn) or with the user's click, always `allow_once` or
+`reject_once`. A request outside a running turn is answered `cancelled`. Restricted roles without prompts (Reader; Routine
+operator outside the boundary) are refused, because they would need automatic approval of actions the role does not cover.
+The refusal is part of the descriptor (`AgentPermissionSupport.requires`, `AgentRoleRequirement`), so the composer shows
+it in red and does not send; the adapter checks it again on every turn.
 
-Scheduled jobs (user request 2026-12-09: scheduled jobs on Gemini/Antigravity). Both ACP agents run scheduled jobs as
-chats of their connection (`scheduledJobs`, descriptor capability `scheduledExecution`). A scheduled turn and a turn of a
-role without prompts are unattended (`ACPTurn.attended` is true only for an interactive turn of a role that asks).
-`ACPIntegration.decide` answers an unattended turn:
+Scheduled jobs (user request 2026-12-09: scheduled jobs on Antigravity; Gemini CLI removed in Wave 2B-1, 2026-12-19,
+with read-only viewing kept for any historical chats and decode-compat kept for `JobEngine.gemini`). Antigravity runs
+scheduled jobs as chats of its connection (`scheduledJobs`, descriptor capability `scheduledExecution`). A scheduled turn
+and a turn of a role without prompts are unattended (`ACPTurn.attended` is true only for an interactive turn of a role
+that asks). `ACPIntegration.decide` answers an unattended turn:
 
 1. Antigravity under the external boundary: the same boundary decision as an attended Developer chat (`allow_once`
    with `boundary` inside, `reject_once` with `denyList` and `outsideBoundary`), except that anything that would ask
@@ -1185,17 +1186,12 @@ role without prompts are unattended (`ACPTurn.attended` is true only for an inte
    boundary with the role's own roots, sandbox and deny list and its ledger rows are real decisions, not `(audit)`. An
    unattended turn that is not under the boundary (ineligible project, missing helper) and not unrestricted keeps every
    request refused with `unattended` (invariant 9). The composer accepts the role for interactive Antigravity chats
-   too, with the same unattended answers: narrower than Developer, no prompts. Codex, Claude and Gemini CLI keep audit
-   mode.
-3. Gemini CLI (no boundary): scheduled jobs are allowed, but only an unrestricted job role (`unrestrictedRole`) can act.
-   Reader and Routine operator are refused before sending (`unsupportedPermissions`); Editor and Developer jobs are
-   accepted and every request they ask about is refused `unattended`.
+   too, with the same unattended answers: narrower than Developer, no prompts. Codex and Claude keep audit mode on fallback.
 
 Unchanged: the job precondition stays editor-only, scheduled runs get no `switchboard_user_chrome`, no credential is
 copied and Antigravity keeps its isolated profile. Quota admission: Antigravity admits Gemini models from the "Gemini
-Models" group of `usage --json` and waits for others (`ScheduledLimitPolicy.antigravity`); Gemini CLI reports no limits
-and is admitted (`unreported`). ACP has no account identity: the connection's sign-in epoch is the run's account binding,
-so a reconnect or new sign-in ends a quota wait.
+Models" group of `usage --json` and waits for others (`ScheduledLimitPolicy.antigravity`). ACP has no account identity:
+the connection's sign-in epoch is the run's account binding, so a reconnect or new sign-in ends a quota wait.
 
 Operator (user decision 2026-12-08, replaces the same day's refusal): accepted for every ACP agent. The role restricts
 nothing, so the app answers each `session/request_permission` of an Operator turn with `allow_once` itself, from the
@@ -1314,7 +1310,7 @@ Antigravity (`AntigravityProfile`, updated 2026-12-08, user decision: external b
     and `ACPSessionRecord.systemPromptDigest` tracks the last delivered instruction digest. New chats receive instructions
     natively via `session/new` without extra `session/prompt` blocks; pre-existing resumed sessions (`systemPromptDigest == nil`)
     and sessions whose boundary mode changes also receive one `<switchboard-instructions>` block on the next turn's
-    `session/prompt` (mirroring Codex 0.167.0's resumed-context delivery). Servers without the capability (e.g. Gemini CLI)
+    `session/prompt` (mirroring Codex 0.167.0's resumed-context delivery). Servers without the capability
     receive no `_meta` field or extra block. No new grant, role, approval, ledger reason or retry policy changes.
 - App-owned IMAP/SMTP mail connector (`switchboard_mail`, channel 3) and ACP `.mcp.json` support (channel 1) (2026-12-14):
   - `MailRuntime/server.py` is bundled as an app-owned stdio MCP server (`switchboard_mail`) attached whenever a chat's

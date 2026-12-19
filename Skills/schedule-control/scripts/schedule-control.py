@@ -11,7 +11,7 @@ import uuid
 ROOT = Path.home() / 'Library/Application Support/Switchboard/schedule-control'
 EPOCH = 978307200  # Foundation Date's reference epoch.
 # `JobEngine.known` in the app; the app rejects any other value.
-ENGINES = ['codex', 'claude', 'antigravity', 'gemini']
+ENGINES = ['codex', 'claude', 'antigravity']
 
 
 def message(ru, en):

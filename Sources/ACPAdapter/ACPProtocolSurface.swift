@@ -50,17 +50,6 @@ enum ACPProtocolSurface {
         "available_commands_update", "config_option_update"
     ]
 
-    /// The session model API from before config options (ACP's unstable `models` field and `session/set_model`), which the
-    /// pinned schema no longer declares but Gemini CLI 0.66.0 still uses instead of a model config option (read from its
-    /// 0.66.0 bundle: `newSession`/`loadSession` return `models: {availableModels, currentModelId}`, `unstable_setSessionModel`).
-    /// Used only when a session reports no config options; ACPSnapshotTests checks that these stay outside the schema, so
-    /// a schema that adopts them again is noticed.
-    static let legacyRequests: Set<String> = ["session/set_model"]
-    static let legacyReads: [String: [String]] = [
-        "response:session/new": ["models.availableModels.*.modelId", "models.availableModels.*.name", "models.availableModels.*.description",
-                                 "models.currentModelId"],
-        "response:session/load": ["models"], "response:session/resume": ["models"]
-    ]
     /// Root -> field paths the decoders read. Roots: `response:<method>`, `request:<client method>` (params of an agent request),
     /// `notification:<method>` (params) and `update:<session update kind>`; `*` steps into an array element.
     static let reads: [String: [String]] = [

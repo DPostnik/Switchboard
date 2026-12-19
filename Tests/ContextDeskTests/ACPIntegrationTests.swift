@@ -57,15 +57,10 @@ for line in sys.stdin:
             update(session, {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'replayed answer'}})
         options = config.get('configOptions') or [{'id': 'model', 'name': 'Model', 'category': 'model', 'type': 'select', 'currentValue': 'fast',
                     'options': [{'value': 'fast', 'name': 'Fast'}, {'group': 'more', 'name': 'More', 'options': [{'value': 'deep', 'name': 'Deep'}]}]}]
-        if config.get('legacyModels'):
-            # Gemini CLI 0.66.0: the older `models` list instead of config options.
-            body = {'models': {'availableModels': [{'modelId': 'auto', 'name': 'Auto'}, {'modelId': 'pro', 'name': 'Pro', 'description': 'Deep'}],
-                               'currentModelId': 'auto'}, 'modes': {'availableModes': [], 'currentModeId': 'default'}}
-        else: body = {'configOptions': options}
+        body = {'configOptions': options}
         if method == 'session/new': body['sessionId'] = session
         reply(i, body)
         update(session, {'sessionUpdate': 'available_commands_update', 'availableCommands': [{'name': 'init', 'description': 'Analyze'}]})
-    elif method == 'session/set_model': reply(i, {})
     elif method == 'session/set_config_option':
         reply(i, {'configOptions': [{'id': 'model', 'name': 'Model', 'category': 'model', 'type': 'select', 'currentValue': params['value'],
                                      'options': [{'value': 'fast', 'name': 'Fast'}, {'value': 'deep', 'name': 'Deep'}]}]})
@@ -431,36 +426,6 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     await adapter.disconnect()
 }
 
-@Test func acpOlderSessionModelListSelectsThroughSetModelAndIsCachedForNewChats() async throws {
-    let fixture = try ACPFixture(["legacyModels": true])
-    defer { try? FileManager.default.removeItem(at: fixture.root) }
-    var (adapter, events, reader, descriptor) = try await fixture.start()
-    guard case .rejected(.unsupported(.modelDiscovery)) = await adapter.models() else { Issue.record("models before any session"); return }
-    let session = try await adapter.prepare(fixture.request(descriptor)).value()
-    let models = try await adapter.models().value()
-    #expect(models.map(\.id) == ["auto", "pro"] && models.map(\.displayName) == ["Auto", "Pro"] && models.first?.isDefault == true)
-    // A thought level the session does not offer is not sent; a model it does not offer is refused before the prompt.
-    guard case .rejected(.invalidInput) = await adapter.submit(fixture.request(descriptor, session: session, model: "ultra")) else {
-        Issue.record("unknown model sent"); return
-    }
-    var request = fixture.request(descriptor, session: session, model: "pro")
-    request = .init(conversation: request.conversation, session: session, kind: .interactive, prompt: "hello", projectPath: fixture.project.path,
-                    permissions: request.permissions, model: .init(context: descriptor.context, model: "pro", effort: "medium"), route: .direct)
-    _ = try await adapter.submit(request).value()
-    try await waitFor { await events.completions().count == 1 }
-    let setModel = try #require(fixture.received().first { $0["method"].string == "session/set_model" })
-    #expect(setModel["params"]["modelId"].string == "pro" && setModel["params"]["sessionId"].string == session.nativeID)
-    #expect(!fixture.methods().contains("session/set_config_option"))
-    #expect(fixture.methods().firstIndex(of: "session/set_model")! < fixture.methods().firstIndex(of: "session/prompt")!)
-    #expect(await events.options().last?.first?.current == "pro")
-    await adapter.disconnect(); reader.cancel()
-
-    // A new process lists the models the last session reported before any session exists.
-    (adapter, events, reader, descriptor) = try await fixture.start()
-    #expect(try await adapter.models().value().map(\.id) == ["auto", "pro"])
-    await adapter.disconnect(); reader.cancel()
-}
-
 @Test func acpPermissionPromptsAreAnsweredOnceAndNeverAlways() async throws {
     let fixture = try ACPFixture()
     defer { try? FileManager.default.removeItem(at: fixture.root) }
@@ -732,24 +697,6 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     #expect(try buffer.append(Data("{}\n{\"a\"".utf8)) == [Data("{}".utf8)])
     #expect(try buffer.append(Data(":1}\n".utf8)) == [Data("{\"a\":1}".utf8)])
     #expect(throws: ACPLineBuffer.Failure.self) { try buffer.append(Data("123456789".utf8)) }
-}
-
-@Test func geminiProfileIsolatesItsHomeAndStripsInheritedCredentials() throws {
-    let home = URL(fileURLWithPath: "/tmp/switchboard-gemini-test")
-    let executable = URL(fileURLWithPath: "/nonexistent/bin/gemini")
-    let environment = GeminiProfile.environment(home: home, executable: executable, inherited: [
-        "GEMINI_API_KEY": "k", "GOOGLE_API_KEY": "k", "GOOGLE_APPLICATION_CREDENTIALS": "/x", "GOOGLE_GENAI_USE_VERTEXAI": "true",
-        "GOOGLE_CLOUD_PROJECT": "p", "GEMINI_CLI_HOME": "/Users/me", "GCLOUD_PROJECT": "p", "PATH": "/usr/bin:relative", "LANG": "en_US.UTF-8"])
-    #expect(environment["GEMINI_CLI_HOME"] == home.path)
-    #expect(environment["GEMINI_FORCE_FILE_STORAGE"] == "true" && environment["GEMINI_CLI_NO_RELAUNCH"] == "true")
-    #expect(environment.keys.filter { $0.hasPrefix("GOOGLE_") || $0 == "GEMINI_API_KEY" || $0 == "GCLOUD_PROJECT" }.isEmpty)
-    #expect(environment["LANG"] == "en_US.UTF-8")
-    let path = environment["PATH"]?.split(separator: ":").map(String.init) ?? []
-    #expect(path.first == "/nonexistent/bin" && path.contains("/opt/homebrew/bin") && path.contains("/usr/bin") && !path.contains("relative"))
-    #expect(GeminiProfile.home.lastPathComponent == "gemini")
-    let candidates = GeminiProfile.candidates(home: home, environment: ["PATH": "/custom/bin:rel"])
-    #expect(candidates == [home.path + "/cli/node_modules/.bin/gemini", "/opt/homebrew/bin/gemini", "/usr/local/bin/gemini", "/custom/bin/gemini"])
-    #expect(GeminiProfile.profile.arguments == ["--acp"] && GeminiProfile.profile.verifiedVersions == ["0.66.0"])
 }
 
 @Test func antigravityProfileUsesDedicatedHomeFileTokensExternalBoundaryAndDeveloperOrOperatorRoles() throws {
@@ -1102,71 +1049,16 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     await adapter.disconnect()
 }
 
-@Test func geminiHomeDefaultsAreWrittenOnceAndOwnerOnly() throws {
-    let home = FileManager.default.temporaryDirectory.appendingPathComponent("gemini-" + UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: home) }
-    try GeminiProfile.prepare(home: home)
-    let settings = home.appendingPathComponent(".gemini/settings.json")
-    let value = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: settings))
-    #expect(value["privacy"]["usageStatisticsEnabled"] == .bool(false) && value["general"]["enableAutoUpdate"] == .bool(false))
-    #expect((try FileManager.default.attributesOfItem(atPath: settings.path)[.posixPermissions] as? NSNumber)?.intValue == 0o600)
-    try Data("{}".utf8).write(to: settings)
-    try GeminiProfile.prepare(home: home)
-    #expect(try Data(contentsOf: settings) == Data("{}".utf8))
-}
+// Stage D wiring: ACP registration in the app, driven by the fake ACP agent under Antigravity's connection.
 
-/// Opt-in, no inference and no sign-in: installs the verified Gemini CLI into a fresh folder (`--ignore-scripts`), or uses
-/// `SWITCHBOARD_GEMINI_EXECUTABLE` (scripts/compat-check.py passes the installed CLI), runs `gemini --acp` with a fresh
-/// isolated home, checks `initialize` and that `session/new` without credentials fails as auth-required. Never touches
-/// `~/.gemini`. `SWITCHBOARD_GEMINI_COMPATIBILITY_LIVE=1`, optional `SWITCHBOARD_GEMINI_VERSION` for the npm install.
-@Test(.enabled(if: ProcessInfo.processInfo.environment["SWITCHBOARD_GEMINI_COMPATIBILITY_LIVE"] == "1"), .timeLimit(.minutes(10)))
-func geminiLiveHandshakeWithoutSignIn() async throws {
-    let environment = ProcessInfo.processInfo.environment
-    let given = environment["SWITCHBOARD_GEMINI_EXECUTABLE"].map { URL(fileURLWithPath: $0) }
-    let version = environment["SWITCHBOARD_GEMINI_VERSION"] ?? GeminiProfile.verifiedVersions[0]
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent("gemini-live-" + UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: root) }
-    let home = root.appendingPathComponent("home"), project = root.appendingPathComponent("project")
-    try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
-    if given == nil {
-        let npm = try #require(["/opt/homebrew/bin/npm", "/usr/local/bin/npm"].first { FileManager.default.isExecutableFile(atPath: $0) })
-        let install = Process()
-        install.executableURL = URL(fileURLWithPath: npm)
-        install.arguments = ["install", "--ignore-scripts", "--no-audit", "--no-fund", "--silent", "--prefix", home.appendingPathComponent("cli").path,
-                             "@google/gemini-cli@\(version)"]
-        install.environment = ProcessInfo.processInfo.environment.merging(["PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"]) { _, new in new }
-        install.standardOutput = FileHandle.nullDevice; install.standardError = FileHandle.nullDevice
-        try install.run(); install.waitUntilExit()
-        try #require(install.terminationStatus == 0)
-    }
-    let drift = CompatibilityDrift(logging: false)
-    let adapter = ACPIntegration(profile: GeminiProfile.profile, drift: drift, clientVersion: "live-test")
-    let descriptor = try await adapter.connect(.init(executable: given, home: home)).value()
-    if given == nil { #expect(descriptor.engine?.version == version) }
-    #expect(descriptor.capabilities.contains(.authenticationManagement))
-    #expect(try await adapter.account().value().authenticated == false)
-    guard case .failed(let failure) = await adapter.prepare(.init(
-        conversation: ConversationID(), kind: .interactive, prompt: "", projectPath: project.path,
-        permissions: .workspaceWrite(root: project.path, network: false, approval: .ask),
-        model: .init(context: descriptor.context, model: ""), route: .direct)) else {
-        Issue.record("session/new succeeded without credentials"); await adapter.disconnect(); return
-    }
-    #expect(failure.delivery == .confirmed)
-    await adapter.disconnect()
-    #expect(FileManager.default.fileExists(atPath: home.appendingPathComponent(".gemini/settings.json").path))
-    #expect(drift.snapshot().isEmpty, "\(drift.snapshot().map(\.key.name))")
-    print("gemini-live: version \(descriptor.engine?.version ?? "?") initialize ok, session/new auth-required, drift \(drift.snapshot().count)")
-}
-
-// Stage D wiring: the Gemini registration in the app, driven by the fake ACP agent under Gemini's connection.
-
-@MainActor private func geminiModel(_ fixture: ACPFixture, store: AppStore) -> DeskModel {
-    var profile = AgentIntegrationFactory.geminiProfile
+@MainActor private func acpDeskModel(_ fixture: ACPFixture, store: AppStore) -> DeskModel {
+    var profile = AgentIntegrationFactory.antigravityProfile
     profile.installation = AgentInstallation(isInstalled: { true }, missing: { "" }, hint: { "" })
     let agents = AgentIntegrationFactory.registrations(
-        gemini: ACPIntegration(profile: fixture.profile, drift: fixture.drift, clientVersion: "test"), geminiProfile: profile,
-        summaryHome: fixture.root.appendingPathComponent("codex"), claudeHome: fixture.root.appendingPathComponent("claude"), geminiHome: fixture.home,
-        antigravityHome: fixture.root.appendingPathComponent("antigravity"))
+        antigravity: ACPIntegration(profile: fixture.profile, drift: fixture.drift, clientVersion: "test"),
+        antigravityProfile: profile,
+        summaryHome: fixture.root.appendingPathComponent("codex"), claudeHome: fixture.root.appendingPathComponent("claude"),
+        antigravityHome: fixture.home)
     return DeskModel(agents: agents, store: store, capabilityLedger: CapabilityLedger(file: fixture.root.appendingPathComponent("ledger.sqlite")), summaryResources: nil,
                      summaryHome: fixture.root.appendingPathComponent("codex"), jobStore: JobStore(file: fixture.root.appendingPathComponent("jobs.json")))
 }
@@ -1176,55 +1068,55 @@ func geminiLiveHandshakeWithoutSignIn() async throws {
     try #require(condition())
 }
 
-@Test @MainActor func geminiChatSignsInRoutesStructuredItemsAndReopensFromItsRecord() async throws {
-    let gemini = AgentIntegrationFactory.geminiProfile.connection
-    let fixture = try ACPFixture(connection: gemini)
+@Test @MainActor func acpChatSignsInRoutesStructuredItemsAndReopensFromItsRecord() async throws {
+    let antigravity = AgentIntegrationFactory.antigravityProfile.connection
+    let fixture = try ACPFixture(connection: antigravity)
     defer { try? FileManager.default.removeItem(at: fixture.root) }
     let store = AppStore(file: fixture.root.appendingPathComponent("store.sqlite"))
-    let model = geminiModel(fixture, store: store)
-    #expect(model.selectableAgentIDs.contains(gemini) && model.traits(gemini).isSuperset(of: [.sharedEngine, .sessionModels]))
+    let model = acpDeskModel(fixture, store: store)
+    #expect(model.selectableAgentIDs.contains(antigravity) && model.traits(antigravity).isSuperset(of: [.sharedEngine, .sessionModels]))
     await model.startEventLoops()
-    await model.connect(gemini)
-    #expect(model.agentState(gemini).connected && !model.agentState(gemini).authenticated)
-    #expect(model.agentState(gemini).descriptor?.engine?.version == "1.0.0")
+    await model.connect(antigravity)
+    #expect(model.agentState(antigravity).connected && !model.agentState(antigravity).authenticated)
+    #expect(model.agentState(antigravity).descriptor?.engine?.version == "1.0.0")
     // Sign-in is the agent's own authenticate; the fake offers no logout, so sign-out is hidden.
-    await model.login(gemini)
-    #expect(model.agentState(gemini).authenticated && !model.agentState(gemini).canSignOut && !model.agentState(gemini).signingIn)
+    await model.login(antigravity)
+    #expect(model.agentState(antigravity).authenticated && !model.agentState(antigravity).canSignOut && !model.agentState(antigravity).signingIn)
     #expect(fixture.received().contains { $0["method"].string == "authenticate" && $0["params"]["methodId"].string == "login" })
 
     let project = Project(path: fixture.project.path)
     model.state.projects = [project]; model.projectID = project.id; model.state.model = "codex-default"
-    model.selectAgent(gemini)
-    #expect(model.currentAgent == gemini)
-    // A new Gemini chat's pick is that chat's only: no default changes, Codex's setting is untouched.
+    model.selectAgent(antigravity)
+    #expect(model.currentAgent == antigravity)
+    // A new ACP chat's pick is that chat's only: no default changes, Codex's setting is untouched.
     model.selectModel("deep")
-    #expect(model.state.agentModels?[gemini.agent.rawValue] == nil && model.state.model == "codex-default" && model.currentModel == "deep")
+    #expect(model.state.agentModels?[antigravity.agent.rawValue] == nil && model.state.model == "codex-default" && model.currentModel == "deep")
     #expect(model.currentEffort == "")
     model.draft = "stream"
     #expect(model.canSend)
     await model.send()
     try await settle { model.state.chats.count == 1 && !model.isBusy(threadID: model.state.chats[0].id) && model.items.contains { $0.kind == "assistant" } }
     let chat = model.state.chats[0]
-    #expect(chat.nativeSession?.connection == gemini && chat.model == "deep" && chat.effort == "")
+    #expect(chat.nativeSession?.connection == antigravity && chat.model == "deep" && chat.effort == "")
     #expect(fixture.received().first { $0["method"].string == "session/set_config_option" }?["params"]["value"].string == "deep")
     // Structured calls and the turn's plan reach the transcript; commands and models come from the session.
     #expect(model.items.contains { $0.toolCall?.id == "t1" && $0.toolCall?.kind == .read && $0.toolCall?.status == .completed })
     #expect(model.items.contains { $0.kind == AgentPlan.itemKind && $0.plan?.entries.map(\.content) == ["Look", "Answer"] })
     try await settle { model.sessionCommands[chat.id]?.map(\.name) == ["memory"] }
     #expect(model.sessionConfigOptions[chat.id]?.first?.category == .model)
-    try await settle { model.agentState(gemini).models.map(\.id) == ["fast", "deep"] }
+    try await settle { model.agentState(antigravity).models.map(\.id) == ["fast", "deep"] }
     #expect(model.error == nil)
     await model.flushPersist()
     await model.shutdown()
 
     // A new app process: the stored chat reopens from the adapter's record and continues through session/load.
-    let reopened = geminiModel(fixture, store: store)
+    let reopened = acpDeskModel(fixture, store: store)
     reopened.state = try await store.load()
     await reopened.startEventLoops()
-    await reopened.connect(gemini)
-    #expect(reopened.agentState(gemini).authenticated)
+    await reopened.connect(antigravity)
+    #expect(reopened.agentState(antigravity).authenticated)
     // The models of the last session are remembered for new chats before any session exists.
-    #expect(reopened.agentState(gemini).models.map(\.id) == ["fast", "deep"])
+    #expect(reopened.agentState(antigravity).models.map(\.id) == ["fast", "deep"])
     let stored = try #require(reopened.state.chats.first)
     reopened.projectID = project.id
     await reopened.openChat(stored)
@@ -1240,19 +1132,19 @@ func geminiLiveHandshakeWithoutSignIn() async throws {
 }
 
 @Test @MainActor func acpDeskModelStopsAndInterruptsQueuedMessage() async throws {
-    let fixture = try ACPFixture(connection: GeminiProfile.connection)
+    let fixture = try ACPFixture(connection: AntigravityProfile.connection)
     defer { try? FileManager.default.removeItem(at: fixture.root) }
     try ACPAccountState(authenticated: true).save(home: fixture.home)
     let store = AppStore(file: fixture.root.appendingPathComponent("metadata.sqlite"))
     let project = Project(path: fixture.project.path)
-    var saved = SavedState(); saved.projects = [project]; saved.defaultConnection = GeminiProfile.connection
+    var saved = SavedState(); saved.projects = [project]; saved.defaultConnection = AntigravityProfile.connection
     try await store.save(saved)
 
-    let model = geminiModel(fixture, store: store)
+    let model = acpDeskModel(fixture, store: store)
     model.state = try await store.load()
     model.projectID = project.id
     await model.startEventLoops()
-    await model.connect(GeminiProfile.connection)
+    await model.connect(AntigravityProfile.connection)
 
     // 1. Stop button (`interruptThread`) cancels a running ACP turn through `AgentClient.interrupt`.
     model.draft = "hang"
@@ -1279,6 +1171,56 @@ func geminiLiveHandshakeWithoutSignIn() async throws {
     let prompts = fixture.received().filter { $0["method"].string == "session/prompt" }
         .compactMap { $0["params"]["prompt"].array.first?["text"].string }
     #expect(prompts.last?.contains("urgent follow-up") == true)
+    await model.shutdown()
+}
+
+@Test @MainActor func retiredGeminiChatOpensReadOnlyAndLegacyJobEngineDecodes() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("retired-gemini-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = AppStore(file: root.appendingPathComponent("metadata.sqlite"))
+    let geminiConnection = AgentConnectionID(agent: AgentID(rawValue: "gemini-cli"),
+                                             id: UUID(uuidString: "F0362513-6DDA-4E2A-9F74-807F29BCE003")!)
+    let project = Project(path: root.path)
+    let session = AgentSessionReference(connection: geminiConnection, nativeID: "legacy-gemini-1")
+    let chat = Chat(session: session, projectID: project.id, title: "Old Gemini", model: "gemini-2.5-pro")
+    let snapshot = AgentTranscriptSnapshot(
+        conversation: ConversationID(chat.id),
+        source: session,
+        revision: "r1",
+        capturedAt: Date(timeIntervalSince1970: 100),
+        completeness: .complete,
+        items: [
+            .init(id: "u1", kind: .user, text: "Hello Gemini"),
+            .init(id: "a1", kind: .assistant, text: "Historical reply")
+        ]
+    )
+    var saved = SavedState()
+    saved.projects = [project]
+    saved.chats = [chat]
+    saved.defaultConnection = geminiConnection
+    try await store.save(saved)
+    try await store.saveTranscript(snapshot)
+
+    let model = DeskModel(store: store, summaryResources: nil, jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
+    model.state = try await store.load()
+    model.projectID = project.id
+    // Default connection referencing the retired Gemini CLI falls back safely to a registered installed agent.
+    #expect(model.isRegistered(model.currentAgent) && model.currentAgent != geminiConnection)
+    // Historical Gemini chat opens read-only from its saved transcript and reports the unavailable connection.
+    await model.openChat(chat)
+    #expect(model.items.map(\.text) == ["Hello Gemini", "Historical reply"])
+    #expect(model.items.last?.agentName == "Gemini")
+    #expect(!model.chatIsAvailable(chat.id) && !model.canSend && model.error == ConversationIdentity.unavailable.message)
+    // Legacy JobEngine.gemini still decodes cleanly from persisted scheduled-jobs.json, while excluded from JobEngine.known.
+    #expect(!JobEngine.known.contains(.gemini))
+    let decodedEngine = try JSONDecoder().decode(JobEngine.self, from: Data(#""gemini""#.utf8))
+    #expect(decodedEngine == .gemini && decodedEngine.agentID == AgentID(rawValue: "gemini-cli"))
+    var sampleJob = ManagedJob(); sampleJob.name = "Old"; sampleJob.prompt = "Hi"
+    let rawJob = try String(decoding: JSONEncoder().encode(sampleJob), as: UTF8.self)
+        .replacingOccurrences(of: #""engine":"codex""#, with: #""engine":"gemini""#)
+    let legacyJob = try JSONDecoder().decode(ManagedJob.self, from: Data(rawJob.utf8))
+    #expect(legacyJob.engine == .gemini)
     await model.shutdown()
 }
 

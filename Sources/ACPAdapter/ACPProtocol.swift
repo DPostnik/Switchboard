@@ -193,14 +193,9 @@ struct ACPConfigOption: Codable, Equatable, Sendable {
     var currentValue: JSONValue
     /// Select choices, flattened from groups.
     var options: [Choice]
-    /// Set by this client for the model list of the pre-config-option session API (`models` in the session response,
-    /// changed through `session/set_model`), which Gemini CLI 0.66.0 still uses instead of a model config option.
-    /// Never read from the wire: only the app's own session records carry it.
-    var setModel: Bool?
-    enum CodingKeys: String, CodingKey { case id, name, category, type, currentValue, options, setModel = "switchboardSetModel" }
-    init(id: String, name: String, category: String?, type: String, currentValue: JSONValue, options: [Choice], setModel: Bool? = nil) {
+    enum CodingKeys: String, CodingKey { case id, name, category, type, currentValue, options }
+    init(id: String, name: String, category: String?, type: String, currentValue: JSONValue, options: [Choice]) {
         self.id = id; self.name = name; self.category = category; self.type = type; self.currentValue = currentValue; self.options = options
-        self.setModel = setModel
     }
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -213,25 +208,14 @@ struct ACPConfigOption: Codable, Equatable, Sendable {
             if entry["group"] != .null { return entry["options"].array.compactMap { try? ACPCodec.decode(Choice.self, from: $0) } }
             return (try? ACPCodec.decode(Choice.self, from: entry)).map { [$0] } ?? []
         }
-        setModel = c.lenient(Bool.self, .setModel)
     }
     static func list(_ value: JSONValue) -> [Self]? {
         guard case .array(let entries) = value else { return nil }
         return entries.compactMap { try? ACPCodec.decode(Self.self, from: $0) }
     }
-    /// A session's settings from a `session/new`, `session/load` or `session/resume` response: its config options, or,
-    /// from an agent that reports only the older `models` list, that list as one model select option.
+    /// A session's config options from a `session/new`, `session/load` or `session/resume` response.
     static func session(_ response: JSONValue) -> [Self]? {
-        if let options = list(response["configOptions"]) { return options }
-        let models = response["models"]
-        guard case .array(let available) = models["availableModels"] else { return nil }
-        let choices = available.compactMap { entry -> Choice? in
-            guard let id = entry["modelId"].string else { return nil }
-            return Choice(value: id, name: entry["name"].string ?? id, description: entry["description"].string)
-        }
-        guard !choices.isEmpty else { return nil }
-        return [Self(id: "model", name: L10n.text("Модель", "Model"), category: "model", type: "select",
-                     currentValue: models["currentModelId"].string.map { JSONValue.string($0) } ?? .null, options: choices, setModel: true)]
+        list(response["configOptions"])
     }
 
     /// The contract's form: categories and select choices as named values, a boolean's value as "true" or "false".

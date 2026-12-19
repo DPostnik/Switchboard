@@ -30,12 +30,12 @@ extension DeskModel {
     func canStopBackgroundTasks(_ id: String) -> Bool {
         agentState(connectionOfChat(id)).descriptor?.capabilities.contains(.taskCancellation) == true
     }
-    /// The selected chat's connection, else the agent chosen for new chats (while its CLI is present), else the first
-    /// registered one.
+    /// The selected chat's connection, else the agent chosen for new chats (while registered and installed), else the first
+    /// registered installed one.
     var currentAgent: AgentConnectionID {
         if let connection = selectedChat?.nativeSession?.connection { return connection }
-        if let chosen = state.defaultConnection, !isRegistered(chosen) || agentState(chosen).installed { return chosen }
-        return agentIDs.first ?? .unregistered
+        if let chosen = state.defaultConnection, isRegistered(chosen) && agentState(chosen).installed { return chosen }
+        return agentIDs.first(where: { agentState($0).installed }) ?? agentIDs.first ?? .unregistered
     }
     var currentAgentName: String { agentName(currentAgent) }
     var currentAgentConnected: Bool { agentState(currentAgent).connected }

@@ -1044,7 +1044,7 @@ private struct TranscriptOrLoading: View {
     let cases: [(AgentConnectionID, String)] = [
         (.appClaude, "Claude"),
         (AgentIntegrationFactory.antigravityProfile.connection, "Antigravity"),
-        (AgentIntegrationFactory.geminiProfile.connection, "Gemini"),
+        (AgentConnectionID(agent: AgentID(rawValue: "gemini-cli"), id: UUID()), "Gemini"),
         (AgentConnectionID(agent: AgentID(rawValue: "other"), id: UUID()), "other"),
     ]
     for (connection, expected) in cases {

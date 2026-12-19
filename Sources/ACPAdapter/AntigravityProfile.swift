@@ -3,7 +3,7 @@ import AgentContract
 import ContextCore
 
 /// Google Antigravity CLI over ACP: `antigravity acp` (the `agy acp` of Google's docs), which serves a Google AI Pro or
-/// Ultra subscription. Gemini CLI no longer gets the newest models (geminicli.com, 2026-12-08).
+/// Ultra subscription.
 ///
 /// Checked on the 1.5.26 binary without sign-in (2026-12-08): `--version` prints `1.5.26`; `initialize` answers
 /// protocolVersion 1, `agentInfo.version` 1.5.26, the agent-type auth methods `oauth-personal`, `oauth-business`,
@@ -125,9 +125,14 @@ public enum AntigravityProfile {
         return AccountLimits(buckets: buckets, ordinaryUsageAllowed: nil, fetchedAt: now)
     }
 
+    /// The app's install folder beside the home (`<root>/agents`, `Locations.agentsHome` for the app's home).
+    public static func catalogDirectory(home: URL) -> URL {
+        home.deletingLastPathComponent().appendingPathComponent("agents", isDirectory: true)
+    }
+
     /// The app's own install only: a failed or missing install never falls back to another `agy` on this Mac.
     static func candidates(home: URL) -> [String] {
-        [AgentCatalogInstaller.installedCommand(id: catalogID, directory: GeminiProfile.catalogDirectory(home: home))?.path].compactMap { $0 }
+        [AgentCatalogInstaller.installedCommand(id: catalogID, directory: catalogDirectory(home: home))?.path].compactMap { $0 }
     }
 
     /// Session brain directory under the isolated Switchboard home for a valid UUID session ID.

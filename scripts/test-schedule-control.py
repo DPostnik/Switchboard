@@ -128,9 +128,13 @@ class ScheduleClientTests(unittest.TestCase):
             created = send.call_args.args[0]['createRequest']
             self.assertTrue(created['enabled'])
             self.assertEqual(created['engine'], 'claude')
-            with patch('sys.argv', args + ['--engine', 'gemini']), patch.object(client, 'send', return_value={'jobs': []}) as send, contextlib.redirect_stdout(io.StringIO()):
+            with patch('sys.argv', args + ['--engine', 'antigravity']), patch.object(client, 'send', return_value={'jobs': []}) as send, contextlib.redirect_stdout(io.StringIO()):
                 client.main()
-            self.assertEqual(send.call_args.args[0]['createRequest']['engine'], 'gemini')
+            self.assertEqual(send.call_args.args[0]['createRequest']['engine'], 'antigravity')
+            with patch('sys.argv', args + ['--engine', 'gemini']), patch.object(client, 'send') as send, contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    client.main()
+            send.assert_not_called()
             prompt.write_text('  \n')
             with patch('sys.argv', args), patch.object(client, 'send') as send, contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit):

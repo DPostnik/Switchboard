@@ -311,7 +311,7 @@ enum AppSettingsCatalog {
             .init(
                 id: "accounts.signin",
                 target: .init(tab: .accounts, anchor: "accounts.signin"),
-                title: L10n.text("Аккаунты агентов (Codex, Claude, Gemini)", "Agent accounts (Codex, Claude, Gemini)"),
+                title: L10n.text("Аккаунты агентов (Codex, Claude, Antigravity)", "Agent accounts (Codex, Claude, Antigravity)"),
                 subtitle: L10n.text("Вход, переподключение, версия CLI и обновления", "Sign-in, reconnect, CLI version, and updates"),
                 location: accounts,
                 icon: "person.crop.circle",
@@ -375,7 +375,7 @@ enum AppSettingsCatalog {
                 id: "advanced.mail",
                 target: .init(tab: .advanced, advancedPanel: .mail, anchor: "advanced.mail"),
                 title: L10n.text("Почта (IMAP/SMTP)", "Mail (IMAP/SMTP)"),
-                subtitle: L10n.text("Почтовый коннектор для Gemini, Codex и Claude (пароль в Связке ключей)", "App-owned mail connector for Gemini, Codex and Claude (Keychain password)"),
+                subtitle: L10n.text("Почтовый коннектор для Antigravity, Codex и Claude (пароль в Связке ключей)", "App-owned mail connector for Antigravity, Codex and Claude (Keychain password)"),
                 location: "\(advanced) → \(AdvancedSettings.Panel.mail.title)",
                 icon: "envelope",
                 keywords: ["почта", "mail", "email", "gmail", "imap", "smtp", "коннектор", "connector", "письма", "app password", "пароль приложения"]
@@ -677,7 +677,7 @@ enum ProjectSettingsCatalog {
                 id: "app.accounts",
                 target: nil,
                 title: L10n.text("Аккаунты агентов и Мой Chrome", "Agent accounts & My Chrome"),
-                subtitle: L10n.text("Вход в Codex/Claude/Gemini и подключение обычного Chrome", "Codex/Claude/Gemini sign-in and regular Chrome pairing"),
+                subtitle: L10n.text("Вход в Codex/Claude/Antigravity и подключение обычного Chrome", "Codex/Claude/Antigravity sign-in and regular Chrome pairing"),
                 location: L10n.text("Настройки приложения → Аккаунты / Браузер", "App Settings → Accounts / Browser"),
                 icon: "person.crop.circle",
                 keywords: ["аккаунт", "account", "вход", "login", "советник", "advisor", "мой chrome", "my chrome", "расширение", "extension"],

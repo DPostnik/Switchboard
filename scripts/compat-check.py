@@ -45,13 +45,6 @@ def claude_candidates():
     return [str(HOME / '.local/bin/claude'), '/opt/homebrew/bin/claude', '/usr/local/bin/claude'] + path
 
 
-def gemini_candidates():
-    # Same order as GeminiProfile.candidates: the app-owned install, Homebrew, then PATH.
-    path = [f'{p}/gemini' for p in os.environ.get('PATH', '').split(':') if p.startswith('/')]
-    return [str(HOME / 'Library/Application Support/Switchboard/gemini/cli/node_modules/.bin/gemini'),
-            '/opt/homebrew/bin/gemini', '/usr/local/bin/gemini'] + path
-
-
 def antigravity_candidates():
     # AntigravityProfile.candidates: only the app's own install (one version folder at a time).
     return sorted(str(p) for p in (HOME / 'Library/Application Support/Switchboard/agents/antigravity-cli').glob('*/antigravity'))
@@ -64,10 +57,6 @@ AGENTS = {
               'live': ('SWITCHBOARD_CODEX_COMPATIBILITY_LIVE', 'CodexCompatibilityTests')},
     'claude': {'candidates': claude_candidates, 'version': re.compile(r'^(\S+) \(Claude Code\)$'), 'npm': '@anthropic-ai/claude-code',
                'live': ('SWITCHBOARD_CLAUDE_COMPATIBILITY_LIVE', 'ClaudeCompatibilityTests')},
-    # The live test runs the installed CLI (SWITCHBOARD_GEMINI_EXECUTABLE) with a fresh isolated home: initialize and an
-    # auth-required session/new, no sign-in and no prompt.
-    'gemini': {'candidates': gemini_candidates, 'version': re.compile(r'^(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)$'), 'npm': '@google/gemini-cli',
-               'live': ('SWITCHBOARD_GEMINI_COMPATIBILITY_LIVE', 'ACPIntegrationTests')},
     # The app installs one pinned build and turns self-update off, so this entry mostly reports a newer release. The
     # manifest is the one Google's install script reads (antigravity.google/cli/install.sh).
     'antigravity': {'candidates': antigravity_candidates, 'version': re.compile(r'^(\d+\.\d+\.\d+)$'),
@@ -85,7 +74,7 @@ def verified_versions(root):
     def acp(name):
         listed = re.search(r'static let verifiedVersions = \[([^\]]*)\]', (root / f'Sources/ACPAdapter/{name}Profile.swift').read_text())[1]
         return sorted(set(re.findall(r'"([^"]+)"', listed)))
-    return {'codex': sorted(set(versions)), 'claude': [claude], 'gemini': acp('Gemini'), 'antigravity': acp('Antigravity')}
+    return {'codex': sorted(set(versions)), 'claude': [claude], 'antigravity': acp('Antigravity')}
 
 
 def branch(version):
@@ -115,7 +104,7 @@ def installed(agent, timeout=20):
     with tempfile.TemporaryDirectory(prefix='compat-') as temp:
         # A throwaway profile: `--version` must not touch the user's or the app's CLI state.
         env = {k: v for k, v in os.environ.items() if k in ('PATH', 'HOME', 'USER', 'LANG', 'TMPDIR')}
-        env.update(CODEX_HOME=temp, CLAUDE_CONFIG_DIR=temp, DISABLE_AUTOUPDATER='1', GEMINI_CLI_HOME=temp, GEMINI_CLI_NO_RELAUNCH='true',
+        env.update(CODEX_HOME=temp, CLAUDE_CONFIG_DIR=temp, DISABLE_AUTOUPDATER='1',
                    AGY_CLI_DISABLE_AUTO_UPDATE='true')
         try:
             out = subprocess.run([binary, '--version'], capture_output=True, text=True, timeout=timeout, env=env, cwd=temp).stdout.strip()
@@ -155,7 +144,7 @@ def run_live(agent, worktree, timeout=900):
         return None
     variable, test = AGENTS[agent]['live']
     env = dict(os.environ, **{variable: '1'})
-    if agent in ('gemini', 'codex') and executable(agent):
+    if agent == 'codex' and executable(agent):
         env[f'SWITCHBOARD_{agent.upper()}_EXECUTABLE'] = executable(agent)
     try:
         code = subprocess.run(['zsh', 'scripts/test.sh', '--filter', test], cwd=worktree, env=env, timeout=timeout).returncode

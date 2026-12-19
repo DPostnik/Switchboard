@@ -437,15 +437,9 @@ actor ACPGenerationRunner {
                 throw ACPGenerationRejection(reason: .invalidInput)
             }
             if modelOption.currentValue.string != target {
-                if modelOption.setModel == true {
-                    _ = try await worker.request("session/set_model",
-                        params: .object(["sessionId": .string(sessionID), "modelId": .string(target)]),
-                        timeout: profile.sessionTimeout)
-                } else {
-                    _ = try await worker.request("session/set_config_option",
-                        params: .object(["sessionId": .string(sessionID), "configId": .string(modelOption.id), "value": .string(target)]),
-                        timeout: profile.sessionTimeout)
-                }
+                _ = try await worker.request("session/set_config_option",
+                    params: .object(["sessionId": .string(sessionID), "configId": .string(modelOption.id), "value": .string(target)]),
+                    timeout: profile.sessionTimeout)
             }
         }
         if let effortOption = options.first(where: { $0.category == "thought_level" && $0.type == "select" }),

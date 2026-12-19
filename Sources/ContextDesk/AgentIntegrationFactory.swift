@@ -278,7 +278,7 @@ enum AgentIntegrationFactory {
     }
 
     static func quotaProvider(_ engine: JobEngine) -> ScheduledLimitPolicy.Provider? {
-        switch engine { case .codex: .codex; case .claude: .claude; case .antigravity: .antigravity; case .gemini: .unreported; default: nil }
+        switch engine { case .codex: .codex; case .claude: .claude; case .antigravity: .antigravity; default: nil }
     }
 
     static func progressSummaryModels(for connection: AgentConnectionID) -> [String] {
@@ -356,7 +356,6 @@ enum AgentIntegrationFactory {
             return input
         }
     }
-    static func gemini() -> any AgentIntegration { ACPIntegration(profile: GeminiProfile.profile) }
     /// Eligible Antigravity chats run under the same external boundary (`nono`) as Codex and Claude (PERMISSIONS.md, channel 1).
     /// `defaults write local.daniil.switchboard AntigravityExternalBoundaryOff -bool YES` keeps Antigravity on the primary process with prompts.
     static let antigravityBoundaryOffKey = "AntigravityExternalBoundaryOff"
@@ -368,7 +367,7 @@ enum AgentIntegrationFactory {
     }
 
     /// The presentation table: every agent this build supports, in the order the app lists them.
-    static let profiles: [AgentProfile] = [codexProfile, claudeProfile, antigravityProfile, geminiProfile]
+    static let profiles: [AgentProfile] = [codexProfile, claudeProfile, antigravityProfile]
 
     static let codexProfile = AgentProfile(
         connection: .originalCodex, engine: .codex, name: "Codex", productName: "Codex",
@@ -424,55 +423,6 @@ enum AgentIntegrationFactory {
             L10n.text("Сначала войди по подписке Claude в настройках.", "First sign in with your Claude subscription in settings.")
         }), modelCatalog: { claudeCatalog }, brandMark: .anthropic,
         subagentsByDefault: { AgentModelContext.delegatesByDefault(model: $0, provider: .claude) })
-
-    /// Gemini CLI over ACP (stage D): one `gemini --acp` process serves every Gemini chat; models come from the session's
-    /// model option; sign-in is the agent's own `authenticate` (Google account in the browser). Listed only when the CLI is
-    /// found: the catalog install (`<root>/agents/gemini`, Settings → Accounts → Install Gemini CLI), the earlier
-    /// app-owned folder (`<GeminiProfile.home>/cli`), then Homebrew, then PATH.
-    static let geminiProfile = AgentProfile(
-        connection: GeminiProfile.connection, engine: .gemini, name: "Gemini", productName: "Gemini CLI",
-        traits: [.sharedEngine, .sessionModels, .adapterHistory],
-        accountLine: { state in
-            if !state.installed { return L10n.text("Gemini · CLI не установлен", "Gemini · CLI not installed") }
-            if state.connecting { return L10n.text("Gemini · подключение…", "Gemini · connecting…") }
-            return state.authenticated ? L10n.text("Gemini · подключён", "Gemini · connected") : L10n.text("Gemini · вход не выполнен", "Gemini · not signed in")
-        },
-        accountLabel: { $0.authenticated ? L10n.text("Google · вход выполнен", "Google · signed in") : L10n.text("Вход не выполнен", "Not signed in") },
-        signInPrompt: { L10n.text("Войди в Gemini CLI через аккаунт Google в настройках.", "Sign in to Gemini CLI with your Google account in settings.") },
-        noLimitsNotice: {
-            L10n.text("Gemini CLI не сообщает лимиты через ACP.", "Gemini CLI reports no usage limits over ACP.")
-        },
-        browserImportTool: "browser_import_session", remoteAgent: nil, restartRequester: nil, routineCapabilities: nil,
-        accountCopy: AgentAccountCopy(section: { L10n.text("Gemini CLI", "Gemini CLI") },
-                                      signIn: { L10n.text("Войти через Google", "Sign in with Google") },
-                                      signOut: { L10n.text("Выйти из Gemini CLI в этом приложении", "Sign out of Gemini CLI in this app") },
-                                      note: {
-            L10n.text("Вход выполняет сам Gemini CLI: он открывает страницу Google в браузере и ждёт до 5 минут. Данные входа хранятся в отдельном профиле Switchboard; твой ~/.gemini не меняется. Ключ API здесь не вводится.",
-                      "Gemini CLI runs the sign-in itself: it opens a Google page in your browser and waits up to 5 minutes. Credentials stay in a separate Switchboard profile; your ~/.gemini is unchanged. API keys are not entered here.")
-        }, limitsScope: {
-            L10n.text("Лимиты Gemini общие для аккаунта Google и через ACP не сообщаются.", "Gemini limits belong to your Google account and are not reported over ACP.")
-        }, limitsSignIn: {
-            L10n.text("Войди в Gemini CLI в настройках приложения.", "Sign in to Gemini CLI in the app’s settings.")
-        }, handoffSignIn: {
-            L10n.text("Сначала войди в Gemini CLI в настройках.", "First sign in to Gemini CLI in settings.")
-        }), modelCatalog: nil,
-        installation: AgentInstallation(
-            isInstalled: { (try? GeminiProfile.profile.executable(home: GeminiProfile.home)) != nil },
-            missing: { L10n.text("Gemini CLI не установлен", "Gemini CLI not installed") },
-            hint: {
-                L10n.text("«Установить Gemini CLI» ставит его из каталога агентов ACP в папку Switchboard (нужен Node.js с npm, например brew install node). Если Gemini CLI уже установлен иначе (brew install gemini-cli), нажми «Проверить снова». Проверенная версия: \(GeminiProfile.verifiedVersions.joined(separator: ", ")).",
-                          "Install Gemini CLI puts it into Switchboard's own folder from the ACP agent catalog (needs Node.js with npm, for example brew install node). If you installed Gemini CLI another way (brew install gemini-cli), click Check again. Verified version: \(GeminiProfile.verifiedVersions.joined(separator: ", ")).")
-            },
-            catalog: AgentCatalogLink(
-                id: GeminiProfile.catalogID, verifiedVersions: GeminiProfile.verifiedVersions,
-                fallback: AgentCatalogEntry(id: GeminiProfile.catalogID, name: "Gemini CLI", version: GeminiProfile.verifiedVersions.last ?? "0.66.0",
-                                            description: "Google's official CLI for Gemini",
-                                            distribution: .init(npx: .init(package: "@google/gemini-cli", version: GeminiProfile.verifiedVersions.last, args: ["--acp"]))),
-                checkEnvironment: GeminiProfile.installCheckEnvironment)),
-        // Scheduled runs work only with an unrestricted role: Gemini CLI has no external boundary, so every request of an
-        // unattended restricted turn is refused (user decision 2026-12-09). Legacy: Google replaces Gemini CLI with
-        // Antigravity (geminicli.com, 2026-12-08).
-        systemImage: "sparkles", legacy: true)
 
     /// Google Antigravity CLI over ACP: a primary `antigravity acp` process handles auth, models, limits, Operator and
     /// fallback chats; eligible restricted chats (Developer) run in per-chat `nono` external boundary workers. Uses an
@@ -549,20 +499,18 @@ enum AgentIntegrationFactory {
 
     /// The registered connections with their integrations and homes. Tests replace integrations and homes here.
     static func registrations(codex: any AgentIntegration = codex(), claude: any AgentIntegration = claude(),
-                              gemini: any AgentIntegration = gemini(), geminiProfile: AgentProfile = AgentIntegrationFactory.geminiProfile,
                               antigravity: any AgentIntegration = antigravity(),
+                              antigravityProfile: AgentProfile = AgentIntegrationFactory.antigravityProfile,
                               summaryExecutable: URL? = nil, summaryHome: URL = Locations.codexHome,
-                              claudeHome: URL = Locations.claudeHome, geminiHome: URL = GeminiProfile.home,
+                              claudeHome: URL = Locations.claudeHome,
                               antigravityHome: URL = AntigravityProfile.home) -> [AgentRegistration] {
         [AgentRegistration(profile: codexProfile, integration: codex, home: Locations.codexHome,
                            generationHome: summaryHome, generationExecutable: summaryExecutable),
          AgentRegistration(profile: claudeProfile, integration: claude, home: claudeHome,
                            generationHome: claudeHome, generationExecutable: nil),
-         // The ACP agents run no isolated generation (titles and summaries stay on the agents that offer it).
+         // The ACP agent runs no isolated generation (titles and summaries stay on the agents that offer it).
          AgentRegistration(profile: antigravityProfile, integration: antigravity, home: antigravityHome,
-                           generationHome: antigravityHome, generationExecutable: nil),
-         AgentRegistration(profile: geminiProfile, integration: gemini, home: geminiHome,
-                           generationHome: geminiHome, generationExecutable: nil)]
+                           generationHome: antigravityHome, generationExecutable: nil)]
     }
 
     @MainActor static let scheduledReadiness: [JobEngine: @MainActor (DeskModel) -> Bool] = {

@@ -2,7 +2,7 @@ import Foundation
 import AgentContract
 import ContextCore
 
-/// A generic Agent Client Protocol v1 client behind the common contract; Gemini CLI (`GeminiProfile`) is the first agent.
+/// A generic Agent Client Protocol v1 client behind the common contract (Antigravity over ACP).
 ///
 /// Process model: one primary agent process per connection handles authentication, models, limits, Operator and fallback
 /// chats. When `profile.supportsExternalBoundary` is true, eligible restricted chats (such as Developer) run in dedicated
@@ -10,9 +10,8 @@ import ContextCore
 /// ends only that chat's running turn as uncertain; losing the primary process ends primary turns and stops workers.
 /// History: the app keeps its own record per session (`ACPSessionStore`) in the agent's app home, because v1 agents need
 /// not list or replay sessions. Turn content outside a running turn (for example a `session/load` replay) is not surfaced;
-/// session state is: commands (`AgentCommand`) and config options (`AgentConfigOption`, also from the older `models` list
-/// Gemini CLI 0.66.0 reports, changed through `session/set_model`) whenever the agent reports them, repeated when a turn starts
-/// (commands also when it ends).
+/// session state is: commands (`AgentCommand`) and config options (`AgentConfigOption`) whenever the agent reports them,
+/// repeated when a turn starts (commands also when it ends).
 /// Permissions: under the external boundary (`nono`), the OS enforces the project roots, extra folders, access sets,
 /// secret `.env` denial, Keychain denial and mediated commands; the adapter applies the role's command inspection
 /// (`deny`/`ask` lists) and allows ordinary inside-boundary requests with `allow_once` (ledger reason `boundary`). On the
@@ -1460,14 +1459,6 @@ public actor ACPIntegration: AgentIntegration {
             if option == nil, category == "thought_level" { continue }
             guard let option, option.options.contains(where: { $0.value == value }) else { throw RejectedInput() }
             guard option.currentValue.string != value else { continue }
-            if option.setModel == true {
-                // The older session model API (Gemini CLI 0.66.0): the answer is empty, so the record follows the request.
-                _ = try await transport.request("session/set_model", params: .object([
-                    "sessionId": .string(id), "modelId": .string(value)]), timeout: profile.sessionTimeout)
-                var changed = option; changed.currentValue = .string(value)
-                setOptions((records[id]?.configOptions ?? []).map { $0.id == option.id ? changed : $0 }, session: id)
-                continue
-            }
             let raw = try await transport.request("session/set_config_option", params: .object([
                 "sessionId": .string(id), "configId": .string(option.id), "value": .string(value)]), timeout: profile.sessionTimeout)
             if let options = ACPConfigOption.list(raw["configOptions"]) { setOptions(options, session: id) }

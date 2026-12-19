@@ -18,8 +18,8 @@ struct MailSettingsView: View {
         DeskSettingsCard(L10n.text("Почтовый коннектор (IMAP/SMTP)", "Mail connector (IMAP/SMTP)")) {
             VStack(alignment: .leading, spacing: 12) {
                 Text(L10n.text(
-                    "Подключает почту ко всем чатам с включённой опцией «Почта и коннекторы» (Gemini, Codex и Claude). Пароль приложения хранится в Связке ключей macOS и недоступен агентам; отправка писем и сохранение черновиков всегда требуют подтверждения.",
-                    "Connects mail to every chat with the \"Mail and connectors\" add-on enabled (Gemini, Codex, and Claude). The App Password stays in macOS Keychain outside agent sandboxes; sending mail and saving drafts always ask for confirmation."
+                    "Подключает почту ко всем чатам с включённой опцией «Почта и коннекторы» (Antigravity, Codex и Claude). Пароль приложения хранится в Связке ключей macOS и недоступен агентам; отправка писем и сохранение черновиков всегда требуют подтверждения.",
+                    "Connects mail to every chat with the \"Mail and connectors\" add-on enabled (Antigravity, Codex, and Claude). The App Password stays in macOS Keychain outside agent sandboxes; sending mail and saving drafts always ask for confirmation."
                 ))
                 .font(.ui(.caption))
                 .foregroundStyle(DeskPalette.inkSoft)

@@ -424,10 +424,8 @@ private func importFixture(_ root: URL, rule: String = "FREQ=DAILY;BYHOUR=9;BYMI
     #expect(antigravity.acceptsExternalPolicy == nil && antigravity.route == .direct && antigravity.browserSessionImport == job.browserSessionImport)
     request.acceptExternalPolicy = true
     #expect(throws: (any Error).self) { try ScheduleControl.updated(request, originalPaused: false) }
-    request = try controlRequest(job: codex); request.engine = .gemini
+    request = try controlRequest(job: codex); request.engine = .gemini; request.model = "gemini-3-pro"; request.effort = "medium"
     #expect(throws: (any Error).self) { try ScheduleControl.updated(request, originalPaused: false) }
-    request.model = "gemini-3-pro"; request.effort = "medium"
-    #expect(try ScheduleControl.updated(request, originalPaused: false).engine == .gemini)
     // The same engine keeps consent and route; only the model pair changes.
     request = try controlRequest(job: claude); request.engine = .claude; request.model = "claude-sonnet-5"; request.effort = "low"
     var same = claude; same.model = "claude-sonnet-5"; same.effort = "low"
