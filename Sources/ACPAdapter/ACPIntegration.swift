@@ -893,7 +893,11 @@ public actor ACPIntegration: AgentIntegration {
 
     static func chatDirectoryServer(arguments: [String]?) -> ExternalSandboxServer? {
         guard let arguments, !arguments.isEmpty else { return nil }
-        return ExternalSandboxServer(command: "/usr/bin/python3", arguments: ["-I"] + arguments)
+        var args = ["-I"] + arguments
+        if !arguments.contains(ChatDirectory.Flag.maxObservationBytes) {
+            args += [ChatDirectory.Flag.maxObservationBytes, String(BrowserGuidance.antigravityObservationBudgetBytes)]
+        }
+        return ExternalSandboxServer(command: "/usr/bin/python3", arguments: args)
     }
 
     static func mailServer(permissions: AgentPermissionProfile, resources: URL?, grant: AgentMailGrant?) -> ExternalSandboxServer? {

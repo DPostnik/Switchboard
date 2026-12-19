@@ -47,7 +47,7 @@ public enum AntigravityToolGuidance {
             specs.append(ToolSpec(
                 tool: "search_chats",
                 enums: ["match": ["all", "any"], "archived": ["all", "archived", "active"]],
-                shape: #"search_chats: {"query":"...","match":"all|any","project":"...","archived":"all|archived|active","since":"YYYY-MM-DD","until":"YYYY-MM-DD","limit":20}"#
+                shape: #"search_chats: {"query":"...","match":"all|any","agent":"...","project":"...","project_id":"...","archived":"all|archived|active","since":"YYYY-MM-DD","until":"YYYY-MM-DD","limit":20,"offset":0}"#
             ))
             specs.append(ToolSpec(
                 tool: "chat_outline",
@@ -64,7 +64,7 @@ public enum AntigravityToolGuidance {
             specs.append(ToolSpec(
                 tool: "inspect_chat",
                 required: ["id"],
-                shape: #"inspect_chat: {"id*":"switchboard-chat:<UUID>","events":40,"before":0,"message_chars":50000}"#
+                shape: #"inspect_chat: {"id*":"switchboard-chat:<UUID>","events":40,"before":0,"kinds":["user","assistant"],"query":"...","message_chars":50000}"#
             ))
         }
         if capabilities.diagnostics {

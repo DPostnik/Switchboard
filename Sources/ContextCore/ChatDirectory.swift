@@ -102,6 +102,7 @@ public enum ChatDirectory {
         public static let backlogHubFile = "--backlog-hub-file"
         public static let backlogHubInbox = "--backlog-hub-inbox"
         public static let backlogAllowWrites = "--backlog-allow-writes"
+        public static let maxObservationBytes = "--max-observation-bytes"
     }
 
     /// App-owned backlog scope passed to `ChatDirectoryRuntime/server.py` (Channel 3).
@@ -210,7 +211,8 @@ public enum ChatDirectory {
     public static func serverArguments(script: String, snapshot: String?, chat: String, index: String? = nil, recipe: String? = nil,
                                        root: String? = nil, references: String? = nil, diagnosticsProject: String? = nil,
                                        host: HostApplication? = nil, mobileInstall: Bool = false, handoffInbox: String? = nil,
-                                       handoffPlans: String? = nil, backlog: BacklogConfiguration? = nil) -> [String] {
+                                       handoffPlans: String? = nil, backlog: BacklogConfiguration? = nil,
+                                       maxObservationBytes: Int? = nil) -> [String] {
         var diagnostics: [String] = []
         if let diagnosticsProject {
             diagnostics = [Flag.diagnosticsProject, diagnosticsProject, Flag.language, L10n.language.rawValue] + (host?.arguments ?? [])
@@ -221,6 +223,7 @@ public enum ChatDirectory {
             + (handoffInbox.map { [Flag.handoffInbox, $0] } ?? [])
             + (handoffPlans.map { [Flag.handoffPlans, $0] } ?? [])
             + (backlog?.arguments ?? [])
+            + (maxObservationBytes.map { [Flag.maxObservationBytes, String($0)] } ?? [])
     }
 
     /// The running app as the diagnostics server sees it: its executable and log subsystem. Present only when the app

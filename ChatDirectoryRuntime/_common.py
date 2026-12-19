@@ -19,7 +19,45 @@ REFERENCE_DATE = 978307200  # Seconds from 1970 to 2001-01-01, the epoch of the 
 TEXT_LIMIT = 400
 MESSAGE_LIMIT = 4000
 MAX_MESSAGE_LIMIT = 50000
+MAX_OVERRIDE_OBSERVATION_BYTES = 220_000
 STATES = ["needs-approval", "needs-answer", "failed", "unread", "working", "idle"]
+PROTECTED_ID_KEYS = frozenset({
+    "id",
+    "chat_id",
+    "project_id",
+    "job_id",
+    "run_id",
+    "turn",
+    "agent_session_id",
+    "link",
+    "parent_chat_reference",
+})
+AGENT_INDEX_ALIASES = {
+    "codex": "Codex",
+    "openai": "Codex",
+    "claude": "Claude",
+    "claude-code": "Claude",
+    "claude code": "Claude",
+    "anthropic": "Claude",
+    "antigravity": "Antigravity",
+    "agy": "Antigravity",
+    "gemini": "Gemini",
+    "gemini-cli": "Gemini",
+    "gemini cli": "Gemini",
+}
+AGENT_CANONICAL_ALIASES = {
+    "codex": "codex",
+    "openai": "codex",
+    "claude": "claude-code",
+    "claude-code": "claude-code",
+    "claude code": "claude-code",
+    "anthropic": "claude-code",
+    "antigravity": "antigravity",
+    "agy": "antigravity",
+    "gemini": "gemini",
+    "gemini-cli": "gemini",
+    "gemini cli": "gemini",
+}
 
 
 class StoreError(RuntimeError):
@@ -242,3 +280,168 @@ def normalize_chat_id(value):
     if text.lower().startswith("switchboard-chat:"):
         text = text.split(":", 1)[1].strip()
     return text
+
+
+def escape_like(text):
+    """Escape SQLite LIKE metacharacters for use with `ESCAPE '\\'`."""
+    return str(text or "").replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def normalize_agent_index(raw):
+    """Normalize agent filter aliases to chat-index.sqlite `chats.agent` values."""
+    cleaned = str(raw or "").strip()
+    if not cleaned:
+        return None
+    return AGENT_INDEX_ALIASES.get(cleaned.lower(), cleaned)
+
+
+def normalize_agent_id(raw):
+    """Normalize agent aliases to canonical connection/ledger agent IDs."""
+    cleaned = str(raw or "").strip()
+    if not cleaned:
+        return None
+    return AGENT_CANONICAL_ALIASES.get(cleaned.lower(), cleaned.lower())
+
+
+def utf8_json_bytes(payload):
+    return len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+def effective_budget(max_bytes, requested_chars=None):
+    """Unified response byte budget: None when disabled; explicit char requests raise ceiling up to 220 KB."""
+    if max_bytes is None:
+        return None
+    limit = max(512, int(max_bytes))
+    if requested_chars is not None:
+        return min(MAX_OVERRIDE_OBSERVATION_BYTES, max(limit, int(requested_chars) * 4 + 2048))
+    return limit
+
+
+def truncate_utf8_str(text, max_bytes, suffix="…"):
+    """Truncate a string so its UTF-8 encoding (including suffix) fits within max_bytes without splitting codepoints."""
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text
+    suffix_bytes = suffix.encode("utf-8")
+    if max_bytes <= len(suffix_bytes):
+        return ""
+    target = max_bytes - len(suffix_bytes)
+    lo, hi = 0, len(text)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if len(text[:mid].encode("utf-8")) <= target:
+            lo = mid
+        else:
+            hi = mid - 1
+    return text[:lo] + suffix
+
+
+def _find_longest_trimmable_string(obj, preferred_keys, min_bytes=24):
+    """Return (container, key_or_index, byte_len, is_preferred) for the longest trimmable string."""
+    best = None
+
+    def walk(node):
+        nonlocal best
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if k in PROTECTED_ID_KEYS:
+                    continue
+                if isinstance(v, str):
+                    blen = len(v.encode("utf-8"))
+                    if blen > min_bytes:
+                        pref = 1 if k in preferred_keys else 0
+                        score = (pref, blen)
+                        if best is None or score > best[0]:
+                            best = (score, node, k, blen)
+                elif isinstance(v, (dict, list)):
+                    walk(v)
+        elif isinstance(node, list):
+            for idx, v in enumerate(node):
+                if isinstance(v, str):
+                    blen = len(v.encode("utf-8"))
+                    if blen > min_bytes:
+                        score = (0, blen)
+                        if best is None or score > best[0]:
+                            best = (score, node, idx, blen)
+                elif isinstance(v, (dict, list)):
+                    walk(v)
+
+    walk(obj)
+    if best is None:
+        return None
+    return best[1], best[2], best[3]
+
+
+def shape_utf8_budget(
+    result,
+    max_bytes,
+    list_key=None,
+    drop_from="end",
+    secondary_lists=(),
+    text_fields=("text", "prompt", "output", "target", "first_request", "summary", "snippet"),
+    on_drop=None,
+):
+    """Shape a JSON-serializable response dict to fit within max_bytes UTF-8 bytes.
+
+    Guarantees:
+    - No-op when max_bytes is None or payload already fits.
+    - Never drops a non-empty primary list down to 0 items; instead shrinks text fields and sets `truncated: True`.
+    - Never truncates protected identifier keys (`id`, `chat_id`, `project_id`, etc.).
+    """
+    if max_bytes is None or utf8_json_bytes(result) <= max_bytes:
+        return result
+
+    dropped_count = 0
+    if list_key and isinstance(result.get(list_key), list):
+        items = result[list_key]
+        while len(items) > 1 and utf8_json_bytes(result) > max_bytes:
+            drop = max(1, len(items) // 4) if len(items) > 16 else 1
+            drop = min(drop, len(items) - 1)
+            if drop_from == "front":
+                del items[:drop]
+            else:
+                del items[-drop:]
+            dropped_count += drop
+            result["truncated"] = True
+        if dropped_count > 0 and on_drop is not None:
+            on_drop(result, dropped_count)
+
+    # Trim optional secondary lists (e.g. app_events, turns, recent_runs) before cutting the kept primary item's text.
+    for sec_key, sec_drop_from in secondary_lists:
+        sec = result.get(sec_key)
+        if not isinstance(sec, list):
+            continue
+        while sec and utf8_json_bytes(result) > max_bytes:
+            if sec_drop_from == "front":
+                sec.pop(0)
+            else:
+                sec.pop()
+            result["truncated"] = True
+
+    preferred = frozenset(text_fields)
+    for _ in range(64):
+        current = utf8_json_bytes(result)
+        if current <= max_bytes:
+            break
+        excess = current - max_bytes
+        found = _find_longest_trimmable_string(result, preferred, min_bytes=20)
+        if found is None:
+            found = _find_longest_trimmable_string(result, preferred, min_bytes=8)
+        if found is None:
+            break
+        container, key, blen = found
+        # Leave small headroom for the added `"truncated":true` field and ellipsis.
+        target = max(12, blen - excess - 48)
+        if target >= blen:
+            target = max(8, blen // 2)
+        original = container[key]
+        shortened = truncate_utf8_str(original, target)
+        if shortened == original:
+            break
+        container[key] = shortened
+        if isinstance(container, dict) and key in preferred:
+            container["truncated"] = True
+            container.setdefault("total_chars", len(original))
+        result["truncated"] = True
+
+    return result

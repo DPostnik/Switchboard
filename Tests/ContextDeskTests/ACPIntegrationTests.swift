@@ -1043,8 +1043,9 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     let specDoc = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: URL(fileURLWithPath: specPath)))
     #expect(specDoc["servers"]["switchboard_browser"]["command"].string == "/usr/bin/python3")
     #expect(specDoc["servers"]["switchboard_browser"]["args"].array.contains { $0.string?.hasSuffix("BrowserRuntime/server.py") == true })
+    let expectedChatDirArgs = ["-I"] + chatDirArgs + [ChatDirectory.Flag.maxObservationBytes, String(BrowserGuidance.antigravityObservationBudgetBytes)]
     #expect(specDoc["servers"]["switchboard_chats"]["command"].string == "/usr/bin/python3")
-    #expect(specDoc["servers"]["switchboard_chats"]["args"].array.map(\.string) == ["-I"] + chatDirArgs)
+    #expect(specDoc["servers"]["switchboard_chats"]["args"].array.map(\.string) == expectedChatDirArgs)
     #expect(specDoc["servers"]["switchboard_user_chrome"]["command"].string == "/usr/bin/python3")
     #expect(specDoc["servers"]["switchboard_user_chrome"]["args"].array.contains { $0.string?.hasSuffix("UserChromeRuntime/server.py") == true })
 
@@ -1075,7 +1076,7 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     let opResume = try #require(fixture.received().last { $0["method"].string == "session/resume" })
     let opResumeServers = opResume["params"]["mcpServers"].array
     #expect(opResumeServers.map { $0["name"].string } == ["switchboard_browser", "switchboard_chats", "switchboard_user_chrome"])
-    #expect(opResumeServers[1]["args"].array.map(\.string) == ["-I"] + chatDirArgs)
+    #expect(opResumeServers[1]["args"].array.map(\.string) == expectedChatDirArgs)
     #expect(opResumeServers[2]["args"].array.contains { $0.string?.hasSuffix("UserChromeRuntime/server.py") == true })
 
     // 4. Ledger classifies browser MCP tool calls as .browser.

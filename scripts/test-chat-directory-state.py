@@ -214,5 +214,277 @@ class Phase1ModularRuntimeTests(unittest.TestCase):
             conn.execute("CREATE TABLE forbidden (x INT)")
 
 
+def create_chat_index_db(path, chats, messages):
+    conn = sqlite3.connect(str(path))
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        conn.execute(
+            "CREATE TABLE chats (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, project TEXT NOT NULL, "
+            "project_path TEXT NOT NULL, title TEXT NOT NULL, agent TEXT NOT NULL, archived INTEGER NOT NULL, "
+            "updated REAL NOT NULL, summary TEXT NOT NULL, content_updated REAL NOT NULL, started REAL NOT NULL, "
+            "message_count INTEGER NOT NULL, first_request TEXT NOT NULL)"
+        )
+        conn.execute(
+            "CREATE VIRTUAL TABLE messages USING fts5(chat_id UNINDEXED, position UNINDEXED, role UNINDEXED, "
+            "date UNINDEXED, text, tokenize='unicode61 remove_diacritics 2')"
+        )
+        conn.execute("INSERT INTO meta VALUES ('schema', '3')")
+        for row in chats:
+            conn.execute("INSERT INTO chats VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", row)
+        for row in messages:
+            conn.execute("INSERT INTO messages VALUES (?,?,?,?,?)", row)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+class Phase2ChatUpgradesTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def test_search_chats_agent_project_id_offset_escape_like_and_safe_or(self):
+        idx = self.root / "chat-index.sqlite"
+        p1, p2 = "11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"
+        chats = [
+            ("c1", p1, "100%_real", "/work/100%_real", "Alpha", "Claude", 0, 1700000300.0, "", 1700000300.0, 1700000000.0, 2, "alpha req"),
+            ("c2", p1, "100xreal", "/work/100xreal", "Beta", "Codex", 0, 1700000200.0, "", 1700000200.0, 1700000000.0, 2, "beta req"),
+            ("c3", p2, "other", "/work/other", "Gamma", "Antigravity", 1, 1700000100.0, "", 1700000100.0, 1700000000.0, 2, "gamma req"),
+            ("c4", p2, "other", "/work/other", "Delta", "Gemini", 0, 1700000050.0, "", 1700000050.0, 1700000000.0, 2, "delta req"),
+        ]
+        messages = [
+            ("c1", 0, "user", 1700000000.0, "apple banana"),
+            ("c2", 0, "user", 1700000000.0, "cherry orange"),
+            ("c3", 0, "user", 1700000000.0, "mango papaya"),
+            ("c4", 0, "user", 1700000000.0, "apple kiwi"),
+        ]
+        create_chat_index_db(idx, chats, messages)
+        args = ["--index", str(idx), "--chat", "own"]
+        reqs = [
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "search_chats", "arguments": {"agent": "claude-code"}}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "search_chats", "arguments": {"agent": "agy"}}},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "search_chats", "arguments": {"project": "100%_"}}},
+            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "search_chats", "arguments": {"project_id": p2.upper()}}},
+            {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "search_chats", "arguments": {"query": "apple banana OR mango"}}},
+            {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "search_chats", "arguments": {"query": 'foo" OR 1=1 -- NEAR/3 title:secret NOT (a)'}}},
+            {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "search_chats", "arguments": {"limit": 2, "offset": 0}}},
+            {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "search_chats", "arguments": {"limit": 2, "offset": 2}}},
+        ]
+        replies, _ = run_mcp(RUNTIME_DIR / "server.py", args, reqs)
+        res = {k: json.loads(v["result"]["content"][0]["text"]) for k, v in replies.items()}
+        self.assertEqual([c["chat_id"] for c in res[1]["chats"]], ["c1"])
+        self.assertEqual([c["chat_id"] for c in res[2]["chats"]], ["c3"])
+        # LIKE escaping matches literal 100%_real and NOT 100xreal.
+        self.assertEqual([c["chat_id"] for c in res[3]["chats"]], ["c1"])
+        self.assertEqual([c["chat_id"] for c in res[4]["chats"]], ["c3", "c4"])
+        # Safe uppercase OR matches ("apple"* "banana"*) OR ("mango"*) -> c1 & c3, NOT c4.
+        self.assertEqual(set(c["chat_id"] for c in res[5]["chats"]), {"c1", "c3"})
+        # FTS5 injection string does not raise syntax error.
+        self.assertFalse(replies[6]["result"].get("isError"))
+        # Offset pagination to exhaustion without gaps or dupes.
+        self.assertEqual([c["chat_id"] for c in res[7]["chats"]], ["c1", "c2"])
+        self.assertEqual(res[7]["next_offset"], 2)
+        self.assertEqual([c["chat_id"] for c in res[8]["chats"]], ["c3", "c4"])
+        self.assertIsNone(res[8]["next_offset"])
+
+    def test_resolve_uses_btree_range_scan_and_mobile_prefix(self):
+        db_path = self.root / "metadata.sqlite"
+        cid = "mobile:bbf444b7-757a-4b88-a0e3-942b38f0c779"
+        turn_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        create_metadata_db(
+            db_path,
+            {"projects": [{"id": "p1", "name": "job-search", "path": "/p"}],
+             "chats": [{"id": cid, "title": "Mobile", "projectID": "p1", "updated": 815741411}]},
+            extra_rows={f"timing:{cid}": {turn_id: {"startedAt": 815741400, "completedAt": 815741411}}},
+        )
+        conn = sqlite3.connect(str(db_path))
+        try:
+            plan = conn.execute(
+                "EXPLAIN QUERY PLAN SELECT key FROM state WHERE key >= 'timing:' AND key < 'timing;' AND value LIKE ? ESCAPE '\\' LIMIT 1",
+                [f"%{turn_id}%"],
+            ).fetchall()
+            self.assertTrue(any("SEARCH state USING INDEX" in str(r) for r in plan), plan)
+        finally:
+            conn.close()
+
+        replies, _ = run_mcp(
+            RUNTIME_DIR / "server.py",
+            ["--root", str(self.root), "--chat", "own"],
+            [
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "inspect_chat", "arguments": {"id": "bbf444b7-757a-4b88-a0e3-942b38f0c779"}}},
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "inspect_chat", "arguments": {"id": turn_id}}},
+            ],
+        )
+        r1 = json.loads(replies[1]["result"]["content"][0]["text"])
+        r2 = json.loads(replies[2]["result"]["content"][0]["text"])
+        self.assertEqual(r1["chat_id"], cid)
+        self.assertEqual(r1["matched_as"], "chat")
+        self.assertEqual(r2["chat_id"], cid)
+        self.assertEqual(r2["matched_as"], "turn")
+
+    def test_inspect_chat_kinds_query_raw_cursor_and_cyrillic_9000_byte_budget(self):
+        cid = "6E6702AA-4510-4252-88FF-DCC353C5E4E8"
+        sid = "12345678-1234-1234-1234-1234567890ab"
+        create_metadata_db(
+            self.root / "metadata.sqlite",
+            {"projects": [{"id": "p1", "name": "switchboard", "path": "/p"}],
+             "chats": [{"id": cid, "title": "Тест кириллицы", "projectID": "p1", "updated": 815741411,
+                        "nativeSession": {"nativeID": sid, "connection": {"agent": "claude-code", "id": "c"}}}]},
+        )
+        folder = self.root / "claude/projects/-p"
+        folder.mkdir(parents=True)
+        # 12 raw events: alternating assistant (heavy Cyrillic) and tool_call/tool_result.
+        lines = []
+        for i in range(6):
+            lines.append({"type": "assistant", "timestamp": f"2026-12-10T10:0{i}:00Z",
+                          "message": {"content": [{"type": "text", "text": f"Ответ #{i}: " + ("Кириллица " * 140)}]}})
+            lines.append({"type": "assistant", "timestamp": f"2026-12-10T10:0{i}:30Z",
+                          "message": {"content": [{"type": "tool_use", "id": f"t{i}", "name": "Bash", "input": {"command": f"echo {i}"}}]}})
+        (folder / f"{sid}.jsonl").write_text("\n".join(json.dumps(x, ensure_ascii=False) for x in lines), encoding="utf-8")
+
+        # 1. Paginate with kinds=["assistant"] + budget 9000 -> every page <= 9000 UTF-8 bytes, visits all 6 without gaps or dupes!
+        seen = []
+        before = 0
+        pages = 0
+        while True:
+            pages += 1
+            self.assertLessEqual(pages, 10)
+            replies, _ = run_mcp(
+                RUNTIME_DIR / "server.py",
+                ["--root", str(self.root), "--chat", "own", "--max-observation-bytes", "9000"],
+                [{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                  "params": {"name": "inspect_chat", "arguments": {"id": cid, "events": 40, "before": before, "kinds": ["assistant"], "query": "ответ"}}}],
+            )
+            raw_text = replies[1]["result"]["content"][0]["text"]
+            self.assertLessEqual(len(raw_text.encode("utf-8")), 9000)
+            payload = json.loads(raw_text)
+            self.assertEqual(payload["raw_total"], 12)
+            self.assertGreaterEqual(len(payload["transcript_events"]), 1)
+            for ev in payload["transcript_events"]:
+                self.assertEqual(ev["kind"], "assistant")
+                seen.append(ev["text"].split(":")[0])
+            if payload["next_before"] is None:
+                break
+            before = payload["next_before"]
+        self.assertEqual(sorted(seen), [f"Ответ #{i}" for i in range(6)])
+        self.assertEqual(len(seen), 6)
+
+        # 2. Single item > 9000 UTF-8 bytes without explicit message_chars is shrunk (keeps >=1 event, <=9000 B, truncated=True).
+        # Explicit message_chars raises ceiling so a long Cyrillic reply returns untruncated even with --max-observation-bytes 9000.
+        big_text = "Длинный ответ: " + ("Ж" * 4000) + ("—" * 1200) + " КОНЕЦ"
+        (folder / f"{sid}.jsonl").write_text(json.dumps({
+            "type": "assistant", "timestamp": "2026-12-10T11:00:00Z",
+            "message": {"content": [{"type": "text", "text": big_text}]}
+        }, ensure_ascii=False), encoding="utf-8")
+        replies_exp, _ = run_mcp(
+            RUNTIME_DIR / "server.py",
+            ["--root", str(self.root), "--chat", "own", "--max-observation-bytes", "9000"],
+            [
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "inspect_chat", "arguments": {"id": cid}}},
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "inspect_chat", "arguments": {"id": cid, "message_chars": 6000}}},
+            ],
+        )
+        t_default = replies_exp[1]["result"]["content"][0]["text"]
+        self.assertLessEqual(len(t_default.encode("utf-8")), 9000)
+        d_default = json.loads(t_default)
+        self.assertEqual(len(d_default["transcript_events"]), 1)
+        self.assertTrue(d_default["transcript_events"][0]["truncated"])
+        # Also verify top-level budget truncation when a single message itself exceeds 9000 UTF-8 bytes inside 4000 chars.
+        huge_3byte = "—" * 3800  # 11,400 UTF-8 bytes, < 4000 chars!
+        (folder / f"{sid}.jsonl").write_text(json.dumps({
+            "type": "assistant", "timestamp": "2026-12-10T11:05:00Z",
+            "message": {"content": [{"type": "text", "text": huge_3byte}]}
+        }, ensure_ascii=False), encoding="utf-8")
+        replies_3b, _ = run_mcp(
+            RUNTIME_DIR / "server.py",
+            ["--root", str(self.root), "--chat", "own", "--max-observation-bytes", "9000"],
+            [{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "inspect_chat", "arguments": {"id": cid}}}],
+        )
+        t_3b = replies_3b[1]["result"]["content"][0]["text"]
+        self.assertLessEqual(len(t_3b.encode("utf-8")), 9000)
+        d_3b = json.loads(t_3b)
+        self.assertTrue(d_3b["truncated"])
+        self.assertEqual(len(d_3b["transcript_events"]), 1)
+        self.assertTrue(d_3b["transcript_events"][0]["truncated"])
+
+        t_explicit = replies_exp[2]["result"]["content"][0]["text"]
+        ev_explicit = json.loads(t_explicit)["transcript_events"][0]
+        self.assertEqual(ev_explicit["text"], big_text)
+        self.assertNotIn("truncated", ev_explicit)
+
+        # 3. Without --max-observation-bytes (Claude/Codex default), large multi-event Cyrillic output is NOT trimmed.
+        (folder / f"{sid}.jsonl").write_text("\n".join(json.dumps(x, ensure_ascii=False) for x in lines), encoding="utf-8")
+        replies_unlimited, _ = run_mcp(
+            RUNTIME_DIR / "server.py",
+            ["--root", str(self.root), "--chat", "own"],
+            [{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "inspect_chat", "arguments": {"id": cid, "events": 40}}}],
+        )
+        t_unlim = replies_unlimited[1]["result"]["content"][0]["text"]
+        self.assertGreater(len(t_unlim.encode("utf-8")), 9000)
+        self.assertEqual(len(json.loads(t_unlim)["transcript_events"]), 12)
+
+    def test_all_chat_tools_honor_9000_byte_budget_and_read_messages_explicit_override(self):
+        snap = self.root / "chat-directory.json"
+        snap.write_text(json.dumps({
+            "generatedAt": "2026-12-19T10:00:00Z",
+            "chats": [
+                {
+                    "id": f"c{i}", "title": f"Чат #{i} " + ("ДлинноеНазвание" * 10),
+                    "project": "switchboard", "agent": "Claude", "state": "unread",
+                    "updated": f"2026-12-19T10:{i:02d}:00Z",
+                    "messages": [{"role": "assistant", "text": f"Сообщение {j}: " + ("Текст кириллицей " * 80)} for j in range(8)],
+                }
+                for i in range(40)
+            ],
+        }, ensure_ascii=False), encoding="utf-8")
+        idx = self.root / "chat-index.sqlite"
+        chats = [
+            (f"c{i}", "p1", "switchboard", "/p", f"Чат {i}", "Claude", 0, 1700000000.0 + i, "Сводка " * 100, 1700000000.0, 1700000000.0, 10, "Запрос " * 40)
+            for i in range(30)
+        ]
+        messages = [
+            ("c0", pos, "user" if pos % 2 == 0 else "assistant", 1700000000.0 + pos, f"Позиция {pos}: " + ("Кириллица " * 250))
+            for pos in range(10)
+        ]
+        create_chat_index_db(idx, chats, messages)
+
+        args = ["--snapshot", str(snap), "--index", str(idx), "--chat", "own", "--max-observation-bytes", "9000"]
+        reqs = [
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "list_chats", "arguments": {"filter": "all"}}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "read_chat", "arguments": {"chat_id": "c0", "last_n": 8}}},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "search_chats", "arguments": {"limit": 30}}},
+            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "chat_outline", "arguments": {"chat_id": "c0"}}},
+            {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "read_messages", "arguments": {"chat_id": "c0", "start": 0, "count": 10}}},
+            {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "read_messages", "arguments": {"chat_id": "c0", "start": 0, "count": 1, "max_chars": 6000}}},
+        ]
+        replies, _ = run_mcp(RUNTIME_DIR / "server.py", args, reqs)
+        for req_id in (1, 2, 3, 4, 5):
+            raw = replies[req_id]["result"]["content"][0]["text"]
+            self.assertLessEqual(len(raw.encode("utf-8")), 9000, f"req {req_id} exceeded 9000 B")
+            data = json.loads(raw)
+            list_field = {1: "chats", 2: "messages", 3: "chats", 4: "user_messages", 5: "messages"}[req_id]
+            self.assertGreaterEqual(len(data[list_field]), 1)
+        # Paginating read_messages under 9000 B via next_start covers all 10 positions without gaps/dupes.
+        seen_pos = []
+        start = 0
+        while start is not None:
+            r_page, _ = run_mcp(
+                RUNTIME_DIR / "server.py", args,
+                [{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "read_messages", "arguments": {"chat_id": "c0", "start": start, "count": 10}}}],
+            )
+            txt = r_page[1]["result"]["content"][0]["text"]
+            self.assertLessEqual(len(txt.encode("utf-8")), 9000)
+            p = json.loads(txt)
+            seen_pos.extend(m["position"] for m in p["messages"])
+            start = p["next_start"]
+        self.assertEqual(seen_pos, list(range(10)))
+        # Explicit max_chars=6000 lifts the byte ceiling.
+        r6 = json.loads(replies[6]["result"]["content"][0]["text"])
+        self.assertEqual(len(r6["messages"]), 1)
+        self.assertNotIn("truncated", r6["messages"][0])
+
+
 if __name__ == "__main__":
     unittest.main()

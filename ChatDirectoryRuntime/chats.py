@@ -6,7 +6,6 @@ import sys
 
 sys.dont_write_bytecode = True
 
-import collections
 import glob
 import importlib.util
 import json
@@ -65,7 +64,14 @@ def list_chats(snapshot, own, arguments, ctx=None):
     # Most urgent first, then the most recently updated.
     rows.sort(key=lambda row: row.get("updated", ""), reverse=True)
     rows.sort(key=lambda row: common.STATES.index(row["state"]) if row.get("state") in common.STATES else len(common.STATES))
-    return {"snapshotAgeSeconds": common.age(snapshot), "chats": rows}
+    total = len(rows)
+    result = {"snapshotAgeSeconds": common.age(snapshot), "chats": rows}
+    budget = common.effective_budget(ctx.max_observation_bytes if ctx is not None else None)
+    if budget is not None:
+        def _on_drop(res, _dropped):
+            res["omitted_chats"] = total - len(res["chats"])
+        common.shape_utf8_budget(result, budget, list_key="chats", drop_from="end", on_drop=_on_drop)
+    return result
 
 
 def read_chat(snapshot, arguments, ctx=None):
@@ -74,15 +80,49 @@ def read_chat(snapshot, arguments, ctx=None):
     count = max(1, min(int(arguments.get("last_n", 8)), 8))
     for chat in snapshot.get("chats", []):
         if chat.get("id") == chat_id:
-            return {"snapshotAgeSeconds": common.age(snapshot), "title": chat.get("title"), "state": chat.get("state"),
-                    "messages": chat.get("messages", [])[-count:]}
+            result = {
+                "snapshotAgeSeconds": common.age(snapshot),
+                "title": chat.get("title"),
+                "state": chat.get("state"),
+                "messages": [dict(m) if isinstance(m, dict) else m for m in chat.get("messages", [])[-count:]],
+            }
+            budget = common.effective_budget(ctx.max_observation_bytes if ctx is not None else None)
+            if budget is not None:
+                common.shape_utf8_budget(result, budget, list_key="messages", drop_from="front")
+            return result
     raise ValueError("Unknown chat id")
 
 
 def match_query(text, mode):
-    words = [word.replace('"', "") for word in (text or "").split()]
-    words = [word for word in words if any(character.isalnum() for character in word)]
-    return (" OR " if mode == "any" else " ").join('"%s"*' % word for word in words) or None
+    """Build an FTS5 MATCH expression.
+
+    - `mode == "any"`: quotes every alphanumeric word and joins with ` OR `.
+    - `mode == "all"` (default): splits on uppercase `OR` into clauses, quotes every word as `"word"*`,
+      and wraps multi-clause queries in explicit parentheses `(("a"* "b"*) OR ("c"*))`.
+    """
+    raw_tokens = (text or "").split()
+    if mode == "any":
+        words = [tok.replace('"', "") for tok in raw_tokens]
+        words = [word for word in words if any(ch.isalnum() for ch in word)]
+        return " OR ".join('"%s"*' % word for word in words) or None
+    clauses = []
+    current = []
+    for tok in raw_tokens:
+        if tok == "OR":
+            if current:
+                clauses.append(current)
+                current = []
+            continue
+        cleaned = tok.replace('"', "")
+        if any(ch.isalnum() for ch in cleaned):
+            current.append(cleaned)
+    if current:
+        clauses.append(current)
+    if not clauses:
+        return None
+    if len(clauses) == 1:
+        return " ".join('"%s"*' % word for word in clauses[0])
+    return "(" + " OR ".join("(" + " ".join('"%s"*' % word for word in clause) + ")" for clause in clauses) + ")"
 
 
 def chat_card(row):
@@ -108,11 +148,30 @@ def search_chats(index, own, arguments, ctx=None):
     active_ctx, owned = _with_ctx(ctx, index=index)
     try:
         limit = max(1, min(int(arguments.get("limit", 15)), 30))
+        offset_raw = arguments.get("offset", 0)
+        if type(offset_raw) is bool or not isinstance(offset_raw, int) or offset_raw < 0:
+            raise ValueError("offset must be a non-negative integer / offset должен быть неотрицательным целым числом")
+        offset = offset_raw
+
         filters, values = ["chats.id != ?"], [own]
         project = arguments.get("project")
         if project:
-            filters.append("(chats.project LIKE ? OR chats.project_path LIKE ?)")
-            values += ["%" + project + "%"] * 2
+            pattern = "%" + common.escape_like(project) + "%"
+            filters.append("(chats.project LIKE ? ESCAPE '\\' OR chats.project_path LIKE ? ESCAPE '\\')")
+            values += [pattern, pattern]
+        project_id = arguments.get("project_id")
+        if project_id is not None:
+            if not isinstance(project_id, str) or not project_id.strip():
+                raise ValueError("project_id must be a non-empty string / project_id должен быть непустой строкой")
+            filters.append("LOWER(chats.project_id) = LOWER(?)")
+            values.append(project_id.strip())
+        agent_raw = arguments.get("agent")
+        if agent_raw is not None:
+            if not isinstance(agent_raw, str) or not agent_raw.strip():
+                raise ValueError("agent must be a non-empty string / agent должен быть непустой строкой")
+            normalized_agent = common.normalize_agent_index(agent_raw)
+            filters.append("LOWER(chats.agent) = LOWER(?)")
+            values.append(normalized_agent)
         archived = arguments.get("archived", "all")
         if archived != "all":
             filters.append("chats.archived = ?")
@@ -127,10 +186,25 @@ def search_chats(index, own, arguments, ctx=None):
         where = " AND ".join(filters)
         query = match_query(arguments.get("query"), arguments.get("match", "all"))
         db = _open_index(index, active_ctx)
+        budget = common.effective_budget(active_ctx.max_observation_bytes)
         try:
             if query is None:
-                rows = db.execute("SELECT * FROM chats WHERE " + where + " ORDER BY updated DESC LIMIT ?", values + [limit]).fetchall()
-                return {"chats": [chat_card(row) for row in rows]}
+                total = db.execute("SELECT COUNT(*) FROM chats WHERE " + where, values).fetchone()[0]
+                rows = db.execute(
+                    "SELECT * FROM chats WHERE " + where + " ORDER BY updated DESC LIMIT ? OFFSET ?",
+                    values + [limit, offset],
+                ).fetchall()
+                cards = [chat_card(row) for row in rows]
+                result = {
+                    "total_chats": total,
+                    "chats": cards,
+                    "next_offset": offset + len(cards) if offset + len(cards) < total else None,
+                }
+                if budget is not None:
+                    def _on_drop_list(res, _dropped):
+                        res["next_offset"] = offset + len(res["chats"]) if offset + len(res["chats"]) < total else None
+                    common.shape_utf8_budget(result, budget, list_key="chats", drop_from="end", on_drop=_on_drop_list)
+                return result
             try:
                 hits = db.execute(
                     "SELECT messages.chat_id, messages.position, messages.role, "
@@ -145,7 +219,8 @@ def search_chats(index, own, arguments, ctx=None):
                 entry["matches"] += 1
                 if len(entry["snippets"]) < 2:
                     entry["snippets"].append({"position": hit["position"], "role": hit["role"], "text": hit["snippet"].replace("\n", " ")})
-            ranked = sorted(found.items(), key=lambda item: item[1]["score"])[:limit]
+            ranked_all = sorted(found.items(), key=lambda item: item[1]["score"])
+            ranked = ranked_all[offset:offset + limit]
             cards = []
             for chat_id, entry in ranked:
                 row = db.execute("SELECT * FROM chats WHERE id = ?", [chat_id]).fetchone()
@@ -155,7 +230,17 @@ def search_chats(index, own, arguments, ctx=None):
                 card["matching_messages"] = entry["matches"]
                 card["snippets"] = entry["snippets"]
                 cards.append(card)
-            return {"matched_chats": len(found), "chats": cards}
+            total_matched = len(found)
+            result = {
+                "matched_chats": total_matched,
+                "chats": cards,
+                "next_offset": offset + len(cards) if offset + len(cards) < total_matched else None,
+            }
+            if budget is not None:
+                def _on_drop_search(res, _dropped):
+                    res["next_offset"] = offset + len(res["chats"]) if offset + len(res["chats"]) < total_matched else None
+                common.shape_utf8_budget(result, budget, list_key="chats", drop_from="end", on_drop=_on_drop_search)
+            return result
         except sqlite3.Error:
             active_ctx.drop_connection(index)
             raise ValueError("The chat index is not available yet. Switchboard builds it in the background; try again in a minute.")
@@ -180,12 +265,18 @@ def chat_outline(index, arguments, ctx=None):
             active_ctx.drop_connection(index)
             raise ValueError("The chat index is not available yet. Switchboard builds it in the background; try again in a minute.")
         lines = [{"position": item["position"], "date": common.stamp(item["date"]), "text": " ".join(item["text"].split())[:200]} for item in requests]
+        total_user = len(lines)
         omitted = 0
         if len(lines) > 150:
             omitted = len(lines) - 150
             lines = lines[:50] + lines[-100:]
         result = chat_card(row)
         result.update({"summary": row["summary"] or None, "user_messages": lines, "omitted_user_messages": omitted})
+        budget = common.effective_budget(active_ctx.max_observation_bytes)
+        if budget is not None:
+            def _on_drop_outline(res, _dropped):
+                res["omitted_user_messages"] = total_user - len(res["user_messages"])
+            common.shape_utf8_budget(result, budget, list_key="user_messages", drop_from="end", on_drop=_on_drop_outline)
         return result
     finally:
         if owned:
@@ -199,6 +290,7 @@ def read_messages(index, arguments, ctx=None):
         chat_id = common.normalize_chat_id(arguments.get("chat_id"))
         start = max(0, int(arguments.get("start", 0)))
         count = max(1, min(int(arguments.get("count", 10)), 20))
+        explicit_max_chars = arguments.get("max_chars") is not None
         max_chars = max(100, min(int(arguments.get("max_chars", 3000)), common.MAX_MESSAGE_LIMIT))
         db = _open_index(index, active_ctx)
         try:
@@ -221,8 +313,21 @@ def read_messages(index, arguments, ctx=None):
             else:
                 entry["text"] = raw
             messages.append(entry)
-        following = start + count if start + count < row["message_count"] else None
-        return {"title": row["title"], "total_messages": row["message_count"], "messages": messages, "next_start": following}
+        total_messages = row["message_count"]
+        following = start + count if start + count < total_messages else None
+        result = {"title": row["title"], "total_messages": total_messages, "messages": messages, "next_start": following}
+        budget = common.effective_budget(
+            active_ctx.max_observation_bytes,
+            requested_chars=max_chars if explicit_max_chars else None,
+        )
+        if budget is not None:
+            def _on_drop_msgs(res, _dropped):
+                kept = res["messages"]
+                if kept:
+                    next_pos = kept[-1]["position"] + 1
+                    res["next_start"] = next_pos if next_pos < total_messages else None
+            common.shape_utf8_budget(result, budget, list_key="messages", drop_from="end", on_drop=_on_drop_msgs)
+        return result
     finally:
         if owned:
             active_ctx.close()
@@ -236,15 +341,19 @@ def resolve(root, wanted, ctx=None):
         app = active_ctx.state_value("app", root=root) or {}
         chats, key = app.get("chats", []), wanted.lower()
         for chat in chats:
-            # Web client chats keep their `web:` prefix; callers pass the bare UUID.
-            if chat.get("id", "").lower() in (key, "web:" + key):
+            # Web/mobile client chats keep their `web:` / `mobile:` prefix; callers may pass the bare UUID.
+            if chat.get("id", "").lower() in (key, "web:" + key, "mobile:" + key):
                 return chat, "chat", app
         for chat in chats:
             if ((chat.get("nativeSession") or {}).get("nativeID") or "").lower() == key:
                 return chat, "agent session", app
         try:
             db = active_ctx.connect_ro(os.path.join(str(root), "metadata.sqlite"), label="metadata.sqlite")
-            row = db.execute("SELECT key FROM state WHERE key LIKE 'timing:%' AND value LIKE ? LIMIT 1", ["%" + wanted + "%"]).fetchone()
+            # Binary B-tree range scan over PRIMARY KEY `state(key)` avoids scanning large transcript blobs.
+            row = db.execute(
+                "SELECT key FROM state WHERE key >= 'timing:' AND key < 'timing;' AND value LIKE ? ESCAPE '\\' LIMIT 1",
+                ["%" + common.escape_like(wanted) + "%"],
+            ).fetchone()
         except (common.StoreError, sqlite3.Error):
             row = None
         if row:
@@ -377,16 +486,47 @@ def antigravity_events(value, message_limit=None):
     return []
 
 
-def snapshot_events(root, chat_id, count, before, message_limit=None, ctx=None):
+def _matches_event(event, kinds_set, query_lower):
+    if kinds_set is not None and (event.get("kind") or "").lower() not in kinds_set:
+        return False
+    if query_lower:
+        haystack = " ".join(
+            str(event.get(field) or "")
+            for field in ("text", "tool", "status", "kind")
+        ).lower()
+        if query_lower not in haystack:
+            return False
+    return True
+
+
+def _page_events(all_events, count, before, kinds_set=None, query_lower=None):
+    """Page backwards from `len(all_events) - before` in raw-event coordinates.
+
+    Returns `(kept_events, kept_raw_indices, raw_total, next_before)` where `next_before`
+    is strictly `before + raw_scanned_count` (or None when index 0 is reached).
+    """
+    raw_total = len(all_events)
+    end_exclusive = max(0, raw_total - before)
+    collected = []
+    raw_scanned = 0
+    for idx in range(end_exclusive - 1, -1, -1):
+        raw_scanned += 1
+        ev = all_events[idx]
+        if _matches_event(ev, kinds_set, query_lower):
+            collected.append((idx, ev))
+            if len(collected) >= count:
+                break
+    collected.reverse()
+    kept_raw_indices = [idx for idx, _ in collected]
+    kept_events = [ev for _, ev in collected]
+    remaining_raw = end_exclusive - raw_scanned
+    next_before = (before + raw_scanned) if remaining_raw > 0 else None
+    return kept_events, kept_raw_indices, raw_total, next_before
+
+
+def _collect_snapshot_events(root, chat_id, message_limit, ctx):
     common = _common()
-    if message_limit is None:
-        message_limit = common.MESSAGE_LIMIT
-    active_ctx, owned = _with_ctx(ctx, root=root)
-    try:
-        snapshot = active_ctx.state_value("transcript:" + chat_id, root=root) or {}
-    finally:
-        if owned:
-            active_ctx.close()
+    snapshot = ctx.state_value("transcript:" + chat_id, root=root) or {}
     raw = snapshot.get("items")
     if not isinstance(raw, list) or not raw:
         return []
@@ -415,20 +555,32 @@ def snapshot_events(root, chat_id, count, before, message_limit=None, ctx=None):
                 entry["kind"] = "tool_call"
                 entry["tool"] = presentation.get("tool")
         events.append(entry)
-    return events[:max(0, len(events) - before)][-count:]
+    return events
 
 
-def transcript_events(path, agent, count, before, message_limit=None):
+def snapshot_events(root, chat_id, count, before, message_limit=None, ctx=None, kinds_set=None, query_lower=None):
     common = _common()
     if message_limit is None:
         message_limit = common.MESSAGE_LIMIT
+    active_ctx, owned = _with_ctx(ctx, root=root)
+    try:
+        all_events = _collect_snapshot_events(root, chat_id, message_limit, active_ctx)
+    finally:
+        if owned:
+            active_ctx.close()
+    kept, _, _, _ = _page_events(all_events, count, before, kinds_set=kinds_set, query_lower=query_lower)
+    return kept
+
+
+def _collect_transcript_events(path, agent, message_limit):
+    common = _common()
     if agent == "claude-code":
         parse = claude_events
     elif agent == "antigravity":
         parse = antigravity_events
     else:
         parse = codex_events
-    latest = collections.deque(maxlen=count + before)
+    events = []
     with open(path, encoding="utf-8", errors="replace") as handle:
         for line in handle:
             try:
@@ -436,12 +588,19 @@ def transcript_events(path, agent, count, before, message_limit=None):
             except ValueError:
                 continue
             if isinstance(value, dict):
-                latest.extend(parse(value, message_limit))
-    events = list(latest)
-    events = events[:max(0, len(events) - before)][-count:]
+                events.extend(parse(value, message_limit))
     for event in events:
         event["time"] = common.local_iso(event["time"]) or event["time"]
     return events
+
+
+def transcript_events(path, agent, count, before, message_limit=None, kinds_set=None, query_lower=None):
+    common = _common()
+    if message_limit is None:
+        message_limit = common.MESSAGE_LIMIT
+    all_events = _collect_transcript_events(path, agent, message_limit)
+    kept, _, _, _ = _page_events(all_events, count, before, kinds_set=kinds_set, query_lower=query_lower)
+    return kept
 
 
 def app_events(root, names):
@@ -553,7 +712,25 @@ def inspect_chat(root, own, references, arguments, ctx=None):
         wanted = match.group(0)
         count = max(1, min(int(arguments.get("events", 40)), 150))
         before = max(0, int(arguments.get("before", 0)))
+        explicit_message_chars = arguments.get("message_chars") is not None
         message_limit = max(100, min(int(arguments.get("message_chars", common.MESSAGE_LIMIT)), common.MAX_MESSAGE_LIMIT))
+
+        raw_kinds = arguments.get("kinds")
+        kinds_set = None
+        if raw_kinds is not None:
+            if not isinstance(raw_kinds, list) or not all(isinstance(k, str) and k.strip() for k in raw_kinds):
+                raise ValueError("kinds must be an array of non-empty strings / kinds должен быть массивом непустых строк")
+            if raw_kinds:
+                kinds_set = {k.strip().lower() for k in raw_kinds}
+        raw_query = arguments.get("query")
+        query_lower = None
+        if raw_query is not None:
+            if not isinstance(raw_query, str):
+                raise ValueError("query must be a string / query должен быть строкой")
+            cleaned_q = raw_query.strip().lower()
+            if cleaned_q:
+                query_lower = cleaned_q
+
         chat, matched, app = resolve(root, wanted, ctx=active_ctx)
         if chat is None:
             raise ValueError("No Switchboard chat has this ID as its chat, agent session or turn ID")
@@ -573,14 +750,40 @@ def inspect_chat(root, own, references, arguments, ctx=None):
                   "refused_requests": refused_requests(root, chat["id"], ctx=active_ctx),
                   "denied_then_retried": denied_then_retried(root, chat["id"], ctx=active_ctx)}
         if path:
-            result["transcript_events"] = transcript_events(path, agent, count, before, message_limit)
+            all_events = _collect_transcript_events(path, agent, message_limit)
         else:
-            fallback = snapshot_events(root, chat["id"], count, before, message_limit, ctx=active_ctx)
-            result["transcript_events"] = fallback
-            if fallback:
+            all_events = _collect_snapshot_events(root, chat["id"], message_limit, active_ctx)
+        kept, kept_raw_indices, raw_total, next_before = _page_events(
+            all_events, count, before, kinds_set=kinds_set, query_lower=query_lower
+        )
+        result["transcript_events"] = kept
+        result["raw_total"] = raw_total
+        result["next_before"] = next_before
+        if not path:
+            if all_events:
                 result["note"] = "Showing Switchboard's saved transcript snapshot (the agent's own transcript file was not found)."
             else:
                 result["note"] = "The agent's own transcript file was not found; only the app's records are shown."
+
+        budget = common.effective_budget(
+            active_ctx.max_observation_bytes,
+            requested_chars=message_limit if explicit_message_chars else None,
+        )
+        if budget is not None:
+            def _on_drop_events(res, dropped):
+                del kept_raw_indices[:dropped]
+                if kept_raw_indices:
+                    oldest_kept = kept_raw_indices[0]
+                    res["next_before"] = (raw_total - oldest_kept) if oldest_kept > 0 else None
+
+            common.shape_utf8_budget(
+                result,
+                budget,
+                list_key="transcript_events",
+                drop_from="front",
+                secondary_lists=(("app_events", "front"), ("turns", "front"), ("refused_requests", "front")),
+                on_drop=_on_drop_events,
+            )
         return result
     finally:
         if owned:
