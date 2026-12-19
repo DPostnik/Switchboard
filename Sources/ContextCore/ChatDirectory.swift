@@ -96,6 +96,42 @@ public enum ChatDirectory {
         public static let handoffInbox = "--handoff-inbox"
         public static let handoffPlans = "--handoff-plans"
         public static let planReview = "--plan-review"
+        public static let backlogProject = "--backlog-project"
+        public static let backlogProjectName = "--backlog-project-name"
+        public static let backlogHub = "--backlog-hub"
+        public static let backlogHubFile = "--backlog-hub-file"
+        public static let backlogHubInbox = "--backlog-hub-inbox"
+        public static let backlogAllowWrites = "--backlog-allow-writes"
+    }
+
+    /// App-owned backlog scope passed to `ChatDirectoryRuntime/server.py` (Channel 3).
+    /// Every path comes from Switchboard project/app settings, never from agent input.
+    public struct BacklogConfiguration: Equatable, Hashable, Sendable {
+        public var projectPath: String
+        public var projectName: String
+        public var hub: BacklogHubConfig?
+        public var allowWrites: Bool
+
+        public init(projectPath: String, projectName: String, hub: BacklogHubConfig? = nil, allowWrites: Bool = false) {
+            self.projectPath = projectPath
+            self.projectName = projectName
+            self.hub = hub
+            self.allowWrites = allowWrites
+        }
+
+        public var arguments: [String] {
+            var args = [Flag.backlogProject, projectPath, Flag.backlogProjectName, projectName]
+            if let hub {
+                args += [Flag.backlogHub, hub.hubPath, Flag.backlogHubFile, hub.backlogFile]
+                if let inbox = hub.inboxFolder, !inbox.isEmpty {
+                    args += [Flag.backlogHubInbox, inbox]
+                }
+            }
+            if allowWrites {
+                args.append(Flag.backlogAllowWrites)
+            }
+            return args
+        }
     }
 
     /// Typed capability flags for `ChatDirectoryRuntime/server.py`, mirroring its `tools/list` gates.
@@ -109,10 +145,13 @@ public enum ChatDirectory {
         public var handoff: Bool
         public var handoffPlan: Bool
         public var planReview: Bool
+        public var backlogRead: Bool
+        public var backlogWrite: Bool
 
         public init(coreChats: Bool = false, search: Bool = false, inspect: Bool = false,
                     diagnostics: Bool = false, hostTools: Bool = false, mobileInstall: Bool = false,
-                    handoff: Bool = false, handoffPlan: Bool = false, planReview: Bool = false) {
+                    handoff: Bool = false, handoffPlan: Bool = false, planReview: Bool = false,
+                    backlogRead: Bool = false, backlogWrite: Bool = false) {
             self.coreChats = coreChats
             self.search = search
             self.inspect = inspect
@@ -122,14 +161,17 @@ public enum ChatDirectory {
             self.handoff = handoff
             self.handoffPlan = handoffPlan
             self.planReview = planReview
+            self.backlogRead = backlogRead
+            self.backlogWrite = backlogWrite
         }
 
         public static let all = Capabilities(coreChats: true, search: true, inspect: true,
                                              diagnostics: true, hostTools: true, mobileInstall: true,
-                                             handoff: true, handoffPlan: true, planReview: true)
+                                             handoff: true, handoffPlan: true, planReview: true,
+                                             backlogRead: true, backlogWrite: true)
 
         public var isEmpty: Bool {
-            !(coreChats || search || inspect || diagnostics || hostTools || mobileInstall || handoff || handoffPlan || planReview)
+            !(coreChats || search || inspect || diagnostics || hostTools || mobileInstall || handoff || handoffPlan || planReview || backlogRead || backlogWrite)
         }
 
         /// Derives enabled capabilities from `ChatDirectoryRuntime/server.py` argv (including `--plan-review`).
@@ -149,11 +191,15 @@ public enum ChatDirectory {
             let hasHandoff = value(after: Flag.handoffInbox) != nil && hasChat && (hasSnapshot || hasRoot)
             let hasHandoffPlan = value(after: Flag.handoffPlans) != nil && hasHandoff && hasRoot
             let hasPlanReview = value(after: Flag.planReview) != nil
+            let hasBacklogRead = value(after: Flag.backlogProject) != nil
+            let hasBacklogWrite = hasBacklogRead && args.contains(Flag.backlogAllowWrites)
             return Capabilities(coreChats: hasSnapshot, search: hasIndex, inspect: hasRoot,
                                 diagnostics: hasDiagnostics, hostTools: hasHost,
                                 mobileInstall: hasMobileInstall, handoff: hasHandoff,
                                 handoffPlan: hasHandoffPlan,
-                                planReview: hasPlanReview)
+                                planReview: hasPlanReview,
+                                backlogRead: hasBacklogRead,
+                                backlogWrite: hasBacklogWrite)
         }
     }
 
@@ -164,7 +210,7 @@ public enum ChatDirectory {
     public static func serverArguments(script: String, snapshot: String?, chat: String, index: String? = nil, recipe: String? = nil,
                                        root: String? = nil, references: String? = nil, diagnosticsProject: String? = nil,
                                        host: HostApplication? = nil, mobileInstall: Bool = false, handoffInbox: String? = nil,
-                                       handoffPlans: String? = nil) -> [String] {
+                                       handoffPlans: String? = nil, backlog: BacklogConfiguration? = nil) -> [String] {
         var diagnostics: [String] = []
         if let diagnosticsProject {
             diagnostics = [Flag.diagnosticsProject, diagnosticsProject, Flag.language, L10n.language.rawValue] + (host?.arguments ?? [])
@@ -174,6 +220,7 @@ public enum ChatDirectory {
             + (recipe.map { [Flag.recipe, $0] } ?? []) + (root.map { [Flag.root, $0] } ?? []) + (references.map { [Flag.references, $0] } ?? [])
             + (handoffInbox.map { [Flag.handoffInbox, $0] } ?? [])
             + (handoffPlans.map { [Flag.handoffPlans, $0] } ?? [])
+            + (backlog?.arguments ?? [])
     }
 
     /// The running app as the diagnostics server sees it: its executable and log subsystem. Present only when the app

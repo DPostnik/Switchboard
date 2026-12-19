@@ -360,6 +360,9 @@ public struct SavedState: Codable, Sendable {
     /// Folders for every project (`SharedRoots`), applied like a project's own folders to roles that accept them.
     /// Absent means none; older saved states decode without the key.
     public var sharedRoots: [AgentPermissionProfile.Root]?
+    /// Optional central backlog hub configured by the user (Settings → Advanced → Backlog).
+    /// Passed to app-owned backlog MCP tools (`switchboard_chats`) outside the sandbox; never modified by agents.
+    public var backlogHub: BacklogHubConfig?
     public var projects: [Project] = []
     public var chats: [Chat] = []
     public var model: String = CodexModelDefaults.model

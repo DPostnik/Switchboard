@@ -72,12 +72,13 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
     let requiredOptionals = [
         "limit", "since", "until", "project", "archived", "events", "before", "message_chars",
         "start", "count", "max_chars", "category", "level", "minutes", "worktree", "reviewer", "effort",
+        "source", "status", "details", "resolution",
     ]
     for lang in [AppLanguage.russian, .english] {
         #expect(AntigravityToolGuidance.antigravityChatDirectory(.init(), language: lang) == nil)
 
         let chats = try #require(AntigravityToolGuidance.antigravityChatDirectory(.all, language: lang))
-        #expect(chats.count <= 1800, "switchboard_chats sheet (\(lang)) length \(chats.count) > 1800")
+        #expect(chats.count <= 2200, "switchboard_chats sheet (\(lang)) length \(chats.count) > 2200")
         for param in requiredOptionals {
             #expect(chats.contains(param), "switchboard_chats sheet (\(lang)) missing optional param \(param)")
         }
@@ -138,12 +139,19 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
             ChatDirectory.Capabilities(coreChats: true, diagnostics: true, hostTools: true, mobileInstall: true, handoff: true)
         ),
         (
+            "backlog-read-only",
+            ChatDirectory.serverArguments(script: script.path, snapshot: nil, chat: "c1",
+                                          backlog: .init(projectPath: root.path, projectName: "demo", allowWrites: false)),
+            ChatDirectory.Capabilities(backlogRead: true)
+        ),
+        (
             "all-enabled",
             ChatDirectory.serverArguments(script: script.path, snapshot: root.appendingPathComponent("snap.json").path,
                                           chat: "c1", index: root.appendingPathComponent("idx.sqlite").path,
                                           root: root.path, diagnosticsProject: root.path, host: host,
                                           mobileInstall: true, handoffInbox: root.appendingPathComponent("inbox").path,
-                                          handoffPlans: root.appendingPathComponent("plans").path)
+                                          handoffPlans: root.appendingPathComponent("plans").path,
+                                          backlog: .init(projectPath: root.path, projectName: "demo", allowWrites: true))
                 + [ChatDirectory.Flag.planReview, planReviewDir.path],
             .all
         ),

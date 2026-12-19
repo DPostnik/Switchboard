@@ -363,6 +363,15 @@ enum AppSettingsCatalog {
                 keywords: ["папки", "folders", "shared roots", "roots", "директории", "каталоги", "доступ", "все проекты", "all projects"]
             ),
             .init(
+                id: "advanced.backlog",
+                target: .init(tab: .advanced, advancedPanel: .backlog, anchor: "advanced.backlog"),
+                title: L10n.text("Бэклог проектов", "Project backlog"),
+                subtitle: L10n.text("Центральный хаб бэклога и автопоиск локальных задач", "Central backlog hub and local project backlog discovery"),
+                location: "\(advanced) → \(AdvancedSettings.Panel.backlog.title)",
+                icon: "checklist",
+                keywords: ["бэклог", "backlog", "задачи", "tasks", "superwiki", "вики", "wiki", "хаб", "hub", "inbox", "todo"]
+            ),
+            .init(
                 id: "advanced.mail",
                 target: .init(tab: .advanced, advancedPanel: .mail, anchor: "advanced.mail"),
                 title: L10n.text("Почта (IMAP/SMTP)", "Mail (IMAP/SMTP)"),

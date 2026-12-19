@@ -1026,3 +1026,200 @@ private actor HandoffTestAgent: AgentIntegration {
     #expect(finalPlan.steps[2].prompt == "Updated prompt under flock")
     #expect(finalPlan.steps[2].useWorktree == true)
 }
+
+@Test func backlogToolsReadAndWriteLocalAndCentralHubWithInboxProtocol() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("backlog-mcp-\(UUID().uuidString)", isDirectory: true)
+    let projectDir = root.appendingPathComponent("codex-headroom-client", isDirectory: true)
+    let hubDir = root.appendingPathComponent("super-wiki", isDirectory: true)
+    try FileManager.default.createDirectory(at: projectDir.appendingPathComponent("docs"), withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: hubDir.appendingPathComponent("wiki"), withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: hubDir.appendingPathComponent("inbox/super-wiki"), withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let localDoc = projectDir.appendingPathComponent("docs/backlog.md")
+    try Data("""
+    # Local Backlog
+    - [ ] **Local parser polish** [ready] [light] — tighten edge cases _(added 2026-12-18)_
+    - [x] **Done local item** [ready]
+    """.utf8).write(to: localDoc)
+
+    let hubDoc = hubDir.appendingPathComponent("wiki/backlog.md")
+    try Data("""
+    # Бэклог проектов и идей
+
+    ## По проектам
+
+    ### fringe ([[projects/fringe]])
+    - [ ] **Fix unread counter** [ready] — badge lags _(добавлено 2026-12-11)_
+
+    ### switchboard
+    - [ ] **Audit sidebar contrast** [ready] — dark mode spinner _(добавлено 2026-12-18)_
+    - [ ] **Web polish** [raw] — overall visual pass _(добавлено 2026-12-12)_
+    """.utf8).write(to: hubDoc)
+
+    let pendingNote = hubDir.appendingPathComponent("inbox/super-wiki/2026-12-18-backlog-extra.md")
+    try Data("""
+    ---
+    from: switchboard
+    to: super-wiki
+    kind: task
+    created: 2026-12-18
+    status: open
+    mode: send
+    ---
+
+    # Добавить задачу в backlog.md
+    - [ ] **Pending inbox task** [ready]
+    """.utf8).write(to: pendingNote)
+
+    let baseArgs = [
+        "--chat", "chat-1",
+        "--backlog-project", projectDir.path,
+        "--backlog-project-name", "switchboard",
+        "--backlog-hub", hubDir.path,
+        "--backlog-hub-file", "wiki/backlog.md",
+        "--backlog-hub-inbox", "inbox",
+    ]
+
+    // 1. Read-only mode (no --backlog-allow-writes): list_backlog works, writes are rejected fail-closed.
+    let roReplies = try serve([
+        ["jsonrpc": "2.0", "id": 1, "method": "tools/list"],
+        ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["name": "list_backlog", "arguments": ["status": "ready"]]],
+        ["jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": ["name": "add_backlog_item", "arguments": ["title": "Should fail"]]],
+        ["jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": ["name": "list_backlog", "arguments": ["project": "fringe", "source": "hub"]]],
+    ], arguments: baseArgs)
+
+    let roTools = ((roReplies[1]?["result"] as? [String: Any])?["tools"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }
+    #expect(roTools == ["list_backlog"])
+
+    let listed = text(roReplies[2])
+    #expect(listed["untrusted_data"] as? Bool == true)
+    let localSection = try #require(listed["local"] as? [String: Any])
+    #expect(localSection["found"] as? Bool == true)
+    #expect(localSection["open_count"] as? Int == 1)
+    #expect(localSection["completed_count"] as? Int == 1)
+
+    let hubSection = try #require(listed["hub"] as? [String: Any])
+    #expect(hubSection["write_mode"] as? String == "inbox")
+    #expect(hubSection["matched_sections"] as? [String] == ["switchboard"])
+    #expect(hubSection["open_count"] as? Int == 1) // status=ready filters out [raw]
+    let hubNotes = try #require(hubSection["pending_inbox_notes"] as? [[String: Any]])
+    #expect(hubNotes.count == 1)
+    #expect(hubNotes[0]["file"] as? String == "2026-12-18-backlog-extra.md")
+
+    #expect((roReplies[3]?["result"] as? [String: Any])?["isError"] as? Bool == true)
+
+    let fringeListed = text(roReplies[4])
+    let fringeHub = try #require(fringeListed["hub"] as? [String: Any])
+    #expect(fringeHub["matched_sections"] as? [String] == ["fringe"])
+    #expect(fringeHub["open_count"] as? Int == 1)
+
+    // 2. Read-write mode: add to local (direct), add & close in hub (inbox notes), close local item (direct).
+    let rwArgs = baseArgs + ["--backlog-allow-writes"]
+    let rwReplies = try serve([
+        ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "add_backlog_item", "arguments": [
+            "title": "New local task", "details": "Verify local write", "status": "ready", "source": "local"
+        ]]],
+        ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["name": "add_backlog_item", "arguments": [
+            "title": "Добавить авто-тест", "details": "Через inbox", "status": "raw", "source": "hub"
+        ]]],
+        ["jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": ["name": "close_backlog_item", "arguments": [
+            "item": "Audit sidebar contrast", "resolution": "Fixed in 480d8f45", "source": "hub"
+        ]]],
+        ["jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": ["name": "close_backlog_item", "arguments": [
+            "item": "Local parser polish", "resolution": "Shipped", "source": "local"
+        ]]],
+        ["jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": ["name": "add_backlog_item", "arguments": [
+            "title": "Bad field", "path": "/etc/passwd"
+        ]]],
+    ], arguments: rwArgs)
+
+    let addedLocal = text(rwReplies[1])
+    #expect(addedLocal["added"] as? Bool == true)
+    #expect(addedLocal["mode"] as? String == "direct")
+    #expect(addedLocal["file"] as? String == "docs/backlog.md")
+
+    let addedHub = text(rwReplies[2])
+    #expect(addedHub["added"] as? Bool == true)
+    #expect(addedHub["mode"] as? String == "inbox")
+    let addNoteRel = try #require(addedHub["note_file"] as? String)
+    #expect(addNoteRel.hasPrefix("inbox/super-wiki/"))
+    let addNoteText = try String(contentsOf: hubDir.appendingPathComponent(addNoteRel), encoding: .utf8)
+    #expect(addNoteText.contains("mode: send"))
+    #expect(addNoteText.contains("from: switchboard"))
+    #expect(addNoteText.contains("### switchboard"))
+
+    let closedHub = text(rwReplies[3])
+    #expect(closedHub["closed"] as? Bool == true)
+    #expect(closedHub["mode"] as? String == "inbox")
+    let closeNoteRel = try #require(closedHub["note_file"] as? String)
+    let closeNoteText = try String(contentsOf: hubDir.appendingPathComponent(closeNoteRel), encoding: .utf8)
+    #expect(closeNoteText.contains("Audit sidebar contrast"))
+    #expect(closeNoteText.contains("480d8f45"))
+    // Hub wiki/backlog.md must stay untouched in inbox mode!
+    let untouchedHub = try String(contentsOf: hubDoc, encoding: .utf8)
+    #expect(untouchedHub.contains("- [ ] **Audit sidebar contrast**"))
+
+    let closedLocal = text(rwReplies[4])
+    #expect(closedLocal["closed"] as? Bool == true)
+    #expect(closedLocal["mode"] as? String == "direct")
+    let updatedLocal = try String(contentsOf: localDoc, encoding: .utf8)
+    #expect(updatedLocal.contains("- [x] **Local parser polish**"))
+    #expect(updatedLocal.contains("- [ ] **New local task**"))
+
+    // Extra/unknown field `path` must be rejected fail-closed.
+    #expect((rwReplies[5]?["result"] as? [String: Any])?["isError"] as? Bool == true)
+}
+
+@MainActor
+@Test func deskModelWiresBacklogHubAndRoleWriteGatingIntoChatDirectoryArguments() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("desk-backlog-\(UUID().uuidString)", isDirectory: true)
+    let projectDir = root.appendingPathComponent("demo-repo", isDirectory: true)
+    let hubDir = root.appendingPathComponent("wiki-hub", isDirectory: true)
+    let fakeScript = root.appendingPathComponent("server.py")
+    try FileManager.default.createDirectory(at: projectDir, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: hubDir.appendingPathComponent("wiki"), withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: hubDir.appendingPathComponent("inbox"), withIntermediateDirectories: true)
+    try Data("#!/usr/bin/env python3\n".utf8).write(to: fakeScript)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let store = AppStore(file: root.appendingPathComponent("metadata.sqlite"))
+    let model = DeskModel(store: store, summaryResources: nil)
+    var project = Project(path: projectDir.path)
+    project.name = "switchboard"
+    model.state.projects = [project]
+
+    // Invalid hub path is refused without saving.
+    #expect(model.updateBacklogHub(.init(hubPath: "relative/hub", backlogFile: "BACKLOG.md")) != nil)
+    #expect(model.backlogHub == nil)
+
+    // Valid hub saves canonical config.
+    let detected = BacklogHub.detectDefaults(for: hubDir.path)
+    #expect(model.updateBacklogHub(detected) == nil)
+    #expect(model.backlogHub == detected)
+
+    // Reader chat gets read-only backlog args; Developer gets --backlog-allow-writes; chatSearch gets none.
+    var readerChat = Chat(session: AgentSessionReference(connection: .originalCodex, nativeID: "r1"), projectID: project.id, title: "R", model: "m")
+    readerChat.roleID = AgentRoleID.reader
+    var devChat = Chat(session: AgentSessionReference(connection: .originalCodex, nativeID: "d1"), projectID: project.id, title: "D", model: "m")
+    devChat.roleID = AgentRoleID.developer
+    var searchChat = Chat(session: AgentSessionReference(connection: .originalCodex, nativeID: "s1"), projectID: project.id, title: "S", model: "m")
+    searchChat.chatSearch = true
+    model.state.chats = [readerChat, devChat, searchChat]
+
+    let readerArgs = try #require(model.chatDirectoryArguments(for: readerChat.id, script: fakeScript))
+    let readerCaps = ChatDirectory.Capabilities.from(serverArguments: readerArgs)
+    #expect(readerCaps.backlogRead == true)
+    #expect(readerCaps.backlogWrite == false)
+    #expect(readerArgs.contains("--backlog-hub"))
+
+    let devArgs = try #require(model.chatDirectoryArguments(for: devChat.id, script: fakeScript))
+    let devCaps = ChatDirectory.Capabilities.from(serverArguments: devArgs)
+    #expect(devCaps.backlogRead == true)
+    #expect(devCaps.backlogWrite == true)
+
+    let searchArgs = try #require(model.chatDirectoryArguments(for: searchChat.id, script: fakeScript))
+    let searchCaps = ChatDirectory.Capabilities.from(serverArguments: searchArgs)
+    #expect(searchCaps.backlogRead == false)
+    #expect(searchCaps.backlogWrite == false)
+}

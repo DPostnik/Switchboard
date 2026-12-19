@@ -6,11 +6,12 @@ import ContextTranscript
 /// Settings → Advanced: rarely used groups behind a compact left list; each panel scrolls on its own.
 struct AdvancedSettings: View {
     enum Panel: String, CaseIterable, Identifiable, Hashable, Sendable {
-        case folders, mail, mobile, permissions, plugins, system
+        case folders, backlog, mail, mobile, permissions, plugins, system
         var id: String { rawValue }
         var title: String {
             switch self {
             case .folders: L10n.text("Папки для всех проектов", "Folders for all projects")
+            case .backlog: L10n.text("Бэклог", "Backlog")
             case .mail: L10n.text("Почта (IMAP/SMTP)", "Mail (IMAP/SMTP)")
             case .mobile: L10n.text("Телефон и веб", "Phone & web")
             case .permissions: L10n.text("Журнал разрешений", "Permission log")
@@ -21,6 +22,7 @@ struct AdvancedSettings: View {
         var icon: String {
             switch self {
             case .folders: "folder.badge.plus"
+            case .backlog: "checklist"
             case .mail: "envelope"
             case .mobile: "iphone"
             case .permissions: "lock.shield"
@@ -62,6 +64,11 @@ struct AdvancedSettings: View {
             DeskSettingsPage(scrollTo: scrollTarget, scrollTrigger: scrollTrigger) {
                 SharedRootsSettings(model: model)
                     .settingsAnchor("advanced.folders", highlighted: highlightedAnchor)
+            }
+        case .backlog:
+            DeskSettingsPage(scrollTo: scrollTarget, scrollTrigger: scrollTrigger) {
+                BacklogSettingsView(model: model)
+                    .settingsAnchor("advanced.backlog", highlighted: highlightedAnchor)
             }
         case .mail:
             DeskSettingsPage(scrollTo: scrollTarget, scrollTrigger: scrollTrigger) {

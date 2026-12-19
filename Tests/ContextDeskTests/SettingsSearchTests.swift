@@ -28,6 +28,12 @@ final class SettingsSearchTests: XCTestCase {
         let folders = SettingsSearch.match(entries, query: "папки")
         XCTAssertEqual(folders.local.first?.target, AppSettingsTarget(tab: .advanced, advancedPanel: .folders, anchor: "advanced.folders"))
 
+        let backlogRU = SettingsSearch.match(entries, query: "бэклог")
+        XCTAssertEqual(backlogRU.local.first?.target, AppSettingsTarget(tab: .advanced, advancedPanel: .backlog, anchor: "advanced.backlog"))
+
+        let backlogEN = SettingsSearch.match(entries, query: "superwiki")
+        XCTAssertEqual(backlogEN.local.first?.target, AppSettingsTarget(tab: .advanced, advancedPanel: .backlog, anchor: "advanced.backlog"))
+
         let phone = SettingsSearch.match(entries, query: "телефон")
         XCTAssertEqual(phone.local.first?.target, AppSettingsTarget(tab: .advanced, advancedPanel: .mobile, anchor: "advanced.mobile"))
 

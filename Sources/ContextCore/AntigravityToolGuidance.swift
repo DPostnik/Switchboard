@@ -122,6 +122,27 @@ public enum AntigravityToolGuidance {
                 shape: #"review_plan: {"round*":1,"material":"...","summary":"...","feedback_summary":"...","reviewer":"...","effort":"low|medium|high|xhigh|max"}"#
             ))
         }
+        if capabilities.backlogRead {
+            specs.append(ToolSpec(
+                tool: "list_backlog",
+                enums: ["source": ["all", "local", "hub"], "status": ["all", "ready", "raw"]],
+                shape: #"list_backlog: {"source":"all|local|hub","project":"...","status":"all|ready|raw"}"#
+            ))
+        }
+        if capabilities.backlogWrite {
+            specs.append(ToolSpec(
+                tool: "add_backlog_item",
+                required: ["title"],
+                enums: ["status": ["ready", "raw"], "effort": ["light", "heavy"], "source": ["auto", "local", "hub"]],
+                shape: #"add_backlog_item: {"title*":"...","details":"...","status":"ready|raw","effort":"light|heavy","source":"auto|local|hub","project":"..."}"#
+            ))
+            specs.append(ToolSpec(
+                tool: "close_backlog_item",
+                required: ["item"],
+                enums: ["source": ["auto", "local", "hub"]],
+                shape: #"close_backlog_item: {"item*":"...","resolution":"...","source":"auto|local|hub","project":"..."}"#
+            ))
+        }
         return specs
     }
 
@@ -158,7 +179,7 @@ public enum AntigravityToolGuidance {
         specs.map { "  - \($0.shape)" }.joined(separator: "\n")
     }
 
-    /// Antigravity cheat sheet for `switchboard_chats` (single language, `<= 1,800` chars with all capabilities).
+    /// Antigravity cheat sheet for `switchboard_chats` (single language, `<= 2,200` chars with all capabilities).
     public static func antigravityChatDirectory(_ capabilities: ChatDirectory.Capabilities,
                                                 language: AppLanguage = L10n.language) -> String? {
         let specs = chatDirectorySpecs(for: capabilities)
