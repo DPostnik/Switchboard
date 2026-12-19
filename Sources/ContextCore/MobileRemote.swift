@@ -259,7 +259,8 @@ public struct RemoteChat: Codable, Identifiable, Sendable, Equatable {
     public var canQueue: Bool?
     /// The Mac accepts `RemoteCommand.interruptAndSend` for the running `turn` now.
     public var canInterrupt: Bool?
-    /// A web chat (`WebChats`): the web client lists only these and reads their full text from `remote_web_messages`.
+    /// A web-originated or restored chat (`WebChats`) with full 500-message cloud retention; nil for regular Mac chats
+    /// (which also appear on Web and read their full text from `remote_web_messages` when published).
     public var web: Bool?
     /// Messages of this chat whose full text is in `remote_web_messages`: every web chat and the phone's listed chats.
     /// Nil on older hosts and when the cloud holds none; the phone then shows the clipped `messages`.
@@ -270,6 +271,12 @@ public struct RemoteChat: Codable, Identifiable, Sendable, Equatable {
     public var pinned: Bool?
     /// True when protected from hourly auto-archiving on the Mac; nil on older hosts.
     public var keepActive: Bool?
+    /// ISO 8601 last-update timestamp on the Mac; nil on older hosts.
+    public var updated: String?
+    /// Saved sidebar position within the project on the Mac; nil when unordered or on older hosts.
+    public var sidebarOrder: Int?
+    /// True when the chat has an unread completion on the Mac; nil when read or on older hosts.
+    public var unread: Bool?
     /// Live turn progress digest and checklist while running; absent on older hosts or idle chats.
     public var progress: RemoteTurnProgress?
     /// Persistent `/cross-review` stage tracker; stays present across stops and restarts until dismissed.
@@ -1113,6 +1120,10 @@ public struct RemoteWebMessage: Codable, Sendable, Hashable {
     }
 }
 public struct RemoteSnapshot: Codable, Sendable, Equatable {
+    /// Top chats carrying up to 20 clipped messages in the snapshot for phone previews.
+    public static let fullPreviewChatLimit = 20
+    /// Maximum chats carried in one snapshot (matches `patch_remote_snapshot`'s 60-chat limit).
+    public static let chatLimit = fullPreviewChatLimit + WebChats.snapshotLimit
     public var version = 1
     public var projects: [RemoteProject]
     public var chats: [RemoteChat]

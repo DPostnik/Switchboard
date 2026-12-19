@@ -26,11 +26,11 @@ export function AttentionView({ engine, state, device, onOpen }: Props) {
   const waiting = waitingChats(device)
   const important = openAttentionItems(device)
 
-  const isWebChat = (id: string) => device.snapshot.chats.some((chat) => chat.id === id && chat.web === true)
+  const isListedChat = (id: string) => device.snapshot.chats.some((chat) => chat.id === id)
 
   useEffect(() => {
     for (const chatID of Object.keys(restoring)) {
-      if (!isWebChat(chatID)) continue
+      if (!isListedChat(chatID)) continue
       setRestoring((current) => {
         const next = { ...current }
         delete next[chatID]
@@ -52,7 +52,7 @@ export function AttentionView({ engine, state, device, onOpen }: Props) {
   }
 
   const openOrRestore = async (chatID: string, projectID: string) => {
-    if (isWebChat(chatID)) {
+    if (isListedChat(chatID)) {
       onOpen(chatID)
       return
     }
@@ -63,7 +63,7 @@ export function AttentionView({ engine, state, device, onOpen }: Props) {
   }
 
   const restoreState = (chatID: string): 'idle' | 'busy' | 'failed' => {
-    if (isWebChat(chatID)) return 'idle'
+    if (isListedChat(chatID)) return 'idle'
     if (state.inFlight.has(chatKey(device.id, chatID))) return 'busy'
     const command = commandByID(restoring[chatID])
     if (!command) return 'idle'
@@ -98,7 +98,7 @@ export function AttentionView({ engine, state, device, onOpen }: Props) {
               <div className="attention-list">
                 {waiting.map(({ chat, project }) => {
                   const status = restoreState(chat.id)
-                  const canOpen = chat.web === true || (chat.readOnly !== true && chat.chatSearch !== true)
+                  const canOpen = isListedChat(chat.id) || (chat.readOnly !== true && chat.chatSearch !== true)
                   return (
                     <button
                       key={chat.id}
@@ -135,8 +135,8 @@ export function AttentionView({ engine, state, device, onOpen }: Props) {
                 {important.map(({ item, project }) => {
                   const rState = resolveState(item.id)
                   const threadID = item.threadID ?? null
-                  const alreadyWeb = threadID ? isWebChat(threadID) : false
-                  const canOpenReport = Boolean(threadID && (alreadyWeb || item.canRestoreChat === true))
+                  const alreadyListed = threadID ? isListedChat(threadID) : false
+                  const canOpenReport = Boolean(threadID && (alreadyListed || item.canRestoreChat === true))
                   const openState = threadID ? restoreState(threadID) : 'idle'
                   const tone = item.kind === 'blocker' ? 'blocker' : item.kind === 'quotaWait' ? 'quotaWait' : 'runProblem'
                   return (

@@ -5,7 +5,7 @@ import { s, type StringKey } from '../i18n/strings'
 import { commands } from '../protocol/commands'
 import { chatReferenceLink, chatReferenceText } from '../protocol/links'
 import { chatKey } from '../protocol/receipts'
-import { expiryDate, findProject, needsYouCount, webChats } from '../protocol/snapshot'
+import { expiryDate, findProject, listedChats, needsYouCount } from '../protocol/snapshot'
 import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteProject } from '../protocol/types'
 import type { WebPushController } from '../protocol/webPush'
 import type { Connection, EngineState } from '../sync/engine'
@@ -68,9 +68,9 @@ export function Sidebar({ engine, state, device, selectedProject, onSelectProjec
   const lastActive = device ? state.lastActive[device.id] ?? {} : {}
   const selectedChat = view.kind === 'chat' ? view.id : null
   const tone = state.connection === 'connected' ? 'ok' : ['failed', 'signedOut', 'offline'].includes(state.connection) ? 'bad' : 'wait'
-  const pinnedChats = device ? webChats(device).filter((chat) => chat.pinned === true) : []
+  const pinnedChats = device ? listedChats(device).filter((chat) => chat.pinned === true) : []
   const attentionCount = needsYouCount(device)
-  const menuChat = menuTarget && device ? device.snapshot.chats.find((chat) => chat.id === menuTarget.chatID && chat.web === true) : undefined
+  const menuChat = menuTarget && device ? device.snapshot.chats.find((chat) => chat.id === menuTarget.chatID) : undefined
 
   const openChatMenu = (chat: RemoteChat, point: { x: number; y: number }) => {
     const active = document.activeElement
@@ -124,7 +124,7 @@ export function Sidebar({ engine, state, device, selectedProject, onSelectProjec
             <div className="favorites-list">
               {pinnedChats.map((chat) => (
                 <ChatRow key={'fav-' + chat.id} chat={chat} selected={selectedChat === chat.id}
-                  active={lastActive[chat.id]} now={now} onOpen={() => onView({ kind: 'chat', id: chat.id })}
+                  active={lastActive[chat.id] ?? chat.updated ?? undefined} now={now} onOpen={() => onView({ kind: 'chat', id: chat.id })}
                   onContextMenu={(point) => openChatMenu(chat, point)} />
               ))}
             </div>
@@ -132,7 +132,7 @@ export function Sidebar({ engine, state, device, selectedProject, onSelectProjec
         )}
         {device && projects.length > 0 && <div className="section-header">{s('projects')}</div>}
         {device && projects.map((project) => {
-          const chats = webChats(device, project.id)
+          const chats = listedChats(device, project.id)
           const creations = pending.filter((command) => command.project.toLowerCase() === project.id.toLowerCase())
           const has = chats.length + creations.length > 0
           const open = expansion[project.id] ?? has
@@ -235,6 +235,7 @@ interface GroupProps {
 function ProjectGroup({ project, chats, creations, open, selected, selectedChat, lastActive, now, onToggle, onNewChat, onView, onOpenMenu }: GroupProps) {
   const waiting = chats.some(needsYou) || (project.attention?.length ?? 0) > 0
   const running = chats.some((chat) => chat.running) || creations.length > 0
+  const unread = !waiting && !running && chats.some((chat) => chat.unread === true)
   const canCreate = project.canUseWeb === true && project.canCreateChat !== false
   const listID = 'project-chats-' + project.id
   return (
@@ -246,6 +247,7 @@ function ProjectGroup({ project, chats, creations, open, selected, selectedChat,
           <span className="project-name ellipsis">{project.name}</span>
           {waiting && <span className="dot attention" role="img" aria-label={s('actionRequired')} title={s('actionRequired')} />}
           {!open && running && <span className="spinner small" role="img" aria-label={s('running')} title={s('running')} />}
+          {!open && unread && <span className="dot unread" role="img" aria-label={s('unreadResponse')} title={s('unreadResponse')} />}
         </button>
         {canCreate && (
           <button type="button" className="row-tool" onClick={onNewChat}
@@ -265,7 +267,7 @@ function ProjectGroup({ project, chats, creations, open, selected, selectedChat,
           ))}
           {chats.map((chat) => (
             <ChatRow key={chat.id} chat={chat} selected={selectedChat === chat.id}
-              active={lastActive[chat.id]} now={now} onOpen={() => onView({ kind: 'chat', id: chat.id })}
+              active={lastActive[chat.id] ?? chat.updated ?? undefined} now={now} onOpen={() => onView({ kind: 'chat', id: chat.id })}
               onContextMenu={(point) => onOpenMenu(chat, point)} />
           ))}
           {chats.length === 0 && creations.length === 0 && <div className="project-empty">{s('noChatsInProject')}</div>}
@@ -337,9 +339,10 @@ function ChatRow({ chat, selected, active, now, onOpen, onContextMenu }: {
     onOpen()
   }
 
-  const expiry = expiryDate(active)
+  const expiry = chat.web === true ? expiryDate(active) : null
+  const showExpiry = expiry && expiry.getTime() > now
   const title = chat.title || s('newChat')
-  const meta = [formatRelative(active, now), expiry ? t(`в облаке до ${formatDate(expiry)}`, `in the cloud until ${formatDate(expiry)}`) : null].filter(Boolean).join(' · ')
+  const meta = [formatRelative(active, now), showExpiry ? t(`в облаке до ${formatDate(expiry)}`, `in the cloud until ${formatDate(expiry)}`) : null].filter(Boolean).join(' · ')
   return (
     <button
       type="button"
@@ -359,6 +362,9 @@ function ChatRow({ chat, selected, active, now, onOpen, onContextMenu }: {
       {chat.keepActive === true && <Icon name="lock" size={12} className="chat-row-badge" label={s('protectedFromAutoArchive')} />}
       {needsYou(chat) && <span className="dot attention" role="img" aria-label={s('actionRequired')} />}
       {chat.running && <span className="spinner small" role="img" aria-label={s('running')} />}
+      {chat.unread === true && !selected && !chat.running && !needsYou(chat) && (
+        <span className="dot unread" role="img" aria-label={s('unreadResponse')} title={s('unreadResponse')} />
+      )}
     </button>
   )
 }

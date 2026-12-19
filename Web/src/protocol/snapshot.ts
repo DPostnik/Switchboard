@@ -48,9 +48,26 @@ export function changedChats(before: RemoteDevice | undefined, after: RemoteDevi
   return result
 }
 
-/** Only web chats are listed, in the published order. */
-export function webChats(device: RemoteDevice | undefined, project?: string | null): RemoteChat[] {
-  return (device?.snapshot.chats ?? []).filter((chat) => chat.web === true && (!project || chat.project.toLowerCase() === project.toLowerCase()))
+/** macOS sidebar order within a project: saved `sidebarOrder` ascending, unordered chats above it, else newest `updated` first. */
+export function compareSidebarChats(a: RemoteChat, b: RemoteChat): number {
+  const ao = typeof a.sidebarOrder === 'number' ? a.sidebarOrder : null
+  const bo = typeof b.sidebarOrder === 'number' ? b.sidebarOrder : null
+  if (ao !== null && bo !== null && ao !== bo) return ao - bo
+  if (ao === null && bo !== null) return -1
+  if (ao !== null && bo === null) return 1
+  const au = a.updated ? Date.parse(a.updated) : Number.NaN
+  const bu = b.updated ? Date.parse(b.updated) : Number.NaN
+  const aValid = Number.isFinite(au)
+  const bValid = Number.isFinite(bu)
+  if (aValid && bValid && au !== bu) return bu - au
+  if (aValid !== bValid) return aValid ? -1 : 1
+  return 0
+}
+
+/** All listed chats of the device (macOS and web), optionally filtered by project and sorted in macOS sidebar order. */
+export function listedChats(device: RemoteDevice | undefined, project?: string | null): RemoteChat[] {
+  const chats = (device?.snapshot.chats ?? []).filter((chat) => !project || chat.project.toLowerCase() === project.toLowerCase())
+  return project ? [...chats].sort(compareSidebarChats) : chats
 }
 
 /** Open important messages across all shared projects, newest `lastSeen` first. */

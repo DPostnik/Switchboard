@@ -45,7 +45,7 @@ interface Props {
 }
 
 export function ChatView({ engine, state, device, chatID, onOpen }: Props) {
-  const chat = device.snapshot.chats.find((value) => value.id === chatID && value.web === true)
+  const chat = device.snapshot.chats.find((value) => value.id === chatID)
   useEffect(() => {
     engine.watch(device.id, chatID)
     return () => engine.watch(null, null)
@@ -99,11 +99,12 @@ function OpenChat({ engine, state, device, chat, onOpen }: { engine: EngineLike;
   const key = chatKey(device.id, chat.id)
   const web = state.web[key]
   const messages = useMemo(() => mergeTranscript(web?.messages, chat.messages), [web?.messages, chat.messages])
-  const lastActive = state.lastActive[device.id]?.[chat.id]
-  const expiry = expiryDate(lastActive)
+  const lastActive = state.lastActive[device.id]?.[chat.id] ?? chat.updated ?? undefined
+  const expiry = chat.web === true ? expiryDate(lastActive) : null
+  const showExpiry = expiry && expiry.getTime() > Date.now()
   const detail = [
     lastActive ? formatRelative(lastActive) : null,
-    expiry ? t(`в облаке до ${formatDate(expiry)}`, `in the cloud until ${formatDate(expiry)}`) : null,
+    showExpiry ? t(`в облаке до ${formatDate(expiry)}`, `in the cloud until ${formatDate(expiry)}`) : null,
   ].filter(Boolean).join(' · ')
   const { name: author, provider: authorProvider } = agentIdentity(device, chat)
 
@@ -113,21 +114,21 @@ function OpenChat({ engine, state, device, chat, onOpen }: { engine: EngineLike;
     const commandID = restoring[id]
     return commandID ? state.commands.find((command) => command.id === commandID) : undefined
   }
-  const isWebChat = (id: string) => device.snapshot.chats.some((value) => value.id === id && value.web === true)
+  const isListedChat = (id: string) => device.snapshot.chats.some((value) => value.id === id)
   const linkRender: ChatLinkRender | null = chat.chatSearch === true ? {
     label: (id) => {
-      if (isWebChat(id)) return s('open')
+      if (isListedChat(id)) return s('open')
       if (state.inFlight.has(chatKey(device.id, id))) return s('opening')
       const command = restoreCommand(id)
       if (command?.status === 'rejected' || command?.status === 'uncertain') return s('restoreFailed')
       if (command) return s('opening')
       return s('openInBrowser')
     },
-    disabled: (id) => !isWebChat(id) && (state.inFlight.has(chatKey(device.id, id)) || (restoreCommand(id) !== undefined && !['rejected', 'uncertain'].includes(restoreCommand(id)!.status))),
+    disabled: (id) => !isListedChat(id) && (state.inFlight.has(chatKey(device.id, id)) || (restoreCommand(id) !== undefined && !['rejected', 'uncertain'].includes(restoreCommand(id)!.status))),
   } : null
 
   const restore = async (id: string) => {
-    if (isWebChat(id)) {
+    if (isListedChat(id)) {
       onOpen(id)
       return
     }

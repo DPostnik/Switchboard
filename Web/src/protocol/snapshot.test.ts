@@ -3,7 +3,7 @@ import { mergeTranscript } from './messages'
 import { Receipts, chatKey, creationKey, receiptKey } from './receipts'
 import { parseInvalidation, presentMacs } from './realtime'
 import { commands } from './commands'
-import { agentTitle, applyDelta, changedChats, chatModels, chatRoles, elapsedSeconds, expiryDate, mergeFetched, needsYouCount, newChatModels, newChatRoles, openAttentionItems, replaceDevice, waitingChats, webChats } from './snapshot'
+import { agentTitle, applyDelta, changedChats, chatModels, chatRoles, compareSidebarChats, elapsedSeconds, expiryDate, listedChats, mergeFetched, needsYouCount, newChatModels, newChatRoles, openAttentionItems, replaceDevice, waitingChats } from './snapshot'
 import type { RemoteChat, RemoteDevice, RemoteSnapshotDelta } from './types'
 
 const deviceID = '0a1b2c3d-1111-4222-8333-444455556666'
@@ -67,10 +67,32 @@ describe('snapshot delta merge', () => {
     expect([...changedChats(before, after)].sort()).toEqual(['b', 'c'])
   })
 
-  it('lists only web chats, optionally by project', () => {
-    const value = device(1, [chat('a', { web: true }), chat('b'), chat('c', { web: true, project: 'q' })])
-    expect(webChats(value).map((item) => item.id)).toEqual(['a', 'c'])
-    expect(webChats(value, 'Q').map((item) => item.id)).toEqual(['c'])
+  it('lists all macOS and web chats, optionally filtered by project in macOS sidebar order', () => {
+    const value = device(1, [
+      chat('a', { web: true, project: 'p', updated: '2026-12-18T10:00:00Z', sidebarOrder: 2 }),
+      chat('b', { project: 'p', updated: '2026-12-18T09:00:00Z', sidebarOrder: 0 }),
+      chat('c', { project: 'p', updated: '2026-12-18T11:00:00Z' }),
+      chat('d', { web: true, project: 'q', updated: '2026-12-18T08:00:00Z' }),
+    ])
+    expect(listedChats(value).map((item) => item.id)).toEqual(['a', 'b', 'c', 'd'])
+    // Within a project: unordered chats first (newest first), then saved sidebarOrder ascending.
+    expect(listedChats(value, 'P').map((item) => item.id)).toEqual(['c', 'b', 'a'])
+    expect(listedChats(value, 'Q').map((item) => item.id)).toEqual(['d'])
+    expect(compareSidebarChats(chat('x', { updated: '2026-12-18T12:00:00Z' }), chat('y', { updated: '2026-12-18T11:00:00Z' }))).toBeLessThan(0)
+  })
+
+  it('lists more than 20 macOS and web chats without truncation', () => {
+    const many = Array.from({ length: 35 }, (_, index) =>
+      chat(`chat-${index}`, {
+        project: 'p',
+        web: index % 5 === 0 ? true : undefined,
+        updated: new Date(Date.UTC(2026, 11, 18, 12, 0, 0) - index * 60_000).toISOString(),
+      }),
+    )
+    const value = device(1, many)
+    expect(listedChats(value, 'p')).toHaveLength(35)
+    expect(listedChats(value, 'p')[0].id).toBe('chat-0')
+    expect(listedChats(value, 'p')[34].id).toBe('chat-34')
   })
 
   it('collects open attention items sorted by lastSeen and waiting chats including non-web chats', () => {
@@ -123,7 +145,7 @@ describe('snapshot delta merge', () => {
         ],
       },
     }
-    expect(webChats(value).map((c) => c.id)).toEqual(['web-idle', 'web-question'])
+    expect(listedChats(value).map((c) => c.id)).toEqual(['web-idle', 'desk-approval', 'web-question', 'desk-handoff'])
     expect(openAttentionItems(value).map((entry) => entry.item.id)).toEqual(['att-newer', 'att-older'])
     expect(waitingChats(value).map((entry) => entry.chat.id)).toEqual(['desk-approval', 'web-question', 'desk-handoff'])
     expect(needsYouCount(value)).toBe(5)

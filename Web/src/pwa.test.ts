@@ -109,19 +109,19 @@ describe('pwa', () => {
     expect(isStandaloneDisplay(undefined, undefined)).toBe(false)
   })
 
-  it('counts only web chats waiting for approval or interaction across devices', () => {
+  it('counts all macOS and web chats waiting for approval or interaction across devices', () => {
     const devices = [
       makeDevice('mac-1', [
         { id: 'c1', project: 'p1', title: 'Approval', running: false, messages: [], approvals: [{ id: 'a1', details: 'run', canAllow: true }], web: true },
         { id: 'c2', project: 'p1', title: 'Question', running: false, messages: [], approvals: [], interactions: [{ id: 'i1', kind: 'questions', questions: [], canAnswer: true, canDecline: true }], web: true },
         { id: 'c3', project: 'p1', title: 'Idle', running: false, messages: [], approvals: [], web: true },
-        { id: 'c4', project: 'p1', title: 'Desktop only', running: false, messages: [], approvals: [{ id: 'a2', details: 'run', canAllow: true }], web: false },
+        { id: 'c4', project: 'p1', title: 'Desktop chat', running: false, messages: [], approvals: [{ id: 'a2', details: 'run', canAllow: true }], web: false },
       ]),
       makeDevice('mac-2', [
         { id: 'c5', project: 'p1', title: 'Both', running: false, messages: [], approvals: [{ id: 'a3', details: 'run', canAllow: true }], interactions: [{ id: 'i2', kind: 'questions', questions: [], canAnswer: true, canDecline: true }], web: true },
       ]),
     ]
-    expect(attentionBadgeCount(devices)).toBe(3)
+    expect(attentionBadgeCount(devices)).toBe(4)
     expect(attentionBadgeCount([])).toBe(0)
   })
 

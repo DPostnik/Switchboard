@@ -230,6 +230,7 @@ button:disabled { cursor: default; }
 .dot.ok { background: var(--positive); }
 .dot.wait, .dot.attention { background: var(--attention); }
 .dot.bad { background: var(--problem); }
+.dot.unread { background: var(--accent); }
 .dot.off { background: var(--muted-icon); }
 
 .pulse-dot { display: inline-block; width: 11px; height: 11px; margin: 4px; border-radius: 50%; background: var(--muted-icon); flex: none; animation: breathe 0.8s ease-in-out infinite alternate; vertical-align: middle; }

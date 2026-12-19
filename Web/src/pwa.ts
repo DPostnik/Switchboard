@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import { webChats } from './protocol/snapshot'
+import { listedChats } from './protocol/snapshot'
 import type { RemoteDevice } from './protocol/types'
 
 export type ServiceWorkerLike = {
@@ -44,7 +44,7 @@ export function isStandaloneDisplay(
 export function attentionBadgeCount(devices: readonly RemoteDevice[]): number {
   let count = 0
   for (const device of devices) {
-    for (const chat of webChats(device)) {
+    for (const chat of listedChats(device)) {
       if (chat.approvals.length > 0 || (chat.interactions ?? []).length > 0) count += 1
     }
   }

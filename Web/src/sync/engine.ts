@@ -559,7 +559,7 @@ export class Engine {
     const key = chatKey(device, chat)
     if (this.stopped || this.state.webTables === false) return
     const chatValue = this.state.devices.find((value) => value.id === device)?.snapshot.chats.find((value) => value.id === chat)
-    if (chatValue && chatValue.web !== true) return
+    if (chatValue && chatValue.web !== true && !(chatValue.webMessages && chatValue.webMessages > 0)) return
     if (this.webLoading.has(key)) {
       this.webAgain.add(key)
       return

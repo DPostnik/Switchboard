@@ -337,6 +337,9 @@ export interface RemoteChat {
   chatSearch?: boolean | null
   pinned?: boolean | null
   keepActive?: boolean | null
+  updated?: string | null
+  sidebarOrder?: number | null
+  unread?: boolean | null
   progress?: RemoteTurnProgress | null
   crossReview?: RemoteCrossReview | null
   handoffs?: RemoteHandoffProposal[] | null

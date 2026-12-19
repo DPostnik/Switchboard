@@ -101,11 +101,13 @@ import ContextCore
     model.chatID = "web:one"
     model.items = (0..<8).map { TranscriptItem(id: "m\($0)", kind: $0 % 2 == 0 ? "user" : "assistant", text: String(repeating: "Ответ ", count: 1_000)) }
     let snapshot = await model.remoteSnapshot(projects: [project.id.uuidString])
-    #expect(snapshot.chats.count == 21)
+    // All 24 non-archived chats fit within RemoteSnapshot.chatLimit (60), including macOS chats beyond the top 20.
+    #expect(snapshot.chats.count == 24)
     let listed = try #require(snapshot.chats.first { $0.id == "web:one" })
     #expect(listed.web == true && listed.messages.count == WebChats.snapshotMessages)
     #expect(listed.messages.allSatisfy { $0.truncated == true })
-    #expect(!snapshot.chats.contains { $0.id == "web:old" })
+    let oldListed = try #require(snapshot.chats.first { $0.id == "web:old" })
+    #expect(oldListed.web == nil)
     #expect(snapshot.chats.filter { $0.web == true }.map(\.id) == ["web:one"])
     // The web reads the full text.
     let full = try #require(await model.webMessages("web:one", limit: WebChats.messageLimit))

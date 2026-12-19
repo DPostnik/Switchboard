@@ -100,7 +100,8 @@ export const strings = {
 
   projects: ['Проекты', 'Projects'],
   favorites: ['Избранное', 'Favorites'],
-  noChatsInProject: ['Чатов в браузере пока нет', 'No browser chats yet'],
+  noChatsInProject: ['Чатов пока нет', 'No chats yet'],
+  unreadResponse: ['Есть непрочитанный ответ', 'Unread reply'],
   actionRequired: ['Требуется действие', 'Action required'],
   toggleSidebar: ['Показать или скрыть боковую панель', 'Show or hide the sidebar'],
   macStatus: ['Состояние Mac', 'Mac status'],

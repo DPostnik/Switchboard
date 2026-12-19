@@ -3621,25 +3621,32 @@ struct ChatRunState: Equatable {
     func remoteSnapshot(projects: Set<String>) async -> RemoteSnapshot {
         await refreshSettingsProposalsAsync()
         await refreshHandoffProposalsAsync()
-        let selected = state.projects.filter { projects.contains($0.id.uuidString) }
+        let selected = state.visibleProjects.filter { projects.contains($0.id.uuidString) }
+        let selectedIDs = Set(selected.map(\.id))
         var chats: [RemoteChat] = []
         var projectApprovals: [String: [RemoteApproval]] = [:]
-        for chat in state.chats where projects.contains(chat.projectID.uuidString) && !chat.isArchived {
+        for chat in state.chats where selectedIDs.contains(chat.projectID) && !chat.isArchived {
             let requests = remoteSettingsProposals.approvals(chat: chat.id, sharedProjects: projects)
             if !requests.isEmpty { projectApprovals[chat.id] = requests }
         }
         let handoffsByChat = handoffProposalsByChat
         let defaultHandoffAgentTag = profile(defaultHandoffAgent())?.remoteAgent
         let awaitingApproval = Set(pending.map(\.threadID)).union(projectApprovals.keys).union(handoffsByChat.keys)
-        let enabled = state.chats.filter { projects.contains($0.projectID.uuidString) && !$0.isArchived }
+        let enabled = state.chats.filter { selectedIDs.contains($0.projectID) && !$0.isArchived }
         let phoneChats = enabled.sorted(by: {
             if awaitingApproval.contains($0.id) != awaitingApproval.contains($1.id) { return awaitingApproval.contains($0.id) }
-            return $0.updated > $1.updated
-        }).prefix(20)
-        // Web chats are always listed for the web client; beyond the phone's 20 they carry only their latest messages.
+            return $0.updated == $1.updated ? $0.id < $1.id : $0.updated > $1.updated
+        }).prefix(RemoteSnapshot.fullPreviewChatLimit)
+        // Beyond the top 20 full-preview chats, publish the remaining active chats (macOS and web) up to the
+        // 60-chat snapshot cap with only their latest few messages so the payload stays compact.
         let phoneIDs = Set(phoneChats.map(\.id))
-        let webChats = enabled.filter { $0.isWebVisible && !phoneIDs.contains($0.id) }.sorted { $0.updated > $1.updated }.prefix(WebChats.snapshotLimit)
-        for chat in Array(phoneChats) + webChats {
+        let additionalChats = enabled.filter { !phoneIDs.contains($0.id) }.sorted(by: {
+            if $0.isPinned != $1.isPinned { return $0.isPinned }
+            let lhsBusy = isBusy(threadID: $0.id), rhsBusy = isBusy(threadID: $1.id)
+            if lhsBusy != rhsBusy { return lhsBusy }
+            return $0.updated == $1.updated ? $0.id < $1.id : $0.updated > $1.updated
+        }).prefix(WebChats.snapshotLimit)
+        for chat in Array(phoneChats) + additionalChats {
             let messages: [TranscriptItem]
             if chat.id == chatID { messages = items }
             else {
@@ -3667,6 +3674,9 @@ struct ChatRunState: Equatable {
             if chat.chatSearch == true { remote.chatSearch = true }
             remote.pinned = chat.isPinned
             remote.keepActive = chat.isProtectedFromAutoArchive
+            remote.updated = Self.remoteTimestampFormatter.string(from: chat.updated)
+            remote.sidebarOrder = chat.sidebarOrder
+            if chat.hasUnreadResponse { remote.unread = true }
             if remote.running, let run = runs[chat.id] {
                 // The host replaces this with the current tool call when it saw one.
                 remote.activity = activity.statuses[chat.id].map { String($0.prefix(RemoteChat.activityLimit)) }

@@ -471,3 +471,55 @@ import ContextCore
     #expect(model.handoffPlanControl(for: plan.id).cancelledAt != nil)
     #expect(!model.handoffProposals.contains { $0.id == det2 })
 }
+
+@Test @MainActor func remoteSnapshotPublishesAllActiveMacAndWebChatsWithBoundedPayloadAndParityMetadata() async throws {
+    let model = DeskModel()
+    let visible = Project(path: "/tmp/visible-project")
+    var hidden = Project(path: "/tmp/hidden-project")
+    hidden.hidden = true
+    model.state.projects = [visible, hidden]
+
+    let now = Date()
+    var chats: [Chat] = (0..<64).map { index in
+        var chat = Chat(id: "mac-\(String(format: "%02d", index))", projectID: visible.id, title: "Mac \(index)", model: "")
+        chat.updated = now.addingTimeInterval(-Double(index * 60))
+        if index == 25 { chat.sidebarOrder = 1; chat.unreadCompletionID = "done-25" }
+        return chat
+    }
+    var pinnedOld = Chat(id: "mac-pinned-old", projectID: visible.id, title: "Pinned old", model: "")
+    pinnedOld.updated = now.addingTimeInterval(-30 * 24 * 3600)
+    pinnedOld.pinned = true
+    var webChat = Chat(id: "web:recent", projectID: visible.id, title: "Web chat", model: "")
+    webChat.updated = now.addingTimeInterval(-30 * 60)
+    webChat.webSince = webChat.updated
+    var archived = Chat(id: "mac-archived", projectID: visible.id, title: "Archived", model: "")
+    archived.archived = true
+    archived.updated = now
+    var hiddenProjectChat = Chat(id: "hidden-chat", projectID: hidden.id, title: "Hidden project", model: "")
+    hiddenProjectChat.updated = now
+    chats += [pinnedOld, webChat, archived, hiddenProjectChat]
+    model.state.chats = chats
+
+    // Open chat beyond the top 20 verifies payload message bounding (4 messages vs 20 for top 20).
+    model.chatID = "mac-25"
+    model.items = (0..<12).map { TranscriptItem(id: "m\($0)", kind: $0 % 2 == 0 ? "user" : "assistant", text: "Message \($0)") }
+
+    let snapshot = await model.remoteSnapshot(projects: [visible.id.uuidString, hidden.id.uuidString])
+    // Hidden projects and archived chats are excluded; total chats stay within the 60-chat RPC cap.
+    #expect(snapshot.projects.map(\.id) == [visible.id.uuidString])
+    #expect(snapshot.chats.count == RemoteSnapshot.chatLimit)
+    #expect(!snapshot.chats.contains { $0.id == "mac-archived" })
+    #expect(!snapshot.chats.contains { $0.id == "hidden-chat" })
+    // Pinned older chat is prioritized and kept even when > 60 active chats exist.
+    #expect(snapshot.chats.contains { $0.id == "mac-pinned-old" && $0.pinned == true })
+    // Both macOS chats beyond top 20 and web chats are present, with bounded snapshot message previews.
+    let mac25 = try #require(snapshot.chats.first { $0.id == "mac-25" })
+    #expect(mac25.web == nil)
+    #expect(mac25.messages.count == WebChats.snapshotMessages)
+    #expect(mac25.sidebarOrder == 1)
+    #expect(mac25.unread == true)
+    #expect(mac25.updated != nil)
+    let webListed = try #require(snapshot.chats.first { $0.id == "web:recent" })
+    #expect(webListed.web == true)
+    #expect(webListed.updated != nil)
+}
