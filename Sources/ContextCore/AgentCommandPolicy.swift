@@ -100,13 +100,6 @@ public struct AgentCommandPolicy: Sendable {
         }
         return nil
     }
-    /// Conservative sandbox routing hint, never an approval decision. Shell quoting must not hide a native exclusion.
-    public func containsTrustedCommand(_ command: String) -> Bool {
-        Self.heads(command + " ").contains { head in
-            guard let words = Self.words(head) else { return false }
-            return trustedPrefixes.contains { $0.matches(words.map(\.text)) }
-        }
-    }
     /// Why `trusts` refuses a command. Stable identifiers: the capability ledger records them as reasons.
     public enum TrustRejection: String, Sendable, CaseIterable {
         /// A command substitution or backtick other than `$(pwd)` / `$(git rev-parse --show-toplevel)`.
@@ -462,11 +455,6 @@ public struct AgentCommandPolicy: Sendable {
         }
         return head
     }
-    /// A pattern matches the head of a command segment (after `|`, `;`, `&&`, `(`, backticks, `$(` or a newline),
-    /// so `sudo ` is found in `cd x && sudo rm` but not inside `pseudo ` or as an argument such as `echo curl`.
-    public static func matches(_ text: String, _ pattern: String) -> Bool {
-        heads(text).contains { ($0 + " ").hasPrefix(pattern) }
-    }
 
     /// Options of a command wrapper that take the next word as their value (`env -u NAME`, `nice -n 5`, `exec -a NAME`).
     static let wrapperOptionsWithValue: [String: Set<String>] = [
@@ -522,6 +510,57 @@ public struct AgentCommandPolicy: Sendable {
         case ask
         case deny(String)
         case network(String)
+    }
+
+    /// Enforcement mode under which a shell command is evaluated.
+    public enum ExecutionMode: String, Sendable, CaseIterable {
+        /// External OS boundary (`nono`) encloses the whole provider process tree.
+        case externalBoundary
+        /// Claude 5-minute OAuth token-renewal fallback: boundary was eligible, token is missing or expiring,
+        /// so the session runs in the CLI Seatbelt sandbox until the next turn renews the token.
+        case oauthFallback
+        /// No external boundary (ineligible role, command sandbox off, or boundary runtime unavailable).
+        case noBoundary
+    }
+
+    /// Outcome of evaluating one shell command under the fail-closed decision matrix.
+    public enum CommandDecision: Equatable, Sendable {
+        case allow(reason: String)
+        case ask(reason: String)
+        case deny(reason: String)
+    }
+
+    /// Fail-closed decision matrix for one shell command across enforcement mode (`nono` external boundary,
+    /// 5-minute Claude OAuth renewal fallback, or no boundary), role profile, and attendance (`interactive` vs
+    /// `headless`/unattended). Headless and non-asking roles (`approvals == .never`, e.g. `routineOperator`) never
+    /// prompt and never widen outside the CLI sandbox or explicit safe trusted minimum during OAuth fallback.
+    public static func decideBash(command: String, profile: AgentPermissionProfile, cwd: String?,
+                                  mode: ExecutionMode, headless: Bool,
+                                  dangerouslyDisableSandbox: Bool = false) -> CommandDecision {
+        let effective = profile.effective
+        if effective.filesystem == .unrestricted { return .allow(reason: "unrestricted") }
+        guard effective.shell == .on else { return .deny(reason: "shellOff") }
+        let attended = !headless && effective.approvals == .ask
+        switch inspectRestriction(command: command, profile: profile, cwd: cwd, boundary: mode == .externalBoundary) {
+        case .deny: return .deny(reason: "denyList")
+        case .network: return .deny(reason: "network")
+        case .ask: return attended ? .ask(reason: "askList") : .deny(reason: "askList")
+        case .allow: break
+        }
+        switch mode {
+        case .externalBoundary:
+            // Under `nono` the OS holds the whole process tree; `dangerouslyDisableSandbox` changes nothing.
+            return .allow(reason: "boundary")
+        case .oauthFallback, .noBoundary:
+            guard effective.commandSandbox != nil else {
+                return attended ? .ask(reason: "noSandbox") : .deny(reason: "unattended")
+            }
+            guard dangerouslyDisableSandbox else { return .allow(reason: "sandboxed") }
+            let policy = AgentCommandPolicy(profile)
+            if policy.trusts(command, cwd: cwd) { return .allow(reason: "trusted") }
+            let reason = "disableSandboxRequested:" + (policy.trustRejection(command, cwd: cwd) ?? "untrusted")
+            return attended ? .ask(reason: reason) : .deny(reason: reason)
+        }
     }
 
     /// Strips shell descriptor-copy redirections (`2>&1`, `>&2`) so `&` does not split a command head into a dangling `2>`.

@@ -22,8 +22,6 @@ private func commandPolicyProfile() -> AgentPermissionProfile {
     #expect(gh.ruleID == AgentCommandPolicy.Prefix("  gh  ")?.ruleID)
     #expect(gh.matches(["gh", "pr", "list"]) && !gh.matches(["ghx", "pr", "list"]))
     #expect(!gh.ruleID.contains("gh"))
-    #expect(policy.containsTrustedCommand("'gh' pr list"))
-    #expect(!policy.containsTrustedCommand("ghx pr list"))
 }
 
 @Test func commandPolicyReportsProviderGapWithoutApprovingMandatoryPrompts() {
@@ -214,4 +212,92 @@ private func projectPolicy() -> AgentCommandPolicy {
     #expect(AgentCommandPolicy(audit).trustRejection("gh pr list", cwd: cwd) == "noGrant")
     #expect(Set(AgentCommandPolicy.TrustRejection.allCases.map(\.rawValue))
             == ["substitution", "cdBeforeScript", "unknownFilter", "redirection", "noGrant", "lineContinuation"])
+}
+
+@Test func commandPolicyFailClosedDecisionMatrixCoversModesRolesAndAttendance() {
+    let cwd = "/Users/me/app"
+    var project = Project(path: cwd)
+    project.keychainItems = [.init(service: "app-secret")]
+    project.sandboxCommands = ["gh", "zsh scripts/test.sh"]
+
+    let reader = AgentRoleCatalog.preset(AgentRoleID.reader).profile(for: project)
+    let editor = AgentRoleCatalog.preset(AgentRoleID.editor).profile(for: project)
+    let developer = AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: project)
+    let routineEnforced = AgentPermissionSupport.claudeRestrictedFiles(enforcesAuditRoles: true)
+        .running(AgentRoleCatalog.preset(AgentRoleID.routineOperator).profile(for: project))
+    let routineAudit = AgentPermissionSupport.claudeRestrictedFiles(enforcesAuditRoles: false)
+        .running(AgentRoleCatalog.preset(AgentRoleID.routineOperator).profile(for: project))
+    let fullOperator = AgentRoleCatalog.preset(AgentRoleID.fullOperator).profile(for: project)
+
+    // Reader & Editor (shell off / sandboxed-not-on): denied across all modes and attendance.
+    for role in [reader, editor] {
+        for mode in AgentCommandPolicy.ExecutionMode.allCases {
+            for headless in [false, true] {
+                #expect(AgentCommandPolicy.decideBash(command: "echo ok", profile: role, cwd: cwd, mode: mode, headless: headless) == .deny(reason: "shellOff"))
+            }
+        }
+    }
+
+    // Operator (unrestricted): allowed without prompts.
+    for headless in [false, true] {
+        #expect(AgentCommandPolicy.decideBash(command: "sudo ls", profile: fullOperator, cwd: cwd, mode: .noBoundary, headless: headless) == .allow(reason: "unrestricted"))
+    }
+
+    // Developer under `nono` external boundary: inside boundary allowed, deny-list denied (except mediated security),
+    // ask-list asks interactively and denies headlessly.
+    #expect(AgentCommandPolicy.decideBash(command: "echo ok", profile: developer, cwd: cwd, mode: .externalBoundary, headless: false) == .allow(reason: "boundary"))
+    #expect(AgentCommandPolicy.decideBash(command: "echo ok", profile: developer, cwd: cwd, mode: .externalBoundary, headless: true) == .allow(reason: "boundary"))
+    #expect(AgentCommandPolicy.decideBash(command: "security find-generic-password -s app-secret -w", profile: developer, cwd: cwd, mode: .externalBoundary, headless: false) == .allow(reason: "boundary"))
+    #expect(AgentCommandPolicy.decideBash(command: "security find-identity -v -p codesigning", profile: developer, cwd: cwd, mode: .externalBoundary, headless: false) == .allow(reason: "boundary"))
+    #expect(AgentCommandPolicy.decideBash(command: "sudo ls", profile: developer, cwd: cwd, mode: .externalBoundary, headless: false) == .deny(reason: "denyList"))
+    #expect(AgentCommandPolicy.decideBash(command: "rm -rf /outside", profile: developer, cwd: cwd, mode: .externalBoundary, headless: false) == .ask(reason: "askList"))
+    #expect(AgentCommandPolicy.decideBash(command: "rm -rf /outside", profile: developer, cwd: cwd, mode: .externalBoundary, headless: true) == .deny(reason: "askList"))
+
+    // 5-minute OAuth fallback: strictly fail-closed for headless Developer and enforced Routine operator.
+    // Security exemptions are off without `nono`; sandboxed commands pass; unsandboxed allows only trusted minimum;
+    // untrusted unsandboxed asks interactively for Developer and strictly denies headlessly & for Routine operator.
+    #expect(AgentCommandPolicy.decideBash(command: "security find-generic-password -s app-secret -w", profile: developer, cwd: cwd, mode: .oauthFallback, headless: false) == .deny(reason: "denyList"))
+    #expect(AgentCommandPolicy.decideBash(command: "security find-identity -v -p codesigning", profile: developer, cwd: cwd, mode: .oauthFallback, headless: true) == .deny(reason: "denyList"))
+    #expect(AgentCommandPolicy.decideBash(command: "echo ok", profile: developer, cwd: cwd, mode: .oauthFallback, headless: true, dangerouslyDisableSandbox: false) == .allow(reason: "sandboxed"))
+    #expect(AgentCommandPolicy.decideBash(command: "gh pr list", profile: developer, cwd: cwd, mode: .oauthFallback, headless: true, dangerouslyDisableSandbox: true) == .allow(reason: "trusted"))
+    #expect(AgentCommandPolicy.decideBash(command: "cat /outside", profile: developer, cwd: cwd, mode: .oauthFallback, headless: false, dangerouslyDisableSandbox: true) == .ask(reason: "disableSandboxRequested:unknownFilter"))
+    #expect(AgentCommandPolicy.decideBash(command: "cat /outside", profile: developer, cwd: cwd, mode: .oauthFallback, headless: true, dangerouslyDisableSandbox: true) == .deny(reason: "disableSandboxRequested:unknownFilter"))
+
+    // Routine operator (enforced under nono & during 5-min OAuth fallback): never prompts, never widens.
+    #expect(!routineEnforced.audit)
+    for headless in [false, true] {
+        #expect(AgentCommandPolicy.decideBash(command: "echo ok", profile: routineEnforced, cwd: cwd, mode: .externalBoundary, headless: headless) == .allow(reason: "boundary"))
+        #expect(AgentCommandPolicy.decideBash(command: "rm -rf /outside", profile: routineEnforced, cwd: cwd, mode: .externalBoundary, headless: headless) == .deny(reason: "denyList"))
+        #expect(AgentCommandPolicy.decideBash(command: "echo ok", profile: routineEnforced, cwd: cwd, mode: .oauthFallback, headless: headless, dangerouslyDisableSandbox: false) == .allow(reason: "sandboxed"))
+        #expect(AgentCommandPolicy.decideBash(command: "gh pr list", profile: routineEnforced, cwd: cwd, mode: .oauthFallback, headless: headless, dangerouslyDisableSandbox: true) == .allow(reason: "trusted"))
+        #expect(AgentCommandPolicy.decideBash(command: "cat /outside", profile: routineEnforced, cwd: cwd, mode: .oauthFallback, headless: headless, dangerouslyDisableSandbox: true) == .deny(reason: "disableSandboxRequested:unknownFilter"))
+        #expect(AgentCommandPolicy.decideBash(command: "rm -rf /outside", profile: routineEnforced, cwd: cwd, mode: .oauthFallback, headless: headless) == .deny(reason: "denyList"))
+    }
+    // Routine operator without boundary enforcement stays in audit fallback (does not touch audit:true catalog flag).
+    #expect(routineAudit.audit)
+    #expect(!AgentCommandPolicy(routineAudit).trusts("gh pr list", cwd: cwd))
+
+    // No boundary with command sandbox turned off: interactive Developer asks; headless/Routine operator deny.
+    var noSandboxDev = developer; noSandboxDev.commandSandbox = nil
+    #expect(AgentCommandPolicy.decideBash(command: "echo ok", profile: noSandboxDev, cwd: cwd, mode: .noBoundary, headless: false) == .ask(reason: "noSandbox"))
+    #expect(AgentCommandPolicy.decideBash(command: "echo ok", profile: noSandboxDev, cwd: cwd, mode: .noBoundary, headless: true) == .deny(reason: "unattended"))
+}
+
+@Test func claudeBoundaryTokenSeamControlsOAuthFallbackThreshold() throws {
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    let home = URL(fileURLWithPath: "/tmp/claude-home")
+    let valid = ClaudeBoundaryToken.source({ _ in .valid(value: "tok-ok", remainingLifetime: 1200, scopes: ["user:inference"]) }, now: { now })
+    let token = try valid.token(home: home).get()
+    #expect(token.value == "tok-ok" && token.scopes == ["user:inference"] && token.expiresAt == now.addingTimeInterval(1200))
+
+    let withinWindow = ClaudeBoundaryToken.source({ _ in .valid(value: "tok-soon", remainingLifetime: 300) }, now: { now })
+    #expect(withinWindow.token(home: home) == .failure(.expiring))
+
+    let expiring = ClaudeBoundaryToken.source({ _ in .expiring }, now: { now })
+    #expect(expiring.token(home: home) == .failure(.expiring))
+
+    let missing = ClaudeBoundaryToken.source({ _ in .missing }, now: { now })
+    #expect(missing.token(home: home) == .failure(.missing))
+
+    #expect(ClaudeBoundaryToken.resolve(.valid(value: "bad\nline", remainingLifetime: 3600), now: now) == .failure(.missing))
 }

@@ -26,8 +26,6 @@ struct ClaudeLaunchPolicy: Equatable {
     /// Secrets no restricted role may read even inside its roots.
     static let secretDenyRules = ["Read(~/.ssh/**)", "Read(~/.aws/**)", "Read(~/.gnupg/**)", "Read(~/.config/gh/**)",
                                   "Read(**/.env)", "Read(**/.env.*)", "Read(~/.codex/auth.json)", "Read(~/.claude/.credentials.json)"]
-    /// Commands that reach the network; denied by the hook when the role has shell but no network.
-    static let networkCommands = AgentCommandPolicy.networkCommands
 
     let profile: AgentPermissionProfile
     let scheduled: Bool
@@ -193,11 +191,6 @@ struct ClaudeLaunchPolicy: Equatable {
         case .ask: return (profile.approvals == .ask && !scheduled ? .ask : .deny(ClaudeIntegration.unattendedRefusal()), "askList")
         }
     }
-    /// `rm` targets that are plain paths inside the project, a writable extra root or a temporary folder.
-    func safeRemoval(_ head: String, cwd: String) -> Bool {
-        AgentCommandPolicy.safeRemoval(head, cwd: cwd, writableRoots: writableRoots)
-    }
-    static func heads(_ text: String) -> [String] { AgentCommandPolicy.heads(text) }
 
     /// Tools the app answers `can_use_tool` for; anything else is unsupported and denied.
     func permits(tool name: String) -> Bool {

@@ -2869,3 +2869,53 @@ func claudeBoundaryStartupFailsBeforeInitialize(_ mode: String) async throws {
     #expect(policy.sandboxSettings(cwd: fixture.root.path) == .object(["enabled": .bool(false)]))
     #expect(!ClaudeLaunchPolicy(.unrestricted, scheduled: false, userChromeEnabled: false, boundary: true).boundary)
 }
+
+@Test func claudeHeadlessAndRoutineOperatorFailClosedInOAuthFallback() async throws {
+    let fixture = try boundaryFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let expiringRuntime = ClaudeBoundaryRuntime(
+        helper: { .success(ExternalSandboxHelper(executable: fixture.root.appendingPathComponent("nono"), version: "0.81.0")) },
+        tokens: ClaudeBoundaryToken.source { _ in .expiring },
+        home: fixture.root.appendingPathComponent("user-home"),
+        binary: { $0 }
+    )
+    let adapter = ClaudeIntegration(boundary: expiringRuntime), events = ClaudeEvents()
+    let reader = Task { for await event in adapter.events { await events.append(event) } }
+    defer { reader.cancel() }
+    let descriptor = try await adapter.connect(.init(executable: fixture.binary, home: fixture.home, resources: fixture.resources)).value()
+    #expect(descriptor.permissions.enforcesAuditRoles)
+
+    var project = Project(path: fixture.root.path)
+    project.sandboxCommands = ["gh"]
+    let roles: [(AgentPermissionProfile, AgentExecutionRequest.Kind)] = [
+        (AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: project), .scheduled),
+        (AgentRoleCatalog.preset(AgentRoleID.routineOperator).profile(for: project), .interactive)
+    ]
+    var completions = 0
+    for (role, kind) in roles {
+        let session = try await adapter.prepare(interactiveRequest(
+            context: descriptor.context, root: fixture.root, prompt: "", kind: kind, model: "claude-sonnet-4-6", role: role
+        )).value()
+        let prompts = [
+            #"tool:Bash {"command":"echo ok"}"#,
+            #"tool:Bash {"command":"gh pr list","dangerouslyDisableSandbox":true}"#,
+            #"tool:Bash {"command":"cat /outside","dangerouslyDisableSandbox":true}"#
+        ]
+        for prompt in prompts {
+            _ = try await adapter.submit(interactiveRequest(
+                context: descriptor.context, root: fixture.root, session: session, prompt: prompt, kind: kind, model: "claude-sonnet-4-6", role: role
+            )).value()
+            completions += 1
+            try await waitFor { await events.completionCount() == completions }
+        }
+    }
+
+    // Both sessions fell back to the CLI Seatbelt sandbox (no nono helper, no fd-3 token) and never prompted.
+    #expect(fixture.helperArguments().isEmpty)
+    #expect(await events.interactions().isEmpty)
+    let answers = fixture.answers()
+    #expect(answers.count == 6)
+    let behaviors = answers.compactMap { $0["response"]["behavior"].string }
+    #expect(behaviors == ["allow", "allow", "deny", "allow", "allow", "deny"])
+    await adapter.disconnect()
+}

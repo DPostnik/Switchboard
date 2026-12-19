@@ -10,25 +10,47 @@ import AgentContract
 // `CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR`. It is never in arguments, the environment, files, logs or the ledger.
 
 /// The app profile's access token with its expiry. `value` is a secret: never log, store or print it.
-struct ClaudeAccessToken: Equatable, Sendable {
-    let value: String
-    let expiresAt: Date
-    var scopes: [String] = []
+public struct ClaudeAccessToken: Equatable, Sendable {
+    public let value: String
+    public let expiresAt: Date
+    public var scopes: [String]
+    public init(value: String, expiresAt: Date, scopes: [String] = []) {
+        self.value = value; self.expiresAt = expiresAt; self.scopes = scopes
+    }
 }
 
-enum ClaudeTokenFailure: Error, Equatable, Sendable {
+public enum ClaudeTokenFailure: Error, Equatable, Sendable {
     /// No sign-in item for this profile, or it is not a Claude OAuth document.
     case missing
     /// The token expires within `ClaudeBoundaryToken.minimumLifetime`; the CLI cannot refresh it under the boundary.
     case expiring
 }
 
+/// Injectable OAuth token state for `ClaudeBoundaryToken` test seams.
+public enum ClaudeBoundaryTokenState: Equatable, Sendable {
+    /// Valid token with `remainingLifetime` seconds left (must exceed `ClaudeBoundaryToken.minimumLifetime` for `nono`).
+    case valid(value: String = "fixture-oauth-token", remainingLifetime: TimeInterval = 3600, scopes: [String] = [])
+    /// Token is inside the renewal fallback window (`<= minimumLifetime`), forcing CLI Seatbelt fallback.
+    case expiring
+    /// No OAuth token found in Keychain for this profile, forcing CLI Seatbelt fallback.
+    case missing
+}
+
 /// Where the app reads the profile's token. Tests inject a fake; the app reads its Keychain item outside the boundary.
-protocol ClaudeTokenSource: Sendable {
+public protocol ClaudeTokenSource: Sendable {
     func token(home: URL) -> Result<ClaudeAccessToken, ClaudeTokenFailure>
 }
 
-enum ClaudeBoundaryToken {
+private struct InjectedClaudeTokenSource: ClaudeTokenSource {
+    let provider: @Sendable (URL) -> ClaudeBoundaryTokenState
+    let now: @Sendable () -> Date
+    let minimumLifetime: TimeInterval
+    func token(home: URL) -> Result<ClaudeAccessToken, ClaudeTokenFailure> {
+        ClaudeBoundaryToken.resolve(provider(home), now: now(), minimumLifetime: minimumLifetime)
+    }
+}
+
+public enum ClaudeBoundaryToken {
     /// A launch needs this much token lifetime left, and a live worker is relaunched at a turn boundary once less is left.
     /// The CLI cannot refresh a token handed over on fd 3 (B1: no `oauth_token_refresh` after a 401; CLI 2.1.323 asks its
     /// host only for the `claude-desktop`, `local-agent` and `claude-vscode` entrypoints). On the CLI sandbox fallback the
@@ -36,9 +58,9 @@ enum ClaudeBoundaryToken {
     /// no command forces it earlier). Every launch inside this margin falls back, so it is kept short: 10 minutes leave
     /// about 5 minutes of fallback per token, and a boundary turn that runs longer than its remaining lifetime ends with an
     /// authentication error (user decision 2026-11-14, was 30 minutes).
-    static let minimumLifetime: TimeInterval = 10 * 60
+    public static let minimumLifetime: TimeInterval = 10 * 60
     /// The OAuth document's `claudeAiOauth.accessToken` and `expiresAt` (milliseconds since 1970).
-    static func parse(_ data: Data, now: Date = Date(), minimumLifetime: TimeInterval = ClaudeBoundaryToken.minimumLifetime) -> Result<ClaudeAccessToken, ClaudeTokenFailure> {
+    public static func parse(_ data: Data, now: Date = Date(), minimumLifetime: TimeInterval = ClaudeBoundaryToken.minimumLifetime) -> Result<ClaudeAccessToken, ClaudeTokenFailure> {
         guard let document = try? JSONDecoder().decode(JSONValue.self, from: data),
               let value = document["claudeAiOauth"]["accessToken"].string, !value.isEmpty, !value.contains(where: \.isNewline),
               case .number(let milliseconds) = document["claudeAiOauth"]["expiresAt"] else { return .failure(.missing) }
@@ -49,6 +71,26 @@ enum ClaudeBoundaryToken {
             !$0.isEmpty && !$0.contains(where: \.isWhitespace)
         }
         return .success(.init(value: value, expiresAt: expiresAt, scopes: scopes))
+    }
+    /// Evaluates an injected token state through the same expiry threshold as `parse(_:now:minimumLifetime:)`.
+    public static func resolve(_ state: ClaudeBoundaryTokenState, now: Date = Date(),
+                               minimumLifetime: TimeInterval = ClaudeBoundaryToken.minimumLifetime) -> Result<ClaudeAccessToken, ClaudeTokenFailure> {
+        switch state {
+        case .valid(let value, let remaining, let scopes):
+            guard !value.isEmpty, !value.contains(where: \.isNewline) else { return .failure(.missing) }
+            guard remaining > minimumLifetime else { return .failure(.expiring) }
+            return .success(ClaudeAccessToken(value: value, expiresAt: now.addingTimeInterval(remaining), scopes: scopes))
+        case .expiring:
+            return .failure(.expiring)
+        case .missing:
+            return .failure(.missing)
+        }
+    }
+    /// Builds an injectable `ClaudeTokenSource` backed by a caller-supplied state provider (test seam).
+    public static func source(_ provider: @escaping @Sendable (URL) -> ClaudeBoundaryTokenState,
+                              now: @escaping @Sendable () -> Date = Date.init,
+                              minimumLifetime: TimeInterval = ClaudeBoundaryToken.minimumLifetime) -> any ClaudeTokenSource {
+        InjectedClaudeTokenSource(provider: provider, now: now, minimumLifetime: minimumLifetime)
     }
 }
 
@@ -80,8 +122,8 @@ public struct ClaudeBoundaryRuntime: Sendable {
     let home: URL
     /// The binary nono runs: the real CLI in the granted versions folder, not the `~/.local/bin` link to it.
     let binary: @Sendable (URL) -> URL
-    init(helper: @escaping @Sendable () -> Result<ExternalSandboxHelper, ExternalSandboxHelper.Failure>, tokens: any ClaudeTokenSource,
-         home: URL = FileManager.default.homeDirectoryForCurrentUser, binary: @escaping @Sendable (URL) -> URL = { $0.resolvingSymlinksInPath() }) {
+    public init(helper: @escaping @Sendable () -> Result<ExternalSandboxHelper, ExternalSandboxHelper.Failure>, tokens: any ClaudeTokenSource,
+                home: URL = FileManager.default.homeDirectoryForCurrentUser, binary: @escaping @Sendable (URL) -> URL = { $0.resolvingSymlinksInPath() }) {
         self.helper = helper; self.tokens = tokens; self.home = home; self.binary = binary
     }
     /// The bundled, verified nono helper and the profile's Keychain item.

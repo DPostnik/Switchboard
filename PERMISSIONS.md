@@ -293,6 +293,20 @@ Do not reopen these without the user.
 | Ineligible cases | Operator role, role without network, command sandbox off, helper not verified, a trusted project command the boundary cannot run (inventory, same planner input as Claude; `ps` and `sysctl -n` exempt): native sandbox with prompts. Visible RU/EN chat notice (`CodexBoundaryNotices`, text from `ExternalSandboxPlanner.fallbackNotice`), once per chat and reason, when a worker starts; role-defined cases (unrestricted, no network, command sandbox off) only logged | Codex's cases, plus: token missing or expiring. Visible RU/EN chat notice, once per session and reason; role-defined cases (unrestricted, no network) only logged (`externalSandbox`); command sandbox off is shown |
 | Revocation | A changed scope replaces the worker at the next send | A changed plan authority or launch replaces the process at the next turn: process group SIGTERM, wait up to 3 s, SIGKILL, relay host stopped, worker folder removed, then the new process; per-session epoch for pending interactions. A running turn is not stopped by a settings change (both providers) |
 
+### Fail-closed shell decision matrix (`AgentCommandPolicy.decideBash`, 2026-12-19)
+
+| Mode | Role | Interactive | Headless / unattended (`scheduled` or `approvals == .never`) |
+| --- | --- | --- | --- |
+| `nono` (`externalBoundary`) | Reader, Editor | `deny` (`shellOff`) | `deny` (`shellOff`) |
+| `nono` (`externalBoundary`) | Developer | `allow` (`boundary`), deny-list `deny` (mediated `security` reaches `nono`), ask-list `ask` (except safe `rm`) | `allow` (`boundary`), deny-list `deny`, ask-list `deny` (`askList`) |
+| `nono` (`externalBoundary`) | Routine operator (`enforcesAuditRoles == true`) | `allow` (`boundary`), deny-list `deny`, ask-list `deny` (`askList`) | `allow` (`boundary`), deny-list `deny`, ask-list `deny` (`askList`) |
+| `5-min OAuth fallback` (`oauthFallback`, CLI Seatbelt) | Developer | Sandboxed `allow` (`sandboxed`); unsandboxed trusted `allow` (`trusted`); unsandboxed untrusted `ask`; all `security` `deny` (no `nono` exemption); ask-list `ask` | Sandboxed `allow` (`sandboxed`); unsandboxed trusted `allow` (`trusted`); unsandboxed untrusted `deny` (`disableSandboxRequested:<reason>`); all `security` `deny`; ask-list `deny` — strictly fail-closed, never prompts or widens |
+| `5-min OAuth fallback` (`oauthFallback`, CLI Seatbelt) | Routine operator (`enforcesAuditRoles == true`) | Same as headless: sandboxed `allow`, unsandboxed trusted `allow`, unsandboxed untrusted `deny`, all `security` `deny`, ask-list `deny` | Same: strictly fail-closed, never prompts or widens |
+| `noBoundary` (sandbox off) | Developer | Deny-list `deny`, ask-list `ask`, otherwise `ask` (`noSandbox`) | `deny` (`unattended` / `denyList` / `askList`) |
+| `noBoundary` | Operator | `allow` (`unrestricted`) | `allow` (`unrestricted`) |
+
+Injectable OAuth token test seam: `ClaudeBoundaryToken.resolve(_:now:minimumLifetime:)` and `ClaudeBoundaryToken.source(_:now:minimumLifetime:)` allow deterministic unit and integration testing of `.valid`, `.expiring` (5-min fallback), and `.missing` states without touching Keychain. Dead helpers `AgentCommandPolicy.containsTrustedCommand`, `AgentCommandPolicy.matches`, and forwarding wrappers in `ClaudeLaunchPolicy` were removed; `words()`, `withoutSafeRedirections()` (used by `KeychainItems.swift`), `inspectRestriction()`, `safeRemoval()`, `resolvedHead()`, and `containsSigningIdentityLookup()` are preserved.
+
 Claude phases B2+B3 were published as `524ba0e` (with the relay fix: app-owned servers start in the
 project folder, for both providers) and verified live in super-wiki on 2026-11-12: environment
 marker, project writes without a prompt, a read outside refused with reason `outsideBoundary` and
