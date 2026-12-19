@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Optimized Antigravity and cross-provider tool use (Wave 1A): forced `GIT_PAGER=cat` and `PAGER=cat` in mediated `git` under the external boundary (`ExternalSandbox`, eliminating `cannot run less` failures without exposing caller `GIT_PAGER`), added composite `preflight` and `all` operations to `project_diagnostics` with per-section error isolation and an 8 KB UTF-8 ceiling (`ChatDirectoryRuntime`, RU/EN `AgentAutonomy`), added typed RU/EN Antigravity MCP cheat sheets for `switchboard_chats` and `switchboard_mail` (`AntigravityToolGuidance`, `ChatDirectory.Capabilities`, `ACPIntegration`), and added `scripts/audit-gemini-tools.py` for reproducible baseline metrics.
+
 - Fixed native macOS transcript file chips (`TranscriptLinks`): rasterized 2× Retina chip icons across the full 28×28 bitmap, separated folder icons from extensionless file icons, and replaced the thin space (`U+2009`) with a proportional narrow no-break space (`U+202F`) so chip icons stay attached to filenames on line wraps.
 
 - Updated `security find-identity` role handling under the external boundary (`AgentCommandPolicy`, `ClaudeBoundary`, `ACPIntegration`, `PERMISSIONS.md`): bare unquoted `security find-identity` lookups now reach `nono` even when `apple-signing` is disabled so agents can diagnose missing signing access and propose `addPresets: ["apple-signing"]`, and role-denial notices in RU/EN explicitly mention `apple-signing`.

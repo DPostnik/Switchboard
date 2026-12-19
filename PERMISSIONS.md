@@ -563,10 +563,23 @@ Known gaps. Check this list before you treat a failure as a new defect.
     `GIT_AUTHOR_*`, `GIT_COMMITTER_*` (name, email, date), `GIT_INDEX_FILE`, `GIT_DIR`, `GIT_WORK_TREE`, `GIT_EDITOR`,
     `GIT_SEQUENCE_EDITOR`, `GIT_MERGE_AUTOEDIT`, `GIT_OPTIONAL_LOCKS`; the Keychain sandbox only the plain list. Never
     passed: `GIT_CONFIG_*`, `GIT_SSH*`, `GIT_ASKPASS`, `SSH_ASKPASS`, `GIT_PROXY_COMMAND`, `GIT_EXTERNAL_DIFF`, `GIT_PAGER`,
-    `GIT_EXEC_PATH`, `GIT_TEMPLATE_DIR`, `XDG_CONFIG_HOME`. Both force `GIT_TERMINAL_PROMPT=0` and `HOME` (the real home),
-    so the user's `~/.gitconfig` (identity, LFS filters, `http.postbuffer`) and Homebrew's system config (the
-    `osxkeychain` helper) stay effective and cannot be replaced; `GIT_CONFIG_GLOBAL`/`NOSYSTEM` are not set.
+    `GIT_EXEC_PATH`, `GIT_TEMPLATE_DIR`, `XDG_CONFIG_HOME`. Both force `GIT_TERMINAL_PROMPT=0`, `GIT_PAGER=cat`, `PAGER=cat`
+    and `HOME` (the real home), so non-interactive `git log`/`diff`/`show`/`grep` never fail trying to exec `less` (the
+    `ExternalBoundaryGitNarrowingOff` rollback also forces `GIT_PAGER=cat` and `PAGER=cat` via `set_vars`, while caller
+    `GIT_PAGER` stays excluded from `gitLocalEnvironment`), and the user's `~/.gitconfig` (identity, LFS filters,
+    `http.postbuffer`) and Homebrew's system config (the `osxkeychain` helper) stay effective and cannot be replaced;
+    `GIT_CONFIG_GLOBAL`/`NOSYSTEM` are not set.
     `GIT_EDITOR=true` and `false` now run in the local sandbox (exec of those two files allowed); `:` works everywhere.
+  - `project_diagnostics` composite operations (2026-12-19, channel 3; `ChatDirectoryRuntime/server.py`, `AgentAutonomy.swift`):
+    `operation` now accepts `preflight` (`load` + `heavy_tasks`) and `all` (`load` + `heavy_tasks` + `app`) alongside the
+    unchanged `load`, `heavy_tasks` and `app`, keeping `additionalProperties: False` and no paths or commands. Composite
+    responses return `complete: true|false`, isolate per-section failures (e.g. `ps` timeout leaves `load` intact with
+    `complete: false`), sort `heavy_tasks` by severity (`xcodebuild` > `swift-task` > `swift` > `swiftc` > `performance-probe`),
+    include `total`/`omitted`, and cap serialized UTF-8 output at `<= 8 000` bytes. Shared RU/EN `AgentAutonomy` guidance
+    (Claude, Codex, Antigravity) recommends one `preflight` call and re-checking any section when `complete: false`.
+    Antigravity also receives typed RU/EN `switchboard_chats` (`<= 1 800` chars) and `switchboard_mail` (`<= 600` chars,
+    strictly gated by `AgentMailGrant.allowWrites`) cheat sheets (`AntigravityToolGuidance.swift`) derived from the exact
+    attached server arguments so it can call lazy MCP tools without reading `*.json` schemas.
   - gh: Keychain and network as before, argument allow-list (default deny): `pr`, `issue`, `repo`, `api`, `run`,
     `workflow`, `release`, `search`, `label`, `status`, `cache`, help and version, exact `auth status` (`--active`,
     `--hostname github.com`); refused with a reason: `auth token`, `--show-token`, `auth git-credential`, `extension`,

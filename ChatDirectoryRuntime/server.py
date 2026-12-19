@@ -121,10 +121,10 @@ INSPECT_TOOL = {
 }
 DIAGNOSTICS_TOOL = {
     "name": "project_diagnostics",
-    "description": "Read Mac load, active build/test tasks, or running application identity for this chat's fixed project. "
-                   "No commands or paths are accepted. / Нагрузка Mac, сборки и тесты, либо сведения о приложении текущего проекта.",
+    "description": "Read Mac load, active build/test tasks, running application identity, or composite preflight/all for this chat's fixed project. "
+                   "No commands or paths are accepted. / Нагрузка Mac, сборки и тесты, сведения о приложении или сводный preflight/all для текущего проекта.",
     "inputSchema": {"type": "object", "properties": {
-        "operation": {"type": "string", "enum": ["load", "heavy_tasks", "app"]}},
+        "operation": {"type": "string", "enum": ["load", "heavy_tasks", "app", "preflight", "all"]}},
         "required": ["operation"], "additionalProperties": False},
     "annotations": {"readOnlyHint": True},
 }
@@ -133,7 +133,7 @@ DIAGNOSTICS_TOOL = {
 # The app's unified-log categories under its subsystem. `appLogCategoriesMatchTheSources` (ChatDirectoryTests)
 # fails when this list and the Swift `Logger(subsystem:category:)` declarations drift.
 LOG_CATEGORIES = ["app-store", "approvalProtocol", "browser", "chat-title", "checkpoints", "compatibility", "delivery", "dictation", "editor",
-                  "externalSandbox", "fringe", "lifecycle", "perf", "processes", "pull-requests", "remote", "transcript", "ui", "worktrees"]
+                  "externalSandbox", "fringe", "lifecycle", "perf", "processes", "pull-requests", "remote", "transcript", "turn-progress", "ui", "worktrees"]
 APP_LOG_TOOL = {
     "name": "app_log",
     "description": "Read the running Switchboard app's own unified log (the app built from this project): the latest lines of "
@@ -568,9 +568,123 @@ def diagnostic_scalar(value):
     return value[:200] if isinstance(value, str) else None
 
 
+DIAGNOSTICS_OPERATIONS = ("load", "heavy_tasks", "app", "preflight", "all")
+DIAGNOSTICS_COMPOSITE_MAX_BYTES = 8000
+HEAVY_TASK_SEVERITY = {
+    "xcodebuild": 0,
+    "swift-task": 1,
+    "swift": 2,
+    "swiftc": 3,
+    "performance-probe": 4,
+}
+
+
+def _diag_load():
+    return {"cores": os.cpu_count(), "loadAverage": list(os.getloadavg())}
+
+
+def _diag_heavy_tasks(composite=False):
+    output = diagnostic_command(["/bin/ps", "-axo", "pid=,args="])
+    tasks = []
+    for line in output.splitlines():
+        fields = line.strip().split(None, 1)
+        if len(fields) != 2 or not fields[0].isdigit():
+            continue
+        command = fields[1]
+        # Anchored executable/script shapes avoid matching agent prompts containing these words.
+        kind = None
+        if re.match(r"^(?:\S*/)?[Pp]ython[0-9.]*(?: -I)? (?:[^ ]*/)?swift-task\.py(?: |$)", command):
+            kind = "swift-task"
+        elif re.match(r"^(?:\S*/)?[Pp]ython[0-9.]*(?: -I)? (?:[^ ]*/)?scripts/perf/[^ ]+", command):
+            kind = "performance-probe"
+        elif re.match(r"^(?:\S*/)?xcodebuild(?: |$)", command):
+            kind = "xcodebuild"
+        elif re.match(r"^(?:\S*/)?swift (?:build|test|run|package)(?: |$)", command):
+            kind = "swift"
+        elif re.match(r"^(?:\S*/)?swiftc(?: |$)", command):
+            kind = "swiftc"
+        if kind:
+            tasks.append({"pid": int(fields[0]), "kind": kind})
+    scope = "Recognized build/test/probe processes across the Mac; not all CPU work / Известные сборки, тесты и замеры на Mac; не вся нагрузка"
+    if not composite:
+        return {"tasks": tasks[:100], "truncated": len(tasks) > 100, "scope": scope}
+    tasks.sort(key=lambda item: (HEAVY_TASK_SEVERITY.get(item["kind"], 99), item["pid"]))
+    kept = tasks[:100]
+    omitted = len(tasks) - len(kept)
+    return {"tasks": kept, "total": len(tasks), "omitted": omitted, "truncated": omitted > 0, "scope": scope}
+
+
+def _diag_app(root):
+    processes = diagnostic_command(["/bin/ps", "-axo", "pid=,lstart=,comm="])
+    applications = []
+    candidates = sorted({str(path.relative_to(root)) for pattern in ("*.app", "build/*.app") for path in root.glob(pattern)})
+    unavailable = []
+    for relative in candidates[:20]:
+        try:
+            bundle = root / relative
+            with diagnostic_open(root, relative + "/Contents/Info.plist") as handle:
+                info = plistlib.load(handle)
+            if not isinstance(info, dict):
+                raise ValueError("Invalid app metadata / Некорректные метаданные приложения")
+            executable_name = info.get("CFBundleExecutable", "")
+            if not isinstance(executable_name, str) or not executable_name or Path(executable_name).name != executable_name:
+                continue
+            executable = bundle / "Contents/MacOS" / executable_name
+            with diagnostic_open(root, relative + "/Contents/MacOS/" + executable_name, metadata=False) as handle:
+                executable_mtime = os.fstat(handle.fileno()).st_mtime
+            running = []
+            for line in processes.splitlines():
+                fields = line.strip().split(None, 6)
+                if len(fields) == 7 and fields[0].isdigit() and os.path.realpath(fields[6]) == str(executable):
+                    running.append({"pid": int(fields[0]), "startedLocal": " ".join(fields[1:6])})
+            identity = {"bundle": relative, "identifier": diagnostic_scalar(info.get("CFBundleIdentifier")),
+                        "version": diagnostic_scalar(info.get("CFBundleShortVersionString")), "build": diagnostic_scalar(info.get("CFBundleVersion")),
+                        "executableModifiedAt": datetime.fromtimestamp(executable_mtime).astimezone().isoformat(),
+                        "running": running}
+            try:
+                with diagnostic_open(root, relative + "/Contents/Resources/build-info.json") as handle:
+                    record = json.load(handle)
+                if isinstance(record, dict):
+                    identity["buildIdentity"] = {key: diagnostic_scalar(record[key]) for key in ("builtAt", "commit", "dirty", "sourceSHA256") if key in record}
+            except FileNotFoundError:
+                pass
+            applications.append(identity)
+        except (OSError, ValueError, TypeError, plistlib.InvalidFileException):
+            unavailable.append(relative)
+    return {"applications": applications, "unavailable": unavailable, "truncated": len(candidates) > 20, "behaviorVerified": False}
+
+
+def _serialized_utf8_size(payload):
+    return len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+
+
+def _trim_composite_diagnostics(result, max_bytes=None):
+    if max_bytes is None:
+        max_bytes = DIAGNOSTICS_COMPOSITE_MAX_BYTES
+    if _serialized_utf8_size(result) <= max_bytes:
+        return result
+    heavy = result.get("heavy_tasks")
+    if isinstance(heavy, dict) and isinstance(heavy.get("tasks"), list):
+        total = int(heavy.get("total", len(heavy["tasks"])))
+        tasks = heavy["tasks"]
+        while tasks and _serialized_utf8_size(result) > max_bytes:
+            # Drop least severe entries first; tasks are sorted by severity ascending.
+            drop = max(1, len(tasks) // 4) if len(tasks) > 8 else 1
+            del tasks[-drop:]
+            heavy["omitted"] = total - len(tasks)
+            heavy["truncated"] = heavy["omitted"] > 0
+    app_section = result.get("app")
+    if isinstance(app_section, dict) and isinstance(app_section.get("applications"), list):
+        apps = app_section["applications"]
+        while apps and _serialized_utf8_size(result) > max_bytes:
+            apps.pop()
+            app_section["truncated"] = True
+    return result
+
+
 def project_diagnostics(project, arguments):
-    if not isinstance(arguments, dict) or set(arguments) != {"operation"} or arguments["operation"] not in ("load", "heavy_tasks", "app"):
-        raise ValueError("Choose load, heavy_tasks or app only / Выбери load, heavy_tasks или app")
+    if not isinstance(arguments, dict) or set(arguments) != {"operation"} or arguments["operation"] not in DIAGNOSTICS_OPERATIONS:
+        raise ValueError("Choose load, heavy_tasks, app, preflight or all only / Выбери load, heavy_tasks, app, preflight или all")
     root = Path(project)
     if root.is_symlink():
         raise ValueError("Project path changed / Путь проекта изменился")
@@ -583,69 +697,24 @@ def project_diagnostics(project, arguments):
     operation = arguments["operation"]
     result = {"operation": operation, "sampledAt": datetime.now().astimezone().isoformat(timespec="seconds")}
     if operation == "load":
-        result.update(cores=os.cpu_count(), loadAverage=list(os.getloadavg()))
+        result.update(_diag_load())
     elif operation == "heavy_tasks":
-        output = diagnostic_command(["/bin/ps", "-axo", "pid=,args="])
-        tasks = []
-        for line in output.splitlines():
-            fields = line.strip().split(None, 1)
-            if len(fields) != 2 or not fields[0].isdigit():
-                continue
-            command = fields[1]
-            # Anchored executable/script shapes avoid matching agent prompts containing these words.
-            kind = None
-            if re.match(r"^(?:\S*/)?[Pp]ython[0-9.]*(?: -I)? (?:[^ ]*/)?swift-task\.py(?: |$)", command):
-                kind = "swift-task"
-            elif re.match(r"^(?:\S*/)?[Pp]ython[0-9.]*(?: -I)? (?:[^ ]*/)?scripts/perf/[^ ]+", command):
-                kind = "performance-probe"
-            elif re.match(r"^(?:\S*/)?xcodebuild(?: |$)", command):
-                kind = "xcodebuild"
-            elif re.match(r"^(?:\S*/)?swift (?:build|test|run|package)(?: |$)", command):
-                kind = "swift"
-            elif re.match(r"^(?:\S*/)?swiftc(?: |$)", command):
-                kind = "swiftc"
-            if kind:
-                tasks.append({"pid": int(fields[0]), "kind": kind})
-        result.update(tasks=tasks[:100], truncated=len(tasks) > 100,
-                      scope="Recognized build/test/probe processes across the Mac; not all CPU work / Известные сборки, тесты и замеры на Mac; не вся нагрузка")
+        result.update(_diag_heavy_tasks(composite=False))
+    elif operation == "app":
+        result.update(_diag_app(root))
     else:
-        processes = diagnostic_command(["/bin/ps", "-axo", "pid=,lstart=,comm="])
-        applications = []
-        candidates = sorted({str(path.relative_to(root)) for pattern in ("*.app", "build/*.app") for path in root.glob(pattern)})
-        unavailable = []
-        for relative in candidates[:20]:
+        sections = [("load", _diag_load), ("heavy_tasks", lambda: _diag_heavy_tasks(composite=True))]
+        if operation == "all":
+            sections.append(("app", lambda: _diag_app(root)))
+        complete = True
+        for name, reader in sections:
             try:
-                bundle = root / relative
-                with diagnostic_open(root, relative + "/Contents/Info.plist") as handle:
-                    info = plistlib.load(handle)
-                if not isinstance(info, dict):
-                    raise ValueError("Invalid app metadata / Некорректные метаданные приложения")
-                executable_name = info.get("CFBundleExecutable", "")
-                if not isinstance(executable_name, str) or not executable_name or Path(executable_name).name != executable_name:
-                    continue
-                executable = bundle / "Contents/MacOS" / executable_name
-                with diagnostic_open(root, relative + "/Contents/MacOS/" + executable_name, metadata=False) as handle:
-                    executable_mtime = os.fstat(handle.fileno()).st_mtime
-                running = []
-                for line in processes.splitlines():
-                    fields = line.strip().split(None, 6)
-                    if len(fields) == 7 and fields[0].isdigit() and os.path.realpath(fields[6]) == str(executable):
-                        running.append({"pid": int(fields[0]), "startedLocal": " ".join(fields[1:6])})
-                identity = {"bundle": relative, "identifier": diagnostic_scalar(info.get("CFBundleIdentifier")),
-                            "version": diagnostic_scalar(info.get("CFBundleShortVersionString")), "build": diagnostic_scalar(info.get("CFBundleVersion")),
-                            "executableModifiedAt": datetime.fromtimestamp(executable_mtime).astimezone().isoformat(),
-                            "running": running}
-                try:
-                    with diagnostic_open(root, relative + "/Contents/Resources/build-info.json") as handle:
-                        record = json.load(handle)
-                    if isinstance(record, dict):
-                        identity["buildIdentity"] = {key: diagnostic_scalar(record[key]) for key in ("builtAt", "commit", "dirty", "sourceSHA256") if key in record}
-                except FileNotFoundError:
-                    pass
-                applications.append(identity)
-            except (OSError, ValueError, TypeError, plistlib.InvalidFileException):
-                unavailable.append(relative)
-        result.update(applications=applications, unavailable=unavailable, truncated=len(candidates) > 20, behaviorVerified=False)
+                result[name] = reader()
+            except Exception as exc:
+                complete = False
+                result[name] = {"error": str(exc)[:200] or type(exc).__name__}
+        result["complete"] = complete
+        _trim_composite_diagnostics(result)
     return result
 
 

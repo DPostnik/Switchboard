@@ -1,0 +1,178 @@
+import Foundation
+import Testing
+import TestSupport
+@testable import ContextCore
+
+private let repoRoot = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent()
+    .deletingLastPathComponent()
+    .deletingLastPathComponent()
+
+private func fetchLiveTools(script: URL, arguments: [String]) throws -> [[String: Any]] {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+    process.arguments = ["-I", script.path] + arguments
+    let input = Pipe(), output = Pipe()
+    process.standardInput = input
+    process.standardOutput = output
+    try process.run()
+    let request: [String: Any] = ["jsonrpc": "2.0", "id": 1, "method": "tools/list"]
+    input.fileHandleForWriting.write(try JSONSerialization.data(withJSONObject: request) + Data("\n".utf8))
+    try input.fileHandleForWriting.close()
+    process.waitUntilExit()
+    let data = output.fileHandleForReading.readDataToEndOfFile()
+    for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
+        if let reply = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+           let result = reply["result"] as? [String: Any],
+           let tools = result["tools"] as? [[String: Any]] {
+            return tools
+        }
+    }
+    return []
+}
+
+private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [AntigravityToolGuidance.ToolSpec],
+                                      renderedRU: String, renderedEN: String, allKnownTools: [String]) throws {
+    let liveNames = liveTools.compactMap { $0["name"] as? String }
+    let specNames = specs.map(\.tool)
+    #expect(liveNames == specNames)
+
+    let liveByName = Dictionary(uniqueKeysWithValues: liveTools.compactMap { tool -> (String, [String: Any])? in
+        guard let name = tool["name"] as? String else { return nil }
+        return (name, tool)
+    })
+
+    for spec in specs {
+        let tool = try #require(liveByName[spec.tool], "Missing live tool \(spec.tool)")
+        let schema = try #require(tool["inputSchema"] as? [String: Any])
+        let liveRequired = Set((schema["required"] as? [String]) ?? [])
+        #expect(liveRequired == Set(spec.required), "Required mismatch for \(spec.tool)")
+
+        let props = (schema["properties"] as? [String: [String: Any]]) ?? [:]
+        var liveEnums: [String: [String]] = [:]
+        for (propName, propDef) in props {
+            if let values = propDef["enum"] as? [String] {
+                liveEnums[propName] = values
+            }
+        }
+        #expect(liveEnums == spec.enums, "Enum mismatch for \(spec.tool)")
+
+        #expect(renderedRU.contains(spec.tool), "RU sheet missing \(spec.tool)")
+        #expect(renderedEN.contains(spec.tool), "EN sheet missing \(spec.tool)")
+    }
+
+    let enabled = Set(specNames)
+    for absent in allKnownTools where !enabled.contains(absent) {
+        #expect(!renderedRU.contains(absent), "RU sheet leaked disabled tool \(absent)")
+        #expect(!renderedEN.contains(absent), "EN sheet leaked disabled tool \(absent)")
+    }
+}
+
+@Test func antigravityToolGuidanceMeetsLengthBudgetsAndOptionalParameterCoverage() throws {
+    let requiredOptionals = [
+        "limit", "since", "until", "project", "archived", "events", "before", "message_chars",
+        "start", "count", "max_chars", "category", "level", "minutes", "worktree", "reviewer", "effort",
+    ]
+    for lang in [AppLanguage.russian, .english] {
+        #expect(AntigravityToolGuidance.antigravityChatDirectory(.init(), language: lang) == nil)
+
+        let chats = try #require(AntigravityToolGuidance.antigravityChatDirectory(.all, language: lang))
+        #expect(chats.count <= 1800, "switchboard_chats sheet (\(lang)) length \(chats.count) > 1800")
+        for param in requiredOptionals {
+            #expect(chats.contains(param), "switchboard_chats sheet (\(lang)) missing optional param \(param)")
+        }
+
+        let mailRO = AntigravityToolGuidance.antigravityMail(.init(allowWrites: false), language: lang)
+        let mailRW = AntigravityToolGuidance.antigravityMail(.init(allowWrites: true), language: lang)
+        #expect(mailRO.count <= 600, "switchboard_mail RO (\(lang)) length \(mailRO.count) > 600")
+        #expect(mailRW.count <= 600, "switchboard_mail RW (\(lang)) length \(mailRW.count) > 600")
+        #expect(!mailRO.contains("mail_draft") && !mailRO.contains("mail_send"))
+        #expect(mailRW.contains("mail_draft") && mailRW.contains("mail_send"))
+
+        if lang == .russian {
+            #expect(chats.contains("Шпаргалка") && !chats.contains("Cheat-sheet"))
+            #expect(mailRW.contains("Почта") && !mailRW.contains("Mail `switchboard_mail`"))
+        } else {
+            #expect(chats.contains("Cheat-sheet") && !chats.contains("Шпаргалка"))
+            #expect(mailRW.contains("Mail `switchboard_mail`") && !mailRW.contains("Почта"))
+        }
+    }
+}
+
+@Test func chatDirectoryCheatSheetMatchesLiveServerBidirectionally() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    // Fake host app inside project so ChatDirectoryRuntime/server.py enables app_log + request_app_restart.
+    let executable = root.appendingPathComponent("build/Switchboard.app/Contents/MacOS/Switchboard")
+    try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data("#!/bin/sh\nexit 0\n".utf8).write(to: executable)
+    try installFixtureExecutable(at: executable)
+
+    let planReviewDir = root.appendingPathComponent("plan-review")
+    try FileManager.default.createDirectory(at: planReviewDir, withIntermediateDirectories: true)
+
+    let script = repoRoot.appendingPathComponent("ChatDirectoryRuntime/server.py")
+    let host = ChatDirectory.HostApplication(executable: executable.path, subsystem: ChatDirectory.logSubsystem)
+    let allKnown = AntigravityToolGuidance.chatDirectorySpecs(for: .all).map(\.tool)
+
+    let cases: [(name: String, args: [String], expected: ChatDirectory.Capabilities)] = [
+        (
+            "diagnostics-only",
+            ChatDirectory.serverArguments(script: script.path, snapshot: nil, chat: "c1", diagnosticsProject: root.path),
+            ChatDirectory.Capabilities(diagnostics: true)
+        ),
+        (
+            "core-search-inspect",
+            ChatDirectory.serverArguments(script: script.path, snapshot: root.appendingPathComponent("snap.json").path,
+                                          chat: "c1", index: root.appendingPathComponent("idx.sqlite").path,
+                                          root: root.path),
+            ChatDirectory.Capabilities(coreChats: true, search: true, inspect: true)
+        ),
+        (
+            "host-mobile-handoff",
+            ChatDirectory.serverArguments(script: script.path, snapshot: root.appendingPathComponent("snap.json").path,
+                                          chat: "c1", diagnosticsProject: root.path, host: host,
+                                          mobileInstall: true, handoffInbox: root.appendingPathComponent("inbox").path),
+            ChatDirectory.Capabilities(coreChats: true, diagnostics: true, hostTools: true, mobileInstall: true, handoff: true)
+        ),
+        (
+            "all-enabled",
+            ChatDirectory.serverArguments(script: script.path, snapshot: root.appendingPathComponent("snap.json").path,
+                                          chat: "c1", index: root.appendingPathComponent("idx.sqlite").path,
+                                          root: root.path, diagnosticsProject: root.path, host: host,
+                                          mobileInstall: true, handoffInbox: root.appendingPathComponent("inbox").path)
+                + [ChatDirectory.Flag.planReview, planReviewDir.path],
+            .all
+        ),
+    ]
+
+    for testCase in cases {
+        let derived = ChatDirectory.Capabilities.from(serverArguments: testCase.args)
+        #expect(derived == testCase.expected, "Capabilities derivation failed for \(testCase.name)")
+
+        let cliArgs = Array(testCase.args.dropFirst()) // drop script path
+        let liveTools = try fetchLiveTools(script: script, arguments: cliArgs)
+        let specs = AntigravityToolGuidance.chatDirectorySpecs(for: derived)
+        let ru = try #require(AntigravityToolGuidance.antigravityChatDirectory(derived, language: .russian))
+        let en = try #require(AntigravityToolGuidance.antigravityChatDirectory(derived, language: .english))
+        try assertBidirectionalMatch(liveTools: liveTools, specs: specs, renderedRU: ru, renderedEN: en, allKnownTools: allKnown)
+    }
+}
+
+@Test func mailCheatSheetMatchesLiveServerBidirectionally() throws {
+    let script = repoRoot.appendingPathComponent("MailRuntime/server.py")
+    let allKnown = AntigravityToolGuidance.mailSpecs(for: .init(allowWrites: true)).map(\.tool)
+
+    for allowWrites in [false, true] {
+        var cliArgs = ["--socket", "/tmp/unused.sock", "--capability-file", "/tmp/unused.cap"]
+        if allowWrites { cliArgs.append("--allow-writes") }
+        let liveTools = try fetchLiveTools(script: script, arguments: cliArgs)
+        let cap = AntigravityToolGuidance.MailCapability(allowWrites: allowWrites)
+        let specs = AntigravityToolGuidance.mailSpecs(for: cap)
+        let ru = AntigravityToolGuidance.antigravityMail(cap, language: .russian)
+        let en = AntigravityToolGuidance.antigravityMail(cap, language: .english)
+        try assertBidirectionalMatch(liveTools: liveTools, specs: specs, renderedRU: ru, renderedEN: en, allKnownTools: allKnown)
+    }
+}

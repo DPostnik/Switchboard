@@ -79,6 +79,79 @@ public enum ChatDirectory {
         }
     }
 
+    /// CLI flags shared between `serverArguments(...)` and `Capabilities.from(serverArguments:)` so
+    /// the spawned MCP server and Antigravity's system-prompt cheat sheet stay in lockstep.
+    public enum Flag {
+        public static let snapshot = "--snapshot"
+        public static let chat = "--chat"
+        public static let index = "--index"
+        public static let recipe = "--recipe"
+        public static let root = "--root"
+        public static let references = "--references"
+        public static let diagnosticsProject = "--diagnostics-project"
+        public static let language = "--language"
+        public static let hostApp = "--host-app"
+        public static let logSubsystem = "--log-subsystem"
+        public static let mobileInstall = "--mobile-install"
+        public static let handoffInbox = "--handoff-inbox"
+        public static let planReview = "--plan-review"
+    }
+
+    /// Typed capability flags for `ChatDirectoryRuntime/server.py`, mirroring its `tools/list` gates.
+    public struct Capabilities: Equatable, Hashable, Sendable {
+        public var coreChats: Bool
+        public var search: Bool
+        public var inspect: Bool
+        public var diagnostics: Bool
+        public var hostTools: Bool
+        public var mobileInstall: Bool
+        public var handoff: Bool
+        public var planReview: Bool
+
+        public init(coreChats: Bool = false, search: Bool = false, inspect: Bool = false,
+                    diagnostics: Bool = false, hostTools: Bool = false, mobileInstall: Bool = false,
+                    handoff: Bool = false, planReview: Bool = false) {
+            self.coreChats = coreChats
+            self.search = search
+            self.inspect = inspect
+            self.diagnostics = diagnostics
+            self.hostTools = hostTools
+            self.mobileInstall = mobileInstall
+            self.handoff = handoff
+            self.planReview = planReview
+        }
+
+        public static let all = Capabilities(coreChats: true, search: true, inspect: true,
+                                             diagnostics: true, hostTools: true, mobileInstall: true,
+                                             handoff: true, planReview: true)
+
+        public var isEmpty: Bool {
+            !(coreChats || search || inspect || diagnostics || hostTools || mobileInstall || handoff || planReview)
+        }
+
+        /// Derives enabled capabilities from `ChatDirectoryRuntime/server.py` argv (including `--plan-review`).
+        public static func from(serverArguments args: [String]) -> Capabilities {
+            func value(after flag: String) -> String? {
+                guard let index = args.firstIndex(of: flag), index + 1 < args.count else { return nil }
+                let value = args[index + 1]
+                return value.isEmpty ? nil : value
+            }
+            let hasSnapshot = value(after: Flag.snapshot) != nil
+            let hasIndex = value(after: Flag.index) != nil
+            let hasRoot = value(after: Flag.root) != nil
+            let hasChat = value(after: Flag.chat) != nil
+            let hasDiagnostics = value(after: Flag.diagnosticsProject) != nil
+            let hasHost = hasDiagnostics && value(after: Flag.hostApp) != nil && value(after: Flag.logSubsystem) != nil
+            let hasMobileInstall = hasDiagnostics && args.contains(Flag.mobileInstall)
+            let hasHandoff = value(after: Flag.handoffInbox) != nil && hasChat && (hasSnapshot || hasRoot)
+            let hasPlanReview = value(after: Flag.planReview) != nil
+            return Capabilities(coreChats: hasSnapshot, search: hasIndex, inspect: hasRoot,
+                                diagnostics: hasDiagnostics, hostTools: hasHost,
+                                mobileInstall: hasMobileInstall, handoff: hasHandoff,
+                                planReview: hasPlanReview)
+        }
+    }
+
     /// The MCP server's command line for one chat. `snapshot` adds `list_chats` and `read_chat`; `index` adds the
     /// full-text search tools; `recipe` makes the server hand its search instructions to a chat-search chat; `root`
     /// (the app's data folder) adds `inspect_chat`, limited to the chats in `references` when that file is given;
@@ -88,12 +161,12 @@ public enum ChatDirectory {
                                        host: HostApplication? = nil, mobileInstall: Bool = false, handoffInbox: String? = nil) -> [String] {
         var diagnostics: [String] = []
         if let diagnosticsProject {
-            diagnostics = ["--diagnostics-project", diagnosticsProject, "--language", L10n.language.rawValue] + (host?.arguments ?? [])
-                + (mobileInstall ? ["--mobile-install"] : [])
+            diagnostics = [Flag.diagnosticsProject, diagnosticsProject, Flag.language, L10n.language.rawValue] + (host?.arguments ?? [])
+                + (mobileInstall ? [Flag.mobileInstall] : [])
         }
-        return [script] + (snapshot.map { ["--snapshot", $0] } ?? []) + ["--chat", chat] + (index.map { ["--index", $0] } ?? []) + diagnostics
-            + (recipe.map { ["--recipe", $0] } ?? []) + (root.map { ["--root", $0] } ?? []) + (references.map { ["--references", $0] } ?? [])
-            + (handoffInbox.map { ["--handoff-inbox", $0] } ?? [])
+        return [script] + (snapshot.map { [Flag.snapshot, $0] } ?? []) + [Flag.chat, chat] + (index.map { [Flag.index, $0] } ?? []) + diagnostics
+            + (recipe.map { [Flag.recipe, $0] } ?? []) + (root.map { [Flag.root, $0] } ?? []) + (references.map { [Flag.references, $0] } ?? [])
+            + (handoffInbox.map { [Flag.handoffInbox, $0] } ?? [])
     }
 
     /// The running app as the diagnostics server sees it: its executable and log subsystem. Present only when the app
@@ -102,7 +175,7 @@ public enum ChatDirectory {
     public struct HostApplication: Equatable, Sendable {
         public let executable: String
         public let subsystem: String
-        public var arguments: [String] { ["--host-app", executable, "--log-subsystem", subsystem] }
+        public var arguments: [String] { [Flag.hostApp, executable, Flag.logSubsystem, subsystem] }
     }
     /// The app's unified-log subsystem (`AppLog.subsystem`).
     public static let logSubsystem = Perf.subsystem

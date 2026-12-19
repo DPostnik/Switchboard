@@ -594,7 +594,8 @@ private let gitFixture = ExternalSandboxPlanner.gitCommand("/opt/homebrew/bin/gi
     // Its own sandbox: no Keychain, no network, local protocols only, the identity and index variables a commit needs.
     #expect(!git.keychain && !git.network && git.arguments == nil)
     #expect(git.sandbox.environment == ExternalSandboxPlanner.gitLocalEnvironment)
-    #expect(git.sandbox.setEnvironment == ["GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "file", "HOME": "/Users/u"])
+    #expect(git.sandbox.setEnvironment == ["GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "file", "HOME": "/Users/u",
+                                           "GIT_PAGER": "cat", "PAGER": "cat"])
     #expect(git.sandbox.executableFiles == ["/usr/bin/false", "/usr/bin/true"] && git.sandbox.prependArguments.isEmpty)
     for name in ["GIT_AUTHOR_NAME", "GIT_COMMITTER_EMAIL", "GIT_AUTHOR_DATE", "GIT_INDEX_FILE", "GIT_DIR", "GIT_WORK_TREE", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR"] {
         #expect(git.sandbox.environment!.contains(name))
@@ -602,14 +603,17 @@ private let gitFixture = ExternalSandboxPlanner.gitCommand("/opt/homebrew/bin/gi
     let keychain = git.routes[0].sandbox, clone = git.routes[1].sandbox
     #expect(keychain.keychain && keychain.network && keychain.executableTrees == git.executableTrees && keychain.executableFiles.isEmpty)
     #expect(keychain.environment == ExternalSandboxPlanner.plainEnvironment)
-    #expect(keychain.setEnvironment == ["GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "https", "HOME": "/Users/u", "GIT_EDITOR": ":", "GIT_SEQUENCE_EDITOR": ":"])
+    #expect(keychain.setEnvironment == ["GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "https", "HOME": "/Users/u",
+                                        "GIT_EDITOR": ":", "GIT_SEQUENCE_EDITOR": ":", "GIT_PAGER": "cat", "PAGER": "cat"])
     #expect(keychain.prependArguments == ExternalSandboxPlanner.gitKeychainPrepend)
     let prepend = keychain.prependArguments
     #expect(prepend.first == "--no-pager" && prepend.contains("core.hooksPath=/dev/null") && prepend.contains("core.fsmonitor=false") && prepend.contains("core.askPass="))
     // The helper list is reset, then one helper is added for github.com only: no helper answers for another host.
     #expect(prepend.firstIndex(of: "credential.helper=")! < prepend.firstIndex(of: "credential.https://github.com.helper=osxkeychain")!)
     #expect(prepend.filter { $0.contains("helper=") } == ["credential.helper=", "credential.https://github.com.helper=osxkeychain"])
-    #expect(!clone.keychain && clone.network && clone.setEnvironment["GIT_ALLOW_PROTOCOL"] == "https:file" && clone.prependArguments.isEmpty)
+    #expect(!clone.keychain && clone.network && clone.setEnvironment["GIT_ALLOW_PROTOCOL"] == "https:file"
+            && clone.setEnvironment["GIT_PAGER"] == "cat" && clone.setEnvironment["PAGER"] == "cat"
+            && clone.prependArguments.isEmpty)
     // Never passed from the caller, in any git sandbox: config injection, replaced config files, programs git would run.
     let forbidden = ["GIT_*", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0",
                      "GIT_CONFIG_VALUE_0", "GIT_CONFIG_PARAMETERS", "GIT_SSH", "GIT_SSH_COMMAND", "GIT_ASKPASS", "SSH_ASKPASS",
@@ -818,8 +822,10 @@ private let gitFixture = ExternalSandboxPlanner.gitCommand("/opt/homebrew/bin/gi
     }
     let on = try plan("s1", project: project), off = try plan("s2", narrow: false, project: project)
     guard let legacy = off.commands.first(where: { $0.name == "git" }) else { return }
-    // Off: one sandbox with Keychain and network, the caller's `GIT_*`, no argument policy (the policy before 2026-11-13).
+    // Off: one sandbox with Keychain and network, the caller's `GIT_*`, no argument policy (the policy before 2026-11-13),
+    // with pager disabled via `set_vars` so non-interactive git never tries to exec `less`.
     #expect(legacy.keychain && legacy.network && legacy.routes.isEmpty && legacy.refusals.isEmpty && legacy.arguments == nil && legacy.sandbox.environment == nil)
+    #expect(legacy.sandbox.setEnvironment == ["GIT_PAGER": "cat", "PAGER": "cat"])
     let policy = ((off.policyDocument()["command_policies"] as! [String: Any])["commands"] as! [String: Any])["git"] as! [String: Any]
     #expect(policy["intercept"] == nil && policy["from"] == nil)
     #expect((((policy["sandbox"] as! [String: Any])["environment"] as! [String: Any])["allow_vars"] as! [String]).contains("GIT_*"))

@@ -1,0 +1,191 @@
+import Foundation
+
+/// Compact, typed RU/EN MCP cheat sheets for Antigravity (`switchboard_chats` and `switchboard_mail`),
+/// modeled after `BrowserGuidance` so Gemini calls lazy MCP tools directly without reading `*.json` schemas.
+public enum AntigravityToolGuidance {
+    public struct MailCapability: Equatable, Hashable, Sendable {
+        public let allowWrites: Bool
+        public init(allowWrites: Bool) { self.allowWrites = allowWrites }
+    }
+
+    /// Single source of truth for each tool's contract, verified bidirectionally against live `tools/list`.
+    public struct ToolSpec: Equatable, Sendable {
+        public let tool: String
+        public let required: [String]
+        public let enums: [String: [String]]
+        public let shape: String
+
+        public init(tool: String, required: [String] = [], enums: [String: [String]] = [:], shape: String) {
+            self.tool = tool
+            self.required = required
+            self.enums = enums
+            self.shape = shape
+        }
+    }
+
+    public static let appLogCategories: [String] = [
+        "app-store", "approvalProtocol", "browser", "chat-title", "checkpoints", "compatibility",
+        "delivery", "dictation", "editor", "externalSandbox", "fringe", "lifecycle", "perf",
+        "processes", "pull-requests", "remote", "transcript", "turn-progress", "ui", "worktrees",
+    ]
+
+    public static func chatDirectorySpecs(for capabilities: ChatDirectory.Capabilities) -> [ToolSpec] {
+        var specs: [ToolSpec] = []
+        if capabilities.coreChats {
+            specs.append(ToolSpec(
+                tool: "list_chats",
+                enums: ["filter": ["waiting", "working", "all"]],
+                shape: #"list_chats: {"filter":"waiting|working|all","project":"..."}"#
+            ))
+            specs.append(ToolSpec(
+                tool: "read_chat",
+                required: ["chat_id"],
+                shape: #"read_chat: {"chat_id*":"...","last_n":8}"#
+            ))
+        }
+        if capabilities.search {
+            specs.append(ToolSpec(
+                tool: "search_chats",
+                enums: ["match": ["all", "any"], "archived": ["all", "archived", "active"]],
+                shape: #"search_chats: {"query":"...","match":"all|any","project":"...","archived":"all|archived|active","since":"YYYY-MM-DD","until":"YYYY-MM-DD","limit":20}"#
+            ))
+            specs.append(ToolSpec(
+                tool: "chat_outline",
+                required: ["chat_id"],
+                shape: #"chat_outline: {"chat_id*":"..."}"#
+            ))
+            specs.append(ToolSpec(
+                tool: "read_messages",
+                required: ["chat_id"],
+                shape: #"read_messages: {"chat_id*":"...","start":0,"count":20,"max_chars":50000}"#
+            ))
+        }
+        if capabilities.inspect {
+            specs.append(ToolSpec(
+                tool: "inspect_chat",
+                required: ["id"],
+                shape: #"inspect_chat: {"id*":"switchboard-chat:<UUID>","events":40,"before":0,"message_chars":50000}"#
+            ))
+        }
+        if capabilities.diagnostics {
+            specs.append(ToolSpec(
+                tool: "project_diagnostics",
+                required: ["operation"],
+                enums: ["operation": ["load", "heavy_tasks", "app", "preflight", "all"]],
+                shape: #"project_diagnostics: {"operation*":"preflight|load|heavy_tasks|app|all"}"#
+            ))
+        }
+        if capabilities.hostTools {
+            specs.append(ToolSpec(
+                tool: "app_log",
+                enums: ["category": appLogCategories, "level": ["default", "info", "debug"]],
+                shape: #"app_log: {"minutes":5,"category":"...","level":"default|info|debug","limit":100}"#
+            ))
+            specs.append(ToolSpec(
+                tool: "request_app_restart",
+                shape: "request_app_restart: {}"
+            ))
+        }
+        if capabilities.mobileInstall {
+            specs.append(ToolSpec(
+                tool: "install_mobile_app",
+                shape: "install_mobile_app: {}"
+            ))
+        }
+        if capabilities.handoff {
+            specs.append(ToolSpec(
+                tool: "list_projects",
+                shape: "list_projects: {}"
+            ))
+            specs.append(ToolSpec(
+                tool: "prepare_handoff",
+                required: ["project", "title", "prompt"],
+                shape: #"prepare_handoff: {"project*":"...","title*":"...","prompt*":"...","worktree":false}"#
+            ))
+        }
+        if capabilities.planReview {
+            specs.append(ToolSpec(
+                tool: "review_plan",
+                required: ["round"],
+                shape: #"review_plan: {"round*":1,"material":"...","summary":"...","feedback_summary":"...","reviewer":"...","effort":"low|medium|high|xhigh|max"}"#
+            ))
+        }
+        return specs
+    }
+
+    public static func mailSpecs(for capability: MailCapability) -> [ToolSpec] {
+        var specs: [ToolSpec] = [
+            ToolSpec(tool: "mail_mailboxes", shape: "mail_mailboxes: {}"),
+            ToolSpec(tool: "mail_list", shape: #"mail_list: {"mailbox":"INBOX","limit":20,"unread_only":false}"#),
+            ToolSpec(
+                tool: "mail_search",
+                shape: #"mail_search: {"mailbox":"INBOX","query":"...","from_addr":"...","subject":"...","text":"...","since":"YYYY-MM-DD","before":"YYYY-MM-DD","unread_only":false,"limit":20}"#
+            ),
+            ToolSpec(
+                tool: "mail_read",
+                required: ["uid"],
+                shape: #"mail_read: {"uid*":"...","mailbox":"INBOX","max_chars":12000}"#
+            ),
+        ]
+        if capability.allowWrites {
+            specs.append(ToolSpec(
+                tool: "mail_draft",
+                required: ["to", "subject", "body"],
+                shape: #"mail_draft: {"to*":["..."],"cc":["..."],"subject*":"...","body*":"...","in_reply_to":"..."}"#
+            ))
+            specs.append(ToolSpec(
+                tool: "mail_send",
+                required: ["to", "subject", "body"],
+                shape: #"mail_send: {"to*":["..."],"cc":["..."],"bcc":["..."],"subject*":"...","body*":"...","in_reply_to":"..."}"#
+            ))
+        }
+        return specs
+    }
+
+    private static func render(_ specs: [ToolSpec]) -> String {
+        specs.map { "  - \($0.shape)" }.joined(separator: "\n")
+    }
+
+    /// Antigravity cheat sheet for `switchboard_chats` (single language, `<= 1,800` chars with all capabilities).
+    public static func antigravityChatDirectory(_ capabilities: ChatDirectory.Capabilities,
+                                                language: AppLanguage = L10n.language) -> String? {
+        let specs = chatDirectorySpecs(for: capabilities)
+        guard !specs.isEmpty else { return nil }
+        let sheet = render(specs)
+        let categoriesNote: String
+        if capabilities.hostTools {
+            let cats = appLogCategories.joined(separator: "|")
+            categoriesNote = L10n.text(
+                "\n- Категории `app_log`: `\(cats)`.",
+                "\n- `app_log` categories: `\(cats)`.",
+                language: language
+            )
+        } else {
+            categoriesNote = ""
+        }
+        return L10n.text(
+            """
+            Шпаргалка `ServerName="switchboard_chats"` (вызывай напрямую без чтения JSON-схем; `*` — обязательные поля):
+            \(sheet)\(categoriesNote)
+            """,
+            """
+            Cheat-sheet `ServerName="switchboard_chats"` (call directly without reading JSON schemas; `*` = required):
+            \(sheet)\(categoriesNote)
+            """, language: language)
+    }
+
+    /// Antigravity cheat sheet for `switchboard_mail` (single language, `<= 600` chars even with `allowWrites == true`).
+    public static func antigravityMail(_ capability: MailCapability,
+                                       language: AppLanguage = L10n.language) -> String {
+        let sheet = render(mailSpecs(for: capability))
+        return L10n.text(
+            """
+            Почта `switchboard_mail` (без чтения JSON; `*` — обязательные):
+            \(sheet)
+            """,
+            """
+            Mail `switchboard_mail` (skip JSON reads; `*` = required):
+            \(sheet)
+            """, language: language)
+    }
+}

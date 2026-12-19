@@ -22,7 +22,8 @@ import ClaudeAdapter
     #expect(ru.contains("Тяжёлая работа в Switchboard") && ru.contains("не больше 2 тяжёлых шагов") && ru.contains("vm.loadavg"))
     #expect(en.contains("Heavy work in Switchboard") && en.contains("At most 2 heavy steps") && en.contains("vm.loadavg"))
     // The app's diagnostics come first; the shell fallback never asks to leave the sandbox.
-    #expect(ru.contains("`project_diagnostics` (`load`, `heavy_tasks`); без него") && en.contains("`project_diagnostics` (`load`, `heavy_tasks`); without it"))
+    #expect(ru.contains("`project_diagnostics` (`preflight`); без него") && en.contains("`project_diagnostics` (`preflight`); without it"))
+    #expect(ru.contains("\"complete\": false") && en.contains("\"complete\": false"))
     #expect(!ru.contains("dangerouslyDisableSandbox") && !en.contains("dangerouslyDisableSandbox"))
 }
 

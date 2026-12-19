@@ -1823,6 +1823,15 @@ func geminiLiveHandshakeWithoutSignIn() async throws {
         #expect(onlyUC.contains(uc) && !onlyUC.contains(br))
         let both = ACPIntegration.systemPromptAppend(.init(boundary: false, browserAttached: true, userChromeAttached: true), language: lang)
         #expect(both.contains(uc) && both.contains(br) && !both.contains(SettingsProposalInbox.instructions(language: lang)))
+
+        let withChatsAndMail = ACPIntegration.systemPromptAppend(
+            .init(boundary: false, browserAttached: false, userChromeAttached: false,
+                  chatDirectory: .init(coreChats: true, diagnostics: true),
+                  mail: .init(allowWrites: false)),
+            language: lang
+        )
+        #expect(withChatsAndMail.contains("switchboard_chats") && withChatsAndMail.contains("project_diagnostics:") && !withChatsAndMail.contains("app_log:"))
+        #expect(withChatsAndMail.contains("switchboard_mail") && withChatsAndMail.contains("mail_read:") && !withChatsAndMail.contains("mail_send:"))
     }
 
     // 2. Server advertising `_meta.antigravity.systemPrompt.append: true` (Antigravity 1.5.26 wire shape).

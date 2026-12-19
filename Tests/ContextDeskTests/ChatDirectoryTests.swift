@@ -275,10 +275,31 @@ private func writeState(_ rows: [String: Any], to url: URL) throws {
         ["jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": ["name": "project_diagnostics", "arguments": ["operation": "load", "project": "/"]]],
         ["jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": ["name": "inspect_chat", "arguments": ["id": UUID().uuidString]]],
         ["jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": ["name": "project_diagnostics", "arguments": ["operation": "shell"]]],
+        ["jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": ["name": "project_diagnostics", "arguments": ["operation": "preflight"]]],
+        ["jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": ["name": "project_diagnostics", "arguments": ["operation": "all"]]],
     ], arguments: ["--diagnostics-project", root.path])
     #expect(((replies[1]?["result"] as? [String: Any])?["tools"] as? [[String: Any]])?.compactMap { $0["name"] as? String } == ["project_diagnostics"])
     #expect(text(replies[2])["cores"] as? Int != nil)
     for id in [3, 4, 5] { #expect((replies[id]?["result"] as? [String: Any])?["isError"] as? Bool == true) }
+    let preflight = text(replies[6])
+    #expect(preflight["operation"] as? String == "preflight")
+    #expect((preflight["load"] as? [String: Any])?["cores"] as? Int != nil)
+    if preflight["complete"] as? Bool == true {
+        #expect((preflight["heavy_tasks"] as? [String: Any])?["total"] as? Int != nil)
+    } else {
+        // Under an external OS sandbox `/bin/ps` is refused; `load` still succeeds while `heavy_tasks` isolates the error.
+        #expect(preflight["complete"] as? Bool == false)
+        #expect((preflight["heavy_tasks"] as? [String: Any])?["error"] as? String != nil)
+    }
+    let all = text(replies[7])
+    #expect(all["operation"] as? String == "all")
+    #expect((all["load"] as? [String: Any])?["cores"] as? Int != nil)
+    if all["complete"] as? Bool == true {
+        #expect((all["app"] as? [String: Any])?["applications"] != nil)
+    } else {
+        #expect(all["complete"] as? Bool == false)
+        #expect((all["app"] as? [String: Any])?["error"] as? String != nil || (all["heavy_tasks"] as? [String: Any])?["error"] as? String != nil)
+    }
 }
 
 @Test(arguments: [AgentConnectionID.appClaude, .originalCodex]) @MainActor

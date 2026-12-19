@@ -850,7 +850,9 @@ public enum ExternalSandboxPlanner {
                     for root in effective.extraRoots { let path = canonical(expand(root.path, home: input.home)); if !roots.contains(path) { roots.append(path) } }
                     commands.append(Self.gitCommand(git, trees: sorted, home: canonical(input.home.path), roots: roots, proxyActive: resolvedAllowedDomains != nil))
                 } else {
-                    commands.append(.init(name: "git", executable: git, keychain: true, network: true, executableTrees: sorted))
+                    commands.append(.init(name: "git", executable: git,
+                                          sandbox: .init(keychain: true, network: true, executableTrees: sorted,
+                                                         setEnvironment: ["GIT_PAGER": "cat", "PAGER": "cat"])))
                 }
             }
             if input.narrowGit { Self.chainGitHub(&commands) }
@@ -946,7 +948,8 @@ public enum ExternalSandboxPlanner {
         // `/usr/bin/true` and `false` as editors: git runs them by name, outside the helper trees.
         let local = ExternalSandboxCommand.Sandbox(keychain: false, network: false, executableTrees: trees, executableFiles: ["/usr/bin/false", "/usr/bin/true"],
                                                    environment: gitLocalEnvironment,
-                                                   setEnvironment: ["GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "file", "HOME": home])
+                                                   setEnvironment: ["GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "file", "HOME": home,
+                                                                    "GIT_PAGER": "cat", "PAGER": "cat"])
         var clone = local
         clone.network = true
         clone.setEnvironment["GIT_ALLOW_PROTOCOL"] = "https:file"
@@ -954,7 +957,8 @@ public enum ExternalSandboxPlanner {
                                                       allowDomains: proxyActive ? [gitCredentialHost] : nil,
                                                       executableTrees: trees, environment: plainEnvironment,
                                                       setEnvironment: ["GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "https", "HOME": home,
-                                                                       "GIT_EDITOR": ":", "GIT_SEQUENCE_EDITOR": ":"],
+                                                                       "GIT_EDITOR": ":", "GIT_SEQUENCE_EDITOR": ":",
+                                                                       "GIT_PAGER": "cat", "PAGER": "cat"],
                                                       prependArguments: gitKeychainPrepend)
         let refusals = leads.map { ExternalSandboxCommand.Refusal(.prefix($0 + ["pull"]), reason: gitPullRefusal) }
             + leads.map { ExternalSandboxCommand.Refusal(.prefix($0 + ["credential"]), reason: gitCredentialRefusal) }

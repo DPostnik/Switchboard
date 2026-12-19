@@ -80,6 +80,67 @@ class ProjectDiagnosticsTests(unittest.TestCase):
         self.assertIsNone(identity["sourceSHA256"])
         self.assertFalse(result["behaviorVerified"])
 
+    def test_preflight_and_all_composite_operations_and_error_isolation(self):
+        self.app()
+        ps_heavy = (
+            "50 /usr/bin/python3 scripts/perf/probe.py\n"
+            "40 /usr/bin/swiftc a.swift\n"
+            "30 /usr/bin/swift build\n"
+            "20 /usr/bin/python3 scripts/swift-task.py build\n"
+            "10 /usr/bin/xcodebuild -version\n"
+        )
+        with patch.object(runtime, "diagnostic_command", return_value=ps_heavy):
+            preflight = runtime.project_diagnostics(str(self.root), {"operation": "preflight"})
+        self.assertEqual(preflight["operation"], "preflight")
+        self.assertTrue(preflight["complete"])
+        self.assertIn("cores", preflight["load"])
+        self.assertIn("loadAverage", preflight["load"])
+        self.assertNotIn("app", preflight)
+        self.assertEqual(
+            [t["kind"] for t in preflight["heavy_tasks"]["tasks"]],
+            ["xcodebuild", "swift-task", "swift", "swiftc", "performance-probe"],
+        )
+        self.assertEqual(preflight["heavy_tasks"]["total"], 5)
+        self.assertEqual(preflight["heavy_tasks"]["omitted"], 0)
+        self.assertFalse(preflight["heavy_tasks"]["truncated"])
+
+        with patch.object(runtime, "diagnostic_command", return_value=""):
+            full = runtime.project_diagnostics(str(self.root), {"operation": "all"})
+        self.assertTrue(full["complete"])
+        self.assertIn("load", full)
+        self.assertIn("heavy_tasks", full)
+        self.assertEqual(len(full["app"]["applications"]), 1)
+
+        with patch.object(runtime, "diagnostic_command", side_effect=RuntimeError("ps timeout")):
+            degraded = runtime.project_diagnostics(str(self.root), {"operation": "preflight"})
+        self.assertFalse(degraded["complete"])
+        self.assertIn("cores", degraded["load"])
+        self.assertIn("ps timeout", degraded["heavy_tasks"]["error"])
+
+    def test_composite_diagnostics_enforces_8000_byte_ceiling(self):
+        lines = [f"{1000 + i} /usr/bin/swiftc f{i}.swift" for i in range(400)]
+        lines.append("999 /usr/bin/xcodebuild -project App.xcodeproj")
+        ps_huge = "\n".join(lines) + "\n"
+        with patch.object(runtime, "diagnostic_command", return_value=ps_huge):
+            result = runtime.project_diagnostics(str(self.root), {"operation": "preflight"})
+        encoded = json.dumps(result, ensure_ascii=False).encode("utf-8")
+        self.assertLessEqual(len(encoded), 8000)
+        self.assertEqual(result["heavy_tasks"]["tasks"][0]["kind"], "xcodebuild")
+        self.assertEqual(result["heavy_tasks"]["total"], 401)
+        self.assertEqual(
+            result["heavy_tasks"]["omitted"],
+            401 - len(result["heavy_tasks"]["tasks"]),
+        )
+        self.assertTrue(result["heavy_tasks"]["truncated"])
+
+        # Tight ceiling exercises byte-level trimming inside _trim_composite_diagnostics.
+        with patch.object(runtime, "DIAGNOSTICS_COMPOSITE_MAX_BYTES", 700):
+            with patch.object(runtime, "diagnostic_command", return_value=ps_huge):
+                tight = runtime.project_diagnostics(str(self.root), {"operation": "preflight"})
+        self.assertLessEqual(len(json.dumps(tight, ensure_ascii=False).encode("utf-8")), 700)
+        self.assertEqual(tight["heavy_tasks"]["tasks"][0]["kind"], "xcodebuild")
+        self.assertGreater(tight["heavy_tasks"]["omitted"], 300)
+
 
 class HostToolsTests(unittest.TestCase):
     """app_log and request_app_restart: the binaries are replaced through module attributes, never run for real."""
