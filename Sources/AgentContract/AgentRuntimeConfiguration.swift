@@ -1,12 +1,5 @@
 import Foundation
 
-/// Validated optimizer endpoints, not native engine launch flags.
-public struct AgentOptimizerEndpoint: Sendable {
-    public let id: String
-    public let endpoint: URL
-    public init(id: String, endpoint: URL) { self.id = id; self.endpoint = endpoint }
-}
-
 public struct AgentConnectionConfiguration: Sendable {
     public let executable: URL?
     public let home: URL
@@ -14,11 +7,10 @@ public struct AgentConnectionConfiguration: Sendable {
     public let browserEnabled: Bool
     /// Lets full-access Claude chats drive the user's own Chrome through the Claude in Chrome extension.
     public let userChromeEnabled: Bool
-    public let optimizers: [AgentOptimizerEndpoint]
     public init(executable: URL? = nil, home: URL, resources: URL? = nil, browserEnabled: Bool = false,
-                userChromeEnabled: Bool = false, optimizers: [AgentOptimizerEndpoint] = []) {
+                userChromeEnabled: Bool = false) {
         self.executable = executable; self.home = home; self.resources = resources
-        self.browserEnabled = browserEnabled; self.userChromeEnabled = userChromeEnabled; self.optimizers = optimizers
+        self.browserEnabled = browserEnabled; self.userChromeEnabled = userChromeEnabled
     }
 }
 

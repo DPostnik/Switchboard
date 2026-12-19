@@ -42,7 +42,6 @@ import AgentContract
         agents: [],
         store: store,
         capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
-        pluginDirectory: root.appendingPathComponent("plugins"),
         summaryResources: nil,
         summaryHome: root.appendingPathComponent("claude"),
         jobStore: JobStore(file: root.appendingPathComponent("jobs.json"))
@@ -110,7 +109,6 @@ import AgentContract
         agents: [],
         store: store,
         capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
-        pluginDirectory: root.appendingPathComponent("plugins"),
         summaryResources: nil,
         summaryHome: root.appendingPathComponent("claude"),
         jobStore: JobStore(file: root.appendingPathComponent("jobs.json"))
@@ -227,7 +225,6 @@ import AgentContract
         agents: [],
         store: store,
         capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
-        pluginDirectory: root.appendingPathComponent("plugins"),
         summaryResources: nil,
         summaryHome: root.appendingPathComponent("claude"),
         jobStore: JobStore(file: root.appendingPathComponent("jobs.json"))
@@ -355,7 +352,6 @@ import AgentContract
         agents: [],
         store: store,
         capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
-        pluginDirectory: root.appendingPathComponent("plugins"),
         summaryResources: nil,
         summaryHome: root.appendingPathComponent("claude"),
         jobStore: JobStore(file: root.appendingPathComponent("jobs.json"))
@@ -469,7 +465,6 @@ import AgentContract
 
     let model = DeskModel(
         store: AppStore(file: dir.appendingPathComponent("meta.sqlite")),
-        pluginDirectory: dir.appendingPathComponent("plugins"),
         summaryResources: nil,
         jobStore: JobStore(file: dir.appendingPathComponent("jobs.json"))
     )
@@ -554,7 +549,6 @@ private actor PlanModelTestAgent: AgentIntegration {
         )
     }
 
-    func optimizerEnvironment(home: URL) async -> AgentResult<[String: String]> { .success([:]) }
     func connect(_ configuration: AgentConnectionConfiguration) async -> AgentResult<AgentDescriptor> { .success(descriptorValue) }
     func descriptor() async -> AgentResult<AgentDescriptor> { .success(descriptorValue) }
     func disconnect() async {}
@@ -649,7 +643,6 @@ private actor PlanModelTestAgent: AgentIntegration {
         agents: [registration],
         store: AppStore(file: root.appendingPathComponent("meta.sqlite")),
         capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
-        pluginDirectory: root.appendingPathComponent("plugins"),
         summaryResources: nil,
         summaryHome: root.appendingPathComponent("claude"),
         jobStore: JobStore(file: root.appendingPathComponent("jobs.json"))
@@ -868,7 +861,6 @@ private actor PlanModelTestAgent: AgentIntegration {
         agents: [registration],
         store: AppStore(file: root.appendingPathComponent("meta.sqlite")),
         capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
-        pluginDirectory: root.appendingPathComponent("plugins"),
         summaryResources: nil,
         summaryHome: root.appendingPathComponent("claude"),
         jobStore: JobStore(file: root.appendingPathComponent("jobs.json"))

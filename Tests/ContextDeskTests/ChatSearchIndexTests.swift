@@ -155,7 +155,7 @@ private func fragileDate() -> Date {
 
 @Test @MainActor func chatIndexRefreshSkipsUnchangedChats() async throws {
     let root = try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }
-    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("store.sqlite")), pluginDirectory: root.appendingPathComponent("plugins"),
+    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("store.sqlite")),
                           summaryResources: nil, jobStore: JobStore(file: root.appendingPathComponent("scheduled-jobs.json")))
     let project = Project(path: root.path)
     model.state.projects = [project]

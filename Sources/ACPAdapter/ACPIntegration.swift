@@ -152,11 +152,9 @@ public actor ACPIntegration: AgentIntegration {
 
     // MARK: connection
 
-    public func optimizerEnvironment(home: URL) -> AgentResult<[String: String]> { .rejected(.routeUnavailable) }
     public func observe(sessions: [AgentSessionReference]) {}
 
     public func connect(_ configuration: AgentConnectionConfiguration) async -> AgentResult<AgentDescriptor> {
-        guard configuration.optimizers.isEmpty else { return .rejected(.routeUnavailable) }
         await disconnect()
         let home = configuration.home
         let connection = ACPConnection()

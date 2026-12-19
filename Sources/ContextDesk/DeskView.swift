@@ -1237,8 +1237,6 @@ struct ChatView: View {
     /// T3 Code uses `min-h-[round(up,calc(2lh+--spacing(2)),1px)]` (~46 pt for 14 pt text) and `max-h-52` (208 pt).
     private var composerMinHeight: CGFloat { InterfaceZoom.shared.scaled(46) }
     /// The composer grows and shrinks smoothly; past its cap the height no longer changes, so nothing animates.
-    /// The footer under the composer only names a non-direct or unavailable route.
-    private var showsComposerFooter: Bool { model.currentRoute != .direct || !model.routeIsAvailable(model.currentRoute) }
     private func resizeComposer(_ height: CGFloat) {
         let minHeight = composerMinHeight
         let visible = { (h: CGFloat) in min(max(h, minHeight), 208) }
@@ -1505,8 +1503,7 @@ struct ChatView: View {
         }
         .sheet(item: $handoff) { value in
             HandoffEditor(model: model, handoff: value,
-                projectID: model.state.chats.first(where: { $0.id == value.origin.conversation.value })?.projectID,
-                route: model.state.chats.first(where: { $0.id == value.origin.conversation.value })?.route ?? model.defaultRoute)
+                projectID: model.state.chats.first(where: { $0.id == value.origin.conversation.value })?.projectID)
         }
         // Expanding moves the preview out of the inspector, so hiding the inspector then must not close it.
         .inspector(isPresented: Binding(get: { inspectorShown },
@@ -1582,18 +1579,6 @@ struct ChatView: View {
                     .help(ChatRoleHelp.text(for: model,
                                             suffix: L10n.text("Роль по умолчанию для этого проекта; нажми, чтобы изменить для чата.",
                                                               "Default role for this project; click to override for this chat.")))
-                }
-                if showsComposerFooter {
-                    if model.currentRoute != .direct {
-                        Text(model.routeTitle(model.currentRoute))
-                            .font(.ui(.caption)).foregroundStyle(DeskPalette.muted)
-                            .lineLimit(1)
-                            .help(model.routeMessage(model.currentRoute))
-                    }
-                    if !model.routeIsAvailable(model.currentRoute) {
-                        Text(L10n.text("Недоступен", "Unavailable"))
-                            .font(.ui(.caption)).foregroundStyle(DeskPalette.attention).lineLimit(1)
-                    }
                 }
             }
             Spacer(minLength: .ui(4))
@@ -2298,7 +2283,7 @@ struct SettingsView: View {
                 if browserApply.pending {
                     Label(L10n.text("Применится, когда чаты освободятся", "Applies when chats are idle"), systemImage: "clock")
                         .font(.ui(.callout)).foregroundStyle(DeskPalette.attentionInk)
-                } else if model.connecting {
+                } else if model.anyAgentConnecting {
                     Label(L10n.text("Подключение…", "Connecting…"), systemImage: "arrow.triangle.2.circlepath")
                         .font(.ui(.callout)).foregroundStyle(.secondary)
                 }

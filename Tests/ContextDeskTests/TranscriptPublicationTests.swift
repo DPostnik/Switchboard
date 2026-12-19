@@ -9,8 +9,7 @@ import Testing
 @Test @MainActor func transcriptBatchesTextAndMetadataWithoutPublishingWorkspace() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
-    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")),
-                          pluginDirectory: root, summaryResources: nil,
+    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")), summaryResources: nil,
                           jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
     let chat = Chat(id: "stream", projectID: UUID(), title: "Fixture", model: "fixture")
     model.state.chats = [chat]; model.chatID = chat.id
@@ -55,8 +54,7 @@ import Testing
 @Test @MainActor func switchingChatDiscardsPendingTextAndFinalItemPublishesImmediately() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
-    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")),
-                          pluginDirectory: root, summaryResources: nil,
+    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")), summaryResources: nil,
                           jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
     let first = Chat(id: "first", projectID: UUID(), title: "One", model: "fixture")
     let second = Chat(id: "second", projectID: first.projectID, title: "Two", model: "fixture")

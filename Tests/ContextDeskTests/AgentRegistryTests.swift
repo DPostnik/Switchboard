@@ -41,7 +41,6 @@ private actor ThirdAgent: AgentIntegration {
         AgentDescriptor(context: context, identityMode: .appOwnedHome, capabilities: handoffMode == nil ? [.interactiveSessions] : [.interactiveSessions, .isolatedGeneration, .modelDiscovery],
                         permissions: AgentPermissionSupport(roleProfiles: true), routes: [.direct])
     }
-    func optimizerEnvironment(home: URL) async -> AgentResult<[String: String]> { .success([:]) }
     func connect(_ configuration: AgentConnectionConfiguration) async -> AgentResult<AgentDescriptor> { connects += 1; return .success(descriptorValue) }
     func descriptor() async -> AgentResult<AgentDescriptor> { .success(descriptorValue) }
     func disconnect() async {}
@@ -118,8 +117,7 @@ private let thirdProfile = AgentProfile(
         + [AgentRegistration(profile: thirdProfile, integration: third, home: root.appendingPathComponent("third"),
                              generationHome: root.appendingPathComponent("third"), generationExecutable: nil)]
     return DeskModel(agents: agents, store: AppStore(file: root.appendingPathComponent("state.sqlite")),
-                     capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
-                     pluginDirectory: root.appendingPathComponent("plugins"), summaryResources: nil,
+                     capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")), summaryResources: nil,
                      summaryHome: root.appendingPathComponent("codex"), jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
 }
 
@@ -256,12 +254,12 @@ private let thirdProfile = AgentProfile(
     #expect(model.connection(for: .codex) == .originalCodex && model.connection(for: .claude) == .appClaude)
     #expect(model.connection(for: JobEngine(rawValue: "unknown")) == nil)
     // Only the factory's traits tell agents apart.
-    #expect(model.traits(.originalCodex).isSuperset(of: [.connectsAtLaunch, .sharedEngine, .optimizerPlugins, .remoteChatSettings]))
+    #expect(model.traits(.originalCodex).isSuperset(of: [.connectsAtLaunch, .sharedEngine, .remoteChatSettings]))
     #expect(model.traits(.appClaude).isSuperset(of: [.catalogModels, .remoteChatSettings, .chatDirectory, .chatSearchHost, .adapterHistory]))
     // Codex gets the chat tools too, but chat search stays on Claude.
     #expect(model.traits(.originalCodex).contains(.chatDirectory) && !model.traits(.originalCodex).contains(.chatSearchHost))
-    #expect(model.traits(.appClaude).isDisjoint(with: [.connectsAtLaunch, .sharedEngine, .optimizerPlugins]))
-    #expect(model.optimizerHost == .originalCodex && model.chatSearchAgent == .appClaude)
+    #expect(model.traits(.appClaude).isDisjoint(with: [.connectsAtLaunch, .sharedEngine]))
+    #expect(model.chatSearchAgent == .appClaude)
     // An unknown connection is never served, never named as another agent and has no traits.
     let unknown = AgentConnectionID(agent: AgentID(rawValue: "other"), id: UUID())
     #expect(!model.isRegistered(unknown) && model.client(unknown) == nil && model.traits(unknown).isEmpty && model.agentName(unknown) == "other")
@@ -367,7 +365,6 @@ private actor CountingAgent: AgentIntegration {
     nonisolated let events: AsyncStream<AgentEvent>
     private(set) var connects = 0
     init() { events = AsyncStream { $0.finish() } }
-    func optimizerEnvironment(home: URL) async -> AgentResult<[String: String]> { .rejected(.routeUnavailable) }
     func connect(_ configuration: AgentConnectionConfiguration) async -> AgentResult<AgentDescriptor> { connects += 1; return .unavailable }
     func descriptor() async -> AgentResult<AgentDescriptor> { .unavailable }
     func disconnect() async {}
@@ -407,8 +404,7 @@ private final class Flag: @unchecked Sendable { var value = false }
                                                        claudeHome: root.appendingPathComponent("claude"), geminiHome: root.appendingPathComponent("gemini"),
                                                        antigravityHome: root.appendingPathComponent("antigravity"))
     let model = DeskModel(agents: agents, store: AppStore(file: root.appendingPathComponent("state.sqlite")),
-                          capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
-                          pluginDirectory: root.appendingPathComponent("plugins"), summaryResources: nil,
+                          capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")), summaryResources: nil,
                           summaryHome: root.appendingPathComponent("codex"), jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
     // Registered (stored chats keep routing to it) but not selectable, and nothing starts.
     #expect(model.agentIDs.contains(gemini) && !model.selectableAgentIDs.contains(gemini) && !model.agentState(gemini).installed)

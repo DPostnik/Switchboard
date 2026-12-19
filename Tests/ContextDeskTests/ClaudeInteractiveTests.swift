@@ -1280,8 +1280,7 @@ func claudeBashUnderTheSandboxFollowsTheCLIFlag(_ command: String, _ flag: Bool,
     let binary = try interactiveFixture(root), home = root.appendingPathComponent("home")
     let adapter = ClaudeIntegration()
     _ = try await adapter.connect(.init(executable: binary, home: home)).value()
-    let model = DeskModel(claudeIntegration: adapter, store: AppStore(file: root.appendingPathComponent("store.sqlite")),
-                          pluginDirectory: root.appendingPathComponent("plugins"), claudeHome: home,
+    let model = DeskModel(claudeIntegration: adapter, store: AppStore(file: root.appendingPathComponent("store.sqlite")), claudeHome: home,
                           jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
     let pump = Task { for await event in model.claudeConnection.events { await model.receiveClaude(event) } }
     defer { pump.cancel() }
@@ -1321,8 +1320,7 @@ func claudeBashUnderTheSandboxFollowsTheCLIFlag(_ command: String, _ flag: Bool,
     let binary = try interactiveFixture(root), home = root.appendingPathComponent("home")
     let adapter = ClaudeIntegration()
     _ = try await adapter.connect(.init(executable: binary, home: home)).value()
-    let model = DeskModel(claudeIntegration: adapter, store: AppStore(file: root.appendingPathComponent("store.sqlite")),
-                          pluginDirectory: root.appendingPathComponent("plugins"), claudeHome: home,
+    let model = DeskModel(claudeIntegration: adapter, store: AppStore(file: root.appendingPathComponent("store.sqlite")), claudeHome: home,
                           jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
     let pump = Task { for await event in model.claudeConnection.events { await model.receiveClaude(event) } }
     defer { pump.cancel() }
@@ -1394,7 +1392,7 @@ func claudeBashUnderTheSandboxFollowsTheCLIFlag(_ command: String, _ flag: Bool,
 @Test @MainActor func chatSelectionAndDisconnectAreScopedToAgent() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
-    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("store.sqlite")), pluginDirectory: root.appendingPathComponent("plugins"), summaryResources: nil)
+    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("store.sqlite")), summaryResources: nil)
     let project = Project(path: root.path)
     let codex = Chat(session: .init(connection: .originalCodex, nativeID: "same-native-id"), projectID: project.id, title: "Codex", model: "codex")
     let claude = Chat(session: .init(connection: .appClaude, nativeID: "same-native-id"), projectID: project.id, title: "Claude", model: "claude")
@@ -1456,7 +1454,7 @@ func claudeBashUnderTheSandboxFollowsTheCLIFlag(_ command: String, _ flag: Bool,
     let adapter = ClaudeIntegration()
     _ = try await adapter.connect(.init(executable: binary, home: home)).value()
     let store = AppStore(file: root.appendingPathComponent("store.sqlite"))
-    let model = DeskModel(claudeIntegration: adapter, store: store, pluginDirectory: root.appendingPathComponent("plugins"),
+    let model = DeskModel(claudeIntegration: adapter, store: store,
                           summaryResources: claudeSkills, summaryHome: root.appendingPathComponent("codex"), claudeHome: home)
     let project = Project(path: root.path)
     model.state.projects = [project]; model.projectID = project.id
@@ -1743,7 +1741,7 @@ private func completedClaudeSession(_ adapter: ClaudeIntegration, binary: URL, h
     let adapter = ClaudeIntegration()
     let (_, session, _) = try await completedClaudeSession(adapter, binary: binary, home: home, root: root)
     let store = AppStore(file: root.appendingPathComponent("store.sqlite"))
-    let model = DeskModel(claudeIntegration: adapter, store: store, pluginDirectory: root.appendingPathComponent("plugins"),
+    let model = DeskModel(claudeIntegration: adapter, store: store,
                           summaryResources: claudeSkills, summaryHome: root.appendingPathComponent("codex"), claudeHome: home)
     let project = Project(path: root.path)
     let chat = Chat(session: session, projectID: project.id, title: "Claude", model: "")

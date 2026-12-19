@@ -7,7 +7,7 @@ import ContextCore
 @testable import ContextDesk
 
 @MainActor private func publicationModel(_ root: URL, store: AppStore) -> DeskModel {
-    DeskModel(store: store, pluginDirectory: root.appendingPathComponent("plugins"), summaryResources: nil,
+    DeskModel(store: store, summaryResources: nil,
               jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
 }
 

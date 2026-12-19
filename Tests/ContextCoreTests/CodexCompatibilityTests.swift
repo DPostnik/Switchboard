@@ -245,19 +245,12 @@ private func liveCodexExecutable() throws -> URL {
         #expect(try String(contentsOf: browserRoot.appendingPathComponent("launches.jsonl"), encoding: .utf8) == log)
         await client.stop()
 
-        // Use the production entry point with both routes live. Resume the existing
-        // plugin chat, create a direct chat, then send only to the loopback provider.
+        // Use the production entry point on the direct route.
         let app = AgentClient(integration: CodexIntegration())
         do {
-            _ = try await app.start(.init(executable: executable, home: home, optimizers: [
-                .init(id: "browser_fixture", endpoint: URL(string: "http://127.0.0.1:\(port)")!)
-            ]))
-            try await app.resume(first, projectPath: root.path, access: .standard, route: RequestRoute(rawValue: "browser_fixture"))
+            _ = try await app.start(.init(executable: executable, home: home))
             let direct = try await app.createSession(projectPath: root.path, access: .standard, model: "", route: .direct)
             #expect(direct != first)
-            let turn = try await app.send("Local routing check after reconnect", to: first, projectPath: root.path,
-                                          access: .standard, model: "gpt-6-astra", effort: "low")
-            #expect(turn?.isEmpty == false)
             await app.stop()
         } catch {
             await app.stop()

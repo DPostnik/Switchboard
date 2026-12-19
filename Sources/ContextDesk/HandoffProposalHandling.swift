@@ -286,9 +286,7 @@ import ContextCore
             }
             return .rejected
         }
-        let preferredRoute = newChatRoute(agent)
-        let route: RequestRoute = (routeCompatibilityIssue(preferredRoute, agent: agent.agent) == nil && routeIsAvailable(preferredRoute))
-            ? preferredRoute : .direct
+        let route: RequestRoute = .direct
         let initialResolved = resolveValidatedHandoffModelAndEffort(
             agent: agent,
             model: normalizedModel,

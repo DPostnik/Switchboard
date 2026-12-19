@@ -399,15 +399,6 @@ enum AppSettingsCatalog {
                 keywords: ["журнал", "log", "разрешения", "permissions", "роли", "roles", "решения", "ledger", "аудит", "audit", "отклонено"]
             ),
             .init(
-                id: "advanced.plugins",
-                target: .init(tab: .advanced, advancedPanel: .plugins, anchor: "advanced.plugins"),
-                title: L10n.text("Плагины", "Plugins"),
-                subtitle: L10n.text("Необязательные обработчики запросов для Codex", "Optional request processors for Codex"),
-                location: "\(advanced) → \(AdvancedSettings.Panel.plugins.title)",
-                icon: "puzzlepiece.extension",
-                keywords: ["плагины", "plugins", "codex", "маршрут", "route", "оптимизатор"]
-            ),
-            .init(
                 id: "advanced.data",
                 target: .init(tab: .advanced, advancedPanel: .system, anchor: "advanced.data"),
                 title: L10n.text("Папка данных приложения", "App data folder"),

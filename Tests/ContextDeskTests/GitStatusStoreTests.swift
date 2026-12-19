@@ -48,7 +48,6 @@ private func makeRepository() async throws -> URL {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: repo); try? FileManager.default.removeItem(at: root) }
     let model = DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")),
-                          pluginDirectory: root.appendingPathComponent("plugins"),
                           jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
     let project = Project(path: repo.path)
     model.state.projects = [project]

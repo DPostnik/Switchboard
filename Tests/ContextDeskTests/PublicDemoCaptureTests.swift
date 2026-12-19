@@ -13,8 +13,7 @@ import Testing
     NSApplication.shared.appearance = NSAppearance(named: .aqua)
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
-    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")),
-                          pluginDirectory: root.appendingPathComponent("plugins"), summaryResources: nil,
+    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")), summaryResources: nil,
                           summaryHome: root.appendingPathComponent("codex"),
                           jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
     // Do not call boot/connect: no credentials, personal history or scheduler are read.

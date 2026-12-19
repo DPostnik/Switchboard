@@ -144,7 +144,7 @@ import ContextTranscript
     tracker.observe(TokenCounters(input: 500, cached: 200, output: 50))
     try await store.saveTiming(threadID: "thread", turnID: "turn", timing:
         ResponseTiming(startedAt: Date(timeIntervalSince1970: 1), completedAt: Date(timeIntervalSince1970: 2), tokens: tracker.result))
-    let model = DeskModel(connection: CodexIntegration(client: fixtureClient), store: store, pluginDirectory: folder.appendingPathComponent("plugins"))
+    let model = DeskModel(connection: CodexIntegration(client: fixtureClient), store: store)
     let project = Project(path: folder.path)
     let chat = Chat(id: "thread", projectID: project.id, title: "History", model: "")
     model.state.projects = [project]; model.state.chats = [chat]

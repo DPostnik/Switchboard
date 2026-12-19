@@ -12,7 +12,7 @@ A native macOS workspace for working with AI agents across local projects, conve
 
 Over the last six months I moved from Cursor to daily work with agents in Claude and OpenAI’s apps. I currently prefer OpenAI’s products, but I wanted an interface I could shape around my own projects and routines, with room to change the underlying agent later.
 
-I also kept running into usage limits. That led me to investigate context management and Headroom. The integration work became another reason to build my own workspace. **Measured resource savings and interchangeable agents are development goals, not promises of this preview.**
+I also kept running into usage limits. That led me to investigate context management and build my own workspace. **Measured resource savings and interchangeable agents are development goals, not promises of this preview.**
 
 ## What you can try
 
@@ -53,9 +53,9 @@ zsh scripts/test.sh
 open 'build/Switchboard.app'
 ```
 
-The build creates an ad-hoc signed local app; without `--release` it is an unoptimized development build that rebuilds faster after an edit. It does not need an Apple Developer subscription, a DMG, Headroom, Node.js or a model account. The build runner uses Python; ordinary Direct chats do not run a Headroom process.
+The build creates an ad-hoc signed local app; without `--release` it is an unoptimized development build that rebuilds faster after an edit. It does not need an Apple Developer subscription, a DMG, Node.js or a model account. The build runner uses Python.
 
-To **use agents**, install the [official Codex CLI](https://learn.chatgpt.com/docs/codex/cli), or have a supported ChatGPT/Codex desktop installation. To keep Codex independent of desktop app updates, run `zsh scripts/install-codex-cli.sh` (requires npm). Switchboard prefers this verified CLI in its own application support folder; without it, it discovers the desktop or system CLI. Codex is not bundled. On AC power, after a clean nightly suite, Switchboard stages newer stable npm releases separately and checks their protocol, account/model discovery, isolation and plugin chat resume in a temporary profile. Only a clean pass selects the tested binary for the next connection; the previous installation remains available. Open a disposable project folder, choose **Sign in**, and complete the separate ChatGPT sign-in. An account with Codex access and network access are required; normal account limits apply. Select an available model and keep **No plugin** selected for the first run.
+To **use agents**, install the [official Codex CLI](https://learn.chatgpt.com/docs/codex/cli), or have a supported ChatGPT/Codex desktop installation. To keep Codex independent of desktop app updates, run `zsh scripts/install-codex-cli.sh` (requires npm). Switchboard prefers this verified CLI in its own application support folder; without it, it discovers the desktop or system CLI. Codex is not bundled. On AC power, after a clean nightly suite, Switchboard stages newer stable npm releases separately and checks their protocol, account/model discovery and isolation in a temporary profile. Only a clean pass selects the tested binary for the next connection; the previous installation remains available. Open a disposable project folder, choose **Sign in**, and complete the separate ChatGPT sign-in. An account with Codex access and network access are required; normal account limits apply. Select an available model for the first run.
 
 For **Claude Code**, install the [official Claude Code CLI](https://code.claude.com/docs). In Settings, **Sign in** opens the official `claude auth login --claudeai` in Terminal with the app's own profile; then choose **Check sign-in**. A Claude subscription is required. Your existing `~/.claude` login, settings and history are not used or copied.
 
@@ -69,14 +69,13 @@ Verified engine versions: Codex `0.158.0-alpha.2.1`, `0.159.0`, `0.159.2` and `0
 | Claude Code | Interactive chats and scheduled runs in a separate app profile with subscription sign-in. Standard projects get project-file tools only; full access runs the CLI without prompts and adds claude.ai connectors (writing actions still ask), the Switchboard browser and optional Claude in Chrome. Context usage and plan limits are shown where the CLI reports them. Permission semantics differ from Codex's sandbox. |
 | [Browser](BrowserRuntime/README.md) | Opt-in. Pinned Chrome for Testing 154 and Chrome DevTools MCP 1.10.1 with the app's own page tools; requires Node.js 22.12+. The app launches it with `/usr/bin/python3` (tested: 3.9.6). Install the pinned runtime, then enable Settings → Browser. Each chat gets its own profile and tab; a chat's idle browser quits after its last task tab closes. |
 | [Scheduled jobs](design/SCHEDULED_JOBS.md) | App-owned Codex and Claude Code schedules, run chats and run history. The app must stay open and the Mac awake. Imports start paused; do not enable a copy while its original still runs. |
-| [Headroom plugin](plugins/headroom/README.md) | Separately installed experimental proxy integration. Not needed for the main demo. This preparation did not verify live routing, quality or resource savings. |
 | [Mobile companion](Mobile/README.md) | Experimental native iPhone app synced through your own Supabase project: read and continue chats, answer questions and approvals, start Codex or Claude chats. **Phasing out (2026-12-16): no new features**; superseded by the [Web client / PWA](Web/README.md). Needs Xcode signing and extra setup; not needed for the Mac quick start. |
 
-Archive summaries make additional model requests and consume allowance. Context percentages are estimates; plugin counters and browser RPC timings are not billing measurements. Unknown outcomes stop for review instead of triggering automatic retries.
+Archive summaries make additional model requests and consume allowance. Context percentages are estimates; browser RPC timings are not billing measurements. Unknown outcomes stop for review instead of triggering automatic retries.
 
 ## Data and permissions
 
-Private state lives in `~/Library/Application Support/Switchboard/`: metadata, the dedicated Codex home and Claude profile, conversations, schedules, optional browser profiles/checkpoints and installed plugins. Agent requests still go to the configured provider; this is not an offline model. The optional mobile integration has its own data path and setup.
+Private state lives in `~/Library/Application Support/Switchboard/`: metadata, the dedicated Codex home and Claude profile, conversations, schedules and optional browser profiles/checkpoints. Agent requests still go to the configured provider; this is not an offline model. The optional mobile integration has its own data path and setup.
 
 Switchboard does not copy your existing Codex or Claude credentials. Project permissions and approval requests still apply. Review the scope before approving a command. Never publish the application data directory, auth files, raw conversations or browser profiles. Use the synthetic examples for screenshots and issue reports.
 
@@ -86,7 +85,7 @@ This source preview includes screenshots and written examples. A recorded walkth
 
 - Verify onboarding and build steps on a separate Mac and more supported OS versions.
 - Compare browser approaches on repeatable tasks; report coverage and failures alongside timings.
-- Validate agent interoperability and Headroom with task-quality checks and provider-reported usage before making savings claims.
+- Validate agent interoperability with task-quality checks and provider-reported usage before making savings claims.
 - Consider signed/notarized distribution separately from this source preview.
 
 ## Feedback

@@ -11,8 +11,7 @@ import Testing
     UserDefaults.standard.setVolatileDomain([AppLanguage.preferenceKey: language], forName: UserDefaults.argumentDomain)
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
-    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")),
-                          pluginDirectory: root, summaryResources: nil,
+    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")), summaryResources: nil,
                           jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
     let hidden = model.state.addProject(path: "/tmp/HiddenProject")
     let visible = model.state.addProject(path: "/tmp/ExampleProject")
@@ -87,7 +86,7 @@ import Testing
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let store = AppStore(file: root.appendingPathComponent("metadata.sqlite"))
-    let model = DeskModel(store: store, pluginDirectory: root, summaryResources: nil,
+    let model = DeskModel(store: store, summaryResources: nil,
                           jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
     let a = model.state.addProject(path: root.appendingPathComponent("a").path)
     let b = model.state.addProject(path: root.appendingPathComponent("b").path)
@@ -156,7 +155,7 @@ import Testing
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let store = AppStore(file: root.appendingPathComponent("metadata.sqlite"))
-    let model = DeskModel(store: store, pluginDirectory: root, summaryResources: nil,
+    let model = DeskModel(store: store, summaryResources: nil,
                           jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
     let a = model.state.addProject(path: root.appendingPathComponent("a").path)
     let b = model.state.addProject(path: root.appendingPathComponent("b").path)
@@ -269,7 +268,7 @@ import Testing
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let store = AppStore(file: root.appendingPathComponent("metadata.sqlite"))
-    let model = DeskModel(store: store, pluginDirectory: root, summaryResources: nil,
+    let model = DeskModel(store: store, summaryResources: nil,
                           jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
     let keep = model.state.addProject(path: root.appendingPathComponent("keep").path)
     let gone = model.state.addProject(path: root.appendingPathComponent("gone").path)

@@ -179,7 +179,7 @@ struct JobsView: View {
                 let current = model.profile(model.currentAgent)?.engine == job.engine
                 job.model = current ? model.currentModel : model.state.model
                 job.effort = current ? model.effort : ""
-                job.route = model.defaultRoute
+                job.route = .direct
                 job.enabled = true
                 editing = job
             } label: {
@@ -1025,7 +1025,6 @@ struct JobEditor: View {
         self._mode = State(initialValue: job.schedule.once != nil ? .once : job.schedule.rule.isEmpty ? .manual : .rule)
         self.isExisting = model.jobLedger.jobs.contains { $0.id == job.id }
         let needsAttention = model.routineIssue(job) != nil
-            || (job.route != .direct && model.routeCompatibilityIssue(job.route, agent: job.engine.agentID) != nil)
         self._advancedExpanded = State(initialValue: needsAttention)
     }
 
@@ -1040,7 +1039,6 @@ struct JobEditor: View {
             : listedModels.first { $0.id == job.model }
         return (selected?.efforts ?? []).map { .init(id: $0, title: $0) }
     }
-    private var optimizerPlugins: Bool { model.traits(model.connection(for: job.engine)).contains(.optimizerPlugins) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -1338,10 +1336,6 @@ struct JobEditor: View {
                         DeskPalette.border.frame(height: 1)
                         templateSection
                     }
-                    if (optimizerPlugins && model.availableRoutes.count > 1) || job.route != .direct {
-                        DeskPalette.border.frame(height: 1)
-                        routeSection
-                    }
                 }
                 .padding(.top, .ui(8))
             } label: {
@@ -1533,24 +1527,6 @@ struct JobEditor: View {
                 .overlay(RoundedRectangle(cornerRadius: .ui(8), style: .continuous).strokeBorder(DeskPalette.border, lineWidth: 1))
             }
             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().pointingHandCursor()
-        }
-    }
-
-    @ViewBuilder private var routeSection: some View {
-        if optimizerPlugins {
-            DeskLabeledSelect(
-                title: L10n.text("Маршрут", "Route"),
-                selection: $job.route,
-                options: model.availableRoutes.map { route in
-                    DeskSelectOption(value: route, title: model.routeTitle(route), disabled: model.routeCompatibilityIssue(route) != nil)
-                }
-            )
-        }
-        if catalogModels && job.route != .direct {
-            Text(model.routeCompatibilityIssue(job.route, agent: job.engine.agentID) ?? "")
-                .foregroundStyle(DeskPalette.attentionInk).font(.ui(.caption))
-            Button(L10n.text("Работать напрямую", "Work directly")) { job.route = .direct }
-                .buttonStyle(DeskButtonStyle(compact: true))
         }
     }
 

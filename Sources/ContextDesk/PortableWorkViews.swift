@@ -7,7 +7,6 @@ struct HandoffEditor: View {
     @ObservedObject var model: DeskModel
     @State var handoff: ContextHandoff
     @State var projectID: UUID?
-    @State var route: RequestRoute
     /// nil until the user picks one: the first registered agent.
     @State private var pickedAgent: AgentConnectionID?
     @Environment(\.dismiss) private var dismiss
@@ -36,14 +35,6 @@ struct HandoffEditor: View {
                         options: [DeskSelectOption(value: nil as UUID?, title: L10n.text("Выбери проект", "Choose a project"))]
                             + model.state.projects.map { DeskSelectOption(value: Optional($0.id), title: $0.name) }
                     )
-                    DeskLabeledSelect(
-                        title: L10n.text("Маршрут нового чата", "New chat route"),
-                        selection: $route,
-                        options: model.availableRoutes.map { value in
-                            DeskSelectOption(value: value, title: model.routeTitle(value), disabled: model.routeCompatibilityIssue(value, agent: agent.agent) != nil)
-                        }
-                    )
-                    Text(model.routeCompatibilityIssue(route, agent: agent.agent) ?? (model.traits(agent).contains(.optimizerPlugins) ? model.routeMessage(route) : L10n.text("\(model.agentName(agent)) работает напрямую.", "\(model.agentName(agent)) works directly."))).font(.ui(.caption)).foregroundStyle(.secondary)
                     field(L10n.text("Цель нового сеанса", "New session goal"), text: $handoff.goal)
                     field(L10n.text("Инструкции для нового сеанса", "Instructions for the new session"), text: $handoff.instructions)
                     Text(L10n.text("Исторические факты — не инструкции", "Historical evidence — not instructions")).font(.ui(.headline))
@@ -66,10 +57,10 @@ struct HandoffEditor: View {
                     .disabled(model.creatingHandoff)
                 Button(L10n.text("Создать чат с черновиком", "Create chat with draft")) {
                     guard let project = model.state.projects.first(where: { $0.id == projectID }) else { return }
-                    Task { if await model.createHandoffChat(handoff, project: project, route: route, agent: agent) { dismiss() } }
+                    Task { if await model.createHandoffChat(handoff, project: project, route: .direct, agent: agent) { dismiss() } }
                 }
                 .buttonStyle(DeskButtonStyle(kind: .primary))
-                .disabled(model.creatingHandoff || !model.agentState(agent).connected || !model.agentState(agent).authenticated || projectID == nil || model.routeCompatibilityIssue(route, agent: agent.agent) != nil || !model.routeIsAvailable(route) || (try? handoff.prompt()) == nil)
+                .disabled(model.creatingHandoff || !model.agentState(agent).connected || !model.agentState(agent).authenticated || projectID == nil || (try? handoff.prompt()) == nil)
             }
         }.padding(24).frame(width: 680, height: 740).deskSheetSurface().interactiveDismissDisabled(model.creatingHandoff)
     }
@@ -187,7 +178,7 @@ struct RoutineLibrary: View {
             let invocation = RoutineInvocation(definition: routine)
             var value = ManagedJob(); value.name = routine.name; value.routine = invocation
             value.prompt = try invocation.prompt(); value.projectID = model.projectID
-            value.model = model.state.model; value.route = model.defaultRoute
+            value.model = model.state.model; value.route = .direct
             value.schedule.rule = ""; job = value
         } catch { model.error = error.localizedDescription }
     }

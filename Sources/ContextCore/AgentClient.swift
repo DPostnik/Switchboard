@@ -157,7 +157,7 @@ public actor AgentClient {
     public func releaseIdleWorkers() async { await integration.releaseIdleWorkers() }
 }
 extension RequestRoute {
-    public var agentRoute: AgentRoute { self == .direct ? .direct : .optimizer(id: rawValue) }
+    public var agentRoute: AgentRoute { .direct }
 }
 
 /// Separate cancellable generation handles preserve parallel title/summary lifetimes.

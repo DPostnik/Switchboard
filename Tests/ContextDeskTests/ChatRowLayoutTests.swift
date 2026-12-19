@@ -8,7 +8,6 @@ import Testing
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let model = DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")),
-                          pluginDirectory: root.appendingPathComponent("plugins"),
                           jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
     let project = Project(path: "/tmp/sidebar-layout-fixture")
     model.state.projects = [project]
@@ -69,7 +68,6 @@ import Testing
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let model = DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")),
-                          pluginDirectory: root.appendingPathComponent("plugins"),
                           jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
     let project = Project(path: "/tmp/sidebar-selection-layout-fixture")
     model.state.projects = [project]

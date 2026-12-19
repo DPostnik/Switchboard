@@ -154,16 +154,16 @@ import AgentContract
     @Test(arguments: [AgentConnectionID.appClaude, .originalCodex])
     func isolatedReviewKeepsDirectAccountAndPayloadBoundaries(_ connection: AgentConnectionID) {
         let context = AgentContext(connection: connection, accountRevision: UUID())
-        let plugin = AgentRoute.optimizer(id: "fixture")
+        let external = AgentRoute.externalConfiguration
         let descriptor = AgentDescriptor(context: context, identityMode: .appOwnedHome,
-            capabilities: [.isolatedGeneration], permissions: .init(roleProfiles: true, enforced: []), routes: [.direct, plugin])
+            capabilities: [.isolatedGeneration], permissions: .init(roleProfiles: true, enforced: []), routes: [.direct, external])
         func request(route: AgentRoute = .direct, input: String = "fixture",
                      account: AgentContext? = nil) -> AgentGenerationRequest {
             .init(source: nil, recipe: .planReviewV1, historicalInput: input,
                   model: .init(context: account ?? context, model: "reviewer", effort: "high"), route: route, language: "en")
         }
         #expect(descriptor.validate(request()) == nil)
-        #expect(descriptor.validate(request(route: plugin)) != nil)
+        #expect(descriptor.validate(request(route: external)) != nil)
         #expect(descriptor.validate(request(input: String(repeating: "я", count: 65_537))) == .invalidInput)
         #expect(descriptor.validate(request(account: .init(connection: connection, accountRevision: UUID()))) == .staleContext)
     }

@@ -35,7 +35,6 @@ private actor SlowBootAgent: AgentIntegration {
                         permissions: AgentPermissionSupport(roleProfiles: true), routes: [.direct])
     }
 
-    func optimizerEnvironment(home: URL) async -> AgentResult<[String: String]> { .success([:]) }
     func connect(_ configuration: AgentConnectionConfiguration) async -> AgentResult<AgentDescriptor> {
         connects += 1
         if gated { await withCheckedContinuation { releaseConnect = $0 } }
@@ -135,7 +134,6 @@ private actor SlowBootAgent: AgentIntegration {
         ],
         store: store,
         capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
-        pluginDirectory: root.appendingPathComponent("plugins"),
         summaryResources: nil,
         summaryHome: root.appendingPathComponent("codex"),
         jobStore: JobStore(file: root.appendingPathComponent("jobs.json"))
@@ -174,7 +172,6 @@ private actor SlowBootAgent: AgentIntegration {
         ],
         store: store,
         capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
-        pluginDirectory: root.appendingPathComponent("plugins"),
         summaryResources: nil,
         summaryHome: root.appendingPathComponent("codex"),
         jobStore: JobStore(file: root.appendingPathComponent("jobs.json"))
@@ -213,7 +210,7 @@ private actor SlowBootAgent: AgentIntegration {
 
     let store = AppStore(file: root.appendingPathComponent("metadata.sqlite"))
     let project = Project(path: folder.path)
-    let model = DeskModel(store: store, pluginDirectory: root.appendingPathComponent("plugins"), summaryHome: root.appendingPathComponent("codex"))
+    let model = DeskModel(store: store, summaryHome: root.appendingPathComponent("codex"))
     model.state.projects = [project]
 
     // First lookup populates cache (folder exists).

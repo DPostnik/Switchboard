@@ -1167,8 +1167,7 @@ func geminiLiveHandshakeWithoutSignIn() async throws {
         gemini: ACPIntegration(profile: fixture.profile, drift: fixture.drift, clientVersion: "test"), geminiProfile: profile,
         summaryHome: fixture.root.appendingPathComponent("codex"), claudeHome: fixture.root.appendingPathComponent("claude"), geminiHome: fixture.home,
         antigravityHome: fixture.root.appendingPathComponent("antigravity"))
-    return DeskModel(agents: agents, store: store, capabilityLedger: CapabilityLedger(file: fixture.root.appendingPathComponent("ledger.sqlite")),
-                     pluginDirectory: fixture.root.appendingPathComponent("plugins"), summaryResources: nil,
+    return DeskModel(agents: agents, store: store, capabilityLedger: CapabilityLedger(file: fixture.root.appendingPathComponent("ledger.sqlite")), summaryResources: nil,
                      summaryHome: fixture.root.appendingPathComponent("codex"), jobStore: JobStore(file: fixture.root.appendingPathComponent("jobs.json")))
 }
 
@@ -1770,8 +1769,7 @@ func geminiLiveHandshakeWithoutSignIn() async throws {
                                 home: fixture.home, generationHome: fixture.home, generationExecutable: nil)
     let store = AppStore(file: fixture.root.appendingPathComponent("store.sqlite"))
     let model = DeskModel(agents: [reg], store: store,
-                          capabilityLedger: CapabilityLedger(file: fixture.root.appendingPathComponent("ledger.sqlite")),
-                          pluginDirectory: fixture.root.appendingPathComponent("plugins"), summaryResources: nil,
+                          capabilityLedger: CapabilityLedger(file: fixture.root.appendingPathComponent("ledger.sqlite")), summaryResources: nil,
                           summaryHome: fixture.root.appendingPathComponent("codex"),
                           jobStore: JobStore(file: fixture.root.appendingPathComponent("jobs.json")))
     let project = Project(path: fixture.project.path)
@@ -2271,7 +2269,6 @@ private actor LiveProgressStubAgent: AgentIntegration {
                         capabilities: [.interactiveSessions, .streaming, .liveProgressSummary],
                         permissions: .acpPromptPolicy([.network]), routes: [.direct])
     }
-    func optimizerEnvironment(home: URL) async -> AgentResult<[String: String]> { .rejected(.routeUnavailable) }
     func connect(_ configuration: AgentConnectionConfiguration) async -> AgentResult<AgentDescriptor> { .success(desc) }
     func descriptor() async -> AgentResult<AgentDescriptor> { .success(desc) }
     func disconnect() async {}
@@ -2327,8 +2324,7 @@ private actor LiveProgressStubAgent: AgentIntegration {
     let model = DeskModel(agents: [
         AgentRegistration(profile: testProfile, integration: stub, home: dir,
                           generationHome: dir, generationExecutable: nil)
-    ], store: store, capabilityLedger: CapabilityLedger(file: dir.appendingPathComponent("ledger.sqlite")),
-       pluginDirectory: dir.appendingPathComponent("plugins"), summaryResources: nil, summaryHome: dir,
+    ], store: store, capabilityLedger: CapabilityLedger(file: dir.appendingPathComponent("ledger.sqlite")), summaryResources: nil, summaryHome: dir,
        jobStore: JobStore(file: dir.appendingPathComponent("jobs.json")))
     model.state = initial
     model.projectID = project.id

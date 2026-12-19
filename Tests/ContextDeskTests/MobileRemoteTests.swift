@@ -261,7 +261,7 @@ import ContextCore
 @Test @MainActor func phoneSnapshotPublishesRunningActivityAndStartUntilTheTurnEnds() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
-    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("store.sqlite")), pluginDirectory: root.appendingPathComponent("plugins"), summaryResources: nil)
+    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("store.sqlite")), summaryResources: nil)
     let project = Project(path: root.path)
     let chat = Chat(session: .init(connection: .appClaude, nativeID: "native"), projectID: project.id, title: "Work", model: "claude")
     model.state.projects = [project]; model.state.chats = [chat]
@@ -315,7 +315,7 @@ import ContextCore
     let inbox = root.appendingPathComponent("handoffs", isDirectory: true)
     try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
 
-    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("store.sqlite")), pluginDirectory: root.appendingPathComponent("plugins"), summaryResources: nil)
+    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("store.sqlite")), summaryResources: nil)
     model.handoffProposalDirectory = inbox
     let project = Project(path: root.appendingPathComponent("Alpha").path)
     let targetProject = Project(path: root.appendingPathComponent("Beta").path)
@@ -397,7 +397,6 @@ import ContextCore
 
     let model = DeskModel(
         store: AppStore(file: dir.appendingPathComponent("meta.sqlite")),
-        pluginDirectory: dir.appendingPathComponent("plugins"),
         summaryResources: nil
     )
     model.handoffPlansDirectory = plansDir
@@ -500,7 +499,6 @@ import ContextCore
 
     let model = DeskModel(
         store: AppStore(file: dir.appendingPathComponent("meta.sqlite")),
-        pluginDirectory: dir.appendingPathComponent("plugins"),
         summaryResources: nil
     )
     model.handoffPlansDirectory = plansDir

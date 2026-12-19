@@ -88,7 +88,7 @@ private func agent(_ id: String, quietFor seconds: TimeInterval, now: Date, stat
 @Test @MainActor func deskModelMarksSilentSubagentsAndTellsTheIdleParentOnce() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
-    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")), pluginDirectory: root.appendingPathComponent("plugins"),
+    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")),
                           summaryResources: nil, jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
     let project = Project(path: root.path)
     model.state.projects = [project]

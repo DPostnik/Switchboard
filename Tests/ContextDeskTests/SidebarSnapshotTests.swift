@@ -9,7 +9,7 @@ import ContextCore
 @MainActor @Test func sidebarSnapshotCarriesEveryRowValueAndIgnoresUnrelatedChanges() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
-    let model = DeskModel(pluginDirectory: root)
+    let model = DeskModel()
     let a = Project(path: "/tmp/a"), b = Project(path: "/tmp/b")
     var pinned = Chat(id: "pinned", projectID: b.id, title: "Pinned", model: ""); pinned.pinned = true
     var unread = Chat(id: "unread", projectID: b.id, title: "Unread", model: ""); unread.unreadCompletionID = "turn:unread:t"
@@ -70,7 +70,7 @@ import ContextCore
 @MainActor @Test func sidebarTracksIdleChatSubagentsAndBackgroundTasks() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
-    let model = DeskModel(pluginDirectory: root)
+    let model = DeskModel()
     let project = Project(path: "/tmp/switchboard")
     let chat = Chat(id: "ag-chat", projectID: project.id, title: "Repository Access Issue Investigation", model: "")
     let other = Chat(id: "other-chat", projectID: project.id, title: "Other", model: "")

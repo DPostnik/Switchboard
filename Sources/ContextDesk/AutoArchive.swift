@@ -197,7 +197,7 @@ extension DeskModel {
         }
         var targets: [AutoArchiveTriageTarget] = []
         func append(_ connection: AgentConnectionID, model rawModel: String, route: RequestRoute) {
-            guard isReady(connection), client(connection) != nil, routeIsAvailable(route) else { return }
+            guard isReady(connection), client(connection) != nil else { return }
             let model = resolvedModel(rawModel, for: connection)
             guard !model.isEmpty else { return }
             let target = AutoArchiveTriageTarget(connection: connection, model: model, route: route)
@@ -209,7 +209,7 @@ extension DeskModel {
             append(override.connection, model: override.model, route: .direct)
         }
         if let own = chat.nativeSession?.connection {
-            append(own, model: generationModel(for: chat), route: chat.route ?? .direct)
+            append(own, model: generationModel(for: chat), route: .direct)
         }
         append(codex, model: state.model.isEmpty ? CodexModelDefaults.model : state.model, route: .direct)
         append(claude, model: state.claudeModel ?? "", route: .direct)

@@ -133,9 +133,7 @@ public actor ClaudeIntegration: AgentIntegration {
         self.browserRoot = browserRoot; self.backgroundWaitLimit = backgroundWaitLimit; self.backgroundSettleDelay = backgroundSettleDelay
         self.warmTimeout = warmTimeout; self.saveDelay = saveDelay; self.userSkills = userSkills; self.boundaryRuntime = boundary
     }
-    public func optimizerEnvironment(home: URL) -> AgentResult<[String: String]> { .rejected(.routeUnavailable) }
     public func connect(_ configuration: AgentConnectionConfiguration) async -> AgentResult<AgentDescriptor> {
-        guard configuration.optimizers.isEmpty else { return .rejected(.routeUnavailable) }
         await disconnect()
         do {
             if configuration.browserEnabled {

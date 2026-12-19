@@ -7,7 +7,7 @@ import ContextCore
 @MainActor @Test func chatAndProjectLookupsFollowStateChanges() {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
-    let model = DeskModel(pluginDirectory: root)
+    let model = DeskModel()
     let a = Project(path: "/tmp/a"), b = Project(path: "/tmp/b")
     model.state.projects = [a, b]
     model.state.chats = [Chat(id: "one", projectID: a.id, title: "One", model: ""),
@@ -40,7 +40,7 @@ import ContextCore
 @MainActor @Test func browsersMenuFollowsRunningBrowsersAndChatTitles() {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
-    let model = DeskModel(pluginDirectory: root)
+    let model = DeskModel()
     let project = Project(path: "/tmp/browsers")
     model.state.projects = [project]
     model.state.chats = [Chat(id: "one", projectID: project.id, title: "One", model: ""),

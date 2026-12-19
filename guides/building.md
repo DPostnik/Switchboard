@@ -12,7 +12,6 @@ This is a source preview. There is no downloadable DMG in this walkthrough.
 | Internet access to GitHub | Resolving TOMLDecoder, exactly 0.4.5, from `Package.resolved` |
 | Official Codex binary and account with Codex access | Using an agent; neither is needed to compile or run the offline tests |
 | Node.js 22.12+, Google Chrome, `/usr/bin/python3` (tested: 3.9.6) | Optional browser adapter only |
-| uv and Python 3.12 | Optional Headroom plugin only |
 
 Install a complete, matching [Apple toolchain](https://developer.apple.com/documentation/xcode/installing-the-command-line-tools). Do not mix SDKs and compilers from different installations. This project does not install or switch your toolchain.
 

@@ -20,22 +20,6 @@ import AgentContract
     }
 }
 
-/// Plugin metrics (request counters) change on most polls during a turn; only the plugin settings observe them.
-@MainActor final class PluginMetricsState: ObservableObject {
-    @Published private(set) var metrics: [String: [PluginMetric]] = [:]
-    func update(_ pluginID: String, _ value: [PluginMetric]?) {
-        if metrics[pluginID] != value { metrics[pluginID] = value }
-    }
-    func removeAll() { if !metrics.isEmpty { metrics.removeAll() } }
-}
-
-private extension PluginStatus {
-    func sameIgnoringMetrics(_ other: PluginStatus) -> Bool {
-        protocolVersion == other.protocolVersion && pluginID == other.pluginID && pluginVersion == other.pluginVersion
-            && instance == other.instance && detail == other.detail && detailTranslations == other.detailTranslations
-    }
-}
-
 struct PendingAction: Identifiable {
     let interaction: AgentInteraction
     let threadID: String
@@ -141,14 +125,6 @@ struct ChatRunState: Equatable {
     /// Observed by the Browsers menu instead of the model (`ContextDeskApp`).
     let browsersMenu = RunningBrowsersState()
     @Published private(set) var composerFocusRequest: UUID?
-    @Published private(set) var plugins: [ProviderPlugin] = []
-    @Published private(set) var pluginIssues: [String] = []
-    @Published private(set) var pluginStatuses: [String: PluginStatus] = [:]
-    @Published private(set) var pluginMessages: [String: String] = [:]
-    let pluginMetrics = PluginMetricsState()
-    let pluginDirectory: URL
-    private var pluginRuntimes: [String: ProviderPluginRuntime] = [:]
-    private var pluginTask: Task<Void, Never>?
     @Published var notices: [DeskNotice] = []
     @Published private(set) var unreadResponseItems: [String: String] = [:]
     private var notifiedTurns: Set<String> = []
@@ -485,8 +461,6 @@ struct ChatRunState: Equatable {
         agentStates[id]?.connected = false; agentStates[id]?.authenticated = false
         resetAgentState(id)
     }
-    /// A connection serving optimizer plugins is connecting: plugin settings wait for it.
-    var connecting: Bool { agentIDs.contains { traits($0).contains(.optimizerPlugins) && agentState($0).connecting } }
     @Published private(set) var isBootstrapping = true {
         didSet { syncMenu() }
     }
@@ -622,7 +596,7 @@ struct ChatRunState: Equatable {
     /// Every capability use and permission decision (roles plan, Phase 0); writes never block a decision.
     let capabilityLedger: CapabilityLedger
     /// `agents` comes from `AgentIntegrationFactory.registrations` (the convenience initializer there builds it).
-    init(agents: [AgentRegistration], store: AppStore, capabilityLedger: CapabilityLedger, pluginDirectory: URL,
+    init(agents: [AgentRegistration], store: AppStore, capabilityLedger: CapabilityLedger,
          summaryResources: URL?, summaryHome: URL, jobStore: JobStore) {
         self.jobStore = jobStore
         self.attentionStore = AttentionStore(file: jobStore.file.deletingLastPathComponent().appendingPathComponent("attention.json"))
@@ -640,10 +614,8 @@ struct ChatRunState: Equatable {
         })
         self.store = store
         self.capabilityLedger = capabilityLedger
-        self.pluginDirectory = pluginDirectory
         self.summaryResources = summaryResources; self.summaryHome = summaryHome
         composer.onChange = { [weak self] text in self?.storeDraft(text) }
-        refreshPlugins()
         if Perf.enabled { publicationSignposts = observePublications { Perf.event("model.publish", $0) } }
     }
     /// `model.publish` signpost subscriptions, only with `PerfSignposts` on.
@@ -655,7 +627,7 @@ struct ChatRunState: Equatable {
     var chats: [Chat] { projectID.map { state.orderedChats(projectID: $0, archived: false) } ?? [] }
     var currentAction: PendingAction? { pending.first { $0.threadID == chatID } }
     var currentUsage: UsageSnapshot? { chatID.flatMap { usage[$0] } }
-    var canSend: Bool { (selectedChat?.isScheduledRecord != true || !busy) && !creatingHandoff && (chatID.map { chatIsAvailable($0) } ?? isRegistered(currentAgent)) && !selectedChatIsArchived && !isChangingChat(currentRunKey) && routeIsAvailable(currentRoute) && currentAgentConnected && currentAgentAuthenticated && roleRefusal.isEmpty && selectedProject != nil && !sending && !creatingWorktree && !loadingChat && composer.hasMessage }
+    var canSend: Bool { (selectedChat?.isScheduledRecord != true || !busy) && !creatingHandoff && (chatID.map { chatIsAvailable($0) } ?? isRegistered(currentAgent)) && !selectedChatIsArchived && !isChangingChat(currentRunKey) && currentAgentConnected && currentAgentAuthenticated && roleRefusal.isEmpty && selectedProject != nil && !sending && !creatingWorktree && !loadingChat && composer.hasMessage }
     var supportedEfforts: [String] {
         models.first { $0.id == currentModel }?.efforts ?? []
     }
@@ -876,62 +848,6 @@ struct ChatRunState: Equatable {
             }
         }
     }
-    var defaultRoute: RequestRoute { state.defaultRoute ?? .direct }
-    /// A new chat takes the default route only on an agent that runs optimizer plugins; others work directly.
-    func newChatRoute(_ agent: AgentConnectionID) -> RequestRoute { traits(agent).contains(.optimizerPlugins) ? defaultRoute : .direct }
-    var currentRoute: RequestRoute { selectedChat.map { $0.route ?? .direct } ?? newChatRoute(currentAgent) }
-    var neededPluginIDs: Set<String> {
-        Set(((traits(state.defaultConnection).contains(.optimizerPlugins) ? [defaultRoute] : []) + state.chats.filter { chatIsAvailable($0.id) }.compactMap(\.route)).filter { $0 != .direct }.map(\.rawValue))
-    }
-    /// The connection that starts and serves optimizer plugins.
-    var optimizerHost: AgentConnectionID? { firstAgent(with: .optimizerPlugins) }
-    /// The agent optimizer requirements are checked for; without a plugin host no route is compatible.
-    private var optimizerAgent: AgentID { optimizerHost?.agent ?? AgentID(rawValue: "") }
-    var availableRoutes: [RequestRoute] {
-        [.direct] + Set(plugins.map(\.route) + [defaultRoute, currentRoute] + state.chats.compactMap(\.route))
-            .filter { $0 != .direct }.sorted { $0.rawValue < $1.rawValue }
-    }
-    func routeTitle(_ route: RequestRoute, language: AppLanguage = L10n.language) -> String {
-        if route == .direct { return L10n.text("Без плагина", "No plugin", language: language) }
-        return plugins.first(where: { $0.id == route.rawValue })?.manifest.localizedTitle(language: language)
-            ?? L10n.text("\(route.rawValue) (не установлен)", "\(route.rawValue) (not installed)", language: language)
-    }
-    /// `agent` nil checks the route for the optimizer plugin host.
-    func routeCompatibilityIssue(_ route: RequestRoute, agent: AgentID? = nil) -> String? {
-        if route == .direct { return nil }
-        guard let plugin = plugins.first(where: { $0.id == route.rawValue }) else {
-            return L10n.text("Плагин не установлен. Сохранённый маршрут не заменён.", "Plugin is not installed. The saved route has not been replaced.")
-        }
-        return OptimizerCompatibility.issue(agent: agent ?? optimizerAgent, requirements: plugin.manifest.requirements)
-    }
-    func routeIsAvailable(_ route: RequestRoute) -> Bool {
-        route == .direct || (routeCompatibilityIssue(route) == nil && pluginStatuses[route.rawValue] != nil)
-    }
-    func routeMessage(_ route: RequestRoute, language: AppLanguage = L10n.language) -> String {
-        if route == .direct {
-            let name = agentName(optimizerHost)
-            return L10n.text("\(name) работает напрямую, без обработки запросов плагином.", "\(name) works directly, without a plugin processing requests.", language: language)
-        }
-        if let plugin = plugins.first(where: { $0.id == route.rawValue }),
-           let issue = OptimizerCompatibility.issue(agent: optimizerAgent, requirements: plugin.manifest.requirements, language: language) { return issue }
-        if connecting && neededPluginIDs.contains(route.rawValue) {
-            return L10n.text("Подключение…", "Connecting…", language: language)
-        }
-        if let status = pluginStatuses[route.rawValue] { return status.localizedDetail(language: language) }
-        if let message = pluginMessages[route.rawValue] { return message }
-        guard plugins.contains(where: { $0.id == route.rawValue }) else {
-            return L10n.text("Плагин не установлен. Выбор для этого чата сохранён.", "Plugin is not installed. This chat's selection has been preserved.", language: language)
-        }
-        return neededPluginIDs.contains(route.rawValue)
-            ? L10n.text("Установлен. Нажми «Применить выбор», чтобы подключить.", "Installed. Click Apply selection to connect.", language: language)
-            : L10n.text("Установлен, но не используется.", "Installed, but not in use.", language: language)
-    }
-    func refreshPlugins() {
-        guard !anyBusy, !connecting else { return }
-        let catalog = PluginCatalog.scan(directory: pluginDirectory)
-        plugins = catalog.plugins; pluginIssues = catalog.issues
-    }
-    func selectDefaultRoute(_ route: RequestRoute) { state.defaultRoute = route; persist() }
     func selectBrowserEnabled(_ enabled: Bool) { state.browserEnabled = enabled; persist() }
     /// Applied by reconnecting Claude; while a Claude chat is busy it waits for the next reconnect.
     /// Read at every send; a changed advisor relaunches the chat's CLI on its next message.
@@ -949,16 +865,8 @@ struct ChatRunState: Equatable {
         BrowserSettingApply.shared.schedule(model: self)
         for id in agentIDs where !traits(id).contains(.sharedEngine) && agentState(id).connected { Task { await connect(id) } }
     }
-    private func stopPlugins() async {
-        pluginTask?.cancel(); pluginTask = nil
-        let runtimes = Array(pluginRuntimes.values)
-        pluginRuntimes.removeAll(); pluginStatuses.removeAll(); pluginMetrics.removeAll()
-        await withTaskGroup(of: Void.self) { group in
-            for runtime in runtimes { group.addTask { await runtime.stop() } }
-        }
-    }
-    /// Connects one registered agent. A shared engine stops first and waits for the whole app to be idle, starting the
-    /// optimizer plugins it serves; a per-chat engine waits only for its own chats and keeps their processes.
+    /// Connects one registered agent. A shared engine stops first and waits for the whole app to be idle;
+    /// a per-chat engine waits only for its own chats and keeps their processes.
     func connect(_ id: AgentConnectionID) async {
         guard let slot = slots[id], !agentState(id).connecting else { return }
         // An agent whose CLI is missing starts no process.
@@ -968,11 +876,10 @@ struct ChatRunState: Equatable {
             guard installed else { return }
         }
         let traits = slot.profile.traits, shared = traits.contains(.sharedEngine)
-        // A running shared engine (or the one serving optimizer plugins) restarts only when the whole app is idle; a first
-        // connection of another shared engine has nothing to stop and waits only for its own chats.
-        if shared && (agentState(id).connected || traits.contains(.optimizerPlugins)) { guard !anyBusy else { return } }
+        // A running shared engine restarts only when the whole app is idle; a first connection has nothing to stop
+        // and waits only for its own chats.
+        if shared && agentState(id).connected { guard !anyBusy else { return } }
         else { guard !state.chats.contains(where: { $0.nativeSession?.connection == id && isBusy(threadID: $0.id) }) else { return } }
-        if traits.contains(.optimizerPlugins) { refreshPlugins() }
         if let old = agentState(id).versionIssue, error == old { error = nil }
         agentStates[id]?.versionIssue = nil
         agentStates[id]?.connecting = true; agentStates[id]?.connected = false
@@ -981,37 +888,9 @@ struct ChatRunState: Equatable {
         slot.historyBackfillTask?.cancel()
         if shared { await slot.client.stop() } else { agentStates[id]?.authenticated = false }
         resetAgentState(id)
-        var optimizers: [AgentOptimizerEndpoint] = []
-        if traits.contains(.optimizerPlugins) {
-            await stopPlugins()
-            pluginMessages.removeAll()
-            let optimizerEnvironment: [String: String]
-            do { optimizerEnvironment = try await slot.client.integration.optimizerEnvironment(home: slot.registration.home).value() }
-            catch { self.error = error.localizedDescription; return }
-            for pluginID in neededPluginIDs.sorted() {
-                guard let plugin = plugins.first(where: { $0.id == pluginID }) else {
-                    pluginMessages[pluginID] = L10n.text("Плагин не установлен. Установи его и нажми «Применить выбор».", "Plugin is not installed. Install it, then click Apply selection.")
-                    continue
-                }
-                let runtime = ProviderPluginRuntime(plugin: plugin, environment: optimizerEnvironment)
-                if let issue = OptimizerCompatibility.issue(agent: id.agent, requirements: plugin.manifest.requirements) {
-                    pluginMessages[pluginID] = issue; continue
-                }
-                do {
-                    let endpoint = try await runtime.start()
-                    let status = try await runtime.status()
-                    optimizers.append(.init(id: plugin.id, endpoint: endpoint))
-                    applyPluginStatus(status, for: pluginID)
-                    pluginRuntimes[pluginID] = runtime
-                } catch {
-                    await runtime.stop()
-                    pluginMessages[pluginID] = error.localizedDescription
-                }
-            }
-        }
         do {
             let descriptor = try await slot.client.start(.init(home: slot.registration.home, resources: Bundle.main.resourceURL,
-                browserEnabled: state.browserEnabled == true, userChromeEnabled: state.userChromeEnabled != false, optimizers: optimizers))
+                browserEnabled: state.browserEnabled == true, userChromeEnabled: state.userChromeEnabled != false))
             agentStates[id]?.descriptor = descriptor
             agentStates[id]?.connected = true
             if descriptor.capabilities.contains(.workflowRegistration), summaryResources != nil {
@@ -1031,7 +910,6 @@ struct ChatRunState: Equatable {
                 }
                 await self?.backfillHistory(chats)
             }
-            if traits.contains(.optimizerPlugins) { monitorPlugins(host: id) }
         } catch {
             if let failure = error as? AgentOperationFailure, case .unverifiedEngineVersion = failure.rejection {
                 agentStates[id]?.versionIssue = failure.localizedDescription
@@ -1039,7 +917,6 @@ struct ChatRunState: Equatable {
                 agentStates[id]?.models = []
             }
             agentStates[id]?.connected = false; self.error = error.localizedDescription
-            if traits.contains(.optimizerPlugins) { await stopPlugins() }
         }
     }
     /// Reconnects every connection whose single engine process reads app settings (the browser) only at start.
@@ -1047,63 +924,6 @@ struct ChatRunState: Equatable {
     func reconnectSharedEngines() async {
         for id in agentIDs where traits(id).contains(.sharedEngine) && (traits(id).contains(.connectsAtLaunch) || agentState(id).connected) {
             await connect(id)
-        }
-    }
-    /// Every 5 s for every plugin. A plugin that stops pauses its chats' queues; with one of them busy the host
-    /// connection is stopped too, and nothing is retried.
-    /// Stores a plugin's status: the metrics go to `pluginMetrics`, and `pluginStatuses` publishes only when the
-    /// rest changes, so a counter tick no longer redraws every view observing the model.
-    func applyPluginStatus(_ status: PluginStatus?, for pluginID: String) {
-        pluginMetrics.update(pluginID, status?.metrics)
-        let current = pluginStatuses[pluginID]
-        guard let status else {
-            if current != nil { pluginStatuses[pluginID] = nil }
-            return
-        }
-        if current.map({ !$0.sameIgnoringMetrics(status) }) ?? true { pluginStatuses[pluginID] = status }
-    }
-    /// A turn runs through a plugin: its health is checked every 5 s instead of every 30 s.
-    private var pluginRouteInUse: Bool {
-        activeRunChatIDs.contains { id in chat(id)?.route.map { pluginRuntimes[$0.rawValue] != nil } ?? false }
-    }
-    /// Each poll opens a loopback connection to every plugin; idle plugins are asked twice a minute.
-    nonisolated static func pluginPollDue(routeInUse: Bool, sinceLastPoll: Duration) -> Bool {
-        routeInUse || sinceLastPoll >= .seconds(30)
-    }
-    private func monitorPlugins(host id: AgentConnectionID) {
-        guard !pluginRuntimes.isEmpty else { return }
-        pluginTask = Task { [weak self] in
-            var lastPoll = ContinuousClock.now
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(5)) } catch { return }
-                guard let self else { return }
-                guard Self.pluginPollDue(routeInUse: self.pluginRouteInUse, sinceLastPoll: lastPoll.duration(to: .now)) else { continue }
-                lastPoll = .now
-                for pluginID in self.pluginRuntimes.keys.sorted() {
-                    guard let runtime = self.pluginRuntimes[pluginID] else { continue }
-                    do {
-                        let status = try await runtime.status()
-                        guard !Task.isCancelled else { return }
-                        // An unchanged status must not redraw the window.
-                        self.applyPluginStatus(status, for: pluginID)
-                    } catch {
-                        guard !Task.isCancelled else { return }
-                        self.applyPluginStatus(nil, for: pluginID)
-                        self.pluginMessages[pluginID] = error.localizedDescription
-                        await runtime.stop()
-                        self.pluginRuntimes[pluginID] = nil
-                        let affected = self.state.chats.filter { $0.route?.rawValue == pluginID }
-                        for chat in affected { self.runs[chat.id, default: ChatRunState()].queuePaused = true }
-                        if affected.contains(where: { self.isBusy(threadID: $0.id) }) {
-                            await self.client(id)?.stop()
-                            self.agentStates[id]?.connected = false
-                            self.resetAgentState(id)
-                            self.error = L10n.text("Плагин отключился. Запрос не повторён.", "The plugin disconnected. The request was not retried.")
-                            return
-                        }
-                    }
-                }
-            }
         }
     }
     func refreshAccount(_ id: AgentConnectionID) async {
@@ -1818,7 +1638,7 @@ struct ChatRunState: Equatable {
                                  model: String?, effort: String?, role: String? = nil, title: String?,
                                  destination: HandoffDestination? = nil) async throws -> (Chat, String) {
         guard let client = self.client(agent), agentState(agent).connected && agentState(agent).authenticated,
-              state.projects.contains(where: { $0 == project }), routeIsAvailable(route) else {
+              state.projects.contains(where: { $0 == project }) else {
             throw ConversationIdentity.unavailable
         }
         let descriptor = try await client.descriptor()
@@ -2827,11 +2647,8 @@ struct ChatRunState: Equatable {
         guard chatIsAvailable(threadID), !isChangingChat(threadID), !isArchived(threadID), !run.queuePaused, !run.running, !run.sending, chatConnected(threadID), chatAuthenticated(threadID),
               let next = queuedMessages.first(where: { $0.threadID == threadID }),
               let project = state.projects.first(where: { $0.id == next.projectID }) else { return }
-        let route = state.chats.first(where: { $0.id == threadID })?.route ?? .direct
-        if !routeIsAvailable(route) {
-            runs[threadID, default: ChatRunState()].queuePaused = true
-            error = routeMessage(route); return
-        }
+        let nextProject = project
+        _ = nextProject
         runs[threadID, default: ChatRunState()].sending = true
         defer {
             runs[threadID, default: ChatRunState()].sending = false
@@ -2966,7 +2783,7 @@ struct ChatRunState: Equatable {
         var newConnection = scheduledRun == nil ? currentAgent : scheduledAgent ?? currentAgent
         var effectiveModel = selectedModel
         var effectiveEffort = selectedEffort
-        var route = scheduledRoute ?? (threadID == nil ? newChatRoute(newConnection) : (state.chats.first { $0.id == threadID }?.route ?? .direct))
+        let route: RequestRoute = .direct
         do {
             if let threadID {
                 guard !isScheduledRecord(threadID) else { throw ClientFailure(Self.scheduledRecordReadOnly) }
@@ -3005,7 +2822,6 @@ struct ChatRunState: Equatable {
                 author = resolvedAuthor.connection
                 if threadID == nil, resolvedAuthor.connection != newConnection {
                     newConnection = resolvedAuthor.connection
-                    route = newChatRoute(newConnection)
                 }
                 effectiveModel = resolvedAuthor.model
                 effectiveEffort = resolvedAuthor.effort
@@ -3086,10 +2902,6 @@ struct ChatRunState: Equatable {
             }
             if threadID == nil, !isRegistered(newConnection) { throw ConversationIdentity.unavailable }
             guard let client = try threadID.map({ try clientForChat($0) }) ?? self.client(newConnection) else { throw ConversationIdentity.unavailable }
-            if route != .direct {
-                guard let runtime = pluginRuntimes[route.rawValue], routeIsAvailable(route) else { throw ClientFailure(routeMessage(route)) }
-                applyPluginStatus(try await runtime.status(), for: route.rawValue)
-            }
             // Start the git turn-start checkpoint concurrently with grant, session creation/resume and state save.
             checkpointChatID = reservedChatID
             checkpointTask = Task { @MainActor [weak self] in
@@ -4023,7 +3835,7 @@ struct ChatRunState: Equatable {
     private var remoteSettingsAgent: AgentConnectionID? { firstAgent(with: .remoteChatSettings) }
     /// A phone may start a chat on any ready agent, independent of the desktop's default agent.
     private func remoteReady(_ id: AgentConnectionID) -> Bool {
-        agentState(id).connected && agentState(id).authenticated && routeIsAvailable(newChatRoute(id))
+        agentState(id).connected && agentState(id).authenticated
     }
     private func remoteModelOption(_ info: AgentModelInfo, agent: AgentConnectionID, tag: String? = nil) -> RemoteModelOption {
         let hidden = profile(agent)?.hiddenComposerEfforts ?? []
@@ -4056,7 +3868,7 @@ struct ChatRunState: Equatable {
         // Older phones without options mean the agent whose chats the phone configures.
         let agent = options.map { option in agentIDs.first { remoteReady($0) && remoteNewChatModels($0).contains { $0.id == option.model } } } ?? remoteSettingsAgent
         guard let agent, remoteReady(agent), let client = client(agent) else { throw RemoteFailure.invalidCommand }
-        let model: String, effort: String, route = newChatRoute(agent)
+        let model: String, effort: String, route = RequestRoute.direct
         if traits(agent).contains(.catalogModels), let options {
             model = options.model
             if let requestedEffort = options.effort {
@@ -4696,14 +4508,13 @@ struct ChatRunState: Equatable {
         for (_, continuation) in appApprovalContinuations { continuation.resume(returning: false) }
         appApprovalContinuations.removeAll()
         let clientSlots = agentIDs.compactMap { slots[$0] }
-        step("connections & plugins")
+        step("connections")
         await withTaskGroup(of: Void.self) { group in
             for slot in clientSlots {
                 let client = slot.client
                 group.addTask { await client.stop() }
                 slot.eventTask?.cancel()
             }
-            group.addTask { await self.stopPlugins() }
         }
         step("capability ledger"); await capabilityLedger.flush()
         step("orphan processes"); await orphanProcesses.shutdown()
@@ -5133,8 +4944,7 @@ struct ChatRunState: Equatable {
             watch($configuringBrowserChats, "configuringBrowserChats"), watch($newChatBrowserProfiles, "newChatBrowserProfiles"),
             watch($newChatRoles, "newChatRoles"), watch($newChatAddOns, "newChatAddOns"), watch($newChatWorkspaces, "newChatWorkspaces"), watch($creatingWorktree, "creatingWorktree"),
             watch($worktreeRemovalOffers, "worktreeRemovalOffers"), watch($runningBrowserChats, "runningBrowserChats"),
-            watch($composerFocusRequest, "composerFocusRequest"), watch($plugins, "plugins"), watch($pluginIssues, "pluginIssues"),
-            watch($pluginStatuses, "pluginStatuses"), watch($pluginMessages, "pluginMessages"), watch($notices, "notices"),
+            watch($composerFocusRequest, "composerFocusRequest"), watch($notices, "notices"),
             watch($unreadResponseItems, "unreadResponseItems"), watch($state, "state"), watch($projectID, "projectID"),
             watch($chatID, "chatID"), watch($showingArchive, "showingArchive"), watch($archiveViewingChat, "archiveViewingChat"),
             watch($showingJobs, "showingJobs"), watch($jobs, "jobs"), watch($jobLedger, "jobLedger"), watch($schedulerReady, "schedulerReady"),

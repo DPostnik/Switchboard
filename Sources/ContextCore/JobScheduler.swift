@@ -28,6 +28,15 @@ public struct JobEngine: RawRepresentable, Codable, Hashable, Sendable {
         default: rawValue
         }
     }
+    /// Legacy engine values predate `AgentID`; any other engine value is its agent's ID.
+    public var agentID: AgentID {
+        switch self {
+        case .codex: .codex
+        case .claude: .claudeCode
+        case .gemini: AgentID(rawValue: "gemini-cli")
+        default: AgentID(rawValue: rawValue)
+        }
+    }
 }
 
 /// Deliberately bounded RRULE support. Unsupported fields are rejected, never ignored.

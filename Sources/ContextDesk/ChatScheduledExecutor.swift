@@ -15,7 +15,7 @@ import ContextCore
         self.model = model; self.agent = agent; self.job = job; self.run = run; self.project = project
     }
     func descriptor() async -> AgentResult<AgentDescriptor> {
-        guard model.scheduledAgentReady(agent), model.routeIsAvailable(job.route), let client = model.client(agent) else { return .unavailable }
+        guard model.scheduledAgentReady(agent), let client = model.client(agent) else { return .unavailable }
         return await client.integration.descriptor()
     }
     func execute(_ request: AgentExecutionRequest,

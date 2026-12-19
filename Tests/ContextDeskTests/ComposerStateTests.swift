@@ -10,7 +10,7 @@ import ContextCore
 @testable import ContextDesk
 
 @MainActor private func composerModel(_ root: URL) -> DeskModel {
-    DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")), pluginDirectory: root.appendingPathComponent("plugins"),
+    DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")),
               summaryResources: nil, jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
 }
 
@@ -132,8 +132,7 @@ import ContextCore
     let fixtureClient = CodexClient(transport: connection)
     try await fixtureClient.start(executable: executable, home: folder)
     let store = AppStore(file: folder.appendingPathComponent("state.sqlite"))
-    let model = DeskModel(connection: CodexIntegration(client: fixtureClient), store: store,
-                          pluginDirectory: folder.appendingPathComponent("plugins"), summaryResources: nil,
+    let model = DeskModel(connection: CodexIntegration(client: fixtureClient), store: store, summaryResources: nil,
                           summaryExecutable: executable, summaryHome: folder,
                           jobStore: JobStore(file: folder.appendingPathComponent("jobs.json")))
     model.state.defaultRoute = .direct

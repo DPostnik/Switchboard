@@ -33,7 +33,7 @@ import Testing
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
-    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("store.sqlite")), pluginDirectory: root.appendingPathComponent("plugins"), summaryResources: nil)
+    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("store.sqlite")), summaryResources: nil)
     let project = Project(path: root.path)
     let first = Chat(session: .init(connection: .appClaude, nativeID: "one"), projectID: project.id, title: "One", model: "claude")
     let second = Chat(session: .init(connection: .appClaude, nativeID: "two"), projectID: project.id, title: "Two", model: "claude")
@@ -111,7 +111,7 @@ import Testing
     initial.chats = [activeUnread, archivedUnread, hiddenUnread, armedUnread, toArchive, activeRead]
     try await store.save(initial)
 
-    let model = DeskModel(store: store, pluginDirectory: root.appendingPathComponent("plugins"), summaryResources: nil)
+    let model = DeskModel(store: store, summaryResources: nil)
     model.state = try await store.load()
     model.restoreUnreadNoticesOnLaunch()
 
@@ -149,7 +149,7 @@ import Testing
 
     // Simulate a full app restart from SQLite.
     await model.flushPersist()
-    let restarted = DeskModel(store: store, pluginDirectory: root.appendingPathComponent("plugins"), summaryResources: nil)
+    let restarted = DeskModel(store: store, summaryResources: nil)
     restarted.state = try await store.load()
     restarted.restoreUnreadNoticesOnLaunch()
     #expect(restarted.state.chats.first { $0.id == archivedUnread.id }?.hasUnreadResponse == false)

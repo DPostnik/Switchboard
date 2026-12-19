@@ -198,7 +198,6 @@ private struct Sandbox {
     defer { sandbox.remove() }
     let data = sandbox.folder.appendingPathComponent("data")
     let model = DeskModel(store: AppStore(file: data.appendingPathComponent("state.sqlite")),
-                          pluginDirectory: data.appendingPathComponent("plugins"),
                           jobStore: JobStore(file: data.appendingPathComponent("jobs.json")))
     model.worktrees = sandbox.engine
     let project = Project(path: sandbox.repo.path)

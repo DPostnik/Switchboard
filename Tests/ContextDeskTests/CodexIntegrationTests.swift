@@ -119,7 +119,7 @@ func contractRuntimeConnectsSameBranchVersionsAsUnverified(version: String) asyn
             prompt: "fixture", projectPath: root.path, permissions: .workspaceWrite(root: root.path, network: network, approval: .ask),
             model: .init(context: descriptor.context, model: "fixture"), route: route)
     }
-    if case .rejected(.routeUnavailable) = await adapter.submit(request(route: .optimizer(id: "missing"))) {} else { Issue.record("Unavailable route accepted") }
+    if case .rejected(.routeUnavailable) = await adapter.submit(request(route: .externalConfiguration)) {} else { Issue.record("Unavailable route accepted") }
     let prompting = AgentExecutionRequest(conversation: ConversationID(), session: .init(connection: .originalCodex, nativeID: "session"), kind: .scheduled,
         prompt: "fixture", projectPath: root.path, permissions: .unrestricted(approval: .ask), model: .init(context: descriptor.context, model: "fixture"), route: .direct)
     if case .rejected(.unsupportedPermissions) = await adapter.submit(prompting) {} else { Issue.record("Restrictions weakened") }

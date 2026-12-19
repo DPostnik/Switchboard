@@ -44,7 +44,6 @@ public struct AgentSessionReference: Codable, Hashable, Sendable {
 /// Routing is independent of identity. External CLI configuration is not a verified direct route.
 public enum AgentRoute: Codable, Hashable, Sendable {
     case direct
-    case optimizer(id: String)
     case externalConfiguration
 }
 

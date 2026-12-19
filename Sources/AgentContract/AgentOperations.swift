@@ -214,8 +214,6 @@ public enum AgentCancellation: Sendable { case confirmed, requested, uncertain, 
 /// No implementation may retry execution after uncertain delivery or change agent/account/route.
 public protocol AgentIntegration: Sendable {
     var events: AsyncStream<AgentEvent> { get }
-    /// Environment required by the existing optimizer process protocol; no credentials are copied.
-    func optimizerEnvironment(home: URL) async -> AgentResult<[String: String]>
     func connect(_ configuration: AgentConnectionConfiguration) async -> AgentResult<AgentDescriptor>
     func descriptor() async -> AgentResult<AgentDescriptor>
     func disconnect() async

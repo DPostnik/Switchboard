@@ -12,8 +12,7 @@ import Testing
     UserDefaults.standard.setVolatileDomain([AppLanguage.preferenceKey: language], forName: UserDefaults.argumentDomain)
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
-    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")),
-                          pluginDirectory: root, summaryResources: nil,
+    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")), summaryResources: nil,
                           jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
     let project = model.state.addProject(path: "/tmp/ExampleProject")
     model.state.defaultConnection = .appClaude
@@ -47,8 +46,7 @@ import Testing
 @Test @MainActor func claudeModelSelectionPersistsTheConfiguredIdentifier() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
-    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")),
-                          pluginDirectory: root, summaryResources: nil,
+    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")), summaryResources: nil,
                           jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
     let project = model.state.addProject(path: "/tmp/ExampleProject")
     model.state.defaultConnection = .appClaude
@@ -76,8 +74,7 @@ import Testing
 @Test @MainActor func claudeEffortPersistsSeparatelyFromCodex() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
-    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")),
-                          pluginDirectory: root, summaryResources: nil,
+    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")), summaryResources: nil,
                           jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
     let project = model.state.addProject(path: "/tmp/ExampleProject")
     model.state.defaultConnection = .appClaude
@@ -102,8 +99,7 @@ import Testing
 @Test @MainActor func claudeDefaultsApplyToLegacyBlankState() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
-    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")),
-                          pluginDirectory: root, summaryResources: nil,
+    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")), summaryResources: nil,
                           jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
     let project = model.state.addProject(path: "/tmp/ExampleProject")
     model.state.defaultConnection = .appClaude
@@ -126,8 +122,7 @@ import Testing
 @Test @MainActor func newChatModelPickStaysInItsProjectAndDefaultsComeFromSettings() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
-    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")),
-                          pluginDirectory: root, summaryResources: nil,
+    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")), summaryResources: nil,
                           jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
     let first = model.state.addProject(path: "/tmp/FirstProject")
     let second = model.state.addProject(path: "/tmp/SecondProject")

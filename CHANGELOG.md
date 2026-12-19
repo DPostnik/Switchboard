@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Removed the deprecated Headroom optimizer plugin subsystem (`plugins/headroom/`, `scripts/install-headroom.sh`, `ProviderPlugin`, `OptimizerCompatibility`, `CodexIntegration.providerClients`, and Settings → Advanced → Plugins / route pickers) while preserving backward-compatible `RequestRoute` decoding so historical chats and scheduled jobs with legacy optimizer routes open cleanly as `.direct`.
+
 - Deduplicated per-turn `AgentModelContext` injection across Codex, Claude Code, and Antigravity (`AgentModelContextCache`, `CodexClient`, `ClaudeIntegration`, `ACPIntegration`, `AntigravityTranscriptReader`) and trimmed expired/duplicate prompt rules (`AgentAutonomy`, `ClaudeBoundary`): unchanged turns now omit the repeated model-context block (reducing 20-turn overhead by 95%) while automatically re-sending after model/subagent/language changes, turn cancel/failure, worker restart/cold resume, compaction (`contextCompaction`, `compact_boundary`, `CHECKPOINT`), Antigravity >25% input-token drops, or unconfirmed transcript reads.
 
 ## [1.2.0] - 2026-12-19

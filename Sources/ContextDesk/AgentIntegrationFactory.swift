@@ -372,7 +372,7 @@ enum AgentIntegrationFactory {
 
     static let codexProfile = AgentProfile(
         connection: .originalCodex, engine: .codex, name: "Codex", productName: "Codex",
-        traits: [.connectsAtLaunch, .sharedEngine, .optimizerPlugins, .remoteChatSettings, .chatDirectory],
+        traits: [.connectsAtLaunch, .sharedEngine, .remoteChatSettings, .chatDirectory],
         accountLine: { $0.connecting ? L10n.text("Подключение…", "Connecting…") : ($0.versionIssue ?? $0.accountLabel) },
         accountLabel: { account in
             account.authenticated ? L10n.text("ChatGPT · \(account.plan ?? "подключён")", "ChatGPT · \(account.plan ?? "connected")")
@@ -600,13 +600,12 @@ extension DeskModel {
                      claudeIntegration: any AgentIntegration = AgentIntegrationFactory.claude(),
                      store: AppStore = AppStore(file: Locations.root.appendingPathComponent("metadata.sqlite")),
                      capabilityLedger: CapabilityLedger = CapabilityLedger(file: Locations.root.appendingPathComponent("capability-ledger.sqlite")),
-                     pluginDirectory: URL = PluginCatalog.defaultDirectory,
                      summaryResources: URL? = Bundle.main.resourceURL?.appendingPathComponent("Skills"),
                      summaryExecutable: URL? = nil, summaryHome: URL = Locations.codexHome, claudeHome: URL = Locations.claudeHome,
                      jobStore: JobStore = JobStore(file: Locations.root.appendingPathComponent("scheduled-jobs.json"))) {
         self.init(agents: AgentIntegrationFactory.registrations(codex: connection, claude: claudeIntegration, summaryExecutable: summaryExecutable,
                                                                 summaryHome: summaryHome, claudeHome: claudeHome),
-                  store: store, capabilityLedger: capabilityLedger, pluginDirectory: pluginDirectory,
+                  store: store, capabilityLedger: capabilityLedger,
                   summaryResources: summaryResources, summaryHome: summaryHome, jobStore: jobStore)
     }
 }

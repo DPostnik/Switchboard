@@ -86,7 +86,7 @@ private func text(_ reply: [String: Any]?) -> [String: Any] {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
-    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("store.sqlite")), pluginDirectory: root.appendingPathComponent("plugins"), summaryResources: nil)
+    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("store.sqlite")), summaryResources: nil)
     let project = Project(path: root.path)
     let master = Chat(session: .init(connection: .appClaude, nativeID: "m"), projectID: project.id, title: "Master", model: "claude")
     var other = Chat(session: .init(connection: .originalCodex, nativeID: "o"), projectID: project.id, title: "Other", model: "codex")
@@ -208,7 +208,7 @@ private func writeState(_ rows: [String: Any], to url: URL) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
-    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("store.sqlite")), pluginDirectory: root.appendingPathComponent("plugins"), summaryResources: nil)
+    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("store.sqlite")), summaryResources: nil)
     let project = Project(path: root.path)
     let caller = Chat(session: .init(connection: connection, nativeID: UUID().uuidString), projectID: project.id, title: "Caller", model: "claude")
     let other = Chat(session: .init(connection: .appClaude, nativeID: UUID().uuidString), projectID: project.id, title: "Other", model: "claude")
@@ -378,7 +378,7 @@ private func isError(_ reply: [String: Any]?) -> Bool { (reply?["result"] as? [S
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
-    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("store.sqlite")), pluginDirectory: root.appendingPathComponent("plugins"), summaryResources: nil)
+    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("store.sqlite")), summaryResources: nil)
     let project = Project(path: root.path), elsewhere = Project(path: root.appendingPathComponent("plugins").path)
     try FileManager.default.createDirectory(atPath: elsewhere.path, withIntermediateDirectories: true)
     let chat = Chat(session: .init(connection: .appClaude, nativeID: UUID().uuidString), projectID: project.id, title: "App", model: "claude")
@@ -621,7 +621,6 @@ private actor HandoffTestAgent: AgentIntegration {
                         permissions: AgentPermissionSupport(roleProfiles: true), routes: [.direct])
     }
 
-    func optimizerEnvironment(home: URL) async -> AgentResult<[String: String]> { .success([:]) }
     func connect(_ configuration: AgentConnectionConfiguration) async -> AgentResult<AgentDescriptor> { .success(descriptorValue) }
     func descriptor() async -> AgentResult<AgentDescriptor> { .success(descriptorValue) }
     func disconnect() async {}
@@ -737,7 +736,6 @@ private actor HandoffTestAgent: AgentIntegration {
     let model = DeskModel(agents: [registration],
                           store: AppStore(file: root.appendingPathComponent("state.sqlite")),
                           capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
-                          pluginDirectory: root.appendingPathComponent("plugins"),
                           summaryResources: nil,
                           summaryHome: root.appendingPathComponent("claude"),
                           jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))

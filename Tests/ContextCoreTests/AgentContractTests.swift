@@ -35,7 +35,7 @@ private func request(_ context: AgentContext, session: AgentSessionReference? = 
     let changed = AgentContext(connection: original.connection, accountRevision: UUID())
     #expect(descriptor(changed).validate(request(original)) == .staleContext)
     #expect(descriptor(original, version: 2).validate(request(original)) == .incompatibleContract)
-    #expect(descriptor(original).validate(request(original, route: .optimizer(id: "missing"))) == .routeUnavailable)
+    #expect(descriptor(original).validate(request(original, route: .externalConfiguration)) == .routeUnavailable)
     #expect(descriptor(original).validate(request(original, permissions: .unrestricted(approval: .ask))) == .unsupportedPermissions)
     #expect(descriptor(original).validate(request(original, permissions: .workspaceWrite(root: "/elsewhere", network: false, approval: .ask))) == .unsupportedPermissions)
     #expect(descriptor(original).validate(request(original)) == nil)
@@ -118,7 +118,7 @@ private func request(_ context: AgentContext, session: AgentSessionReference? = 
     }
     #expect(adapter.validate(generation(source: current.connection)) == nil)
     #expect(adapter.validate(generation(source: context(.claudeCode).connection)) == .wrongConnection)
-    #expect(adapter.validate(generation(source: current.connection, route: .optimizer(id: "absent"))) == .routeUnavailable)
+    #expect(adapter.validate(generation(source: current.connection, route: .externalConfiguration)) == .routeUnavailable)
     #expect(adapter.validate(generation(source: current.connection, input: String(repeating: "я", count: 65_537))) == .invalidInput)
     #expect(descriptor(current).validate(generation(source: current.connection)) == .unsupported(.isolatedGeneration))
     #expect(adapter.validate(generation(source: current.connection, input: String(repeating: "x", count: 131_072))) == nil)

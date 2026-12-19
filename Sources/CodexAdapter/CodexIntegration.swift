@@ -11,8 +11,6 @@ public actor CodexIntegration: AgentIntegration {
     public nonisolated let events: AsyncStream<AgentEvent>
     private let sink: AsyncStream<AgentEvent>.Continuation
     private let client: CodexClient
-    private var providerClients: [AgentRoute: CodexClient] = [:]
-    private var providerObservers: [AgentRoute: Task<Void, Never>] = [:]
     private var observer: Task<Void, Never>?
     struct ChromeScope: Equatable {
         let grant: AgentUserChromeGrant?
@@ -39,7 +37,7 @@ public actor CodexIntegration: AgentIntegration {
     private let warmWorkerTimeout: Duration
     /// Test seam: live per-chat Codex workers.
     var liveChromeWorkerCount: Int { chromeWorkers.count }
-    private var routes: Set<AgentRoute> = [.direct]
+    private let routes: Set<AgentRoute> = [.direct]
     private var browserProfilesEnabled = false
     private var resources: URL?
     /// Reasons already logged for running a worker natively instead of under the external boundary.
@@ -48,7 +46,6 @@ public actor CodexIntegration: AgentIntegration {
     private var boundaryNotices = CodexBoundaryNotices()
     /// The nono helper a worker runs under; tests inject one.
     private let boundaryHelper: @Sendable () -> Result<ExternalSandboxHelper, ExternalSandboxHelper.Failure>
-    private var providerArguments: [String] = []
     private var dispatched = Set<UUID>()
     private var turnContexts: [AgentSessionReference: [String: AgentContext]] = [:]
     private var finishedTurns: [AgentSessionReference: Set<String>] = [:]
@@ -69,7 +66,7 @@ public actor CodexIntegration: AgentIntegration {
         self.warmWorkerLimit = max(1, warmWorkerLimit); self.warmWorkerTimeout = warmWorkerTimeout
         let pair = AsyncStream<AgentEvent>.makeStream(); events = pair.stream; sink = pair.continuation
     }
-    deinit { for task in chromeObservers.values { task.cancel() }; observer?.cancel(); for task in providerObservers.values { task.cancel() }; sink.finish() }
+    deinit { for task in chromeObservers.values { task.cancel() }; observer?.cancel(); sink.finish() }
 
     private func listen() {
         guard observer == nil else { return }
@@ -77,15 +74,10 @@ public actor CodexIntegration: AgentIntegration {
             for await event in client.events { await self?.receive(event) }
         }
     }
-    private func receive(_ event: AgentEvent, from worker: CodexClient, route: AgentRoute) async {
-        guard providerClients[route] === worker else { return }
-        await receive(event)
-    }
 
     private func worker(for route: AgentRoute) throws -> CodexClient {
-        if route == .direct { return client }
-        guard let worker = providerClients[route] else { throw IntegrationRejection(.routeUnavailable) }
-        return worker
+        guard route == .direct else { throw IntegrationRejection(.routeUnavailable) }
+        return client
     }
 
     private func worker(for session: AgentSessionReference) throws -> CodexClient {
@@ -117,13 +109,10 @@ public actor CodexIntegration: AgentIntegration {
     public func observe(sessions: [AgentSessionReference]) async {
         listen(); await client.observeEvents(sessions: sessions)
     }
-    public func optimizerEnvironment(home: URL) -> AgentResult<[String: String]> { .success(["CODEX_HOME": home.path]) }
     public func connect(_ configuration: AgentConnectionConfiguration) async -> AgentResult<AgentDescriptor> {
         listen()
         do {
-            guard Set(configuration.optimizers.map(\.id)).count == configuration.optimizers.count else { return .rejected(.invalidInput) }
             await disconnect()
-            let arguments = try configuration.optimizers.flatMap { try CodexOptimizerConfiguration.arguments(id: $0.id, endpoint: $0.endpoint) }
             _ = try BrowserConfiguration.arguments(enabled: configuration.browserEnabled, resources: configuration.resources)
             let executable = try configuration.executable ?? Locations.codexExecutable()
             try await client.start(executable: executable, home: configuration.home,
@@ -132,31 +121,8 @@ public actor CodexIntegration: AgentIntegration {
                                    userChromeEnabled: configuration.userChromeEnabled)
             let primary = await descriptor()
             guard case .success = primary else { await disconnect(); return primary }
-            // Each provider has immutable process-level selection and the same app-owned account home.
-            for optimizer in configuration.optimizers {
-                let route = AgentRoute.optimizer(id: optimizer.id)
-                let worker = await CodexClient(transport: client.transport.sibling())
-                providerClients[route] = worker
-                let selection = RequestRoute(rawValue: optimizer.id)
-                let flags = try CodexOptimizerConfiguration.arguments(id: optimizer.id, endpoint: optimizer.endpoint)
-                try await worker.start(executable: executable, home: configuration.home,
-                    extraArguments: flags + selection.launchArguments,
-                    diagnosticsResources: configuration.resources, browserResources: configuration.browserEnabled ? configuration.resources : nil,
-                                   userChromeEnabled: configuration.userChromeEnabled)
-                guard await worker.transport.serverUserAgent == client.transport.serverUserAgent else {
-                    throw IntegrationRejection(.incompatibleContract)
-                }
-                providerObservers[route] = Task { [weak self] in
-                    for await event in worker.events {
-                        guard !Task.isCancelled else { return }
-                        await self?.receive(event, from: worker, route: route)
-                    }
-                }
-            }
-            providerArguments = arguments
             browserProfilesEnabled = configuration.browserEnabled
             resources = configuration.resources
-            routes = Set([.direct] + configuration.optimizers.map { .optimizer(id: $0.id) })
             let result = await descriptor()
             if case .success(let value) = result { sink.yield(.init(session: nil, payload: .descriptor(value))) }
             else { await disconnect() }
@@ -182,14 +148,9 @@ public actor CodexIntegration: AgentIntegration {
     public func disconnect() async {
         interactionContexts.removeAll(); turnContexts.removeAll(); finishedTurns.removeAll()
         for runner in generations.values { await runner.stop() }
-        for task in providerObservers.values { task.cancel() }
-        providerObservers.removeAll()
-        let workers = providerClients.values
-        providerClients.removeAll()
-        for worker in workers { await worker.stop() }
         await stopChromeWorkers()
         await client.stop()
-        routes = [.direct]; providerArguments = []; sessionRoutes.removeAll(); knownModels = []
+        sessionRoutes.removeAll(); knownModels = []
         browserProfilesEnabled = false
     }
     private func stopChromeWorkers() async {
@@ -311,7 +272,6 @@ public actor CodexIntegration: AgentIntegration {
         let roots = tools.workflowDirectories + (user.map { tools.workflowDirectories.contains($0) ? [] : [$0] } ?? [])
         return await perform(context) {
             try await self.client.registerWorkflows(at: roots)
-            for worker in self.providerClients.values { try await worker.registerWorkflows(at: roots) }
             for worker in self.chromeWorkers.values { try await worker.registerWorkflows(at: roots) }
         }
     }
@@ -330,7 +290,6 @@ public actor CodexIntegration: AgentIntegration {
     private func route(_ value: AgentRoute) throws -> RequestRoute {
         switch value {
         case .direct: return .direct
-        case .optimizer(let id): return RequestRoute(rawValue: id)
         case .externalConfiguration: throw IntegrationRejection(.routeUnavailable)
         }
     }
@@ -615,7 +574,6 @@ public actor CodexIntegration: AgentIntegration {
     public func rejectInteraction(_ id: UUID) async {
         interactionContexts[id] = nil
         await client.rejectInteraction(id)
-        for worker in providerClients.values { await worker.rejectInteraction(id) }
         for worker in chromeWorkers.values { await worker.rejectInteraction(id) }
     }
     public func history(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<[AgentHistoryTurn]> {
@@ -676,11 +634,11 @@ public actor CodexIntegration: AgentIntegration {
                 case .chatTitleV1:
                     output = .title(try await runner.title(firstMessage: request.historicalInput, model: request.model.model,
                         route: route, executable: executable, home: environment.home, workspace: environment.workspace,
-                        providerArguments: providerArguments, willStart: start))
+                        providerArguments: [], willStart: start))
                 case .contextHandoffV1:
                     output = .handoff(try await runner.handoff(input: request.historicalInput, model: request.model.model,
                         route: route, executable: executable, home: environment.home, workspace: environment.workspace,
-                        providerArguments: providerArguments, language: AppLanguage(rawValue: request.language) ?? .english,
+                        providerArguments: [], language: AppLanguage(rawValue: request.language) ?? .english,
                         willStart: start))
                 case .planReviewV1:
                     let text = try await runner.structured(input: request.historicalInput,
@@ -688,19 +646,19 @@ public actor CodexIntegration: AgentIntegration {
                         schema: PlanReview.schema, model: request.model.model, route: route, effort: request.model.effort ?? "high",
                         responseTimeout: Self.generationTimeout(for: request.recipe),
                         executable: executable, home: environment.home, workspace: environment.workspace,
-                        providerArguments: providerArguments, willStart: start)
+                        providerArguments: [], willStart: start)
                     do { output = .planReview(try PlanReview.findings(text)) }
                     catch { throw SummaryRunFailure(uncertain: false, message: error.localizedDescription) }
                 case .commitMessageV1:
                     let text = try await runner.structured(input: request.historicalInput, instructions: GitGeneration.commitInstructions,
                         schema: GitGeneration.commitSchema, model: request.model.model, route: route, executable: executable,
-                        home: environment.home, workspace: environment.workspace, providerArguments: providerArguments, willStart: start)
+                        home: environment.home, workspace: environment.workspace, providerArguments: [], willStart: start)
                     do { output = .commitMessage(try GitGeneration.commitMessage(from: text)) }
                     catch { throw SummaryRunFailure(uncertain: false, message: error.localizedDescription) }
                 case .pullRequestV1:
                     let text = try await runner.structured(input: request.historicalInput, instructions: GitGeneration.pullRequestInstructions,
                         schema: GitGeneration.pullRequestSchema, model: request.model.model, route: route, executable: executable,
-                        home: environment.home, workspace: environment.workspace, providerArguments: providerArguments, willStart: start)
+                        home: environment.home, workspace: environment.workspace, providerArguments: [], willStart: start)
                     do {
                         let draft = try GitGeneration.pullRequest(from: text)
                         output = .pullRequest(title: draft.title, body: draft.body)
@@ -712,7 +670,7 @@ public actor CodexIntegration: AgentIntegration {
                         schema: AutoArchiveTriage.schema, model: request.model.model, route: route,
                         responseTimeout: Self.generationTimeout(for: request.recipe),
                         executable: executable, home: environment.home, workspace: environment.workspace,
-                        providerArguments: providerArguments, willStart: start)
+                        providerArguments: [], willStart: start)
                     do {
                         let outcome = try AutoArchiveTriage.validate(text)
                         output = .autoArchiveTriage(keepOpen: outcome.decision == .keepOpen, reason: outcome.reason)
@@ -724,7 +682,7 @@ public actor CodexIntegration: AgentIntegration {
                     guard source.chunks.count == 1 else { return .rejected(.invalidInput) }
                     let part = try await runner.summarize(chunk: source.chunks[0], recipe: ArchiveSummaryRecipe(directory: directory),
                         model: request.model.model, route: route, executable: executable, home: environment.home,
-                        workspace: environment.workspace, providerArguments: providerArguments,
+                        workspace: environment.workspace, providerArguments: [],
                         language: AppLanguage(rawValue: request.language) ?? .english, willStart: start)
                     let summary = try JSONDecoder().decode(AgentSummary.self, from: JSONEncoder().encode(part.content))
                     output = .summary(summary, usage: part.tokens.map { .init(input: $0.input, cachedInput: $0.cached, output: $0.output) }, seconds: part.seconds)

@@ -202,7 +202,7 @@ func summaryRunnerRoutesAndFailsClosed(mode: String, version: String) async thro
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let store = AppStore(file: root.appendingPathComponent("metadata.sqlite"))
-    let model = DeskModel(store: store, pluginDirectory: root.appendingPathComponent("plugins"))
+    let model = DeskModel(store: store)
     let project = Project(path: root.path)
     var records = ["waiting", "claimed", "active", "ready"].map { ArchiveSummaryRecord(threadID: $0, projectID: project.id) }
     records[2].status = .generating
@@ -236,8 +236,7 @@ func summaryRunnerRoutesAndFailsClosed(mode: String, version: String) async thro
     let client = CodexClient(transport: CodexConnection())
     try await client.start(executable: executable, home: home)
     let store = AppStore(file: root.appendingPathComponent("metadata.sqlite"))
-    let model = DeskModel(connection: CodexIntegration(client: client), store: store,
-        pluginDirectory: root.appendingPathComponent("plugins"), summaryResources: skills,
+    let model = DeskModel(connection: CodexIntegration(client: client), store: store, summaryResources: skills,
         summaryExecutable: executable, summaryHome: home)
     let project = Project(path: root.path)
     model.state.projects = [project]
@@ -284,7 +283,7 @@ func summaryRunnerRoutesAndFailsClosed(mode: String, version: String) async thro
     let fixtureClient = CodexClient(transport: connection)
     try await fixtureClient.start(executable: executable, home: home)
     let store = AppStore(file: root.appendingPathComponent("metadata.sqlite"))
-    let model = DeskModel(connection: CodexIntegration(client: fixtureClient), store: store, pluginDirectory: root.appendingPathComponent("plugins"),
+    let model = DeskModel(connection: CodexIntegration(client: fixtureClient), store: store,
                           summaryResources: skills, summaryExecutable: executable, summaryHome: home)
     let project = Project(path: root.path)
     model.state.projects = [project]
@@ -341,7 +340,7 @@ func summaryRunnerRoutesAndFailsClosed(mode: String, version: String) async thro
     let fixtureClient = CodexClient(transport: connection)
     try await fixtureClient.start(executable: executable, home: home)
     let store = AppStore(file: root.appendingPathComponent("metadata.sqlite"))
-    let model = DeskModel(connection: CodexIntegration(client: fixtureClient), store: store, pluginDirectory: root.appendingPathComponent("plugins"),
+    let model = DeskModel(connection: CodexIntegration(client: fixtureClient), store: store,
                           summaryResources: skills, summaryExecutable: executable, summaryHome: home)
     let project = Project(path: root.path)
     model.state.projects = [project]
@@ -390,7 +389,7 @@ func summaryRunnerRoutesAndFailsClosed(mode: String, version: String) async thro
     var state = SavedState(); state.projects = [project]; state.chats = [chat]
     var record = ArchiveSummaryRecord(threadID: chat.id, projectID: project.id); record.status = .generating
     try await store.saveArchivingChat(state, summary: record)
-    let model = DeskModel(connection: CodexIntegration(client: fixtureClient), store: store, pluginDirectory: root.appendingPathComponent("plugins"),
+    let model = DeskModel(connection: CodexIntegration(client: fixtureClient), store: store,
                           summaryResources: skills, summaryExecutable: executable, summaryHome: home)
     model.state = try await store.load(); model.connected = true; model.authenticated = true
     await model.restoreSummaryQueue()
@@ -419,7 +418,7 @@ func summaryRunnerRoutesAndFailsClosed(mode: String, version: String) async thro
 @Test @MainActor func summarySkillsKeepUserEditsAndStayDiscoverable() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
-    let model = DeskModel(pluginDirectory: root.appendingPathComponent("plugins"), summaryResources: skills,
+    let model = DeskModel(summaryResources: skills,
                           summaryHome: root.appendingPathComponent("codex"))
     try model.prepareSummarySkills()
     let files = ["routine-optimizer", "verify-app"].map { model.summarySkillsDirectory.appendingPathComponent("\($0)/SKILL.md") }
@@ -490,7 +489,7 @@ func chatTitleRunnerPreservesRouteAndIsolation(mode: String) async throws {
     let fixtureClient = CodexClient(transport: connection)
     try await fixtureClient.start(executable: executable, home: root)
     let file = root.appendingPathComponent("state.sqlite"), store = AppStore(file: root.appendingPathComponent("state.sqlite"))
-    let model = DeskModel(connection: CodexIntegration(client: fixtureClient), store: store, pluginDirectory: root.appendingPathComponent("plugins"),
+    let model = DeskModel(connection: CodexIntegration(client: fixtureClient), store: store,
                           summaryExecutable: executable, summaryHome: root)
     let project = Project(path: root.path)
     model.state.projects = [project]
@@ -571,7 +570,7 @@ func chatTitleRunnerPreservesRouteAndIsolation(mode: String) async throws {
     try await store.saveArchiveSummaries([readyRecord, readingRecord, queuedActiveRecord])
     let writesBefore = await store.archiveSummaryWriteCount
 
-    let model = DeskModel(store: store, pluginDirectory: root.appendingPathComponent("plugins"), summaryHome: root.appendingPathComponent("codex"))
+    let model = DeskModel(store: store, summaryHome: root.appendingPathComponent("codex"))
     model.state = try await store.load()
     await model.restoreSummaryQueue()
     #expect(model.archiveSummaries[readyChat.id]?.status == .ready)
@@ -589,7 +588,7 @@ func chatTitleRunnerPreservesRouteAndIsolation(mode: String) async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let store = AppStore(file: root.appendingPathComponent("metadata.sqlite"))
-    let model = DeskModel(store: store, pluginDirectory: root.appendingPathComponent("plugins"), summaryHome: root.appendingPathComponent("codex"))
+    let model = DeskModel(store: store, summaryHome: root.appendingPathComponent("codex"))
 
     // Disconnected Codex still lists featured Codex models alongside Claude runnable models.
     let initial = model.archiveSummaryModelOptions

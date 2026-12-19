@@ -299,7 +299,7 @@ extension DeskModel {
         do {
             let override = state.resolvedArchiveSummaryModel
             let model = override?.model ?? generationModel(for: chat)
-            let route = override != nil ? RequestRoute.direct : chat.route ?? .direct
+            let route = RequestRoute.direct
             // The original adapter reads history. Another agent receives a bounded excerpt in an isolated turn.
             let sourceSession = try sessionForChat(chat.id)
             let generationSource = sourceSession.connection == connection ? sourceSession : nil
@@ -325,8 +325,8 @@ extension DeskModel {
             record.partCount = source.chunks.count
             record.model = model
             record.route = route
-            guard routeIsAvailable(record.route), !record.model.isEmpty else {
-                throw ClientFailure(L10n.text("Модель или маршрут чата недоступны для подготовки итога", "The chat model or route is unavailable for summarization"))
+            guard !record.model.isEmpty else {
+                throw ClientFailure(L10n.text("Модель чата недоступна для подготовки итога", "The chat model is unavailable for summarization"))
             }
             try await saveSummaryProgress(record)
             for chunk in source.chunks.dropFirst(matching) {

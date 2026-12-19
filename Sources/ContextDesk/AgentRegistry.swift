@@ -13,8 +13,6 @@ struct AgentAppTraits: OptionSet, Sendable {
     /// its chat-title generations. Without it each chat has its own engine process and a connection only checks the
     /// engine and the account, so losing it signs the connection out and stops its summaries instead.
     static let sharedEngine = Self(rawValue: 1 << 1)
-    /// Requests can run through the app's optimizer plugins (process plugin v1); new chats take the default route.
-    static let optimizerPlugins = Self(rawValue: 1 << 2)
     /// Models come from the app's catalog (`AgentProfile.modelCatalog`) with fixed effort levels and the advisor setting,
     /// instead of the engine's model discovery and the free-form efforts of the selected model.
     static let catalogModels = Self(rawValue: 1 << 3)

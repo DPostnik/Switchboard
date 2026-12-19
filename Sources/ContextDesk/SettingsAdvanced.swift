@@ -6,7 +6,7 @@ import ContextTranscript
 /// Settings → Advanced: rarely used groups behind a compact left list; each panel scrolls on its own.
 struct AdvancedSettings: View {
     enum Panel: String, CaseIterable, Identifiable, Hashable, Sendable {
-        case folders, backlog, mail, mobile, permissions, plugins, system
+        case folders, backlog, mail, mobile, permissions, system
         var id: String { rawValue }
         var title: String {
             switch self {
@@ -15,7 +15,6 @@ struct AdvancedSettings: View {
             case .mail: L10n.text("Почта (IMAP/SMTP)", "Mail (IMAP/SMTP)")
             case .mobile: L10n.text("Телефон и веб", "Phone & web")
             case .permissions: L10n.text("Журнал разрешений", "Permission log")
-            case .plugins: L10n.text("Плагины", "Plugins")
             case .system: L10n.text("Система и данные", "System & data")
             }
         }
@@ -26,7 +25,6 @@ struct AdvancedSettings: View {
             case .mail: "envelope"
             case .mobile: "iphone"
             case .permissions: "lock.shield"
-            case .plugins: "puzzlepiece.extension"
             case .system: "internaldrive"
             }
         }
@@ -82,11 +80,6 @@ struct AdvancedSettings: View {
             }
         case .permissions:
             PermissionsLedgerView(model: model, scrollTo: scrollTarget, scrollTrigger: scrollTrigger, highlightedAnchor: highlightedAnchor)
-        case .plugins:
-            DeskSettingsPage(scrollTo: scrollTarget, scrollTrigger: scrollTrigger) {
-                PluginSettings(model: model)
-                    .settingsAnchor("advanced.plugins", highlighted: highlightedAnchor)
-            }
         case .system:
             DeskSettingsPage(scrollTo: scrollTarget, scrollTrigger: scrollTrigger) {
                 DataSettings()
@@ -127,65 +120,6 @@ private struct AdvancedPanelRow: View {
     }
 }
 
-/// Settings → Advanced → Plugins.
-struct PluginSettings: View {
-    @ObservedObject var model: DeskModel
-    var body: some View {
-        DeskSettingsCard(L10n.text("Плагины", "Plugins")) {
-            Text(L10n.text("Необязательные обработчики запросов для Codex. Если они не нужны, оставь «Без плагина».", "Optional request processors for Codex. Leave No plugin selected if you don’t need them."))
-                .font(.ui(.callout)).foregroundStyle(.secondary)
-            DeskLabeledSelect(
-                title: L10n.text("Для новых чатов", "For new chats"),
-                selection: Binding(get: { model.defaultRoute }, set: { model.selectDefaultRoute($0) }),
-                options: model.availableRoutes.map { route in
-                    DeskSelectOption(value: route, title: model.routeTitle(route), disabled: model.routeCompatibilityIssue(route) != nil)
-                }
-            )
-            Text(model.routeMessage(model.defaultRoute)).font(.ui(.callout)).foregroundStyle(.secondary)
-            Button(model.connecting ? L10n.text("Подключение…", "Connecting…") : L10n.text("Применить выбор", "Apply selection")) {
-                Task { if let host = model.optimizerHost { await model.connect(host) } }
-            }
-            .buttonStyle(DeskButtonStyle(compact: true))
-            .disabled(model.anyBusy || model.connecting)
-            Text(L10n.text("Переподключает Codex, чтобы запустить выбранные плагины. Дождись завершения текущих задач. Существующие чаты сохраняют свой выбор плагина.", "Reconnects Codex to start the selected plugins. Wait for current tasks to finish. Existing chats keep their plugin selection."))
-                .font(.ui(.caption)).foregroundStyle(.secondary)
-            if model.plugins.isEmpty {
-                Text(L10n.text("Плагины пока не установлены. Codex может работать без них.", "No plugins installed yet. Codex can work without them."))
-                    .font(.ui(.callout)).foregroundStyle(.secondary)
-            }
-            ForEach(model.plugins) { plugin in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("\(plugin.manifest.localizedTitle()) · \(plugin.manifest.version)").font(.ui(.headline))
-                    if let description = plugin.manifest.descriptionTranslations {
-                        Text(description.text()).font(.ui(.callout)).foregroundStyle(.secondary)
-                    }
-                    Text(model.routeMessage(plugin.route)).font(.ui(.caption)).foregroundStyle(.secondary)
-                    ForEach(model.agentIDs, id: \.self) { id in
-                        Text((model.profile(id)?.productName ?? model.agentName(id)) + ": " + OptimizerCompatibility.summary(agent: id.agent, requirements: plugin.manifest.requirements))
-                            .font(.ui(.caption)).foregroundStyle(model.traits(id).contains(.optimizerPlugins) ? .primary : .secondary)
-                    }
-                    PluginMetricsList(metrics: model.pluginMetrics, pluginID: plugin.id)
-                }
-            }
-            ForEach(model.pluginIssues, id: \.self) { Text($0).font(.ui(.caption)).foregroundStyle(DeskPalette.attention) }
-            HStack(spacing: .ui(8)) {
-                Button(L10n.text("Обновить список", "Refresh list")) { model.refreshPlugins() }
-                    .buttonStyle(DeskButtonStyle(compact: true))
-                    .disabled(model.anyBusy || model.connecting)
-                Button(L10n.text("Открыть папку плагинов", "Open plugins folder")) {
-                    do {
-                        try FileManager.default.createDirectory(at: model.pluginDirectory, withIntermediateDirectories: true)
-                        NSWorkspace.shared.open(model.pluginDirectory)
-                    } catch { model.error = error.localizedDescription }
-                }
-                .buttonStyle(DeskButtonStyle(compact: true))
-            }
-            Text(L10n.text("Установи плагин с помощью его установщика, затем нажми «Обновить список».", "Use the plugin's installer, then click Refresh list."))
-                .font(.ui(.caption)).foregroundStyle(.secondary)
-        }
-    }
-}
-
 /// Settings → Advanced → Data. The archive opens from the sidebar.
 struct DataSettings: View {
     var body: some View {
@@ -194,17 +128,6 @@ struct DataSettings: View {
                 .font(.ui(.callout)).foregroundStyle(.secondary)
             Button(L10n.text("Открыть папку данных", "Open data folder")) { NSWorkspace.shared.open(Locations.root) }
                 .buttonStyle(DeskButtonStyle(compact: true))
-        }
-    }
-}
-
-/// A plugin's counters; it observes them alone, so their ticks do not redraw the rest of Settings or the window.
-private struct PluginMetricsList: View {
-    @ObservedObject var metrics: PluginMetricsState
-    let pluginID: String
-    var body: some View {
-        ForEach(metrics.metrics[pluginID] ?? []) { metric in
-            LabeledContent(metric.localizedTitle(), value: String(metric.value))
         }
     }
 }

@@ -80,21 +80,6 @@ private func historyFixture() -> AgentTranscriptSnapshot {
     }
 }
 
-@Test func optimizerCompatibilityRequiresExactProtocolAndNeverInfersClaudeSupport() throws {
-    for language in AppLanguage.allCases {
-        #expect(OptimizerCompatibility.issue(agent: .codex, requirements: .processV1, language: language) == nil)
-        #expect(OptimizerCompatibility.issue(agent: .claudeCode, requirements: .processV1, language: language) != nil)
-        for requirements in [OptimizerRequirements(protocolName: "anthropic-messages", authentication: "app-codex-openai", streaming: true, toolCalls: true),
-            .init(protocolName: "openai-responses", authentication: "external-key", streaming: true, toolCalls: true),
-            .init(protocolName: "openai-responses", authentication: "app-codex-openai", streaming: false, toolCalls: true),
-            .init(protocolName: "openai-responses", authentication: "app-codex-openai", streaming: true, toolCalls: false)] {
-            #expect(OptimizerCompatibility.issue(agent: .codex, requirements: requirements, language: language) != nil)
-        }
-    }
-    let legacy = try JSONDecoder().decode(PluginManifest.self, from: Data(#"{"schemaVersion":1,"id":"fixture","title":"Fixture","version":"1","executable":"run","arguments":[]}"#.utf8))
-    #expect(legacy.requirements == .processV1)
-}
-
 private actor RoutineExecutorFixture: AgentScheduledExecutor {
     var executions = 0
     func descriptor() -> AgentResult<AgentDescriptor> {
@@ -201,26 +186,4 @@ private actor RoutineExecutorFixture: AgentScheduledExecutor {
     await model.openChat(source)
     #expect(model.draft == "Keep source draft")
     await model.connection.stop()
-}
-
-@Test @MainActor func unsupportedOptimizerRemainsVisibleAndCannotLaunchItsProcess() async throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    let folder = root.appendingPathComponent("incompatible")
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: root) }
-    try Data(#"{"schemaVersion":1,"id":"incompatible","title":"Fixture","version":"1","executable":"run","arguments":[],"optimizerRequirements":{"protocolName":"anthropic-messages","authentication":"external-cli","streaming":true,"toolCalls":true}}"#.utf8).write(to: folder.appendingPathComponent("plugin.json"))
-    let executable = folder.appendingPathComponent("run")
-    try Data("#!/bin/sh\ntouch marker\n".utf8).write(to: executable)
-    try installFixtureExecutable(at: executable)
-    let plugin = try ProviderPlugin(directory: folder)
-    let runtime = ProviderPluginRuntime(plugin: plugin, environment: [:])
-    await #expect(throws: ClientFailure.self) { try await runtime.start() }
-    #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("marker").path))
-    let model = DeskModel(pluginDirectory: root)
-    model.state.defaultRoute = plugin.route
-    #expect(model.availableRoutes.contains(plugin.route) && model.defaultRoute == plugin.route)
-    #expect(model.routeCompatibilityIssue(plugin.route) != nil && !model.routeIsAvailable(plugin.route))
-    for language in AppLanguage.allCases {
-        #expect(model.routeMessage(plugin.route, language: language) == OptimizerCompatibility.issue(agent: .codex, requirements: plugin.manifest.requirements, language: language))
-    }
 }
