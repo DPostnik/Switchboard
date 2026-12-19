@@ -5,8 +5,7 @@ let package = Package(
     name: "ContextDesk",
     platforms: [.macOS(.v14)],
     products: [
-        .executable(name: "ContextDesk", targets: ["ContextDeskMain"]),
-        .executable(name: "context-probe", targets: ["ContextProbe"])
+        .executable(name: "ContextDesk", targets: ["ContextDeskMain"])
     ],
     dependencies: [.package(url: "https://github.com/dduan/TOMLDecoder.git", exact: "0.4.5")],
     targets: [
@@ -22,7 +21,6 @@ let package = Package(
         .target(name: "ContextTranscript", dependencies: ["ContextCore"]),
         .target(name: "ContextDesk", dependencies: ["ContextCore", "ContextTranscript", "CodexAdapter", "ClaudeAdapter", "ACPAdapter", "FringeProtocol"]),
         .executableTarget(name: "ContextDeskMain", dependencies: ["ContextDesk"]),
-        .executableTarget(name: "ContextProbe", dependencies: ["ContextCore", "CodexAdapter"]),
         .target(name: "TestSupport", dependencies: ["AgentContract", "ContextCore", "CodexAdapter"], path: "Tests/TestSupport"),
         .testTarget(name: "ContextCoreTests", dependencies: ["AgentContract", "ContextCore", "CodexAdapter", "ClaudeAdapter", "ACPAdapter", "ContextTranscript", "FringeProtocol", "TestSupport"]),
         .testTarget(name: "ContextDeskTests", dependencies: ["AgentContract", "ContextCore", "CodexAdapter", "ClaudeAdapter", "ACPAdapter", "ContextTranscript", "ContextDesk", "FringeProtocol", "TestSupport"])
