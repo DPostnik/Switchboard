@@ -1991,7 +1991,6 @@ struct SettingsView: View {
     @State private var highlightedAnchor: String?
     @State private var highlightTask: Task<Void, Never>?
     @State private var dictationExpandTrigger = 0
-    @State private var catalogExpandTrigger = 0
     @State private var browserAdvancedExpanded = false
 
     private var trimmedSearch: String {
@@ -2071,7 +2070,6 @@ struct SettingsView: View {
         selectedTab = target.tab
         if let panel = target.advancedPanel { advancedPanel = panel }
         if target.expandSection == "dictation.details" { dictationExpandTrigger += 1 }
-        if target.expandSection == "accounts.catalog" { catalogExpandTrigger += 1 }
         if target.expandSection == "browser.advanced" { browserAdvancedExpanded = true }
         scrollTarget = target.anchor
         scrollTrigger += 1
@@ -2249,16 +2247,10 @@ struct SettingsView: View {
                 }
                 .settingsAnchor("accounts.advisor", highlighted: highlightedAnchor)
             }
-            AgentCatalogSection(
-                catalog: model.agentCatalog,
-                linkedIDs: Set(model.agentIDs.compactMap { model.profile($0)?.installation?.catalog?.id }),
-                expandTrigger: catalogExpandTrigger
-            )
-            .settingsAnchor("accounts.catalog", highlighted: highlightedAnchor)
         }
-        // A CLI installed or removed since launch shows up here; catalog updates are checked at most once a day.
+        // A CLI installed or removed since launch shows up here; local records only (no network).
         .onAppear { model.refreshInstallations() }
-        .task { await model.agentCatalog.checkForUpdatesIfDue() }
+        .task { await model.agentCatalog.load() }
     }
 
     private var browserSettings: some View {

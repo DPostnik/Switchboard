@@ -1246,7 +1246,9 @@ Antigravity (`AntigravityProfile`, updated 2026-12-08, user decision: external b
   (`roleRequirements = [.fileWrites, .shell, .network]`, `enforcedRules = [.commandInspection]`). Editor and Reader stay
   refused with `unsupportedPermissions` while fallback paths remain outside the boundary.
 - Executable: only the app's install of the pinned build (`AntigravityProfile.pinnedArchive`, SHA-256 checked by
-  `AgentCatalogInstaller`); never an `agy` from PATH or Homebrew. Inherited `AGY_*`, `GEMINI_*`, `GOOGLE_*` and cloud
+  `BinaryArchiveInstaller`; the remote ACP registry and `npx` installer were removed in Wave 2B-2, 2026-12-19, so
+  opening Settings makes zero registry network requests and ignores any legacy `<agents>/catalog.json` cache); never an
+  `agy` from PATH or Homebrew. Inherited `AGY_*`, `GEMINI_*`, `GOOGLE_*` and cloud
   credentials are removed from its environment; self-update is off.
 - App-owned tools (channel 3, added 2026-12-08): ACP sessions (`session/new`, `session/resume`, `session/load`)
   attach `switchboard_browser` (isolated agent browser, using `BrowserProfileStore` and `BrowserLaunchPolicy`),

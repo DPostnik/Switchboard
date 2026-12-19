@@ -470,10 +470,8 @@ enum AgentIntegrationFactory {
             },
             catalog: AntigravityProfile.pinnedArchive.map { archive in
                 AgentCatalogLink(
-                    id: AntigravityProfile.catalogID, verifiedVersions: AntigravityProfile.verifiedVersions,
-                    fallback: AgentCatalogEntry(id: AntigravityProfile.catalogID, name: "Antigravity", version: AntigravityProfile.verifiedVersions[0],
-                                                description: "Google's agentic coding CLI", website: "https://antigravity.google",
-                                                distribution: .init(binary: [AgentCatalog.currentPlatform: archive])),
+                    id: AntigravityProfile.catalogID, name: "Antigravity",
+                    version: AntigravityProfile.verifiedVersions[0], binary: archive,
                     checkEnvironment: AntigravityProfile.installCheckEnvironment)
             }),
         systemImage: "sparkle",

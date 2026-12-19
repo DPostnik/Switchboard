@@ -44,14 +44,14 @@ struct AgentInstallation: Sendable {
     var catalog: AgentCatalogLink? = nil
 }
 
-/// How an agent installs from the ACP agent catalog (`AgentCatalogInstaller`), filled by the composition root.
+/// How an agent installs its pinned verified binary archive (`BinaryArchiveInstaller`), filled by the composition root.
 struct AgentCatalogLink: Sendable {
-    /// Registry id ("gemini").
+    /// Local install folder id (`antigravity-cli`).
     let id: String
-    /// Builds the adapter was verified on: the catalog version is installed only when `AgentVersionPolicy` accepts it.
-    let verifiedVersions: [String]
-    /// Used when the catalog cannot be fetched and has no cached copy (a pinned npm package of a verified version).
-    let fallback: AgentCatalogEntry
+    let name: String
+    /// Pinned verified version installed from `binary`.
+    let version: String
+    let binary: AgentCatalogBinary
     /// Extra variables for the installer's `--version` check (`$CHECK_HOME` is the throwaway home).
     let checkEnvironment: [String: String]
 }

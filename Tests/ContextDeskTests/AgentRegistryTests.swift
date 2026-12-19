@@ -465,11 +465,9 @@ private final class Flag: @unchecked Sendable { var value = false }
     #expect(installation.missing() == L10n.text("Antigravity не установлен", "Antigravity not installed"))
     #if arch(arm64)
     let link = try #require(installation.catalog)
-    // Not a registry id, so the registry's own `antigravity-acp` (another product) is never installed in its place.
-    #expect(link.id == "antigravity-cli" && link.fallback.id == link.id)
-    guard case .binary(let binary) = link.fallback.installable else { Issue.record("no binary for this Mac"); return }
-    #expect(binary.sha256 != nil && binary.archive.host == "storage.googleapis.com")
-    #expect(AgentCatalogVersionChoice.choose(for: link.fallback, verified: link.verifiedVersions) == .init(version: "1.5.26", reason: .verified))
+    // Pinned official release archive only; no remote registry lookup.
+    #expect(link.id == "antigravity-cli" && link.version == "1.5.26")
+    #expect(link.binary.sha256 != nil && link.binary.archive.host == "storage.googleapis.com")
     #endif
 }
 

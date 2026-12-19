@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Collapsed the remote ACP agent catalog (`AgentCatalog`, `AgentCatalogStore`, `AgentCatalogVersionChoice`, `npx` install path, and the "Additional agents" registry card in Settings → Accounts) down to a pinned binary-archive installer (`BinaryArchiveInstaller` + `AgentCatalogProcess`) backed by `AntigravityProfile.pinnedArchive` with SHA-256 verification and zero registry network requests.
+
 - Retired the deprecated Gemini CLI ACP integration (`GeminiProfile`, `AgentIntegrationFactory.geminiProfile`, legacy `session/set_model` / `ACPProtocolSurface.legacyRequests`, `compat-check.py` Gemini entry, and `scripts/audit-gemini-tools.py`) after verifying live that Antigravity `1.5.26` exclusively uses `session/set_config_option`; historical Gemini chats remain readable read-only with safe `defaultConnection` fallback and `JobEngine.gemini` decode compatibility.
 
 - Removed the deprecated Headroom optimizer plugin subsystem (`plugins/headroom/`, `scripts/install-headroom.sh`, `ProviderPlugin`, `OptimizerCompatibility`, `CodexIntegration.providerClients`, and Settings → Advanced → Plugins / route pickers) while preserving backward-compatible `RequestRoute` decoding so historical chats and scheduled jobs with legacy optimizer routes open cleanly as `.direct`.

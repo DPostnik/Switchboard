@@ -34,6 +34,13 @@ public enum AntigravityProfile {
 
     /// The verified build for this Mac, from Google's release manifest (the one `antigravity.google/cli/install.sh`
     /// reads); nil on an architecture nobody verified. The archive holds the single executable `antigravity`.
+    ///
+    /// To update for a new Antigravity CLI release:
+    /// 1. Fetch `https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/darwin_arm64.json`
+    ///    (also checked nightly by `scripts/compat-check.py`).
+    /// 2. Download the new `cli_mac_arm64.tar.gz`, compute `shasum -a 256`, and verify `antigravity acp` live
+    ///    (`initialize`, `session/new`, `session/set_config_option`, `session/resume`, and zero protocol drift).
+    /// 3. Update `verifiedVersions` and `pinnedArchive` (`archive` URL + `sha256`) below, then run `scripts/test.sh`.
     public static var pinnedArchive: AgentCatalogBinary? {
         #if arch(arm64)
         return AgentCatalogBinary(
@@ -132,7 +139,7 @@ public enum AntigravityProfile {
 
     /// The app's own install only: a failed or missing install never falls back to another `agy` on this Mac.
     static func candidates(home: URL) -> [String] {
-        [AgentCatalogInstaller.installedCommand(id: catalogID, directory: catalogDirectory(home: home))?.path].compactMap { $0 }
+        [BinaryArchiveInstaller.installedCommand(id: catalogID, directory: catalogDirectory(home: home))?.path].compactMap { $0 }
     }
 
     /// Session brain directory under the isolated Switchboard home for a valid UUID session ID.

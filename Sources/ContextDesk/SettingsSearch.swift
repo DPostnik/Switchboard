@@ -327,15 +327,6 @@ enum AppSettingsCatalog {
                 keywords: ["советник", "advisor", "claude", "opus", "sonnet", "fable", "модель"]
             ),
             .init(
-                id: "accounts.catalog",
-                target: .init(tab: .accounts, anchor: "accounts.catalog", expandSection: "accounts.catalog"),
-                title: L10n.text("Дополнительные агенты (каталог)", "Additional agents (catalog)"),
-                subtitle: L10n.text("Список доступных и установленных агентов", "List of available and installed agents"),
-                location: accounts,
-                icon: "shippingbox",
-                keywords: ["каталог", "catalog", "acp", "агенты", "agents", "установка", "install", "дополнительные"]
-            ),
-            .init(
                 id: "browser.mychrome",
                 target: .init(tab: .browser, anchor: "browser.mychrome"),
                 title: L10n.text("Мой Chrome", "My Chrome"),
