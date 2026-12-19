@@ -22,7 +22,7 @@ import Testing
     let rules = try #require(ProjectInstructions.prompt(projectPath: root.path, language: .russian))
     #expect(rules.hasPrefix("Инструкции проекта из AGENTS.md") && rules.contains("Push after verification."))
 
-    let args = try ClaudeIntegration.arguments(id: UUID().uuidString, resumed: false, access: .standard, model: "", effort: nil, projectInstructions: rules)
+    let args = try ClaudeIntegration.arguments(id: UUID().uuidString, resumed: false, permissions: AgentRoleCatalog.preset(AgentRoleID.editor).profile, model: "", effort: nil, projectInstructions: rules)
     #expect(args[args.firstIndex(of: "--setting-sources")! + 1] == "")
     #expect(args.filter { $0 == "--append-system-prompt" }.count == 1)
     let prompt = args[args.firstIndex(of: "--append-system-prompt")! + 1]
@@ -38,7 +38,7 @@ import Testing
     let global = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".md")
     try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: home); try? FileManager.default.removeItem(at: global) }
-    let bare = try ClaudeIntegration.arguments(id: UUID().uuidString, resumed: false, access: .standard, model: "", effort: nil, profile: home)
+    let bare = try ClaudeIntegration.arguments(id: UUID().uuidString, resumed: false, permissions: AgentRoleCatalog.preset(AgentRoleID.editor).profile, model: "", effort: nil, home: home)
     // Only the inbound-message policy: messages from other Claude sessions are refused.
     let bareSettings = try JSONDecoder().decode(JSONValue.self, from: Data(bare[try #require(bare.firstIndex(of: "--settings")) + 1].utf8))
     #expect(bareSettings == .object(["crossSessionInbound": .string("refuse")]))
@@ -47,8 +47,8 @@ import Testing
     try "No Co-Authored-By in commit messages.".write(to: global, atomically: true, encoding: .utf8)
     try FileManager.default.createSymbolicLink(at: home.appendingPathComponent("CLAUDE.md"), withDestinationURL: global)
     try #"{"attribution":{"commit":"","pr":"","extra":"x"},"hooks":{"Stop":[]}}"#.write(to: home.appendingPathComponent("settings.json"), atomically: true, encoding: .utf8)
-    let args = try ClaudeIntegration.arguments(id: UUID().uuidString, resumed: false, access: .fullAccess, model: "", effort: nil,
-                                               projectInstructions: "Project rules.", profile: home)
+    let args = try ClaudeIntegration.arguments(id: UUID().uuidString, resumed: false, permissions: AgentRoleCatalog.preset(AgentRoleID.fullOperator).profile, model: "", effort: nil,
+                                               projectInstructions: "Project rules.", home: home)
     let settings = try JSONDecoder().decode(JSONValue.self, from: Data(args[try #require(args.firstIndex(of: "--settings")) + 1].utf8))
     #expect(settings["attribution"] == .object(["commit": .string(""), "pr": .string("")]))
     #expect(settings["hooks"] == .null && settings["permissions"]["ask"].array.isEmpty == false)

@@ -1168,7 +1168,7 @@ func claudeBashUnderTheSandboxFollowsTheCLIFlag(_ command: String, _ flag: Bool,
     #expect(submitted.count == 3 && Set(submitted.map { $0["pid"] }).count == 1)
     #expect(try String(contentsOf: home.appendingPathComponent("launches"), encoding: .utf8).split(separator: "\n").count == 1)
     let applied = try lines("controls").filter { $0["request"]["subtype"].string == "apply_flag_settings" }
-    #expect(applied.count == 1 && applied.first?["request"]["settings"] == ClaudeIntegration.approvalSettings(access: .fullAccess, scheduled: false))
+    #expect(applied.count == 1 && applied.first?["request"]["settings"] == ClaudeLaunchPolicy(AgentRoleCatalog.preset(AgentRoleID.fullOperator).profile, scheduled: false, userChromeEnabled: false).settings)
     #expect(await events.subagents().last?.first?.status == .running)
     #expect(await events.diagnostics().isEmpty)
     await adapter.disconnect()

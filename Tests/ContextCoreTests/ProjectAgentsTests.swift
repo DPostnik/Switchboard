@@ -61,8 +61,8 @@ import Testing
 
     // Only full access has the Agent tool, so only full access gets the definitions.
     let json = try #require(ProjectAgents.argument(projectPath: root.path))
-    let full = try ClaudeIntegration.arguments(id: UUID().uuidString, resumed: false, access: .fullAccess, model: "", effort: nil, projectAgents: json)
+    let full = try ClaudeIntegration.arguments(id: UUID().uuidString, resumed: false, permissions: AgentRoleCatalog.preset(AgentRoleID.fullOperator).profile, model: "", effort: nil, projectAgents: json)
     #expect(full[full.firstIndex(of: "--agents")! + 1] == json && full[full.firstIndex(of: "--setting-sources")! + 1] == "")
-    let standard = try ClaudeIntegration.arguments(id: UUID().uuidString, resumed: false, access: .standard, model: "", effort: nil, projectAgents: json)
+    let standard = try ClaudeIntegration.arguments(id: UUID().uuidString, resumed: false, permissions: AgentRoleCatalog.preset(AgentRoleID.editor).profile, model: "", effort: nil, projectAgents: json)
     #expect(!standard.contains("--agents"))
 }

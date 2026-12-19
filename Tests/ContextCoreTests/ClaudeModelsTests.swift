@@ -108,24 +108,25 @@ import Testing
 
 @Test func claudeArgumentsForwardOnlyDocumentedEffortLevels() throws {
     #expect(ClaudeIntegration.version == ClaudeRuntime.pinnedVersion)
+    let fullOperator = AgentRoleCatalog.preset(AgentRoleID.fullOperator).profile
     let auto = try ClaudeIntegration.arguments(id: UUID().uuidString, resumed: false,
-                                               access: .fullAccess, model: "claude-opus-5", effort: nil)
+                                               permissions: fullOperator, model: "claude-opus-5", effort: nil)
     #expect(!auto.contains("--effort"))
     let low = try ClaudeIntegration.arguments(id: UUID().uuidString, resumed: false,
-                                              access: .fullAccess, model: "claude-opus-5", effort: "low")
+                                              permissions: fullOperator, model: "claude-opus-5", effort: "low")
     #expect(low.contains("--effort"))
     #expect(low[low.firstIndex(of: "--effort")! + 1] == "low")
     #expect(try !ClaudeIntegration.arguments(id: UUID().uuidString, resumed: false,
-                                             access: .fullAccess, model: "claude-opus-5", effort: "").contains("--effort"))
+                                             permissions: fullOperator, model: "claude-opus-5", effort: "").contains("--effort"))
     #expect(try !ClaudeIntegration.arguments(id: UUID().uuidString, resumed: false,
-                                             access: .fullAccess, model: "claude-opus-5", effort: "ultra").contains("--effort"))
+                                             permissions: fullOperator, model: "claude-opus-5", effort: "ultra").contains("--effort"))
 
     let interactive = try ClaudeIntegration.arguments(id: UUID().uuidString, resumed: false,
-                                                  access: .fullAccess, model: "claude-opus-5", effort: "xhigh")
+                                                  permissions: fullOperator, model: "claude-opus-5", effort: "xhigh")
     #expect(interactive[interactive.firstIndex(of: "--effort")! + 1] == "xhigh")
     #expect(interactive[interactive.firstIndex(of: "--model")! + 1] == "claude-opus-5")
     #expect(try !ClaudeIntegration.arguments(id: UUID().uuidString, resumed: false,
-                                         access: .fullAccess, model: "", effort: nil).contains("--effort"))
+                                         permissions: fullOperator, model: "", effort: nil).contains("--effort"))
 }
 
 @Test func claudeDefaultsAreOpus55AtMediumAndRunnableOnThePin() {
@@ -146,13 +147,16 @@ import Testing
 @Test func claudeNeverEmitsLegacyChromeFlagAndUsesSwitchboardUserChromeServer() throws {
     let id = UUID().uuidString
     let server = ["-I", "/app/UserChromeRuntime/server.py", "mcp", "--chat-id", "c"]
-    let full = try ClaudeIntegration.arguments(id: id, resumed: false, permissions: AgentRoleCatalog.preset(AgentRoleID.fullOperator).profile,
+    let fullOperator = AgentRoleCatalog.preset(AgentRoleID.fullOperator).profile
+    let editor = AgentRoleCatalog.preset(AgentRoleID.editor).profile
+    let full = try ClaudeIntegration.arguments(id: id, resumed: false, permissions: fullOperator,
                                                model: "", effort: nil, userChrome: true, userChromeServer: server)
     #expect(!full.contains("--chrome"))
-    #expect(full[full.firstIndex(of: "--append-system-prompt")! + 1].contains("mcp__switchboard_user_chrome__"))
+    #expect(full[full.firstIndex(of: "--append-system-prompt")! + 1].contains("switchboard_user_chrome"))
+    #expect(full[full.firstIndex(of: "--mcp-config")! + 1].contains("switchboard_user_chrome"))
     #expect(!full[full.firstIndex(of: "--append-system-prompt")! + 1].contains("mcp__claude-in-chrome__"))
-    #expect(!(try ClaudeIntegration.arguments(id: id, resumed: false, access: .fullAccess, model: "", effort: nil, userChrome: true)).contains("--chrome"))
-    #expect(!(try ClaudeIntegration.arguments(id: id, resumed: false, access: .standard, model: "", effort: nil, userChrome: true)).contains("--chrome"))
-    #expect(!(try ClaudeIntegration.arguments(id: id, resumed: false, access: .fullAccess, model: "", effort: nil,
+    #expect(!(try ClaudeIntegration.arguments(id: id, resumed: false, permissions: fullOperator, model: "", effort: nil, userChrome: true)).contains("--chrome"))
+    #expect(!(try ClaudeIntegration.arguments(id: id, resumed: false, permissions: editor, model: "", effort: nil, userChrome: true)).contains("--chrome"))
+    #expect(!(try ClaudeIntegration.arguments(id: id, resumed: false, permissions: fullOperator, model: "", effort: nil,
                                               scheduled: true, userChrome: true)).contains("--chrome"))
 }

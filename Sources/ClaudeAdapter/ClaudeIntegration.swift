@@ -582,18 +582,6 @@ public actor ClaudeIntegration: AgentIntegration {
         return ["--mcp-config", String(decoding: try encoder.encode(JSONValue.object(["mcpServers": .object(servers)])), as: UTF8.self)]
             + (allowed.isEmpty ? [] : ["--allowedTools", allowed.joined(separator: ",")])
     }
-    /// Flag settings of attended full-access chats; nil when the launch carries none.
-    static func approvalSettings(access: AccessMode, scheduled: Bool) -> JSONValue? {
-        ClaudeLaunchPolicy(AgentRoleCatalog.preset(access.legacyRoleID).profile, scheduled: scheduled, userChromeEnabled: false).settings
-    }
-    /// Legacy entry: the old access modes stand for the editor and operator roles.
-    static func arguments(id: String, resumed: Bool, access: AccessMode, model: String, effort: String?, scheduled: Bool = false,
-                          projectInstructions: String? = nil, projectAgents: String? = nil, browserServer: [String]? = nil,
-                          profile: URL? = nil, userChrome: Bool = false) throws -> [String] {
-        try arguments(id: id, resumed: resumed, permissions: AgentRoleCatalog.preset(access.legacyRoleID).profile, model: model, effort: effort,
-                      scheduled: scheduled, projectInstructions: projectInstructions, projectAgents: projectAgents, browserServer: browserServer,
-                      home: profile, userChrome: userChrome)
-    }
     /// Flags for one launch. A scheduled turn runs unattended, so connector actions are never held for approval.
     static func arguments(id: String, resumed: Bool, permissions requested: AgentPermissionProfile, model: String, effort: String?, advisor: String? = nil, chatDirectory: [String]? = nil, scheduled: Bool = false,
                           projectInstructions: String? = nil, projectAgents: String? = nil, browserServer: [String]? = nil,

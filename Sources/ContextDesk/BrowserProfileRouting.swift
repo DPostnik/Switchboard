@@ -52,8 +52,9 @@ extension DeskModel {
         defer { configuringBrowserChats.remove(chatID) }
         let store = BrowserProfileStore()
         let folder = chat.workingDirectory(in: project)
+        let permissions = chat.resolvedRole(in: project, catalog: roleCatalog).profile(for: project, addOns: chat.resolvedAddOns(in: project), sharedRoots: sharedRoots)
         if try store.current(session: session) == nil {
-            try await client.resume(session, projectPath: folder, access: chat.resolvedAccessMode(in: project), route: chat.route ?? .direct)
+            try await client.resume(session, projectPath: folder, permissions: permissions, route: chat.route ?? .direct)
         }
         try await Task.detached {
             switch action {
@@ -68,7 +69,7 @@ extension DeskModel {
         }.value
         switch action {
         case .select, .returnControl:
-            try await client.resume(session, projectPath: folder, access: chat.resolvedAccessMode(in: project), route: chat.route ?? .direct)
+            try await client.resume(session, projectPath: folder, permissions: permissions, route: chat.route ?? .direct)
         default: break
         }
     }

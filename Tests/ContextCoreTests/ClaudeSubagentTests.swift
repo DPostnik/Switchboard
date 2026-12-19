@@ -68,12 +68,12 @@ private func frame(_ json: String) throws -> JSONValue { try JSONDecoder().decod
 }
 
 @Test func claudeFullAccessChatsAreToldToUseResultsAsSubagentsFinish() throws {
-    func prompt(_ access: AccessMode) throws -> String {
-        let args = try ClaudeIntegration.arguments(id: UUID().uuidString, resumed: false, access: access, model: "", effort: nil)
+    func prompt(_ roleID: String) throws -> String {
+        let args = try ClaudeIntegration.arguments(id: UUID().uuidString, resumed: false, permissions: AgentRoleCatalog.preset(roleID).profile, model: "", effort: nil)
         return args[args.firstIndex(of: "--append-system-prompt")! + 1]
     }
-    #expect(try prompt(.fullAccess).contains(ClaudeIntegration.delegationInstructions()))
-    #expect(try !prompt(.standard).contains("run_in_background"))
+    #expect(try prompt(AgentRoleID.fullOperator).contains(ClaudeIntegration.delegationInstructions()))
+    #expect(try !prompt(AgentRoleID.editor).contains("run_in_background"))
     for language in [AppLanguage.russian, .english] {
         #expect(ClaudeIntegration.delegationInstructions(language: language).contains("run_in_background: true"))
     }

@@ -70,7 +70,7 @@ private func text(_ reply: [String: Any]?) -> [String: Any] {
 }
 
 @Test func chatDirectoryIsAttachedOnlyWhenGiven() throws {
-    let base = try ClaudeIntegration.arguments(id: UUID().uuidString, resumed: false, access: .standard, model: "", effort: nil)
+    let base = try ClaudeIntegration.arguments(id: UUID().uuidString, resumed: false, permissions: AgentRoleCatalog.preset(AgentRoleID.editor).profile, model: "", effort: nil)
     #expect(!base.joined(separator: " ").contains(ChatDirectory.serverName))
     let args = try ClaudeIntegration.arguments(id: UUID().uuidString, resumed: false, permissions: AgentRoleCatalog.preset(AgentRoleID.editor).profile,
                                                model: "", effort: nil, chatDirectory: ["/x/server.py", "--snapshot", "/x/s.json", "--chat", "c1"])

@@ -105,20 +105,6 @@ public actor AgentClient {
             userChromeGrant: userChromeGrant, mailGrant: mailGrant, useSubagents: useSubagents)
         return try await integration.submit(request).value().turnID
     }
-    // Legacy entry points: the old access modes stand for the editor and operator roles.
-    public func createSession(projectPath: String, access: AccessMode, model: String, route: RequestRoute,
-                              context: AgentContext? = nil, browserProfile: AgentBrowserProfile? = nil) async throws -> AgentSessionReference {
-        try await createSession(projectPath: projectPath, permissions: AgentRoleCatalog.preset(access.legacyRoleID).profile, model: model, route: route, context: context, browserProfile: browserProfile)
-    }
-    public func resume(_ session: AgentSessionReference, projectPath: String, access: AccessMode, route: RequestRoute) async throws {
-        try await resume(session, projectPath: projectPath, permissions: AgentRoleCatalog.preset(access.legacyRoleID).profile, route: route)
-    }
-    public func send(_ text: String, to session: AgentSessionReference, projectPath: String, access: AccessMode,
-                     model: String, effort: String, kind: AgentExecutionRequest.Kind = .interactive,
-                     conversation: ConversationID = ConversationID()) async throws -> String? {
-        try await send(text, to: session, projectPath: projectPath, permissions: AgentRoleCatalog.preset(access.legacyRoleID).profile,
-                       model: model, effort: effort, kind: kind, conversation: conversation)
-    }
     public func interrupt(_ session: AgentSessionReference, turn: String) async throws {
         let context = try await descriptor().context
         _ = try await integration.cancel(.init(context: context, requestID: UUID(), session: session, turnID: turn)).value()

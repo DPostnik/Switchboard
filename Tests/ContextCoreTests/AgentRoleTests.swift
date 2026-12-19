@@ -152,7 +152,6 @@ private func settings(_ args: [String]) throws -> JSONValue {
     #expect(value(after: "--permission-mode", in: editor) == "acceptEdits") // project writes no longer ask
     #expect(try settings(editor) == .object(["crossSessionInbound": .string("refuse")]))
     #expect(!editor.contains("--agents") && !editor.contains("--chrome") && !editor.contains("--add-dir"))
-    #expect(editor == (try ClaudeIntegration.arguments(id: value(after: "--session-id", in: editor)!, resumed: false, access: .standard, model: "", effort: nil, projectAgents: #"{"w":{"description":"d","prompt":"p"}}"#, userChrome: true)))
     let operatorArgs = try claudeArguments(preset(AgentRoleID.fullOperator), agents: #"{"w":{"description":"d","prompt":"p"}}"#)
     #expect(!operatorArgs.contains("--strict-mcp-config") && !operatorArgs.contains("--safe-mode") && !operatorArgs.contains("--restricted") && !operatorArgs.contains("--tools"))
     #expect(value(after: "--permission-mode", in: operatorArgs) == "bypassPermissions" && !operatorArgs.contains("--chrome"))
@@ -163,7 +162,7 @@ private func settings(_ args: [String]) throws -> JSONValue {
     #expect(try settings(scheduled)["crossSessionInbound"] == .string("refuse"))
     // Audit mode runs exactly like the operator; only the hook is registered to record.
     let audit = try claudeArguments(preset(AgentRoleID.routineOperator), scheduled: true)
-    #expect(audit == (try ClaudeIntegration.arguments(id: value(after: "--session-id", in: audit)!, resumed: false, access: .fullAccess, model: "", effort: nil, scheduled: true, userChrome: true)))
+    #expect(audit == (try ClaudeIntegration.arguments(id: value(after: "--session-id", in: audit)!, resumed: false, permissions: AgentRoleCatalog.preset(AgentRoleID.fullOperator).profile, model: "", effort: nil, scheduled: true, userChrome: true)))
 }
 
 @Test func claudeEncodesReaderDeveloperAndRoutineRoles() throws {

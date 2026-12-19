@@ -121,10 +121,11 @@ private func commandFixture() throws -> (URL, URL) {
     try Data("codex/0.167.0".utf8).write(to: root.appendingPathComponent("user-agent"))
     let wire = CodexConnection(), client = CodexClient(transport: wire)
     try await client.start(executable: executable, home: root)
-    let session = try await client.createSession(projectPath: "/workspace", access: .standard, model: "", route: .direct)
-    _ = try await client.send("literal user input", to: session, projectPath: "/workspace", access: .standard, model: "", effort: "")
-    try await client.resume(session, projectPath: "/workspace", access: .standard, route: .direct)
-    _ = try await client.send("resumed input", to: session, projectPath: "/workspace", access: .standard, model: "", effort: "")
+    let editor = AgentRoleCatalog.preset(AgentRoleID.editor).profile
+    let session = try await client.createSession(projectPath: "/workspace", permissions: editor, model: "", route: .direct)
+    _ = try await client.send("literal user input", to: session, projectPath: "/workspace", permissions: editor, model: "", effort: "")
+    try await client.resume(session, projectPath: "/workspace", permissions: editor, route: .direct)
+    _ = try await client.send("resumed input", to: session, projectPath: "/workspace", permissions: editor, model: "", effort: "")
     let calls = try await wire.request("test/calls").array
     let starts = calls.filter { $0["method"].string == "turn/start" }
     #expect(starts.count == 2)
@@ -147,13 +148,15 @@ private func commandFixture() throws -> (URL, URL) {
     let wire = CodexConnection(), client: CodexClient
     client = CodexClient(transport: wire)
     try await client.start(executable: executable, home: root)
-    let session = try await client.createSession(projectPath: "/workspace", access: .standard,
+    let editor = AgentRoleCatalog.preset(AgentRoleID.editor).profile
+    let fullOperator = AgentRoleCatalog.preset(AgentRoleID.fullOperator).profile
+    let session = try await client.createSession(projectPath: "/workspace", permissions: editor,
                                                  model: "fixture-model", route: .direct)
     #expect(session == AgentSessionReference(connection: .originalCodex, nativeID: "native-session"))
-    try await client.resume(session, projectPath: "/workspace", access: .standard, route: .direct)
-    #expect(try await client.send("literal $() and `data`", to: session, projectPath: "/workspace", access: .standard,
+    try await client.resume(session, projectPath: "/workspace", permissions: editor, route: .direct)
+    #expect(try await client.send("literal $() and `data`", to: session, projectPath: "/workspace", permissions: editor,
                                  model: "fixture-model", effort: "low") == "native-turn")
-    _ = try await client.send("full", to: session, projectPath: "/workspace", access: .fullAccess, model: "", effort: "")
+    _ = try await client.send("full", to: session, projectPath: "/workspace", permissions: fullOperator, model: "", effort: "")
     try await client.interrupt(session, turn: "native-turn")
     try await client.rename(session, title: "Проверка / Check")
     try await client.setArchived(true, session: session)
@@ -190,11 +193,12 @@ private func commandFixture() throws -> (URL, URL) {
     let wire = CodexConnection(), client: CodexClient
     client = CodexClient(transport: wire)
     try await client.start(executable: executable, home: root)
+    let editor = AgentRoleCatalog.preset(AgentRoleID.editor).profile
     for session in [AgentSessionReference(connection: AgentConnectionID(agent: .codex, id: UUID()), nativeID: "same"),
                     AgentSessionReference(connection: AgentConnectionID(agent: .claudeCode, id: UUID()), nativeID: "same"),
                     AgentSessionReference(connection: .originalCodex, nativeID: "")] {
-        await #expect(throws: ClientFailure.self) { try await client.resume(session, projectPath: "/tmp", access: .standard, route: .direct) }
-        await #expect(throws: ClientFailure.self) { try await client.send("x", to: session, projectPath: "/tmp", access: .standard, model: "", effort: "") }
+        await #expect(throws: ClientFailure.self) { try await client.resume(session, projectPath: "/tmp", permissions: editor, route: .direct) }
+        await #expect(throws: ClientFailure.self) { try await client.send("x", to: session, projectPath: "/tmp", permissions: editor, model: "", effort: "") }
         await #expect(throws: ClientFailure.self) { try await client.interrupt(session, turn: "t") }
         await #expect(throws: ClientFailure.self) { try await client.rename(session, title: "x") }
         await #expect(throws: ClientFailure.self) { try await client.setArchived(true, session: session) }
@@ -293,7 +297,8 @@ private func commandFixture() throws -> (URL, URL) {
     let wire = CodexConnection()
     let first = CodexClient(transport: wire)
     try await first.start(executable: executable, home: root, browserResources: resources, browserRoot: browserRoot)
-    let session = try await first.createSession(projectPath: root.path, access: .standard, model: "", route: .direct)
+    let editor = AgentRoleCatalog.preset(AgentRoleID.editor).profile
+    let session = try await first.createSession(projectPath: root.path, permissions: editor, model: "", route: .direct)
     let calls = try await wire.request("test/calls").array
     let config = try #require(calls.first { $0["method"].string == "thread/start" })["params"]["config"]
     let args = config["mcp_servers.switchboard_browser"]["args"].array
@@ -304,7 +309,7 @@ private func commandFixture() throws -> (URL, URL) {
     let resumedWire = CodexConnection(), resumed: CodexClient
     resumed = CodexClient(transport: resumedWire)
     try await resumed.start(executable: executable, home: root, browserResources: resources, browserRoot: browserRoot)
-    try await resumed.resume(session, projectPath: root.path, access: .standard, route: .direct)
+    try await resumed.resume(session, projectPath: root.path, permissions: editor, route: .direct)
     let resumeCalls = try await resumedWire.request("test/calls").array
     #expect(resumeCalls.first { $0["method"].string == "thread/resume" }?["params"]["config"] == config)
     // A long chat's full history in the reply can exceed the transport's line limit.
@@ -314,7 +319,7 @@ private func commandFixture() throws -> (URL, URL) {
     let disabledWire = CodexConnection(), disabled: CodexClient
     disabled = CodexClient(transport: disabledWire)
     try await disabled.start(executable: executable, home: root)
-    try await disabled.resume(session, projectPath: root.path, access: .standard, route: .direct)
+    try await disabled.resume(session, projectPath: root.path, permissions: editor, route: .direct)
     let disabledCalls = try await disabledWire.request("test/calls").array
     #expect(disabledCalls.first { $0["method"].string == "thread/resume" }?["params"]["config"]["mcp_servers.switchboard_browser"]["enabled"].bool == false)
     await disabled.stop()
@@ -333,13 +338,14 @@ private func commandFixture() throws -> (URL, URL) {
     try Data().write(to: browserRoot.appendingPathComponent("runtime.json"))
     let wire = CodexConnection(), client = CodexClient(transport: wire)
     try await client.start(executable: executable, home: root, browserResources: resources, browserRoot: browserRoot)
-    let first = try await client.createSession(projectPath: root.path, access: .standard, model: "", route: .direct)
+    let editor = AgentRoleCatalog.preset(AgentRoleID.editor).profile
+    let first = try await client.createSession(projectPath: root.path, permissions: editor, model: "", route: .direct)
     let store = BrowserProfileStore(root: browserRoot)
     let initial = try store.ownedGrant(session: first)
     try store.rename(session: first, name: "Work")
     try store.release(session: first, verifyClosed: { _ in })
     try Data("second-session".utf8).write(to: root.appendingPathComponent("session-id"))
-    let second = try await client.createSession(projectPath: root.path, access: .standard, model: "", route: .direct,
+    let second = try await client.createSession(projectPath: root.path, permissions: editor, model: "", route: .direct,
                                                browserProfile: .init(id: initial.environment))
     let reused = try store.ownedGrant(session: second)
     #expect(reused.environment == initial.environment && reused.generation != initial.generation)
@@ -348,11 +354,11 @@ private func commandFixture() throws -> (URL, URL) {
     #expect(args.count == 2)
     #expect(args.allSatisfy { $0.contains(.string(initial.environment.uuidString.lowercased())) })
     #expect(args[1].contains(.string(reused.generation.uuidString.lowercased())))
-    await #expect(throws: BrowserProfileError.released) { try await client.resume(first, projectPath: root.path, access: .standard, route: .direct) }
+    await #expect(throws: BrowserProfileError.released) { try await client.resume(first, projectPath: root.path, permissions: editor, route: .direct) }
     try store.select(nil, session: second, project: root.path, verifyClosed: { _ in })
     try Data().write(to: root.appendingPathComponent("lose-resume"))
-    await #expect(throws: (any Error).self) { try await client.resume(second, projectPath: root.path, access: .standard, route: .direct) }
-    await #expect(throws: BrowserProfileError.uncertain) { try await client.resume(second, projectPath: root.path, access: .standard, route: .direct) }
+    await #expect(throws: (any Error).self) { try await client.resume(second, projectPath: root.path, permissions: editor, route: .direct) }
+    await #expect(throws: BrowserProfileError.uncertain) { try await client.resume(second, projectPath: root.path, permissions: editor, route: .direct) }
     #expect(try String(contentsOf: root.appendingPathComponent("resume-dispatches"), encoding: .utf8) == "sent\n")
     await client.stop()
 }
@@ -526,12 +532,13 @@ private func commandFixture() throws -> (URL, URL) {
     defer { try? FileManager.default.removeItem(at: root) }
     let wire = CodexConnection(), client = CodexClient(transport: wire)
     try await client.start(executable: executable, home: root)
-    let session = try await client.createSession(projectPath: "/workspace", access: .standard, model: "gpt-6-astra", route: .direct)
+    let editor = AgentRoleCatalog.preset(AgentRoleID.editor).profile
+    let session = try await client.createSession(projectPath: "/workspace", permissions: editor, model: "gpt-6-astra", route: .direct)
     let choices: [(String, Bool?)] = [("gpt-6-astra", nil), ("gpt-6-astra", false), ("gpt-6.1-sol", true), ("", nil)]
     for (model, useSubagents) in choices {
-        try await client.resume(session, projectPath: "/workspace", access: .standard, route: .direct)
+        try await client.resume(session, projectPath: "/workspace", permissions: editor, route: .direct)
         _ = try await client.send("literal user text", to: session, projectPath: "/workspace",
-            permissions: AgentRoleCatalog.preset(AccessMode.standard.legacyRoleID).profile, model: model, effort: "",
+            permissions: editor, model: model, effort: "",
             useSubagents: useSubagents)
     }
     let starts = try await wire.request("test/calls").array.filter { $0["method"].string == "turn/start" }

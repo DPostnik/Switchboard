@@ -194,13 +194,14 @@ private func liveCodexExecutable() throws -> URL {
         let executable = try liveCodexExecutable()
         let home = root.appendingPathComponent("codex")
         try await client.start(executable: executable, home: home, extraArguments: overrides + RequestRoute(rawValue: "browser_fixture").launchArguments, browserResources: resources, browserRoot: browserRoot)
-        let first = try await client.createSession(projectPath: root.path, access: .standard, model: "", route: RequestRoute(rawValue: "browser_fixture"))
-        let second = try await client.createSession(projectPath: root.path, access: .standard, model: "", route: RequestRoute(rawValue: "browser_fixture"))
+        let editor = AgentRoleCatalog.preset(AgentRoleID.editor).profile
+        let first = try await client.createSession(projectPath: root.path, permissions: editor, model: "", route: RequestRoute(rawValue: "browser_fixture"))
+        let second = try await client.createSession(projectPath: root.path, permissions: editor, model: "", route: RequestRoute(rawValue: "browser_fixture"))
         let a = try BrowserEnvironmentStore.environment(session: first.nativeID, root: browserRoot)
         let b = try BrowserEnvironmentStore.environment(session: second.nativeID, root: browserRoot)
         #expect(a != b)
         _ = try await client.send("Local browser routing fixture only", to: first, projectPath: root.path,
-                                  access: .standard, model: "gpt-6-astra", effort: "low")
+                                  permissions: editor, model: "gpt-6-astra", effort: "low")
         var completed = false
         for _ in 0..<100 {
             let turns: [JSONValue]
@@ -224,11 +225,11 @@ private func liveCodexExecutable() throws -> URL {
         #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("endpoint-called").path))
         await client.stop()
         try await client.start(executable: executable, home: home, extraArguments: overrides + RequestRoute(rawValue: "browser_fixture").launchArguments, browserResources: resources, browserRoot: browserRoot)
-        try await client.resume(first, projectPath: root.path, access: .standard, route: RequestRoute(rawValue: "browser_fixture"))
+        try await client.resume(first, projectPath: root.path, permissions: editor, route: RequestRoute(rawValue: "browser_fixture"))
         let profiles = BrowserProfileStore(root: browserRoot)
         try profiles.rename(session: first, name: "Live routing fixture")
         try profiles.release(session: first, verifyClosed: { _ in })
-        let reused = try await client.createSession(projectPath: root.path, access: .standard, model: "", route: RequestRoute(rawValue: "browser_fixture"),
+        let reused = try await client.createSession(projectPath: root.path, permissions: editor, model: "", route: RequestRoute(rawValue: "browser_fixture"),
                                                     browserProfile: .init(id: a))
         #expect(try profiles.ownedGrant(session: reused).environment == a)
         let log = try String(contentsOf: browserRoot.appendingPathComponent("launches.jsonl"), encoding: .utf8)
@@ -240,8 +241,8 @@ private func liveCodexExecutable() throws -> URL {
         #expect(leases.count == 4 && leases[0] == leases[2] && leases[0] != leases[3])
         await client.stop()
         try await client.start(executable: executable, home: home, extraArguments: overrides + RequestRoute(rawValue: "browser_fixture").launchArguments)
-        try await client.resume(first, projectPath: root.path, access: .standard, route: RequestRoute(rawValue: "browser_fixture"))
-        _ = try await client.createSession(projectPath: root.path, access: .standard, model: "", route: RequestRoute(rawValue: "browser_fixture"))
+        try await client.resume(first, projectPath: root.path, permissions: editor, route: RequestRoute(rawValue: "browser_fixture"))
+        _ = try await client.createSession(projectPath: root.path, permissions: editor, model: "", route: RequestRoute(rawValue: "browser_fixture"))
         #expect(try String(contentsOf: browserRoot.appendingPathComponent("launches.jsonl"), encoding: .utf8) == log)
         await client.stop()
 
@@ -249,7 +250,7 @@ private func liveCodexExecutable() throws -> URL {
         let app = AgentClient(integration: CodexIntegration())
         do {
             _ = try await app.start(.init(executable: executable, home: home))
-            let direct = try await app.createSession(projectPath: root.path, access: .standard, model: "", route: .direct)
+            let direct = try await app.createSession(projectPath: root.path, permissions: editor, model: "", route: .direct)
             #expect(direct != first)
             await app.stop()
         } catch {

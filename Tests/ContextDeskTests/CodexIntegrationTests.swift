@@ -84,15 +84,16 @@ func contractRuntimeConnectsSameBranchVersionsAsUnverified(version: String) asyn
     let app = AgentClient(integration: integration)
     let descriptor = try await app.start(.init(executable: executable, home: root))
     #expect(descriptor.capabilities.contains(.isolatedGeneration))
-    let session = try await app.createSession(projectPath: root.path, access: .standard, model: "fixture", route: .direct)
+    let editor = AgentRoleCatalog.preset(AgentRoleID.editor).profile
+    let session = try await app.createSession(projectPath: root.path, permissions: editor, model: "fixture", route: .direct)
     _ = try await wire.request("test/change")
     let changed = try await app.descriptor()
     #expect(changed.context != descriptor.context)
     await #expect(throws: AgentOperationFailure.self) {
-        _ = try await app.createSession(projectPath: root.path, access: .standard, model: "fixture", route: .direct, context: descriptor.context)
+        _ = try await app.createSession(projectPath: root.path, permissions: editor, model: "fixture", route: .direct, context: descriptor.context)
     }
     await #expect(throws: AgentOperationFailure.self) {
-        try await app.send("Do not send stale work", to: session, projectPath: root.path, access: .standard, model: "fixture", effort: "")
+        try await app.send("Do not send stale work", to: session, projectPath: root.path, permissions: editor, model: "fixture", effort: "")
     }
     await #expect(throws: CodexDispatchRejection.self) {
         try await CodexDispatchContext.$epoch.withValue(descriptor.context.accountRevision) {
@@ -100,8 +101,8 @@ func contractRuntimeConnectsSameBranchVersionsAsUnverified(version: String) asyn
         }
     }
     #expect(try await wire.request("test/calls").array.compactMap(\.string).filter { $0 == "turn/start" }.isEmpty)
-    try await app.resume(session, projectPath: root.path, access: .standard, route: .direct)
-    #expect(try await app.send("Explicit new work", to: session, projectPath: root.path, access: .standard, model: "fixture", effort: "") == "turn")
+    try await app.resume(session, projectPath: root.path, permissions: editor, route: .direct)
+    #expect(try await app.send("Explicit new work", to: session, projectPath: root.path, permissions: editor, model: "fixture", effort: "") == "turn")
     // A confirmed logout legitimately changes the account while its RPC is in flight.
     if case .complete = try await integration.authenticate(.signOut).value() {} else { Issue.record("Confirmed logout was rejected") }
     #expect(try await app.descriptor().context != changed.context)
