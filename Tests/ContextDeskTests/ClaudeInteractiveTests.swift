@@ -2708,7 +2708,7 @@ func claudeBoundaryStartupFailsBeforeInitialize(_ mode: String) async throws {
     #expect(inside["argv"].array.compactMap(\.string).contains("--chrome") == false && inside["fd_token"].string == fixture.token)
     // The grant and its capability file never reach the CLI's arguments or prompt; they stay in the worker's server list.
     #expect(!inside["argv"].array.compactMap(\.string).contains { $0.contains("client-grants") || $0.contains("--capability-file") })
-    #expect(inside["prompt"].string?.contains("mcp__switchboard_user_chrome__") == true)
+    #expect(inside["prompt"].string?.contains("switchboard_user_chrome_list") == true)
     #expect(await events.diagnostics().filter { $0.hasPrefix("External boundary unavailable") || $0.hasPrefix("Внешняя граница недоступна") }.isEmpty)
     // The same grant keeps the warm process; a rotated capability replaces it at the next turn.
     try await send(2, grant: grant("a"))

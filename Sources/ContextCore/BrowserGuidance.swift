@@ -72,32 +72,46 @@ public enum BrowserGuidance {
         specs.map(\.shape).filter { !$0.isEmpty }.map { "  - \($0)" }.joined(separator: "\n")
     }
 
-    /// Antigravity-specific guidance for `switchboard_user_chrome` (single language, <= 2,800 chars).
-    public static func antigravityUserChrome(language: AppLanguage = L10n.language) -> String {
-        let sheet = renderCheatSheet(userChromeSpecs)
-        return L10n.text(
+    public enum UserChromeStyle: Sendable {
+        /// Standard MCP client (Claude, Codex): schemas come from MCP; no `media_*.jpg` offload note or cheat-sheet.
+        case standard
+        /// Antigravity ACP client: includes `media_*.jpg` offload note and compact parameter cheat-sheet (`<= 2,800` chars).
+        case antigravity
+    }
+
+    /// Unified RU+EN guidance for `switchboard_user_chrome` across Claude, Codex, and Antigravity.
+    public static func userChrome(style: UserChromeStyle = .standard, language: AppLanguage = L10n.language) -> String {
+        let core = L10n.text(
             """
             Chrome пользователя (`switchboard_user_chrome`):
-            - Приоритет: если пользователь просит его браузер/Chrome, работай здесь. Иначе начни с `switchboard_browser` и перейди сюда сам (кратко сообщи почему), если нет входа, сайт блокирует встроенный браузер или действие/загрузка не удались.
-            - `actionId` опускай (сервер ставит UUID); не выдумывай короткие ID (`list-1`, `open-gmail-1`).
-            - DOM сначала: `find` и `read` с `params.mode="controls"|"text"`. При `controlsTruncated`/`textTruncated` листай `controlsOffset`/`textOffset` (`nextControlsOffset`/`nextTextOffset`); при `truncated: true` используй `find`.
-            - Скриншоты выгружаются в `media_*.jpg` (2 хода): бери `screenshot` только для canvas, визуальной проверки или сбоя DOM; не делай `full` + `clip` подряд, если первый кадр читаем.
-            - `ref` сам прокручивает элемент (без `scroll`). `set_value` — только `<select>`/чекбоксы/радио (текст — `type`). Заполняй поля за 1 вызов `input(action="batch", steps=[...])` (до 15 `ref`-шагов); на комбобоксах бери `options` прямо из ответа `input` вместо цикла `find`. Мутации не распараллеливай; переиспользуй вкладку сайта.
-            - Безопасность: файлы только через `switchboard_user_chrome_upload` (не кликай поле файла). После неизвестного исхода сначала `read`/`find`/`screenshot`/`verify` (сервер блокирует мутацию до наблюдения). Закрывай только свои вкладки (`release`); вход не разрешает отправку/оплату без подтверждения.
-            - Шпаргалка `ServerName="switchboard_user_chrome"` (поля строго в `params`):
-            \(sheet)
+            - Приоритет: при запросе браузера/Chrome пользователя работай здесь. Иначе начни с `switchboard_browser` и перейди сюда сам (кратко сообщи почему), если нет входа, сайт блокирует его или действие/загрузка не удались.
+            - Вкладки: сначала `switchboard_user_chrome_list`; открой свою (`open` -> `leaseId`), `select` (`userSelected: true`) только по просьбе; закрывай только свои (`release`). Если Chrome/расширение не подключены — сообщи кратко и продолжай работу без перезапуска и циклов.
+            - Безопасность: перед мутацией читай страницу и передавай `expectedURL` и `documentToken`; `actionId` опускай (UUID). После неизвестного исхода сначала `read`/`find`/`screenshot`/`verify`. Мутации не распараллеливай; одна вкладка на сайт. Вход не разрешает отправку, заявки, оплату и публикации.
+            - DOM сначала: `find` и `read` (`mode="controls"|"text"|"full"`, `controlsOffset`/`textOffset`, `waitSeconds`, `frameId`). `ref` авто-скроллит; `set_value` — `<select>`/чекбоксы/радио (`type` — текст, `key` — `cmd+a`/`shift+Tab`). Поля заполняй через `input(action="batch", steps=[...])` (до 15 `ref`); на комбобоксах бери `options` из `input`.
+            - Клики и файлы: `click`/`double_click`/`triple_click`/`right_click` по `ref` или `x,y` скриншота (`clip` приближает). Файлы — только `switchboard_user_chrome_upload` (пути проекта, `ref` поля/кнопки вроде "Upload resume" или `x,y`, проверь имя; не кликай поле файла).
             """,
             """
             User's Chrome (`switchboard_user_chrome`):
             - Priority: when asked for the user's browser/Chrome, work here. Otherwise start with `switchboard_browser` and switch here (briefly state why) if sign-in is missing, the site blocks it, or an action/upload fails.
-            - Omit `actionId` (server generates UUID); never invent short IDs (`list-1`, `open-gmail-1`).
-            - DOM first: `find` and `read` with `params.mode="controls"|"text"`. On `controlsTruncated`/`textTruncated`, paginate via `controlsOffset`/`textOffset` (`nextControlsOffset`/`nextTextOffset`); on `truncated: true`, use `find`.
-            - Screenshots offload to `media_*.jpg` (2 turns): use `screenshot` only for canvas, visual checks, or DOM failure; never take `full` + `clip` if the first frame is readable.
-            - `ref` auto-scrolls (no `scroll`). `set_value` is only for `<select>`/checkboxes/radios (use `type` for text). Fill multiple fields in 1 call via `input(action="batch", steps=[...])` (up to 15 `ref` steps); on comboboxes, click from `options` returned by `input` instead of polling `find`. Never parallelize mutations; reuse one tab per site.
-            - Safety: upload only via `switchboard_user_chrome_upload` (never click file inputs). After an unknown outcome, observe first (`read`/`find`/`screenshot`/`verify` — server blocks mutations until observed). Close only own tabs (`release`); sign-in does not authorize sends/purchases.
-            - Cheat-sheet `ServerName="switchboard_user_chrome"` (all operation fields go inside `params`):
+            - Tabs: call `switchboard_user_chrome_list` first; open own tab (`open` -> `leaseId`), `select` (`userSelected: true`) only if asked; close only own tabs (`release`). If Chrome/extension is disconnected, report briefly and continue without restarting or retrying.
+            - Safety: read first and pass exact `expectedURL` and `documentToken`; omit `actionId` (server UUID). After an unknown outcome, observe first (`read`/`find`/`screenshot`/`verify`). Never parallelize mutations; reuse one tab per site. Sign-in does not authorize sends, applications, purchases, or posts.
+            - DOM first: `find` and `read` (`mode="controls"|"text"|"full"`, `controlsOffset`/`textOffset`, `waitSeconds`, `frameId`). `ref` auto-scrolls; `set_value` is for `<select>`/checkboxes/radios (`type` for text, `key` accepts `cmd+a`/`shift+Tab`). Batch fields via `input(action="batch", steps=[...])` (up to 15 `ref`); on comboboxes use `options` from `input`.
+            - Clicks & uploads: `click`/`double_click`/`triple_click`/`right_click` by `ref` or `x,y` of latest screenshot (`clip` zooms). Upload only via `switchboard_user_chrome_upload` (project paths, `ref` of field/button e.g. "Upload resume" or `x,y`, verify filename; never click file inputs).
+            """, language: language)
+        guard style == .antigravity else { return core }
+        let sheet = renderCheatSheet(userChromeSpecs)
+        let extra = L10n.text(
+            """
+            - Скриншот (`media_*.jpg`, 2 хода) — только для canvas, визуальной проверки или сбоя DOM; без `full` + `clip` подряд.
+            - Шпаргалка `ServerName="switchboard_user_chrome"` (поля в `params`):
+            \(sheet)
+            """,
+            """
+            - Screenshots (`media_*.jpg`, 2 turns): only for canvas, visual checks, or DOM failure; no `full` + `clip` if readable.
+            - Cheat-sheet `ServerName="switchboard_user_chrome"` (fields in `params`):
             \(sheet)
             """, language: language)
+        return core + "\n" + extra
     }
 
     /// Antigravity-specific guidance for `switchboard_browser` (single language, <= 1,500 chars).

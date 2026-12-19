@@ -1856,7 +1856,7 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
         #expect(plainOutsideBoundary == expectedOutsideBoundary)
 
         // Length ceilings, single-language separation, and all 4 attachment combinations.
-        let uc = BrowserGuidance.antigravityUserChrome(language: lang)
+        let uc = BrowserGuidance.userChrome(style: .antigravity, language: lang)
         let br = BrowserGuidance.antigravityBrowser(language: lang)
         #expect(uc.count <= 2800)
         #expect(br.count <= 1500)
@@ -2046,8 +2046,8 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     let session = try await adapter.prepare(fixture.request(descriptor, permissions: .profile(plainPerms, root: fixture.project.path))).value()
     let expectedPlain = ACPIntegration.systemPromptAppend(.init(boundary: false, browserAttached: false, userChromeAttached: false))
     let expectedUC = ACPIntegration.systemPromptAppend(.init(boundary: false, browserAttached: false, userChromeAttached: true))
-    #expect(expectedUC.contains(BrowserGuidance.antigravityUserChrome()))
-    #expect(!expectedPlain.contains(BrowserGuidance.antigravityUserChrome()))
+    #expect(expectedUC.contains(BrowserGuidance.userChrome(style: .antigravity)))
+    #expect(!expectedPlain.contains(BrowserGuidance.userChrome(style: .antigravity)))
 
     _ = try await adapter.submit(fixture.request(descriptor, prompt: "t1", session: session, permissions: .profile(plainPerms, root: fixture.project.path))).value()
     try await waitFor { await events.completions().count == 1 }

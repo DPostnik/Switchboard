@@ -414,7 +414,7 @@ public actor CodexClient {
             compactToolGuidance: false
         )
         return AgentAutonomy.instructions(autonomyContext)
-            + (userChromeAttached ? "\n" + UserChromeConfiguration.instructions : "")
+            + (userChromeAttached ? "\n" + BrowserGuidance.userChrome(style: .standard) : "")
             + (Self.settingsProposalInstructions(boundary: boundary != nil, shellEnabled: shellEnabled).map { "\n" + $0 } ?? "")
     }
 

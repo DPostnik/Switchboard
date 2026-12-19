@@ -71,7 +71,7 @@ private func preset(_ id: String) -> AgentRole { AgentRoleCatalog.preset(id) }
         #expect(try servers(args)[ClaudeIntegration.userChromeServerName]["args"].array.compactMap(\.string) == server)
         #expect(try servers(args)[ClaudeIntegration.userChromeServerName]["command"].string == "/usr/bin/python3")
         #expect(!args.contains("--allowedTools"))
-        #expect(prompt(args).contains("mcp__switchboard_user_chrome__") && !prompt(args).contains("mcp__claude-in-chrome__"))
+        #expect(prompt(args).contains("switchboard_user_chrome_list") && !prompt(args).contains("mcp__claude-in-chrome__"))
     }
     // Negative: off in Settings, scheduled, or without a server grant attaches nothing.
     for quiet in [try arguments(boundary: true, server: server, enabled: false),
@@ -89,10 +89,10 @@ private func preset(_ id: String) -> AgentRole { AgentRoleCatalog.preset(id) }
     #expect(!plain.permits(tool: "mcp__switchboard_user_chrome__switchboard_user_chrome_open"))
     #expect(ClaudeIntegration.capability(tool: "mcp__switchboard_user_chrome__switchboard_user_chrome_read", input: .null, cwd: nil) == .browser)
     for language in [AppLanguage.russian, .english] {
-        let text = ClaudeIntegration.appChromeInstructions(language: language)
+        let text = BrowserGuidance.userChrome(style: .standard, language: language)
         #expect(text.contains("switchboard_user_chrome_list") && text.contains("leaseId") && text.contains("switchboard_browser"))
         // The extension's newer tools: coordinate clicks, zoom, focused typing, form values, frames, button/coordinate uploads, compact modes.
-        #expect(["triple_click", "`x`,`y`", "clip", "set_value", "waitSeconds", "frameId", "cmd+a", "switchboard_user_chrome_upload", "Upload resume", "controlsOffset", "actionId"].allSatisfy { text.contains($0) })
+        #expect(["triple_click", "x,y", "clip", "set_value", "waitSeconds", "frameId", "cmd+a", "switchboard_user_chrome_upload", "Upload resume", "controlsOffset", "actionId"].allSatisfy { text.contains($0) })
         #expect(!text.contains("media_"))
     }
 }

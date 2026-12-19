@@ -58,7 +58,7 @@ private enum PromptBudgetMeasurement {
         let delegation = policy.delegation ? ClaudeIntegration.delegationInstructions(language: language) : nil
         let proposals = policy.sandbox != nil || policy.boundary ? ClaudeIntegration.settingsProposalInstructions(shellEnabled: shellEnabled, language: language) : nil
         let sandboxRules = policy.boundary ? ClaudeIntegration.boundaryCommandInstructions(language: language) : nil
-        let chromeText = (userChrome && !scheduled) ? ClaudeIntegration.appChromeInstructions(language: language) : nil
+        let chromeText = (userChrome && !scheduled) ? BrowserGuidance.userChrome(style: .standard, language: language) : nil
         let skillsText = projectSkills ? ClaudeSkills.projectInstructions(language: language) : nil
         let autonomy = AgentAutonomy.instructions(.init(
             shellEnabled: shellEnabled,
@@ -86,7 +86,7 @@ private enum PromptBudgetMeasurement {
             compactToolGuidance: false
         ), language: language)
         return autonomy
-            + (userChrome ? "\n" + UserChromeConfiguration.instructions : "")
+            + (userChrome ? "\n" + BrowserGuidance.userChrome(style: .standard, language: language) : "")
             + (CodexClient.settingsProposalInstructions(boundary: boundary, shellEnabled: shellEnabled, language: language).map { "\n" + $0 } ?? "")
     }
 

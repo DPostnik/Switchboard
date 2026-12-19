@@ -186,8 +186,11 @@ import TestSupport
 }
 
 @Test func userChromeInstructionsDescribeTheExtensionTools() {
-    // Coordinate clicks, zoom, focused typing, form values, waits and frames (extension revision 2).
-    #expect(["triple_click", "x,y", "clip", "set_value", "waitSeconds", "frameId", "cmd+a"].allSatisfy { UserChromeConfiguration.instructions.contains($0) })
+    // Coordinate clicks, zoom, focused typing, form values, waits and frames (extension revision 2), RU + EN.
+    for lang in [AppLanguage.russian, .english] {
+        let text = BrowserGuidance.userChrome(style: .standard, language: lang)
+        #expect(["triple_click", "x,y", "clip", "set_value", "waitSeconds", "frameId", "cmd+a"].allSatisfy { text.contains($0) })
+    }
 }
 
 @Test func userChromeControlDirectSocketRoundtripAndIdleRevoke() async throws {
@@ -325,11 +328,14 @@ import TestSupport
 }
 
 @Test func userChromeInstructionsDescribeButtonAndCoordinateUploads() {
-    #expect(UserChromeConfiguration.instructions.contains("switchboard_user_chrome_upload"))
-    #expect(UserChromeConfiguration.instructions.contains("Upload resume"))
-    #expect(UserChromeConfiguration.instructions.contains("controlsOffset"))
-    #expect(UserChromeConfiguration.instructions.contains("actionId"))
-    #expect(!UserChromeConfiguration.instructions.contains("media_"))
+    for lang in [AppLanguage.russian, .english] {
+        let text = BrowserGuidance.userChrome(style: .standard, language: lang)
+        #expect(text.contains("switchboard_user_chrome_upload"))
+        #expect(text.contains("Upload resume"))
+        #expect(text.contains("controlsOffset"))
+        #expect(text.contains("actionId"))
+        #expect(!text.contains("media_"))
+    }
 }
 
 @Test func browserGuidanceToolSpecsMatchLivePythonSchemas() throws {

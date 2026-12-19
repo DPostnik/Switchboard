@@ -1414,7 +1414,7 @@ public actor ACPIntegration: AgentIntegration {
         )
         var parts = [AgentAutonomy.instructions(autonomyContext, language: language)]
         if context.boundary { parts.append(SettingsProposalInbox.instructions(shellEnabled: context.shellEnabled, language: language)) }
-        if context.userChromeAttached { parts.append(BrowserGuidance.antigravityUserChrome(language: language)) }
+        if context.userChromeAttached { parts.append(BrowserGuidance.userChrome(style: .antigravity, language: language)) }
         if context.browserAttached { parts.append(BrowserGuidance.antigravityBrowser(language: language)) }
         if let chatDirectory = context.chatDirectory,
            let sheet = AntigravityToolGuidance.antigravityChatDirectory(chatDirectory, language: language) {
