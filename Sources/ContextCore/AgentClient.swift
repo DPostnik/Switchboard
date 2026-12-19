@@ -177,23 +177,6 @@ public actor AgentGenerationRunner {
         }
         return title
     }
-    public func handoff(source: AgentSessionReference, input: String, model: String, route: RequestRoute,
-                        environment: AgentGenerationEnvironment, language: AppLanguage, context: AgentContext) async throws -> HandoffSummary {
-        let request = AgentGenerationRequest(source: source, recipe: .contextHandoffV1, historicalInput: input,
-            model: .init(context: context, model: model), route: route.agentRoute, language: language.rawValue)
-        try Task.checkCancellation()
-        active = request.id; defer { active = nil }
-        return try await withTaskCancellationHandler {
-            let result = await integration.generate(request, environment: environment, willStart: { try Task.checkCancellation() })
-            try Task.checkCancellation()
-            guard case .handoff(let output) = try result.value() else {
-                throw AgentOperationFailure(rejection: .invalidResponse, failure: nil)
-            }
-            return try HandoffSummary.validate(output)
-        } onCancel: { [integration] in
-            Task { await integration.cancelGeneration(request.id) }
-        }
-    }
     /// A commit message draft from `GitGeneration.commitInput`.
     public func commitMessage(source: AgentSessionReference, input: String, model: String, route: RequestRoute,
                               environment: AgentGenerationEnvironment) async throws -> String {

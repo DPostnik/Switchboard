@@ -635,11 +635,6 @@ public actor CodexIntegration: AgentIntegration {
                     output = .title(try await runner.title(firstMessage: request.historicalInput, model: request.model.model,
                         route: route, executable: executable, home: environment.home, workspace: environment.workspace,
                         providerArguments: [], willStart: start))
-                case .contextHandoffV1:
-                    output = .handoff(try await runner.handoff(input: request.historicalInput, model: request.model.model,
-                        route: route, executable: executable, home: environment.home, workspace: environment.workspace,
-                        providerArguments: [], language: AppLanguage(rawValue: request.language) ?? .english,
-                        willStart: start))
                 case .planReviewV1:
                     let text = try await runner.structured(input: request.historicalInput,
                         instructions: PlanReview.instructions + (request.language == "ru" ? "\nWrite in Russian." : "\nWrite in English."),
@@ -711,7 +706,7 @@ public actor CodexIntegration: AgentIntegration {
         switch recipe {
         case .chatTitleV1, .autoArchiveTriageV1, .turnProgressV1: .seconds(30)
         case .planReviewV1: .seconds(600)
-        case .archiveSummaryV1, .contextHandoffV1, .commitMessageV1, .pullRequestV1: .seconds(180)
+        case .archiveSummaryV1, .commitMessageV1, .pullRequestV1: .seconds(180)
         }
     }
 }

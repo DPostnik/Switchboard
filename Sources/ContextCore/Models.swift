@@ -179,6 +179,19 @@ public enum AccessMode: String, Codable, CaseIterable, Sendable {
     public var title: String { self == .fullAccess ? L10n.text("Полный доступ", "Full access") : L10n.text("С подтверждениями", "Ask for approval") }
 
 }
+/// Legacy decode-only provenance kept on `Chat.handoffOrigin` so existing `metadata.sqlite` rows remain readable and downgrade-safe.
+public struct HandoffProvenance: Codable, Hashable, Sendable {
+    public let id: UUID
+    public let conversation: ConversationID
+    public let session: AgentSessionReference
+    public let revision: String
+    public let capturedAt: Date
+    public init(id: UUID = UUID(), conversation: ConversationID, session: AgentSessionReference, revision: String, capturedAt: Date) {
+        self.id = id; self.conversation = conversation; self.session = session
+        self.revision = revision; self.capturedAt = capturedAt
+    }
+}
+
 public struct Chat: Identifiable, Codable, Hashable, Sendable {
     /// App identity; never pass this value directly to an engine.
     public var conversationID: ConversationID { ConversationID(id) }

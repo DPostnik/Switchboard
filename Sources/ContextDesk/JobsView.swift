@@ -19,12 +19,9 @@ struct JobsView: View {
     private var selection: String? { model.selectedScheduledJobID }
     @State private var editing: ManagedJob?
     @State private var deleting: ManagedJob?
-    @State private var showingRoutines = false
     @State private var search = ""
-    @State private var refreshing = false
     @State private var projectFilter: UUID?
     @State private var statusFilter: StatusFilter = .all
-    @State private var showingSources = false
     @State private var activeSectionExpanded = true
     @State private var pausedSectionExpanded = true
     @State private var promptExpanded = false
@@ -58,12 +55,7 @@ struct JobsView: View {
         return model.state.projects.filter { ids.contains($0.id) }
     }
 
-    private var filteredSources: [ScheduledJob] {
-        model.jobs.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }
-    }
-
     private var visibleIDs: [String] {
-        if showingSources { return filteredSources.map { "source:" + $0.id } }
         if statusFilter == .all {
             return (enabledVisibleJobs + pausedVisibleJobs).map { $0.id.uuidString }
         }
@@ -99,7 +91,6 @@ struct JobsView: View {
         .background(DeskPalette.canvas)
         .disclosureGroupStyle(PointerDisclosureStyle())
         .sheet(item: $editing) { job in JobEditor(model: model, job: job) }
-        .sheet(isPresented: $showingRoutines) { RoutineLibrary(model: model) }
         .confirmationDialog(
             L10n.text("Удалить рутину и историю её запусков?", "Delete this routine and its run history?"),
             isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })
@@ -136,43 +127,6 @@ struct JobsView: View {
                 }
             }
             Spacer(minLength: .ui(12))
-            if refreshing { ProgressView().uiSmallSpinner() }
-            Button {
-                Task { refreshing = true; await model.refreshJobs(); refreshing = false }
-            } label: {
-                Image(systemName: "arrow.clockwise")
-            }
-            .buttonStyle(DeskButtonStyle(compact: true))
-            .help(L10n.text("Обновить", "Refresh"))
-            .accessibilityLabel(L10n.text("Обновить", "Refresh"))
-            .disabled(refreshing)
-            Menu {
-                Button { showingRoutines = true } label: {
-                    Label(L10n.text("Библиотека шаблонов…", "Template library…"), systemImage: "books.vertical")
-                }
-                Button {
-                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0)) {
-                        showingSources.toggle()
-                    }
-                } label: {
-                    if showingSources {
-                        Label(L10n.text("Вернуться к рутинам", "Back to routines"), systemImage: "repeat")
-                    } else {
-                        let countSuffix = model.jobs.isEmpty ? "" : " (\(model.jobs.count))"
-                        Label(L10n.text("Старые расписания", "Old schedules") + countSuffix, systemImage: "archivebox")
-                    }
-                }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.ui(.callout).weight(.medium))
-                    .foregroundStyle(DeskPalette.inkSoft)
-                    .frame(width: .ui(28), height: .ui(28))
-                    .background(DeskPalette.surface, in: RoundedRectangle(cornerRadius: .ui(8), style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: .ui(8), style: .continuous).strokeBorder(DeskPalette.border, lineWidth: 1))
-            }
-            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().pointingHandCursor()
-            .help(L10n.text("Ещё", "More"))
-            .accessibilityLabel(L10n.text("Дополнительные действия", "More actions"))
             Button {
                 var job = ManagedJob()
                 job.projectID = model.projectID
@@ -197,70 +151,30 @@ struct JobsView: View {
         VStack(spacing: 0) {
             VStack(spacing: .ui(8)) {
                 DeskSearchField(
-                    prompt: showingSources ? L10n.text("Найти расписание", "Find a schedule") : L10n.text("Найти рутину", "Find a routine"),
+                    prompt: L10n.text("Найти рутину", "Find a routine"),
                     text: $search,
                     clearable: true
                 )
-                if showingSources {
-                    HStack(spacing: .ui(6)) {
-                        Button {
-                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
-                                showingSources = false
-                            }
-                        } label: {
-                            Label(L10n.text("К рутинам", "Routines"), systemImage: "chevron.left")
-                        }
-                        .buttonStyle(DeskButtonStyle(kind: .text, compact: true))
-                        Spacer(minLength: 0)
-                        Text(L10n.text("Старые расписания", "Old schedules"))
-                            .font(.ui(.caption).weight(.medium))
-                            .foregroundStyle(DeskPalette.muted)
-                    }
-                } else {
-                    DeskSegmentedControl(
-                        title: L10n.text("Статус рутин", "Routine status"),
-                        selection: $statusFilter,
-                        options: StatusFilter.allCases.map { DeskSelectOption(value: $0, title: $0.title) }
+                DeskSegmentedControl(
+                    title: L10n.text("Статус рутин", "Routine status"),
+                    selection: $statusFilter,
+                    options: StatusFilter.allCases.map { DeskSelectOption(value: $0, title: $0.title) }
+                )
+                if routineProjects.count > 1 {
+                    DeskSelect(
+                        title: L10n.text("Проект", "Project"),
+                        selection: $projectFilter,
+                        options: [DeskSelectOption(value: nil as UUID?, title: L10n.text("Все проекты", "All projects"))]
+                            + routineProjects.map { DeskSelectOption(value: Optional($0.id), title: $0.name) },
+                        fullWidth: true
                     )
-                    if routineProjects.count > 1 {
-                        DeskSelect(
-                            title: L10n.text("Проект", "Project"),
-                            selection: $projectFilter,
-                            options: [DeskSelectOption(value: nil as UUID?, title: L10n.text("Все проекты", "All projects"))]
-                                + routineProjects.map { DeskSelectOption(value: Optional($0.id), title: $0.name) },
-                            fullWidth: true
-                        )
-                    }
                 }
             }
             .padding(.ui(10))
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: .ui(6)) {
-                    if showingSources {
-                        if !filteredSources.isEmpty {
-                            Text(L10n.text("Доступны для импорта", "Available to import"))
-                                .font(.ui(.caption).weight(.semibold))
-                                .foregroundStyle(DeskPalette.muted)
-                                .padding(.horizontal, .ui(8)).padding(.top, .ui(2))
-                            ForEach(filteredSources) { source in
-                                let rowID = "source:" + source.id
-                                RoutineSidebarRowButton(rowID: rowID, selected: effectiveSelection == rowID, hover: sidebarHover) {
-                                    model.selectedScheduledJobID = rowID
-                                } content: {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(source.name)
-                                            .font(.ui(.callout).weight(.medium))
-                                            .foregroundStyle(DeskPalette.ink)
-                                            .lineLimit(1)
-                                        Text(source.engine.title)
-                                            .font(.ui(.caption))
-                                            .foregroundStyle(DeskPalette.muted)
-                                    }
-                                }
-                            }
-                        }
-                    } else if statusFilter == .all {
+                    if statusFilter == .all {
                         if !enabledVisibleJobs.isEmpty {
                             RoutineSidebarSection(
                                 title: L10n.text("Активные (\(enabledVisibleJobs.count))", "Active (\(enabledVisibleJobs.count))"),
@@ -313,7 +227,6 @@ struct JobsView: View {
 
     private var emptyListText: String {
         if !search.isEmpty { return L10n.text("Ничего не найдено", "No results") }
-        if showingSources { return L10n.text("Старых расписаний нет", "No old schedules") }
         switch statusFilter {
         case .all: return L10n.text("Рутин пока нет", "No routines yet")
         case .active: return L10n.text("Нет активных рутин", "No active routines")
@@ -383,21 +296,6 @@ struct JobsView: View {
     @ViewBuilder private func detailArea(selectedJob: ManagedJob?, effectiveSelection: String?, projectsByID: [UUID: Project], runIndex: RoutineRunIndex) -> some View {
         if let job = selectedJob {
             managedDetail(job, projectsByID: projectsByID, runIndex: runIndex)
-        } else if let source = model.jobs.first(where: { "source:" + $0.id == effectiveSelection }) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: .ui(12)) {
-                    Text(L10n.text("Импорт создаёт отдельную рутину. Исходное расписание останется без изменений.",
-                                   "Import creates a separate routine. The original schedule stays unchanged."))
-                        .font(.ui(.caption)).foregroundStyle(.secondary)
-                    Spacer()
-                    Button(L10n.text("Импортировать…", "Import…")) { editing = model.importedJob(source) }
-                        .buttonStyle(DeskButtonStyle(kind: .primary, compact: true))
-                        .disabled(!model.schedulerReady || source.prompt.isEmpty)
-                }
-                .padding(.ui(16))
-                DeskPalette.border.frame(height: 1)
-                JobDetail(job: source)
-            }
         } else {
             EmptyState(
                 icon: "repeat",
@@ -411,7 +309,7 @@ struct JobsView: View {
     private func shortSchedule(_ job: ManagedJob) -> String {
         if let once = job.schedule.once { return jobDate(once, zone: job.schedule.timeZone) }
         if job.schedule.rule.isEmpty { return L10n.text("Вручную", "Manual") }
-        return ScheduledJobs.readableSchedule(job.schedule.rule)
+        return JobSchedule.readable(job.schedule.rule)
     }
 
     private func jobDate(_ date: Date, zone: String) -> String {
@@ -426,7 +324,6 @@ struct JobsView: View {
                              "The routine is waiting for quota. Check quota or cancel the wait.")
         }
         if !model.schedulerReady { return L10n.text("Планировщик недоступен", "The scheduler is unavailable") }
-        if let issue = model.routineIssue(job) { return issue }
         if runIndex.activeCount >= 3 {
             return L10n.text("Уже выполняются три задания. Дождись, пока одно закончится.", "Three tasks are already running. Wait for one to finish.")
         }
@@ -452,11 +349,6 @@ struct JobsView: View {
         return ScrollView {
             VStack(alignment: .leading, spacing: .ui(16)) {
                 detailHeader(job, active: active, waiting: waiting, runIndex: runIndex)
-
-                if let issue = model.routineIssue(job) {
-                    RoutineNotice(icon: "exclamationmark.triangle", text: issue)
-                        .foregroundStyle(DeskPalette.attentionInk)
-                }
 
                 summaryCard(job, project: project)
 
@@ -672,9 +564,6 @@ struct JobsView: View {
         if job.schedule.timeZone != TimeZone.current.identifier {
             badges.append(.init(icon: "clock", text: job.schedule.timeZone))
         }
-        if let routine = job.routine {
-            badges.append(.init(icon: "square.stack", text: L10n.text("Шаблон: \(routine.definition.name)", "Template: \(routine.definition.name)")))
-        }
         return badges
     }
 
@@ -787,14 +676,6 @@ struct JobsView: View {
                         .padding(.top, 6)
                 }
             }
-            if let routine = run.routine {
-                DisclosureGroup(L10n.text("Шаблон этого запуска", "Template used for this run")) {
-                    Text((try? routine.prompt()) ?? L10n.text("Сохранённый шаблон недоступен", "Saved template unavailable"))
-                        .font(.ui(.caption))
-                        .textSelection(.enabled)
-                        .padding(.top, 6)
-                }
-            }
             if run.status == .uncertain {
                 Text(L10n.text("Результат этого запуска не подтверждён. Автоматического повтора не было; настройки расписания не изменились. Перед ручным повтором проверь результат.",
                                "This run's outcome is unconfirmed. No automatic retry was made; schedule settings are unchanged. Check the outcome before retrying manually."))
@@ -882,6 +763,16 @@ private struct RoutineSidebarRowButton<Content: View>: View {
         .onHover { hover.set(rowID, inside: $0) }
         .pointingHandCursor()
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+private struct RoutineNotice: View {
+    let icon: String
+    let text: String
+    var body: some View {
+        Label(text, systemImage: icon).font(.ui(.callout)).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14).background(DeskPalette.subtle, in: RoundedRectangle(cornerRadius: 12))
     }
 }
 
@@ -1024,8 +915,7 @@ struct JobEditor: View {
         self._job = State(initialValue: job)
         self._mode = State(initialValue: job.schedule.once != nil ? .once : job.schedule.rule.isEmpty ? .manual : .rule)
         self.isExisting = model.jobLedger.jobs.contains { $0.id == job.id }
-        let needsAttention = model.routineIssue(job) != nil
-        self._advancedExpanded = State(initialValue: needsAttention)
+        self._advancedExpanded = State(initialValue: false)
     }
 
     /// Model and effort choices come from the selected agent's catalog or discovered model list.
@@ -1092,7 +982,6 @@ struct JobEditor: View {
         .deskSheetSurface()
         .disclosureGroupStyle(PointerDisclosureStyle())
         .interactiveDismissDisabled(saving)
-        .task { await model.loadRoutines() }
     }
 
     // MARK: Primary cards
@@ -1113,32 +1002,6 @@ struct JobEditor: View {
                 Text(L10n.text("Что делать", "Instructions"))
                     .font(.ui(.callout).weight(.medium))
                     .foregroundStyle(DeskPalette.ink)
-                if let routine = job.routine {
-                    HStack(spacing: .ui(8)) {
-                        Label(L10n.text("Шаблон «\(routine.definition.name)»", "Template \"\(routine.definition.name)\""), systemImage: "square.stack")
-                            .font(.ui(.caption).weight(.medium))
-                            .foregroundStyle(DeskPalette.inkSoft)
-                        Spacer()
-                        Button(L10n.text("Редактировать как текст", "Edit as plain text")) { job.routine = nil }
-                            .buttonStyle(DeskButtonStyle(kind: .text, compact: true))
-                    }
-                    TextField(
-                        L10n.text("Входные данные этого запуска", "Input for this routine"),
-                        text: Binding(
-                            get: { job.routine?.input ?? "" },
-                            set: { value in
-                                job.routine?.input = value
-                                do { job.prompt = try job.routine?.prompt() ?? ""; validation = nil }
-                                catch { job.prompt = ""; validation = error.localizedDescription }
-                            }
-                        ),
-                        axis: .vertical
-                    )
-                    .textFieldStyle(.roundedBorder)
-                    if let issue = model.routineIssue(job) {
-                        Text(issue).foregroundStyle(DeskPalette.attentionInk).font(.ui(.caption))
-                    }
-                }
                 TextEditor(text: $job.prompt)
                     .font(.ui(.body))
                     .scrollContentBackground(.hidden)
@@ -1155,7 +1018,6 @@ struct JobEditor: View {
                         }
                     }
                     .modifier(DeskFieldChrome(focused: promptFocused))
-                    .disabled(job.routine != nil)
             }
         }
     }
@@ -1258,7 +1120,7 @@ struct JobEditor: View {
                     }
                 }
 
-                Text(ScheduledJobs.readableSchedule(job.schedule.rule))
+                Text(JobSchedule.readable(job.schedule.rule))
                     .font(.ui(.caption))
                     .foregroundStyle(DeskPalette.muted)
             }
@@ -1332,10 +1194,6 @@ struct JobEditor: View {
                     preconditionSection
                     DeskPalette.border.frame(height: 1)
                     browserImportSection
-                    if !model.routines.isEmpty || job.routine != nil {
-                        DeskPalette.border.frame(height: 1)
-                        templateSection
-                    }
                 }
                 .padding(.top, .ui(8))
             } label: {
@@ -1499,34 +1357,6 @@ struct JobEditor: View {
                 Text(job.browserSessionImport.map { $0.coversAnySite ? L10n.text("Любой сайт", "Any site") : $0.site } ?? L10n.text("Выкл", "Off"))
                     .font(.ui(.caption)).foregroundStyle(DeskPalette.muted)
             }
-        }
-    }
-
-    @ViewBuilder private var templateSection: some View {
-        HStack {
-            Text(L10n.text("Шаблон из библиотеки", "Library template"))
-                .font(.ui(.callout)).foregroundStyle(DeskPalette.ink)
-            Spacer()
-            Menu {
-                ForEach(model.routines) { routine in
-                    Button(routine.name) {
-                        do {
-                            let invocation = RoutineInvocation(definition: routine)
-                            job.prompt = try invocation.prompt(); job.routine = invocation
-                        } catch { validation = error.localizedDescription }
-                    }
-                }
-            } label: {
-                HStack(spacing: .ui(5)) {
-                    Text(job.routine?.definition.name ?? L10n.text("Выбрать шаблон", "Choose template"))
-                    Image(systemName: "chevron.up.chevron.down").font(.ui(size: 9.5, weight: .semibold)).foregroundStyle(DeskPalette.muted)
-                }
-                .font(.ui(.callout)).foregroundStyle(DeskPalette.ink)
-                .padding(.horizontal, .ui(10)).frame(minHeight: .ui(28))
-                .background(DeskPalette.subtle, in: RoundedRectangle(cornerRadius: .ui(8), style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: .ui(8), style: .continuous).strokeBorder(DeskPalette.border, lineWidth: 1))
-            }
-            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().pointingHandCursor()
         }
     }
 

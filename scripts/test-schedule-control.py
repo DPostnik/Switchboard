@@ -91,24 +91,6 @@ class ScheduleClientTests(unittest.TestCase):
                     client.main()
                 send.assert_not_called()
 
-    def test_import_is_disabled_and_uses_catalog_digest(self):
-        project = 'B39B21BF-187C-4C45-8F94-F98F70F8643F'
-        catalog = {'jobs': [], 'catalog': {'sources': [{'definition': {'id': 'routine'}, 'digest': 'snapshot'}]}}
-        args = ['client', 'import', '--source-id', 'routine', '--project-id', project,
-                '--time-zone', 'Europe/Warsaw', '--model', 'test-model', '--effort', 'medium', '--recurring']
-        with patch('sys.argv', args), patch.object(client, 'send', side_effect=[catalog, {'jobs': []}]) as send, contextlib.redirect_stdout(io.StringIO()):
-            client.main()
-        self.assertEqual(send.call_args_list[0].args[0], {'operation': 'catalog'})
-        request = send.call_args_list[1].args[0]
-        self.assertEqual(request['operation'], 'import')
-        self.assertEqual(request['importRequest']['sourceDigest'], 'snapshot')
-        self.assertNotIn('enabled', request)
-        catalog['jobs'] = [{'source': 'codex:routine'}]
-        with patch('sys.argv', args), patch.object(client, 'send', return_value=catalog) as send:
-            with self.assertRaisesRegex(RuntimeError, 'already imported'):
-                client.main()
-            self.assertEqual(send.call_count, 1)
-
     def test_create_sends_single_request_and_stays_paused_by_default(self):
         project = 'B39B21BF-187C-4C45-8F94-F98F70F8643F'
         with tempfile.TemporaryDirectory() as tmp:

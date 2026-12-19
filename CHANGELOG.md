@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Removed legacy portable routines (`PortableWork`, `PortableWorkViews`, template library), the old `HandoffSummary` / `HandoffEditor` (`.contextHandoffV1`, superseded by `/handoff` and `/handoff-plan`), and external schedule import (`ScheduledJobs`, `ScheduleImport`, `ScheduleControl.importRequest`), moving `TOMLDecoder` to test-only on `ContextCoreTests` (leaving `ContextCore` with zero external SPM dependencies) while preserving `Chat.handoffOrigin`, `ManagedJob.routine`, and SQLite `handoff:*` rows for safe downgrade.
+
 - Removed the retired print-mode `ClaudeJobRunner` (`~/.claude` external CLI runner), `AgentIntegrationFactory.claudeRunner`, and runtime `ManagedJob.acceptsExternalPolicy` branching (moving `version`, `executable()`, and `mcpArguments()` onto `ClaudeIntegration` while keeping legacy `ManagedJob` decode compatibility); all scheduled Claude jobs run as resumable app-profile chats through `ClaudeIntegration`.
 
 - Collapsed the remote ACP agent catalog (`AgentCatalog`, `AgentCatalogStore`, `AgentCatalogVersionChoice`, `npx` install path, and the "Additional agents" registry card in Settings → Accounts) down to a pinned binary-archive installer (`BinaryArchiveInstaller` + `AgentCatalogProcess`) backed by `AntigravityProfile.pinnedArchive` with SHA-256 verification and zero registry network requests.

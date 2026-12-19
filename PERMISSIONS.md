@@ -1197,6 +1197,11 @@ Wave 2C (2026-12-19): removed the legacy print-mode `ClaudeJobRunner` actor (`~/
 `ScheduledExecution.swift` (`ManagedJob.acceptsExternalPolicy` stays decode-only for legacy storage). All scheduled
 Claude jobs run through `ChatScheduledExecutor` + `ClaudeIntegration` under the app's role and external-boundary model;
 no grant, role, or approval behavior widens.
+Wave 2D (2026-12-19): removed legacy `PortableWork` / `HandoffSummary` / `HandoffEditor` (`.contextHandoffV1`,
+`DeskModel.routines`, `buildHandoff`) and external schedule import (`ScheduledJobs.swift`, `ScheduleImport.swift`,
+`ScheduleControl.importRequest`; `TOMLDecoder` moved to test-only on `ContextCoreTests`). Legacy `handoff:*` and
+`portableRoutines:v1` SQLite rows and `Chat.handoffOrigin` / `ManagedJob.routine` decode compatibility stay intact for
+downgrade safety; no role, grant, or sandbox boundary widens.
 
 Operator (user decision 2026-12-08, replaces the same day's refusal): accepted for every ACP agent. The role restricts
 nothing, so the app answers each `session/request_permission` of an Operator turn with `allow_once` itself, from the

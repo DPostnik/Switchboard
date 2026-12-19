@@ -408,29 +408,44 @@ private func savedChat(_ store: AppStore, id: String = "chat") async throws -> (
     #expect(plans.allSatisfy { $0.contains("SEARCH state USING") && !$0.contains("SCAN state") })
 }
 
-@Test func pruneOrphanedHandoffsRemovesUnreferencedAndSaveDeletingChatDropsHandoff() async throws {
+@Test func legacyHandoffAndPortableRoutineRowsSurviveLoadAndDecodeCompat() async throws {
     let file = temporaryStoreFile()
     defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
     let store = AppStore(file: file, flushDelay: .seconds(30), flushInterval: .seconds(30))
-    let snapshot = AgentTranscriptSnapshot(conversation: ConversationID("src"), source: .init(connection: .originalCodex, nativeID: "src-native"),
-                                           revision: "r1", capturedAt: Date(), completeness: .complete, items: [])
-    var kept = ContextHandoff(snapshot: snapshot); kept.goal = "Active chat handoff"
-    var orphan = ContextHandoff(snapshot: snapshot); orphan.goal = "Deleted chat handoff"
-    try await store.saveHandoff(kept)
-    try await store.saveHandoff(orphan)
-
-    let pruned = try await store.pruneOrphanedHandoffs(keeping: [kept.id])
-    #expect(pruned == 1)
-    #expect(try await store.loadHandoff(kept.id) != nil)
-    #expect(try await store.loadHandoff(orphan.id) == nil)
-
-    // Deleting a chat with a handoffID removes its handoff row atomically when no other chat references it.
     let project = Project(path: "/tmp/p")
+    let origin = HandoffProvenance(conversation: ConversationID("src"),
+                                   session: .init(connection: .originalCodex, nativeID: "src-native"),
+                                   revision: "r1", capturedAt: Date(timeIntervalSince1970: 1_700_000_000))
     var chat = Chat(id: "h1", projectID: project.id, title: "T", model: "model")
-    chat.handoffOrigin = kept.origin
+    chat.handoffOrigin = origin
     var state = SavedState(); state.projects = [project]; state.chats = [chat]
     try await store.save(state)
-    state.chats = []
-    try await store.saveDeletingChat(state, threadID: "h1", handoffID: kept.id)
-    #expect(try await store.loadHandoff(kept.id) == nil)
+
+    // Existing legacy `handoff:*` and `portableRoutines:v1` rows remain intact in SQLite for safe downgrade.
+    var db: OpaquePointer?
+    #expect(sqlite3_open(file.path, &db) == SQLITE_OK)
+    defer { sqlite3_close(db) }
+    let insertSQL = "INSERT OR REPLACE INTO state(key, value) VALUES (?, ?)"
+    var stmt: OpaquePointer?
+    #expect(sqlite3_prepare_v2(db, insertSQL, -1, &stmt, nil) == SQLITE_OK)
+    let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+    for (key, payload) in [("handoff:" + origin.id.uuidString, #"{"version":1,"goal":"Legacy"}"#),
+                           ("portableRoutines:v1", #"[{"id":"00000000-0000-0000-0000-000000000001","name":"Legacy"}]"#)] {
+        sqlite3_reset(stmt); sqlite3_clear_bindings(stmt)
+        _ = key.withCString { sqlite3_bind_text(stmt, 1, $0, -1, transient) }
+        let bytes = Array(payload.utf8)
+        _ = sqlite3_bind_blob(stmt, 2, bytes, Int32(bytes.count), transient)
+        #expect(sqlite3_step(stmt) == SQLITE_DONE)
+    }
+    sqlite3_finalize(stmt)
+
+    let loaded = try await store.load()
+    #expect(loaded.chats.first?.handoffOrigin == origin)
+
+    // Legacy `ManagedJob.routine` JSON decodes and round-trips losslessly.
+    let jobJSON = #"{"id":"11111111-1111-1111-1111-111111111111","name":"Legacy","prompt":"Do work","engine":"codex","model":"m","effort":"medium","route":"direct","schedule":{"rule":"FREQ=HOURLY;INTERVAL=1","timeZone":"UTC"},"enabled":false,"sourceDisabled":false,"routine":{"definition":{"name":"Old"},"input":"x","language":"en"}}"#
+    let decodedJob = try JSONDecoder().decode(ManagedJob.self, from: Data(jobJSON.utf8))
+    #expect(decodedJob.routine?["definition"]["name"].string == "Old")
+    let reencoded = try JSONDecoder().decode(ManagedJob.self, from: JSONEncoder().encode(decodedJob))
+    #expect(reencoded.routine == decodedJob.routine)
 }

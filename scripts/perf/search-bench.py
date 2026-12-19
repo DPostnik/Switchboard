@@ -64,7 +64,7 @@ def copy_databases(destination: Path):
 
 
 UI_MODULES = ['ContextDesk', 'AgentContract', 'ContextCore', 'ContextTranscript', 'ClaudeAdapter', 'CodexAdapter',
-              'ACPAdapter', 'FringeProtocol', 'TOMLDecoder']
+              'ACPAdapter', 'FringeProtocol']
 
 
 def build_ui_probe(source: Path, scratch: Path, output: Path):

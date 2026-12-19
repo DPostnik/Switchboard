@@ -68,39 +68,18 @@ import Testing
     #expect(standard["sandboxPolicy"]?["writableRoots"].array == [.string("/tmp/another")])
 }
 
-@Test func schedulesReadMultilineTomlWithoutWriting() throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: root) }
-    let job = root.appendingPathComponent("job")
-    try FileManager.default.createDirectory(at: job, withIntermediateDirectories: true)
-    let source = """
-    version = 1
-    id = "job"
-    name = "Проверка"
-    kind = "heartbeat"
-    status = "ACTIVE"
-    rrule = "FREQ=HOURLY;INTERVAL=2"
-    """ + "\nprompt = \"\"\"\nПервая строка\nВторая строка\n\"\"\"\n"
-    let file = job.appendingPathComponent("automation.toml")
-    try Data(source.utf8).write(to: file)
-    let result = ScheduledJobs.read(directory: root)
-    #expect(result.count == 1)
-    #expect(result[0].prompt == "Первая строка\nВторая строка\n")
-    #expect(result[0].schedule == "Каждые 2 ч.")
-    #expect(result[0].issue == nil)
-    #expect(try String(contentsOf: file, encoding: .utf8) == source)
-    try Data("malformed = [".utf8).write(to: file)
-    #expect(ScheduledJobs.read(directory: root).first?.issue != nil)
-    #expect(ScheduledJobs.readableSchedule("FREQ=HOURLY;BYMINUTE=30") == "FREQ=HOURLY;BYMINUTE=30")
-    #expect(ScheduledJobs.readableSchedule("FREQ=HOURLY;INTERVAL=1") == L10n.text("Каждый час", "Every hour"))
-    #expect(ScheduledJobs.readableSchedule("FREQ=MINUTELY;INTERVAL=15") == L10n.text("Каждые 15 мин.", "Every 15 min"))
-    #expect(ScheduledJobs.readableSchedule("FREQ=DAILY;BYHOUR=9;BYMINUTE=0") == L10n.text("Ежедневно в 09:00", "Daily at 09:00"))
-    #expect(ScheduledJobs.readableSchedule("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9;BYMINUTE=30") == L10n.text("По будням в 09:30", "Weekdays at 09:30"))
-    #expect(ScheduledJobs.readableSchedule("FREQ=WEEKLY;BYDAY=SA,SU;BYHOUR=10;BYMINUTE=0") == L10n.text("По выходным в 10:00", "Weekends at 10:00"))
-    #expect(ScheduledJobs.readableSchedule("FREQ=WEEKLY;BYDAY=MO,WE,FR;BYHOUR=8;BYMINUTE=15") == L10n.text("Пн, Ср, Пт в 08:15", "Mon, Wed, Fri at 08:15"))
-    #expect(ScheduledJobs.readableSchedule("FREQ=DAILY;BYHOUR=9,18;BYMINUTE=0") == L10n.text("Ежедневно в 09:00, 18:00", "Daily at 09:00, 18:00"))
-    #expect(ScheduledJobs.readableSchedule("FREQ=WEEKLY;BYHOUR=9;BYMINUTE=0") == "FREQ=WEEKLY;BYHOUR=9;BYMINUTE=0")
-    #expect(ScheduledJobs.readableSchedule("FREQ=DAILY;INTERVAL=2;BYHOUR=9;BYMINUTE=0") == "FREQ=DAILY;INTERVAL=2;BYHOUR=9;BYMINUTE=0")
+@Test func readableScheduleFormatsSupportedRRules() {
+    #expect(JobSchedule.readable("FREQ=HOURLY;INTERVAL=2") == L10n.text("Каждые 2 ч.", "Every 2 hr"))
+    #expect(JobSchedule.readable("FREQ=HOURLY;BYMINUTE=30") == "FREQ=HOURLY;BYMINUTE=30")
+    #expect(JobSchedule.readable("FREQ=HOURLY;INTERVAL=1") == L10n.text("Каждый час", "Every hour"))
+    #expect(JobSchedule.readable("FREQ=MINUTELY;INTERVAL=15") == L10n.text("Каждые 15 мин.", "Every 15 min"))
+    #expect(JobSchedule.readable("FREQ=DAILY;BYHOUR=9;BYMINUTE=0") == L10n.text("Ежедневно в 09:00", "Daily at 09:00"))
+    #expect(JobSchedule.readable("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9;BYMINUTE=30") == L10n.text("По будням в 09:30", "Weekdays at 09:30"))
+    #expect(JobSchedule.readable("FREQ=WEEKLY;BYDAY=SA,SU;BYHOUR=10;BYMINUTE=0") == L10n.text("По выходным в 10:00", "Weekends at 10:00"))
+    #expect(JobSchedule.readable("FREQ=WEEKLY;BYDAY=MO,WE,FR;BYHOUR=8;BYMINUTE=15") == L10n.text("Пн, Ср, Пт в 08:15", "Mon, Wed, Fri at 08:15"))
+    #expect(JobSchedule.readable("FREQ=DAILY;BYHOUR=9,18;BYMINUTE=0") == L10n.text("Ежедневно в 09:00, 18:00", "Daily at 09:00, 18:00"))
+    #expect(JobSchedule.readable("FREQ=WEEKLY;BYHOUR=9;BYMINUTE=0") == "FREQ=WEEKLY;BYHOUR=9;BYMINUTE=0")
+    #expect(JobSchedule.readable("FREQ=DAILY;INTERVAL=2;BYHOUR=9;BYMINUTE=0") == "FREQ=DAILY;INTERVAL=2;BYHOUR=9;BYMINUTE=0")
 }
 
 @Test func compactionAppearsInTranscript() throws {

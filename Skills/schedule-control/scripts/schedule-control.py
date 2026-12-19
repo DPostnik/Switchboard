@@ -53,15 +53,7 @@ def main():
     parser = argparse.ArgumentParser(description=message('Управление расписаниями открытого Switchboard', 'Control schedules in the running Switchboard'))
     sub = parser.add_subparsers(dest='command', required=True)
     sub.add_parser('list', help=message('Прочитать задания', 'Read tasks'))
-    sub.add_parser('catalog', help=message('Прочитать источники и проекты для импорта', 'Read import sources and projects'))
-    importing = sub.add_parser('import', help=message('Импортировать постоянную рутину выключенной', 'Import an ongoing routine disabled'))
-    importing.add_argument('--source-id', required=True)
-    importing.add_argument('--project-id', required=True)
-    importing.add_argument('--time-zone', required=True)
-    importing.add_argument('--model', required=True)
-    importing.add_argument('--effort', required=True)
-    importing.add_argument('--prompt-file', type=Path)
-    importing.add_argument('--recurring', required=True, action='store_true', help=message('Подтвердить постоянную рутину, не разовую задачу или пилот', 'Confirm an ongoing routine, not a one-time task or pilot'))
+    sub.add_parser('catalog', help=message('Прочитать проекты', 'Read projects'))
     create = sub.add_parser('create', help=message('Создать новое повторяющееся задание по поручению пользователя', 'Create a new recurring task at the user’s request'))
     create.add_argument('--name', required=True)
     create.add_argument('--project-id', required=True)
@@ -104,7 +96,7 @@ def main():
     if args.command == 'update' and not (args.prompt_file or args.rule or args.time_zone or args.enable or args.pause or args.confirm_source_disabled or args.model or args.engine
                                      or args.accept_external_policy or args.revoke_external_policy):
         parser.error(message('Не указано изменение', 'No change specified'))
-    prompt = args.prompt_file.read_text() if args.command in ('update', 'import', 'create') and args.prompt_file else None
+    prompt = args.prompt_file.read_text() if args.command in ('update', 'create') and args.prompt_file else None
     if args.command == 'create':
         if not prompt.strip():
             parser.error(message('Файл с заданием пуст', 'The prompt file is empty'))
@@ -114,19 +106,7 @@ def main():
             created['enabled'] = True
         reply = send({'operation': 'create', 'createRequest': created})
         print(json.dumps(reply, ensure_ascii=False, indent=2)); return
-    reply = send({'operation': 'catalog' if args.command in ('catalog', 'import') else 'list'})
-    if args.command == 'import':
-        source = next((s for s in reply['catalog']['sources'] if s['definition']['id'] == args.source_id), None)
-        if source is None:
-            raise RuntimeError(message('Исходное задание недоступно', 'Source task unavailable'))
-        if any(j.get('source') == 'codex:' + args.source_id for j in reply['jobs']):
-            raise RuntimeError(message('Задание уже импортировано; используй update', 'Task already imported; use update'))
-        imported = dict(sourceID=args.source_id, sourceDigest=source['digest'],
-                        projectID=str(uuid.UUID(args.project_id)).upper(), timeZone=args.time_zone,
-                        model=args.model, effort=args.effort, recurring=args.recurring)
-        if prompt is not None:
-            imported['prompt'] = prompt
-        reply = send({'operation': 'import', 'importRequest': imported})
+    reply = send({'operation': 'catalog' if args.command == 'catalog' else 'list'})
     if args.command == 'update':
         job_id = str(uuid.UUID(args.job_id)).upper()
         job = next((j for j in reply['jobs'] if j['id'].upper() == job_id), None)

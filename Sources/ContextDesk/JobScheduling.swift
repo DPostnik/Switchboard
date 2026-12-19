@@ -71,18 +71,8 @@ import ContextCore
         }
     }
     func saveJob(_ job: ManagedJob) async -> Bool {
-        if job.enabled, let issue = routineIssue(job) { error = issue; return false }
         do { jobLedger = try await jobStore.save(job); await reconcileQuotaAttention(); return true }
         catch { self.error = error.localizedDescription; return false }
-    }
-    func routineIssue(_ job: ManagedJob) -> String? {
-        guard let invocation = job.routine else { return nil }
-        let capabilities: Set<AgentCapability>
-        let agent = connection(for: job.engine)
-        if let fixed = profile(agent)?.routineCapabilities { capabilities = fixed }
-        else if let descriptor = agentState(agent).descriptor { capabilities = descriptor.capabilities }
-        else { return L10n.text("Подключи агента для проверки возможностей рутины.", "Connect the agent to check routine capabilities.") }
-        return invocation.definition.mappingIssue(capabilities: capabilities, agent: job.engine.agentID)
     }
     func deleteJob(_ id: UUID) async {
         do { jobLedger = try await jobStore.remove(id); await reconcileQuotaAttention() } catch { self.error = error.localizedDescription }
@@ -197,14 +187,6 @@ import ContextCore
                 let executor = makeExecutor(self, runJob, boundRun, project)
                 jobExecutors[run.id] = executor
                 let descriptor = try await executor.descriptor().value()
-                if let routine = job.routine {
-                    do {
-                        try routine.validate(descriptor: descriptor)
-                        guard try routine.prompt() == job.prompt else { throw ConversationIdentity.invalidStorage }
-                    } catch {
-                        await finishJob(run.id, status: .blocked, output: error.localizedDescription); return
-                    }
-                }
                 let request = runJob.executionRequest(runID: run.id, project: project, descriptor: descriptor, sharedRoots: sharedRoots)
                 let result = try await executor.execute(request) { [weak self] in
                     guard let self else { throw CancellationError() }
@@ -272,36 +254,16 @@ import ContextCore
         for run in jobLedger.runs where run.status.active { await finishJob(run.id, status: .uncertain) }
         await jobStore.release()
     }
-    func importedJob(_ source: ScheduledJob) -> ManagedJob {
-        var job = ManagedJob(); job.name = source.name; job.prompt = source.prompt; job.engine = source.engine
-        job.model = source.model; job.effort = source.effort; job.source = source.engine.rawValue + ":" + source.id
-        job.projectID = state.projects.first(where: { source.paths.contains($0.path) })?.id
-        // A source thread belongs to the other app. Only its explicit prompt can be transferred.
-        job.schedule = JobSchedule(rule: source.rawRule)
-        return job
-    }
 }
 
 @MainActor extension DeskModel {
     func processScheduleControl(directory: URL = Locations.root.appendingPathComponent("schedule-control"), originals: URL = Locations.automations) async {
         do {
             try await ScheduleControl.drain(directory: directory, catalog: {
-                try ScheduleImports.catalog(directory: originals, projects: self.state.projects.map { ScheduleProject(id: $0.id, path: $0.path) })
+                ScheduleCatalog(projects: self.state.projects.map { ScheduleProject(id: $0.id, path: $0.path) })
             }) { request in
                 guard self.schedulerReady, !self.schedulerStopping else { throw ScheduleControl.invalid }
                 if request.operation == "list" || request.operation == "catalog" { return try await self.jobStore.load().jobs }
-                if request.operation == "import" {
-                    guard let input = request.importRequest,
-                          let project = self.state.projects.first(where: { $0.id == input.projectID }),
-                          FileManager.default.fileExists(atPath: project.path) else { throw ScheduleControl.invalid }
-                    let job = try ScheduleImports.prepare(input, directory: originals, project: ScheduleProject(id: project.id, path: project.path))
-                    do { self.jobLedger = try await self.jobStore.insertImported(job) }
-                    catch {
-                        if error is ScheduleControlUncertain { self.schedulerReady = false }
-                        throw error
-                    }
-                    return self.jobLedger.jobs
-                }
                 if request.operation == "create" {
                     guard let input = request.createRequest,
                           let project = self.state.projects.first(where: { $0.id == input.projectID }),
@@ -314,16 +276,9 @@ import ContextCore
                     }
                     return self.jobLedger.jobs
                 }
-                let source = request.expected?.source
-                let paused = source.map { source in
-                    guard source.hasPrefix("codex:"),
-                          let snapshot = try? ScheduleImports.source(String(source.dropFirst(6)), directory: originals) else { return false }
-                    return snapshot.definition.status == "PAUSED"
-                } ?? false
-                let job = try ScheduleControl.updated(request, originalPaused: paused)
+                let job = try ScheduleControl.updated(request, originalPaused: false)
                 guard let project = self.state.projects.first(where: { $0.id == job.projectID }),
                       FileManager.default.fileExists(atPath: project.path) else { throw ScheduleControl.invalid }
-                if job.enabled, let issue = self.routineIssue(job) { throw ClientFailure(issue) }
                 do { self.jobLedger = try await self.jobStore.save(job, expected: request.expected) }
                 catch {
                     if error is ScheduleControlUncertain { self.schedulerReady = false }

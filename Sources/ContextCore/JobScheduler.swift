@@ -92,6 +92,67 @@ public struct JobSchedule: Codable, Equatable, Sendable {
     public static var invalid: ClientFailure {
         ClientFailure(L10n.text("Неподдерживаемое расписание или часовой пояс. Используй минуты/часы с INTERVAL либо DAILY/WEEKLY с BYHOUR, BYMINUTE и BYDAY.", "Unsupported schedule or time zone. Use minutes/hours with INTERVAL, or DAILY/WEEKLY with BYHOUR, BYMINUTE and BYDAY."))
     }
+    public static func readable(_ rule: String) -> String {
+        let normalized = rule.hasPrefix("RRULE:") ? String(rule.dropFirst(6)) : rule
+        let fields = normalized.split(separator: ";").reduce(into: [String: String]()) { result, part in
+            let pair = part.split(separator: "=", maxSplits: 1)
+            if pair.count == 2 { result[String(pair[0])] = String(pair[1]) }
+        }
+        let intervalText = fields["INTERVAL"] ?? "1"
+        switch fields["FREQ"] {
+        case "HOURLY" where Set(fields.keys).isSubset(of: ["FREQ", "INTERVAL"]):
+            guard let interval = Int(intervalText), interval > 0 else { return rule }
+            return interval == 1
+                ? L10n.text("Каждый час", "Every hour")
+                : L10n.text("Каждые \(interval) ч.", "Every \(interval) hr")
+        case "MINUTELY" where Set(fields.keys).isSubset(of: ["FREQ", "INTERVAL"]):
+            guard let interval = Int(intervalText), interval > 0 else { return rule }
+            return interval == 1
+                ? L10n.text("Каждую минуту", "Every minute")
+                : L10n.text("Каждые \(interval) мин.", "Every \(interval) min")
+        case "DAILY", "WEEKLY":
+            guard intervalText == "1",
+                  Set(fields.keys).isSubset(of: ["FREQ", "INTERVAL", "BYHOUR", "BYMINUTE", "BYSECOND", "BYDAY"]),
+                  fields["BYSECOND"] == nil || fields["BYSECOND"] == "0",
+                  let hours = parseNumbers(fields["BYHOUR"], range: 0...23),
+                  let minutes = parseNumbers(fields["BYMINUTE"], range: 0...59)
+            else { return rule }
+            let times = hours.flatMap { h in minutes.map { m in String(format: "%02d:%02d", h, m) } }
+            guard !times.isEmpty, times.count <= 4 else { return rule }
+            let timeText = times.joined(separator: ", ")
+            let orderedDays: [(code: String, ru: String, en: String)] = [
+                ("MO", "Пн", "Mon"), ("TU", "Вт", "Tue"), ("WE", "Ср", "Wed"),
+                ("TH", "Чт", "Thu"), ("FR", "Пт", "Fri"), ("SA", "Сб", "Sat"), ("SU", "Вс", "Sun")
+            ]
+            let validCodes = Set(orderedDays.map(\.code))
+            let rawDays = fields["BYDAY"]?.split(separator: ",", omittingEmptySubsequences: false).map(String.init) ?? []
+            guard rawDays.allSatisfy(validCodes.contains),
+                  fields["FREQ"] != "WEEKLY" || !rawDays.isEmpty
+            else { return rule }
+            let daySet = Set(rawDays)
+            if daySet.isEmpty || daySet.count == 7 {
+                return L10n.text("Ежедневно в \(timeText)", "Daily at \(timeText)")
+            }
+            if daySet == ["MO", "TU", "WE", "TH", "FR"] {
+                return L10n.text("По будням в \(timeText)", "Weekdays at \(timeText)")
+            }
+            if daySet == ["SA", "SU"] {
+                return L10n.text("По выходным в \(timeText)", "Weekends at \(timeText)")
+            }
+            let dayLabels = orderedDays.filter { daySet.contains($0.code) }.map { L10n.text($0.ru, $0.en) }.joined(separator: ", ")
+            return L10n.text("\(dayLabels) в \(timeText)", "\(dayLabels) at \(timeText)")
+        default:
+            return rule.isEmpty ? L10n.text("Расписание недоступно", "Schedule unavailable") : rule
+        }
+    }
+
+    private static func parseNumbers(_ raw: String?, range: ClosedRange<Int>) -> [Int]? {
+        guard let raw, !raw.isEmpty else { return nil }
+        let parts = raw.split(separator: ",", omittingEmptySubsequences: false)
+        let values = parts.compactMap { Int($0) }
+        guard !values.isEmpty, values.count == parts.count, values.allSatisfy(range.contains) else { return nil }
+        return Array(Set(values)).sorted()
+    }
 }
 
 public struct ManagedJob: Identifiable, Codable, Equatable, Sendable {
@@ -114,8 +175,8 @@ public struct ManagedJob: Identifiable, Codable, Equatable, Sendable {
     public var roleID: String?
     /// Explicit per-task permission, propagated to each fresh browser environment.
     public var browserSessionImport: ChromeSessionImportPolicy?
-    /// A frozen revision: editing the library never silently changes scheduled work.
-    public var routine: RoutineInvocation?
+    /// Legacy decode-only field preserved for downgrade compatibility with older `scheduled-jobs.json` files.
+    public var routine: JSONValue?
     /// Command that decides whether a run starts; only the app's job editor sets it.
     public var precondition: JobPrecondition?
     /// When true, chats created by future runs of this task start protected from hourly auto-archiving.
@@ -124,9 +185,6 @@ public struct ManagedJob: Identifiable, Codable, Equatable, Sendable {
     public init() {}
     public func validate() throws {
         try validateBrowserSessionImport()
-        if let routine, try routine.prompt() != prompt {
-            throw ClientFailure(L10n.text("Инструкции не соответствуют сохранённой версии рутины. Выбери рутину заново.", "Instructions do not match the saved routine revision. Select the routine again."))
-        }
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, projectID != nil else {
             throw ClientFailure(L10n.text("Укажи название, задание и проект.", "Enter a name, instructions and project."))
@@ -185,7 +243,7 @@ public struct JobRun: Identifiable, Codable, Sendable {
     public var threadID: String?
     public var turnID: String?
     public var output = ""
-    public var routine: RoutineInvocation?
+    public var routine: JSONValue?
     public var quotaWait: JobQuotaWait?
     public var executionStartedAt: Date?
     public var executionAccountID: String?

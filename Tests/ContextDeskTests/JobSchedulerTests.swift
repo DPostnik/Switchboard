@@ -168,21 +168,6 @@ func schedulerRecoveryPreservesNextOccurrenceWithoutReplaying(activeStatus: JobR
     #expect(try await store.load().runs.isEmpty)
     await store.release()
 }
-@Test func schedulerClaudeImportPreservesPromptWithoutInventingSchedule() throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    let folder = root.appendingPathComponent("sample")
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: root) }
-    let file = folder.appendingPathComponent("SKILL.md")
-    let data = Data("---\nname: sample\ndescription: Example\n---\nHello $HOME `date`\nПривет\n".utf8)
-    try data.write(to: file)
-    let job = try #require(ScheduledJobs.readClaude(directory: root).first)
-    #expect(job.prompt == "Hello $HOME `date`\nПривет\n")
-    #expect(job.rawRule.isEmpty && job.model.isEmpty && job.paths.isEmpty)
-    #expect(job.engine == .claude)
-    #expect(try Data(contentsOf: file) == data)
-}
-
 @Test @MainActor func scheduledCodexRoutesRespectPermissionsAndPreserveSelection() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

@@ -31,7 +31,6 @@ extension DeskModel {
 
     func openSchedule() {
         showingArchive = false; showingAttention = false; showingJobs = true
-        Task { await refreshJobs() }
     }
 
     /// True while a page (archive, schedule, needs you) covers the chat.

@@ -232,7 +232,6 @@ struct ChatRunState: Equatable {
     @Published var archiveViewingChat = false
     @Published var selectedScheduledJobID: String?
     @Published var showingJobs = false
-    @Published var jobs: [ScheduledJob] = []
     @Published var jobLedger = JobLedger()
     @Published var schedulerReady = false
     let jobStore: JobStore
@@ -294,11 +293,6 @@ struct ChatRunState: Equatable {
         set { transcript.replace(newValue) }
     }
     @Published var localHistoryNotice: String?
-    @Published var routines: [PortableRoutine] = []
-    @Published var creatingHandoff = false
-    @Published private(set) var preparingHandoff = false
-    @Published private(set) var handoffProgress = ""
-    private var handoffPreparation: (id: UUID, task: Task<ContextHandoff, any Error>)?
     /// Periodic hourly pass that archives inactive chats (`AutoArchive.swift`).
     var autoArchiveTask: Task<Void, Never>?
     var autoArchiveWakeObserver: NSObjectProtocol?
@@ -516,7 +510,7 @@ struct ChatRunState: Equatable {
     var queuePaused: Bool { runs[currentRunKey]?.queuePaused ?? true }
     var priorityMessageID: String? { runs[currentRunKey]?.priorityMessageID }
     var anyBusy: Bool { hasWorkOutsideArchiveSummaries || summaryTask != nil || archiveSummaryQueueUpdating }
-    var hasWorkOutsideArchiveSummaries: Bool { preparingHandoff || creatingHandoff || jobLedger.runs.contains { $0.status.active } || !deletingChatIDs.isEmpty || !archivingChatIDs.isEmpty || runs.values.contains { $0.running || $0.sending } }
+    var hasWorkOutsideArchiveSummaries: Bool { jobLedger.runs.contains { $0.status.active } || !deletingChatIDs.isEmpty || !archivingChatIDs.isEmpty || runs.values.contains { $0.running || $0.sending } }
     func isBusy(threadID: String) -> Bool { runs[threadID]?.running == true }
     func isSending(threadID: String) -> Bool { runs[threadID]?.sending == true }
     /// Chats with a running or sending turn, without scanning every chat.
@@ -627,7 +621,7 @@ struct ChatRunState: Equatable {
     var chats: [Chat] { projectID.map { state.orderedChats(projectID: $0, archived: false) } ?? [] }
     var currentAction: PendingAction? { pending.first { $0.threadID == chatID } }
     var currentUsage: UsageSnapshot? { chatID.flatMap { usage[$0] } }
-    var canSend: Bool { (selectedChat?.isScheduledRecord != true || !busy) && !creatingHandoff && (chatID.map { chatIsAvailable($0) } ?? isRegistered(currentAgent)) && !selectedChatIsArchived && !isChangingChat(currentRunKey) && currentAgentConnected && currentAgentAuthenticated && roleRefusal.isEmpty && selectedProject != nil && !sending && !creatingWorktree && !loadingChat && composer.hasMessage }
+    var canSend: Bool { selectedChat?.isScheduledRecord != true && (chatID.map { chatIsAvailable($0) } ?? isRegistered(currentAgent)) && !selectedChatIsArchived && !isChangingChat(currentRunKey) && currentAgentConnected && currentAgentAuthenticated && roleRefusal.isEmpty && selectedProject != nil && !sending && !creatingWorktree && !loadingChat && composer.hasMessage }
     var supportedEfforts: [String] {
         models.first { $0.id == currentModel }?.efforts ?? []
     }
@@ -732,7 +726,7 @@ struct ChatRunState: Equatable {
         }
         await restoreSummaryQueue(); step("summary queue")
         restoreUnreadNoticesOnLaunch()
-        await refreshJobs(); step("jobs")
+        step("jobs")
         await loadAttention()
         await startPullRequests()
         await startEventLoops()
@@ -1437,281 +1431,6 @@ struct ChatRunState: Equatable {
                 // Keep the last readable revision; opening the chat exposes any read error.
             }
         }
-    }
-    func cancelHandoffPreparation() {
-        handoffPreparation?.task.cancel()
-        clearHandoffPreparation()
-    }
-
-    private func clearHandoffPreparation() {
-        handoffPreparation = nil
-        handoffProgress = ""
-        preparingHandoff = false
-    }
-    private struct HandoffDestination {
-        let source: Chat
-        let selection: UUID
-        let context: AgentContext
-        let project: Project
-        let permissions: AgentPermissionProfile
-        let model: String
-        let effort: String
-        let historyRevision: Int
-        let mustWait: Bool
-    }
-
-    private func handoffMustWait(_ chat: Chat) -> Bool {
-        pending.contains { $0.threadID == chat.id } || settingsProposalsByChat[chat.id] != nil
-            || queuedMessages.contains { $0.threadID == chat.id } || chat.limitResume != nil || chat.job?.status == .cancelled
-            || activity.hasBackgroundActivity(for: chat.id)
-    }
-
-    private func handoffDestination(for source: Chat) throws -> HandoffDestination {
-        guard chatID == source.id, let connection = source.nativeSession?.connection,
-              let context = agentState(connection).descriptor?.context, context.connection == connection,
-              let project = project(source.projectID) else { throw ConversationIdentity.unavailable }
-        let model = dispatchModel(source)
-        let effort = dispatchEffort(source)
-        let modelAvailable: Bool
-        if let catalog = modelCatalog(connection) {
-            modelAvailable = catalog.runnable.contains { $0.id == model } && catalog.isDispatchableEffort(source.effort ?? state.claudeEffort)
-        } else {
-            modelAvailable = agentState(connection).models.contains { $0.id == model }
-                && (!traits(connection).contains(.sessionModels) || source.effort == nil || source.effort == effort)
-        }
-        guard modelAvailable else {
-            throw ClientFailure(L10n.text("Модель или режим рассуждения исходного чата недоступны. Выбери доступные настройки перед переносом.", "The source chat's model or reasoning effort is unavailable. Select available settings before handing off."))
-        }
-        return HandoffDestination(source: source, selection: selectionGeneration, context: context, project: project,
-            permissions: source.resolvedRole(in: project, catalog: roleCatalog).profile(for: project,
-                addOns: source.resolvedAddOns(in: project), sharedRoots: sharedRoots),
-            model: model, effort: effort, historyRevision: historyEventRevisions[source.id, default: 0], mustWait: handoffMustWait(source))
-    }
-
-    private func validateHandoffSource(_ target: HandoffDestination) throws {
-        try Task.checkCancellation()
-        guard !shuttingDown, selectionGeneration == target.selection else { throw CancellationError() }
-        guard let chat = chat(target.source.id), !isChangingChat(chat.id), !isBusy(threadID: chat.id),
-              runs[chat.id]?.sending != true, historyEventRevisions[chat.id, default: 0] == target.historyRevision,
-              chat.nativeSession == target.source.nativeSession, chat.worktree == target.source.worktree,
-              chat.isArchived == target.source.isArchived, chat.route == target.source.route,
-              chat.job == target.source.job, chat.limitResume == target.source.limitResume else {
-            throw ClientFailure(L10n.text("Исходный чат изменился во время передачи. Начни перенос заново.", "The source chat changed during the handoff. Start a new handoff."))
-        }
-        let current = try handoffDestination(for: chat)
-        guard current.context == target.context, current.project == target.project, current.permissions == target.permissions,
-              current.model == target.model, current.effort == target.effort, current.mustWait == target.mustWait else { throw ConversationIdentity.unavailable }
-    }
-
-    func continueInNewChat(_ chat: Chat) async {
-        guard !preparingHandoff, !creatingHandoff else { return }
-        do {
-            let target = try handoffDestination(for: chat)
-            guard let handoff = await prepareHandoff(chat, destination: target) else { return }
-            try validateHandoffSource(target)
-            creatingHandoff = true
-            defer { creatingHandoff = false }
-            let route = chat.route ?? .direct
-            let title = L10n.text("\(chat.title) - продолжение", "\(chat.title) - continuation")
-            let (created, prompt) = try await saveHandoffChat(handoff, project: target.project, route: route,
-                agent: target.context.connection, model: target.model, effort: target.effort, title: title, destination: target)
-            let notSent = L10n.text("Контекст сохранён в черновике нового чата. Первое сообщение не отправлено.", "The context is saved in the new chat's draft. Its first message was not sent.")
-            do { try validateHandoffSource(target) }
-            catch { self.error = notSent; return }
-            await openChat(created, freshSession: true)
-            guard self.chatID == created.id, !loadingChat, !shuttingDown, !Task.isCancelled,
-                  composer.text == prompt, !isBusy(threadID: created.id), runs[created.id]?.sending != true,
-                  agentState(target.context.connection).descriptor?.context == target.context,
-                  !queuedMessages.contains(where: { $0.threadID == created.id }) else {
-                self.error = notSent; return
-            }
-            updateDraft(chatID: created.id) { _ in "" }
-            await deliver(text: prompt, project: target.project, threadID: created.id,
-                localID: "local-user:handoff:" + handoff.id.uuidString, selectedModel: target.model,
-                selectedEffort: target.effort, handoffContext: target.context, handoffPermissions: target.permissions)
-        } catch is CancellationError {
-            return
-        } catch {
-            self.error = error.localizedDescription
-        }
-    }
-
-    func prepareHandoff(_ chat: Chat) async -> ContextHandoff? {
-        await prepareHandoff(chat, destination: nil)
-    }
-
-    private func prepareHandoff(_ chat: Chat, destination: HandoffDestination?) async -> ContextHandoff? {
-        guard !preparingHandoff, !creatingHandoff, !shuttingDown, !Task.isCancelled else { return nil }
-        let id = UUID()
-        let selection = selectionGeneration
-        let task = Task { try await buildHandoff(chat, destination: destination) }
-        handoffPreparation = (id, task)
-        preparingHandoff = true
-        handoffProgress = L10n.text("Читаю историю чата…", "Reading chat history…")
-        error = nil
-        let result = await withTaskCancellationHandler {
-            await task.result
-        } onCancel: {
-            task.cancel()
-        }
-        // Cancel clears the UI immediately. A provider still finishing the old request cannot clear or update a new attempt.
-        guard handoffPreparation?.id == id else { return nil }
-        clearHandoffPreparation()
-        guard selectionGeneration == selection, !shuttingDown, !Task.isCancelled else { return nil }
-        switch result {
-        case .success(let handoff): return handoff
-        case .failure(is CancellationError): return nil
-        case .failure(let failure):
-            error = failure.localizedDescription
-            return nil
-        }
-    }
-
-    private func buildHandoff(_ chat: Chat, destination: HandoffDestination?) async throws -> ContextHandoff {
-        try Task.checkCancellation()
-        if chat.isScheduledRecord { return try await scheduledRecordHandoff(chat, goal: "") }
-        if let destination { try validateHandoffSource(destination) }
-        guard let source = chat.nativeSession, !isBusy(threadID: chat.id), !isChangingChat(chat.id),
-              runs[chat.id]?.sending != true else {
-            throw ClientFailure(L10n.text("Дождись завершения текущего запроса перед передачей контекста.", "Wait for the current request to finish before handing off context."))
-        }
-        guard chatConnected(chat.id), chatAuthenticated(chat.id) else {
-            throw ClientFailure(L10n.text("Агент этого чата не подключён. Подключись и войди, затем повтори.", "This chat's agent is not connected. Connect and sign in, then try again."))
-        }
-        let client = try clientForChat(chat.id)
-        let descriptor = try await client.descriptor()
-        try Task.checkCancellation()
-        guard descriptor.capabilities.contains(.isolatedGeneration) else {
-            throw ClientFailure(L10n.text("Этот агент не поддерживает автоматическую подготовку контекста.", "This agent does not support automatic context preparation."))
-        }
-        let language = L10n.language
-        let turns = try await client.history(source, context: descriptor.context)
-        try Task.checkCancellation()
-        let snapshot = try LocalHistory.snapshot(conversation: chat.conversationID, source: source, turns: turns)
-        let chunks = try HandoffSummary.chunks(snapshot)
-        let runner = AgentGenerationRunner(integration: client.integration)
-        var summary: HandoffSummary?
-        for (index, chunk) in chunks.enumerated() {
-            try Task.checkCancellation()
-            if let destination { try validateHandoffSource(destination) }
-            guard try await client.descriptor().context == descriptor.context else { throw ConversationIdentity.unavailable }
-            try Task.checkCancellation()
-            handoffProgress = L10n.text("Готовлю контекст: часть \(index + 1) из \(chunks.count)…", "Preparing context: part \(index + 1) of \(chunks.count)…", language: language)
-            summary = try await runner.handoff(source: source,
-                input: HandoffSummary.input(chunk: chunk, previous: summary, completeness: snapshot.completeness),
-                model: destination?.model ?? generationModel(for: chat), route: chat.route ?? .direct,
-                environment: generationEnvironment(for: chat.id, workspace: ".handoff-workspace"), language: language, context: descriptor.context)
-        }
-        try Task.checkCancellation()
-        guard state.chats.contains(where: { $0.id == chat.id && $0.nativeSession == source }),
-              !isBusy(threadID: chat.id), runs[chat.id]?.sending != true, !isChangingChat(chat.id) else {
-            throw ClientFailure(L10n.text("Исходный чат изменился во время подготовки контекста. Запрос не повторён.", "The source chat changed during context preparation. The request was not retried."))
-        }
-        let latestTurns = try await client.history(source, context: descriptor.context)
-        try Task.checkCancellation()
-        let latest = try LocalHistory.snapshot(conversation: chat.conversationID, source: source, turns: latestTurns)
-        guard latest.revision == snapshot.revision else {
-            throw ClientFailure(L10n.text("Переписка изменилась во время подготовки контекста. Запусти передачу ещё раз, когда чат закончит работу.", "The conversation changed during context preparation. Start a new handoff when the chat finishes working."))
-        }
-        guard try await client.descriptor().context == descriptor.context else { throw ConversationIdentity.unavailable }
-        try Task.checkCancellation()
-        if let destination { try validateHandoffSource(destination) }
-        guard let summary else {
-            throw ClientFailure(L10n.text("Не удалось получить полную сводку для передачи контекста.", "Could not obtain a complete context handoff summary.", language: language))
-        }
-        return try summary.applying(to: snapshot, language: language, automatic: destination != nil, forceWait: destination?.mustWait == true)
-    }
-    /// `model`, `effort`, `role` and `title` override the new chat's defaults (a run record's follow-up keeps its settings).
-    func createHandoffChat(_ handoff: ContextHandoff, project: Project, route: RequestRoute, agent: AgentConnectionID,
-                           model: String? = nil, effort: String? = nil, role: String? = nil, title: String? = nil) async -> Bool {
-        guard !creatingHandoff else { return false }
-        creatingHandoff = true; defer { creatingHandoff = false }
-        do {
-            let (chat, _) = try await saveHandoffChat(handoff, project: project, route: route, agent: agent,
-                model: model, effort: effort, role: role, title: title)
-            await openChat(chat)
-            return true
-        } catch { self.error = error.localizedDescription; return false }
-    }
-
-    private func saveHandoffChat(_ handoff: ContextHandoff, project: Project, route: RequestRoute, agent: AgentConnectionID,
-                                 model: String?, effort: String?, role: String? = nil, title: String?,
-                                 destination: HandoffDestination? = nil) async throws -> (Chat, String) {
-        guard let client = self.client(agent), agentState(agent).connected && agentState(agent).authenticated,
-              state.projects.contains(where: { $0 == project }) else {
-            throw ConversationIdentity.unavailable
-        }
-        let descriptor = try await client.descriptor()
-        guard descriptor.context.connection == agent, descriptor.capabilities.contains(.interactiveSessions),
-              descriptor.routes.contains(route.agentRoute),
-              destination.map({ $0.context == descriptor.context }) ?? true else { throw ConversationIdentity.unavailable }
-        let prompt = try handoff.prompt()
-        let selectedModel = model ?? defaultModelSetting(agent)
-        try await store.saveHandoff(handoff)
-        let current = state.projects.first { $0.id == project.id } ?? project
-        let explicitRole = destination?.source.resolvedRole(in: current, catalog: roleCatalog) ?? roleCatalog.role(role)
-        let resolvedRole = explicitRole ?? current.chatRole(roleCatalog)
-        let addOns = destination?.source.resolvedAddOns(in: current) ?? Self.projectAddOns(current)
-        let permissions = resolvedRole.profile(for: current, addOns: addOns, sharedRoots: sharedRoots)
-        let workingDirectory = destination?.source.workingDirectory(in: project) ?? project.path
-        if let destination {
-            try validateHandoffSource(destination)
-            guard !worktreeRemovalOffers.contains(where: { $0.worktree.path == workingDirectory }),
-                  FileManager.default.fileExists(atPath: workingDirectory) else {
-                throw ClientFailure(L10n.text("Рабочая папка исходного чата недоступна.", "The source chat's working directory is unavailable."))
-            }
-        }
-        let reservedID = UUID().uuidString
-        let chromeGrant = try await UserChromeControl.shared.grant(chat: reservedID, projectRoot: workingDirectory,
-            allowed: state.userChromeEnabled != false && permissions.effective.browser == .appAndUserChrome)
-        let mailGrant = try await MailBroker.shared.grant(chat: reservedID, connectors: permissions.effective.connectors, scheduled: false)
-        if let destination { try validateHandoffSource(destination) }
-        // Summary text is historical evidence. A referenced chat in that text does not confer inspection access.
-        if destination == nil { noteChatReferences(chatID: reservedID, text: prompt) }
-        let session = try await client.createSession(projectPath: workingDirectory, permissions: permissions,
-            model: selectedModel, route: route, context: descriptor.context, userChromeGrant: chromeGrant, mailGrant: mailGrant,
-            chatDirectory: initialChatDirectoryArguments(id: reservedID, agent: agent, projectPath: workingDirectory,
-                                                         projectName: project.name, permissions: permissions,
-                                                         roleID: resolvedRole.id))
-        var chat = Chat(session: session, projectID: project.id, title: title ?? String(handoff.goal.prefix(100)), model: selectedModel)
-        chat.id = reservedID
-        chat.route = route; chat.handoffOrigin = handoff.origin; chat.effort = effort
-        chat.roleID = explicitRole?.id; chat.accessMode = explicitRole?.legacyAccessMode; chat.inheritsProjectAccess = role == nil && destination == nil
-        if let destination {
-            chat.roleAddOns = RoleAddOn.allCases.filter(addOns.contains).map(\.rawValue)
-            chat.worktree = destination.source.worktree
-            chat.worktree?.branchSettled = true
-        }
-        guard !state.chats.contains(where: { $0.nativeSession == session }) else { throw ConversationIdentity.invalidStorage }
-        chatDrafts[chat.id] = prompt
-        state.chats.append(chat)
-        do { try await store.save(state) }
-        catch {
-            state.chats.removeAll { $0.id == chat.id }
-            chatDrafts[chat.id] = nil
-            throw error
-        }
-        if let destination, agentState(agent).descriptor?.context == destination.context { loadedThreads.insert(chat.id) }
-        return (chat, prompt)
-    }
-    func loadRoutines() async {
-        do { routines = try await store.loadRoutines() } catch { self.error = error.localizedDescription }
-    }
-    func restoreHandoffDraft() async {
-        guard let chat = selectedChat, let origin = chat.handoffOrigin, !composer.hasText else { return }
-        do {
-            guard let saved = try await store.loadHandoff(origin.id), saved.origin == origin else { throw ConversationIdentity.invalidStorage }
-            let prompt = try saved.prompt()
-            guard chatID == chat.id, !composer.hasText else { return }
-            composer.text = prompt
-        } catch { self.error = error.localizedDescription }
-    }
-    func saveRoutine(_ routine: PortableRoutine) async -> Bool {
-        do { routines = try await store.saveRoutine(routine); return true }
-        catch { self.error = error.localizedDescription; return false }
-    }
-    func removeRoutine(_ id: UUID) async {
-        do { routines = try await store.removeRoutine(id) } catch { self.error = error.localizedDescription }
     }
     /// The refresh replaces the recorded transcript with the engine's history; when it is skipped (busy, scheduled record,
     /// disconnected) or fails, the turn's pending recorded items are written now instead of at the store's next interval.
@@ -2630,7 +2349,7 @@ struct ChatRunState: Equatable {
         if archiveSummaryQueueUpdating {
             reasons.insert(L10n.text("Сохранение очереди сводок", "Saving archive summary queue"))
         }
-        if preparingHandoff || creatingHandoff { reasons.insert(L10n.text("Передача контекста", "Context handoff")) }
+        // Keep restart reasons clean without legacy handoff preparation.
         if !deletingChatIDs.isEmpty || !archivingChatIDs.isEmpty { reasons.insert(L10n.text("Архивирование или удаление чатов", "Archiving or deleting chats")) }
         for name in verificationObserver.activeExecutorProjects(in: state.projects) {
             reasons.insert(L10n.text("Ждёт завершения проверки проекта: ", "Waiting for project verification: ") + name)
@@ -2690,9 +2409,6 @@ struct ChatRunState: Equatable {
         if let thread = chatID {
             await cancelScheduledQuota(in: thread); dropLimitResume(thread) // The user's own message replaces a planned continuation.
             noteUserActivityInChatForHandoffPlan(thread)
-        }
-        if let record = selectedChat, record.isScheduledRecord {
-            await followUpScheduledRecord(record, text: composer.text, project: project); return
         }
         // A quit is in progress: a new chat cannot be created any more, so its text stays in the composer.
         if shuttingDown && chatID == nil { return }
@@ -3249,11 +2965,6 @@ struct ChatRunState: Equatable {
         guard let turn = runs[thread]?.turnID else { return }
         do { try await clientForChat(thread).interrupt(sessionForChat(thread), turn: turn) }
         catch { self.error = error.localizedDescription }
-    }
-    func refreshJobs() async {
-        jobs = await Task.detached {
-            ScheduledJobs.read(directory: Locations.automations) + ScheduledJobs.readClaude(directory: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/scheduled-tasks"))
-        }.value
     }
     func enableNotifications() async {
         do {
@@ -4482,7 +4193,7 @@ struct ChatRunState: Equatable {
         for task in historyRefreshTasks.values { task.cancel() }
         let archiveWorkers = Array(summaryWorkers.values)
         for worker in archiveWorkers { worker.cancel() }
-        step("handoff"); cancelHandoffPreparation()
+        step("handoff")
         for id in Array(crossReviews.keys) {
             updateCrossReviewState(for: id) { $0.markInterruptedForRestart() }
         }
@@ -4947,10 +4658,9 @@ struct ChatRunState: Equatable {
             watch($composerFocusRequest, "composerFocusRequest"), watch($notices, "notices"),
             watch($unreadResponseItems, "unreadResponseItems"), watch($state, "state"), watch($projectID, "projectID"),
             watch($chatID, "chatID"), watch($showingArchive, "showingArchive"), watch($archiveViewingChat, "archiveViewingChat"),
-            watch($showingJobs, "showingJobs"), watch($jobs, "jobs"), watch($jobLedger, "jobLedger"), watch($schedulerReady, "schedulerReady"),
+            watch($showingJobs, "showingJobs"), watch($jobLedger, "jobLedger"), watch($schedulerReady, "schedulerReady"),
             watch($attention, "attention"), watch($showingAttention, "showingAttention"), watch($archiveSummaries, "archiveSummaries"),
-            watch($activeArchiveSummaries, "activeArchiveSummaries"), watch($localHistoryNotice, "localHistoryNotice"), watch($routines, "routines"),
-            watch($creatingHandoff, "creatingHandoff"), watch($preparingHandoff, "preparingHandoff"), watch($handoffProgress, "handoffProgress"),
+            watch($activeArchiveSummaries, "activeArchiveSummaries"), watch($localHistoryNotice, "localHistoryNotice"),
             watch($handoffProposals, "handoffProposals"), watch($launchingHandoffProposalIDs, "launchingHandoffProposalIDs"), watch($handoffPlans, "handoffPlans"), watch($handoffPlanCountdowns, "handoffPlanCountdowns"),
             watch($pending, "pending"), watch($restartWaitingChatIDs, "restartWaitingChatIDs"),
             watch($draftEffort, "draftEffort"), watch($newChatModelChoices, "newChatModelChoices"), watch($agentStates, "agentStates"), watch($isBootstrapping, "isBootstrapping"),
@@ -4977,40 +4687,6 @@ struct ChatRunState: Equatable {
                   "A Claude scheduled run record. Replying opens a new chat with this run's result as context; the record itself stays unchanged.")
     }
     func isScheduledRecord(_ id: String) -> Bool { chat(id)?.isScheduledRecord == true }
-
-    /// Builds a handoff from the record's saved transcript. It never calls a model: the record holds the whole run.
-    func scheduledRecordHandoff(_ chat: Chat, goal: String) async throws -> ContextHandoff {
-        guard chat.isScheduledRecord, !isBusy(threadID: chat.id) else {
-            throw ClientFailure(L10n.text("Дождись завершения запуска задания.", "Wait for the scheduled run to finish."))
-        }
-        guard let snapshot = try await store.loadTranscript(conversationID: chat.id), !snapshot.items.isEmpty else {
-            throw ClientFailure(L10n.text("У этой записи нет сохранённой истории.", "This record has no saved history."))
-        }
-        var handoff = ContextHandoff(snapshot: snapshot)
-        handoff.goal = goal
-        handoff.instructions = L10n.text("Это продолжение запуска задания «\(chat.title)». Его запрос и результат приведены ниже как исторические данные; ответь на цель с их учётом.",
-                                         "This continues the scheduled run “\(chat.title)”. Its prompt and result follow as historical evidence; address the goal with them in mind.")
-        handoff.includeTranscript = true
-        return handoff
-    }
-
-    /// Replying to a run record starts a new chat with the same agent, model, effort and permissions; the record stays read-only.
-    /// The first message is sent once; a failed delivery is reported and never retried.
-    func followUpScheduledRecord(_ record: Chat, text: String, project: Project) async {
-        let goal = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !goal.isEmpty, let agent = record.nativeSession?.connection else { return }
-        let model = currentModel, effort = claudeEffort, role = record.resolvedRole(in: project, catalog: roleCatalog).id
-        do {
-            let handoff = try await scheduledRecordHandoff(record, goal: goal)
-            _ = try handoff.prompt()
-            guard chatID == record.id else { return }
-            let title = L10n.text("\(record.title) — продолжение", "\(record.title) — follow-up")
-            guard await createHandoffChat(handoff, project: project, route: record.route ?? .direct, agent: agent,
-                                          model: model, effort: traits(agent).contains(.catalogModels) ? effort : nil, role: role, title: title) else { return }
-            chatDrafts[record.id] = nil
-            await send()
-        } catch { self.error = error.localizedDescription }
-    }
 
     /// Creates the run's chat, then durably marks the run as running with the link. A record that cannot be saved
     /// is reported but does not block the run; the ledger write still gates dispatch.

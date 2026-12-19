@@ -1211,7 +1211,6 @@ struct ChatView: View {
     @State private var composerHeight: CGFloat = 22
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
-    @State private var handoff: ContextHandoff?
     @State private var showingJob = false
     @State private var fileDropTargeted = false
     @StateObject private var dropWatchdog = DropTargetWatchdog()
@@ -1279,7 +1278,6 @@ struct ChatView: View {
                 HStack {
                     Text(L10n.text("Контекст из чата", "Context from chat") + ": " + origin.conversation.value)
                         .font(.ui(.caption)).foregroundStyle(.secondary).textSelection(.enabled)
-                    HandoffRestoreButton(model: model, composer: model.composer)
                 }.padding(.horizontal, .ui(24))
             }
             ChatHistoryView(model: model, transcript: model.transcript, onOpenFile: openPreview)
@@ -1346,17 +1344,6 @@ struct ChatView: View {
             QueuePanel(model: model, columnWidth: columnWidth,
                        fileDrop: ChatFileDrop(enabled: !model.selectedChatIsArchived, targeted: $fileDropTargeted) { model.addDroppedFiles($0) })
             BranchChangeBanner(model: model, width: columnWidth)
-            if model.preparingHandoff {
-                HStack(spacing: .ui(12)) {
-                    ProgressView().uiSmallSpinner()
-                    Text(model.handoffProgress).foregroundStyle(.secondary)
-                    Spacer(minLength: 0)
-                    Button(L10n.text("Отмена", "Cancel")) { model.cancelHandoffPreparation() }
-                        .controlSize(.small).fixedSize()
-                }
-                .font(.ui(.callout))
-                .frame(maxWidth: columnWidth, alignment: .leading).padding(.horizontal, .ui(24)).padding(.vertical, .ui(8))
-            }
             if !model.selectedChatIsArchived {
             VStack(spacing: 0) {
                 ComposerEditor(composer: model.composer,
@@ -1450,44 +1437,20 @@ struct ChatView: View {
                         }
                             .id(session.nativeID)
                     }
-                    if !chat.isScheduledRecord || !model.preparingHandoff {
+                    if !chat.isScheduledRecord {
                         let job = model.state.chats.first { $0.id == chat.id }?.job
                         let jobActive = job?.isActive == true
                         Menu {
-                            if !chat.isScheduledRecord {
-                                Button { showingJob = true } label: {
-                                    Label(jobActive ? L10n.text("Задача чата (активна)…", "Chat job (active)…")
-                                                    : L10n.text("Задача чата…", "Chat job…"),
-                                          systemImage: jobActive ? "flag.fill" : "flag")
-                                }
-                            }
-                            if !model.preparingHandoff {
-                                if !chat.isScheduledRecord {
-                                    Divider()
-                                    Button { Task { await model.continueInNewChat(chat) } } label: {
-                                        Label(L10n.text("Продолжить в новом чате", "Continue in a new chat"),
-                                              systemImage: "arrowshape.turn.up.right")
-                                    }
-                                    .disabled(model.loadingChat || model.creatingHandoff || model.isBusy(threadID: chat.id))
-                                }
-                                Button {
-                                    Task {
-                                        if let prepared = await model.prepareHandoff(chat), model.chatID == chat.id {
-                                            handoff = prepared
-                                        }
-                                    }
-                                } label: {
-                                    Label(chat.isScheduledRecord ? L10n.text("Передать контекст…", "Hand off context…")
-                                                                 : L10n.text("Настроить передачу контекста…", "Edit context handoff…"),
-                                          systemImage: chat.isScheduledRecord ? "arrowshape.turn.up.right" : "square.and.pencil")
-                                }
-                                .disabled(model.loadingChat || model.creatingHandoff || model.isBusy(threadID: chat.id))
+                            Button { showingJob = true } label: {
+                                Label(jobActive ? L10n.text("Задача чата (активна)…", "Chat job (active)…")
+                                                : L10n.text("Задача чата…", "Chat job…"),
+                                      systemImage: jobActive ? "flag.fill" : "flag")
                             }
                         } label: {
                             Label(L10n.text("Ещё", "More"), systemImage: "ellipsis.circle")
                         }
                         .menuStyle(.borderlessButton).fixedSize().pointingHandCursor()
-                        .help(L10n.text("Задача и передача контекста", "Job and context handoff"))
+                        .help(L10n.text("Задача чата", "Chat job"))
                         .popover(isPresented: $showingJob, arrowEdge: .bottom) {
                             ChatJobPanel(model: model, chatID: chat.id, transcript: model.transcript)
                         }
@@ -1500,10 +1463,6 @@ struct ChatView: View {
                         .disabled(model.sending)
                 }
             }
-        }
-        .sheet(item: $handoff) { value in
-            HandoffEditor(model: model, handoff: value,
-                projectID: model.state.chats.first(where: { $0.id == value.origin.conversation.value })?.projectID)
         }
         // Expanding moves the preview out of the inspector, so hiding the inspector then must not close it.
         .inspector(isPresented: Binding(get: { inspectorShown },
@@ -1750,16 +1709,6 @@ private struct SendControl: View {
     }
 }
 
-/// Enabled only while the composer is empty, so the restored context never replaces typed text.
-private struct HandoffRestoreButton: View {
-    let model: DeskModel
-    @ObservedObject var composer: ComposerState
-    var body: some View {
-        Button(L10n.text("Вернуть исходный контекст в черновик", "Restore initial context to draft")) { Task { await model.restoreHandoffDraft() } }
-            .disabled(composer.hasText)
-    }
-}
-
 struct MessageRow: View {
     let item: TranscriptItem
     @State private var copied = false
@@ -1929,27 +1878,6 @@ struct EmptyState: View {
             Text(title).font(.ui(.title2).weight(.medium))
             Text(text).font(.ui(.callout)).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }.padding(32).frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
-
-struct JobDetail: View {
-    let job: ScheduledJob
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                Text(job.name).font(.ui(.title2).bold())
-                Label(L10n.text("Исходное задание · ещё не управляется Switchboard", "Source task · not yet managed by Switchboard"), systemImage: "eye").foregroundStyle(.secondary)
-                LabeledContent(L10n.text("Состояние", "Status"), value: job.status == "ACTIVE" ? L10n.text("Включено", "Enabled") : job.status == "PAUSED" ? L10n.text("Приостановлено", "Paused") : L10n.text("Неизвестно", "Unknown"))
-                LabeledContent(L10n.text("Тип", "Type"), value: job.kind)
-                VStack(alignment: .leading, spacing: 8) { Text(L10n.text("Расписание", "Schedule")).font(.ui(.headline)); Text(job.schedule).textSelection(.enabled) }
-                Text(L10n.text("Часовой пояс и результаты запусков здесь не проверены.", "The time zone and run results have not been verified here.")).font(.ui(.caption)).foregroundStyle(.secondary)
-                if let issue = job.issue { Label(issue, systemImage: "exclamationmark.triangle").foregroundStyle(DeskPalette.attention) }
-                Divider()
-                Text(L10n.text("Задание", "Task")).font(.ui(.headline))
-                Text(job.prompt).textSelection(.enabled)
-                if let thread = job.targetThread { Text(L10n.text("Исходный чат: \(thread)", "Source chat: \(thread)")).font(.ui(.caption)).foregroundStyle(.secondary).textSelection(.enabled) }
-            }.padding(28).frame(maxWidth: .infinity, alignment: .leading)
-        }
     }
 }
 

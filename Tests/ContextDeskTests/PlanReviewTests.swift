@@ -349,7 +349,6 @@ import AgentContract
     @Test func generationTimeoutsAndLimitMessagesMatchPlanReviewBudget() {
         #expect(ClaudeIntegration.generationTimeout(for: .planReviewV1) == 600)
         #expect(ClaudeIntegration.generationTimeout(for: .archiveSummaryV1) == 180)
-        #expect(ClaudeIntegration.generationTimeout(for: .contextHandoffV1) == 180)
         #expect(ClaudeIntegration.generationTimeout(for: .chatTitleV1) == 30)
 
         #expect(CodexIntegration.generationTimeout(for: .planReviewV1) == .seconds(600))

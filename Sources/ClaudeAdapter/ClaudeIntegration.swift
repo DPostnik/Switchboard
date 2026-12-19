@@ -1825,9 +1825,6 @@ public actor ClaudeIntegration: AgentIntegration {
             case .chatTitleV1:
                 input = String(decoding: try JSONEncoder().encode(["firstMessage": request.historicalInput]), as: UTF8.self)
                 instructions = ChatTitle.instructions; schema = ChatTitle.schema
-            case .contextHandoffV1:
-                input = request.historicalInput
-                instructions = HandoffSummary.instructions + "\nWrite all fields in " + languageLine; schema = HandoffSummary.schema
             case .planReviewV1:
                 input = request.historicalInput; instructions = PlanReview.instructions + "\nWrite in " + languageLine
                 schema = PlanReview.schema
@@ -1883,7 +1880,6 @@ public actor ClaudeIntegration: AgentIntegration {
             do {
                 switch request.recipe {
                 case .chatTitleV1: return .success(.title(try ChatTitle.validate(output.text)))
-                case .contextHandoffV1: _ = try HandoffSummary.validate(output.text); return .success(.handoff(output.text))
                 case .planReviewV1: return .success(.planReview(try PlanReview.findings(output.text)))
                 case .commitMessageV1: return .success(.commitMessage(try GitGeneration.commitMessage(from: output.text)))
                 case .pullRequestV1:
@@ -1928,7 +1924,7 @@ public actor ClaudeIntegration: AgentIntegration {
         switch recipe {
         case .chatTitleV1, .autoArchiveTriageV1, .turnProgressV1: 30
         case .planReviewV1: 600
-        case .archiveSummaryV1, .contextHandoffV1, .commitMessageV1, .pullRequestV1: 180
+        case .archiveSummaryV1, .commitMessageV1, .pullRequestV1: 180
         }
     }
     private func failed<T: Sendable>(_ error: any Error, uncertain: Bool = false) -> AgentResult<T> { .failed(.init(delivery: uncertain ? .uncertain : .notSent, diagnostic: error.localizedDescription)) }

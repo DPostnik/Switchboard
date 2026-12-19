@@ -15,7 +15,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 MODULES = ['ContextDesk', 'AgentContract', 'ContextCore', 'ContextTranscript', 'ClaudeAdapter', 'CodexAdapter',
-           'ACPAdapter', 'FringeProtocol', 'TOMLDecoder']
+           'ACPAdapter', 'FringeProtocol']
 
 
 def run(command, **kwargs):

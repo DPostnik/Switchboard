@@ -318,12 +318,16 @@ def main():
             work = Path(tmp)
             base = [compiler] + macro_flags + ['-sdk', sdk, '-swift-version', '6', '-target', target, '-parse-as-library', '-I', work, '-I', ROOT / 'Sources/CSQLite', '-L', work]
             base += ['-O'] if args.task == 'build' and args.release else ['-Onone', '-enable-testing']
-            modules = [('AgentContract', 'Sources/AgentContract'), ('FringeProtocol', 'Sources/FringeProtocol'), ('TOMLDecoder', '.build/checkouts/TOMLDecoder/Sources/TOMLDecoder'), ('ContextCore', 'Sources/ContextCore'), ('CodexAdapter', 'Sources/CodexAdapter'), ('ClaudeAdapter', 'Sources/ClaudeAdapter'), ('ACPAdapter', 'Sources/ACPAdapter'), ('ContextTranscript', 'Sources/ContextTranscript'), ('ContextDesk', 'Sources/ContextDesk')]
+            modules = [('AgentContract', 'Sources/AgentContract'), ('FringeProtocol', 'Sources/FringeProtocol'), ('ContextCore', 'Sources/ContextCore'), ('CodexAdapter', 'Sources/CodexAdapter'), ('ClaudeAdapter', 'Sources/ClaudeAdapter'), ('ACPAdapter', 'Sources/ACPAdapter'), ('ContextTranscript', 'Sources/ContextTranscript'), ('ContextDesk', 'Sources/ContextDesk')]
+            if args.task != 'build':
+                modules.insert(2, ('TOMLDecoder', '.build/checkouts/TOMLDecoder/Sources/TOMLDecoder'))
             for name, folder in modules:
                 if args.task == 'build' or args.verbose:
                     print(f'Compiling {name}', flush=True)
                 execute(base + ['-emit-library', '-static', '-emit-module', '-module-name', name, '-emit-module-path', work / (name + '.swiftmodule'), '-o', work / ('lib' + name + '.a')] + sources(folder))
-            libraries = ['-lContextDesk', '-lACPAdapter', '-lClaudeAdapter', '-lCodexAdapter', '-lContextTranscript', '-lContextCore', '-lTOMLDecoder', '-lAgentContract', '-lFringeProtocol']
+            libraries = ['-lContextDesk', '-lACPAdapter', '-lClaudeAdapter', '-lCodexAdapter', '-lContextTranscript', '-lContextCore', '-lAgentContract', '-lFringeProtocol']
+            if args.task != 'build':
+                libraries.append('-lTOMLDecoder')
             if args.task == 'build':
                 run(base + ['-module-name', 'ContextDeskMain'] + sources('Sources/ContextDeskMain') + libraries + ['-o', work / 'ContextDesk'])
                 clone(work / 'ContextDesk', OUT / 'ContextDesk')

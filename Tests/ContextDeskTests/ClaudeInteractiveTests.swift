@@ -1452,20 +1452,19 @@ func claudeBashUnderTheSandboxFollowsTheCLIFlag(_ command: String, _ flag: Bool,
     defer { try? FileManager.default.removeItem(at: root) }
     let binary = try interactiveFixture(root), home = root.appendingPathComponent("home")
     let adapter = ClaudeIntegration()
-    _ = try await adapter.connect(.init(executable: binary, home: home)).value()
+    let descriptor = try await adapter.connect(.init(executable: binary, home: home)).value()
     let store = AppStore(file: root.appendingPathComponent("store.sqlite"))
     let model = DeskModel(claudeIntegration: adapter, store: store,
                           summaryResources: claudeSkills, summaryHome: root.appendingPathComponent("codex"), claudeHome: home)
     let project = Project(path: root.path)
     model.state.projects = [project]; model.projectID = project.id
     model.claudeConnected = true; model.claudeAuthenticated = true
-    var handoff = ContextHandoff(snapshot: .init(conversation: ConversationID("source"), source: .init(connection: .originalCodex, nativeID: "source-native"), revision: "revision", capturedAt: Date(), completeness: .partial, items: []))
-    handoff.goal = "Continue review"
-    #expect(await model.createHandoffChat(handoff, project: project, route: .direct, agent: .appClaude))
-    let chat = try #require(model.selectedChat)
+    let session = try await model.claudeConnection.createSession(projectPath: root.path,
+                                                                 permissions: AgentRoleCatalog.preset(AgentRoleID.developer).profile,
+                                                                 model: "claude-opus-5-5", route: .direct, context: descriptor.context)
+    let chat = Chat(session: session, projectID: project.id, title: "Claude review", model: "claude-opus-5-5")
+    model.state.chats = [chat]; model.chatID = chat.id
     #expect(chat.nativeSession?.connection == .appClaude)
-    #expect(chat.handoffOrigin == handoff.origin)
-    #expect(!model.draft.isEmpty)
     #expect(!FileManager.default.fileExists(atPath: home.appendingPathComponent("submitted").path))
     await model.renameChat(chat.id, title: "Claude review")
     await model.setChatArchived(chat.id, archived: true)
@@ -1672,9 +1671,6 @@ private func completedClaudeSession(_ adapter: ClaudeIntegration, binary: URL, h
     guard case .title(let title) = try await adapter.generate(generationRequest(.chatTitleV1, context: descriptor.context, session: session, input: "hello"),
                                                               environment: environment, willStart: {}).value() else { Issue.record("No title"); return }
     #expect(title == "Fixture title")
-    guard case .handoff(let handoff) = try await adapter.generate(generationRequest(.contextHandoffV1, context: descriptor.context, session: session, input: "{}"),
-                                                                  environment: environment, willStart: {}).value() else { Issue.record("No handoff"); return }
-    #expect(try HandoffSummary.validate(handoff).goal == "Fixture goal")
     guard case .commitMessage(let message) = try await adapter.generate(generationRequest(.commitMessageV1, context: descriptor.context, session: session, input: "{}"),
                                                                         environment: environment, willStart: {}).value() else { Issue.record("No commit message"); return }
     #expect(message == "Fixture message")
@@ -1682,8 +1678,8 @@ private func completedClaudeSession(_ adapter: ClaudeIntegration, binary: URL, h
                                                                                   environment: environment, willStart: {}).value() else { Issue.record("No pull request"); return }
     #expect(prTitle == "Fixture title" && prBody == "Fixture body")
     let calls = generatedCalls(home)
-    #expect(calls.count == 5)
-    #expect(calls[3]["args"].array.contains(.string("--system-prompt")) && calls[3]["args"].array.contains { $0.string?.contains("git commit message") == true })
+    #expect(calls.count == 4)
+    #expect(calls[2]["args"].array.contains(.string("--system-prompt")) && calls[2]["args"].array.contains { $0.string?.contains("git commit message") == true })
     #expect(calls.allSatisfy { ($0["cwd"].string ?? "").hasSuffix("/workspace") })
     #expect(calls[0]["input"].string?.hasPrefix("The following JSON is historical evidence") == true)
     // Generation never resumes or extends the source conversation.
