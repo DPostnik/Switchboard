@@ -40,4 +40,41 @@ struct SubagentChipLayoutTests {
         let fitted = controller.sizeThatFits(in: CGSize(width: 1400, height: 60))
         #expect(fitted.width > 0 && fitted.width <= columnWidth + 48, "bar width \(fitted.width) exceeded composer column \(columnWidth) + padding")
     }
+
+    private func sampleServer(port: UInt16, command: String) -> AgentServer {
+        let record = ProcessRecord(pid: Int32(1000 + port), parent: 1, started: Date(timeIntervalSince1970: 1_700_000_000),
+                                   path: "/usr/bin/node", command: command,
+                                   chat: "s1", instance: "test", labelsRead: true)
+        return AgentServer(record: record, ports: [port], directory: "/tmp/switchboard")
+    }
+
+    @Test func serversBarMatchesCenteredComposerColumnAcrossWidths() {
+        let columnWidth: CGFloat = 760
+        let outerHorizontalPadding = CGFloat.ui(24) * 2
+        let expectedWideWidth = columnWidth + outerHorizontalPadding
+
+        let single = [sampleServer(port: 3000, command: "node /tmp/node_modules/.bin/next dev")]
+        let many = (0..<6).map { index in
+            sampleServer(port: UInt16(3000 + index), command: "node /tmp/node_modules/.bin/vite --port \(3000 + index)")
+        }
+
+        for servers in [single, many] {
+            let controller = NSHostingController(rootView: ChatServersBar(label: "s1", folder: "/tmp/switchboard",
+                                                                          columnWidth: columnWidth, serversOverride: servers))
+            let wide = controller.sizeThatFits(in: CGSize(width: 1400, height: 60))
+            #expect(abs(wide.width - expectedWideWidth) < 1,
+                    "wide servers bar width \(wide.width) must match composer column + padding (\(expectedWideWidth))")
+            #expect(wide.height > 0 && wide.height < 60, "servers bar height \(wide.height)")
+
+            let narrow = controller.sizeThatFits(in: CGSize(width: 500, height: 60))
+            #expect(abs(narrow.width - 500) < 1,
+                    "narrow servers bar width \(narrow.width) must fill pane width (500)")
+            #expect(narrow.height > 0 && narrow.height < 60, "narrow servers bar height \(narrow.height)")
+        }
+
+        let emptyController = NSHostingController(rootView: ChatServersBar(label: "s1", folder: "/tmp/switchboard",
+                                                                           columnWidth: columnWidth, serversOverride: []))
+        let empty = emptyController.sizeThatFits(in: CGSize(width: 1400, height: 60))
+        #expect(empty.height == 0, "empty servers bar should collapse to zero height")
+    }
 }

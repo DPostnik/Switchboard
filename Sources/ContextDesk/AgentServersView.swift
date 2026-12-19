@@ -60,16 +60,17 @@ struct ChatServersBar: View {
     let label: String?
     let folder: String?
     let columnWidth: CGFloat
+    var serversOverride: [AgentServer]? = nil
 
     var body: some View {
-        let servers = AgentServers.servers(monitor.servers, chat: label, folder: folder)
+        let servers = serversOverride ?? AgentServers.servers(monitor.servers, chat: label, folder: folder)
         VStack(spacing: 0) {
             if !servers.isEmpty {
-                HStack(spacing: 8) {
+                HStack(spacing: .ui(8)) {
                     Image(systemName: "server.rack").foregroundStyle(.secondary)
-                    Text(L10n.text("Серверы", "Servers") + ":").foregroundStyle(.secondary)
+                    Text(L10n.text("Серверы", "Servers") + ":").foregroundStyle(.secondary).fixedSize()
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) { ForEach(servers) { chip($0) } }
+                        HStack(spacing: .ui(6)) { ForEach(servers) { chip($0) } }
                     }
                 }
                 .font(.ui(.callout))
@@ -80,7 +81,10 @@ struct ChatServersBar: View {
             }
         }
         .animation(.easeOut(duration: 0.15), value: servers.map(\.id))
-        .task { await monitor.watch() }
+        .task {
+            guard serversOverride == nil else { return }
+            await monitor.watch()
+        }
     }
 
     private func chip(_ server: AgentServer) -> some View {
