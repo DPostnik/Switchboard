@@ -730,17 +730,6 @@ public actor CodexIntegration: AgentIntegration {
                     output = .summary(summary, usage: part.tokens.map { .init(input: $0.input, cachedInput: $0.cached, output: $0.output) }, seconds: part.seconds)
                 case .turnProgressV1:
                     return .rejected(.unsupported(.liveProgressSummary))
-                case .autoArchiveTriageV1:
-                    let languageLine = (AppLanguage(rawValue: request.language) ?? .english) == .russian ? "Russian." : "English."
-                    let text = try await runner.structured(input: request.historicalInput,
-                        instructions: AutoArchiveTriage.instructions + "\nWrite reason in " + languageLine,
-                        schema: AutoArchiveTriage.schema, model: request.model.model, route: route,
-                        executable: executable, home: environment.home, workspace: environment.workspace,
-                        providerArguments: providerArguments, willStart: start)
-                    do {
-                        let outcome = try AutoArchiveTriage.validate(text)
-                        output = .autoArchiveTriage(keepOpen: outcome.decision == .keepOpen, reason: outcome.reason)
-                    } catch { throw SummaryRunFailure(uncertain: false, message: error.localizedDescription) }
                 }
                 try await checkGeneration(request.id, context: context, source: request.source)
                 return .success(output)

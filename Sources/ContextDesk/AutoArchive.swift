@@ -105,6 +105,12 @@ extension DeskModel {
         return archived
     }
 
+    struct AutoArchiveTriageTarget: Equatable {
+        let connection: AgentConnectionID
+        let model: String
+        let route: RequestRoute
+    }
+
     private func triageChatForAutoArchive(_ chat: Chat) async -> AutoArchiveTriage.Outcome? {
         if let override = autoArchiveTriageOverride { return await override(chat) }
         let turns: [AgentHistoryTurn]
@@ -117,15 +123,23 @@ extension DeskModel {
         guard !excerpt.messages.isEmpty else {
             return AutoArchiveTriage.Outcome(decision: .archive, reason: L10n.text("Пустой чат", "Empty chat"))
         }
-        guard let target = autoArchiveTriageTarget(for: chat),
-              let client = client(target.connection),
-              routeIsAvailable(target.route),
-              !target.model.isEmpty else {
+        let targets = autoArchiveTriageTargets(for: chat)
+        guard !targets.isEmpty else {
             return AutoArchiveTriage.heuristic(excerpt)
         }
+        let encoded: String
         do {
-            let encoded = try AutoArchiveTriage.encode(excerpt)
-            let sourceSession = try? sessionForChat(chat.id)
+            encoded = try AutoArchiveTriage.encode(excerpt)
+        } catch {
+            AppLog.lifecycle.warning("Auto-archive triage encode failed for \(chat.id, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            let fallback = AutoArchiveTriage.heuristic(excerpt)
+            return fallback.decision == .keepOpen ? fallback : nil
+        }
+        let sourceSession = try? sessionForChat(chat.id)
+        return await runAutoArchiveTriageTargets(chatID: chat.id, excerpt: excerpt, targets: targets) { target in
+            guard let client = client(target.connection) else {
+                throw ClientFailure(L10n.text("Агент недоступен", "Agent unavailable"))
+            }
             let generationSource = sourceSession?.connection == target.connection ? sourceSession : nil
             let environment = generationEnvironment(connection: target.connection, workspace: ".summary-workspace")
             let runner = AgentGenerationRunner(integration: client.integration)
@@ -137,39 +151,69 @@ extension DeskModel {
                 environment: environment,
                 language: L10n.language
             )
-        } catch {
-            AppLog.lifecycle.warning("Auto-archive triage failed for \(chat.id, privacy: .public): \(error.localizedDescription, privacy: .public)")
-            let fallback = AutoArchiveTriage.heuristic(excerpt)
-            return fallback.decision == .keepOpen ? fallback : nil
         }
     }
 
-    private func autoArchiveTriageTarget(for chat: Chat) -> (connection: AgentConnectionID, model: String, route: RequestRoute)? {
-        let supportedConnections: Set<AgentConnectionID> = [
-            AgentIntegrationFactory.codexProfile.connection,
-            AgentIntegrationFactory.claudeProfile.connection
-        ]
+    func runAutoArchiveTriageTargets(
+        chatID: String,
+        excerpt: AutoArchiveTriage.Excerpt,
+        targets: [AutoArchiveTriageTarget],
+        attempt: (AutoArchiveTriageTarget) async throws -> AutoArchiveTriage.Outcome
+    ) async -> AutoArchiveTriage.Outcome? {
+        guard !targets.isEmpty else {
+            return AutoArchiveTriage.heuristic(excerpt)
+        }
+        for target in targets {
+            do {
+                return try await attempt(target)
+            } catch {
+                AppLog.lifecycle.warning(
+                    "Auto-archive triage failed for \(chatID, privacy: .public) via \(target.connection.agent.rawValue, privacy: .public)/\(target.model, privacy: .public): \(error.localizedDescription, privacy: .public)"
+                )
+            }
+        }
+        let fallback = AutoArchiveTriage.heuristic(excerpt)
+        return fallback.decision == .keepOpen ? fallback : nil
+    }
+
+    func autoArchiveTriageTargets(for chat: Chat) -> [AutoArchiveTriageTarget] {
+        let codex = AgentIntegrationFactory.codexProfile.connection
+        let claude = AgentIntegrationFactory.claudeProfile.connection
+        let supportedConnections: Set<AgentConnectionID> = [codex, claude]
         func isReady(_ connection: AgentConnectionID) -> Bool {
             let status = agentState(connection)
             return status.connected && status.authenticated && supportedConnections.contains(connection)
         }
-        if let override = state.resolvedArchiveSummaryModel, isReady(override.connection) {
-            return (override.connection, override.model, .direct)
+        func resolvedModel(_ raw: String, for connection: AgentConnectionID) -> String {
+            if connection == codex {
+                let candidate = raw.isEmpty ? CodexModelDefaults.model : raw
+                let available = agentState(codex).models
+                return available.isEmpty ? candidate : CodexModelDefaults.resolve(candidate, available: available)
+            }
+            if connection == claude {
+                return modelCatalog(claude)?.resolveModel(raw) ?? raw
+            }
+            return raw
         }
-        if let own = chat.nativeSession?.connection, isReady(own) {
-            return (own, generationModel(for: chat), chat.route ?? .direct)
+        var targets: [AutoArchiveTriageTarget] = []
+        func append(_ connection: AgentConnectionID, model rawModel: String, route: RequestRoute) {
+            guard isReady(connection), client(connection) != nil, routeIsAvailable(route) else { return }
+            let model = resolvedModel(rawModel, for: connection)
+            guard !model.isEmpty else { return }
+            let target = AutoArchiveTriageTarget(connection: connection, model: model, route: route)
+            if !targets.contains(target) {
+                targets.append(target)
+            }
         }
-        let codex = AgentIntegrationFactory.codexProfile.connection
-        if isReady(codex) {
-            return (codex, state.model.isEmpty ? CodexModelDefaults.model : state.model, .direct)
+        if let override = state.resolvedArchiveSummaryModel {
+            append(override.connection, model: override.model, route: .direct)
         }
-        let claude = AgentIntegrationFactory.claudeProfile.connection
-        if isReady(claude) {
-            let configured = state.claudeModel ?? ""
-            let model = modelCatalog(claude)?.resolveModel(configured) ?? configured
-            if !model.isEmpty { return (claude, model, .direct) }
+        if let own = chat.nativeSession?.connection {
+            append(own, model: generationModel(for: chat), route: chat.route ?? .direct)
         }
-        return nil
+        append(codex, model: state.model.isEmpty ? CodexModelDefaults.model : state.model, route: .direct)
+        append(claude, model: state.claudeModel ?? "", route: .direct)
+        return targets
     }
 
     /// Periodic hourly pass that archives inactive chats while the app runs, with a catch-up pass after Mac wake.

@@ -178,7 +178,7 @@ public actor ArchiveSummaryRunner {
                        params["item"]["type"].string == "agentMessage" { text = params["item"]["text"].string ?? "" }
                     if method == "turn/completed", params["turn"]["id"].string == turnID {
                         guard params["turn"]["status"].string == "completed", params["turn"]["error"] == .null else {
-                            throw SummaryRunFailure(uncertain: false, message: L10n.text("Запрос итога завершился без результата", "Summary turn ended without a result"))
+                            throw SummaryRunFailure(uncertain: false, message: Self.turnFailureMessage(turn: params["turn"]))
                         }
                         return Output(text: text, tokens: tokens)
                     }
@@ -192,5 +192,21 @@ public actor ArchiveSummaryRunner {
             defer { group.cancelAll() }
             return try await group.next()!
         }
+    }
+
+    static func turnFailureMessage(turn: JSONValue) -> String {
+        let base = L10n.text("Запрос итога завершился без результата", "Summary turn ended without a result")
+        let error = turn["error"]
+        var parts: [String] = []
+        if let status = turn["status"].string, !status.isEmpty, status != "completed" {
+            parts.append("status=\(status)")
+        }
+        if let code = error["codexErrorInfo"].string, !code.isEmpty {
+            parts.append(code)
+        }
+        if let detail = error["message"].string ?? error.string, !detail.isEmpty {
+            parts.append(String(detail.prefix(500)))
+        }
+        return parts.isEmpty ? base : "\(base) (\(parts.joined(separator: ": ")))"
     }
 }

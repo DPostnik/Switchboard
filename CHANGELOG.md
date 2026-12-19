@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Fixed auto-archive model triage stalling on Codex summary errors (`AutoArchive`, `ArchiveSummaryRunner`, `CodexIntegration`): resolved legacy/configured Codex summary models against the live Codex model catalog, added ordered fallback across ready triage providers (Codex and Claude) with per-provider failure logging, included Codex `turn.status`, `codexErrorInfo`, and `error.message` in `ArchiveSummaryRunner` failure diagnostics, and removed the duplicate `.autoArchiveTriageV1` case in `CodexIntegration`.
+
 - Added app-owned project backlog MCP tools (`list_backlog`, `add_backlog_item`, `close_backlog_item` in `switchboard_chats`) and Settings → Advanced → Backlog (`BacklogHubConfig`, `BacklogSettingsView`, `ChatDirectoryRuntime/server.py`, `AgentAutonomy`, `AntigravityToolGuidance`): agents automatically inspect both a project's local backlog (`BACKLOG.md`, `docs/backlog.md`, `TODO.md`) and an optional user-configured central backlog hub (including open `inbox` notes and `mode: send` inbox writes for cross-project updates) across Claude, Codex, and Antigravity without needing sandbox folder grants, while keeping read-only roles (`Reader`) restricted to `list_backlog`.
 
 - Hid stale `Paused` / `Auto` badges on finished `/handoff-plan` trackers across macOS (`HandoffPlanView`, `HandoffPlanHandling`) and Web (`HandoffPlanCard`) so completed plans do not appear paused after an app restart.

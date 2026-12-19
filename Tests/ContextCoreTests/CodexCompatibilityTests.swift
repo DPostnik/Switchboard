@@ -38,6 +38,35 @@ import Testing
     #expect(AgentVersionPolicy.evaluate("1.0.0", verified: []) == .rejected)
 }
 
+@Test func archiveSummaryRunnerFormatsTurnFailureDetails() {
+    let withCodeAndMessage = ArchiveSummaryRunner.turnFailureMessage(turn: .object([
+        "status": .string("failed"),
+        "error": .object([
+            "codexErrorInfo": .string("usageLimitExceeded"),
+            "message": .string("Rate limit reached")
+        ])
+    ]))
+    #expect(withCodeAndMessage.contains("status=failed"))
+    #expect(withCodeAndMessage.contains("usageLimitExceeded"))
+    #expect(withCodeAndMessage.contains("Rate limit reached"))
+
+    let statusOnly = ArchiveSummaryRunner.turnFailureMessage(turn: .object([
+        "status": .string("interrupted"),
+        "error": .null
+    ]))
+    #expect(statusOnly.contains("status=interrupted"))
+
+    let completedWithError = ArchiveSummaryRunner.turnFailureMessage(turn: .object([
+        "status": .string("completed"),
+        "error": .object(["message": .string("Model unavailable")])
+    ]))
+    #expect(completedWithError.contains("Model unavailable"))
+    #expect(!completedWithError.contains("status=completed"))
+
+    let bare = ArchiveSummaryRunner.turnFailureMessage(turn: .object(["status": .string("completed"), "error": .null]))
+    #expect(!bare.contains("("))
+}
+
 /// The nightly check can select the app-managed executable while the test home stays isolated.
 private func liveCodexExecutable() throws -> URL {
     if let path = ProcessInfo.processInfo.environment["SWITCHBOARD_CODEX_EXECUTABLE"], path.hasPrefix("/") {

@@ -569,6 +569,68 @@ private func parallelChatFixture() throws -> (URL, URL) {
     await connection.stop()
 }
 
+@Test @MainActor func autoArchiveTriageTargetsResolveCatalogAndFallBackAcrossProviders() async {
+    let model = DeskModel(summaryResources: nil)
+    let codex = AgentIntegrationFactory.codexProfile.connection
+    let claude = AgentIntegrationFactory.claudeProfile.connection
+    model.agentStates[codex]?.connected = true
+    model.agentStates[codex]?.authenticated = true
+    model.agentStates[codex]?.models = [
+        AgentModelInfo(id: "gpt-6-luna", displayName: "GPT-6 Luna", isDefault: true, efforts: ["low", "medium"])
+    ]
+    model.agentStates[claude]?.connected = true
+    model.agentStates[claude]?.authenticated = true
+    model.state.defaultRoute = .direct
+    model.state.archiveSummariesUseCodex = true
+    model.state.model = "gpt-6-luna"
+    model.state.claudeModel = "claude-opus-5-5"
+
+    var antigravityChat = Chat(
+        id: "ag-chat",
+        projectID: UUID(),
+        title: "Antigravity task",
+        model: "gemini-4-neon"
+    )
+    antigravityChat.nativeSession = AgentSessionReference(connection: AgentIntegrationFactory.antigravityProfile.connection, nativeID: "native-1")
+    let targets = model.autoArchiveTriageTargets(for: antigravityChat)
+    // Legacy archiveSummariesUseCodex resolves stale CodexModelDefaults.model against live Codex catalog, then falls back to Claude.
+    #expect(targets.count == 2)
+    #expect(targets[0] == DeskModel.AutoArchiveTriageTarget(connection: codex, model: "gpt-6-luna", route: .direct))
+    #expect(targets[1].connection == claude)
+    #expect(!targets[1].model.isEmpty)
+
+    // When the primary provider fails, triage falls back to the next ready provider.
+    let closedExcerpt = AutoArchiveTriage.Excerpt(
+        title: "Done",
+        messages: [.init(role: "user", text: "Add item"), .init(role: "assistant", text: "Added to backlog.")]
+    )
+    var attempted: [AgentConnectionID] = []
+    let recovered = await model.runAutoArchiveTriageTargets(chatID: antigravityChat.id, excerpt: closedExcerpt, targets: targets) { target in
+        attempted.append(target.connection)
+        if target.connection == codex {
+            throw ClientFailure("Summary turn ended without a result (status=failed: usageLimitExceeded)")
+        }
+        return AutoArchiveTriage.Outcome(decision: .archive, reason: "Completed")
+    }
+    #expect(attempted == [codex, claude])
+    #expect(recovered == AutoArchiveTriage.Outcome(decision: .archive, reason: "Completed"))
+
+    // When all providers fail, triage stays fail-closed (nil) for archive heuristic, but honors keepOpen heuristic.
+    let allFailedClosed = await model.runAutoArchiveTriageTargets(chatID: antigravityChat.id, excerpt: closedExcerpt, targets: targets) { _ in
+        throw ClientFailure("Unavailable")
+    }
+    #expect(allFailedClosed == nil)
+
+    let questionExcerpt = AutoArchiveTriage.Excerpt(
+        title: "Question",
+        messages: [.init(role: "user", text: "Plan"), .init(role: "assistant", text: "Which option do you prefer?")]
+    )
+    let allFailedOpen = await model.runAutoArchiveTriageTargets(chatID: antigravityChat.id, excerpt: questionExcerpt, targets: targets) { _ in
+        throw ClientFailure("Unavailable")
+    }
+    #expect(allFailedOpen?.decision == AutoArchiveTriage.Decision.keepOpen)
+}
+
 @Test @MainActor func messagesSentWhileTheAppQuitsAreHeldAndReleasedOnTheNextLaunch() async throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
