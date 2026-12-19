@@ -301,22 +301,51 @@ private struct HandoffPlanPopover: View {
                                 }
                                 .buttonStyle(DeskButtonStyle(kind: .primary))
                             } else if reason.isTransient {
-                                Button(L10n.text("Возобновить автозапуск", "Resume auto-advance")) {
-                                    if !model.resumeHandoffPlanAutoAdvance(planID: plan.id) {
-                                        let updated = model.handoffPlanControl(for: plan.id)
-                                        if updated.pausedReason?.requiresReapproval == true {
+                                HStack(spacing: .ui(6)) {
+                                    Button(L10n.text("Возобновить автозапуск", "Resume auto-advance")) {
+                                        if !model.resumeHandoffPlanAutoAdvance(planID: plan.id) {
+                                            let updated = model.handoffPlanControl(for: plan.id)
+                                            if updated.pausedReason?.requiresReapproval == true {
+                                                isReapproving = true
+                                                showAutoAdvanceReview = true
+                                            }
+                                        }
+                                    }
+                                    .buttonStyle(DeskButtonStyle(kind: .primary))
+                                    if reason == .targetUnavailable {
+                                        Button(L10n.text("Изменить и возобновить", "Change & resume")) {
                                             isReapproving = true
                                             showAutoAdvanceReview = true
                                         }
+                                        .buttonStyle(DeskButtonStyle())
                                     }
                                 }
-                                .buttonStyle(DeskButtonStyle(kind: .primary))
                             }
                         }
                         .padding(.ui(8))
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(DeskPalette.attentionWash, in: RoundedRectangle(cornerRadius: 8))
                     } else if control.autoAdvanceEnabled {
+                        let activeApproved = remainingSteps.first.flatMap { step in
+                            control.approvedSteps[step.id.lowercased()] ?? control.approvedSteps[step.id]
+                        }
+                        if let activeApproved {
+                            let targetProjectID = remainingSteps.first?.targetProjectID
+                            let modelLabel = activeApproved.model.map { model.handoffModelTitle($0, for: activeApproved.agent) }
+                                ?? L10n.text("По умолчанию (", "Default (") + model.handoffModelTitle(model.resolvedDefaultModel(activeApproved.agent, project: targetProjectID), for: activeApproved.agent) + ")"
+                            let effortLabel: String? = {
+                                if let e = activeApproved.effort {
+                                    return model.handoffEffortTitle(e, for: activeApproved.agent)
+                                }
+                                let opts = model.handoffEffortOptions(for: activeApproved.agent, model: activeApproved.model, project: targetProjectID)
+                                guard !opts.isEmpty else { return nil }
+                                return model.handoffEffortTitle(model.resolvedDefaultEffort(activeApproved.agent, project: targetProjectID), for: activeApproved.agent)
+                            }()
+                            let summary = [model.agentName(activeApproved.agent), modelLabel, effortLabel].compactMap { $0 }.joined(separator: " · ")
+                            Text(L10n.text("Модель: ", "Model: ") + summary)
+                                .font(.ui(.caption).weight(.medium))
+                                .foregroundStyle(DeskPalette.inkSoft)
+                        }
                         Text(L10n.text(
                             "После чистого завершения шага начнётся 5-секундный отсчёт перед запуском следующего шага в том же проекте и роли.",
                             "After a clean step completion, a 5-second countdown will launch the next step in the same project and role."
@@ -499,6 +528,8 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var selectedAgent: AgentConnectionID
+    @State private var selectedModel: String
+    @State private var selectedEffort: String
     @State private var openChatAfterAutoLaunch: Bool
 
     init(model: DeskModel, plan: HandoffPlan, chat: Chat, isReapproving: Bool) {
@@ -507,14 +538,87 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
         self.chat = chat
         self.isReapproving = isReapproving
         let control = model.handoffPlanControl(for: plan.id)
-        let existingAgent = control.approvedSteps.values.first?.agent
-        _selectedAgent = State(initialValue: existingAgent ?? model.defaultHandoffAgent())
+        let remaining = model.remainingStepsForAutoAdvanceReview(plan: plan)
+        let firstProjectID = remaining.first?.targetProjectID ?? chat.projectID
+        let existingApproved = remaining.first.flatMap { step in
+            control.approvedSteps[step.id.lowercased()] ?? control.approvedSteps[step.id]
+        }
+        let initialAgent = existingApproved?.agent ?? model.defaultHandoffAgent()
+        let initialModel: String
+        let initialEffort: String
+        if let existingApproved {
+            initialModel = existingApproved.model ?? ""
+            initialEffort = existingApproved.effort ?? ""
+        } else if chat.nativeSession?.connection == initialAgent {
+            let modelOpts = model.handoffModelOptions(for: initialAgent)
+            let chatModel = HandoffPlanAutoAdvance.normalizedSelection(chat.model)
+            let validChatModel = chatModel.flatMap { candidate in modelOpts.contains(where: { $0.id == candidate }) ? candidate : nil }
+            initialModel = validChatModel ?? ""
+            let effectiveModel = validChatModel ?? model.resolvedDefaultModel(initialAgent, project: firstProjectID)
+            let allowedEfforts = model.allowedHandoffEfforts(for: initialAgent, modelID: effectiveModel)
+            let chatEffort = HandoffPlanAutoAdvance.normalizedSelection(chat.effort)
+            initialEffort = chatEffort.flatMap { allowedEfforts.contains($0) ? $0 : nil } ?? ""
+        } else {
+            initialModel = ""
+            initialEffort = ""
+        }
+        _selectedAgent = State(initialValue: initialAgent)
+        _selectedModel = State(initialValue: initialModel)
+        _selectedEffort = State(initialValue: initialEffort)
         _openChatAfterAutoLaunch = State(initialValue: control.autoAdvanceOpenChat)
+    }
+
+    private func reconcileSelection(projectID: UUID?) {
+        let modelOpts = model.handoffModelOptions(for: selectedAgent)
+        if !selectedModel.isEmpty && !modelOpts.contains(where: { $0.id == selectedModel }) {
+            selectedModel = ""
+        }
+        let effortOpts = model.handoffEffortOptions(
+            for: selectedAgent,
+            model: selectedModel.isEmpty ? nil : selectedModel,
+            project: projectID
+        )
+        if !selectedEffort.isEmpty && !effortOpts.contains(where: { $0.id == selectedEffort }) {
+            selectedEffort = ""
+        }
     }
 
     var body: some View {
         let remaining = model.remainingStepsForAutoAdvanceReview(plan: plan)
         let operatorBlocked = model.operatorBlockerForAutoAdvance(plan: plan, currentChatID: chat.id)
+        let firstProjectID = remaining.first?.targetProjectID ?? chat.projectID
+        let modelOpts = model.handoffModelOptions(for: selectedAgent)
+        let defaultModelName = model.handoffModelTitle(model.resolvedDefaultModel(selectedAgent, project: firstProjectID), for: selectedAgent)
+        let modelSelectOptions: [DeskSelectOption<String>] = [
+            DeskSelectOption(
+                value: "",
+                title: defaultModelName.isEmpty
+                    ? L10n.text("По умолчанию проекта", "Project default")
+                    : L10n.text("По умолчанию (\(defaultModelName))", "Default (\(defaultModelName))")
+            )
+        ] + modelOpts.map { DeskSelectOption(value: $0.id, title: $0.title) }
+        let effortOpts = model.handoffEffortOptions(
+            for: selectedAgent,
+            model: selectedModel.isEmpty ? nil : selectedModel,
+            project: firstProjectID
+        )
+        let defaultEffortName = model.handoffEffortTitle(
+            model.resolveValidatedHandoffModelAndEffort(
+                agent: selectedAgent,
+                model: selectedModel.isEmpty ? nil : selectedModel,
+                effort: nil,
+                project: firstProjectID
+            ).effort,
+            for: selectedAgent
+        )
+        let effortSelectOptions: [DeskSelectOption<String>] = [
+            DeskSelectOption(
+                value: "",
+                title: defaultEffortName.isEmpty
+                    ? L10n.text("По умолчанию", "Default")
+                    : L10n.text("По умолчанию (\(defaultEffortName))", "Default (\(defaultEffortName))")
+            )
+        ] + effortOpts.map { DeskSelectOption(value: $0.id, title: $0.title) }
 
         VStack(alignment: .leading, spacing: .ui(12)) {
             Text(isReapproving
@@ -530,17 +634,37 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
             .font(.ui(.caption))
             .foregroundStyle(DeskPalette.muted)
 
-            HStack(spacing: .ui(12)) {
-                DeskSelect(
-                    title: L10n.text("Агент", "Agent"),
-                    selection: $selectedAgent,
-                    options: model.selectableAgentIDs.map { DeskSelectOption(value: $0, title: model.agentName($0)) }
-                )
+            VStack(alignment: .leading, spacing: .ui(8)) {
+                HStack(spacing: .ui(10)) {
+                    DeskSelect(
+                        title: L10n.text("Агент", "Agent"),
+                        selection: $selectedAgent,
+                        options: model.selectableAgentIDs.map { DeskSelectOption(value: $0, title: model.agentName($0)) }
+                    )
+                    DeskSelect(
+                        title: L10n.text("Модель", "Model"),
+                        selection: $selectedModel,
+                        options: modelSelectOptions
+                    )
+                    if !effortOpts.isEmpty {
+                        DeskSelect(
+                            title: L10n.text("Рассуждение", "Reasoning"),
+                            selection: $selectedEffort,
+                            options: effortSelectOptions
+                        )
+                    }
+                    Spacer(minLength: 0)
+                }
                 Toggle(L10n.text("Открывать чат после автозапуска", "Open chat after auto-launch"), isOn: $openChatAfterAutoLaunch)
                     .toggleStyle(.checkbox)
                     .font(.ui(.callout))
                     .foregroundStyle(DeskPalette.ink)
-                Spacer(minLength: 0)
+            }
+            .onChange(of: selectedAgent) { _, _ in
+                reconcileSelection(projectID: firstProjectID)
+            }
+            .onChange(of: selectedModel) { _, _ in
+                reconcileSelection(projectID: firstProjectID)
             }
 
             if operatorBlocked {
@@ -563,6 +687,14 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
                         let targetProject = model.state.projects.first { $0.id == step.targetProjectID && !$0.isRemoved }
                         let effectiveRole = targetProject?.chatRole(model.roleCatalog)
                         let isOperator = effectiveRole?.id == AgentRoleID.fullOperator || effectiveRole?.profile.effective.isUnrestricted == true
+                        let resolvedForStep = model.resolveValidatedHandoffModelAndEffort(
+                            agent: selectedAgent,
+                            model: selectedModel.isEmpty ? nil : selectedModel,
+                            effort: selectedEffort.isEmpty ? nil : selectedEffort,
+                            project: step.targetProjectID
+                        )
+                        let stepModelTitle = model.handoffModelTitle(resolvedForStep.model, for: selectedAgent)
+                        let stepEffortTitle = resolvedForStep.effort.isEmpty ? nil : model.handoffEffortTitle(resolvedForStep.effort, for: selectedAgent)
 
                         VStack(alignment: .leading, spacing: .ui(6)) {
                             HStack(spacing: .ui(6)) {
@@ -583,6 +715,8 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
                                 Text(L10n.text("Проект: ", "Project: ") + step.targetProjectName)
                                 Text("·")
                                 Text(L10n.text("Агент: ", "Agent: ") + model.agentName(selectedAgent))
+                                Text("·")
+                                Text(L10n.text("Модель: ", "Model: ") + (stepEffortTitle.map { "\(stepModelTitle) (\($0))" } ?? stepModelTitle))
                                 Text("·")
                                 Text(L10n.text("Роль: ", "Role: ") + (effectiveRole?.title ?? L10n.text("неизвестна", "unknown")))
                                     .foregroundStyle(isOperator ? DeskPalette.attentionInk : DeskPalette.muted)
@@ -624,11 +758,15 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
                 Button(isReapproving
                        ? L10n.text("Подтвердить и возобновить", "Confirm & resume")
                        : L10n.text("Включить автозапуск", "Enable auto-advance")) {
+                    let chosenModel = selectedModel.isEmpty ? nil : selectedModel
+                    let chosenEffort = selectedEffort.isEmpty ? nil : selectedEffort
                     let failure: HandoffPlanPauseReason?
                     if isReapproving {
                         failure = model.reapproveAndResumeHandoffPlanAutoAdvance(
                             planID: plan.id,
                             agent: selectedAgent,
+                            model: chosenModel,
+                            effort: chosenEffort,
                             openChat: openChatAfterAutoLaunch,
                             currentChatID: chat.id
                         )
@@ -636,6 +774,8 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
                         failure = model.enableHandoffPlanAutoAdvance(
                             planID: plan.id,
                             agent: selectedAgent,
+                            model: chosenModel,
+                            effort: chosenEffort,
                             openChat: openChatAfterAutoLaunch,
                             currentChatID: chat.id
                         )
@@ -649,7 +789,7 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
             }
         }
         .padding(16)
-        .frame(width: 560)
+        .frame(width: 580)
     }
 }
 

@@ -277,9 +277,19 @@ describe('command validation mirrors RemoteCommand.validate()', () => {
       project: targetProject,
       agent: 'claude',
       role: 'developer',
+      model: 'claude-sonnet-4-6',
+      effort: 'high',
       title: 'Follow up',
       prompt: 'Implement feature',
       worktree: true,
+    })
+    const launchDefault = commands.launchHandoff(base, 'chat-1', {
+      id: 'handoff_1-abc',
+      project: targetProject,
+      agent: 'claude',
+      useDefaultModel: true,
+      title: 'Follow up',
+      prompt: 'Implement feature',
     })
     expect(launch.kind).toBe('queue')
     expect(launch.text.startsWith(handoffLaunchPrefix)).toBe(true)
@@ -288,11 +298,15 @@ describe('command validation mirrors RemoteCommand.validate()', () => {
     expect(isQueueControlText(launch.text)).toBe(true)
     expect(handoffCommandProposalID(launch)).toBe('handoff_1-abc')
     validateCommand(launch)
+    validateCommand(launchDefault)
 
     invalid({ ...launch, text: handoffLaunchPrefix + '{bad-json' })
     invalid({ ...launch, text: handoffLaunchPrefix + JSON.stringify({ id: 'h1', project: 'not-a-uuid', agent: 'codex', title: 'T', prompt: 'P' }) })
     invalid({ ...launch, text: handoffLaunchPrefix + JSON.stringify({ id: 'h1', project: targetProject, agent: 'codex', title: '   ', prompt: 'P' }) })
     invalid({ ...launch, text: handoffLaunchPrefix + JSON.stringify({ id: 'h1', project: targetProject, agent: 'codex', title: 'T', prompt: 'x'.repeat(65_537) }) })
+    invalid({ ...launch, text: handoffLaunchPrefix + JSON.stringify({ id: 'h1', project: targetProject, agent: 'codex', model: 'm', useDefaultModel: true, title: 'T', prompt: 'P' }) })
+    invalid({ ...launch, text: handoffLaunchPrefix + JSON.stringify({ id: 'h1', project: targetProject, agent: 'codex', model: 'bad\nmodel', title: 'T', prompt: 'P' }) })
+    invalid({ ...launch, text: handoffLaunchPrefix + JSON.stringify({ id: 'h1', project: targetProject, agent: 'codex', effort: 'x'.repeat(65), title: 'T', prompt: 'P' }) })
     invalid({ ...launch, turn: 'turn-1' })
   })
 })
@@ -365,14 +379,19 @@ describe('handoff plan commands', () => {
   const digest = 'a'.repeat(64)
 
   it('builds and validates handoff-plan-auto, pause, cancel, and stage-next commands', () => {
-    const enable = commands.handoffPlanAuto(base, 'chat-1', { planID, action: 'enable', planDigest: digest, agent: 'claude', openChat: true })
+    const enable = commands.handoffPlanAuto(base, 'chat-1', {
+      planID, action: 'enable', planDigest: digest, agent: 'antigravity', model: 'gemini-4-neon', effort: 'high', openChat: true,
+    })
+    const reapproveDefault = commands.handoffPlanAuto(base, 'chat-1', {
+      planID, action: 'reapprove', planDigest: digest, agent: 'claude', useDefaultModel: true, openChat: false,
+    })
     const resume = commands.handoffPlanAuto(base, 'chat-1', { planID, action: 'resume', planDigest: digest })
     const disable = commands.handoffPlanAuto(base, 'chat-1', { planID, action: 'disable' })
     const pause = commands.handoffPlanPause(base, 'chat-1', planID)
     const cancel = commands.handoffPlanCancel(base, 'chat-1', planID)
     const stageNext = commands.handoffPlanStageNext(base, 'chat-1', { planID, stepID, summary: 'Done manually' })
 
-    for (const command of [enable, resume, disable, pause, cancel, stageNext]) {
+    for (const command of [enable, reapproveDefault, resume, disable, pause, cancel, stageNext]) {
       validateCommand(command)
       expect(isQueueControlText(command.text)).toBe(true)
     }
@@ -382,7 +401,13 @@ describe('handoff plan commands', () => {
     invalid(commands.handoffPlanAuto(base, 'chat-1', { planID, action: 'enable', agent: 'claude' }))
     invalid(commands.handoffPlanAuto(base, 'chat-1', { planID, action: 'enable', planDigest: 'short', agent: 'claude' }))
     invalid(commands.handoffPlanAuto(base, 'chat-1', { planID, action: 'enable', planDigest: digest }))
+    invalid(commands.handoffPlanAuto(base, 'chat-1', { planID, action: 'enable', planDigest: digest, agent: 'claude', model: 'm', useDefaultModel: true }))
+    invalid(commands.handoffPlanAuto(base, 'chat-1', { planID, action: 'enable', planDigest: digest, agent: 'claude', effort: 'high', useDefaultModel: true }))
+    invalid(commands.handoffPlanAuto(base, 'chat-1', { planID, action: 'enable', planDigest: digest, agent: 'claude', model: 'bad\0model' }))
+    invalid(commands.handoffPlanAuto(base, 'chat-1', { planID, action: 'enable', planDigest: digest, agent: 'claude', effort: 'x'.repeat(65) }))
     invalid(commands.handoffPlanAuto(base, 'chat-1', { planID, action: 'resume' }))
+    invalid(commands.handoffPlanAuto(base, 'chat-1', { planID, action: 'resume', planDigest: digest, model: 'm' }))
+    invalid(commands.handoffPlanAuto(base, 'chat-1', { planID, action: 'disable', useDefaultModel: true }))
     invalid(commands.handoffPlanPause(base, 'chat-1', 'not-a-uuid'))
     invalid(commands.handoffPlanCancel(base, 'chat-1', 'not-a-uuid'))
     invalid(commands.handoffPlanStageNext(base, 'chat-1', { planID: 'bad', stepID }))

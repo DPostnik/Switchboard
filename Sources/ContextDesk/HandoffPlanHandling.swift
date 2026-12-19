@@ -25,6 +25,41 @@ struct HandoffPlanAutoAdvanceCountdown: Equatable, Identifiable {
     var remainingSeconds: Int
 }
 
+struct HandoffSelectionOption: Identifiable, Equatable {
+    let id: String
+    let title: String
+}
+
+enum HandoffModelSelectionFailure: Error, Equatable {
+    case invalidFormat
+    case modelUnavailable(agentName: String)
+    case effortUnavailable
+    case modelsNotLoaded(agentName: String)
+
+    var localizedDescription: String {
+        switch self {
+        case .invalidFormat:
+            return L10n.text("Некорректные параметры модели или уровня рассуждения.",
+                             "Invalid model or reasoning effort parameters.")
+        case .modelUnavailable(let agentName):
+            return L10n.text("Выбранная модель недоступна для агента \(agentName).",
+                             "The selected model is not available for \(agentName).")
+        case .effortUnavailable:
+            return L10n.text("Выбранный уровень рассуждения недоступен для этой модели.",
+                             "The selected reasoning effort is not available for this model.")
+        case .modelsNotLoaded(let agentName):
+            return L10n.text("Список моделей агента \(agentName) ещё не загружен.",
+                             "The model list for \(agentName) is not loaded yet.")
+        }
+    }
+}
+
+enum HandoffModelValidationOutcome: Equatable {
+    case valid(model: String?, effort: String?)
+    case deferredToSession(model: String?, effort: String?)
+    case invalid(HandoffModelSelectionFailure)
+}
+
 /// App-owned lifecycle, reconciliation, recovery, and fallback controls for multi-step `/handoff-plan` workflows.
 /// In Stages 1a/1b, `plan.json` is written only by `ChatDirectoryRuntime/server.py` (except 30-day retention under
 /// `flock`); Swift owns `SavedState.handoffPlanControls` and deterministic proposal cards in `handoff-proposals/`.
@@ -43,13 +78,115 @@ struct HandoffPlanAutoAdvanceCountdown: Equatable, Identifiable {
         state.handoffPlanControls = controls
     }
 
+    /// Consumes the single-use `RestartContinuation` file strictly before handoff-plan launch recovery so
+    /// planned app restarts preserve `autoAdvance` only for the plan whose current step requested the restart.
+    @discardableResult
+    func recoverHandoffPlansForBoot(
+        continuationURL: URL = RestartContinuation.file,
+        now: Date = Date()
+    ) -> [String] {
+        let continuations = RestartContinuation.take(from: continuationURL, now: now)
+        pendingPlannedRestartAutoAdvancePlans = recoverHandoffPlanLaunchStatesOnLaunch(
+            plannedRestartChatIDs: Set(continuations)
+        )
+        return continuations
+    }
+
+    /// Pauses any surviving planned-restart plans whose requester chat was not positively queued by `continueAfterRestart`.
+    func pauseUnqueuedPlannedRestartAutoAdvancePlans(queuedChatIDs: Set<String> = []) {
+        guard !pendingPlannedRestartAutoAdvancePlans.isEmpty else { return }
+        let pending = pendingPlannedRestartAutoAdvancePlans
+        pendingPlannedRestartAutoAdvancePlans = [:]
+        let queuedLower = Set(queuedChatIDs.map { $0.lowercased() })
+        var pausedAny = false
+        for (planKey, requesterChatID) in pending {
+            guard !queuedLower.contains(requesterChatID.lowercased()) else { continue }
+            let control = handoffPlanControl(for: planKey)
+            if control.autoAdvanceEnabled && control.pausedReason == nil && control.cancelledAt == nil && control.finishedAt == nil {
+                pauseHandoffPlanAutoAdvance(planID: planKey, reason: .appRestarted)
+                AppLog.lifecycle.notice("Handoff plan \(planKey, privacy: .public) auto-advance paused (.appRestarted): restart continuation was not queued for chat \(requesterChatID, privacy: .public)")
+                pausedAny = true
+            }
+        }
+        if pausedAny {
+            mobileRemote.requestPublication(immediate: true)
+        }
+    }
+
     /// Startup recovery: `.preparing` never created a session and resets safely to nil;
     /// `.launching` may have created a session before a crash and becomes `.uncertain` with `interruptedLaunch`;
-    /// active `autoAdvance` plans without an existing pause are paused with `appRestarted`.
-    func recoverHandoffPlanLaunchStatesOnLaunch() {
-        guard var controls = state.handoffPlanControls, !controls.isEmpty else { return }
+    /// active `autoAdvance` plans without an existing pause survive a planned restart only when the plan's first
+    /// remaining uncompleted step chat is present in `plannedRestartChatIDs`, and otherwise pause with `appRestarted`.
+    @discardableResult
+    func recoverHandoffPlanLaunchStatesOnLaunch(plannedRestartChatIDs: Set<String>) -> [String: String] {
+        guard var controls = state.handoffPlanControls, !controls.isEmpty else { return [:] }
+        let normalizedRestartChatIDs = Set(plannedRestartChatIDs.map { $0.lowercased() })
+        var survivingPlanRequesters: [String: String] = [:]
+
+        if !normalizedRestartChatIDs.isEmpty {
+            let activeChats = state.chats.filter { !$0.isArchived && !$0.isScheduledRecord }
+            for chat in activeChats where normalizedRestartChatIDs.contains(chat.id.lowercased()) {
+                guard let ref = chat.handoffPlanRef else { continue }
+                let planKey = ref.planID.lowercased()
+                let stepKey = ref.stepID.lowercased()
+                guard let control = controls[planKey] ?? controls[ref.planID],
+                      control.autoAdvanceEnabled,
+                      control.pausedReason == nil,
+                      control.cancelledAt == nil,
+                      control.finishedAt == nil else {
+                    continue
+                }
+                guard let plan = HandoffPlanStore.load(id: planKey, projects: state.projects, directory: handoffPlansDirectory),
+                      let stepIndex = plan.stepIndex(id: stepKey) else {
+                    continue
+                }
+                let step = plan.steps[stepIndex]
+                // All earlier steps must already be completed or skipped so an out-of-order manual launch cannot survive.
+                let earlierAllDone = plan.steps[..<stepIndex].allSatisfy { earlier in
+                    let earlierKey = earlier.id.lowercased()
+                    return earlier.status == .completed
+                        || control.manualStepCompletions[earlierKey] != nil
+                        || control.manualStepCompletions[earlier.id] != nil
+                        || control.skippedStepIDs.contains(earlierKey)
+                        || control.skippedStepIDs.contains(earlier.id)
+                }
+                guard earlierAllDone else { continue }
+
+                // The requesting step must be the currently active, uncompleted, launched step matching this exact chat.
+                let stepCompleted = step.status == .completed
+                    || control.manualStepCompletions[stepKey] != nil
+                    || control.manualStepCompletions[step.id] != nil
+                let stepSkipped = control.skippedStepIDs.contains(stepKey) || control.skippedStepIDs.contains(step.id)
+                let launchState = control.stepLaunchStates[stepKey] ?? control.stepLaunchStates[step.id]
+                let recordedChatID = control.stepChatIDs[stepKey] ?? control.stepChatIDs[step.id]
+                guard !stepCompleted,
+                      !stepSkipped,
+                      launchState == .launched,
+                      recordedChatID?.lowercased() == chat.id.lowercased() else {
+                    continue
+                }
+
+                // No later step may already have launch state, a recorded chat, or an active (non-archived) chat.
+                let hasLaterActivity = plan.steps[(stepIndex + 1)...].contains { later in
+                    let laterKey = later.id.lowercased()
+                    if control.stepLaunchStates[laterKey] != nil || control.stepLaunchStates[later.id] != nil {
+                        return true
+                    }
+                    if control.stepChatIDs[laterKey] != nil || control.stepChatIDs[later.id] != nil {
+                        return true
+                    }
+                    let laterRef = HandoffPlanRef(planID: planKey, stepID: laterKey)
+                    return activeChats.contains { $0.handoffPlanRef == laterRef }
+                }
+                guard !hasLaterActivity else { continue }
+
+                survivingPlanRequesters[planKey] = chat.id
+            }
+        }
+
         var changed = false
         for (planID, var control) in controls {
+            let planKey = planID.lowercased()
             var hadInterruptedLaunch = false
             for (stepID, launchState) in control.stepLaunchStates {
                 switch launchState {
@@ -65,6 +202,7 @@ struct HandoffPlanAutoAdvanceCountdown: Equatable, Identifiable {
                 }
             }
             if hadInterruptedLaunch {
+                survivingPlanRequesters.removeValue(forKey: planKey)
                 if control.pausedReason != .interruptedLaunch {
                     control.pausedReason = .interruptedLaunch
                     changed = true
@@ -73,8 +211,14 @@ struct HandoffPlanAutoAdvanceCountdown: Equatable, Identifiable {
                       control.pausedReason == nil,
                       control.cancelledAt == nil,
                       control.finishedAt == nil {
-                control.pausedReason = .appRestarted
-                changed = true
+                if let requesterChatID = survivingPlanRequesters[planKey] {
+                    AppLog.lifecycle.notice("Handoff plan \(planKey, privacy: .public) auto-advance survived planned restart via chat \(requesterChatID, privacy: .public)")
+                } else {
+                    control.pausedReason = .appRestarted
+                    changed = true
+                }
+            } else {
+                survivingPlanRequesters.removeValue(forKey: planKey)
             }
             controls[planID] = control
         }
@@ -82,6 +226,143 @@ struct HandoffPlanAutoAdvanceCountdown: Equatable, Identifiable {
             state.handoffPlanControls = controls
             persist()
         }
+        return survivingPlanRequesters
+    }
+
+    // MARK: - Model & Reasoning Effort Options and Validation
+
+    /// Single effort filter shared by macOS pickers, remote snapshot publishers, and launch/remote validators.
+    func allowedHandoffEfforts(for agent: AgentConnectionID, modelID: String) -> [String] {
+        if let catalog = modelCatalog(agent) {
+            return catalog.efforts.map(\.id).filter { $0 != "max" && catalog.isDispatchableEffort($0) }
+        }
+        guard let info = agentState(agent).models.first(where: { $0.id == modelID }) else { return [] }
+        let hidden = profile(agent)?.hiddenComposerEfforts ?? []
+        return info.efforts.filter { !hidden.contains($0) }
+    }
+
+    func handoffModelOptions(for agent: AgentConnectionID) -> [HandoffSelectionOption] {
+        if let catalog = modelCatalog(agent) {
+            return catalog.runnable.map { HandoffSelectionOption(id: $0.id, title: $0.menuTitle) }
+        }
+        return agentState(agent).models.map { HandoffSelectionOption(id: $0.id, title: $0.displayName) }
+    }
+
+    func handoffEffortOptions(for agent: AgentConnectionID, model: String?, project: UUID?) -> [HandoffSelectionOption] {
+        let normalizedModel = HandoffPlanAutoAdvance.normalizedSelection(model)
+        let effectiveModel = normalizedModel ?? resolvedDefaultModel(agent, project: project)
+        let ids = allowedHandoffEfforts(for: agent, modelID: effectiveModel)
+        return ids.map { HandoffSelectionOption(id: $0, title: handoffEffortTitle($0, for: agent)) }
+    }
+
+    func handoffModelTitle(_ id: String, for agent: AgentConnectionID) -> String {
+        if let catalog = modelCatalog(agent) { return catalog.title(id) }
+        if id.isEmpty { return L10n.text("Авто", "Auto") }
+        return agentState(agent).models.first { $0.id == id }?.displayName ?? id
+    }
+
+    func handoffEffortTitle(_ id: String, for agent: AgentConnectionID) -> String {
+        if id.isEmpty { return L10n.text("Авто", "Auto") }
+        if let title = modelCatalog(agent)?.effortTitle(id) { return title }
+        switch id.lowercased() {
+        case "none": return L10n.text("Без рассуждения", "None")
+        case "minimal": return L10n.text("Минимальное", "Minimal")
+        case "low": return L10n.text("Низкое", "Low")
+        case "medium": return L10n.text("Среднее", "Medium")
+        case "high": return L10n.text("Высокое", "High")
+        case "xhigh": return L10n.text("Очень высокое", "Very high")
+        case "max": return L10n.text("Максимальное", "Max")
+        default: return id
+        }
+    }
+
+    /// Validates an optional `(model, effort)` selection for `(agent, project)` without ever silently downgrading
+    /// an explicit selection to a default.
+    func validateHandoffModelSelection(
+        agent: AgentConnectionID,
+        model: String?,
+        effort: String?,
+        project: UUID?,
+        allowDeferredSessionDiscovery: Bool = false
+    ) -> HandoffModelValidationOutcome {
+        if let rawModel = model, rawModel.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) {
+            return .invalid(.invalidFormat)
+        }
+        if let rawEffort = effort, rawEffort.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) {
+            return .invalid(.invalidFormat)
+        }
+        let normalizedModel = HandoffPlanAutoAdvance.normalizedSelection(model)
+        let normalizedEffort = HandoffPlanAutoAdvance.normalizedSelection(effort)
+        if let m = normalizedModel, m.utf8.count > RemoteCommand.modelBytes {
+            return .invalid(.invalidFormat)
+        }
+        if let e = normalizedEffort, e.utf8.count > RemoteCommand.effortBytes {
+            return .invalid(.invalidFormat)
+        }
+        if normalizedModel == nil && normalizedEffort == nil {
+            return .valid(model: nil, effort: nil)
+        }
+        if let catalog = modelCatalog(agent) {
+            if let m = normalizedModel, !catalog.runnable.contains(where: { $0.id == m }) {
+                return .invalid(.modelUnavailable(agentName: agentName(agent)))
+            }
+            if let e = normalizedEffort {
+                let effectiveModel = normalizedModel ?? resolvedDefaultModel(agent, project: project)
+                guard allowedHandoffEfforts(for: agent, modelID: effectiveModel).contains(e) else {
+                    return .invalid(.effortUnavailable)
+                }
+            }
+            return .valid(model: normalizedModel, effort: normalizedEffort)
+        }
+        let available = agentState(agent).models
+        if available.isEmpty {
+            if allowDeferredSessionDiscovery && traits(agent).contains(.sessionModels) {
+                return .deferredToSession(model: normalizedModel, effort: normalizedEffort)
+            }
+            return .invalid(.modelsNotLoaded(agentName: agentName(agent)))
+        }
+        if let m = normalizedModel, !available.contains(where: { $0.id == m }) {
+            return .invalid(.modelUnavailable(agentName: agentName(agent)))
+        }
+        if let e = normalizedEffort {
+            let effectiveModel = normalizedModel ?? resolvedDefaultModel(agent, project: project)
+            guard !effectiveModel.isEmpty,
+                  allowedHandoffEfforts(for: agent, modelID: effectiveModel).contains(e) else {
+                return .invalid(.effortUnavailable)
+            }
+        }
+        return .valid(model: normalizedModel, effort: normalizedEffort)
+    }
+
+    /// Resolves concrete model and effort to send to an agent after `validateHandoffModelSelection` succeeded.
+    func resolveValidatedHandoffModelAndEffort(
+        agent: AgentConnectionID,
+        model: String?,
+        effort: String?,
+        project: UUID
+    ) -> (model: String, effort: String) {
+        let normalizedModel = HandoffPlanAutoAdvance.normalizedSelection(model)
+        let normalizedEffort = HandoffPlanAutoAdvance.normalizedSelection(effort)
+        let resolvedModel = normalizedModel ?? resolvedDefaultModel(agent, project: project)
+        if let explicitEffort = normalizedEffort {
+            return (resolvedModel, explicitEffort)
+        }
+        if normalizedModel != nil {
+            let allowed = allowedHandoffEfforts(for: agent, modelID: resolvedModel)
+            if allowed.isEmpty {
+                return (resolvedModel, modelCatalog(agent) != nil ? resolvedDefaultEffort(agent, project: project) : "")
+            }
+            let projectDefault = resolvedDefaultEffort(agent, project: project)
+            if allowed.contains(projectDefault) {
+                return (resolvedModel, projectDefault)
+            }
+            if let modelDefault = agentState(agent).models.first(where: { $0.id == resolvedModel })?.defaultEffort,
+               allowed.contains(modelDefault) {
+                return (resolvedModel, modelDefault)
+            }
+            return (resolvedModel, allowed.first ?? "")
+        }
+        return (resolvedModel, resolvedDefaultEffort(agent, project: project))
     }
 
     func refreshHandoffPlansAsync() async {
@@ -601,14 +882,17 @@ struct HandoffPlanAutoAdvanceCountdown: Equatable, Identifiable {
         return false
     }
 
-    /// Enables opt-in `autoAdvance` after the user reviews all remaining steps on macOS.
+    /// Enables opt-in `autoAdvance` after the user reviews all remaining steps on macOS or Web.
     /// Does not start an immediate countdown for an already-staged card; takes effect on the next step transition.
     @discardableResult
     func enableHandoffPlanAutoAdvance(
         planID: String,
         agent: AgentConnectionID,
+        model: String?,
+        effort: String?,
         openChat: Bool,
-        currentChatID: String? = nil
+        currentChatID: String? = nil,
+        reportUIError: Bool = true
     ) -> HandoffPlanPauseReason? {
         let planKey = planID.lowercased()
         guard let plan = HandoffPlanStore.load(id: planKey, projects: state.projects, directory: handoffPlansDirectory)
@@ -618,27 +902,48 @@ struct HandoffPlanAutoAdvanceCountdown: Equatable, Identifiable {
         let existingControl = handoffPlanControl(for: planKey)
         guard existingControl.cancelledAt == nil else { return .planCancelled }
         if operatorBlockerForAutoAdvance(plan: plan, currentChatID: currentChatID) {
-            self.error = HandoffPlanPauseReason.operatorRoleNotAutoLaunched.localizedDescription()
+            if reportUIError {
+                self.error = HandoffPlanPauseReason.operatorRoleNotAutoLaunched.localizedDescription()
+            }
             return .operatorRoleNotAutoLaunched
         }
         let remaining = remainingStepsForAutoAdvanceReview(plan: plan)
         var approved: [String: HandoffPlanApprovedStep] = [:]
         for step in remaining {
             guard let targetProject = state.projects.first(where: { $0.id == step.targetProjectID && !$0.isRemoved }) else {
-                self.error = HandoffPlanPauseReason.targetUnavailable.localizedDescription()
+                if reportUIError {
+                    self.error = HandoffPlanPauseReason.targetUnavailable.localizedDescription()
+                }
                 return .targetUnavailable
             }
             let effectiveRole = targetProject.chatRole(roleCatalog)
             if effectiveRole.id == AgentRoleID.fullOperator || effectiveRole.profile.effective.isUnrestricted {
-                self.error = HandoffPlanPauseReason.operatorRoleNotAutoLaunched.localizedDescription()
+                if reportUIError {
+                    self.error = HandoffPlanPauseReason.operatorRoleNotAutoLaunched.localizedDescription()
+                }
                 return .operatorRoleNotAutoLaunched
             }
-            approved[step.id.lowercased()] = HandoffPlanAutoAdvance.approvedStep(
-                for: step,
-                agent: agent,
-                roleID: nil,
-                effectiveRoleID: effectiveRole.id
-            )
+            switch validateHandoffModelSelection(agent: agent, model: model, effort: effort, project: targetProject.id) {
+            case .valid(let validModel, let validEffort):
+                approved[step.id.lowercased()] = HandoffPlanAutoAdvance.approvedStep(
+                    for: step,
+                    agent: agent,
+                    roleID: nil,
+                    effectiveRoleID: effectiveRole.id,
+                    model: validModel,
+                    effort: validEffort
+                )
+            case .deferredToSession:
+                if reportUIError {
+                    self.error = HandoffModelSelectionFailure.modelsNotLoaded(agentName: agentName(agent)).localizedDescription
+                }
+                return .targetUnavailable
+            case .invalid(let failure):
+                if reportUIError {
+                    self.error = failure.localizedDescription
+                }
+                return .targetUnavailable
+            }
         }
         let planDigest = HandoffPlanAutoAdvance.planImmutableDigest(for: plan)
         mutateHandoffPlanControl(for: planKey) { control in
@@ -714,7 +1019,9 @@ struct HandoffPlanAutoAdvanceCountdown: Equatable, Identifiable {
                 for: step,
                 agent: approved.agent,
                 roleID: approved.roleID,
-                effectiveRoleID: effectiveRole.id
+                effectiveRoleID: effectiveRole.id,
+                model: approved.model,
+                effort: approved.effort
             )
             guard approved.digest == expectedDigest else {
                 pauseHandoffPlanAutoAdvance(planID: planKey, reason: .planModified)
@@ -731,10 +1038,21 @@ struct HandoffPlanAutoAdvanceCountdown: Equatable, Identifiable {
     func reapproveAndResumeHandoffPlanAutoAdvance(
         planID: String,
         agent: AgentConnectionID,
+        model: String?,
+        effort: String?,
         openChat: Bool,
-        currentChatID: String? = nil
+        currentChatID: String? = nil,
+        reportUIError: Bool = true
     ) -> HandoffPlanPauseReason? {
-        enableHandoffPlanAutoAdvance(planID: planID, agent: agent, openChat: openChat, currentChatID: currentChatID)
+        enableHandoffPlanAutoAdvance(
+            planID: planID,
+            agent: agent,
+            model: model,
+            effort: effort,
+            openChat: openChat,
+            currentChatID: currentChatID,
+            reportUIError: reportUIError
+        )
     }
 
     /// Post-`finishActiveTurn` hook: sequentially refreshes proposals and plans from disk, then evaluates the pure
@@ -940,6 +1258,8 @@ struct HandoffPlanAutoAdvanceCountdown: Equatable, Identifiable {
                 projectID: fired.config.targetProjectID,
                 agent: fired.config.agent,
                 roleID: fired.config.roleID,
+                model: fired.config.model,
+                effort: fired.config.effort,
                 title: String(fired.nextStepTitle.prefix(HandoffProposal.maximumTitleLength)),
                 prompt: proposal.prompt,
                 useWorktree: nextStep.useWorktree,
@@ -1038,7 +1358,10 @@ struct HandoffPlanAutoAdvanceCountdown: Equatable, Identifiable {
             )
         }
 
-        let autoAgentTag = control.approvedSteps.values.first.flatMap { profile($0.agent)?.remoteAgent }
+        let firstRemainingApproved: HandoffPlanApprovedStep? = remainingStepsForAutoAdvanceReview(plan: plan).first.flatMap { step in
+            control.approvedSteps[step.id.lowercased()] ?? control.approvedSteps[step.id]
+        }
+        let autoAgentTag = firstRemainingApproved.flatMap { profile($0.agent)?.remoteAgent }
             ?? profile(defaultHandoffAgent())?.remoteAgent
         return RemoteHandoffPlan(
             id: planKey,
@@ -1052,6 +1375,8 @@ struct HandoffPlanAutoAdvanceCountdown: Equatable, Identifiable {
             autoAdvanceEnabled: control.autoAdvanceEnabled ? true : nil,
             autoAdvanceOpenChat: control.autoAdvanceOpenChat ? true : nil,
             autoAdvanceAgent: autoAgentTag,
+            autoAdvanceModel: firstRemainingApproved?.model,
+            autoAdvanceEffort: firstRemainingApproved?.effort,
             pausedReason: finished ? nil : control.pausedReason?.rawValue,
             pausedRequiresReapproval: !finished && control.pausedReason?.requiresReapproval == true ? true : nil,
             pausedIsTransient: !finished && control.pausedReason?.isTransient == true ? true : nil,

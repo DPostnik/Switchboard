@@ -2,9 +2,20 @@ import { useMemo, useState } from 'react'
 import { t } from '../i18n'
 import { s } from '../i18n/strings'
 import { commands, limits, utf8Length } from '../protocol/commands'
+import {
+  availableHandoffAgents,
+  effortMenuOptions,
+  effortsForHandoffModel,
+  handoffCommandModelFields,
+  initialHandoffSelection,
+  modelMenuOptions,
+  modelsForHandoffAgent,
+  reconcileHandoffSelection,
+  type HandoffModelSelection,
+} from '../protocol/handoffModelSelection'
 import { chatKey } from '../protocol/receipts'
-import { agentTitle, findProject, newChatModels } from '../protocol/snapshot'
-import type { RemoteChat, RemoteDevice, RemoteHandoffProposal, RemoteProject } from '../protocol/types'
+import { findProject } from '../protocol/snapshot'
+import type { RemoteChat, RemoteDevice, RemoteHandoffProposal } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
 import { ChoiceMenu, type ChoiceOption } from './ComposerMenus'
 import type { EngineLike } from './engineLike'
@@ -25,30 +36,9 @@ interface Props {
 
 const defaultRoleValue = ''
 
-function availableAgents(project: RemoteProject | undefined, fallbackProject: RemoteProject | undefined, defaultAgent: string | null | undefined): ChoiceOption[] {
-  const seen = new Set<string>()
-  const ids: string[] = []
-  const models = newChatModels(project).length > 0 ? newChatModels(project) : newChatModels(fallbackProject)
-  for (const model of models) {
-    const tag = (model.agent || 'codex').toLowerCase()
-    if (!seen.has(tag)) {
-      seen.add(tag)
-      ids.push(tag)
-    }
-  }
-  const preferred = defaultAgent?.toLowerCase()
-  if (preferred && !seen.has(preferred)) {
-    seen.add(preferred)
-    ids.unshift(preferred)
-  }
-  if (ids.length === 0) ids.push('codex')
-  return ids.map((id) => ({ id, label: agentTitle({ agent: id }) }))
-}
-
 /** Confirmation card for a staged `prepare_handoff` proposal, mirroring desktop `HandoffProposalCard`. */
 export function HandoffCard({ engine, state, device, chat, proposal, position, total }: Props) {
   const [projectID, setProjectID] = useState(proposal.targetProjectID)
-  const [agent, setAgent] = useState(() => (proposal.defaultAgent || '').toLowerCase())
   const [roleID, setRoleID] = useState(defaultRoleValue)
   const [title, setTitle] = useState(proposal.title)
   const [prompt, setPrompt] = useState(proposal.prompt)
@@ -70,10 +60,53 @@ export function HandoffCard({ engine, state, device, chat, proposal, position, t
   const activeProjectID = projectOptions.find((item) => item.id.toLowerCase() === projectID.toLowerCase())?.id ?? projectOptions[0]?.id ?? projectID
 
   const agentOptions = useMemo(
-    () => availableAgents(selectedProject, sourceProject, proposal.defaultAgent),
+    () => availableHandoffAgents(selectedProject, sourceProject, proposal.defaultAgent),
     [selectedProject, sourceProject, proposal.defaultAgent],
   )
-  const activeAgent = agentOptions.some((item) => item.id === agent) ? agent : agentOptions[0]?.id ?? 'codex'
+  const [selection, setSelection] = useState<HandoffModelSelection>(() => initialHandoffSelection({
+    targetProject: findProject(device, proposal.targetProjectID),
+    fallbackProject: sourceProject,
+    chat,
+    savedAgent: proposal.defaultAgent,
+    savedModel: proposal.defaultModel,
+    savedEffort: proposal.defaultEffort,
+    hasSavedApproval: Boolean(proposal.defaultModel || proposal.defaultEffort),
+  }))
+  const reconciledSelection = useMemo(
+    () => reconcileHandoffSelection(selection, selectedProject, sourceProject, agentOptions),
+    [selection, selectedProject, sourceProject, agentOptions],
+  )
+  const agentModels = useMemo(
+    () => modelsForHandoffAgent(selectedProject, sourceProject, reconciledSelection.agent),
+    [selectedProject, sourceProject, reconciledSelection.agent],
+  )
+  const modelOptions = useMemo(
+    () => modelMenuOptions(selectedProject, agentModels),
+    [selectedProject, agentModels],
+  )
+  const { efforts, defaultEffort } = useMemo(
+    () => effortsForHandoffModel(selectedProject, agentModels, reconciledSelection.model),
+    [selectedProject, agentModels, reconciledSelection.model],
+  )
+  const effortOptions = useMemo(
+    () => effortMenuOptions(efforts, defaultEffort),
+    [efforts, defaultEffort],
+  )
+
+  const handleProjectChange = (nextProjectID: string) => {
+    setProjectID(nextProjectID)
+    const nextProject = findProject(device, nextProjectID)
+    setSelection((current) => reconcileHandoffSelection(current, nextProject, sourceProject))
+  }
+  const handleAgentChange = (nextAgent: string) => {
+    setSelection((current) => reconcileHandoffSelection({ ...current, agent: nextAgent }, selectedProject, sourceProject, agentOptions))
+  }
+  const handleModelChange = (nextModel: string) => {
+    setSelection((current) => reconcileHandoffSelection({ ...current, model: nextModel }, selectedProject, sourceProject, agentOptions))
+  }
+  const handleEffortChange = (nextEffort: string) => {
+    setSelection((current) => reconcileHandoffSelection({ ...current, effort: nextEffort }, selectedProject, sourceProject, agentOptions))
+  }
 
   const roleOptions = useMemo<ChoiceOption[]>(() => {
     const roles = selectedProject?.settings?.roles ?? sourceProject?.settings?.roles ?? []
@@ -125,8 +158,9 @@ export function HandoffCard({ engine, state, device, chat, proposal, position, t
     void engine.perform(() => commands.launchHandoff(base, chat.id, {
       id: proposal.id,
       project: activeProjectID,
-      agent: activeAgent,
+      agent: reconciledSelection.agent,
       role: activeRole || null,
+      ...handoffCommandModelFields(reconciledSelection),
       title: [...trimmedTitle].slice(0, limits.handoffTitleLength).join(''),
       prompt: trimmedPrompt,
       worktree: useWorktree || undefined,
@@ -166,7 +200,7 @@ export function HandoffCard({ engine, state, device, chat, proposal, position, t
           label={s('project')}
           options={projectOptions}
           value={activeProjectID}
-          onChange={setProjectID}
+          onChange={handleProjectChange}
           disabled={locked}
           direction="up"
         />
@@ -174,8 +208,8 @@ export function HandoffCard({ engine, state, device, chat, proposal, position, t
           icon="cpu"
           label={s('agent')}
           options={agentOptions}
-          value={activeAgent}
-          onChange={setAgent}
+          value={reconciledSelection.agent}
+          onChange={handleAgentChange}
           disabled={locked}
           direction="up"
         />
@@ -188,6 +222,26 @@ export function HandoffCard({ engine, state, device, chat, proposal, position, t
           disabled={locked}
           direction="up"
         />
+        <ChoiceMenu
+          icon="sparkle"
+          label={s('model')}
+          options={modelOptions}
+          value={reconciledSelection.model}
+          onChange={handleModelChange}
+          disabled={locked}
+          direction="up"
+        />
+        {effortOptions.length > 0 && (
+          <ChoiceMenu
+            icon="diamond"
+            label={s('reasoning')}
+            options={effortOptions}
+            value={reconciledSelection.effort}
+            onChange={handleEffortChange}
+            disabled={locked}
+            direction="up"
+          />
+        )}
       </div>
 
       <input

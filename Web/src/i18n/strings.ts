@@ -342,6 +342,12 @@ export const strings = {
   handoffPlanAutoDisable: ['Отключить', 'Disable'],
   handoffPlanAutoResume: ['Возобновить автозапуск', 'Resume auto-advance'],
   handoffPlanAutoReapprove: ['Подтвердить и возобновить', 'Confirm & resume'],
+  handoffPlanAutoChangeAndResume: ['Изменить и возобновить', 'Change & resume'],
+  handoffPlanAutoRejected: [
+    'Не удалось применить настройки автозапуска (проверь доступность модели и подключения агента).',
+    'Could not apply auto-advance settings (check model availability and agent connection).',
+  ],
+  handoffEffortDefault: ['По умолчанию', 'Default'],
   handoffPlanAutoReviewTitle: ['Просмотр шагов перед автозапуском', 'Review steps before enabling auto-advance'],
   handoffPlanAutoReapproveTitle: ['Подтвердить обновлённые шаги плана', 'Confirm updated plan steps'],
   handoffPlanAutoReviewHint: [
@@ -382,7 +388,7 @@ export const strings = {
   handoffPlanPauseBoundaryCrossing: ['Следующий шаг переходит в другой проект или роль. Проверь и запусти его вручную.', 'The next step crosses into a different project or role. Review and launch it manually.'],
   handoffPlanPauseOperatorBlocked: ['Роль Operator не поддерживается для автозапуска.', 'The Operator role cannot be auto-launched.'],
   handoffPlanPauseUnmergedWorktree: ['Коммиты из worktree-ветки предыдущего шага ещё не слиты в текущий HEAD.', "Commits from the previous step's worktree branch are not merged into current HEAD."],
-  handoffPlanPauseTargetUnavailable: ['Целевой проект, агент или роль недоступны.', 'The target project, agent, or role is unavailable.'],
+  handoffPlanPauseTargetUnavailable: ['Целевой проект, агент, модель или роль недоступны.', 'The target project, agent, model, or role is unavailable.'],
   handoffPlanPauseUncertainLaunch: ['Предыдущий запуск завершился с неопределённым результатом.', 'The previous launch ended with an uncertain result.'],
   handoffPlanPauseInterruptedLaunch: ['Запуск шага был прерван при закрытии приложения.', 'A step launch was interrupted when the app closed.'],
   handoffPlanPauseAppRestarted: ['Автозапуск поставлен на паузу после перезапуска приложения.', 'Auto-advance was paused after the app restarted.'],

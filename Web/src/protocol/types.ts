@@ -220,6 +220,8 @@ export interface RemoteHandoffProposal {
   useWorktree?: boolean | null
   createdAt: string
   defaultAgent?: string | null
+  defaultModel?: string | null
+  defaultEffort?: string | null
   launching?: boolean | null
   planID?: string | null
   stepID?: string | null
@@ -275,6 +277,8 @@ export interface RemoteHandoffPlan {
   autoAdvanceEnabled?: boolean | null
   autoAdvanceOpenChat?: boolean | null
   autoAdvanceAgent?: string | null
+  autoAdvanceModel?: string | null
+  autoAdvanceEffort?: string | null
   pausedReason?: string | null
   pausedRequiresReapproval?: boolean | null
   pausedIsTransient?: boolean | null
@@ -291,6 +295,9 @@ export interface RemoteHandoffPlanAuto {
   action: RemoteHandoffPlanAutoAction
   planDigest?: string | null
   agent?: string | null
+  model?: string | null
+  effort?: string | null
+  useDefaultModel?: boolean | null
   openChat?: boolean | null
 }
 
@@ -305,6 +312,9 @@ export interface RemoteHandoffLaunch {
   project: string
   agent: string
   role?: string | null
+  model?: string | null
+  effort?: string | null
+  useDefaultModel?: boolean | null
   title: string
   prompt: string
   worktree?: boolean | null

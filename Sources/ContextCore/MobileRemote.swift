@@ -739,6 +739,10 @@ public struct RemoteHandoffProposal: Codable, Identifiable, Sendable, Equatable 
     public var createdAt: String
     /// Default agent tag (`codex`, `claude`, `antigravity`) matching desktop `defaultHandoffAgent()`.
     public var defaultAgent: String?
+    /// Optional default model ID (e.g. approved plan step model) for pre-filling Web handoff cards.
+    public var defaultModel: String?
+    /// Optional default reasoning effort (e.g. approved plan step effort) for pre-filling Web handoff cards.
+    public var defaultEffort: String?
     /// True while the Mac is currently launching this handoff.
     public var launching: Bool?
     /// Optional `/handoff-plan` metadata when this proposal represents a plan step; nil for standalone handoffs or older hosts.
@@ -750,7 +754,8 @@ public struct RemoteHandoffProposal: Codable, Identifiable, Sendable, Equatable 
     public var countdownSeconds: Int?
     public var countdownFireAt: String?
     public init(id: String, targetProjectID: String, targetProjectName: String, title: String, prompt: String,
-                useWorktree: Bool? = nil, createdAt: String, defaultAgent: String? = nil, launching: Bool? = nil,
+                useWorktree: Bool? = nil, createdAt: String, defaultAgent: String? = nil,
+                defaultModel: String? = nil, defaultEffort: String? = nil, launching: Bool? = nil,
                 planID: String? = nil, stepID: String? = nil, stepPosition: Int? = nil, totalSteps: Int? = nil,
                 countdownSeconds: Int? = nil, countdownFireAt: String? = nil) {
         self.id = id
@@ -761,6 +766,8 @@ public struct RemoteHandoffProposal: Codable, Identifiable, Sendable, Equatable 
         self.useWorktree = useWorktree
         self.createdAt = createdAt
         self.defaultAgent = defaultAgent
+        self.defaultModel = defaultModel
+        self.defaultEffort = defaultEffort
         self.launching = launching
         self.planID = planID
         self.stepID = stepID
@@ -781,17 +788,33 @@ public struct RemoteHandoffLaunch: Codable, Sendable, Equatable {
     public var agent: String
     /// nil inherits the target project's default role.
     public var role: String?
+    /// Optional explicit model ID; nil when inheriting default or sent by legacy clients.
+    public var model: String?
+    /// Optional explicit reasoning effort; nil when inheriting default or sent by legacy clients.
+    public var effort: String?
+    /// True when the client explicitly confirmed "Project default" (mutually exclusive with `model`/`effort`).
+    public var useDefaultModel: Bool?
     public var title: String
     public var prompt: String
     public var worktree: Bool?
-    public init(id: String, project: String, agent: String, role: String? = nil, title: String, prompt: String, worktree: Bool? = nil) {
+    public init(id: String, project: String, agent: String, role: String? = nil,
+                model: String? = nil, effort: String? = nil, useDefaultModel: Bool? = nil,
+                title: String, prompt: String, worktree: Bool? = nil) {
         self.id = id
         self.project = project
         self.agent = agent
         self.role = role
+        self.model = model
+        self.effort = effort
+        self.useDefaultModel = useDefaultModel
         self.title = title
         self.prompt = prompt
         self.worktree = worktree
+    }
+    static func isValidSelectionField(_ value: String, maxBytes: Int) -> Bool {
+        guard !value.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) else { return false }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && value.utf8.count <= maxBytes
     }
     public func validate() throws {
         guard RemoteHandoffProposal.isValidID(id),
@@ -799,6 +822,19 @@ public struct RemoteHandoffLaunch: Codable, Sendable, Equatable {
               !agent.isEmpty, agent.utf8.count <= 64 else { throw RemoteFailure.invalidCommand }
         if let role {
             guard !role.isEmpty, role.utf8.count <= 200 else { throw RemoteFailure.invalidCommand }
+        }
+        if useDefaultModel == true && (model != nil || effort != nil) {
+            throw RemoteFailure.invalidCommand
+        }
+        if let model {
+            guard Self.isValidSelectionField(model, maxBytes: RemoteCommand.modelBytes) else {
+                throw RemoteFailure.invalidCommand
+            }
+        }
+        if let effort {
+            guard Self.isValidSelectionField(effort, maxBytes: RemoteCommand.effortBytes) else {
+                throw RemoteFailure.invalidCommand
+            }
         }
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -921,6 +957,8 @@ public struct RemoteHandoffPlan: Codable, Identifiable, Sendable, Equatable {
     public var autoAdvanceEnabled: Bool?
     public var autoAdvanceOpenChat: Bool?
     public var autoAdvanceAgent: String?
+    public var autoAdvanceModel: String?
+    public var autoAdvanceEffort: String?
     public var pausedReason: String?
     public var pausedRequiresReapproval: Bool?
     public var pausedIsTransient: Bool?
@@ -940,6 +978,8 @@ public struct RemoteHandoffPlan: Codable, Identifiable, Sendable, Equatable {
         autoAdvanceEnabled: Bool? = nil,
         autoAdvanceOpenChat: Bool? = nil,
         autoAdvanceAgent: String? = nil,
+        autoAdvanceModel: String? = nil,
+        autoAdvanceEffort: String? = nil,
         pausedReason: String? = nil,
         pausedRequiresReapproval: Bool? = nil,
         pausedIsTransient: Bool? = nil,
@@ -959,6 +999,8 @@ public struct RemoteHandoffPlan: Codable, Identifiable, Sendable, Equatable {
         self.autoAdvanceEnabled = autoAdvanceEnabled
         self.autoAdvanceOpenChat = autoAdvanceOpenChat
         self.autoAdvanceAgent = autoAdvanceAgent
+        self.autoAdvanceModel = autoAdvanceModel
+        self.autoAdvanceEffort = autoAdvanceEffort
         self.pausedReason = pausedReason
         self.pausedRequiresReapproval = pausedRequiresReapproval
         self.pausedIsTransient = pausedIsTransient
@@ -975,12 +1017,28 @@ public struct RemoteHandoffPlanAuto: Codable, Sendable, Equatable {
     public var action: String
     public var planDigest: String?
     public var agent: String?
+    public var model: String?
+    public var effort: String?
+    /// True when the client explicitly confirmed "Project default" (mutually exclusive with `model`/`effort`).
+    public var useDefaultModel: Bool?
     public var openChat: Bool?
-    public init(planID: String, action: String, planDigest: String? = nil, agent: String? = nil, openChat: Bool? = nil) {
+    public init(
+        planID: String,
+        action: String,
+        planDigest: String? = nil,
+        agent: String? = nil,
+        model: String? = nil,
+        effort: String? = nil,
+        useDefaultModel: Bool? = nil,
+        openChat: Bool? = nil
+    ) {
         self.planID = planID.lowercased()
         self.action = action
         self.planDigest = planDigest?.lowercased()
         self.agent = agent
+        self.model = model
+        self.effort = effort
+        self.useDefaultModel = useDefaultModel
         self.openChat = openChat
     }
     public static func isValidSHA256Hex(_ value: String) -> Bool {
@@ -999,12 +1057,31 @@ public struct RemoteHandoffPlanAuto: Codable, Sendable, Equatable {
                   let agent, !agent.isEmpty, agent.utf8.count <= 64 else {
                 throw RemoteFailure.invalidCommand
             }
-        } else if action == "resume" {
-            guard let planDigest, Self.isValidSHA256Hex(planDigest) else {
+            if useDefaultModel == true && (model != nil || effort != nil) {
                 throw RemoteFailure.invalidCommand
             }
-        } else if let planDigest {
-            guard Self.isValidSHA256Hex(planDigest) else { throw RemoteFailure.invalidCommand }
+            if let model {
+                guard RemoteHandoffLaunch.isValidSelectionField(model, maxBytes: RemoteCommand.modelBytes) else {
+                    throw RemoteFailure.invalidCommand
+                }
+            }
+            if let effort {
+                guard RemoteHandoffLaunch.isValidSelectionField(effort, maxBytes: RemoteCommand.effortBytes) else {
+                    throw RemoteFailure.invalidCommand
+                }
+            }
+        } else if action == "resume" {
+            guard let planDigest, Self.isValidSHA256Hex(planDigest),
+                  model == nil, effort == nil, useDefaultModel == nil else {
+                throw RemoteFailure.invalidCommand
+            }
+        } else {
+            if let planDigest {
+                guard Self.isValidSHA256Hex(planDigest) else { throw RemoteFailure.invalidCommand }
+            }
+            guard model == nil, effort == nil, useDefaultModel == nil else {
+                throw RemoteFailure.invalidCommand
+            }
         }
         if let agent {
             guard !agent.isEmpty, agent.utf8.count <= 64 else { throw RemoteFailure.invalidCommand }
@@ -1229,6 +1306,7 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
     /// Message text cap, equal to the cloud's `remote_commands_text_check` (migration `202612070001`): fits a long meeting
     /// transcript and stays under Codex's 1,048,576-character input cap.
     public static let textBytes = 1_000_000
+    public static let modelBytes = 200, effortBytes = 64
     /// Kinds that only the interactions schema (`remote_interactions_version`) accepts.
     public static let interactionKinds: Set<String> = ["answer", "queue", "interrupt"]
     /// Kinds that only the web schema (`remote_web_version`) accepts: bring a chat back to the web, start an archive search.

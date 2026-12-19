@@ -2,10 +2,22 @@ import { useMemo, useState } from 'react'
 import { t } from '../i18n'
 import { s, type StringKey } from '../i18n/strings'
 import { commands } from '../protocol/commands'
+import {
+  availableHandoffAgents,
+  effortMenuOptions,
+  effortsForHandoffModel,
+  formatHandoffModelSummary,
+  handoffCommandModelFields,
+  initialHandoffSelection,
+  modelMenuOptions,
+  modelsForHandoffAgent,
+  reconcileHandoffSelection,
+  type HandoffModelSelection,
+} from '../protocol/handoffModelSelection'
 import { chatKey } from '../protocol/receipts'
-import { agentTitle, findProject, newChatModels } from '../protocol/snapshot'
+import { findProject } from '../protocol/snapshot'
 import type { RemoteChat, RemoteDevice, RemoteHandoffPlan, RemoteHandoffPlanStep } from '../protocol/types'
-import { ChoiceMenu, type ChoiceOption } from './ComposerMenus'
+import { ChoiceMenu } from './ComposerMenus'
 import type { EngineLike } from './engineLike'
 import { Icon } from './Icon'
 import { useNow } from './useNow'
@@ -61,41 +73,97 @@ function localizedStepStatus(status: string): string {
   }
 }
 
-function availableAgents(device: RemoteDevice, chat: RemoteChat, preferred: string | null | undefined): ChoiceOption[] {
-  const seen = new Set<string>()
-  const ids: string[] = []
-  const project = findProject(device, chat.project)
-  for (const model of newChatModels(project)) {
-    const tag = (model.agent || 'codex').toLowerCase()
-    if (!seen.has(tag)) {
-      seen.add(tag)
-      ids.push(tag)
-    }
-  }
-  const preferredTag = preferred?.toLowerCase()
-  if (preferredTag && !seen.has(preferredTag)) {
-    seen.add(preferredTag)
-    ids.unshift(preferredTag)
-  }
-  if (ids.length === 0) ids.push('codex')
-  return ids.map((id) => ({ id, label: agentTitle({ agent: id }) }))
-}
-
 /** Multi-step `/handoff-plan` tracker synced from the Mac with auto-advance review, 5s countdown, and controls. */
 export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
   const [open, setOpen] = useState(Boolean(!plan.finished && (plan.countdown || plan.pausedReason)))
   const [reviewMode, setReviewMode] = useState<'enable' | 'reapprove' | null>(null)
   const [confirmCancel, setConfirmCancel] = useState(false)
   const [acting, setActing] = useState(false)
+  const [lastAutoCommandID, setLastAutoCommandID] = useState<string | null>(null)
+
+  const remainingSteps = useMemo<RemoteHandoffPlanStep[]>(
+    () => plan.steps.filter((step) => step.status !== 'completed' && step.status !== 'skipped' && step.status !== 'cancelled'),
+    [plan.steps],
+  )
+  const sourceProject = findProject(device, chat.project)
+  const targetProject = findProject(device, remainingSteps[0]?.targetProjectID ?? chat.project) ?? sourceProject
 
   const agentOptions = useMemo(
-    () => availableAgents(device, chat, plan.autoAdvanceAgent),
-    [device, chat, plan.autoAdvanceAgent],
+    () => availableHandoffAgents(targetProject, sourceProject, plan.autoAdvanceAgent),
+    [targetProject, sourceProject, plan.autoAdvanceAgent],
   )
-  const [selectedAgent, setSelectedAgent] = useState(() => (plan.autoAdvanceAgent || agentOptions[0]?.id || 'codex').toLowerCase())
+  const [selection, setSelection] = useState<HandoffModelSelection>(() => initialHandoffSelection({
+    targetProject,
+    fallbackProject: sourceProject,
+    chat,
+    savedAgent: plan.autoAdvanceAgent,
+    savedModel: plan.autoAdvanceModel,
+    savedEffort: plan.autoAdvanceEffort,
+    hasSavedApproval: plan.autoAdvanceEnabled === true,
+  }))
   const [openChatAfterAuto, setOpenChatAfterAuto] = useState(plan.autoAdvanceOpenChat === true)
 
-  const activeAgent = agentOptions.some((item) => item.id === selectedAgent) ? selectedAgent : agentOptions[0]?.id ?? 'codex'
+  const reconciledSelection = useMemo(
+    () => reconcileHandoffSelection(selection, targetProject, sourceProject, agentOptions),
+    [selection, targetProject, sourceProject, agentOptions],
+  )
+  const agentModels = useMemo(
+    () => modelsForHandoffAgent(targetProject, sourceProject, reconciledSelection.agent),
+    [targetProject, sourceProject, reconciledSelection.agent],
+  )
+  const modelOptions = useMemo(
+    () => modelMenuOptions(targetProject, agentModels),
+    [targetProject, agentModels],
+  )
+  const { efforts, defaultEffort } = useMemo(
+    () => effortsForHandoffModel(targetProject, agentModels, reconciledSelection.model),
+    [targetProject, agentModels, reconciledSelection.model],
+  )
+  const effortOptions = useMemo(
+    () => effortMenuOptions(efforts, defaultEffort),
+    [efforts, defaultEffort],
+  )
+
+  const openReview = (mode: 'enable' | 'reapprove') => {
+    setSelection(initialHandoffSelection({
+      targetProject,
+      fallbackProject: sourceProject,
+      chat,
+      savedAgent: plan.autoAdvanceAgent,
+      savedModel: plan.autoAdvanceModel,
+      savedEffort: plan.autoAdvanceEffort,
+      hasSavedApproval: plan.autoAdvanceEnabled === true,
+    }))
+    setOpenChatAfterAuto(plan.autoAdvanceOpenChat === true)
+    setLastAutoCommandID(null)
+    setReviewMode(mode)
+  }
+
+  const updateAgent = (nextAgent: string) => {
+    setSelection((current) => reconcileHandoffSelection({ ...current, agent: nextAgent }, targetProject, sourceProject, agentOptions))
+  }
+  const updateModel = (nextModel: string) => {
+    setSelection((current) => reconcileHandoffSelection({ ...current, model: nextModel }, targetProject, sourceProject, agentOptions))
+  }
+  const updateEffort = (nextEffort: string) => {
+    setSelection((current) => reconcileHandoffSelection({ ...current, effort: nextEffort }, targetProject, sourceProject, agentOptions))
+  }
+
+  const activeAutoSummary = useMemo(() => {
+    if (!plan.autoAdvanceEnabled) return null
+    return formatHandoffModelSummary({
+      agent: (plan.autoAdvanceAgent || reconciledSelection.agent).toLowerCase(),
+      model: plan.autoAdvanceModel ?? '',
+      effort: plan.autoAdvanceEffort ?? '',
+      targetProject,
+      fallbackProject: sourceProject,
+    })
+  }, [plan.autoAdvanceEnabled, plan.autoAdvanceAgent, plan.autoAdvanceModel, plan.autoAdvanceEffort, reconciledSelection.agent, targetProject, sourceProject])
+
+  const lastAutoCommand = lastAutoCommandID
+    ? engine.getState().commands.find((item) => item.id === lastAutoCommandID)
+    : undefined
+
   const countdown = plan.countdown ?? null
   const now = useNow(500, countdown !== null)
   const countdownRemaining = (() => {
@@ -110,27 +178,27 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
   const cancelled = plan.cancelled === true
   const finished = plan.finished === true
   const operatorBlocked = plan.operatorBlocked === true
-  const remainingSteps = useMemo<RemoteHandoffPlanStep[]>(
-    () => plan.steps.filter((step) => step.status !== 'completed' && step.status !== 'skipped' && step.status !== 'cancelled'),
-    [plan.steps],
-  )
 
   const blocked = acting || engine.isBlocked(chatKey(device.id, chat.id))
   const base = { owner: engine.owner, device: device.id, project: chat.project }
 
-  const runAction = (action: () => ReturnType<typeof commands.handoffPlanPause>) => {
+  const runAction = (action: () => ReturnType<typeof commands.handoffPlanPause>, trackAutoCommand = false) => {
     if (blocked) return
     setActing(true)
-    void engine.perform(action).finally(() => setActing(false))
+    void engine.perform(action)
+      .then((cmd) => {
+        if (trackAutoCommand && cmd) setLastAutoCommandID(cmd.id)
+      })
+      .finally(() => setActing(false))
   }
 
   const pausePlan = () => runAction(() => commands.handoffPlanPause(base, chat.id, plan.id))
-  const disableAuto = () => runAction(() => commands.handoffPlanAuto(base, chat.id, { planID: plan.id, action: 'disable' }))
+  const disableAuto = () => runAction(() => commands.handoffPlanAuto(base, chat.id, { planID: plan.id, action: 'disable' }), true)
   const resumeAuto = () => runAction(() => commands.handoffPlanAuto(base, chat.id, {
     planID: plan.id,
     action: 'resume',
     planDigest: plan.planImmutableDigest,
-  }))
+  }), true)
   const confirmReview = () => {
     if (!reviewMode || operatorBlocked || remainingSteps.length === 0) return
     const action = reviewMode
@@ -139,9 +207,10 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
       planID: plan.id,
       action,
       planDigest: plan.planImmutableDigest,
-      agent: activeAgent,
+      agent: reconciledSelection.agent,
+      ...handoffCommandModelFields(reconciledSelection),
       openChat: openChatAfterAuto,
-    }))
+    }), true)
   }
   const cancelPlan = () => {
     setConfirmCancel(false)
@@ -226,7 +295,7 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
                       type="button"
                       className="button small primary"
                       disabled={blocked || operatorBlocked}
-                      onClick={() => setReviewMode('enable')}
+                      onClick={() => openReview('enable')}
                     >
                       {s('handoffPlanAutoEnable')}
                     </button>
@@ -257,20 +326,43 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
                       type="button"
                       className="button small primary"
                       disabled={blocked || operatorBlocked}
-                      onClick={() => setReviewMode('reapprove')}
+                      onClick={() => openReview('reapprove')}
                     >
                       {s('handoffPlanAutoReapprove')}
                     </button>
                   ) : plan.pausedIsTransient ? (
-                    <button type="button" className="button small primary" disabled={blocked} onClick={resumeAuto}>
-                      {s('handoffPlanAutoResume')}
-                    </button>
+                    <div className="handoff-plan-auto-actions">
+                      <button type="button" className="button small primary" disabled={blocked} onClick={resumeAuto}>
+                        {s('handoffPlanAutoResume')}
+                      </button>
+                      {plan.pausedReason === 'targetUnavailable' && (
+                        <button
+                          type="button"
+                          className="button small"
+                          disabled={blocked || operatorBlocked}
+                          onClick={() => openReview('reapprove')}
+                        >
+                          {s('handoffPlanAutoChangeAndResume')}
+                        </button>
+                      )}
+                    </div>
                   ) : null}
                 </div>
               )}
 
+              {lastAutoCommand?.status === 'rejected' && (
+                <p className="status-line bad" role="alert">{s('handoffPlanAutoRejected')}</p>
+              )}
+
               {plan.autoAdvanceEnabled && !plan.pausedReason && (
-                <p className="handoff-plan-note muted">{s('handoffPlanAutoActiveHint')}</p>
+                <>
+                  {activeAutoSummary && (
+                    <p className="handoff-plan-note">
+                      <strong>{s('model')}:</strong> {activeAutoSummary}
+                    </p>
+                  )}
+                  <p className="handoff-plan-note muted">{s('handoffPlanAutoActiveHint')}</p>
+                </>
               )}
 
               {reviewMode && (
@@ -285,11 +377,31 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
                       icon="cpu"
                       label={s('agent')}
                       options={agentOptions}
-                      value={activeAgent}
-                      onChange={setSelectedAgent}
+                      value={reconciledSelection.agent}
+                      onChange={updateAgent}
                       disabled={blocked}
                       direction="up"
                     />
+                    <ChoiceMenu
+                      icon="sparkle"
+                      label={s('model')}
+                      options={modelOptions}
+                      value={reconciledSelection.model}
+                      onChange={updateModel}
+                      disabled={blocked}
+                      direction="up"
+                    />
+                    {effortOptions.length > 0 && (
+                      <ChoiceMenu
+                        icon="diamond"
+                        label={s('reasoning')}
+                        options={effortOptions}
+                        value={reconciledSelection.effort}
+                        onChange={updateEffort}
+                        disabled={blocked}
+                        direction="up"
+                      />
+                    )}
                     <label className="handoff-checkbox">
                       <input
                         type="checkbox"
@@ -302,28 +414,39 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
                   </div>
 
                   <div className="handoff-plan-review-list">
-                    {remainingSteps.map((step) => (
-                      <div key={step.id} className="handoff-plan-review-step">
-                        <div className="handoff-plan-step-head">
-                          <strong>{step.position}. {step.title}</strong>
-                          {step.useWorktree && <span className="handoff-plan-pill">worktree</span>}
-                        </div>
-                        <div className="handoff-plan-step-meta">
-                          <span>{step.targetProjectName}</span>
-                          {step.effectiveRoleName && (
-                            <span className={step.isOperatorRole ? 'handoff-plan-warn' : undefined}>
-                              · {step.effectiveRoleName}
-                            </span>
+                    {remainingSteps.map((step) => {
+                      const stepProject = findProject(device, step.targetProjectID) ?? sourceProject
+                      const stepModelSummary = formatHandoffModelSummary({
+                        agent: reconciledSelection.agent,
+                        model: reconciledSelection.model,
+                        effort: reconciledSelection.effort,
+                        targetProject: stepProject,
+                        fallbackProject: sourceProject,
+                      })
+                      return (
+                        <div key={step.id} className="handoff-plan-review-step">
+                          <div className="handoff-plan-step-head">
+                            <strong>{step.position}. {step.title}</strong>
+                            {step.useWorktree && <span className="handoff-plan-pill">worktree</span>}
+                          </div>
+                          <div className="handoff-plan-step-meta">
+                            <span>{step.targetProjectName}</span>
+                            <span>· {stepModelSummary}</span>
+                            {step.effectiveRoleName && (
+                              <span className={step.isOperatorRole ? 'handoff-plan-warn' : undefined}>
+                                · {step.effectiveRoleName}
+                              </span>
+                            )}
+                          </div>
+                          <pre className="handoff-plan-review-prompt">{step.prompt}</pre>
+                          {step.acceptanceCriteria && (
+                            <div className="handoff-plan-step-meta">
+                              {s('handoffPlanCriteria')}: {step.acceptanceCriteria}
+                            </div>
                           )}
                         </div>
-                        <pre className="handoff-plan-review-prompt">{step.prompt}</pre>
-                        {step.acceptanceCriteria && (
-                          <div className="handoff-plan-step-meta">
-                            {s('handoffPlanCriteria')}: {step.acceptanceCriteria}
-                          </div>
-                        )}
-                      </div>
-                    ))}
+                      )
+                    })}
                   </div>
 
                   <div className="handoff-plan-auto-actions">

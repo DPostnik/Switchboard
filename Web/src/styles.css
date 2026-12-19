@@ -1224,7 +1224,8 @@ button:disabled { cursor: default; }
   .action-card { padding: 12px 13px; }
   .action-buttons { flex-direction: column-reverse; }
   .action-buttons .button { width: 100%; min-height: 38px; }
-  .handoff-controls .chip { max-width: 100%; }
+  .handoff-controls .chip,
+  .handoff-plan-review-controls .chip { max-width: 100%; }
   .handoff-prompt { min-height: 76px; max-height: 150px; }
   .handoff-launching { margin-right: 0; justify-content: center; }
 
@@ -1615,6 +1616,8 @@ button:disabled { cursor: default; }
 .handoff-plan-review-controls {
   justify-content: flex-start;
 }
+.handoff-plan-review-controls .composer-menu { max-width: 100%; }
+.handoff-plan-review-controls .chip { max-width: 220px; }
 
 .handoff-plan-paused {
   display: flex;

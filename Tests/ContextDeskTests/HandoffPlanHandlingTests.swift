@@ -50,7 +50,7 @@ import AgentContract
     model.state = state
     model.handoffProposalDirectory = inbox
     model.handoffPlansDirectory = plansDir
-    model.recoverHandoffPlanLaunchStatesOnLaunch()
+    model.recoverHandoffPlanLaunchStatesOnLaunch(plannedRestartChatIDs: [])
 
     let recovered = model.handoffPlanControl(for: plan.id)
     #expect(recovered.stepLaunchStates[step1.id] == nil)
@@ -245,27 +245,28 @@ import AgentContract
         $0.autoAdvanceEnabled = true
         $0.pausedReason = nil
     }
-    model.recoverHandoffPlanLaunchStatesOnLaunch()
+    model.recoverHandoffPlanLaunchStatesOnLaunch(plannedRestartChatIDs: [])
     #expect(model.handoffPlanControl(for: plan.id).pausedReason == .appRestarted)
 
     model.mutateHandoffPlanControl(for: plan.id) {
         $0.stepLaunchStates[step2.id] = .launching
         $0.pausedReason = nil
     }
-    model.recoverHandoffPlanLaunchStatesOnLaunch()
+    model.recoverHandoffPlanLaunchStatesOnLaunch(plannedRestartChatIDs: [])
     #expect(model.handoffPlanControl(for: plan.id).stepLaunchStates[step2.id] == .uncertain)
     #expect(model.handoffPlanControl(for: plan.id).pausedReason == .interruptedLaunch)
 
     // Clear uncertain launch state and enable autoAdvance cleanly.
     model.mutateHandoffPlanControl(for: plan.id) { $0.stepLaunchStates.removeValue(forKey: step2.id) }
-    #expect(model.enableHandoffPlanAutoAdvance(planID: plan.id, agent: .appClaude, openChat: false, currentChatID: step1Chat.id) == nil)
+    #expect(model.enableHandoffPlanAutoAdvance(planID: plan.id, agent: .appClaude, model: nil, effort: nil, openChat: false, currentChatID: step1Chat.id) == nil)
     #expect(model.handoffPlanControl(for: plan.id).autoAdvanceEnabled)
     #expect(model.handoffPlanControl(for: plan.id).pausedReason == nil)
 
     // 2. Countdown producers: userPaused, userActivityInChat, restartPending, stepDismissed.
     let cfg = HandoffPlanAutoAdvance.LaunchConfig(
         planID: plan.id, currentStepID: step1.id, nextStepID: step2.id, proposalID: det2,
-        targetProjectID: project.id, agent: .appClaude, roleID: nil, effectiveRoleID: AgentRoleID.developer, openChat: false
+        targetProjectID: project.id, agent: .appClaude, roleID: nil, effectiveRoleID: AgentRoleID.developer,
+        model: nil, effort: nil, openChat: false
     )
     model.startHandoffPlanCountdown(plan: plan, currentStep: step1, nextStep: step2, proposal: prop2, config: cfg)
     #expect(model.handoffPlanCountdowns[plan.id] != nil)
@@ -312,12 +313,12 @@ import AgentContract
     // Security-change pause cannot resume directly without re-approval.
     #expect(model.resumeHandoffPlanAutoAdvance(planID: plan.id) == false)
     // Re-approving updates digests and clears pausedReason.
-    #expect(model.reapproveAndResumeHandoffPlanAutoAdvance(planID: plan.id, agent: .appClaude, openChat: false, currentChatID: step1Chat.id) == nil)
+    #expect(model.reapproveAndResumeHandoffPlanAutoAdvance(planID: plan.id, agent: .appClaude, model: nil, effort: nil, openChat: false, currentChatID: step1Chat.id) == nil)
     #expect(model.handoffPlanControl(for: plan.id).pausedReason == nil)
 
     // Operator role blocks enabling autoAdvance.
     model.state.projects[0].chatRoleID = AgentRoleID.fullOperator
-    #expect(model.enableHandoffPlanAutoAdvance(planID: plan.id, agent: .appClaude, openChat: false, currentChatID: step1Chat.id) == .operatorRoleNotAutoLaunched)
+    #expect(model.enableHandoffPlanAutoAdvance(planID: plan.id, agent: .appClaude, model: nil, effort: nil, openChat: false, currentChatID: step1Chat.id) == .operatorRoleNotAutoLaunched)
 }
 
 @MainActor
@@ -365,14 +366,14 @@ import AgentContract
     model.handoffPlansDirectory = plansDir
     model.refreshHandoffPlans()
     model.refreshHandoffProposals()
-    #expect(model.enableHandoffPlanAutoAdvance(planID: plan.id, agent: .appClaude, openChat: false, currentChatID: step1Chat.id) == nil)
+    #expect(model.enableHandoffPlanAutoAdvance(planID: plan.id, agent: .appClaude, model: nil, effort: nil, openChat: false, currentChatID: step1Chat.id) == nil)
 
     // 1. Tampered proposal file on disk -> launch gate rejects with .proposalMismatch.
     var tamperedProp = prop2
     tamperedProp.prompt = "Tampered prompt in card"
     try HandoffProposalInbox.write(tamperedProp, directory: inbox)
     let outcome1 = await model.launchHandoffProposalOutcome(
-        det2, projectID: project.id, agent: .appClaude, roleID: nil,
+        det2, projectID: project.id, agent: .appClaude, roleID: nil, model: nil, effort: nil,
         title: step2.title, prompt: tamperedProp.prompt, useWorktree: false,
         openAfterLaunch: false, markWebVisible: false, isAutoAdvance: true
     )
@@ -381,7 +382,7 @@ import AgentContract
 
     // Restore valid proposal and re-approve.
     try HandoffProposalInbox.write(prop2, directory: inbox)
-    #expect(model.reapproveAndResumeHandoffPlanAutoAdvance(planID: plan.id, agent: .appClaude, openChat: false, currentChatID: step1Chat.id) == nil)
+    #expect(model.reapproveAndResumeHandoffPlanAutoAdvance(planID: plan.id, agent: .appClaude, model: nil, effort: nil, openChat: false, currentChatID: step1Chat.id) == nil)
 
     // 2. Tampered plan.json on disk -> launch gate rejects with .planModified.
     var tamperedPlan = plan
@@ -391,7 +392,7 @@ import AgentContract
     matchingTamperedProp.prompt = tamperedPlan.steps[1].prompt
     try HandoffProposalInbox.write(matchingTamperedProp, directory: inbox)
     let outcome2 = await model.launchHandoffProposalOutcome(
-        det2, projectID: project.id, agent: .appClaude, roleID: nil,
+        det2, projectID: project.id, agent: .appClaude, roleID: nil, model: nil, effort: nil,
         title: step2.title, prompt: tamperedPlan.steps[1].prompt, useWorktree: false,
         openAfterLaunch: false, markWebVisible: false, isAutoAdvance: true
     )
@@ -401,19 +402,20 @@ import AgentContract
     // Restore valid plan + proposal + re-approve.
     try encoder.encode(plan).write(to: HandoffPlanStore.planURL(id: plan.id, directory: plansDir))
     try HandoffProposalInbox.write(prop2, directory: inbox)
-    #expect(model.reapproveAndResumeHandoffPlanAutoAdvance(planID: plan.id, agent: .appClaude, openChat: false, currentChatID: step1Chat.id) == nil)
+    #expect(model.reapproveAndResumeHandoffPlanAutoAdvance(planID: plan.id, agent: .appClaude, model: nil, effort: nil, openChat: false, currentChatID: step1Chat.id) == nil)
 
     // 3. Manual Launch cancels active countdown without double-launching.
     let cfg = HandoffPlanAutoAdvance.LaunchConfig(
         planID: plan.id, currentStepID: step1.id, nextStepID: step2.id, proposalID: det2,
-        targetProjectID: project.id, agent: .appClaude, roleID: nil, effectiveRoleID: AgentRoleID.developer, openChat: false
+        targetProjectID: project.id, agent: .appClaude, roleID: nil, effectiveRoleID: AgentRoleID.developer,
+        model: nil, effort: nil, openChat: false
     )
     model.handoffPlanCountdownDuration = 10
     model.startHandoffPlanCountdown(plan: plan, currentStep: step1, nextStep: step2, proposal: prop2, config: cfg)
     #expect(model.handoffPlanCountdowns[plan.id] != nil)
     // Manual launch enters gate (cancels countdown immediately even though no agent client is connected in test).
     _ = await model.launchHandoffProposalOutcome(
-        det2, projectID: project.id, agent: .appClaude, roleID: nil,
+        det2, projectID: project.id, agent: .appClaude, roleID: nil, model: nil, effort: nil,
         title: step2.title, prompt: step2.prompt, useWorktree: false,
         openAfterLaunch: false, markWebVisible: false, isAutoAdvance: false
     )
@@ -478,7 +480,7 @@ import AgentContract
     model.refreshHandoffPlans()
 
     // Enable auto-advance first.
-    #expect(model.enableHandoffPlanAutoAdvance(planID: plan.id, agent: .appClaude, openChat: false, currentChatID: creator.id) == nil)
+    #expect(model.enableHandoffPlanAutoAdvance(planID: plan.id, agent: .appClaude, model: nil, effort: nil, openChat: false, currentChatID: creator.id) == nil)
     #expect(model.handoffPlanControl(for: plan.id).autoAdvanceEnabled == true)
     #expect(model.handoffPlanControl(for: plan.id).pausedReason == nil)
 
@@ -501,7 +503,7 @@ import AgentContract
     #expect(model.handoffPlanControl(for: plan.id).pausedReason == .planModified)
 
     // Re-approve resumes, then skipping pending step 3 pauses with .planModified again.
-    #expect(model.reapproveAndResumeHandoffPlanAutoAdvance(planID: plan.id, agent: .appClaude, openChat: false, currentChatID: creator.id) == nil)
+    #expect(model.reapproveAndResumeHandoffPlanAutoAdvance(planID: plan.id, agent: .appClaude, model: nil, effort: nil, openChat: false, currentChatID: creator.id) == nil)
     #expect(model.handoffPlanControl(for: plan.id).pausedReason == nil)
 
     #expect(model.setHandoffPlanStepSkipped(planID: plan.id, stepID: step3.id, skipped: true) == true)
@@ -511,4 +513,500 @@ import AgentContract
     // Unskipping restores step 3 to pending.
     #expect(model.setHandoffPlanStepSkipped(planID: plan.id, stepID: step3.id, skipped: false) == true)
     #expect(!model.handoffPlanControl(for: plan.id).skippedStepIDs.contains(step3.id))
+}
+
+private actor PlanModelTestAgent: AgentIntegration {
+    nonisolated let events: AsyncStream<AgentEvent>
+    private let sink: AsyncStream<AgentEvent>.Continuation
+    let connection: AgentConnectionID
+    private let context: AgentContext
+    private var advertisedModels: [AgentModelInfo]
+    private var postPrepareModels: [AgentModelInfo]?
+    private var failSubmit: Bool
+    private(set) var prepared: [AgentExecutionRequest] = []
+    private(set) var submitted: [AgentExecutionRequest] = []
+
+    init(
+        connection: AgentConnectionID,
+        models: [AgentModelInfo],
+        postPrepareModels: [AgentModelInfo]? = nil,
+        failSubmit: Bool = false
+    ) {
+        self.connection = connection
+        self.context = AgentContext(connection: connection, accountRevision: UUID())
+        self.advertisedModels = models
+        self.postPrepareModels = postPrepareModels
+        self.failSubmit = failSubmit
+        (events, sink) = AsyncStream.makeStream()
+    }
+
+    func setModels(_ models: [AgentModelInfo]) { advertisedModels = models }
+    func setPostPrepareModels(_ models: [AgentModelInfo]?) { postPrepareModels = models }
+    func setFailSubmit(_ value: Bool) { failSubmit = value }
+
+    private var descriptorValue: AgentDescriptor {
+        AgentDescriptor(
+            context: context,
+            identityMode: .appOwnedHome,
+            capabilities: [.interactiveSessions],
+            permissions: AgentPermissionSupport(roleProfiles: true),
+            routes: [.direct]
+        )
+    }
+
+    func optimizerEnvironment(home: URL) async -> AgentResult<[String: String]> { .success([:]) }
+    func connect(_ configuration: AgentConnectionConfiguration) async -> AgentResult<AgentDescriptor> { .success(descriptorValue) }
+    func descriptor() async -> AgentResult<AgentDescriptor> { .success(descriptorValue) }
+    func disconnect() async {}
+    func observe(sessions: [AgentSessionReference]) async {}
+    func account() async -> AgentResult<AgentAccountInfo> { .success(.init(authenticated: true, plan: nil)) }
+    func authenticate(_ action: AgentAuthenticationAction) async -> AgentResult<AgentAuthenticationStep> { .rejected(.unsupported(.authenticationManagement)) }
+    func models() async -> AgentResult<[AgentModelInfo]> {
+        if advertisedModels.isEmpty {
+            return .rejected(.unsupported(.modelDiscovery))
+        }
+        return .success(advertisedModels)
+    }
+    func limits() async -> AgentResult<AccountLimits> { .rejected(.unsupported(.accountLimits)) }
+    func configure(_ tools: AgentToolConfiguration, context: AgentContext) async -> AgentResult<Void> { .rejected(.unsupported(.toolRegistration)) }
+    func prepare(_ request: AgentExecutionRequest) async -> AgentResult<AgentSessionReference> {
+        prepared.append(request)
+        if let postPrepareModels {
+            advertisedModels = postPrepareModels
+        }
+        return .success(.init(connection: connection, nativeID: "native-\(prepared.count)"))
+    }
+    func submit(_ request: AgentExecutionRequest) async -> AgentResult<AgentExecutionHandle> {
+        submitted.append(request)
+        if failSubmit {
+            return .rejected(.invalidInput)
+        }
+        return .success(.init(context: context, requestID: request.id, session: request.session, turnID: "turn-\(submitted.count)"))
+    }
+    func cancel(_ execution: AgentExecutionHandle) async -> AgentResult<AgentCancellation> { .unavailable }
+    func answer(_ id: UUID, session: AgentSessionReference, context: AgentContext, response: AgentInteractionResponse) async -> AgentResult<Void> { .unavailable }
+    func rejectInteraction(_ id: UUID) async {}
+    func history(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<[AgentHistoryTurn]> { .success([]) }
+    func summarySource(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<AgentSummarySource> { .unavailable }
+    func rename(_ session: AgentSessionReference, title: String, context: AgentContext) async -> AgentResult<Void> { .unavailable }
+    func setArchived(_ archived: Bool, session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> { .unavailable }
+    func delete(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> { .unavailable }
+    func generate(_ request: AgentGenerationRequest, environment: AgentGenerationEnvironment,
+                  willStart: @escaping @Sendable () async throws -> Void) async -> AgentResult<AgentGenerationOutput> { .unavailable }
+    func cancelGeneration(_ id: UUID) async {}
+}
+
+@MainActor
+@Test func handoffPlanAutoAdvanceSurvivesPlannedRestartAndFailsClosedOtherwise() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("hp-restart-\(UUID().uuidString)", isDirectory: true)
+    let plansDir = root.appendingPathComponent("plans", isDirectory: true)
+    let inboxDir = root.appendingPathComponent("inbox", isDirectory: true)
+    try FileManager.default.createDirectory(at: plansDir, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: inboxDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    var testProfile = AgentIntegrationFactory.antigravityProfile
+    testProfile.installation = nil
+    let connection = testProfile.connection
+    let neon = AgentModelInfo(id: "gemini-4-neon", displayName: "Gemini 4 Neon", defaultEffort: "medium", efforts: ["low", "medium", "high", "xhigh"])
+    let agent = PlanModelTestAgent(connection: connection, models: [neon])
+    let registration = AgentRegistration(
+        profile: testProfile,
+        integration: agent,
+        home: root.appendingPathComponent("antigravity"),
+        generationHome: root.appendingPathComponent("antigravity"),
+        generationExecutable: nil
+    )
+
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .iso8601
+
+    var project = Project(path: root.appendingPathComponent("Repo").path)
+    project.chatRoleID = AgentRoleID.developer
+    try FileManager.default.createDirectory(atPath: project.path, withIntermediateDirectories: true)
+
+    let creator = Chat(session: .init(connection: connection, nativeID: "creator-native"), projectID: project.id, title: "Creator", model: "gemini-4-neon")
+    let step1 = HandoffPlanStep(title: "Step 1", targetProjectID: project.id, targetProjectName: project.name, prompt: "Build & restart", status: .staged)
+    let step2 = HandoffPlanStep(title: "Step 2", targetProjectID: project.id, targetProjectName: project.name, prompt: "Follow-up", status: .pending)
+    var plan1 = HandoffPlan(sourceChatID: creator.id, title: "Plan 1", steps: [step1, step2])
+    var step1Chat = Chat(session: .init(connection: connection, nativeID: "ag-conv-step1"), projectID: project.id, title: "Step 1", model: "gemini-4-neon")
+    step1Chat.handoffPlanRef = HandoffPlanRef(planID: plan1.id, stepID: step1.id)
+    // An archived chat for step 2 from an aborted earlier attempt must NOT block survival.
+    var archivedLaterChat = Chat(session: .init(connection: connection, nativeID: "ag-conv-archived"), projectID: project.id, title: "Old Step 2", model: "gemini-4-neon")
+    archivedLaterChat.archived = true
+    archivedLaterChat.handoffPlanRef = HandoffPlanRef(planID: plan1.id, stepID: step2.id)
+
+    let p2Step1 = HandoffPlanStep(title: "Other 1", targetProjectID: project.id, targetProjectName: project.name, prompt: "Other", status: .staged)
+    let p2Step2 = HandoffPlanStep(title: "Other 2", targetProjectID: project.id, targetProjectName: project.name, prompt: "Other 2", status: .pending)
+    let plan2 = HandoffPlan(sourceChatID: creator.id, title: "Unrelated Plan 2", steps: [p2Step1, p2Step2])
+    var p2Step1Chat = Chat(session: .init(connection: connection, nativeID: "ag-conv-p2"), projectID: project.id, title: "Other 1", model: "gemini-4-neon")
+    p2Step1Chat.handoffPlanRef = HandoffPlanRef(planID: plan2.id, stepID: p2Step1.id)
+
+    try encoder.encode(plan1).write(to: HandoffPlanStore.planURL(id: plan1.id, directory: plansDir))
+    try encoder.encode(plan2).write(to: HandoffPlanStore.planURL(id: plan2.id, directory: plansDir))
+
+    let model = DeskModel(
+        agents: [registration],
+        store: AppStore(file: root.appendingPathComponent("meta.sqlite")),
+        capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
+        pluginDirectory: root.appendingPathComponent("plugins"),
+        summaryResources: nil,
+        summaryHome: root.appendingPathComponent("claude"),
+        jobStore: JobStore(file: root.appendingPathComponent("jobs.json"))
+    )
+    model.handoffPlansDirectory = plansDir
+    model.handoffProposalDirectory = inboxDir
+    model.state.projects = [project]
+    model.state.chats = [creator, step1Chat, archivedLaterChat, p2Step1Chat]
+    await model.connect(connection)
+    model.refreshHandoffPlans()
+
+    // Arm both plans with explicit model + effort and mark step1 launched.
+    #expect(model.enableHandoffPlanAutoAdvance(planID: plan1.id, agent: connection, model: "gemini-4-neon", effort: "high", openChat: false, currentChatID: step1Chat.id) == nil)
+    #expect(model.enableHandoffPlanAutoAdvance(planID: plan2.id, agent: connection, model: "gemini-4-neon", effort: "high", openChat: false, currentChatID: p2Step1Chat.id) == nil)
+    model.mutateHandoffPlanControl(for: plan1.id) {
+        $0.stepLaunchStates[step1.id] = .launched
+        $0.stepChatIDs[step1.id] = step1Chat.id
+    }
+    model.mutateHandoffPlanControl(for: plan2.id) {
+        $0.stepLaunchStates[p2Step1.id] = .launched
+        $0.stepChatIDs[p2Step1.id] = p2Step1Chat.id
+    }
+
+    // 1. Pre-restart teardown: step 1 requests restart and ends turn without calling complete_handoff_step -> stays armed, shutdown keeps state.
+    model.restartRequested = true
+    await model.evaluateHandoffPlanAutoAdvanceAfterTurn(threadID: step1Chat.id, status: .completed, hasError: false, wasStopped: false)
+    #expect(model.handoffPlanControl(for: plan1.id).pausedReason == nil)
+    #expect(model.handoffPlanControl(for: plan1.id).stepLaunchStates[step1.id] == .launched)
+    await model.shutdown()
+    #expect(model.handoffPlanControl(for: plan1.id).pausedReason == nil)
+    model.restartRequested = false
+    await model.connect(connection)
+
+    // 2. Both trigger paths (chatKey & session-ID via RestartContinuation.chatID) resolve to canonical chat.id.
+    let viaChatKey = RestartContinuation.chatID(requestedBy: [RestartContinuation.chatKey: step1Chat.id], in: model.state.chats)
+    let viaSessionKey = RestartContinuation.chatID(requestedBy: [RestartContinuation.antigravityConversationKey: "ag-conv-step1"], in: model.state.chats)
+    #expect(viaChatKey == step1Chat.id)
+    #expect(viaSessionKey == step1Chat.id)
+
+    // 3. Planned restart via recoverHandoffPlansForBoot: plan1 survives, unrelated plan2 pauses (.appRestarted), continuation file is single-use.
+    let continuationURL = root.appendingPathComponent("restart-continuation.json")
+    try RestartContinuation(chatIDs: [step1Chat.id], requestedAt: Date()).save(to: continuationURL)
+    let taken = model.recoverHandoffPlansForBoot(continuationURL: continuationURL)
+    #expect(taken == [step1Chat.id])
+    #expect(!FileManager.default.fileExists(atPath: continuationURL.path))
+    #expect(model.handoffPlanControl(for: plan1.id).pausedReason == nil)
+    #expect(model.handoffPlanControl(for: plan2.id).pausedReason == .appRestarted)
+    #expect(model.pendingPlannedRestartAutoAdvancePlans[plan1.id] == step1Chat.id)
+
+    // Positive continuation queueing clears pending map, delivers continuation turn, and keeps plan1 armed.
+    model.continueAfterRestart(taken)
+    #expect(model.pendingPlannedRestartAutoAdvancePlans.isEmpty)
+    #expect(model.handoffPlanControl(for: plan1.id).pausedReason == nil)
+    for _ in 0..<40 {
+        if model.runs[step1Chat.id]?.turnID != nil || !model.isBusy(threadID: step1Chat.id) && model.queuedMessages.isEmpty {
+            break
+        }
+        try? await Task.sleep(for: .milliseconds(25))
+    }
+    if let activeTurnID = model.runs[step1Chat.id]?.turnID {
+        model.finishActiveTurn(threadID: step1Chat.id, turnID: activeTurnID, status: .completed, hasError: false)
+    }
+    model.state.queuedMessages = []
+    model.runs[step1Chat.id] = nil
+    #expect(model.isChatIdleForAutoAdvance(step1Chat.id))
+    // Remove the synthetic archived step-2 chat used to verify boot survival so step 2 is eligible for post-restart evaluation.
+    model.state.chats.removeAll { $0.id == archivedLaterChat.id }
+
+    // 4. Post-survival security invariants still hold: planModified pauses fail-closed, then after restore clean completion starts countdown with approved model/effort.
+    plan1.steps[0].status = .completed
+    plan1.steps[1].status = .staged
+    let det2 = HandoffPlan.deterministicProposalID(planID: plan1.id, stepID: step2.id)
+    plan1.steps[1].proposalID = det2
+    let prop2 = HandoffProposal(id: det2, sourceChatID: step1Chat.id, targetProjectID: project.id, targetProjectName: project.name,
+                                title: step2.title, prompt: step2.prompt, useWorktree: false,
+                                planID: plan1.id, stepID: step2.id, stepPosition: 2, totalSteps: 2)
+    try HandoffProposalInbox.write(prop2, directory: inboxDir)
+
+    var modifiedPlan1 = plan1
+    modifiedPlan1.steps[1].prompt = "Tampered after restart"
+    try encoder.encode(modifiedPlan1).write(to: HandoffPlanStore.planURL(id: plan1.id, directory: plansDir))
+    await model.evaluateHandoffPlanAutoAdvanceAfterTurn(threadID: step1Chat.id, status: .completed, hasError: false, wasStopped: false)
+    #expect(model.handoffPlanControl(for: plan1.id).pausedReason == .planModified)
+
+    // Restore unmodified plan1, re-clear pause, verify clean completion starts countdown with Gemini Neon High.
+    try encoder.encode(plan1).write(to: HandoffPlanStore.planURL(id: plan1.id, directory: plansDir))
+    model.mutateHandoffPlanControl(for: plan1.id) { $0.pausedReason = nil }
+    model.handoffPlanCountdownDuration = 10
+    await model.evaluateHandoffPlanAutoAdvanceAfterTurn(threadID: step1Chat.id, status: .completed, hasError: false, wasStopped: false)
+    let countdown = try #require(model.handoffPlanCountdowns[plan1.id])
+    #expect(countdown.config.model == "gemini-4-neon")
+    #expect(countdown.config.effort == "high")
+    model.cancelHandoffPlanCountdown(planID: plan1.id)
+
+    // 5. Already-completed earlier step requesting restart does NOT keep plan armed.
+    model.mutateHandoffPlanControl(for: plan1.id) { $0.pausedReason = nil }
+    let survivingCompleted = model.recoverHandoffPlanLaunchStatesOnLaunch(plannedRestartChatIDs: [step1Chat.id])
+    #expect(survivingCompleted.isEmpty)
+    #expect(model.handoffPlanControl(for: plan1.id).pausedReason == .appRestarted)
+
+    // 6. Expired continuation (> 600s) and missing file (Cmd+Q / crash) both fail closed to .appRestarted.
+    plan1.steps[0].status = .staged
+    plan1.steps[1].status = .pending
+    try encoder.encode(plan1).write(to: HandoffPlanStore.planURL(id: plan1.id, directory: plansDir))
+    model.mutateHandoffPlanControl(for: plan1.id) { $0.pausedReason = nil }
+    try RestartContinuation(chatIDs: [step1Chat.id], requestedAt: Date().addingTimeInterval(-700)).save(to: continuationURL)
+    #expect(model.recoverHandoffPlansForBoot(continuationURL: continuationURL).isEmpty)
+    #expect(model.handoffPlanControl(for: plan1.id).pausedReason == .appRestarted)
+
+    // Second boot without file (Cmd+Q / crash after take): .appRestarted.
+    model.mutateHandoffPlanControl(for: plan1.id) { $0.pausedReason = nil }
+    #expect(model.recoverHandoffPlansForBoot(continuationURL: continuationURL).isEmpty)
+    #expect(model.handoffPlanControl(for: plan1.id).pausedReason == .appRestarted)
+
+    // 7. Interrupted launch (.launching) overrides planned restart; pre-existing pause reason is never cleared.
+    model.mutateHandoffPlanControl(for: plan1.id) {
+        $0.pausedReason = nil
+        $0.stepLaunchStates[step2.id] = .launching
+    }
+    let interrupted = model.recoverHandoffPlanLaunchStatesOnLaunch(plannedRestartChatIDs: [step1Chat.id])
+    #expect(interrupted.isEmpty)
+    #expect(model.handoffPlanControl(for: plan1.id).pausedReason == .interruptedLaunch)
+    #expect(model.handoffPlanControl(for: plan1.id).stepLaunchStates[step2.id] == .uncertain)
+
+    model.mutateHandoffPlanControl(for: plan1.id) {
+        $0.stepLaunchStates.removeValue(forKey: step2.id)
+        $0.pausedReason = .userPaused
+    }
+    _ = model.recoverHandoffPlanLaunchStatesOnLaunch(plannedRestartChatIDs: [step1Chat.id])
+    #expect(model.handoffPlanControl(for: plan1.id).pausedReason == .userPaused)
+
+    // 8. Out-of-order step (step 2 requesting while step 1 is still uncompleted) does NOT survive.
+    var step2Chat = Chat(session: .init(connection: connection, nativeID: "ag-conv-step2"), projectID: project.id, title: "Step 2", model: "gemini-4-neon")
+    step2Chat.handoffPlanRef = HandoffPlanRef(planID: plan1.id, stepID: step2.id)
+    model.state.chats.append(step2Chat)
+    model.mutateHandoffPlanControl(for: plan1.id) {
+        $0.pausedReason = nil
+        $0.stepLaunchStates[step2.id] = .launched
+        $0.stepChatIDs[step2.id] = step2Chat.id
+    }
+    #expect(model.recoverHandoffPlanLaunchStatesOnLaunch(plannedRestartChatIDs: [step2Chat.id]).isEmpty)
+    #expect(model.handoffPlanControl(for: plan1.id).pausedReason == .appRestarted)
+    model.state.chats.removeAll { $0.id == step2Chat.id }
+    model.mutateHandoffPlanControl(for: plan1.id) {
+        $0.stepLaunchStates.removeValue(forKey: step2.id)
+        $0.stepChatIDs.removeValue(forKey: step2.id)
+    }
+
+    // 9. continueAfterRestart dropping requester ID or awaitBootConnectionsAndContinue timeout/cancel pauses surviving plan fail-closed.
+    model.mutateHandoffPlanControl(for: plan1.id) { $0.pausedReason = nil }
+    try RestartContinuation(chatIDs: [step1Chat.id], requestedAt: Date()).save(to: continuationURL)
+    _ = model.recoverHandoffPlansForBoot(continuationURL: continuationURL)
+    #expect(model.handoffPlanControl(for: plan1.id).pausedReason == nil)
+    // Dropped ID -> continueAfterRestart receives empty array -> pauses plan1 fail-closed.
+    model.continueAfterRestart([])
+    #expect(model.handoffPlanControl(for: plan1.id).pausedReason == .appRestarted)
+
+    // Timeout / cancelled connect task defer pauses surviving plan fail-closed when requester chat is unavailable.
+    model.mutateHandoffPlanControl(for: plan1.id) { $0.pausedReason = nil }
+    try RestartContinuation(chatIDs: [step1Chat.id], requestedAt: Date()).save(to: continuationURL)
+    _ = model.recoverHandoffPlansForBoot(continuationURL: continuationURL)
+    model.launchContinuationConnectTimeout = .milliseconds(30)
+    // Archive step1Chat before continuation queueing so queueContinuation returns false.
+    if let idx = model.state.chats.firstIndex(where: { $0.id == step1Chat.id }) {
+        model.state.chats[idx].archived = true
+    }
+    await model.awaitBootConnectionsAndContinue(toConnect: [connection], continuations: [step1Chat.id]) { _ in
+        try? await Task.sleep(for: .seconds(5))
+    }
+    #expect(model.handoffPlanControl(for: plan1.id).pausedReason == .appRestarted)
+}
+
+@MainActor
+@Test func handoffPlanModelEffortValidationLaunchPropagationDeferredDiscoveryAndDeterminism() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("hp-model-launch-\(UUID().uuidString)", isDirectory: true)
+    let plansDir = root.appendingPathComponent("plans", isDirectory: true)
+    let inboxDir = root.appendingPathComponent("inbox", isDirectory: true)
+    try FileManager.default.createDirectory(at: plansDir, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: inboxDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    var testProfile = AgentIntegrationFactory.antigravityProfile
+    testProfile.installation = nil
+    testProfile.hiddenComposerEfforts = ["max"]
+    let connection = testProfile.connection
+    let neon = AgentModelInfo(id: "gemini-4-neon", displayName: "Gemini 4 Neon", defaultEffort: "medium", efforts: ["low", "medium", "high", "xhigh", "max"])
+    let flash = AgentModelInfo(id: "gemini-4-flash", displayName: "Gemini 4 Flash", defaultEffort: "medium", efforts: ["low", "medium"])
+    let agent = PlanModelTestAgent(connection: connection, models: [neon, flash])
+    let registration = AgentRegistration(
+        profile: testProfile,
+        integration: agent,
+        home: root.appendingPathComponent("antigravity"),
+        generationHome: root.appendingPathComponent("antigravity"),
+        generationExecutable: nil
+    )
+
+    var project = Project(path: root.appendingPathComponent("Repo").path)
+    project.chatRoleID = AgentRoleID.developer
+    try FileManager.default.createDirectory(atPath: project.path, withIntermediateDirectories: true)
+
+    let creator = Chat(session: .init(connection: connection, nativeID: "creator-native"), projectID: project.id, title: "Creator", model: "gemini-4-neon")
+    let step1 = HandoffPlanStep(title: "Step 1", targetProjectID: project.id, targetProjectName: project.name, prompt: "Do 1", status: .staged)
+    let step2 = HandoffPlanStep(title: "Step 2", targetProjectID: project.id, targetProjectName: project.name, prompt: "Do 2", status: .pending)
+    let plan = HandoffPlan(sourceChatID: creator.id, title: "Model Launch Plan", steps: [step1, step2])
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .iso8601
+    try encoder.encode(plan).write(to: HandoffPlanStore.planURL(id: plan.id, directory: plansDir))
+
+    let det1 = HandoffPlan.deterministicProposalID(planID: plan.id, stepID: step1.id)
+    let prop1 = HandoffProposal(id: det1, sourceChatID: creator.id, targetProjectID: project.id, targetProjectName: project.name,
+                                title: step1.title, prompt: step1.prompt, useWorktree: false,
+                                planID: plan.id, stepID: step1.id, stepPosition: 1, totalSteps: 2)
+    try HandoffProposalInbox.write(prop1, directory: inboxDir)
+
+    let model = DeskModel(
+        agents: [registration],
+        store: AppStore(file: root.appendingPathComponent("meta.sqlite")),
+        capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
+        pluginDirectory: root.appendingPathComponent("plugins"),
+        summaryResources: nil,
+        summaryHome: root.appendingPathComponent("claude"),
+        jobStore: JobStore(file: root.appendingPathComponent("jobs.json"))
+    )
+    model.handoffPlansDirectory = plansDir
+    model.handoffProposalDirectory = inboxDir
+    model.state.projects = [project]
+    model.state.chats = [creator]
+    await model.connect(connection)
+    model.refreshHandoffPlans()
+    model.refreshHandoffProposals()
+
+    // 1. Parity: every option published by handoffModelOptions + handoffEffortOptions validates cleanly; hidden "max" is excluded & rejected.
+    let publishedModels = model.handoffModelOptions(for: connection)
+    #expect(publishedModels.map(\.id) == ["gemini-4-neon", "gemini-4-flash"])
+    for m in publishedModels {
+        let efforts = model.handoffEffortOptions(for: connection, model: m.id, project: project.id)
+        #expect(!efforts.contains { $0.id == "max" })
+        for e in efforts {
+            let result = model.validateHandoffModelSelection(agent: connection, model: m.id, effort: e.id, project: project.id)
+            #expect(result == .valid(model: m.id, effort: e.id))
+        }
+    }
+    #expect(model.validateHandoffModelSelection(agent: connection, model: "gemini-4-neon", effort: "max", project: project.id) == .invalid(.effortUnavailable))
+    #expect(model.validateHandoffModelSelection(agent: connection, model: "gemini-4-flash", effort: "high", project: project.id) == .invalid(.effortUnavailable))
+
+    // 2. Explicit effort with nil model fails closed when resolvedDefaultModel is empty.
+    model.state.agentModels = [connection.agent.rawValue: ""]
+    #expect(model.validateHandoffModelSelection(agent: connection, model: nil, effort: "high", project: project.id) == .invalid(.effortUnavailable))
+    model.state.agentModels = [:]
+
+    // 3. Deterministic remoteHandoffPlan publication: reads strictly from the first remaining step (nil if first remaining step is not approved).
+    let approvedStep2Only = HandoffPlanAutoAdvance.approvedStep(
+        for: step2, agent: connection, roleID: nil, effectiveRoleID: AgentRoleID.developer,
+        model: "gemini-4-neon", effort: "high"
+    )
+    model.mutateHandoffPlanControl(for: plan.id) {
+        $0.autoAdvanceEnabled = true
+        $0.approvedSteps = [step2.id: approvedStep2Only]
+    }
+    let remoteUnapprovedFirst = try #require(model.remoteHandoffPlan(for: creator))
+    #expect(remoteUnapprovedFirst.autoAdvanceModel == nil)
+    #expect(remoteUnapprovedFirst.autoAdvanceEffort == nil)
+
+    // Approve all remaining steps with Gemini Neon High.
+    #expect(model.enableHandoffPlanAutoAdvance(planID: plan.id, agent: connection, model: "gemini-4-neon", effort: "high", openChat: false, currentChatID: creator.id) == nil)
+    let remoteApproved = try #require(model.remoteHandoffPlan(for: creator))
+    #expect(remoteApproved.autoAdvanceModel == "gemini-4-neon")
+    #expect(remoteApproved.autoAdvanceEffort == "high")
+
+    // 4. Deferred .sessionModels discovery after restart: models empty at connect, populated after createSession.
+    // Case A: session reports only flash (missing neon) -> aborts BEFORE submit and pauses .targetUnavailable (no fallback!).
+    await agent.setModels([])
+    await agent.setPostPrepareModels([flash])
+    await model.refreshModels(connection)
+    #expect(model.agentState(connection).models.isEmpty)
+
+    let rejectedOutcome = await model.launchHandoffProposalOutcome(
+        det1, projectID: project.id, agent: connection, roleID: nil,
+        model: "gemini-4-neon", effort: "high",
+        title: step1.title, prompt: step1.prompt, useWorktree: false,
+        openAfterLaunch: false, markWebVisible: false, isAutoAdvance: true
+    )
+    if case .rejected = rejectedOutcome {} else { Issue.record("Expected .rejected when deferred session models do not contain approved model") }
+    #expect(model.handoffPlanControl(for: plan.id).pausedReason == .targetUnavailable)
+    #expect(model.handoffPlanControl(for: plan.id).stepLaunchStates[step1.id] == nil)
+    #expect((await agent.submitted).isEmpty)
+
+    // Case B: session reports neon with high -> succeeds and applies exact model & effort!
+    model.mutateHandoffPlanControl(for: plan.id) { $0.pausedReason = nil }
+    await agent.setModels([])
+    await agent.setPostPrepareModels([neon, flash])
+    await model.refreshModels(connection)
+
+    let launchedOutcome = await model.launchHandoffProposalOutcome(
+        det1, projectID: project.id, agent: connection, roleID: nil,
+        model: "gemini-4-neon", effort: "high",
+        title: step1.title, prompt: step1.prompt, useWorktree: false,
+        openAfterLaunch: false, markWebVisible: false, isAutoAdvance: true
+    )
+    guard case .launched(let launchedChat) = launchedOutcome else {
+        Issue.record("Expected .launched when deferred session discovery confirms approved model/effort")
+        return
+    }
+    #expect(launchedChat.model == "gemini-4-neon")
+    #expect(launchedChat.effort == "high")
+    let submitted = await agent.submitted
+    #expect(submitted.count == 1)
+    #expect(submitted[0].model.model == "gemini-4-neon")
+    #expect(submitted[0].model.effort == "high")
+
+    // 5. Delivery rejection (client.send fails) on step 2 fails closed (.uncertain + .targetUnavailable), never returns .launched.
+    var planStep2Staged = plan
+    planStep2Staged.steps[0].status = .completed
+    planStep2Staged.steps[1].status = .staged
+    let det2 = HandoffPlan.deterministicProposalID(planID: plan.id, stepID: step2.id)
+    planStep2Staged.steps[1].proposalID = det2
+    try encoder.encode(planStep2Staged).write(to: HandoffPlanStore.planURL(id: plan.id, directory: plansDir))
+    try HandoffProposalInbox.write(
+        HandoffProposal(id: det2, sourceChatID: launchedChat.id, targetProjectID: project.id, targetProjectName: project.name,
+                        title: step2.title, prompt: step2.prompt, useWorktree: false,
+                        planID: plan.id, stepID: step2.id, stepPosition: 2, totalSteps: 2),
+        directory: inboxDir
+    )
+    model.refreshHandoffPlans()
+    model.refreshHandoffProposals()
+    await agent.setFailSubmit(true)
+    let failedSubmitOutcome = await model.launchHandoffProposalOutcome(
+        det2, projectID: project.id, agent: connection, roleID: nil,
+        model: "gemini-4-neon", effort: "high",
+        title: step2.title, prompt: step2.prompt, useWorktree: false,
+        openAfterLaunch: false, markWebVisible: false, isAutoAdvance: true
+    )
+    if case .uncertain = failedSubmitOutcome {} else { Issue.record("Expected .uncertain when client.send rejects model/effort") }
+    #expect(model.handoffPlanControl(for: plan.id).stepLaunchStates[step2.id] == .uncertain)
+    #expect(model.handoffPlanControl(for: plan.id).pausedReason == .targetUnavailable)
+
+    // 6. Legacy remote handoff-launch omitting model/effort inherits approved step's (gemini-4-neon, high).
+    await agent.setFailSubmit(false)
+    let step2Reset = HandoffPlanStep(title: "Step 3", targetProjectID: project.id, targetProjectName: project.name, prompt: "Do 3", status: .staged)
+    let legacyPlan = HandoffPlan(sourceChatID: creator.id, title: "Legacy Launch Plan", steps: [step2Reset])
+    try encoder.encode(legacyPlan).write(to: HandoffPlanStore.planURL(id: legacyPlan.id, directory: plansDir))
+    let det3 = HandoffPlan.deterministicProposalID(planID: legacyPlan.id, stepID: step2Reset.id)
+    try HandoffProposalInbox.write(
+        HandoffProposal(id: det3, sourceChatID: creator.id, targetProjectID: project.id, targetProjectName: project.name,
+                        title: step2Reset.title, prompt: step2Reset.prompt, useWorktree: false,
+                        planID: legacyPlan.id, stepID: step2Reset.id, stepPosition: 1, totalSteps: 1),
+        directory: inboxDir
+    )
+    model.refreshHandoffPlans()
+    model.refreshHandoffProposals()
+    #expect(model.enableHandoffPlanAutoAdvance(planID: legacyPlan.id, agent: connection, model: "gemini-4-neon", effort: "high", openChat: false, currentChatID: creator.id) == nil)
+    let legacyLaunchCmd = try RemoteCommand.launchHandoff(
+        owner: UUID().uuidString, device: UUID().uuidString, project: project.id.uuidString, chat: creator.id,
+        payload: RemoteHandoffLaunch(id: det3, project: project.id.uuidString, agent: RemoteModelOption.antigravityAgent, title: step2Reset.title, prompt: step2Reset.prompt)
+    )
+    #expect(try await model.executeRemote(legacyLaunchCmd) == "submitted")
+    let lastSubmitted = try #require((await agent.submitted).last)
+    #expect(lastSubmitted.model.model == "gemini-4-neon")
+    #expect(lastSubmitted.model.effort == "high")
 }

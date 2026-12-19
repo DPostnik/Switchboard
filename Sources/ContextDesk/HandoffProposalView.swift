@@ -15,6 +15,10 @@ struct HandoffProposalCard: View {
     @State private var agent: AgentConnectionID
     /// nil inherits the target project's default role.
     @State private var roleID: String?
+    /// "" inherits the target project's default model.
+    @State private var selectedModel: String
+    /// "" inherits the target project's default reasoning effort.
+    @State private var selectedEffort: String
     @State private var title: String
     @State private var prompt: String
     @State private var useWorktree: Bool
@@ -26,12 +30,54 @@ struct HandoffProposalCard: View {
         self.model = model
         self.proposal = proposal
         self.remainingCount = remainingCount
+        let approvedStep: HandoffPlanApprovedStep? = {
+            guard let planID = proposal.planID, let stepID = proposal.stepID else { return nil }
+            let control = model.handoffPlanControl(for: planID)
+            return control.approvedSteps[stepID.lowercased()] ?? control.approvedSteps[stepID]
+        }()
+        let initialAgent = approvedStep?.agent ?? model.defaultHandoffAgent()
+        let initialModel: String
+        let initialEffort: String
+        if let approvedStep {
+            initialModel = approvedStep.model ?? ""
+            initialEffort = approvedStep.effort ?? ""
+        } else if let sourceChat = model.state.chats.first(where: { $0.id == proposal.sourceChatID }),
+                  sourceChat.nativeSession?.connection == initialAgent {
+            let modelOpts = model.handoffModelOptions(for: initialAgent)
+            let chatModel = HandoffPlanAutoAdvance.normalizedSelection(sourceChat.model)
+            let validChatModel = chatModel.flatMap { candidate in modelOpts.contains(where: { $0.id == candidate }) ? candidate : nil }
+            initialModel = validChatModel ?? ""
+            let effectiveModel = validChatModel ?? model.resolvedDefaultModel(initialAgent, project: proposal.targetProjectID)
+            let allowedEfforts = model.allowedHandoffEfforts(for: initialAgent, modelID: effectiveModel)
+            let chatEffort = HandoffPlanAutoAdvance.normalizedSelection(sourceChat.effort)
+            initialEffort = chatEffort.flatMap { allowedEfforts.contains($0) ? $0 : nil } ?? ""
+        } else {
+            initialModel = ""
+            initialEffort = ""
+        }
         _projectID = State(initialValue: proposal.targetProjectID)
-        _agent = State(initialValue: model.defaultHandoffAgent())
-        _roleID = State(initialValue: nil)
+        _agent = State(initialValue: initialAgent)
+        _roleID = State(initialValue: approvedStep?.roleID)
+        _selectedModel = State(initialValue: initialModel)
+        _selectedEffort = State(initialValue: initialEffort)
         _title = State(initialValue: proposal.title)
         _prompt = State(initialValue: proposal.prompt)
         _useWorktree = State(initialValue: proposal.wantsWorktree)
+    }
+
+    private func reconcileModelSelection() {
+        let modelOpts = model.handoffModelOptions(for: agent)
+        if !selectedModel.isEmpty && !modelOpts.contains(where: { $0.id == selectedModel }) {
+            selectedModel = ""
+        }
+        let effortOpts = model.handoffEffortOptions(
+            for: agent,
+            model: selectedModel.isEmpty ? nil : selectedModel,
+            project: projectID
+        )
+        if !selectedEffort.isEmpty && !effortOpts.contains(where: { $0.id == selectedEffort }) {
+            selectedEffort = ""
+        }
     }
 
     private var launching: Bool { model.launchingHandoffProposalIDs.contains(proposal.id) }
@@ -139,6 +185,8 @@ struct HandoffProposalCard: View {
                                     projectID: projectID,
                                     agent: agent,
                                     roleID: roleID,
+                                    model: selectedModel.isEmpty ? nil : selectedModel,
+                                    effort: selectedEffort.isEmpty ? nil : selectedEffort,
                                     title: title,
                                     prompt: prompt,
                                     useWorktree: useWorktree,
@@ -186,25 +234,78 @@ struct HandoffProposalCard: View {
                 .background(DeskPalette.attentionWash, in: RoundedRectangle(cornerRadius: 8))
             }
 
-            // Target project, agent, and role controls in one compact wrapping/horizontal bar.
-            HStack(spacing: .ui(8)) {
-                DeskSelect(
-                    title: L10n.text("Проект", "Project"),
-                    selection: $projectID,
-                    options: projectOptions
+            // Target project, agent, role, model, and reasoning controls in two compact rows.
+            VStack(alignment: .leading, spacing: .ui(6)) {
+                HStack(spacing: .ui(8)) {
+                    DeskSelect(
+                        title: L10n.text("Проект", "Project"),
+                        selection: $projectID,
+                        options: projectOptions
+                    )
+                    DeskSelect(
+                        title: L10n.text("Агент", "Agent"),
+                        selection: $agent,
+                        options: model.selectableAgentIDs.map { DeskSelectOption(value: $0, title: model.agentName($0)) }
+                    )
+                    DeskSelect(
+                        title: L10n.text("Роль", "Role"),
+                        selection: $roleID,
+                        options: roleOptions
+                    )
+                    Spacer(minLength: 0)
+                }
+                let modelOpts = model.handoffModelOptions(for: agent)
+                let defaultModelName = model.handoffModelTitle(model.resolvedDefaultModel(agent, project: projectID), for: agent)
+                let modelSelectOptions: [DeskSelectOption<String>] = [
+                    DeskSelectOption(
+                        value: "",
+                        title: defaultModelName.isEmpty
+                            ? L10n.text("По умолчанию проекта", "Project default")
+                            : L10n.text("По умолчанию (\(defaultModelName))", "Default (\(defaultModelName))")
+                    )
+                ] + modelOpts.map { DeskSelectOption(value: $0.id, title: $0.title) }
+                let effortOpts = model.handoffEffortOptions(
+                    for: agent,
+                    model: selectedModel.isEmpty ? nil : selectedModel,
+                    project: projectID
                 )
-                DeskSelect(
-                    title: L10n.text("Агент", "Agent"),
-                    selection: $agent,
-                    options: model.selectableAgentIDs.map { DeskSelectOption(value: $0, title: model.agentName($0)) }
+                let defaultEffortName = model.handoffEffortTitle(
+                    model.resolveValidatedHandoffModelAndEffort(
+                        agent: agent,
+                        model: selectedModel.isEmpty ? nil : selectedModel,
+                        effort: nil,
+                        project: projectID
+                    ).effort,
+                    for: agent
                 )
-                DeskSelect(
-                    title: L10n.text("Роль", "Role"),
-                    selection: $roleID,
-                    options: roleOptions
-                )
-                Spacer(minLength: 0)
+                let effortSelectOptions: [DeskSelectOption<String>] = [
+                    DeskSelectOption(
+                        value: "",
+                        title: defaultEffortName.isEmpty
+                            ? L10n.text("По умолчанию", "Default")
+                            : L10n.text("По умолчанию (\(defaultEffortName))", "Default (\(defaultEffortName))")
+                    )
+                ] + effortOpts.map { DeskSelectOption(value: $0.id, title: $0.title) }
+
+                HStack(spacing: .ui(8)) {
+                    DeskSelect(
+                        title: L10n.text("Модель", "Model"),
+                        selection: $selectedModel,
+                        options: modelSelectOptions
+                    )
+                    if !effortOpts.isEmpty {
+                        DeskSelect(
+                            title: L10n.text("Рассуждение", "Reasoning"),
+                            selection: $selectedEffort,
+                            options: effortSelectOptions
+                        )
+                    }
+                    Spacer(minLength: 0)
+                }
             }
+            .onChange(of: projectID) { _, _ in reconcileModelSelection() }
+            .onChange(of: agent) { _, _ in reconcileModelSelection() }
+            .onChange(of: selectedModel) { _, _ in reconcileModelSelection() }
 
             TextField(L10n.text("Заголовок нового чата", "New chat title"), text: $title)
                 .textFieldStyle(.plain)
@@ -261,6 +362,8 @@ struct HandoffProposalCard: View {
                             projectID: projectID,
                             agent: agent,
                             roleID: roleID,
+                            model: selectedModel.isEmpty ? nil : selectedModel,
+                            effort: selectedEffort.isEmpty ? nil : selectedEffort,
                             title: title,
                             prompt: prompt,
                             useWorktree: useWorktree,

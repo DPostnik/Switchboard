@@ -102,9 +102,10 @@ import ContextCore
     /// intact while a post-creation crash can never launch the same handoff twice.
     @discardableResult
     func launchHandoffProposal(_ id: String, projectID: UUID, agent: AgentConnectionID, roleID: String? = nil,
+                               model: String? = nil, effort: String? = nil,
                                title: String, prompt: String, useWorktree: Bool, openAfterLaunch: Bool) async -> Chat? {
         if case .launched(let chat) = await launchHandoffProposalOutcome(
-            id, projectID: projectID, agent: agent, roleID: roleID,
+            id, projectID: projectID, agent: agent, roleID: roleID, model: model, effort: effort,
             title: title, prompt: prompt, useWorktree: useWorktree, openAfterLaunch: openAfterLaunch, markWebVisible: false
         ) {
             return chat
@@ -113,21 +114,27 @@ import ContextCore
     }
 
     func launchHandoffProposalOutcome(_ id: String, projectID: UUID, agent: AgentConnectionID, roleID: String? = nil,
+                                      model requestedModel: String?, effort requestedEffort: String?,
                                       title: String, prompt: String, useWorktree: Bool, openAfterLaunch: Bool,
-                                      markWebVisible: Bool, isAutoAdvance: Bool = false) async -> HandoffLaunchOutcome {
+                                      markWebVisible: Bool, isAutoAdvance: Bool = false,
+                                      reportUIError: Bool = true) async -> HandoffLaunchOutcome {
         guard !launchingHandoffProposalIDs.contains(id), !shuttingDown else { return .rejected }
         refreshHandoffProposals()
         guard let proposal = handoffProposals.first(where: { $0.id == id }) else { return .rejected }
         guard let targetProject = state.projects.first(where: { $0.id == projectID && !$0.isRemoved }) else {
-            self.error = L10n.text("Целевой проект не найден.", "Target project not found.")
+            if reportUIError { self.error = L10n.text("Целевой проект не найден.", "Target project not found.") }
             return .rejected
         }
         let trimmedTitle = String(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(HandoffProposal.maximumTitleLength))
         let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedTitle.isEmpty, !trimmedPrompt.isEmpty, trimmedPrompt.utf8.count <= HandoffProposal.maximumPromptBytes else {
-            self.error = L10n.text("Укажи заголовок и текст хендоффа (до 64 КиБ).", "Enter a title and handoff prompt (up to 64 KiB).")
+            if reportUIError {
+                self.error = L10n.text("Укажи заголовок и текст хендоффа (до 64 КиБ).", "Enter a title and handoff prompt (up to 64 KiB).")
+            }
             return .rejected
         }
+        let normalizedModel = HandoffPlanAutoAdvance.normalizedSelection(requestedModel)
+        let normalizedEffort = HandoffPlanAutoAdvance.normalizedSelection(requestedEffort)
 
         launchingHandoffProposalIDs.insert(id)
         defer { launchingHandoffProposalIDs.remove(id) }
@@ -143,7 +150,9 @@ import ContextCore
                 if isAutoAdvance {
                     pauseHandoffPlanAutoAdvance(planID: planKey, reason: .planModified)
                 }
-                self.error = L10n.text("План хендоффов не найден.", "Handoff plan not found.")
+                if reportUIError {
+                    self.error = L10n.text("План хендоффов не найден.", "Handoff plan not found.")
+                }
                 return .rejected
             }
             let step = loadedPlan.steps[stepIndex]
@@ -163,8 +172,10 @@ import ContextCore
                     let reason: HandoffPlanPauseReason = control.cancelledAt != nil ? .planCancelled : .proposalMismatch
                     pauseHandoffPlanAutoAdvance(planID: planKey, reason: reason)
                 }
-                self.error = L10n.text("Этот шаг плана уже запущен, отменён или недоступен.",
-                                       "This plan step is already launched, cancelled, or unavailable.")
+                if reportUIError {
+                    self.error = L10n.text("Этот шаг плана уже запущен, отменён или недоступен.",
+                                           "This plan step is already launched, cancelled, or unavailable.")
+                }
                 return .rejected
             }
             if isAutoAdvance {
@@ -199,11 +210,17 @@ import ContextCore
                     pauseHandoffPlanAutoAdvance(planID: planKey, reason: .roleChanged)
                     return .rejected
                 }
+                guard approved.model == normalizedModel && approved.effort == normalizedEffort else {
+                    pauseHandoffPlanAutoAdvance(planID: planKey, reason: .planModified)
+                    return .rejected
+                }
                 let expectedDigest = HandoffPlanAutoAdvance.stepDigest(
                     for: step,
                     agent: agent,
                     roleID: roleID,
-                    effectiveRoleID: gateResolvedRole.id
+                    effectiveRoleID: gateResolvedRole.id,
+                    model: normalizedModel,
+                    effort: normalizedEffort
                 )
                 guard approved.digest == expectedDigest else {
                     pauseHandoffPlanAutoAdvance(planID: planKey, reason: .planModified)
@@ -214,7 +231,7 @@ import ContextCore
             mutateHandoffPlanControl(for: planKey) { $0.stepLaunchStates[stepKey] = .preparing }
             do { try await store.save(state) } catch {
                 mutateHandoffPlanControl(for: planKey) { $0.stepLaunchStates.removeValue(forKey: stepKey) }
-                self.error = error.localizedDescription
+                if reportUIError { self.error = error.localizedDescription }
                 return .rejected
             }
         }
@@ -235,23 +252,63 @@ import ContextCore
         guard !shuttingDown else { await rollbackPreparing(); return .rejected }
         guard let client = self.client(agent), agentState(agent).connected && agentState(agent).authenticated else {
             await rollbackPreparing()
-            self.error = L10n.text("Агент \(agentName(agent)) не подключён или не выполнен вход.",
-                                   "\(agentName(agent)) is not connected or not signed in.")
+            if isAutoAdvance, let snap = planSnapshot {
+                pauseHandoffPlanAutoAdvance(planID: snap.plan.id, reason: .targetUnavailable)
+            } else if reportUIError {
+                self.error = L10n.text("Агент \(agentName(agent)) не подключён или не выполнен вход.",
+                                       "\(agentName(agent)) is not connected or not signed in.")
+            }
+            return .rejected
+        }
+        if !traits(agent).contains(.catalogModels),
+           agentState(agent).models.isEmpty,
+           (normalizedModel != nil || normalizedEffort != nil) {
+            await refreshModels(agent)
+        }
+        var deferredSessionModelValidation = false
+        switch validateHandoffModelSelection(
+            agent: agent,
+            model: requestedModel,
+            effort: requestedEffort,
+            project: targetProject.id,
+            allowDeferredSessionDiscovery: true
+        ) {
+        case .valid:
+            break
+        case .deferredToSession:
+            deferredSessionModelValidation = true
+        case .invalid(let failure):
+            await rollbackPreparing()
+            if isAutoAdvance, let snap = planSnapshot {
+                pauseHandoffPlanAutoAdvance(planID: snap.plan.id, reason: .targetUnavailable)
+            } else if reportUIError {
+                self.error = failure.localizedDescription
+            }
             return .rejected
         }
         let preferredRoute = newChatRoute(agent)
         let route: RequestRoute = (routeCompatibilityIssue(preferredRoute, agent: agent.agent) == nil && routeIsAvailable(preferredRoute))
             ? preferredRoute : .direct
-        let model = resolvedDefaultModel(agent, project: targetProject.id)
-        let effort = resolvedDefaultEffort(agent, project: targetProject.id)
+        let initialResolved = resolveValidatedHandoffModelAndEffort(
+            agent: agent,
+            model: normalizedModel,
+            effort: normalizedEffort,
+            project: targetProject.id
+        )
+        var model = initialResolved.model
+        var effort = initialResolved.effort
         let explicitRole = roleID.flatMap { roleCatalog.role($0) }
         let resolvedRole = explicitRole ?? targetProject.chatRole(roleCatalog)
         let addOns = Self.projectAddOns(targetProject)
         let permissions = resolvedRole.profile(for: targetProject, addOns: addOns, sharedRoots: sharedRoots)
         if let support = agentState(agent).descriptor?.permissions, !support.unmet(permissions).isEmpty {
             await rollbackPreparing()
-            self.error = L10n.text("Выбранная роль не поддерживается агентом \(agentName(agent)).",
-                                   "The selected role is not supported by \(agentName(agent)).")
+            if isAutoAdvance, let snap = planSnapshot {
+                pauseHandoffPlanAutoAdvance(planID: snap.plan.id, reason: .targetUnavailable)
+            } else if reportUIError {
+                self.error = L10n.text("Выбранная роль не поддерживается агентом \(agentName(agent)).",
+                                       "The selected role is not supported by \(agentName(agent)).")
+            }
             return .rejected
         }
 
@@ -326,6 +383,48 @@ import ContextCore
             let session = try await client.createSession(projectPath: workingDirectory, permissions: permissions,
                                                          model: model, route: route, userChromeGrant: chromeGrant, mailGrant: mailGrant,
                                                          chatDirectory: initialChatDirectoryArguments(id: reservedID, agent: agent, projectPath: workingDirectory, permissions: permissions))
+            if deferredSessionModelValidation {
+                await refreshModels(agent)
+                let postSessionOutcome = validateHandoffModelSelection(
+                    agent: agent,
+                    model: requestedModel,
+                    effort: requestedEffort,
+                    project: targetProject.id,
+                    allowDeferredSessionDiscovery: false
+                )
+                switch postSessionOutcome {
+                case .valid:
+                    let revalidated = resolveValidatedHandoffModelAndEffort(
+                        agent: agent,
+                        model: normalizedModel,
+                        effort: normalizedEffort,
+                        project: targetProject.id
+                    )
+                    model = revalidated.model
+                    effort = revalidated.effort
+                case .deferredToSession, .invalid:
+                    let failure: HandoffModelSelectionFailure = if case .invalid(let reason) = postSessionOutcome {
+                        reason
+                    } else {
+                        .modelsNotLoaded(agentName: agentName(agent))
+                    }
+                    if let snap = planSnapshot {
+                        mutateHandoffPlanControl(for: snap.plan.id) { control in
+                            if control.stepLaunchStates[snap.step.id] == .launching {
+                                control.stepLaunchStates.removeValue(forKey: snap.step.id)
+                            }
+                            if isAutoAdvance {
+                                control.pausedReason = .targetUnavailable
+                            }
+                        }
+                        try? await store.save(state)
+                    }
+                    if !isAutoAdvance && reportUIError {
+                        self.error = failure.localizedDescription
+                    }
+                    return .rejected
+                }
+            }
             guard !state.chats.contains(where: { $0.id == reservedID }),
                   ConversationIdentity.appID(for: session.nativeID, in: state, connection: session.connection) == nil else {
                 throw ConversationIdentity.invalidStorage
@@ -387,6 +486,20 @@ import ContextCore
                 }
                 return submitted ? .launched(chat) : .uncertain
             }
+            let localSubmitted = handoffDeliveryResults.removeValue(forKey: localID) ?? true
+            if !localSubmitted {
+                if let snap = planSnapshot {
+                    mutateHandoffPlanControl(for: snap.plan.id) { control in
+                        control.stepLaunchStates[snap.step.id] = .uncertain
+                        if control.autoAdvanceEnabled {
+                            control.pausedReason = (normalizedModel != nil || normalizedEffort != nil)
+                                ? .targetUnavailable : .uncertainLaunch
+                        }
+                    }
+                    try? await store.save(state)
+                }
+                return .uncertain
+            }
             return .launched(chat)
         } catch {
             if let snap = planSnapshot {
@@ -396,7 +509,7 @@ import ContextCore
                 }
                 try? await store.save(state)
             }
-            self.error = error.localizedDescription
+            if reportUIError { self.error = error.localizedDescription }
             return .uncertain
         }
     }

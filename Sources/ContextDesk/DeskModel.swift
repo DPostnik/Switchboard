@@ -109,6 +109,7 @@ struct ChatRunState: Equatable {
     /// Checks for sub-agents that stopped reporting (`SubagentWatching`).
     let subagentWatch = SubagentWatchClock()
     var remoteDeliveryResults: [String: Bool] = [:]
+    var handoffDeliveryResults: [String: Bool] = [:]
     private var configuringRemoteChats: Set<String> = []
     /// Chat ID -> last stored messages sent to the phone, keyed by store revision and native session.
     private var remoteHistoryCache: [String: (revision: Int, session: AgentSessionReference?, messages: [TranscriptItem])] = [:]
@@ -597,6 +598,10 @@ struct ChatRunState: Equatable {
     @Published var handoffPlanCountdowns: [String: HandoffPlanAutoAdvanceCountdown] = [:]
     var handoffPlanCountdownTasks: [String: Task<Void, Never>] = [:]
     var handoffPlanCountdownDuration: TimeInterval = 5
+    /// Surviving `planKey -> requesterChatID` recorded by `recoverHandoffPlansForBoot`, reconciled once `continueAfterRestart` runs.
+    var pendingPlannedRestartAutoAdvancePlans: [String: String] = [:]
+    /// Bounded wait for boot connections before reconciling planned-restart continuations (tests shorten this).
+    var launchContinuationConnectTimeout: Duration = .seconds(60)
     /// Warnings for added trusted commands under the external boundary, by proposal id; recomputed when the proposals change.
     @Published private(set) var settingsProposalBoundaryNotes: [String: [SettingsProposalBoundaryNote]] = [:]
     /// The helper and resources the review plans with: the bundled ones, as both adapters use; tests inject fixtures.
@@ -730,7 +735,7 @@ struct ChatRunState: Equatable {
             }
         }
         watchSettingsProposals()
-        recoverHandoffPlanLaunchStatesOnLaunch()
+        let continuations = recoverHandoffPlansForBoot()
         if Bundle.main.bundleURL.pathExtension == "app" {
             verificationObserver.start(model: self)
             Task { await self.sweepExpiredHandoffPlans() }
@@ -777,7 +782,6 @@ struct ChatRunState: Equatable {
         }
         // Scheduled tasks run as chats of their agent's connection, so enabled ones need it connected too.
         let jobEngines = Set((try? await jobStore.load())?.jobs.filter(\.enabled).map(\.engine) ?? [])
-        let continuations = RestartContinuation.take()
         let toConnect = launchAgentIDs(jobEngines: jobEngines, continuations: continuations)
         if toConnect.isEmpty {
             continueAfterRestart(continuations)
@@ -786,17 +790,51 @@ struct ChatRunState: Equatable {
             // Connect agents concurrently in the background so the window opens immediately with local history.
             launchConnectTask = Task { [weak self] in
                 guard let self else { return }
-                defer { self.launchConnectTask = nil }
-                await withTaskGroup(of: Void.self) { group in
-                    for id in toConnect {
-                        group.addTask { await self.bootConnect(id) }
-                    }
-                }
-                guard !Task.isCancelled else { return }
-                self.continueAfterRestart(continuations)
-                self.releaseQueueHeldForRestart()
+                await self.awaitBootConnectionsAndContinue(toConnect: toConnect, continuations: continuations)
             }
         }
+    }
+    func awaitBootConnectionsAndContinue(
+        toConnect: [AgentConnectionID],
+        continuations: [String],
+        connectAction: (@MainActor (AgentConnectionID) async -> Void)? = nil
+    ) async {
+        defer {
+            self.launchConnectTask = nil
+            if !self.shuttingDown {
+                self.pauseUnqueuedPlannedRestartAutoAdvancePlans()
+            }
+        }
+        let connector = connectAction ?? { [weak self] id in await self?.bootConnect(id) }
+        if continuations.isEmpty && pendingPlannedRestartAutoAdvancePlans.isEmpty {
+            await withTaskGroup(of: Void.self) { group in
+                for id in toConnect {
+                    group.addTask { await connector(id) }
+                }
+            }
+            guard !Task.isCancelled else { return }
+            continueAfterRestart(continuations)
+            releaseQueueHeldForRestart()
+            return
+        }
+        let timeout = launchContinuationConnectTimeout
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                await withTaskGroup(of: Void.self) { inner in
+                    for id in toConnect {
+                        inner.addTask { await connector(id) }
+                    }
+                }
+            }
+            group.addTask {
+                try? await Task.sleep(for: timeout)
+            }
+            _ = await group.next()
+            group.cancelAll()
+        }
+        guard !Task.isCancelled else { return }
+        continueAfterRestart(continuations)
+        releaseQueueHeldForRestart()
     }
     func connectForContinuation(_ id: AgentConnectionID) async {
         await bootConnect(id)
@@ -2560,6 +2598,7 @@ struct ChatRunState: Equatable {
     }
     func continueAfterRestart(_ chatIDs: [String]) {
         let queued = chatIDs.filter { queueContinuation($0, text: RestartContinuation.message) }
+        pauseUnqueuedPlannedRestartAutoAdvancePlans(queuedChatIDs: Set(queued))
         guard !queued.isEmpty else { return }
         AppLog.lifecycle.notice("Restart continuation queued for \(queued.count, privacy: .public) chat(s)")
     }
@@ -3210,6 +3249,7 @@ struct ChatRunState: Equatable {
                 }
             }
             if localID.hasPrefix("local-user:remote:") { remoteDeliveryResults[localID] = submittedTurn != nil }
+            if localID.hasPrefix("local-user:handoff:") { handoffDeliveryResults[localID] = submittedTurn != nil }
             clearConnectionError()
             setDelivery(localID, phase: L10n.text("Отправлено", "Sent"))
             if let turn = submittedTurn, runs[id]?.running == true {
@@ -3268,7 +3308,15 @@ struct ChatRunState: Equatable {
                 persist()
                 return
             }
+            if localID.hasPrefix("local-user:remote:") { remoteDeliveryResults[localID] = false }
+            if localID.hasPrefix("local-user:handoff:") { handoffDeliveryResults[localID] = false }
             if let scheduledRun { await finishJob(scheduledRun, status: .uncertain, output: error.localizedDescription) }
+            if !shuttingDown, let threadID, let ref = chat(threadID)?.handoffPlanRef {
+                let control = handoffPlanControl(for: ref.planID)
+                if control.autoAdvanceEnabled && control.pausedReason == nil {
+                    pauseHandoffPlanAutoAdvance(planID: ref.planID, reason: .turnFailed)
+                }
+            }
             AppLog.delivery.error("Delivery unconfirmed for chat \(runKey, privacy: .public): \(error.localizedDescription, privacy: .public)")
             setDelivery(localID, phase: L10n.text("Доставка не подтверждена", "Delivery unconfirmed"))
             self.error = error.localizedDescription + L10n.text(" Сообщение не отправлено повторно.", " The message was not sent again.")
@@ -3755,6 +3803,12 @@ struct ChatRunState: Equatable {
             }
             let chatHandoffs = (handoffsByChat[chat.id] ?? []).prefix(RemoteHandoffProposal.chatLimit).map { proposal in
                 let countdown = handoffPlanCountdown(forProposalID: proposal.id)
+                let approvedStep: HandoffPlanApprovedStep? = {
+                    guard let planID = proposal.planID, let stepID = proposal.stepID else { return nil }
+                    let control = handoffPlanControl(for: planID)
+                    return control.approvedSteps[stepID.lowercased()] ?? control.approvedSteps[stepID]
+                }()
+                let proposalDefaultAgent = approvedStep.flatMap { profile($0.agent)?.remoteAgent } ?? defaultHandoffAgentTag
                 return RemoteHandoffProposal(
                     id: proposal.id,
                     targetProjectID: proposal.targetProjectID.uuidString,
@@ -3763,7 +3817,9 @@ struct ChatRunState: Equatable {
                     prompt: proposal.prompt,
                     useWorktree: proposal.wantsWorktree ? true : nil,
                     createdAt: Self.remoteTimestampFormatter.string(from: proposal.createdAt),
-                    defaultAgent: defaultHandoffAgentTag,
+                    defaultAgent: proposalDefaultAgent,
+                    defaultModel: approvedStep?.model,
+                    defaultEffort: approvedStep?.effort,
                     launching: launchingHandoffProposalIDs.contains(proposal.id) ? true : nil,
                     planID: proposal.planID?.lowercased(),
                     stepID: proposal.stepID?.lowercased(),
@@ -4219,16 +4275,31 @@ struct ChatRunState: Equatable {
                 if let roleID = payload.role, !roleCatalog.interactive.contains(where: { $0.id == roleID }) {
                     throw RemoteFailure.invalidCommand
                 }
+                var launchModel = payload.model
+                var launchEffort = payload.effort
+                if payload.useDefaultModel != true && launchModel == nil && launchEffort == nil,
+                   let planID = proposal.planID, let stepID = proposal.stepID {
+                    let control = handoffPlanControl(for: planID)
+                    if let approved = control.approvedSteps[stepID.lowercased()] ?? control.approvedSteps[stepID],
+                       approved.agent == agentID,
+                       approved.model != nil || approved.effort != nil {
+                        launchModel = approved.model
+                        launchEffort = approved.effort
+                    }
+                }
                 let outcome = await launchHandoffProposalOutcome(
                     payload.id,
                     projectID: targetProjectID,
                     agent: agentID,
                     roleID: payload.role,
+                    model: launchModel,
+                    effort: launchEffort,
                     title: payload.title,
                     prompt: payload.prompt,
                     useWorktree: payload.worktree == true,
                     openAfterLaunch: false,
-                    markWebVisible: true
+                    markWebVisible: true,
+                    reportUIError: false
                 )
                 switch outcome {
                 case .launched:
@@ -4260,18 +4331,37 @@ struct ChatRunState: Equatable {
                           !operatorBlockerForAutoAdvance(plan: plan, currentChatID: chat.id) else {
                         throw RemoteFailure.invalidCommand
                     }
+                    if payload.action == "reapprove",
+                       payload.useDefaultModel != true,
+                       payload.model == nil,
+                       payload.effort == nil {
+                        let control = handoffPlanControl(for: payload.planID)
+                        let hasExplicitApproved = remainingStepsForAutoAdvanceReview(plan: plan).contains { step in
+                            let approved = control.approvedSteps[step.id.lowercased()] ?? control.approvedSteps[step.id]
+                            return approved?.model != nil || approved?.effort != nil
+                        }
+                        if hasExplicitApproved {
+                            throw RemoteFailure.invalidCommand
+                        }
+                    }
                     let failure = payload.action == "reapprove"
                         ? reapproveAndResumeHandoffPlanAutoAdvance(
                             planID: payload.planID,
                             agent: agentID,
+                            model: payload.model,
+                            effort: payload.effort,
                             openChat: payload.openChat == true,
-                            currentChatID: chat.id
+                            currentChatID: chat.id,
+                            reportUIError: false
                         )
                         : enableHandoffPlanAutoAdvance(
                             planID: payload.planID,
                             agent: agentID,
+                            model: payload.model,
+                            effort: payload.effort,
                             openChat: payload.openChat == true,
-                            currentChatID: chat.id
+                            currentChatID: chat.id,
+                            reportUIError: false
                         )
                     guard failure == nil else { throw RemoteFailure.invalidCommand }
                 case "resume":

@@ -472,6 +472,126 @@ import ContextCore
     #expect(!model.handoffProposals.contains { $0.id == det2 })
 }
 
+@MainActor
+@Test func remoteHandoffPlanModelEffortValidationLegacyReapproveAndSnapshotPublication() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("remote-handoff-model-\(UUID().uuidString)", isDirectory: true)
+    let plansDir = dir.appendingPathComponent("plans", isDirectory: true)
+    let inboxDir = dir.appendingPathComponent("inbox", isDirectory: true)
+    try FileManager.default.createDirectory(at: plansDir, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: inboxDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    var project = Project(path: dir.appendingPathComponent("Main").path)
+    project.chatRoleID = AgentRoleID.developer
+    let chat = Chat(id: "creator-chat", projectID: project.id, title: "Creator", model: "m")
+    let step1 = HandoffPlanStep(title: "Step 1", targetProjectID: project.id, targetProjectName: project.name, prompt: "Do 1", status: .staged)
+    let step2 = HandoffPlanStep(title: "Step 2", targetProjectID: project.id, targetProjectName: project.name, prompt: "Do 2", status: .pending)
+    let plan = HandoffPlan(sourceChatID: chat.id, title: "Model Plan", steps: [step1, step2])
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .iso8601
+    try encoder.encode(plan).write(to: HandoffPlanStore.planURL(id: plan.id, directory: plansDir))
+    let det1 = HandoffPlan.deterministicProposalID(planID: plan.id, stepID: step1.id)
+    try HandoffProposalInbox.write(
+        HandoffProposal(id: det1, sourceChatID: chat.id, targetProjectID: project.id, targetProjectName: project.name,
+                        title: step1.title, prompt: step1.prompt, useWorktree: false,
+                        planID: plan.id, stepID: step1.id, stepPosition: 1, totalSteps: 2),
+        directory: inboxDir
+    )
+
+    let model = DeskModel(
+        store: AppStore(file: dir.appendingPathComponent("meta.sqlite")),
+        pluginDirectory: dir.appendingPathComponent("plugins"),
+        summaryResources: nil
+    )
+    model.handoffPlansDirectory = plansDir
+    model.handoffProposalDirectory = inboxDir
+    model.state.projects = [project]
+    model.state.chats = [chat]
+    model.refreshHandoffPlans()
+    model.refreshHandoffProposals()
+
+    let claudeCatalog = try #require(model.modelCatalog(.appClaude))
+    let chosenModel = try #require(claudeCatalog.runnable.first?.id)
+    let chosenEffort = "high"
+    let digest = HandoffPlanAutoAdvance.planImmutableDigest(for: plan)
+    let owner = UUID().uuidString, device = UUID().uuidString
+
+    // 1. Validation rejects contradictory useDefaultModel + model/effort, control chars, and fields on resume/disable.
+    #expect(throws: RemoteFailure.self) {
+        try RemoteHandoffPlanAuto(planID: plan.id, action: "enable", planDigest: digest, agent: RemoteModelOption.claudeAgent, model: chosenModel, useDefaultModel: true).validate()
+    }
+    #expect(throws: RemoteFailure.self) {
+        try RemoteHandoffPlanAuto(planID: plan.id, action: "enable", planDigest: digest, agent: RemoteModelOption.claudeAgent, model: "bad\nmodel").validate()
+    }
+    #expect(throws: RemoteFailure.self) {
+        try RemoteHandoffPlanAuto(planID: plan.id, action: "resume", planDigest: digest, model: chosenModel).validate()
+    }
+    #expect(throws: RemoteFailure.self) {
+        try RemoteHandoffPlanAuto(planID: plan.id, action: "disable", useDefaultModel: true).validate()
+    }
+    #expect(throws: RemoteFailure.self) {
+        try RemoteHandoffLaunch(id: det1, project: project.id.uuidString, agent: RemoteModelOption.claudeAgent, model: chosenModel, useDefaultModel: true, title: "T", prompt: "P").validate()
+    }
+
+    // 2. Enable with explicit model + effort persists into approvedSteps and publishes in RemoteHandoffPlan & RemoteHandoffProposal.
+    let enableExplicit = try RemoteCommand.handoffPlanAuto(
+        owner: owner, device: device, project: project.id.uuidString, chat: chat.id,
+        payload: RemoteHandoffPlanAuto(planID: plan.id, action: "enable", planDigest: digest, agent: RemoteModelOption.claudeAgent, model: chosenModel, effort: chosenEffort, openChat: false)
+    )
+    #expect(try await model.executeRemote(enableExplicit) == "submitted")
+    let approved1 = try #require(model.handoffPlanControl(for: plan.id).approvedSteps[step1.id])
+    #expect(approved1.model == chosenModel)
+    #expect(approved1.effort == chosenEffort)
+
+    let snap = await model.remoteSnapshot(projects: [project.id.uuidString])
+    let publishedChat = try #require(snap.chats.first { $0.id == chat.id })
+    #expect(publishedChat.handoffPlan?.autoAdvanceModel == chosenModel)
+    #expect(publishedChat.handoffPlan?.autoAdvanceEffort == chosenEffort)
+    #expect(publishedChat.handoffs?.first?.defaultModel == chosenModel)
+    #expect(publishedChat.handoffs?.first?.defaultEffort == chosenEffort)
+
+    // 3. Invalid remote model or hidden "max" effort fails closed without raising a macOS UI error alert.
+    model.error = nil
+    let badModelCmd = try RemoteCommand.handoffPlanAuto(
+        owner: owner, device: device, project: project.id.uuidString, chat: chat.id,
+        payload: RemoteHandoffPlanAuto(planID: plan.id, action: "reapprove", planDigest: digest, agent: RemoteModelOption.claudeAgent, model: "nonexistent-model-xyz", effort: chosenEffort)
+    )
+    await #expect(throws: RemoteFailure.self) { _ = try await model.executeRemote(badModelCmd) }
+    #expect(model.error == nil)
+
+    let badEffortCmd = try RemoteCommand.handoffPlanAuto(
+        owner: owner, device: device, project: project.id.uuidString, chat: chat.id,
+        payload: RemoteHandoffPlanAuto(planID: plan.id, action: "reapprove", planDigest: digest, agent: RemoteModelOption.claudeAgent, model: chosenModel, effort: "max")
+    )
+    await #expect(throws: RemoteFailure.self) { _ = try await model.executeRemote(badEffortCmd) }
+    #expect(model.error == nil)
+
+    // 4. Legacy reapprove omitting model/effort/useDefaultModel fails closed when explicit selection is active.
+    model.pauseHandoffPlanAutoAdvance(planID: plan.id, reason: .planModified)
+    let legacyReapprove = try RemoteCommand.handoffPlanAuto(
+        owner: owner, device: device, project: project.id.uuidString, chat: chat.id,
+        payload: RemoteHandoffPlanAuto(planID: plan.id, action: "reapprove", planDigest: digest, agent: RemoteModelOption.claudeAgent, openChat: false)
+    )
+    await #expect(throws: RemoteFailure.self) { _ = try await model.executeRemote(legacyReapprove) }
+    #expect(model.handoffPlanControl(for: plan.id).pausedReason == .planModified)
+    #expect(model.handoffPlanControl(for: plan.id).approvedSteps[step1.id]?.model == chosenModel)
+
+    // 5. Explicit useDefaultModel: true on reapprove resets cleanly to project default (nil/nil).
+    let explicitDefaultReapprove = try RemoteCommand.handoffPlanAuto(
+        owner: owner, device: device, project: project.id.uuidString, chat: chat.id,
+        payload: RemoteHandoffPlanAuto(planID: plan.id, action: "reapprove", planDigest: digest, agent: RemoteModelOption.claudeAgent, useDefaultModel: true, openChat: false)
+    )
+    #expect(try await model.executeRemote(explicitDefaultReapprove) == "submitted")
+    #expect(model.handoffPlanControl(for: plan.id).pausedReason == nil)
+    #expect(model.handoffPlanControl(for: plan.id).approvedSteps[step1.id]?.model == nil)
+    #expect(model.handoffPlanControl(for: plan.id).approvedSteps[step1.id]?.effort == nil)
+
+    // 6. Legacy reapprove succeeds when existing plan already uses project default (nil/nil).
+    model.pauseHandoffPlanAutoAdvance(planID: plan.id, reason: .planModified)
+    #expect(try await model.executeRemote(legacyReapprove) == "submitted")
+    #expect(model.handoffPlanControl(for: plan.id).pausedReason == nil)
+}
+
 @Test @MainActor func remoteSnapshotPublishesAllActiveMacAndWebChatsWithBoundedPayloadAndParityMetadata() async throws {
     let model = DeskModel()
     let visible = Project(path: "/tmp/visible-project")

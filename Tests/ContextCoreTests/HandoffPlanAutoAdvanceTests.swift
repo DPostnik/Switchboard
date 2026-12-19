@@ -62,7 +62,9 @@ import AgentContract
         totalSteps: 2
     )
 
-    let approved2 = HandoffPlanAutoAdvance.approvedStep(for: step2, agent: agent, roleID: nil, effectiveRoleID: AgentRoleID.developer)
+    let approved2 = HandoffPlanAutoAdvance.approvedStep(
+        for: step2, agent: agent, roleID: nil, effectiveRoleID: AgentRoleID.developer, model: nil, effort: nil
+    )
     let baseControl = HandoffPlanControl(
         autoAdvanceEnabled: true,
         autoAdvanceOpenChat: true,
@@ -192,7 +194,9 @@ import AgentContract
     let crossPlan = HandoffPlan(id: plan.id, sourceChatID: "creator", title: plan.title, steps: [step1, step2OtherProject])
     var crossControl = baseControl
     crossControl.planImmutableDigest = HandoffPlanAutoAdvance.planImmutableDigest(for: crossPlan)
-    crossControl.approvedSteps[step2.id] = HandoffPlanAutoAdvance.approvedStep(for: step2OtherProject, agent: agent, roleID: nil, effectiveRoleID: AgentRoleID.developer)
+    crossControl.approvedSteps[step2.id] = HandoffPlanAutoAdvance.approvedStep(
+        for: step2OtherProject, agent: agent, roleID: nil, effectiveRoleID: AgentRoleID.developer, model: nil, effort: nil
+    )
     var crossProposal = proposal2
     crossProposal.targetProjectID = projectB
     #expect(HandoffPlanAutoAdvance.evaluate(input: makeInput(plan: crossPlan, control: crossControl, matchingProposal: crossProposal)) == .pause(.boundaryCrossing))
@@ -215,9 +219,9 @@ import AgentContract
         autoAdvanceOpenChat: false,
         planImmutableDigest: HandoffPlanAutoAdvance.planImmutableDigest(for: plan),
         approvedSteps: [
-            step1.id: HandoffPlanAutoAdvance.approvedStep(for: step1, agent: agent, roleID: nil, effectiveRoleID: AgentRoleID.developer),
-            step2.id: HandoffPlanAutoAdvance.approvedStep(for: step2, agent: agent, roleID: nil, effectiveRoleID: AgentRoleID.developer),
-            step3.id: HandoffPlanAutoAdvance.approvedStep(for: step3, agent: agent, roleID: nil, effectiveRoleID: AgentRoleID.developer),
+            step1.id: HandoffPlanAutoAdvance.approvedStep(for: step1, agent: agent, roleID: nil, effectiveRoleID: AgentRoleID.developer, model: nil, effort: nil),
+            step2.id: HandoffPlanAutoAdvance.approvedStep(for: step2, agent: agent, roleID: nil, effectiveRoleID: AgentRoleID.developer, model: nil, effort: nil),
+            step3.id: HandoffPlanAutoAdvance.approvedStep(for: step3, agent: agent, roleID: nil, effectiveRoleID: AgentRoleID.developer, model: nil, effort: nil),
         ]
     )
 
@@ -266,4 +270,72 @@ import AgentContract
     plan.steps[2].status = .completed
     let decision3 = HandoffPlanAutoAdvance.evaluate(input: .init(plan: plan, currentStepID: step3.id, control: control))
     #expect(decision3 == .noop)
+}
+
+@Test func handoffPlanApprovedStepLegacyDecodeNormalizationAndV1V2Digests() throws {
+    let project = UUID()
+    let agent = AgentConnectionID.appClaude
+    let step1 = HandoffPlanStep(title: "Step 1", targetProjectID: project, targetProjectName: "Repo", prompt: "First", status: .completed)
+    let step2 = HandoffPlanStep(title: "Step 2", targetProjectID: project, targetProjectName: "Repo", prompt: "Second", status: .staged)
+    let plan = HandoffPlan(sourceChatID: "creator", title: "Model Plan", steps: [step1, step2])
+    let det2 = HandoffPlan.deterministicProposalID(planID: plan.id, stepID: step2.id)
+    let prop2 = HandoffProposal(
+        id: det2, sourceChatID: "chat-1", targetProjectID: project, targetProjectName: "Repo",
+        title: step2.title, prompt: step2.prompt, useWorktree: false,
+        planID: plan.id, stepID: step2.id, stepPosition: 2, totalSteps: 2
+    )
+
+    // 1. Legacy JSON without `model` and `effort` decodes to nil and matches v1 digest.
+    let v1Digest = HandoffPlanAutoAdvance.stepDigest(
+        for: step2, agent: agent, roleID: nil, effectiveRoleID: AgentRoleID.developer, model: nil, effort: nil
+    )
+    let v1BlankDigest = HandoffPlanAutoAdvance.stepDigest(
+        for: step2, agent: agent, roleID: nil, effectiveRoleID: AgentRoleID.developer, model: "   ", effort: "\n"
+    )
+    #expect(v1Digest == v1BlankDigest)
+
+    let agentJSON = String(data: try JSONEncoder().encode(agent), encoding: .utf8)!
+    let legacyJSON = """
+    {
+      "agent": \(agentJSON),
+      "roleID": null,
+      "effectiveRoleID": "\(AgentRoleID.developer)",
+      "digest": "\(v1Digest)"
+    }
+    """
+    let decodedLegacy = try JSONDecoder().decode(HandoffPlanApprovedStep.self, from: Data(legacyJSON.utf8))
+    #expect(decodedLegacy.model == nil)
+    #expect(decodedLegacy.effort == nil)
+    #expect(decodedLegacy.digest == v1Digest)
+
+    // 2. Explicit model + effort produce distinct v2 digest, propagate into LaunchConfig, and detect tampering.
+    let approvedV2 = HandoffPlanAutoAdvance.approvedStep(
+        for: step2, agent: agent, roleID: nil, effectiveRoleID: AgentRoleID.developer,
+        model: "  gemini-4-neon ", effort: " high "
+    )
+    #expect(approvedV2.model == "gemini-4-neon")
+    #expect(approvedV2.effort == "high")
+    #expect(approvedV2.digest != v1Digest)
+
+    let control = HandoffPlanControl(
+        autoAdvanceEnabled: true,
+        autoAdvanceOpenChat: false,
+        planImmutableDigest: HandoffPlanAutoAdvance.planImmutableDigest(for: plan),
+        approvedSteps: [step2.id: approvedV2]
+    )
+    let decision = HandoffPlanAutoAdvance.evaluate(input: .init(plan: plan, currentStepID: step1.id, control: control, matchingProposal: prop2))
+    guard case .startCountdown(_, _, let cfg) = decision else {
+        Issue.record("Expected startCountdown with v2 approved model/effort, got \(decision)")
+        return
+    }
+    #expect(cfg.model == "gemini-4-neon")
+    #expect(cfg.effort == "high")
+
+    var tamperedModel = control
+    tamperedModel.approvedSteps[step2.id]?.model = "gemini-4-flash"
+    #expect(HandoffPlanAutoAdvance.evaluate(input: .init(plan: plan, currentStepID: step1.id, control: tamperedModel, matchingProposal: prop2)) == .pause(.planModified))
+
+    var tamperedEffort = control
+    tamperedEffort.approvedSteps[step2.id]?.effort = "medium"
+    #expect(HandoffPlanAutoAdvance.evaluate(input: .init(plan: plan, currentStepID: step1.id, control: tamperedEffort, matchingProposal: prop2)) == .pause(.planModified))
 }

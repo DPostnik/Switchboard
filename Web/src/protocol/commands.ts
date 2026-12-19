@@ -112,6 +112,14 @@ export const handoffPlanStageNextPrefix = 'handoff-plan-stage-next:'
 const handoffIDPattern = /^[A-Za-z0-9_-]{1,80}$/
 const sha256HexPattern = /^[0-9a-f]{64}$/i
 const handoffPlanAutoActions = new Set(['enable', 'disable', 'resume', 'reapprove'])
+const asciiControlPattern = /[\u0000-\u001f\u007f]/
+
+function isValidSelectionField(value: unknown, maxBytes: number): value is string {
+  return typeof value === 'string'
+    && value.trim() !== ''
+    && utf8Length(value) <= maxBytes
+    && !asciiControlPattern.test(value)
+}
 
 export function isValidSHA256Hex(value: string | null | undefined): value is string {
   return typeof value === 'string' && sha256HexPattern.test(value)
@@ -257,6 +265,9 @@ export const commands = {
       prompt: payload.prompt,
     }
     if (payload.role) clean.role = payload.role
+    if (payload.model) clean.model = payload.model
+    if (payload.effort) clean.effort = payload.effort
+    if (payload.useDefaultModel != null) clean.useDefaultModel = payload.useDefaultModel
     if (payload.worktree) clean.worktree = true
     return make(base, chat, 'queue', { text: handoffLaunchPrefix + JSON.stringify(clean) })
   },
@@ -268,6 +279,9 @@ export const commands = {
     }
     if (payload.planDigest) clean.planDigest = payload.planDigest.toLowerCase()
     if (payload.agent) clean.agent = payload.agent
+    if (payload.model) clean.model = payload.model
+    if (payload.effort) clean.effort = payload.effort
+    if (payload.useDefaultModel != null) clean.useDefaultModel = payload.useDefaultModel
     if (payload.openChat != null) clean.openChat = payload.openChat
     return make(base, chat, 'queue', { text: handoffPlanAutoPrefix + JSON.stringify(clean) })
   },
@@ -439,6 +453,10 @@ export function validateCommand(command: RemoteCommand): void {
       || !isUUID(parsed.project)
       || typeof parsed.agent !== 'string' || !parsed.agent || utf8Length(parsed.agent) > limits.handoffAgentBytes
       || (parsed.role != null && (typeof parsed.role !== 'string' || !parsed.role || utf8Length(parsed.role) > limits.roleBytes))
+      || (parsed.useDefaultModel != null && typeof parsed.useDefaultModel !== 'boolean')
+      || (parsed.useDefaultModel === true && (parsed.model != null || parsed.effort != null))
+      || (parsed.model != null && !isValidSelectionField(parsed.model, limits.modelBytes))
+      || (parsed.effort != null && !isValidSelectionField(parsed.effort, limits.effortBytes))
       || typeof parsed.title !== 'string' || parsed.title.trim() === '' || [...parsed.title.trim()].length > limits.handoffTitleLength
       || typeof parsed.prompt !== 'string' || parsed.prompt.trim() === '' || utf8Length(parsed.prompt.trim()) > limits.handoffPromptBytes
       || (parsed.worktree != null && typeof parsed.worktree !== 'boolean')) {
@@ -458,18 +476,28 @@ export function validateCommand(command: RemoteCommand): void {
     if (!parsed || typeof parsed !== 'object'
       || !isUUID(parsed.planID)
       || typeof parsed.action !== 'string' || !handoffPlanAutoActions.has(parsed.action)
-      || (parsed.openChat != null && typeof parsed.openChat !== 'boolean')) {
+      || (parsed.openChat != null && typeof parsed.openChat !== 'boolean')
+      || (parsed.useDefaultModel != null && typeof parsed.useDefaultModel !== 'boolean')) {
       fail('handoff plan auto payload')
     }
     if (parsed.action === 'enable' || parsed.action === 'reapprove') {
       if (!isValidSHA256Hex(parsed.planDigest)
-        || typeof parsed.agent !== 'string' || !parsed.agent || utf8Length(parsed.agent) > limits.handoffAgentBytes) {
+        || typeof parsed.agent !== 'string' || !parsed.agent || utf8Length(parsed.agent) > limits.handoffAgentBytes
+        || (parsed.useDefaultModel === true && (parsed.model != null || parsed.effort != null))
+        || (parsed.model != null && !isValidSelectionField(parsed.model, limits.modelBytes))
+        || (parsed.effort != null && !isValidSelectionField(parsed.effort, limits.effortBytes))) {
         fail('handoff plan auto payload')
       }
     } else if (parsed.action === 'resume') {
-      if (!isValidSHA256Hex(parsed.planDigest)) fail('handoff plan auto payload')
-    } else if (parsed.planDigest != null && !isValidSHA256Hex(parsed.planDigest)) {
-      fail('handoff plan auto payload')
+      if (!isValidSHA256Hex(parsed.planDigest)
+        || parsed.model != null || parsed.effort != null || parsed.useDefaultModel != null) {
+        fail('handoff plan auto payload')
+      }
+    } else {
+      if ((parsed.planDigest != null && !isValidSHA256Hex(parsed.planDigest))
+        || parsed.model != null || parsed.effort != null || parsed.useDefaultModel != null) {
+        fail('handoff plan auto payload')
+      }
     }
     if (parsed.agent != null && (typeof parsed.agent !== 'string' || !parsed.agent || utf8Length(parsed.agent) > limits.handoffAgentBytes)) {
       fail('handoff plan auto payload')
