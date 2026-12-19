@@ -1,19 +1,19 @@
 import Testing
 import ContextCore
-import ClaudeAdapter
+@testable import ClaudeAdapter
 
-@Test func autonomyGuidanceIsLocalizedAndSeparateFromPermissionFlags() {
+@Test func autonomyGuidanceIsLocalizedAndSeparateFromPermissionFlags() throws {
     let ru = AgentAutonomy.instructions(language: .russian)
     let en = AgentAutonomy.instructions(language: .english)
     #expect(ru.contains("Автономность в Switchboard"))
     #expect(en.contains("Autonomy in Switchboard"))
     #expect(ru.contains("Не считай молчание согласием"))
     #expect(en.contains("Silence is not consent"))
-    let arguments = ClaudeJobRunner.arguments(model: "model", effort: nil)
-    #expect(arguments.contains("dontAsk"))
+    let arguments = try ClaudeIntegration.arguments(id: "s", resumed: false, permissions: AgentRoleCatalog.preset(AgentRoleID.developer).profile, model: "model", effort: nil, scheduled: true)
     #expect(!arguments.contains("bypassPermissions"))
     #expect(arguments.filter { $0 == "--append-system-prompt" }.count == 1)
-    #expect(arguments.contains(AgentAutonomy.instructions() + "\n\n" + AgentModelContext.instructions(model: "model", provider: .claude)))
+    let promptIndex = try #require(arguments.firstIndex(of: "--append-system-prompt"))
+    #expect(arguments[promptIndex + 1].contains(AgentAutonomy.instructions()))
 }
 
 @Test func heavyWorkRuleIsSharedInBothLanguages() {

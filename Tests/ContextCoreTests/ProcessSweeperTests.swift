@@ -208,36 +208,3 @@ private func quoted(_ value: String) -> String { "'" + value.replacingOccurrence
     // The shared sweeper is off outside the app, so closing a wire never signals anything in tests.
     #expect(!ProcessSweeper.shared.isEnabled)
 }
-
-/// The print runner labels only the execution run (not the version probe) with `scheduled-<run id>`.
-@Test func claudeJobRunnerLabelsTheRunAndReleasesItAfterwards() async throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: root) }
-    let file = root.appendingPathComponent("claude.py")
-    try Data("""
-    #!\(fixturePython)
-    import sys, json, os, pathlib
-    labels = {k: v for k, v in os.environ.items() if k.startswith('SWITCHBOARD_')}
-    if '--version' in sys.argv:
-        pathlib.Path('version-labels').write_text(json.dumps(labels)); print('\(ClaudeJobRunner.version) (Claude Code)'); sys.exit(0)
-    pathlib.Path('run-labels').write_text(json.dumps(labels))
-    print(json.dumps({'type': 'result', 'is_error': False, 'result': 'done'}))
-
-    """.utf8).write(to: file)
-    try installFixtureExecutable(at: file)
-    let runID = UUID()
-    let (status, _) = try await ClaudeJobRunner(executable: file).run(prompt: "hello", model: "", cwd: root, executable: file, runID: runID)
-    #expect(status == .completed)
-    let decode = { (name: String) throws -> [String: String] in
-        try JSONDecoder().decode([String: String].self, from: Data(contentsOf: root.appendingPathComponent(name)))
-    }
-    let probe = try decode("version-labels"), run = try decode("run-labels")
-    // The probe inherits the environment unchanged: no chat label of its own (a test run inside a
-    // Switchboard chat already carries SWITCHBOARD_CHAT_ID, which the probe must pass through, not add to).
-    #expect(probe[ProcessLabels.instanceKey] == ProcessLabels.instance)
-    #expect(probe[ProcessLabels.chatKey] == ProcessInfo.processInfo.environment[ProcessLabels.chatKey])
-    #expect(run[ProcessLabels.chatKey] == "scheduled-" + runID.uuidString.lowercased())
-    #expect(run[ProcessLabels.instanceKey] == ProcessLabels.instance)
-    #expect(!ProcessSweeper.shared.active.contains("scheduled-" + runID.uuidString.lowercased()))
-}

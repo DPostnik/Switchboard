@@ -38,14 +38,6 @@ import ClaudeAdapter
     #expect(!AgentModelContext.instructions(model: "claude-fable-5-2", provider: .codex, language: .english).contains("model: \"opus\""))
 }
 
-@Test func scheduledClaudePromptUsesEachRunsSelectedModel() throws {
-    for model in ["claude-fable-5-2", "claude-sonnet-5-5", ""] {
-        let args = ClaudeJobRunner.arguments(model: model, effort: nil)
-        let index = try #require(args.firstIndex(of: "--append-system-prompt"))
-        #expect(args[index + 1].hasSuffix(AgentModelContext.instructions(model: model, provider: .claude)))
-    }
-}
-
 @Test func explicitSubagentChoiceOverridesModelDefaultInBothLanguages() {
     for language in [AppLanguage.russian, .english] {
         let codexOff = AgentModelContext.instructions(model: "gpt-6.2-astra", provider: .codex, useSubagents: false, language: language)

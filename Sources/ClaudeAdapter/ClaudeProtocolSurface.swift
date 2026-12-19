@@ -35,7 +35,7 @@ enum ClaudeProtocolSurface {
 
     // What the adapter actually uses; CompatibilitySnapshotTests checks it against Tests/Fixtures/compat/claude-<pinned>.json
     // (scripts/compat-snapshot.py). Keep these lists in step with `ClaudeIntegration`, `ClaudeSubagentTracker`,
-    // `ClaudeLimitStop`, `ClaudeWire`, `ClaudeLimits`, `ClaudeGeneration` and `ClaudeJobRunner`.
+    // `ClaudeLimitStop`, `ClaudeWire`, `ClaudeLimits`, and `ClaudeGeneration`.
 
     /// Frame types a decoder reads.
     static let readFrameTypes: Set<String> = [

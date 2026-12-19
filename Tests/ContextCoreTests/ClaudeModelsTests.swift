@@ -107,14 +107,18 @@ import Testing
 }
 
 @Test func claudeArgumentsForwardOnlyDocumentedEffortLevels() throws {
-    #expect(ClaudeJobRunner.version == ClaudeRuntime.pinnedVersion)
-    let auto = ClaudeJobRunner.arguments(model: "claude-opus-5", effort: nil)
+    #expect(ClaudeIntegration.version == ClaudeRuntime.pinnedVersion)
+    let auto = try ClaudeIntegration.arguments(id: UUID().uuidString, resumed: false,
+                                               access: .fullAccess, model: "claude-opus-5", effort: nil)
     #expect(!auto.contains("--effort"))
-    let low = ClaudeJobRunner.arguments(model: "claude-opus-5", effort: "low")
+    let low = try ClaudeIntegration.arguments(id: UUID().uuidString, resumed: false,
+                                              access: .fullAccess, model: "claude-opus-5", effort: "low")
     #expect(low.contains("--effort"))
     #expect(low[low.firstIndex(of: "--effort")! + 1] == "low")
-    #expect(!ClaudeJobRunner.arguments(model: "claude-opus-5", effort: "").contains("--effort"))
-    #expect(!ClaudeJobRunner.arguments(model: "claude-opus-5", effort: "ultra").contains("--effort"))
+    #expect(try !ClaudeIntegration.arguments(id: UUID().uuidString, resumed: false,
+                                             access: .fullAccess, model: "claude-opus-5", effort: "").contains("--effort"))
+    #expect(try !ClaudeIntegration.arguments(id: UUID().uuidString, resumed: false,
+                                             access: .fullAccess, model: "claude-opus-5", effort: "ultra").contains("--effort"))
 
     let interactive = try ClaudeIntegration.arguments(id: UUID().uuidString, resumed: false,
                                                   access: .fullAccess, model: "claude-opus-5", effort: "xhigh")

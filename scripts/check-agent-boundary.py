@@ -11,7 +11,7 @@ for path in sorted((root / 'Sources/AgentContract').glob('*.swift')):
     for imported in re.findall(r'^\s*(?:@\w+\s+)?import\s+(\w+)', source, re.MULTILINE):
         if imported != 'Foundation':
             failures.append(f'{path.name}: forbidden dependency {imported}')
-    if re.search(r'\b(?:JSONValue|CodexConnection|ClaudeJobRunner)\b', source):
+    if re.search(r'\b(?:JSONValue|CodexConnection)\b', source):
         failures.append(f'{path.name}: native transport/payload leaked into contract')
     if re.search(r'"(?:thread|turn|account|item|model|mcpServer)/[^"\n]+"', source):
         failures.append(f'{path.name}: native RPC method leaked into contract')
@@ -29,8 +29,6 @@ for folder in ['ContextCore', 'ContextDesk', 'ContextDeskMain', 'ContextTranscri
         if folder in ['ContextDesk', 'ContextDeskMain', 'ContextTranscript']:
             if re.search(r'\bJSONValue\b|"(?:thread|turn|account|item|model|mcpServer|serverRequest)/[^"\n]+"', source):
                 failures.append(f'{path}: native payload/method in application/UI')
-        if re.search(r'\bClaudeJobRunner\b', source) and path.name != 'AgentIntegrationFactory.swift':
-            failures.append(f'{path}: native Claude runner outside adapter/composition root')
         if folder in ['ContextDesk', 'ContextDeskMain']:
             if re.search(r'\b(?:CodexClient|ArchiveSummaryRunner|BrowserConfiguration)\b|\.providerArguments\s*\(', source):
                 failures.append(f'{path}: application bypasses AgentIntegration')
@@ -58,8 +56,6 @@ for folder in ['ContextCore', 'ContextTranscript', 'ContextDesk', 'ContextDeskMa
     for path in sorted((root / 'Sources' / folder).glob('*.swift')):
         if re.search(r'\bACP(?:Connection|Integration|LaunchProfile)\b|\bAntigravityProfile\b', path.read_text()) and path.name != 'AgentIntegrationFactory.swift':
             failures.append(f'{path}: ACP adapter type outside the adapter/composition root')
-if (root / 'Sources/ContextCore/ClaudeJobRunner.swift').exists():
-    failures.append('Native Claude runner must live in ClaudeAdapter')
 if (root / 'Sources/ContextCore/ClaudeModels.swift').exists():
     failures.append('The Claude model catalog must live in ClaudeAdapter')
 

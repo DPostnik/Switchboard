@@ -95,8 +95,11 @@ private func mcpConfig(_ args: [String]) throws -> [String: JSONValue] {
     #expect(both.keys.sorted() == ["switchboard_browser", "web-remarq"])
     let allowed = withBrowser.firstIndex(of: "--allowedTools").map { withBrowser[$0 + 1] }
     #expect(allowed == "mcp__switchboard_browser")
-    let legacy = try ClaudeJobRunner.browserArguments(["server.py"]), combined = try ClaudeJobRunner.mcpArguments(browser: ["server.py"])
-    #expect(legacy == combined)
+    let combined = try ClaudeIntegration.mcpArguments(browser: ["server.py"], chats: ["chat.py"], userChrome: ["chrome.py"], mail: ["mail.py"])
+    let combinedServers = try mcpConfig(combined)
+    #expect(combinedServers.keys.sorted() == ["switchboard_browser", "switchboard_chats", "switchboard_mail", "switchboard_user_chrome"])
+    let combinedAllowed = combined.firstIndex(of: "--allowedTools").map { combined[$0 + 1] }
+    #expect(combinedAllowed == "mcp__switchboard_browser,mcp__switchboard_chats")
 }
 
 @Test func claudePolicyAcceptsOnlyApprovedProjectServerTools() {

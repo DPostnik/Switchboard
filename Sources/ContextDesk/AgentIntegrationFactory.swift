@@ -303,7 +303,7 @@ enum AgentIntegrationFactory {
         }
     }
 
-    static let claudeVersion = ClaudeJobRunner.version
+    static let claudeVersion = ClaudeIntegration.version
     /// The user's own skill folders, loaded read-only in chats (user decision 2026-11-04).
     static func codex() -> any AgentIntegration { CodexIntegration(userSkills: SkillCatalog.codexRoots[0]) }
     /// Eligible Claude chats run under the same external boundary as Codex (PERMISSIONS.md, channel 1).
@@ -528,16 +528,6 @@ enum AgentIntegrationFactory {
         }
         return map
     }()
-    /// Legacy print runner (the installed CLI's `~/.claude` profile); not used for new runs. Claude print runs get the same per-run Switchboard browser as Codex chats when it is enabled and installed.
-    static func claudeRunner(browserEnabled: Bool, job: ManagedJob, resources: URL? = Bundle.main.resourceURL,
-                             root: URL = BrowserEnvironmentStore.directory, executable: URL? = nil) -> ClaudeJobRunner {
-        guard browserEnabled, let resources, FileManager.default.fileExists(atPath: root.appendingPathComponent("runtime.json").path),
-              FileManager.default.fileExists(atPath: resources.appendingPathComponent("BrowserRuntime/server.py").path) else {
-            return ClaudeJobRunner(executable: executable,
-                                   browserBlocker: job.browserSessionImport == nil ? nil : ScheduledBrowserImport.unavailable.message)
-        }
-        return ClaudeJobRunner(executable: executable, browser: .init(resources: resources, root: root, policy: job.browserSessionImport))
-    }
 }
 
 extension DeskModel {

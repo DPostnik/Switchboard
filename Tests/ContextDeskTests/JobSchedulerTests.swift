@@ -241,30 +241,6 @@ func schedulerRecoveryPreservesNextOccurrenceWithoutReplaying(activeStatus: JobR
     await model.stopScheduler(); await connection.stop()
 }
 
-@Test func claudeAdapterUsesPinnedProtocolAndDeniesNewPermissions() async throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: root) }
-    let executable = root.appendingPathComponent("claude.py")
-    try Data(#"""
-    #!\#(fixturePython)
-    import sys,json
-    if '--version' in sys.argv:
-        print('2.1.292 (Claude Code)'); sys.exit(0)
-    assert '--permission-mode' in sys.argv and sys.argv[sys.argv.index('--permission-mode')+1]=='dontAsk'
-    assert '--dangerously-skip-permissions' not in sys.argv
-    assert '--no-session-persistence' in sys.argv
-    assert '--append-system-prompt' in sys.argv
-    assert len(sys.argv[sys.argv.index('--append-system-prompt')+1]) > 100
-    text=sys.stdin.read()
-    print(json.dumps({'type':'result','is_error':False,'result':text,'permission_denials':[{'tool_name':'Bash'}]}))
-    """#.utf8).write(to: executable)
-    try installFixtureExecutable(at: executable)
-    let (status, text) = try await ClaudeJobRunner().run(prompt: "Привет `date` $HOME", model: "test-model", cwd: root, executable: executable)
-    #expect(status == .blocked)
-    #expect(text == "Привет `date` $HOME")
-}
-
 @Test func schedulerSerializesConcurrentClaimsAndCapsRunningWork() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
@@ -360,25 +336,6 @@ func schedulerRecoveryPreservesNextOccurrenceWithoutReplaying(activeStatus: JobR
     try data.write(to: folder.appendingPathComponent("schedule-editor-" + language + ".png"))
     #expect(L10n.language.rawValue == language)
     window.orderOut(nil)
-}
-
-@Test func claudeAdapterRejectsUnverifiedVersionBeforeSendingPrompt() async throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: root) }
-    let executable = root.appendingPathComponent("claude.py")
-    try Data(#"""
-    #!\#(fixturePython)
-    import sys,pathlib
-    if '--version' in sys.argv:
-        print('0.0.0 (Claude Code)'); sys.exit(0)
-    pathlib.Path('unexpected-send').write_text('sent')
-    """#.utf8).write(to: executable)
-    try installFixtureExecutable(at: executable)
-    await #expect(throws: (any Error).self) {
-        try await ClaudeJobRunner().run(prompt: "Do not send", model: "", cwd: root, executable: executable)
-    }
-    #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("unexpected-send").path))
 }
 
 @Test func schedulerReleaseUnlocksEvenWithDuplicatedDescriptor() async throws {

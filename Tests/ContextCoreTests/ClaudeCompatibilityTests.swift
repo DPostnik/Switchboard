@@ -44,7 +44,7 @@ func claudeAdapterAppliesTheVersionPolicyAtConnect(version: String, verified: Bo
     let home = FileManager.default.temporaryDirectory.appendingPathComponent("claude-compat-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     defer { try? FileManager.default.removeItem(at: home) }
-    let executable = try ClaudeJobRunner.executable()
+    let executable = try ClaudeIntegration.executable()
     let (code, output) = try await ClaudeProfile.command(executable: executable, home: home, arguments: ["--version"])
     #expect(code == 0)
     let version = try #require(ClaudeProtocolSurface.version(fromVersionOutput: String(decoding: output, as: UTF8.self)))

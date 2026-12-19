@@ -5,6 +5,7 @@ import AgentContract
 
 /// Interactive CLI integration using an app-owned configuration/credential namespace.
 public actor ClaudeIntegration: AgentIntegration {
+    public nonisolated static let version = ClaudeRuntime.pinnedVersion
     public nonisolated let events: AsyncStream<AgentEvent>
     private let sink: AsyncStream<AgentEvent>.Continuation
     private var context = AgentContext(connection: .appClaude, accountRevision: UUID())
@@ -145,7 +146,7 @@ public actor ClaudeIntegration: AgentIntegration {
                     throw ClientFailure(L10n.text("Сначала установи компонент Chrome DevTools по инструкции в настройках браузера.", "Install the Chrome DevTools component using the browser settings instructions first."))
                 }
             }
-            let binary = try configuration.executable ?? ClaudeJobRunner.executable()
+            let binary = try configuration.executable ?? Self.executable()
             try FileManager.default.createDirectory(at: configuration.home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             let (code, version) = try await ClaudeProfile.command(executable: binary, home: configuration.home, arguments: ["--version"])
             guard code == 0, let engine = ClaudeRuntime.engine(versionOutput: String(decoding: version, as: UTF8.self)) else { return .rejected(.incompatibleContract) }
@@ -541,6 +542,47 @@ public actor ClaudeIntegration: AgentIntegration {
         let leading = ["label", "apply", "add", "set"]
         return anywhere.map { connectorToolPrefix + "*__*" + $0 + "*" } + leading.map { connectorToolPrefix + "*__" + $0 + "*" }
     }()
+    public static func executable() throws -> URL {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let candidates = [home.appendingPathComponent(".local/bin/claude").path, "/opt/homebrew/bin/claude", "/usr/local/bin/claude"]
+            + (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").filter { $0.hasPrefix("/") }.map { String($0) + "/claude" }
+        guard let path = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+            throw ClientFailure(L10n.text("Установи Claude Code CLI и выполни вход через claude auth login.", "Install Claude Code CLI and sign in with claude auth login."))
+        }
+        return URL(fileURLWithPath: path)
+    }
+    /// One `--mcp-config` with the app's browser server (when given) and the project's approved servers.
+    /// Only the browser's tools are pre-allowed; project tools go through the app's `can_use_tool` answers.
+    public static func mcpArguments(browser server: [String]?, project: [String: JSONValue] = [:], chats: [String]? = nil,
+                                    userChrome: [String]? = nil, mail: [String]? = nil) throws -> [String] {
+        var servers = project
+        // The app's adapter for the user's Chrome (chats under the boundary). Not pre-allowed: the app answers each call.
+        if let userChrome {
+            servers[ClaudeIntegration.userChromeServerName] = .object([
+                "type": .string("stdio"), "command": .string("/usr/bin/python3"), "args": .array(userChrome.map(JSONValue.string))
+            ])
+        }
+        if let mail {
+            servers[MailBroker.serverName] = .object([
+                "type": .string("stdio"), "command": .string("/usr/bin/python3"), "args": .array(mail.map(JSONValue.string))
+            ])
+        }
+        if let server {
+            servers["switchboard_browser"] = .object([
+                "type": .string("stdio"), "command": .string("/usr/bin/python3"), "args": .array(server.map(JSONValue.string))
+            ])
+        }
+        // The read-only chat directory; `-I` keeps the script folder out of Python's import path.
+        if let chats {
+            servers[ChatDirectory.serverName] = .object([
+                "type": .string("stdio"), "command": .string("/usr/bin/python3"), "args": .array((["-I"] + chats).map(JSONValue.string))
+            ])
+        }
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.withoutEscapingSlashes, .sortedKeys]
+        let allowed = (server == nil ? [] : ["mcp__switchboard_browser"]) + (chats == nil ? [] : ["mcp__" + ChatDirectory.serverName])
+        return ["--mcp-config", String(decoding: try encoder.encode(JSONValue.object(["mcpServers": .object(servers)])), as: UTF8.self)]
+            + (allowed.isEmpty ? [] : ["--allowedTools", allowed.joined(separator: ",")])
+    }
     /// Flag settings of attended full-access chats; nil when the launch carries none.
     static func approvalSettings(access: AccessMode, scheduled: Bool) -> JSONValue? {
         ClaudeLaunchPolicy(AgentRoleCatalog.preset(access.legacyRoleID).profile, scheduled: scheduled, userChromeEnabled: false).settings
@@ -575,7 +617,7 @@ public actor ClaudeIntegration: AgentIntegration {
         let skillArguments = skills.map { ["--plugin-dir=" + $0] } ?? ["--disable-slash-commands"]
         if browser != nil || !projectServers.isEmpty || chatDirectory != nil || appChrome != nil || appMail != nil {
             // The app's browser server (its tools run without a prompt, like scheduled runs) and the project's approved servers.
-            args += skillArguments + (try ClaudeJobRunner.mcpArguments(browser: browser, project: projectServers, chats: chatDirectory, userChrome: appChrome, mail: appMail))
+            args += skillArguments + (try Self.mcpArguments(browser: browser, project: projectServers, chats: chatDirectory, userChrome: appChrome, mail: appMail))
         } else if connectors || chrome || skills != nil {
             // `--safe-mode` would also drop claude.ai connectors, the user's Chrome and skill plugins, so its isolation is spelled out as in browser chats.
             args += skillArguments + ["--mcp-config", "{\"mcpServers\":{}}"]
