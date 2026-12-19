@@ -25,6 +25,7 @@ import ClaudeAdapter
     #expect(ru.contains("`project_diagnostics` (`preflight`); без него") && en.contains("`project_diagnostics` (`preflight`); without it"))
     #expect(ru.contains("\"complete\": false") && en.contains("\"complete\": false"))
     #expect(!ru.contains("dangerouslyDisableSandbox") && !en.contains("dangerouslyDisableSandbox"))
+    #expect(!ru.contains("8 декабря 2026") && !en.contains("December 8, 2026"))
 }
 
 @Test func refusalRuleReachesEveryChatInBothLanguages() {
