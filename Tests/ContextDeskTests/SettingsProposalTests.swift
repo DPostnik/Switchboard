@@ -710,13 +710,19 @@ private func keychainReview(_ project: Project, add: [AgentPermissionProfile.Key
     #expect(texts == proposalTurnTexts([SettingsProposalOutcome.appliedWithoutEffect.message(), SettingsProposalOutcome.applied.message()]))
 }
 
-@Test func agentInstructionsSayATrustedCommandDoesNotLeaveTheBoundary() {
+@Test func agentInstructionsSayATrustedCommandDoesNotLeaveTheBoundary() throws {
     for language in [AppLanguage.english, .russian] {
         let rule = SettingsProposalInbox.boundaryCommandRule(language: language)
         #expect(SettingsProposalInbox.instructions(language: language).contains(rule))
-        #expect(ClaudeIntegration.boundaryCommandInstructions(language: language).contains(rule))
+        #expect(!ClaudeIntegration.boundaryCommandInstructions(language: language).contains(rule))
         #expect(CodexClient.settingsProposalInstructions(boundary: true, language: language)?.contains(rule) == true)
     }
+    // Every Claude boundary session still receives the rule once via SettingsProposalInbox.instructions.
+    let profile = AgentRoleCatalog.preset(AgentRoleID.developer).profile
+    let args = try ClaudeIntegration.arguments(id: "boundary-dedup", resumed: false, permissions: profile, model: "", effort: nil, cwd: "/tmp", boundary: true)
+    let index = try #require(args.firstIndex(of: "--append-system-prompt"))
+    let rule = SettingsProposalInbox.boundaryCommandRule()
+    #expect(args[index + 1].components(separatedBy: rule).count == 2)
     #expect(SettingsProposalInbox.boundaryCommandRule(language: .english).contains("`addCommands` does not take a command outside"))
     #expect(SettingsProposalInbox.boundaryCommandRule(language: .russian).contains("`addCommands` не выводит команду наружу"))
 }

@@ -186,7 +186,7 @@ extension ClaudeIntegration {
             - Bash, files and sub-agents run inside the project's boundary (the project's folders and settings). Nothing inside is asked; the `dangerouslyDisableSandbox` flag changes nothing.
             - A path or action outside the boundary fails (often `Operation not permitted`). First classify the error under the shared 'After a refusal in Switchboard' rule, including the narrow SwiftPM exception. Do not bypass a denial: use the app's tool or request a specific missing grant when it resolves the failure; otherwise report the blocker. Continue independent work.
             - In the project of the running Switchboard app, read the app's log with the `app_log` tool (not `log show`) and request a restart after a successful build and tests once with the `request_app_restart` tool (not `scripts/request-app-restart.sh`); then end the turn and wait.
-            """, language: language) + "\n" + SettingsProposalInbox.boundaryCommandRule(language: language)
+            """, language: language)
     }
     /// The app's own server for the user's Chrome (channel 3). Under the boundary it replaces the CLI's `--chrome`.
     public static let userChromeServerName = "switchboard_user_chrome"
