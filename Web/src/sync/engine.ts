@@ -14,8 +14,9 @@ import {
 } from '../protocol/dictation'
 import { Receipts, chatKey, receiptKey } from '../protocol/receipts'
 import { channelName, parseInvalidation, presenceRole, presentMacs } from '../protocol/realtime'
-import { changedChats, mergeFetched, replaceDevice } from '../protocol/snapshot'
+import { changedChats, mergeFetched, pruneReadCompletions, replaceDevice } from '../protocol/snapshot'
 import type { RemoteCommand, RemoteDevice, WebMessage } from '../protocol/types'
+import { dismissChatTurnNotifications } from '../pwa'
 import { DictationCapture, DictationCaptureError } from './dictationCapture'
 import { describeError } from './errors'
 
@@ -60,6 +61,8 @@ export interface EngineState {
   lastActive: Readonly<Record<string, Readonly<Record<string, string>>>>
   /** False when the cloud has no web tables yet. */
   webTables: boolean | null
+  /** Optimistic read acknowledgements keyed by `chatKey(device, chat)` -> acknowledged `unreadCompletionID`. */
+  readCompletions: Readonly<Record<string, string>>
   /** Active remote dictation session for this tab. */
   voice: VoiceState
 }
@@ -170,6 +173,7 @@ export class Engine {
   private webLoading = new Set<string>()
   private webAgain = new Set<string>()
   private activeTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private sentReads = new Map<string, string>()
   private watched: { device: string; chat: string } | null = null
   private tracked = false
   private hiddenTimer: ReturnType<typeof setTimeout> | null = null
@@ -190,7 +194,7 @@ export class Engine {
     this.state = {
       connection: 'stopped', error: null, synced: false, devices: [], commands: [], own: new Set(), macs: new Set(),
       receipts: Receipts.parse(stored), undelivered: new Set(), inFlight: new Set(), chatErrors: {}, web: {}, lastActive: {}, webTables: null,
-      voice: idleVoice,
+      readCompletions: {}, voice: idleVoice,
     }
   }
 
@@ -238,6 +242,7 @@ export class Engine {
     for (const timer of [...this.webTimers.values(), ...this.activeTimers.values()]) clearTimeout(timer)
     this.webTimers.clear()
     this.activeTimers.clear()
+    this.sentReads.clear()
     if (this.retryTimer) clearTimeout(this.retryTimer)
     if (this.hiddenTimer) clearTimeout(this.hiddenTimer)
     const channel = this.channel
@@ -447,12 +452,14 @@ export class Engine {
     }
     if (ticket !== this.generation || this.stopped) throw new Cancelled()
     const devices = mergeFetched(this.state.devices, fetched)
+    const readCompletions = pruneReadCompletions(this.state.readCompletions, devices)
+    this.sentReads.clear()
     const known = new Set(updated.map((command) => command.id))
     const kept = this.state.commands.filter((command) => this.state.own.has(command.id) && !known.has(command.id) && devices.some((device) => device.id === command.device))
     // A reconnect may have missed web broadcasts: every transcript is read again when opened.
     const web: Record<string, WebTranscript> = {}
     for (const [key, value] of Object.entries(this.state.web)) web[key] = { ...value, stale: true }
-    this.set({ devices, commands: [...updated, ...kept], lastActive, webTables, web, synced: true, error: null, connection: 'connected' })
+    this.set({ devices, commands: [...updated, ...kept], lastActive, webTables, web, readCompletions, synced: true, error: null, connection: 'connected' })
     this.retryAttempt = 0
     this.resolveDelivery()
     if (this.watched) this.loadWeb(this.watched.device, this.watched.chat)
@@ -474,8 +481,10 @@ export class Engine {
       if (ticket !== this.generation || this.stopped) throw new Cancelled()
       const devices = replaceDevice(this.state.devices, id, delta)
       const next = devices.find((device) => device.id === id)
+      const readCompletions = pruneReadCompletions(this.state.readCompletions, devices)
       this.set({
         devices,
+        readCompletions,
         commands: delta ? this.state.commands : this.state.commands.filter((command) => command.device !== id),
       })
       for (const chat of changedChats(previous, next)) this.snapshotChatChanged(id, chat)
@@ -632,6 +641,34 @@ export class Engine {
 
   clearError(key: string): void {
     this.setChatError(key, null)
+  }
+
+  /** Acknowledges reading an unread completion on the Mac without blocking the chat composer or showing command banners. */
+  async markRead(device: string, project: string, chat: string, completionID: string): Promise<boolean> {
+    const key = chatKey(device, chat)
+    if (!completionID || this.sentReads.get(key) === completionID) return false
+    const command = commands.markRead({ owner: this.owner, device, project }, chat, completionID)
+    try {
+      validateCommand(command)
+    } catch {
+      return false
+    }
+    this.sentReads.set(key, completionID)
+    void dismissChatTurnNotifications(chat)
+    if (this.state.readCompletions[key] !== completionID) {
+      this.set({ readCompletions: { ...this.state.readCompletions, [key]: completionID } })
+    }
+    try {
+      await this.api.submit(command)
+      return true
+    } catch (error) {
+      if (error instanceof RemoteError && error.kind === 'notStored' && this.state.readCompletions[key] === completionID) {
+        const readCompletions = { ...this.state.readCompletions }
+        delete readCompletions[key]
+        this.set({ readCompletions })
+      }
+      return false
+    }
   }
 
   /** Builds, validates and submits one command; `key` is its chat or creation key (see `receiptKey`). */

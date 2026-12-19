@@ -7,6 +7,7 @@ import { mergeTranscript, type TranscriptMessage } from '../protocol/messages'
 import { chatKey, creationKey } from '../protocol/receipts'
 import { agentTitle, elapsedSeconds, expiryDate, findProject } from '../protocol/snapshot'
 import type { RemoteChat, RemoteCommand, RemoteCrossReview, RemoteCrossReviewStage, RemoteDevice, RemoteTurnProgress } from '../protocol/types'
+import { dismissChatTurnNotifications } from '../pwa'
 import type { EngineState } from '../sync/engine'
 import { Composer } from './Composer'
 import { DeliveryNotice, Dock } from './Dock'
@@ -41,10 +42,11 @@ interface Props {
   state: EngineState
   device: RemoteDevice
   chatID: string
+  covered?: boolean
   onOpen: (id: string) => void
 }
 
-export function ChatView({ engine, state, device, chatID, onOpen }: Props) {
+export function ChatView({ engine, state, device, chatID, covered = false, onOpen }: Props) {
   const chat = device.snapshot.chats.find((value) => value.id === chatID)
   useEffect(() => {
     engine.watch(device.id, chatID)
@@ -79,7 +81,7 @@ export function ChatView({ engine, state, device, chatID, onOpen }: Props) {
       </section>
     )
   }
-  return <OpenChat engine={engine} state={state} device={device} chat={chat} onOpen={onOpen} />
+  return <OpenChat engine={engine} state={state} device={device} chat={chat} covered={covered} onOpen={onOpen} />
 }
 
 /** The agent's display name and provider mark from the chat's model, as the author line of the Mac transcript. */
@@ -94,7 +96,7 @@ function agentIdentity(device: RemoteDevice, chat: RemoteChat): { name: string; 
   return { name: model ? agentTitle(model) : s('agent'), provider }
 }
 
-function OpenChat({ engine, state, device, chat, onOpen }: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat; onOpen: (id: string) => void }) {
+function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat; covered: boolean; onOpen: (id: string) => void }) {
   const project = findProject(device, chat.project)
   const key = chatKey(device.id, chat.id)
   const web = state.web[key]
@@ -175,6 +177,24 @@ function OpenChat({ engine, state, device, chat, onOpen }: { engine: EngineLike;
     return error ? [tx(error)] : []
   })
   const loading = web?.loading && !web.messages && (chat.webMessages ?? 0) > chat.messages.length
+  const [visible, setVisible] = useState(() => typeof document === 'undefined' || document.visibilityState === 'visible')
+  useEffect(() => {
+    const onVisibility = () => setVisible(document.visibilityState === 'visible')
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => document.removeEventListener('visibilitychange', onVisibility)
+  }, [])
+  useEffect(() => {
+    if (!visible || covered || away) return
+    void dismissChatTurnNotifications(chat.id)
+  }, [chat.id, visible, covered, away])
+  const unreadCompletionID = chat.unread === true ? chat.unreadCompletionID ?? null : null
+  const acknowledgedCompletionID = state.readCompletions[key] ?? null
+  const waitingForLatestMessage = Boolean(loading && (messages.length === 0 || messages[messages.length - 1]?.truncated === true))
+  useEffect(() => {
+    if (!unreadCompletionID || acknowledgedCompletionID === unreadCompletionID) return
+    if (!visible || covered || away || waitingForLatestMessage || state.connection !== 'connected') return
+    void engine.markRead(device.id, chat.project, chat.id, unreadCompletionID)
+  }, [engine, device.id, chat.project, chat.id, unreadCompletionID, acknowledgedCompletionID, visible, covered, away, waitingForLatestMessage, state.connection])
   const [copiedLink, setCopiedLink] = useState(false)
   const copyTimer = useRef<number | null>(null)
   useEffect(() => {

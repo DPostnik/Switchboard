@@ -1,4 +1,5 @@
 // Snapshot synchronization, mirroring RemoteSnapshotDelta.applying(to:) and MobileModel.synchronize().
+import { chatKey } from './receipts'
 import type { RemoteAttentionItem, RemoteChat, RemoteChatSettings, RemoteDevice, RemoteModelOption, RemoteProject, RemoteRoleOption, RemoteSnapshotDelta } from './types'
 
 const revision = (device: RemoteDevice | undefined | null): number => device?.revision ?? 0
@@ -68,6 +69,44 @@ export function compareSidebarChats(a: RemoteChat, b: RemoteChat): number {
 export function listedChats(device: RemoteDevice | undefined, project?: string | null): RemoteChat[] {
   const chats = (device?.snapshot.chats ?? []).filter((chat) => !project || chat.project.toLowerCase() === project.toLowerCase())
   return project ? [...chats].sort(compareSidebarChats) : chats
+}
+
+/** True when `chat` has an unread completion that has not yet been acknowledged in this Web session. */
+export function isChatUnread(
+  chat: Pick<RemoteChat, 'unread' | 'unreadCompletionID'>,
+  acknowledgedCompletionID?: string | null,
+): boolean {
+  if (chat.unread !== true) return false
+  if (chat.unreadCompletionID && acknowledgedCompletionID === chat.unreadCompletionID) return false
+  return true
+}
+
+/** Drops optimistic read acknowledgements once the Mac snapshot confirms the chat is read or publishes a newer completion. */
+export function pruneReadCompletions(
+  current: Readonly<Record<string, string>>,
+  devices: readonly RemoteDevice[],
+): Readonly<Record<string, string>> {
+  const keys = Object.keys(current)
+  if (keys.length === 0) return current
+  const activeUnread = new Map<string, string>()
+  for (const device of devices) {
+    for (const chat of device.snapshot.chats) {
+      if (chat.unread === true && chat.unreadCompletionID) {
+        activeUnread.set(chatKey(device.id, chat.id), chat.unreadCompletionID)
+      }
+    }
+  }
+  let changed = false
+  const next: Record<string, string> = {}
+  for (const key of keys) {
+    const completionID = current[key]
+    if (activeUnread.get(key) === completionID) {
+      next[key] = completionID
+    } else {
+      changed = true
+    }
+  }
+  return changed ? next : current
 }
 
 /** Open important messages across all shared projects, newest `lastSeen` first. */

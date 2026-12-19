@@ -518,8 +518,104 @@ import ContextCore
     #expect(mac25.messages.count == WebChats.snapshotMessages)
     #expect(mac25.sidebarOrder == 1)
     #expect(mac25.unread == true)
+    #expect(mac25.unreadCompletionID == "done-25")
     #expect(mac25.updated != nil)
     let webListed = try #require(snapshot.chats.first { $0.id == "web:recent" })
     #expect(webListed.web == true)
     #expect(webListed.updated != nil)
+}
+
+@Test @MainActor func remoteChatReadCommandValidatesAndClearsMatchingUnreadCompletionWithoutTouchingNewerTurns() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = AppStore(file: folder.appendingPathComponent("state.sqlite"))
+    let model = DeskModel(store: store)
+    let project = Project(path: folder.path)
+    let otherProject = Project(path: folder.appendingPathComponent("other").path)
+    model.state.projects = [project, otherProject]
+
+    let chatID = "0B99A744-C627-4311-9FC1-9ACEB10089F0"
+    var archived = Chat(id: "archived-chat", projectID: project.id, title: "Archived", model: "")
+    archived.archived = true
+    archived.unreadCompletionID = "turn:archived-chat:1"
+    model.state.chats = [
+        Chat(id: chatID, projectID: project.id, title: "Step 1", model: ""),
+        Chat(id: "other-chat", projectID: project.id, title: "Other", model: ""),
+        archived,
+    ]
+    model.chatID = "other-chat"
+    let completion1 = "turn:\(chatID):turn-1"
+    model.recordUnreadCompletion(threadID: chatID, completionID: completion1)
+    model.notices = [
+        DeskNotice(threadID: chatID, title: "Ответ готов", detail: "", completionID: completion1),
+        DeskNotice(threadID: chatID, title: "Требуется действие", detail: "", actionID: "act-1"),
+        DeskNotice(threadID: "other-chat", title: "Ответ готов", detail: "", completionID: "turn:other-chat:1"),
+    ]
+
+    let owner = UUID().uuidString.lowercased()
+    let device = UUID().uuidString.lowercased()
+
+    // Validation checks on RemoteCommand.markRead.
+    let validCmd = RemoteCommand.markRead(owner: owner, device: device, project: project.id.uuidString, chat: chatID, completionID: completion1)
+    try validCmd.validate()
+    #expect(RemoteCommand.isQueueControlText(validCmd.text))
+    #expect(try validCmd.chatReadCompletionID() == completion1)
+
+    let isInvalidCommand: (any Error) -> Bool = { error in
+        if case RemoteFailure.invalidCommand = error { return true }
+        return false
+    }
+    for bad in [
+        RemoteCommand.markRead(owner: owner, device: device, project: project.id.uuidString, chat: chatID, completionID: "   "),
+        RemoteCommand.markRead(owner: owner, device: device, project: project.id.uuidString, chat: chatID, completionID: "turn:\(chatID)\nbad"),
+        RemoteCommand.markRead(owner: owner, device: device, project: project.id.uuidString, chat: chatID, completionID: String(repeating: "a", count: RemoteCommand.unreadCompletionIDBytes + 1)),
+    ] {
+        #expect { try bad.validate() } throws: { isInvalidCommand($0) }
+    }
+    var withTurn = validCmd
+    withTurn.turn = "turn-1"
+    #expect { try withTurn.validate() } throws: { isInvalidCommand($0) }
+
+    // Boundary checks: wrong project, archived chat, and unknown chat fail closed.
+    let wrongProjectCmd = RemoteCommand.markRead(owner: owner, device: device, project: otherProject.id.uuidString, chat: chatID, completionID: completion1)
+    await #expect { _ = try await model.executeRemote(wrongProjectCmd) } throws: { isInvalidCommand($0) }
+    let archivedCmd = RemoteCommand.markRead(owner: owner, device: device, project: project.id.uuidString, chat: archived.id, completionID: "turn:archived-chat:1")
+    await #expect { _ = try await model.executeRemote(archivedCmd) } throws: { isInvalidCommand($0) }
+    let unknownCmd = RemoteCommand.markRead(owner: owner, device: device, project: project.id.uuidString, chat: "missing", completionID: completion1)
+    await #expect { _ = try await model.executeRemote(unknownCmd) } throws: { isInvalidCommand($0) }
+
+    // Stale completion ID must not clear the current unread completion or its notice.
+    let staleCmd = RemoteCommand.markRead(owner: owner, device: device, project: project.id.uuidString, chat: chatID, completionID: "turn:\(chatID):older")
+    #expect(try await model.executeRemote(staleCmd) == "submitted")
+    #expect(model.state.chats[0].unreadCompletionID == completion1)
+    #expect(model.notices.contains { $0.threadID == chatID && $0.completionID == completion1 })
+
+    // Matching completion ID clears unread state, unread notice (preserving action/other notices), persists, and updates snapshot.
+    #expect(try await model.executeRemote(validCmd) == "submitted")
+    #expect(model.state.chats[0].unreadCompletionID == nil)
+    #expect(!model.state.chats[0].hasUnreadResponse)
+    #expect(model.unreadResponseItems[chatID] == nil)
+    #expect(!model.notices.contains { $0.threadID == chatID && $0.completionID != nil })
+    #expect(model.notices.contains { $0.threadID == chatID && $0.actionID == "act-1" })
+    #expect(model.notices.contains { $0.threadID == "other-chat" })
+    #expect(try await store.load().chats.first(where: { $0.id == chatID })?.unreadCompletionID == nil)
+
+    let clearedSnapshot = await model.remoteSnapshot(projects: [project.id.uuidString])
+    let publishedCleared = try #require(clearedSnapshot.chats.first { $0.id == chatID })
+    #expect(publishedCleared.unread == nil)
+    #expect(publishedCleared.unreadCompletionID == nil)
+
+    // Repeat acknowledgement on an already-read chat is a safe idempotent no-op.
+    #expect(try await model.executeRemote(validCmd) == "submitted")
+
+    // A newer completed turn becomes unread again and publishes its new completion ID.
+    let completion2 = "turn:\(chatID):turn-2"
+    model.recordUnreadCompletion(threadID: chatID, completionID: completion2)
+    let newerSnapshot = await model.remoteSnapshot(projects: [project.id.uuidString])
+    let publishedNewer = try #require(newerSnapshot.chats.first { $0.id == chatID })
+    #expect(publishedNewer.unread == true)
+    #expect(publishedNewer.unreadCompletionID == completion2)
+    // Stale ack for turn-1 must not clear turn-2.
+    #expect(try await model.executeRemote(validCmd) == "submitted")
+    #expect(model.state.chats[0].unreadCompletionID == completion2)
 }

@@ -6,6 +6,7 @@ import type { RemoteDevice } from './protocol/types'
 import {
   attentionBadgeCount,
   createPwaUpdateController,
+  dismissChatTurnNotifications,
   isStandaloneDisplay,
   registerServiceWorker,
   syncAppBadge,
@@ -213,5 +214,22 @@ describe('pwa', () => {
     controllerChange?.()
     fallbackTimer?.()
     expect(reload).toHaveBeenCalledTimes(1)
+  })
+
+  it('closes delivered turn notifications matching a chat tag when reading that chat', async () => {
+    const closeFirst = vi.fn()
+    const closeSecond = vi.fn()
+    const getNotifications = vi.fn().mockResolvedValue([{ close: closeFirst }, { close: closeSecond }])
+    await dismissChatTurnNotifications('chat-42', {
+      getRegistration: vi.fn().mockResolvedValue({ getNotifications }),
+    })
+    expect(getNotifications).toHaveBeenCalledWith({ tag: 'turn:chat-42' })
+    expect(closeFirst).toHaveBeenCalledTimes(1)
+    expect(closeSecond).toHaveBeenCalledTimes(1)
+
+    await expect(dismissChatTurnNotifications('chat-42', undefined)).resolves.toBeUndefined()
+    await expect(dismissChatTurnNotifications('chat-42', {
+      getRegistration: vi.fn().mockRejectedValue(new Error('unavailable')),
+    })).resolves.toBeUndefined()
   })
 })

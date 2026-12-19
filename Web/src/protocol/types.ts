@@ -340,6 +340,7 @@ export interface RemoteChat {
   updated?: string | null
   sidebarOrder?: number | null
   unread?: boolean | null
+  unreadCompletionID?: string | null
   progress?: RemoteTurnProgress | null
   crossReview?: RemoteCrossReview | null
   handoffs?: RemoteHandoffProposal[] | null

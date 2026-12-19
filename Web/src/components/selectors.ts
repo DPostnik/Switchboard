@@ -1,4 +1,4 @@
-import { createsChat, handoffCommandProposalID, isQueueControlText } from '../protocol/commands'
+import { createsChat, handoffCommandProposalID, isChatReadControlText, isQueueControlText } from '../protocol/commands'
 import { chatKey } from '../protocol/receipts'
 import type { RemoteCommand, RemoteDevice } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
@@ -21,7 +21,7 @@ export function pendingCreations(state: EngineState, device: RemoteDevice): Remo
 /** The latest command this tab sent in a chat, for its delivery line. */
 export function latestOwnCommand(state: EngineState, device: string, chat: string, kinds?: string[]): RemoteCommand | undefined {
   return state.commands.find((command) => state.own.has(command.id) && command.device.toLowerCase() === device.toLowerCase()
-    && command.chat === chat && (!kinds || kinds.includes(command.kind)))
+    && command.chat === chat && (!kinds || kinds.includes(command.kind)) && !isChatReadControlText(command.text))
 }
 
 /** The reply to an approval or a question (answer or decline): both carry the request handle. */

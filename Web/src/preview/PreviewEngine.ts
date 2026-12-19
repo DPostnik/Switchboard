@@ -1,7 +1,7 @@
 // Dev-only stand-in for the sync engine: commands change the sample data in memory and never leave the page.
 import type { EngineLike } from '../components/engineLike'
 import type { AttachmentUpload } from '../protocol/attachment'
-import { validateCommand } from '../protocol/commands'
+import { commands, isQueueControlText, validateCommand } from '../protocol/commands'
 import { chatKey, receiptKey } from '../protocol/receipts'
 import type { RemoteChat, RemoteCommand, RemoteDevice } from '../protocol/types'
 import { idleVoice, type EngineState } from '../sync/engine'
@@ -51,6 +51,21 @@ export class PreviewEngine implements EngineLike {
 
   watch(): void {}
 
+  async markRead(device: string, project: string, chat: string, completionID: string): Promise<boolean> {
+    if (!completionID) return false
+    const key = chatKey(device, chat)
+    try {
+      validateCommand(commands.markRead({ owner: this.owner, device, project }, chat, completionID))
+    } catch {
+      return false
+    }
+    this.set({ readCompletions: { ...this.state.readCompletions, [key]: completionID } })
+    this.updateChat(chat, (current) => (current.unreadCompletionID === completionID
+      ? { ...current, unread: null, unreadCompletionID: null }
+      : current))
+    return true
+  }
+
   isBlocked(key: string): boolean {
     return this.state.inFlight.has(key) || this.state.receipts.blocking(key) !== undefined
   }
@@ -98,6 +113,7 @@ export class PreviewEngine implements EngineLike {
         setTimeout(() => this.updateChat(command.chat, (chat) => ({ ...chat, running: false, activity: null, messages: [...chat.messages, message('assistant', 'Sample answer from the preview. **Nothing was sent** to a Mac.')] })), 2500)
         break
       case 'queue':
+        if (isQueueControlText(command.text)) break
         this.updateChat(command.chat, (chat) => ({ ...chat, queue: [...(chat.queue ?? []), { id: 'q-' + command.id, text: command.text, command: command.id }], queueCount: (chat.queueCount ?? chat.queue?.length ?? 0) + 1 }))
         break
       case 'interrupt':

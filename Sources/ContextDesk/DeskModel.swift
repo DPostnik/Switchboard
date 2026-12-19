@@ -3456,14 +3456,24 @@ struct ChatRunState: Equatable {
         guard chatID == threadID, !showingJobs, !showingAttention, (!showingArchive || archiveViewingChat), !loadingChat,
               let index = state.chats.firstIndex(where: { $0.id == threadID }),
               state.chats[index].unreadCompletionID == completionID else { return }
-        mobileRemote.push.withdraw(chats: [threadID])
         state.chats[index].unreadCompletionID = nil
         unreadResponseItems[threadID] = nil
-        // Approval/input notices are acknowledged separately when their request is visible.
-        notices.removeAll { $0.threadID == threadID && $0.completionID != nil }
-        let identifiers = notifiedTurns.filter { $0.hasPrefix(threadID + ":") }.map { "turn:" + $0 }
-        removeDeliveredSystemNotifications(identifiers + [completionID])
+        finishClearingUnreadResponse(threadID: threadID, completionID: completionID)
         persist()
+    }
+
+    private func finishClearingUnreadResponse(threadID: String, completionID: String) {
+        let currentUnread = state.chats.first(where: { $0.id == threadID })?.unreadCompletionID
+        if currentUnread == nil {
+            mobileRemote.push.withdraw(chats: [threadID])
+            // Approval/input notices are acknowledged separately when their request is visible.
+            notices.removeAll { $0.threadID == threadID && $0.completionID != nil }
+            let identifiers = notifiedTurns.filter { $0.hasPrefix(threadID + ":") }.map { "turn:" + $0 }
+            removeDeliveredSystemNotifications(identifiers + [completionID])
+        } else {
+            notices.removeAll { $0.threadID == threadID && $0.completionID == completionID }
+            removeDeliveredSystemNotifications([completionID])
+        }
     }
 
     /// Clears stale unread markers left on archived chats and restores in-memory notices for active, visible unread chats.
@@ -3719,7 +3729,10 @@ struct ChatRunState: Equatable {
             remote.keepActive = chat.isProtectedFromAutoArchive
             remote.updated = Self.remoteTimestampFormatter.string(from: chat.updated)
             remote.sidebarOrder = chat.sidebarOrder
-            if chat.hasUnreadResponse { remote.unread = true }
+            if let unreadCompletionID = chat.unreadCompletionID {
+                remote.unread = true
+                remote.unreadCompletionID = unreadCompletionID
+            }
             if remote.running, let run = runs[chat.id] {
                 // The host replaces this with the current tool call when it saw one.
                 remote.activity = activity.statuses[chat.id].map { String($0.prefix(RemoteChat.activityLimit)) }
@@ -4109,6 +4122,32 @@ struct ChatRunState: Equatable {
                     if let current = state.chats.firstIndex(where: { $0.id == command.chat }) { state.chats[current].pinned = previous }
                     throw error
                 }
+                return "submitted"
+            }
+            if command.text.hasPrefix(RemoteCommand.chatReadPrefix) {
+                let completionID = try command.chatReadCompletionID()
+                guard let index = state.chats.firstIndex(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived }) else {
+                    throw RemoteFailure.invalidCommand
+                }
+                // Only clear when the acknowledged completion matches the current unread one:
+                // an already-read chat or a stale ack from before a newer turn stays a safe no-op.
+                guard state.chats[index].unreadCompletionID == completionID else {
+                    return "submitted"
+                }
+                let previousCompletionID = state.chats[index].unreadCompletionID
+                let previousItemID = unreadResponseItems[command.chat]
+                state.chats[index].unreadCompletionID = nil
+                unreadResponseItems[command.chat] = nil
+                do { try await store.save(state) }
+                catch {
+                    if let current = state.chats.firstIndex(where: { $0.id == command.chat }),
+                       state.chats[current].unreadCompletionID == nil {
+                        state.chats[current].unreadCompletionID = previousCompletionID
+                        unreadResponseItems[command.chat] = previousItemID
+                    }
+                    throw error
+                }
+                finishClearingUnreadResponse(threadID: command.chat, completionID: completionID)
                 return "submitted"
             }
             if command.text.hasPrefix(RemoteCommand.progressRefreshPrefix) {

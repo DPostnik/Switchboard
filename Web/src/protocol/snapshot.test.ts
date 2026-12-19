@@ -3,7 +3,7 @@ import { mergeTranscript } from './messages'
 import { Receipts, chatKey, creationKey, receiptKey } from './receipts'
 import { parseInvalidation, presentMacs } from './realtime'
 import { commands } from './commands'
-import { agentTitle, applyDelta, changedChats, chatModels, chatRoles, compareSidebarChats, elapsedSeconds, expiryDate, listedChats, mergeFetched, needsYouCount, newChatModels, newChatRoles, openAttentionItems, replaceDevice, waitingChats } from './snapshot'
+import { agentTitle, applyDelta, changedChats, chatModels, chatRoles, compareSidebarChats, elapsedSeconds, expiryDate, isChatUnread, listedChats, mergeFetched, needsYouCount, newChatModels, newChatRoles, openAttentionItems, pruneReadCompletions, replaceDevice, waitingChats } from './snapshot'
 import type { RemoteChat, RemoteDevice, RemoteSnapshotDelta } from './types'
 
 const deviceID = '0a1b2c3d-1111-4222-8333-444455556666'
@@ -149,6 +149,37 @@ describe('snapshot delta merge', () => {
     expect(openAttentionItems(value).map((entry) => entry.item.id)).toEqual(['att-newer', 'att-older'])
     expect(waitingChats(value).map((entry) => entry.chat.id)).toEqual(['desk-approval', 'web-question', 'desk-handoff'])
     expect(needsYouCount(value)).toBe(5)
+  })
+
+  it('keeps acknowledged unread completions cleared across chat switches and re-shows newer turns', () => {
+    const first = chat('c1', { unread: true, unreadCompletionID: 'turn:c1:1' })
+    const second = chat('c2', { unread: true, unreadCompletionID: 'turn:c2:1' })
+    const legacy = chat('c3', { unread: true })
+    const key1 = chatKey(deviceID, first.id)
+
+    expect(isChatUnread(first, undefined)).toBe(true)
+    expect(isChatUnread(second, undefined)).toBe(true)
+    expect(isChatUnread(legacy, 'turn:c3:1')).toBe(true)
+
+    // Reading c1 optimistically clears its unread dot even after switching to c2 before Mac publishes.
+    const acked: Record<string, string> = { [key1]: 'turn:c1:1' }
+    expect(isChatUnread(first, acked[key1])).toBe(false)
+    expect(isChatUnread(second, acked[chatKey(deviceID, second.id)])).toBe(true)
+
+    // Unrelated snapshot update while Mac still reports turn:c1:1 retains the acknowledgement (no flicker).
+    const beforeMacClear = [device(2, [first, second])]
+    expect(pruneReadCompletions(acked, beforeMacClear)).toBe(acked)
+
+    // Once Mac confirms c1 is read, the optimistic entry is pruned cleanly and c1 remains read.
+    const afterMacClear = [device(3, [chat('c1'), second])]
+    const prunedAfterClear = pruneReadCompletions(acked, afterMacClear)
+    expect(prunedAfterClear).toEqual({})
+    expect(isChatUnread(afterMacClear[0].snapshot.chats[0], prunedAfterClear[key1])).toBe(false)
+
+    // If a newer assistant turn finishes later, c1 shows unread again even before pruning.
+    const newerTurn = chat('c1', { unread: true, unreadCompletionID: 'turn:c1:2' })
+    expect(isChatUnread(newerTurn, acked[key1])).toBe(true)
+    expect(pruneReadCompletions(acked, [device(4, [newerTurn, second])])).toEqual({})
   })
 })
 

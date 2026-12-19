@@ -24,6 +24,7 @@ export const limits = {
   // Matches RemoteCommand.textBytes and the remote_commands_text_check constraint.
   textBytes: 1_000_000,
   turnBytes: 500,
+  unreadCompletionIDBytes: 512,
   chatLength: 500,
   modelBytes: 200,
   effortBytes: 64,
@@ -96,6 +97,7 @@ export const queueEditPrefix = 'queue-edit:'
 export const queueRemovePrefix = 'queue-remove:'
 export const chatKeepActivePrefix = 'chat-keep-active:'
 export const chatPinPrefix = 'chat-pin:'
+export const chatReadPrefix = 'chat-read:'
 export const attentionResolvePrefix = 'attention-resolve:'
 export const attentionChatPrefix = 'attention:'
 export const progressRefreshPrefix = 'progress-refresh:'
@@ -121,6 +123,10 @@ export function isValidHandoffID(value: string | null | undefined): value is str
 
 export function isChatStateControlText(text: string | null | undefined): boolean {
   return typeof text === 'string' && (text.startsWith(chatKeepActivePrefix) || text.startsWith(chatPinPrefix))
+}
+
+export function isChatReadControlText(text: string | null | undefined): boolean {
+  return typeof text === 'string' && text.startsWith(chatReadPrefix)
 }
 
 export function isAttentionControlText(text: string | null | undefined): boolean {
@@ -172,7 +178,7 @@ export function handoffCommandProposalID(command: Pick<RemoteCommand, 'kind' | '
 
 export function isQueueControlText(text: string): boolean {
   return text.startsWith(queuePromotePrefix) || text.startsWith(queueEditPrefix) || text.startsWith(queueRemovePrefix)
-    || isChatStateControlText(text) || isAttentionControlText(text) || isProgressRefreshControlText(text)
+    || isChatStateControlText(text) || isChatReadControlText(text) || isAttentionControlText(text) || isProgressRefreshControlText(text)
     || isCrossReviewDismissControlText(text) || isHandoffControlText(text)
 }
 
@@ -219,6 +225,10 @@ export const commands = {
   /** Pins or unpins a chat in favorites on the Mac. */
   setPinned(base: Base, chat: string, enabled: boolean): RemoteCommand {
     return make(base, chat, 'queue', { text: chatPinPrefix + (enabled ? '1' : '0') })
+  },
+  /** Acknowledges reading a chat's unread completion on the Mac. */
+  markRead(base: Base, chat: string, completionID: string): RemoteCommand {
+    return make(base, chat, 'queue', { text: chatReadPrefix + completionID })
   },
   /** Marks an open important message (`AttentionItem`) resolved on the Mac. */
   resolveAttention(base: Base, attentionID: string): RemoteCommand {
@@ -379,6 +389,14 @@ export function validateCommand(command: RemoteCommand): void {
   } else if (answers != null) fail('answers')
   if (kind === 'interrupt' && !turn) fail('interrupt turn')
   if ((kind === 'queue' || kind === 'interrupt') && approval != null) fail('approval')
+  if (kind === 'queue' && text.startsWith(chatReadPrefix)) {
+    const completionID = text.slice(chatReadPrefix.length)
+    if (!completionID.trim() || utf8Length(completionID) > limits.unreadCompletionIDBytes
+      || /[\u0000-\u001f\u007f]/.test(completionID)
+      || turn != null || photos.length > 0 || (command.attachment_ids?.length ?? 0) > 0 || settings != null) {
+      fail('chatRead')
+    }
+  }
   if (kind === 'queue' && text.startsWith(attentionResolvePrefix)) {
     const rawID = text.slice(attentionResolvePrefix.length)
     if (!isUUID(rawID) || command.chat !== attentionChatPrefix + rawID.toLowerCase()

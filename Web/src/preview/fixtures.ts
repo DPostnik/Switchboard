@@ -169,6 +169,6 @@ export function previewState(): EngineState {
     connection: 'connected', error: null, synced: true, devices: [previewDevice], commands: [], own: new Set(),
     macs: new Set([deviceID.toLowerCase()]), receipts: new Receipts(), undelivered: new Set(), inFlight: new Set(),
     chatErrors: {}, web: {}, lastActive: { [deviceID]: lastActive }, webTables: true,
-    voice: { key: null, phase: null, partial: '' },
+    readCompletions: {}, voice: { key: null, phase: null, partial: '' },
   }
 }

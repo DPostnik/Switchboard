@@ -21,6 +21,18 @@ export type ServiceWorkerContainerLike = {
   addEventListener?: (type: string, listener: () => void, options?: AddEventListenerOptions) => void
 }
 
+export type NotificationLike = {
+  close?: () => void
+}
+
+export type NotificationServiceWorkerRegistrationLike = ServiceWorkerRegistrationLike & {
+  getNotifications?: (filter?: { tag?: string }) => Promise<NotificationLike[]>
+}
+
+export type NotificationServiceWorkerContainerLike = {
+  getRegistration?: () => Promise<NotificationServiceWorkerRegistrationLike | undefined>
+}
+
 export type BadgeNavigatorLike = {
   setAppBadge?: (contents?: number) => Promise<void>
   clearAppBadge?: () => Promise<void>
@@ -61,6 +73,24 @@ export function syncAppBadge(
     void nav.setAppBadge?.(normalized)?.catch(() => {})
   } else {
     void nav.clearAppBadge?.()?.catch(() => {})
+  }
+}
+
+/** Closes delivered Web Push turn notifications (`tag = "turn:<chatID>"`) once the user reads that chat in Web. */
+export async function dismissChatTurnNotifications(
+  chatID: string,
+  sw: NotificationServiceWorkerContainerLike | undefined = typeof navigator !== 'undefined'
+    ? (navigator.serviceWorker as unknown as NotificationServiceWorkerContainerLike | undefined)
+    : undefined,
+): Promise<void> {
+  if (!chatID || !sw?.getRegistration) return
+  try {
+    const registration = await sw.getRegistration()
+    if (!registration?.getNotifications) return
+    const notifications = await registration.getNotifications({ tag: 'turn:' + chatID })
+    for (const notification of notifications) notification.close?.()
+  } catch {
+    // Ignore environments without notification permissions or service worker support.
   }
 }
 

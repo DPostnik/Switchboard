@@ -184,7 +184,7 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
   else if (view.kind === 'new') main = <NewChatForm key={device.id + '|' + draftStart} engine={engine} state={state} device={device} projects={newChatProjects} project={draftProject} onOpen={(id) => setView({ kind: 'chat', id })} onCancel={() => setView({ kind: 'none' })} />
   else if (view.kind === 'search') main = <SearchForm engine={engine} state={state} device={device} initialProject={selectedProject} onOpen={(id) => setView({ kind: 'chat', id })} onCancel={() => setView({ kind: 'none' })} />
   else if (view.kind === 'attention') main = <AttentionView engine={engine} state={state} device={device} onOpen={(id) => setView({ kind: 'chat', id })} />
-  else if (view.kind === 'chat') main = <ChatView key={device.id + '|' + view.id} engine={engine} state={state} device={device} chatID={view.id} onOpen={(id) => setView({ kind: 'chat', id })} />
+  else if (view.kind === 'chat') main = <ChatView key={device.id + '|' + view.id} engine={engine} state={state} device={device} chatID={view.id} covered={narrow && drawerOpen} onOpen={(id) => setView({ kind: 'chat', id })} />
   else {
     const canCreate = device.snapshot.projects.some((project) => project.canUseWeb === true && project.canCreateChat !== false)
     const canSearch = device.snapshot.projects.some((project) => project.canUseWeb === true && project.canSearchChats === true)

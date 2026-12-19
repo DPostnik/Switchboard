@@ -277,6 +277,8 @@ public struct RemoteChat: Codable, Identifiable, Sendable, Equatable {
     public var sidebarOrder: Int?
     /// True when the chat has an unread completion on the Mac; nil when read or on older hosts.
     public var unread: Bool?
+    /// Unread completion identifier on the Mac (e.g. `turn:<chat>:<turn>`); nil when read or on older hosts.
+    public var unreadCompletionID: String?
     /// Live turn progress digest and checklist while running; absent on older hosts or idle chats.
     public var progress: RemoteTurnProgress?
     /// Persistent `/cross-review` stage tracker; stays present across stops and restarts until dismissed.
@@ -1245,6 +1247,10 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
     public static let chatKeepActivePrefix = "chat-keep-active:"
     /// Prefix of a `queue` command's `text` that sets a chat's favorite pin (`chat-pin:1` or `0`).
     public static let chatPinPrefix = "chat-pin:"
+    /// Prefix of a `queue` command's `text` that acknowledges reading a chat's unread completion (`chat-read:<completionID>`).
+    public static let chatReadPrefix = "chat-read:"
+    /// Maximum UTF-8 byte length of a completion identifier acknowledged via `chatReadPrefix`.
+    public static let unreadCompletionIDBytes = 512
     /// Prefix of a `queue` command's `text` that resolves an open `AttentionItem` (`attention-resolve:<uuid>`).
     public static let attentionResolvePrefix = "attention-resolve:"
     /// Synthetic chat column prefix for `resolveAttention` commands (`attention:<uuid>`).
@@ -1268,7 +1274,7 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
     /// True when a `queue` or `interrupt` command's `text` is a control directive rather than a new queued message.
     public static func isQueueControlText(_ text: String) -> Bool {
         text.hasPrefix(queuePromotePrefix) || text.hasPrefix(queueEditPrefix) || text.hasPrefix(queueRemovePrefix)
-            || text.hasPrefix(chatKeepActivePrefix) || text.hasPrefix(chatPinPrefix)
+            || text.hasPrefix(chatKeepActivePrefix) || text.hasPrefix(chatPinPrefix) || text.hasPrefix(chatReadPrefix)
             || text.hasPrefix(attentionResolvePrefix) || text.hasPrefix(progressRefreshPrefix)
             || text.hasPrefix(crossReviewDismissPrefix)
             || text.hasPrefix(handoffDismissPrefix) || text.hasPrefix(handoffLaunchPrefix)
@@ -1364,6 +1370,21 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
     /// Sets whether the Mac pins `chat` to favorites (`Chat.pinned`).
     public static func setPinned(owner: String, device: String, project: String, chat: String, enabled: Bool) -> Self {
         Self(owner: owner, device: device, project: project, chat: chat, kind: "queue", text: chatPinPrefix + (enabled ? "1" : "0"))
+    }
+    /// Acknowledges that a remote client read the chat's unread completion (`Chat.unreadCompletionID`).
+    public static func markRead(owner: String, device: String, project: String, chat: String, completionID: String) -> Self {
+        Self(owner: owner, device: device, project: project, chat: chat, kind: "queue", text: chatReadPrefix + completionID)
+    }
+    /// Extracts and validates the completion identifier carried by a `chat-read:` command.
+    public func chatReadCompletionID() throws -> String {
+        guard kind == "queue", text.hasPrefix(Self.chatReadPrefix) else { throw RemoteFailure.invalidCommand }
+        let completionID = String(text.dropFirst(Self.chatReadPrefix.count))
+        guard !completionID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              completionID.utf8.count <= Self.unreadCompletionIDBytes,
+              !completionID.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0) }) else {
+            throw RemoteFailure.invalidCommand
+        }
+        return completionID
     }
     /// Marks an open important message (`AttentionItem`) resolved on the Mac.
     public static func resolveAttention(owner: String, device: String, project: String, attentionID: String) -> Self {
@@ -1488,6 +1509,12 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
         }
         if kind == "queue" || kind == "interrupt" {
             guard approval == nil else { throw RemoteFailure.invalidCommand }
+        }
+        if kind == "queue", text.hasPrefix(Self.chatReadPrefix) {
+            _ = try chatReadCompletionID()
+            guard turn == nil, (photos ?? []).isEmpty, (attachment_ids ?? []).isEmpty, settings == nil else {
+                throw RemoteFailure.invalidCommand
+            }
         }
         if kind == "queue", text.hasPrefix(Self.attentionResolvePrefix) {
             let rawID = String(text.dropFirst(Self.attentionResolvePrefix.count))

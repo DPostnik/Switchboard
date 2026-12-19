@@ -5,7 +5,7 @@ import { s, type StringKey } from '../i18n/strings'
 import { commands } from '../protocol/commands'
 import { chatReferenceLink, chatReferenceText } from '../protocol/links'
 import { chatKey } from '../protocol/receipts'
-import { expiryDate, findProject, listedChats, needsYouCount } from '../protocol/snapshot'
+import { expiryDate, findProject, isChatUnread, listedChats, needsYouCount } from '../protocol/snapshot'
 import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteProject } from '../protocol/types'
 import type { WebPushController } from '../protocol/webPush'
 import type { Connection, EngineState } from '../sync/engine'
@@ -123,7 +123,7 @@ export function Sidebar({ engine, state, device, selectedProject, onSelectProjec
             <div className="section-header">{s('favorites')}</div>
             <div className="favorites-list">
               {pinnedChats.map((chat) => (
-                <ChatRow key={'fav-' + chat.id} chat={chat} selected={selectedChat === chat.id}
+                <ChatRow key={'fav-' + chat.id} chat={chat} unread={isChatUnread(chat, state.readCompletions[chatKey(device.id, chat.id)])} selected={selectedChat === chat.id}
                   active={lastActive[chat.id] ?? chat.updated ?? undefined} now={now} onOpen={() => onView({ kind: 'chat', id: chat.id })}
                   onContextMenu={(point) => openChatMenu(chat, point)} />
               ))}
@@ -137,8 +137,8 @@ export function Sidebar({ engine, state, device, selectedProject, onSelectProjec
           const has = chats.length + creations.length > 0
           const open = expansion[project.id] ?? has
           return (
-            <ProjectGroup key={project.id} project={project} chats={chats} creations={creations} open={open}
-              selected={selectedProject === project.id} selectedChat={selectedChat} lastActive={lastActive} now={now}
+            <ProjectGroup key={project.id} deviceID={device.id} project={project} chats={chats} creations={creations} open={open}
+              selected={selectedProject === project.id} selectedChat={selectedChat} lastActive={lastActive} readCompletions={state.readCompletions} now={now}
               onToggle={() => toggle(project, open)} onNewChat={() => { onSelectProject(project.id); onView({ kind: 'new' }) }}
               onView={onView} onOpenMenu={openChatMenu} />
           )
@@ -218,6 +218,7 @@ function MacCard({ state, device, onChooseDevice }: { state: EngineState; device
 }
 
 interface GroupProps {
+  deviceID: string
   project: RemoteProject
   chats: RemoteChat[]
   creations: RemoteCommand[]
@@ -225,6 +226,7 @@ interface GroupProps {
   selected: boolean
   selectedChat: string | null
   lastActive: Readonly<Record<string, string>>
+  readCompletions: Readonly<Record<string, string>>
   now: number
   onNewChat: () => void
   onToggle: () => void
@@ -232,10 +234,10 @@ interface GroupProps {
   onOpenMenu: (chat: RemoteChat, point: { x: number; y: number }) => void
 }
 
-function ProjectGroup({ project, chats, creations, open, selected, selectedChat, lastActive, now, onToggle, onNewChat, onView, onOpenMenu }: GroupProps) {
+function ProjectGroup({ deviceID, project, chats, creations, open, selected, selectedChat, lastActive, readCompletions, now, onToggle, onNewChat, onView, onOpenMenu }: GroupProps) {
   const waiting = chats.some(needsYou) || (project.attention?.length ?? 0) > 0
   const running = chats.some((chat) => chat.running) || creations.length > 0
-  const unread = !waiting && !running && chats.some((chat) => chat.unread === true)
+  const unread = !waiting && !running && chats.some((chat) => isChatUnread(chat, readCompletions[chatKey(deviceID, chat.id)]))
   const canCreate = project.canUseWeb === true && project.canCreateChat !== false
   const listID = 'project-chats-' + project.id
   return (
@@ -266,7 +268,7 @@ function ProjectGroup({ project, chats, creations, open, selected, selectedChat,
             </button>
           ))}
           {chats.map((chat) => (
-            <ChatRow key={chat.id} chat={chat} selected={selectedChat === chat.id}
+            <ChatRow key={chat.id} chat={chat} unread={isChatUnread(chat, readCompletions[chatKey(deviceID, chat.id)])} selected={selectedChat === chat.id}
               active={lastActive[chat.id] ?? chat.updated ?? undefined} now={now} onOpen={() => onView({ kind: 'chat', id: chat.id })}
               onContextMenu={(point) => onOpenMenu(chat, point)} />
           ))}
@@ -281,8 +283,9 @@ const longPressMs = 450
 const longPressMovePx = 10
 const mobileSheetQuery = '(max-width: 640px)'
 
-function ChatRow({ chat, selected, active, now, onOpen, onContextMenu }: {
+function ChatRow({ chat, unread, selected, active, now, onOpen, onContextMenu }: {
   chat: RemoteChat
+  unread: boolean
   selected: boolean
   active: string | undefined
   now: number
@@ -362,7 +365,7 @@ function ChatRow({ chat, selected, active, now, onOpen, onContextMenu }: {
       {chat.keepActive === true && <Icon name="lock" size={12} className="chat-row-badge" label={s('protectedFromAutoArchive')} />}
       {needsYou(chat) && <span className="dot attention" role="img" aria-label={s('actionRequired')} />}
       {chat.running && <span className="spinner small" role="img" aria-label={s('running')} />}
-      {chat.unread === true && !selected && !chat.running && !needsYou(chat) && (
+      {unread && !selected && !chat.running && !needsYou(chat) && (
         <span className="dot unread" role="img" aria-label={s('unreadResponse')} title={s('unreadResponse')} />
       )}
     </button>
