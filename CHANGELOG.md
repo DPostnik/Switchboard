@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Modularized shared agent prompt guidance (`AgentAutonomy.Context`, `SettingsProposalInbox.instructions(shellEnabled:)`, `ACPIntegration`, `ClaudeIntegration`, `CodexClient`) into a compact core plus capability-gated addenda (`heavyWork`, `browsers`, granular `switchboardTools` with Antigravity dedup against `AntigravityToolGuidance`, and shell-only boundary/SwiftPM/Postgres rules), cutting minimal-role prompt injection by >=35% across Antigravity, Claude, and Codex while preserving Invariant 10 worker replacement and prompt rebuild on role/settings changes.
+
 - Removed the legacy Claude in Chrome bridge (`--chrome`, `mcp__claude-in-chrome__*`, `ClaudeIntegration.userChromeInstructions`, `ClaudeBoundaryFallback.userChrome`, and `ClaudeIntegration.boundaryCandidate`): all Claude chats with the My Chrome add-on now use Switchboard's own `switchboard_user_chrome` extension server (channel 3) consistently both inside and outside the external boundary, without falling back to the CLI sandbox when the extension is unpaired.
 
 - Removed legacy portable routines (`PortableWork`, `PortableWorkViews`, template library), the old `HandoffSummary` / `HandoffEditor` (`.contextHandoffV1`, superseded by `/handoff` and `/handoff-plan`), and external schedule import (`ScheduledJobs`, `ScheduleImport`, `ScheduleControl.importRequest`), moving `TOMLDecoder` to test-only on `ContextCoreTests` (leaving `ContextCore` with zero external SPM dependencies) while preserving `Chat.handoffOrigin`, `ManagedJob.routine`, and SQLite `handoff:*` rows for safe downgrade.

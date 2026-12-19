@@ -128,10 +128,14 @@ private func commandFixture() throws -> (URL, URL) {
     let calls = try await wire.request("test/calls").array
     let starts = calls.filter { $0["method"].string == "turn/start" }
     #expect(starts.count == 2)
+    let expectedGuidance = AgentAutonomy.instructions(.init(
+        shellEnabled: false, externalBoundary: false, scheduled: false,
+        browserAttached: false, userChromeAttached: false, chatDirectory: nil, compactToolGuidance: false
+    ))
     for (index, expected) in ["literal user input", "resumed input"].enumerated() {
         #expect(starts[index]["params"]["input"].array.first?["text"].string == expected)
         #expect(starts[index]["params"]["input"].array.count == 2)
-        #expect(starts[index]["params"]["additionalContext"] == CodexClient.applicationGuidance(AgentAutonomy.instructions()))
+        #expect(starts[index]["params"]["additionalContext"] == CodexClient.applicationGuidance(expectedGuidance))
     }
     #expect(!calls.contains { $0["method"].string == "thread/inject_items" })
     await client.stop()
@@ -168,8 +172,12 @@ private func commandFixture() throws -> (URL, URL) {
     #expect(starts[1]["params"]["approvalPolicy"].string == "never")
     #expect(starts[1]["params"]["model"] == .null && starts[1]["params"]["effort"] == .null)
     #expect(calls.first { $0["method"].string == "thread/start" }?["params"]["modelProvider"].string == "openai")
+    let expectedGuidance = AgentAutonomy.instructions(.init(
+        shellEnabled: false, externalBoundary: false, scheduled: false,
+        browserAttached: false, userChromeAttached: false, chatDirectory: nil, compactToolGuidance: false
+    ))
     for method in ["thread/start", "thread/resume"] {
-        #expect(calls.first { $0["method"].string == method }?["params"]["developerInstructions"].string == AgentAutonomy.instructions())
+        #expect(calls.first { $0["method"].string == method }?["params"]["developerInstructions"].string == expectedGuidance)
     }
     #expect(calls.first { $0["method"].string == "turn/interrupt" }?["params"]["turnId"].string == "native-turn")
     #expect(calls.suffix(3).compactMap { $0["method"].string } == ["thread/archive", "thread/unarchive", "thread/delete"])

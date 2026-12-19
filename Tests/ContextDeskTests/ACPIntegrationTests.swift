@@ -261,8 +261,9 @@ private struct ACPFixture {
 
     func request(_ descriptor: AgentDescriptor, prompt: String = "hello", session: AgentSessionReference? = nil,
                  permissions: AgentPermissionIntent? = nil, model: String = "",
-                 userChromeGrant: AgentUserChromeGrant? = nil, chatDirectory: [String]? = nil) -> AgentExecutionRequest {
-        .init(conversation: ConversationID(), session: session, kind: .interactive, prompt: prompt, projectPath: project.path,
+                 userChromeGrant: AgentUserChromeGrant? = nil, chatDirectory: [String]? = nil,
+                 kind: AgentExecutionRequest.Kind = .interactive) -> AgentExecutionRequest {
+        .init(conversation: ConversationID(), session: session, kind: kind, prompt: prompt, projectPath: project.path,
               permissions: permissions ?? .workspaceWrite(root: project.path, network: false, approval: .ask),
               model: .init(context: descriptor.context, model: model), route: .direct,
               chatDirectory: chatDirectory, userChromeGrant: userChromeGrant)
@@ -1844,8 +1845,11 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     for lang in [AppLanguage.russian, .english] {
         let plainUnderBoundary = ACPIntegration.systemPromptAppend(.init(boundary: true, browserAttached: false, userChromeAttached: false), language: lang)
         let plainOutsideBoundary = ACPIntegration.systemPromptAppend(.init(boundary: false, browserAttached: false, userChromeAttached: false), language: lang)
-        let expectedUnderBoundary = [AgentAutonomy.instructions(language: lang), SettingsProposalInbox.instructions(language: lang)].joined(separator: "\n\n")
-        let expectedOutsideBoundary = AgentAutonomy.instructions(language: lang)
+        let expectedUnderBoundary = [
+            AgentAutonomy.instructions(.init(shellEnabled: true, externalBoundary: true, scheduled: false, browserAttached: false, userChromeAttached: false, chatDirectory: nil, compactToolGuidance: true), language: lang),
+            SettingsProposalInbox.instructions(shellEnabled: true, language: lang),
+        ].joined(separator: "\n\n")
+        let expectedOutsideBoundary = AgentAutonomy.instructions(.init(shellEnabled: true, externalBoundary: false, scheduled: false, browserAttached: false, userChromeAttached: false, chatDirectory: nil, compactToolGuidance: true), language: lang)
         #expect(SummarySource.hash(Data(plainUnderBoundary.utf8)) == SummarySource.hash(Data(expectedUnderBoundary.utf8)))
         #expect(SummarySource.hash(Data(plainOutsideBoundary.utf8)) == SummarySource.hash(Data(expectedOutsideBoundary.utf8)))
         #expect(plainUnderBoundary == expectedUnderBoundary)
@@ -1957,6 +1961,22 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     #expect(boundaryAppend == expectedBoundary)
     let boundaryPromptBlocks = try #require(fixture.received().last { $0["method"].string == "session/prompt" })["params"]["prompt"].array.compactMap { $0["text"].string }
     #expect(boundaryPromptBlocks == ["again", ACPIntegration.resumedInstructionsBlock(expectedBoundary)])
+
+    // Invariant 10: switching Developer (interactive) -> Routine operator (scheduled, both under boundary) replaces worker and rebuilds prompt without interactive-only addenda.
+    let routineProfile = AgentRoleCatalog.preset(AgentRoleID.routineOperator).profile(for: project)
+    let routineRequest = fixture.request(descriptor, prompt: "as-routine", session: session, permissions: .profile(routineProfile, root: fixture.project.path), kind: .scheduled)
+    _ = try await adapter.submit(routineRequest).value()
+    try await waitFor { await events.completions().count == 5 }
+    let routineResume = try #require(fixture.received().last { $0["method"].string == "session/resume" })
+    let routineAppend = try #require(routineResume["params"]["_meta"]["antigravity"]["systemPrompt"]["append"].string)
+    let expectedRoutine = ACPIntegration.systemPromptAppend(.init(boundary: true, shellEnabled: true, scheduled: true, browserAttached: false, userChromeAttached: false))
+    #expect(routineAppend == expectedRoutine)
+    #expect(!routineAppend.contains("Copyable text formatting") && !routineAppend.contains("Формат копируемых текстов"))
+    #expect(!routineAppend.contains("AskUserQuestion"))
+    #expect(routineAppend.contains("Heavy work in Switchboard") || routineAppend.contains("Тяжёлая работа в Switchboard"))
+    let routinePromptBlocks = try #require(fixture.received().last { $0["method"].string == "session/prompt" })["params"]["prompt"].array.compactMap { $0["text"].string }
+    #expect(routinePromptBlocks == ["as-routine", ACPIntegration.resumedInstructionsBlock(expectedRoutine)])
+
     // Stopping background tasks on an idle boundary worker tears down the worker cleanly so the next turn resumes.
     try await adapter.stopTasks("bg-task-1", session: session, context: descriptor.context).value()
 

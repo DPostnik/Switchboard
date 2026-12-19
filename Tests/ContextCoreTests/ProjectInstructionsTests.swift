@@ -26,7 +26,11 @@ import Testing
     #expect(args[args.firstIndex(of: "--setting-sources")! + 1] == "")
     #expect(args.filter { $0 == "--append-system-prompt" }.count == 1)
     let prompt = args[args.firstIndex(of: "--append-system-prompt")! + 1]
-    #expect(prompt.hasPrefix(AgentAutonomy.instructions()) && prompt.hasSuffix(rules))
+    let expectedAutonomy = AgentAutonomy.instructions(.init(
+        shellEnabled: false, externalBoundary: false, scheduled: false,
+        browserAttached: false, userChromeAttached: false, chatDirectory: nil, compactToolGuidance: false
+    ))
+    #expect(prompt.hasPrefix(expectedAutonomy) && prompt.hasSuffix(rules))
 }
 
 @Test func claudeChatsReceiveUserInstructionsAndAttributionFromTheProfile() throws {

@@ -1201,7 +1201,10 @@ public actor ACPIntegration: AgentIntegration {
                 target = primary
             }
             let mcp = try Self.mcpServers(servers: servers, projectServers: projectServers, plan: decision.launch?.plan)
-            let promptContext = Self.promptContext(boundary: decision.launch != nil, servers: servers, mailGrant: request.mailGrant)
+            let promptContext = Self.promptContext(boundary: decision.launch != nil,
+                                                   shellEnabled: roleProfile.map { $0.effective.shell == .on } ?? true,
+                                                   scheduled: request.kind == .scheduled,
+                                                   servers: servers, mailGrant: request.mailGrant)
             let (systemPrompt, meta) = sessionSystemPromptMeta(promptContext)
             let raw = try await target.request("session/new", params: ACPCodec.encode(ACPSessionRequest(cwd: request.projectPath, mcpServers: mcp, meta: meta)),
                                                timeout: profile.sessionTimeout)
@@ -1287,7 +1290,10 @@ public actor ACPIntegration: AgentIntegration {
             let servers = sessionServers(permissions: intent, scheduled: request.kind == .scheduled,
                                          browserGrant: browserGrant, userChromeGrant: request.userChromeGrant,
                                          mailGrant: request.mailGrant, chatDirectory: request.chatDirectory)
-            let promptContext = Self.promptContext(boundary: workers[id] != nil, servers: servers, mailGrant: request.mailGrant)
+            let promptContext = Self.promptContext(boundary: workers[id] != nil,
+                                                   shellEnabled: roleProfile.map { $0.effective.shell == .on } ?? true,
+                                                   scheduled: request.kind == .scheduled,
+                                                   servers: servers, mailGrant: request.mailGrant)
             let (systemPrompt, meta) = sessionSystemPromptMeta(promptContext)
             if live.contains(id), sessionMCP[id] != servers || sessionProjectMCP[id] != projectServers || sessionSystemPrompt[id] != systemPrompt { live.remove(id) }
             try await attach(id, cwd: record.cwd, transport: active, servers: servers, projectServers: projectServers,
@@ -1354,15 +1360,20 @@ public actor ACPIntegration: AgentIntegration {
 
     struct SystemPromptContext: Equatable {
         let boundary: Bool
+        let shellEnabled: Bool
+        let scheduled: Bool
         let browserAttached: Bool
         let userChromeAttached: Bool
         let chatDirectory: ChatDirectory.Capabilities?
         let mail: AntigravityToolGuidance.MailCapability?
 
-        init(boundary: Bool, browserAttached: Bool, userChromeAttached: Bool,
+        init(boundary: Bool, shellEnabled: Bool = true, scheduled: Bool = false,
+             browserAttached: Bool, userChromeAttached: Bool,
              chatDirectory: ChatDirectory.Capabilities? = nil,
              mail: AntigravityToolGuidance.MailCapability? = nil) {
             self.boundary = boundary
+            self.shellEnabled = shellEnabled
+            self.scheduled = scheduled
             self.browserAttached = browserAttached
             self.userChromeAttached = userChromeAttached
             self.chatDirectory = chatDirectory
@@ -1370,7 +1381,8 @@ public actor ACPIntegration: AgentIntegration {
         }
     }
 
-    static func promptContext(boundary: Bool, servers: [String: ExternalSandboxServer],
+    static func promptContext(boundary: Bool, shellEnabled: Bool = true, scheduled: Bool = false,
+                              servers: [String: ExternalSandboxServer],
                               mailGrant: AgentMailGrant?) -> SystemPromptContext {
         let chatCaps = servers[ChatDirectory.serverName]
             .map { ChatDirectory.Capabilities.from(serverArguments: $0.arguments) }
@@ -1379,6 +1391,8 @@ public actor ACPIntegration: AgentIntegration {
             ? AntigravityToolGuidance.MailCapability(allowWrites: mailGrant?.allowWrites == true)
             : nil
         return SystemPromptContext(boundary: boundary,
+                                   shellEnabled: shellEnabled,
+                                   scheduled: scheduled,
                                    browserAttached: servers[Self.browserServerName] != nil,
                                    userChromeAttached: servers[Self.userChromeServerName] != nil,
                                    chatDirectory: chatCaps,
@@ -1389,8 +1403,17 @@ public actor ACPIntegration: AgentIntegration {
     /// Includes settings-proposal instructions only under the external boundary, where `$SWITCHBOARD_SETTINGS_PROPOSALS`
     /// points to this chat's writable inbox folder, and MCP tool cheat sheets only for servers actually attached.
     static func systemPromptAppend(_ context: SystemPromptContext, language: AppLanguage = L10n.language) -> String {
-        var parts = [AgentAutonomy.instructions(language: language)]
-        if context.boundary { parts.append(SettingsProposalInbox.instructions(language: language)) }
+        let autonomyContext = AgentAutonomy.Context(
+            shellEnabled: context.shellEnabled,
+            externalBoundary: context.boundary,
+            scheduled: context.scheduled,
+            browserAttached: context.browserAttached,
+            userChromeAttached: context.userChromeAttached,
+            chatDirectory: context.chatDirectory,
+            compactToolGuidance: true
+        )
+        var parts = [AgentAutonomy.instructions(autonomyContext, language: language)]
+        if context.boundary { parts.append(SettingsProposalInbox.instructions(shellEnabled: context.shellEnabled, language: language)) }
         if context.userChromeAttached { parts.append(BrowserGuidance.antigravityUserChrome(language: language)) }
         if context.browserAttached { parts.append(BrowserGuidance.antigravityBrowser(language: language)) }
         if let chatDirectory = context.chatDirectory,

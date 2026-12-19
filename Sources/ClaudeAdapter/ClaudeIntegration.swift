@@ -655,10 +655,21 @@ public actor ClaudeIntegration: AgentIntegration {
         // `--setting-sources ""` also skips the user's and the project's CLAUDE.md, so both come in here; project rules last.
         // Only roles with subagents get the delegation guidance; it would be noise elsewhere.
         let delegation = policy.delegation ? delegationInstructions() : nil
-        let proposals = policy.sandbox != nil || policy.boundary ? settingsProposalInstructions() : nil
+        let shellEnabled = policy.profile.shell == .on
+        let proposals = policy.sandbox != nil || policy.boundary ? settingsProposalInstructions(shellEnabled: shellEnabled) : nil
         let sandboxRules = policy.boundary ? boundaryCommandInstructions() : policy.sandbox != nil
             ? sandboxCommandInstructions(trusted: AgentCommandPolicy(policy.profile).trustedPrefixes.map(\.command)) : nil
-        args += ["--append-system-prompt", ([AgentAutonomy.instructions(), delegation, appChrome != nil ? appChromeInstructions() : nil, sandboxRules, proposals,
+        let chatCaps = chatDirectory.map { ChatDirectory.Capabilities.from(serverArguments: $0) }.flatMap { $0.isEmpty ? nil : $0 }
+        let autonomy = AgentAutonomy.instructions(.init(
+            shellEnabled: shellEnabled,
+            externalBoundary: policy.boundary,
+            scheduled: scheduled,
+            browserAttached: browser != nil,
+            userChromeAttached: appChrome != nil,
+            chatDirectory: chatCaps,
+            compactToolGuidance: false
+        ))
+        args += ["--append-system-prompt", ([autonomy, delegation, appChrome != nil ? appChromeInstructions() : nil, sandboxRules, proposals,
                                              home.flatMap { ClaudeProfile.instructions(home: $0) },
                                              projectSkills && skills != nil ? ClaudeSkills.projectInstructions() : nil,
                                              projectInstructions].compactMap { $0 }).joined(separator: "\n\n")]
@@ -683,8 +694,8 @@ public actor ClaudeIntegration: AgentIntegration {
             """, language: language)
     }
     /// How a sandboxed chat proposes project settings; only the user applies them in the app.
-    static func settingsProposalInstructions(language: AppLanguage = L10n.language) -> String {
-        SettingsProposalInbox.instructions(language: language)
+    static func settingsProposalInstructions(shellEnabled: Bool = true, language: AppLanguage = L10n.language) -> String {
+        SettingsProposalInbox.instructions(shellEnabled: shellEnabled, language: language)
     }
     /// When to reach for the user's own Chrome rather than the app's isolated browser.
     /// Guidance for the user's Chrome through the app's own extension (chats under the boundary).

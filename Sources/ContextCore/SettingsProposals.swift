@@ -368,7 +368,7 @@ public enum SettingsProposalInbox {
     /// How a chat writes a proposal, shared by every provider whose sessions can write to the inbox. Without
     /// `sharedChatVariable` the variable names the chat's own folder and the app knows the author, so the format has no
     /// `chat`. With it (a process that writes to the shared root) `chat` is required and holds that variable's value.
-    public static func instructions(sharedChatVariable: String? = nil, language: AppLanguage = L10n.language) -> String {
+    public static func instructions(sharedChatVariable: String? = nil, shellEnabled: Bool = true, language: AppLanguage = L10n.language) -> String {
         let presets = AccessPresetCatalog.all.map(\.id).joined(separator: ", ")
         let format = format(sharedChatVariable: sharedChatVariable)
         let author = sharedChatVariable.map { variable in L10n.text(
@@ -378,16 +378,15 @@ public enum SettingsProposalInbox {
             "- Эта папка принадлежит этому чату: приложение само знает, какой чат просит, поле `chat` не нужно.",
             "- This folder belongs to this chat: the app knows which chat asks, so no `chat` field is needed.",
             language: language)
+        let shellRulesRU = shellEnabled ? "\n" + [boundaryCommandRule(language: .russian), keychainItemRule(language: .russian), gitBoundaryRule(language: .russian)].joined(separator: "\n") : ""
+        let shellRulesEN = shellEnabled ? "\n" + [boundaryCommandRule(language: .english), keychainItemRule(language: .english), gitBoundaryRule(language: .english)].joined(separator: "\n") : ""
         return L10n.text(
             """
             Настройки проектов в Switchboard (песочница команд, наборы доступа, папки вне проекта, команды вне песочницы, записи Связки ключей) меняет только пользователь. Если задаче нужен доступ, которого нет, или пользователь просит изменить эти настройки, предложи изменение:
             - Запиши один JSON-файл в папку "$\(environmentKey)" (она доступна на запись в песочнице), например "$\(environmentKey)/<короткое-имя>.json". Формат: \(format). Пропускай ненужные поля; в одном файле может быть несколько проектов. Причина (`reason`) - до \(SettingsProposalReview.maximumText) символов, остальное обрезается.
             \(author)
             - Наборы: \(presets).
-            \(folderBoundaryRule(language: .russian))
-            \(boundaryCommandRule(language: .russian))
-            \(keychainItemRule(language: .russian))
-            \(gitBoundaryRule(language: .russian))
+            \(folderBoundaryRule(language: .russian))\(shellRulesRU)
             - Приложение покажет пользователю список изменений в этом чате; применит их только он. Скажи пользователю, что предложение ждёт его решения. Предлагай только то, что нужно задаче; команды вне песочницы получают доступ ко всему Mac.
             - Когда пользователь решит, этот чат получит сообщение от приложения. До тех пор продолжай независимую часть задачи.
             """,
@@ -396,10 +395,7 @@ public enum SettingsProposalInbox {
             - Write one JSON file into the folder "$\(environmentKey)" (writable inside the sandbox), for example "$\(environmentKey)/<short-name>.json". Format: \(format). Omit fields you do not need; one file may cover several projects. Keep `reason` within \(SettingsProposalReview.maximumText) characters; the rest is cut.
             \(author)
             - Sets: \(presets).
-            \(folderBoundaryRule(language: .english))
-            \(boundaryCommandRule(language: .english))
-            \(keychainItemRule(language: .english))
-            \(gitBoundaryRule(language: .english))
+            \(folderBoundaryRule(language: .english))\(shellRulesEN)
             - The app shows the user the list of changes in this chat; only the user applies them. Tell the user the proposal waits for their decision. Propose only what the task needs; commands outside the sandbox get access to the whole Mac.
             - When the user decides, this chat receives a message from the app. Until then continue the independent part of the task.
             """, language: language)

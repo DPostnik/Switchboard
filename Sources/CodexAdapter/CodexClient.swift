@@ -33,8 +33,8 @@ public actor CodexClient {
     /// How a chat under the boundary writes a settings proposal: only there the worker's own inbox folder is writable and in
     /// the environment (`CodexConnection`, `CodexIntegration.boundaryInput`), so the app knows the author and the format has
     /// no `chat`. The native path keeps its file roots (invariant 6), so it gets no text.
-    static func settingsProposalInstructions(boundary: Bool, language: AppLanguage = L10n.language) -> String? {
-        boundary ? SettingsProposalInbox.instructions(language: language) : nil
+    static func settingsProposalInstructions(boundary: Bool, shellEnabled: Bool = true, language: AppLanguage = L10n.language) -> String? {
+        boundary ? SettingsProposalInbox.instructions(shellEnabled: shellEnabled, language: language) : nil
     }
     var registeredWorkflowDirectories: [URL] { workflowDirectories }
     private var workflowDirectories: [URL] = []
@@ -197,7 +197,7 @@ public actor CodexClient {
         params["config"] = try relayed(params["config"] ?? .object([:]))
         params["cwd"] = .string(projectPath)
         params["modelProvider"] = .string(route.providerID)
-        let guidance = developerGuidance(permissions: permissions, scheduled: scheduled, userChromeGrant: userChromeGrant)
+        let guidance = developerGuidance(permissions: permissions, scheduled: scheduled, userChromeGrant: userChromeGrant, chatDirectory: chatDirectory)
         params["developerInstructions"] = .string(guidance)
         if !model.isEmpty { params["model"] = .string(model) }
         let result = try await transport.request("thread/start", params: .object(params))
@@ -230,7 +230,7 @@ public actor CodexClient {
         params["config"] = try relayed(params["config"] ?? .object([:]))
         params["cwd"] = .string(projectPath)
         params["modelProvider"] = .string(route.providerID)
-        let guidance = developerGuidance(permissions: permissions, scheduled: scheduled, userChromeGrant: userChromeGrant)
+        let guidance = developerGuidance(permissions: permissions, scheduled: scheduled, userChromeGrant: userChromeGrant, chatDirectory: chatDirectory)
         params["developerInstructions"] = .string(guidance)
         // The reply is not read. Without turns it stays small: a long chat's full history can exceed the line limit.
         params["excludeTurns"] = .bool(true)
@@ -399,10 +399,23 @@ public actor CodexClient {
         }
     }
 
-    private func developerGuidance(permissions: AgentPermissionProfile, scheduled: Bool, userChromeGrant: AgentUserChromeGrant?) -> String {
-        AgentAutonomy.instructions()
-            + (UserChromeConfiguration.allowed(enabled: userChromeEnabled, permissions: permissions, scheduled: scheduled, grant: userChromeGrant) ? "\n" + UserChromeConfiguration.instructions : "")
-            + (Self.settingsProposalInstructions(boundary: boundary != nil).map { "\n" + $0 } ?? "")
+    private func developerGuidance(permissions: AgentPermissionProfile, scheduled: Bool, userChromeGrant: AgentUserChromeGrant?, chatDirectory: [String]?) -> String {
+        let userChromeAttached = UserChromeConfiguration.allowed(enabled: userChromeEnabled, permissions: permissions, scheduled: scheduled, grant: userChromeGrant)
+        let shellEnabled = permissions.effective.shell == .on
+        let browserAttached = browserResources != nil && permissions.effective.browser != .off
+        let chatCaps = chatDirectory.map { ChatDirectory.Capabilities.from(serverArguments: $0) }.flatMap { $0.isEmpty ? nil : $0 }
+        let autonomyContext = AgentAutonomy.Context(
+            shellEnabled: shellEnabled,
+            externalBoundary: boundary != nil,
+            scheduled: scheduled,
+            browserAttached: browserAttached,
+            userChromeAttached: userChromeAttached,
+            chatDirectory: chatCaps,
+            compactToolGuidance: false
+        )
+        return AgentAutonomy.instructions(autonomyContext)
+            + (userChromeAttached ? "\n" + UserChromeConfiguration.instructions : "")
+            + (Self.settingsProposalInstructions(boundary: boundary != nil, shellEnabled: shellEnabled).map { "\n" + $0 } ?? "")
     }
 
     /// 0.167 keeps the old developer bundle on resume. Application context is a developer fragment,

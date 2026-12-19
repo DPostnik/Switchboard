@@ -353,13 +353,17 @@ Delivered in steps 2-4 (live status in the paragraph above):
   instructions). The native Codex path still has none (it keeps its file roots, invariant 6).
 - Access request card in the requesting chat and continuation after Apply or Reject (table above).
 - The "After a refusal" rule is in `AgentAutonomy`, which every chat of every project gets (Claude
-  chats, Claude scheduled jobs, Codex threads), RU and EN. The heavy-work rule there names
-  `project_diagnostics` first and no longer tells Claude to leave the sandbox for `sysctl`.
+  chats, Claude scheduled jobs, Codex threads, Antigravity sessions), RU and EN.
   Follow-up 2026-11-15: shared RU/EN guidance classifies failures before requesting access and
   names the narrow, confirmed-boundary SwiftPM startup correction (channel 1, invariant 8).
-  Claude boundary instructions defer to that shared rule; Codex start/resume and Claude chat/job
-  wiring already deliver it. No policy, grant, role, tool or ledger change. Source and existing wrapper gating reviewed;
-  current build, affected-test and live-validation results are recorded in `docs/improvements.md`.
+  Follow-up 2026-12-19 (Wave 3A-1): `AgentAutonomy` is modularized into a compact core plus
+  capability-gated addenda (`heavyWork` when `shell == .on`, `browsers` when a browser is attached
+  in interactive/My-Chrome sessions, granular `switchboardTools` per `ChatDirectory.Capabilities`
+  with Antigravity compact dedup against `AntigravityToolGuidance`, and the 2-line SwiftPM/Postgres/`rm -rf`
+  hint only when `externalBoundary && shell == .on`), and `SettingsProposalInbox.instructions(shellEnabled:)`
+  omits shell-only boundary rules (`boundaryCommandRule`, `keychainItemRule`, `gitBoundaryRule`) when
+  `shell != .on`. Role or capability changes replace the affected worker and rebuild the system prompt
+  (invariant 10). No policy, grant, role, tool or ledger change.
 - Refusal texts that name the route (Claude): the role deny list (`denyList`: no workaround; the
   browser tools for `osascript`, `request_app_restart` for `launchctl`; report to the user), every
   `unattended` refusal including the hook's unattended ask-list hit and the unattended unsandboxed
