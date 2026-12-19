@@ -143,10 +143,61 @@ def _open_index(index, ctx):
         raise ValueError("The chat index is not available yet. Switchboard builds it in the background; try again in a minute.")
 
 
+def _scheduled_chat_lookup(root):
+    """Read scheduled-jobs.json directly via _common so chats.py stays independent of jobs.py."""
+    common = _common()
+    if not root:
+        return set(), {}
+    try:
+        data = common.load_json_file(os.path.join(str(root), "scheduled-jobs.json"), label="scheduled-jobs.json")
+    except common.StoreError:
+        return set(), {}
+    if data.get("version") != 1:
+        return set(), {}
+    jobs = data.get("jobs") if isinstance(data.get("jobs"), list) else []
+    runs = data.get("runs") if isinstance(data.get("runs"), list) else []
+    jobs_by_id = {str(j["id"]).lower(): j for j in jobs if isinstance(j, dict) and j.get("id")}
+    scheduled_ids = set()
+    by_chat = {}
+    for run in runs:
+        if not isinstance(run, dict):
+            continue
+        tid = run.get("threadID")
+        if not isinstance(tid, str) or not tid:
+            continue
+        key = tid.lower()
+        scheduled_ids.add(key)
+        started = run.get("started") if isinstance(run.get("started"), (int, float)) else 0
+        prev = by_chat.get(key)
+        if prev is None or started >= prev["_order"]:
+            jid = str(run.get("jobID") or "")
+            job = jobs_by_id.get(jid.lower())
+            by_chat[key] = {
+                "_order": started,
+                "job_id": jid or None,
+                "job_name": (job.get("name") if isinstance(job, dict) else None) or run.get("name"),
+                "run_id": str(run.get("id") or "") or None,
+                "status": run.get("status"),
+                "started": common.local_iso(run.get("started"), reference=True),
+                "finished": common.local_iso(run.get("finished"), reference=True) if run.get("finished") is not None else None,
+            }
+    for info in by_chat.values():
+        info.pop("_order", None)
+    return scheduled_ids, by_chat
+
+
 def search_chats(index, own, arguments, ctx=None):
     common = _common()
     active_ctx, owned = _with_ctx(ctx, index=index)
     try:
+        app_state = bool(active_ctx.app_state)
+        scheduled_arg = arguments.get("scheduled")
+        if scheduled_arg is not None:
+            if not app_state:
+                raise ValueError("scheduled filter is unavailable in this chat / Фильтр scheduled недоступен в этом чате")
+            if scheduled_arg not in ("all", "scheduled", "interactive"):
+                raise ValueError("scheduled must be all, scheduled, or interactive / scheduled должен быть all, scheduled или interactive")
+
         limit = max(1, min(int(arguments.get("limit", 15)), 30))
         offset_raw = arguments.get("offset", 0)
         if type(offset_raw) is bool or not isinstance(offset_raw, int) or offset_raw < 0:
@@ -176,6 +227,20 @@ def search_chats(index, own, arguments, ctx=None):
         if archived != "all":
             filters.append("chats.archived = ?")
             values.append(1 if archived == "archived" else 0)
+        classification_note = None
+        if scheduled_arg in ("scheduled", "interactive"):
+            scheduled_ids, _ = _scheduled_chat_lookup(active_ctx.root)
+            sched_json = json.dumps(sorted(scheduled_ids))
+            if scheduled_arg == "scheduled":
+                filters.append("LOWER(chats.id) IN (SELECT value FROM json_each(?))")
+            else:
+                filters.append("LOWER(chats.id) NOT IN (SELECT value FROM json_each(?))")
+            values.append(sched_json)
+            classification_note = (
+                "Scheduled chats are matched by JobRun.threadID from scheduled-jobs.json; "
+                "legacy print-only scheduledRecord chats are excluded from chat-index.sqlite, "
+                "and runs of deleted jobs are no longer present in scheduled-jobs.json."
+            )
         since, until = common.day(arguments.get("since")), common.day(arguments.get("until"), end=True)
         if since is not None:
             filters.append("chats.updated >= ?")
@@ -200,6 +265,8 @@ def search_chats(index, own, arguments, ctx=None):
                     "chats": cards,
                     "next_offset": offset + len(cards) if offset + len(cards) < total else None,
                 }
+                if classification_note is not None:
+                    result["classification_note"] = classification_note
                 if budget is not None:
                     def _on_drop_list(res, _dropped):
                         res["next_offset"] = offset + len(res["chats"]) if offset + len(res["chats"]) < total else None
@@ -236,6 +303,8 @@ def search_chats(index, own, arguments, ctx=None):
                 "chats": cards,
                 "next_offset": offset + len(cards) if offset + len(cards) < total_matched else None,
             }
+            if classification_note is not None:
+                result["classification_note"] = classification_note
             if budget is not None:
                 def _on_drop_search(res, _dropped):
                     res["next_offset"] = offset + len(res["chats"]) if offset + len(res["chats"]) < total_matched else None
@@ -369,7 +438,8 @@ def resolve(root, wanted, ctx=None):
 
 def transcript_path(root, session):
     common = _common()
-    native, agent = session.get("nativeID"), (session.get("connection") or {}).get("agent")
+    conn = session.get("connection")
+    native, agent = session.get("nativeID"), (conn.get("agent") if isinstance(conn, dict) else None)
     if not native or not common.UUID.fullmatch(native):
         return None
     root_str = str(root)
@@ -739,7 +809,8 @@ def inspect_chat(root, own, references, arguments, ctx=None):
             raise ValueError("This chat may inspect only chats the user named in its own messages (switchboard-chat:<ID>). "
                              "Ask the user to send the chat reference in this chat.")
         session = chat.get("nativeSession") or {}
-        agent = (session.get("connection") or {}).get("agent")
+        conn = session.get("connection")
+        agent = conn.get("agent") if isinstance(conn, dict) else None
         project = next((item for item in app.get("projects", []) if item.get("id") == chat.get("projectID")), {})
         path = transcript_path(root, session)
         result = {"chat_id": chat["id"], "link": "switchboard-chat:" + chat["id"], "matched_as": matched, "title": chat.get("title"),
@@ -749,6 +820,38 @@ def inspect_chat(root, own, references, arguments, ctx=None):
                   "turns": turns(root, chat["id"], ctx=active_ctx), "app_events": app_events(root, [chat["id"], session.get("nativeID")]),
                   "refused_requests": refused_requests(root, chat["id"], ctx=active_ctx),
                   "denied_then_retried": denied_then_retried(root, chat["id"], ctx=active_ctx)}
+        # Enriched app-state metadata is strictly gated by `--app-state` (and never enabled with `--references`).
+        if active_ctx.app_state and references is None:
+            catalog = common.build_role_catalog(app)
+            resolved_role, role_source = common.chat_resolved_role(chat, project if project else None, catalog)
+            _, sched_by_chat = _scheduled_chat_lookup(root)
+            sched_info = sched_by_chat.get(chat["id"].lower())
+            usage_raw = active_ctx.state_value("usage:" + chat["id"], root=root)
+            usage_view = None
+            if isinstance(usage_raw, dict):
+                inp = usage_raw.get("input")
+                cached = usage_raw.get("cached")
+                uncached = (inp - cached) if (isinstance(inp, int) and isinstance(cached, int) and inp >= cached) else None
+                usage_view = {
+                    "last": usage_raw.get("last"),
+                    "window": usage_raw.get("window"),
+                    "input": inp,
+                    "cached": cached,
+                    "uncached": uncached,
+                    "output": usage_raw.get("output"),
+                    "measured_at": common.local_iso(usage_raw.get("measuredAt"), reference=True),
+                }
+            result["role"] = common.sanitize_output({
+                "id": resolved_role["id"],
+                "title_en": resolved_role["titleEN"],
+                "title_ru": resolved_role["titleRU"],
+                "source": role_source,
+            })
+            result["add_ons"] = common.chat_resolved_add_ons(chat, project if project else None)
+            result["model"] = common.sanitize_output(chat.get("model"))
+            result["effort"] = common.sanitize_output(chat.get("effort"))
+            result["scheduled_job"] = common.sanitize_output(sched_info) if sched_info is not None else None
+            result["usage"] = usage_view
         if path:
             all_events = _collect_transcript_events(path, agent, message_limit)
         else:

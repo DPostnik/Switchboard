@@ -6,6 +6,7 @@ import sys
 
 sys.dont_write_bytecode = True
 
+import contextlib
 import errno
 import json
 import os
@@ -13,6 +14,7 @@ import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 REFERENCE_DATE = 978307200  # Seconds from 1970 to 2001-01-01, the epoch of the app's stored dates.
@@ -32,6 +34,25 @@ PROTECTED_ID_KEYS = frozenset({
     "link",
     "parent_chat_reference",
 })
+SAFE_ID_RE = re.compile(r"^(?:switchboard-chat:)?(?:web:|mobile:|subagent:)?[A-Za-z0-9][A-Za-z0-9:_./-]{0,160}$")
+REDACTIONS = [
+    (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{12,}"), r"\1 [redacted]"),
+    (re.compile(r"(?i)(--?[a-z0-9_-]*(?:token|secret|password|passwd|api-?key|cookie|auth)[a-z0-9_-]*)(=|\s+)(\"[^\"]*\"|'[^']*'|\S+)"), r"\1\2[redacted]"),
+    (re.compile(r"(?i)\b([a-z0-9_.-]*(?:token|secret|password|passwd|api_?key|apikey|cookie|authorization|credential)[a-z0-9_.-]*)(\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|[^\s,;&]+)"), r"\1\2[redacted]"),
+    (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/@:]+:[^\s/@]+@"), r"\1[redacted]@"),
+    (re.compile(r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}"
+                r"|AKIA[0-9A-Z]{16}|glpat-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})"),
+     "[redacted]"),
+]
+ROLE_ORDER = ("reader", "editor", "developer", "routine-operator", "operator")
+ROLE_PRESETS = {
+    "reader": {"id": "reader", "titleRU": "Читатель", "titleEN": "Reader", "rank": 0, "builtin": True},
+    "editor": {"id": "editor", "titleRU": "Редактор", "titleEN": "Editor", "rank": 1, "builtin": True},
+    "developer": {"id": "developer", "titleRU": "Разработчик", "titleEN": "Developer", "rank": 2, "builtin": True},
+    "routine-operator": {"id": "routine-operator", "titleRU": "Оператор рутин", "titleEN": "Routine operator", "rank": 3, "builtin": True},
+    "operator": {"id": "operator", "titleRU": "Оператор", "titleEN": "Operator", "rank": 4, "builtin": True},
+}
+VALID_ADD_ONS = ("mail", "userChrome")
 AGENT_INDEX_ALIASES = {
     "codex": "Codex",
     "openai": "Codex",
@@ -66,7 +87,8 @@ class StoreError(RuntimeError):
     def __init__(self, code, message):
         self.code = code
         self.message = message
-        super().__init__(message)
+        text = str(message)
+        super().__init__(text if text.startswith(code + ":") else f"{code}: {text}")
 
 
 def classify_os_error(exc, label="store"):
@@ -98,6 +120,26 @@ def classify_sqlite_error(exc, path, label="database"):
     return StoreError("corrupt", f"{label} error: {exc} / Ошибка базы {label}: {exc}")
 
 
+def _is_checkpointed_wal_without_shm(resolved):
+    """True when `resolved` is a readable SQLite WAL database whose -shm is absent and -wal is absent/empty.
+
+    SQLite `?mode=ro` refuses to create a `-shm` file, so cleanly closed WAL databases (for example
+    after upstream SQLite 3.54+ or clean app shutdown unlinks `-wal`/`-shm`) fail with
+    `unable to open database file` unless opened with `immutable=1`.
+    """
+    if os.path.exists(resolved + "-shm"):
+        return False
+    wal_path = resolved + "-wal"
+    try:
+        if os.path.exists(wal_path) and os.stat(wal_path).st_size > 0:
+            return False
+        with open(resolved, "rb") as handle:
+            header = handle.read(20)
+    except OSError:
+        return False
+    return len(header) == 20 and header[:16] == b"SQLite format 3\x00" and header[18] == 2 and header[19] == 2
+
+
 class RuntimeContext:
     """Long-lived read-only SQLite connection cache and data_version-validated state['app'] cache."""
 
@@ -106,7 +148,7 @@ class RuntimeContext:
         self.index = str(index) if index else None
         self.max_observation_bytes = max_observation_bytes
         self.app_state = bool(app_state)
-        self._conns = {}  # resolved_path -> (sqlite3.Connection, (st_dev, st_ino))
+        self._conns = {}  # resolved_path -> (sqlite3.Connection, identity_tuple, is_immutable)
         self._app_cache_conn = None
         self._app_cache_version = None
         self._app_cache_data = None
@@ -120,27 +162,54 @@ class RuntimeContext:
             self.drop_connection(raw)
             raise classify_os_error(exc, label) from None
 
-        identity = (st.st_dev, st.st_ino)
+        base_identity = (st.st_dev, st.st_ino)
+        full_identity = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
         cached = self._conns.get(resolved)
         if cached is not None:
-            conn, cached_id = cached
-            if cached_id == identity:
-                return conn
-            self.drop_connection(resolved)
+            conn, cached_id, is_immutable = cached
+            if is_immutable:
+                if cached_id == full_identity and not os.path.exists(resolved + "-shm") and not os.path.exists(resolved + "-wal"):
+                    return conn
+                self.drop_connection(resolved)
+            else:
+                if cached_id == base_identity:
+                    return conn
+                self.drop_connection(resolved)
 
         if not os.access(resolved, os.R_OK):
             raise StoreError("permission_denied", f"Permission denied reading {label} / Нет прав на чтение {label}")
 
         uri = Path(resolved).as_uri() + "?mode=ro"
+        is_immutable = False
+        conn = None
         try:
             conn = sqlite3.connect(uri, uri=True, timeout=5.0)
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA query_only = ON")
             conn.execute("PRAGMA busy_timeout = 5000")
+            conn.execute("PRAGMA data_version").fetchone()
         except sqlite3.Error as exc:
-            raise classify_sqlite_error(exc, resolved, label) from None
+            if conn is not None:
+                with contextlib.suppress(Exception):
+                    conn.close()
+            if "unable to open" in str(exc).lower() and _is_checkpointed_wal_without_shm(resolved):
+                imm_conn = None
+                try:
+                    imm_conn = sqlite3.connect(uri + "&immutable=1", uri=True, timeout=5.0)
+                    imm_conn.row_factory = sqlite3.Row
+                    imm_conn.execute("PRAGMA query_only = ON")
+                    imm_conn.execute("PRAGMA data_version").fetchone()
+                    conn = imm_conn
+                    is_immutable = True
+                except sqlite3.Error as imm_exc:
+                    if imm_conn is not None:
+                        with contextlib.suppress(Exception):
+                            imm_conn.close()
+                    raise classify_sqlite_error(imm_exc, resolved, label) from None
+            else:
+                raise classify_sqlite_error(exc, resolved, label) from None
 
-        self._conns[resolved] = (conn, identity)
+        self._conns[resolved] = (conn, full_identity if is_immutable else base_identity, is_immutable)
         return conn
 
     def drop_connection(self, path):
@@ -149,7 +218,7 @@ class RuntimeContext:
         resolved = os.path.realpath(str(path))
         entry = self._conns.pop(resolved, None)
         if entry is not None:
-            conn, _ = entry
+            conn = entry[0]
             if self._app_cache_conn is conn:
                 self._app_cache_conn = None
                 self._app_cache_version = None
@@ -160,7 +229,7 @@ class RuntimeContext:
                 pass
 
     def close(self):
-        for conn, _ in list(self._conns.values()):
+        for conn, _, _ in list(self._conns.values()):
             try:
                 conn.close()
             except sqlite3.Error:
@@ -445,3 +514,255 @@ def shape_utf8_budget(
         result["truncated"] = True
 
     return result
+
+
+def as_of_now():
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def redact_text(text):
+    value = str(text)
+    for pattern, replacement in REDACTIONS:
+        value = pattern.sub(replacement, value)
+    return value
+
+
+def strip_url_userinfo(url):
+    """Strip any user:password@ from a URL while preserving scheme, host, port, and path."""
+    if not isinstance(url, str):
+        return None
+    cleaned = url.strip()
+    if not cleaned:
+        return None
+    try:
+        parts = urlsplit(cleaned)
+        if not parts.scheme or not parts.netloc:
+            return redact_text(cleaned)
+        host = parts.hostname or ""
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        netloc = f"{host}:{parts.port}" if parts.port is not None else host
+        rebuilt = urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+        return redact_text(rebuilt)
+    except ValueError:
+        return redact_text(cleaned)
+
+
+def is_valid_protected_id(value):
+    if not isinstance(value, str):
+        return False
+    if not SAFE_ID_RE.fullmatch(value):
+        return False
+    if any(tok in value for tok in ("@", "://", "=", "?")):
+        return False
+    return True
+
+
+def sanitize_output(obj, max_str_chars=24000, _key=None):
+    """Unified output sanitizer: format-validates protected IDs without regex redaction,
+    and applies best-effort redact() + length limits to every other string."""
+    if obj is None or isinstance(obj, (bool, int, float)):
+        return obj
+    if isinstance(obj, str):
+        if _key in PROTECTED_ID_KEYS and is_valid_protected_id(obj):
+            return obj
+        redacted = redact_text(obj)
+        limit = 200 if _key in PROTECTED_ID_KEYS else max_str_chars
+        if len(redacted) > limit:
+            return redacted[:limit] + "…"
+        return redacted
+    if isinstance(obj, list):
+        return [sanitize_output(item, max_str_chars=max_str_chars) for item in obj]
+    if isinstance(obj, dict):
+        return {
+            str(k): sanitize_output(v, max_str_chars=max_str_chars, _key=str(k))
+            for k, v in obj.items()
+        }
+    return redact_text(str(obj))[:max_str_chars]
+
+
+def parse_timestamp_bound(raw, end=False):
+    """Parse YYYY-MM-DD (local day; end=True -> next local midnight exclusive) or ISO-8601 datetime."""
+    if raw is None:
+        return None, False
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("Time bound must be a YYYY-MM-DD date or ISO-8601 datetime / Дата должна быть YYYY-MM-DD или ISO-8601")
+    text = raw.strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        try:
+            dt = datetime.strptime(text, "%Y-%m-%d") + (timedelta(days=1) if end else timedelta())
+        except ValueError:
+            raise ValueError("Invalid date; use YYYY-MM-DD / Некорректная дата; формат YYYY-MM-DD")
+        return dt.timestamp(), True
+    iso_text = text.replace("Z", "+00:00").replace(" ", "T")
+    try:
+        dt = datetime.fromisoformat(iso_text)
+    except ValueError:
+        raise ValueError("Invalid timestamp; use YYYY-MM-DD or ISO-8601 / Некорректное время; формат YYYY-MM-DD или ISO-8601")
+    if dt.tzinfo is None:
+        return dt.timestamp(), False
+    return dt.timestamp(), False
+
+
+def parse_window(since_raw, until_raw):
+    since_ts, _ = parse_timestamp_bound(since_raw, end=False)
+    until_ts, _ = parse_timestamp_bound(until_raw, end=True)
+    if since_ts is not None and until_ts is not None and since_ts >= until_ts:
+        raise ValueError("since must be earlier than until / since должен быть раньше until")
+    return since_ts, until_ts
+
+
+def load_json_file(path, label="file", max_bytes=32 * 1024 * 1024):
+    """Read a JSON file with typed StoreError classification (missing vs permission_denied vs corrupt)."""
+    raw = str(path)
+    try:
+        st = os.stat(raw)
+    except OSError as exc:
+        raise classify_os_error(exc, label) from None
+    if st.st_size > max_bytes:
+        raise StoreError("corrupt", f"{label} exceeds maximum supported size / Файл {label} превышает допустимый размер")
+    try:
+        with open(raw, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except OSError as exc:
+        raise classify_os_error(exc, label) from None
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise StoreError("corrupt", f"Corrupt JSON in {label}: {exc} / Повреждённый JSON в {label}") from None
+    if not isinstance(data, dict):
+        raise StoreError("corrupt", f"Unexpected JSON root in {label} / Некорректная структура JSON в {label}")
+    return data
+
+
+def build_role_catalog(app):
+    """Build role lookup dict mirroring Swift `AgentRoleCatalog` (`AgentRoles.swift:100-147`)."""
+    catalog = dict(ROLE_PRESETS)
+    roles_obj = app.get("roles") if isinstance(app, dict) else None
+    custom_list = roles_obj.get("custom") if isinstance(roles_obj, dict) else None
+    if isinstance(custom_list, list):
+        for entry in custom_list:
+            if not isinstance(entry, dict):
+                continue
+            rid = entry.get("id")
+            if not isinstance(rid, str) or not rid or rid in ROLE_PRESETS:
+                continue
+            catalog[rid] = {
+                "id": rid,
+                "titleRU": str(entry.get("titleRU") or rid),
+                "titleEN": str(entry.get("titleEN") or rid),
+                "rank": len(ROLE_ORDER),
+                "builtin": False,
+            }
+    return catalog
+
+
+def legacy_role_id(access_mode):
+    return "operator" if access_mode == "fullAccess" else "editor"
+
+
+def project_chat_role(project, catalog):
+    if isinstance(project, dict):
+        role = catalog.get(project.get("chatRoleID"))
+        if role is not None:
+            return role
+        return ROLE_PRESETS[legacy_role_id(project.get("defaultChatAccessMode") or "standard")]
+    return ROLE_PRESETS["editor"]
+
+
+def project_job_role(project, catalog):
+    if isinstance(project, dict):
+        role = catalog.get(project.get("jobRoleID"))
+        if role is not None:
+            return role
+        return ROLE_PRESETS[legacy_role_id(project.get("accessMode") or "standard")]
+    return ROLE_PRESETS["editor"]
+
+
+def chat_resolved_role(chat, project, catalog):
+    """Mirror `Chat.resolvedRole(in:catalog:)` (`AgentRoles.swift:165-169`). Returns (role_dict, source)."""
+    if isinstance(chat, dict):
+        explicit = catalog.get(chat.get("roleID"))
+        if explicit is not None:
+            return explicit, "explicit"
+        if chat.get("inheritsProjectAccess") is True and isinstance(project, dict):
+            return project_chat_role(project, catalog), "inherited"
+        return ROLE_PRESETS[legacy_role_id(chat.get("accessMode") or "standard")], "legacy"
+    return ROLE_PRESETS["editor"], "legacy"
+
+
+def chat_resolved_add_ons(chat, project):
+    """Mirror `Chat.resolvedAddOns(in:)` (`AgentRoles.swift:171`)."""
+    raw = None
+    if isinstance(chat, dict) and chat.get("roleAddOns") is not None:
+        raw = chat.get("roleAddOns")
+    elif isinstance(project, dict) and project.get("chatRoleAddOns") is not None:
+        raw = project.get("chatRoleAddOns")
+    if not isinstance(raw, list):
+        return []
+    seen = {item for item in raw if isinstance(item, str) and item in VALID_ADD_ONS}
+    return [item for item in VALID_ADD_ONS if item in seen]
+
+
+def job_resolved_role(job, project, catalog):
+    """Mirror `ManagedJob.role(project:catalog:)` (`ScheduledExecution.swift:6-10`, rank clamp).
+
+    Returns `(effective_role, clamped_bool)`.
+    """
+    proj_role = project_job_role(project, catalog)
+    own_id = job.get("roleID") if isinstance(job, dict) else None
+    own = catalog.get(own_id) if isinstance(own_id, str) else None
+    if own is not None and own["rank"] <= proj_role["rank"]:
+        return own, False
+    clamped = own is not None and own["rank"] > proj_role["rank"]
+    return proj_role, clamped
+
+
+def find_project(projects, query, include_removed=False):
+    """Case-insensitive lookup by UUID, exact name, or unique name substring with candidate list on ambiguity."""
+    if not isinstance(query, str) or not query.strip():
+        raise ValueError("Project query must be a non-empty string / Укажи имя или ID проекта")
+    needle = query.strip()
+    needle_low = needle.lower()
+    pool = [p for p in projects if isinstance(p, dict) and (include_removed or not p.get("removed")) and p.get("id") and p.get("name")]
+    by_id = [p for p in pool if str(p["id"]).lower() == needle_low]
+    if len(by_id) == 1:
+        return by_id[0]
+    by_exact = [p for p in pool if str(p["name"]).lower() == needle_low]
+    if len(by_exact) == 1:
+        return by_exact[0]
+    if len(by_exact) > 1:
+        cands = ", ".join(f"{p['name']} ({p['id']})" for p in by_exact[:10])
+        raise ValueError(f"Ambiguous project '{needle}'; pass a project ID. Candidates: {cands} / Неоднозначный проект '{needle}'; передай ID: {cands}")
+    by_sub = [p for p in pool if needle_low in str(p["name"]).lower()]
+    if len(by_sub) == 1:
+        return by_sub[0]
+    if len(by_sub) > 1:
+        cands = ", ".join(f"{p['name']} ({p['id']})" for p in by_sub[:10])
+        raise ValueError(f"Ambiguous project '{needle}'; pass a project ID. Candidates: {cands} / Неоднозначный проект '{needle}'; передай ID: {cands}")
+    available = ", ".join(str(p["name"]) for p in pool[:15]) or "(none)"
+    raise ValueError(f"Unknown project '{needle}'. Available: {available} / Неизвестный проект '{needle}'. Доступны: {available}")
+
+
+def find_job(jobs, query):
+    """Case-insensitive job lookup by UUID, exact name, or unique name substring with candidate list on ambiguity."""
+    if not isinstance(query, str) or not query.strip():
+        raise ValueError("Job id or name is required / Укажи ID или имя задачи")
+    needle = query.strip()
+    needle_low = needle.lower()
+    pool = [j for j in jobs if isinstance(j, dict) and j.get("id")]
+    by_id = [j for j in pool if str(j["id"]).lower() == needle_low]
+    if len(by_id) == 1:
+        return by_id[0]
+    by_exact = [j for j in pool if str(j.get("name") or "").lower() == needle_low]
+    if len(by_exact) == 1:
+        return by_exact[0]
+    if len(by_exact) > 1:
+        cands = ", ".join(f"{j.get('name')} ({j['id']})" for j in by_exact[:10])
+        raise ValueError(f"Ambiguous job '{needle}'; pass a job UUID. Candidates: {cands} / Неоднозначная задача '{needle}'; передай UUID: {cands}")
+    by_sub = [j for j in pool if needle_low in str(j.get("name") or "").lower()]
+    if len(by_sub) == 1:
+        return by_sub[0]
+    if len(by_sub) > 1:
+        cands = ", ".join(f"{j.get('name')} ({j['id']})" for j in by_sub[:10])
+        raise ValueError(f"Ambiguous job '{needle}'; pass a job UUID. Candidates: {cands} / Неоднозначная задача '{needle}'; передай UUID: {cands}")
+    available = ", ".join(f"{j.get('name')} ({j['id']})" for j in pool[:10]) or "(none)"
+    raise ValueError(f"Unknown scheduled job '{needle}'. Available: {available} / Неизвестная задача '{needle}'. Доступны: {available}")

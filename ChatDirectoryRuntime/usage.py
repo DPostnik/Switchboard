@@ -1,0 +1,697 @@
+"""Read-only token/turn usage summary tool (`usage_summary`) for Switchboard.
+
+Gated by `--app-state`.
+- Phase 3a: B-tree range scan over `timing:` and `usage:` in `metadata.sqlite`.
+- Phase 3b: Optional bounded scan of Claude Code subagent transcripts (`agent-*.jsonl` under `claude/projects/`)
+  with `realpath` containment, `O_NOFOLLOW`, `S_ISREG`, mtime pre-filter, 200-file / 64 MiB caps, and
+  `(message.id, requestId)` max-deduplication matching `ClaudeUsageMeter`.
+"""
+import sys
+
+sys.dont_write_bytecode = True
+
+import importlib.util
+import json
+import os
+import sqlite3
+import stat
+import time
+from datetime import datetime, timezone
+
+
+_COMMON_MODULE = None
+MAX_SUBAGENT_FILES = 200
+MAX_SUBAGENT_BYTES = 64 * 1024 * 1024
+MAX_SUBAGENT_WINDOW_SECONDS = 7 * 86400 + 3600  # 7 days + 1 h DST margin
+
+
+def _common():
+    global _COMMON_MODULE
+    if _COMMON_MODULE is not None:
+        return _COMMON_MODULE
+    existing = sys.modules.get("_swb_chatdir__common")
+    if existing is not None:
+        _COMMON_MODULE = existing
+        return _COMMON_MODULE
+    mod_path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "_common.py")
+    spec = importlib.util.spec_from_file_location("_swb_chatdir__common", mod_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("Runtime module _common.py is unavailable / Модуль _common.py недоступен")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["_swb_chatdir__common"] = module
+    try:
+        spec.loader.exec_module(module)
+    except Exception as exc:
+        sys.modules.pop("_swb_chatdir__common", None)
+        raise RuntimeError(f"Failed to load _common.py: {exc} / Ошибка загрузки _common.py: {exc}") from None
+    _COMMON_MODULE = module
+    return _COMMON_MODULE
+
+
+def _non_neg_int(val):
+    if type(val) is int and val >= 0:
+        return val
+    return None
+
+
+def _empty_totals():
+    return {
+        "turns": 0,
+        "duration_seconds": 0,
+        "input_tokens": 0,
+        "cached_tokens": 0,
+        "uncached_tokens": 0,
+        "output_tokens": 0,
+        "total_tokens": 0,
+    }
+
+
+def _parse_iso_unix(raw):
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        return dt.timestamp()
+    except ValueError:
+        return None
+
+
+def _local_bucket_day(ts):
+    return datetime.fromtimestamp(ts, timezone.utc).astimezone().strftime("%Y-%m-%d")
+
+
+def _local_bucket_hour(ts):
+    return datetime.fromtimestamp(ts, timezone.utc).astimezone().strftime("%Y-%m-%dT%H:00")
+
+
+def _scan_claude_subagents(
+    root,
+    since_ts,
+    until_ts,
+    chats_by_native_id,
+    projects_by_id,
+    target_project_id,
+    target_chat_id,
+    target_native_id,
+):
+    """Safely scan `claude/projects/**/agent-*.jsonl` subagent transcripts (never main session files)."""
+    common = _common()
+    base = os.path.join(str(root), "claude", "projects")
+    summary = {
+        "included": True,
+        "files_scanned": 0,
+        "scan_truncated": False,
+        "calls": 0,
+        "input_tokens": 0,
+        "cached_tokens": 0,
+        "uncached_tokens": 0,
+        "output_tokens": 0,
+        "total_tokens": 0,
+        "top_subagents": [],
+    }
+    if not os.path.isdir(base) or os.path.islink(base):
+        return summary, []
+
+    base_real = os.path.realpath(base)
+    candidate_files = []
+    # Walk without following symlinks; skip any symlinked directory or file.
+    for dirpath, dirnames, filenames in os.walk(base_real, followlinks=False):
+        # Prune symlinks in-place so os.walk never traverses outside base_real.
+        dirnames[:] = [
+            d for d in sorted(dirnames)
+            if not os.path.islink(os.path.join(dirpath, d))
+        ]
+        real_dir = os.path.realpath(dirpath)
+        if real_dir != base_real and not real_dir.startswith(base_real + os.sep):
+            dirnames[:] = []
+            continue
+        rel_parts = os.path.relpath(real_dir, base_real).split(os.sep) if real_dir != base_real else []
+        # Subagent files live at `<slug>/<sessionId>/subagents/agent-*.jsonl` (len == 3)
+        # or legacy `<slug>/agent-*.jsonl` (len == 1).
+        parent_session_hint = None
+        if len(rel_parts) == 3 and rel_parts[2] == "subagents" and common.UUID.fullmatch(rel_parts[1]):
+            parent_session_hint = rel_parts[1].lower()
+        elif len(rel_parts) != 1:
+            continue
+        if target_native_id and parent_session_hint and parent_session_hint != target_native_id:
+            continue
+        for fname in sorted(filenames):
+            if not (fname.startswith("agent-") and fname.endswith(".jsonl")):
+                continue
+            fpath = os.path.join(real_dir, fname)
+            if os.path.islink(fpath):
+                continue
+            try:
+                st = os.lstat(fpath)
+            except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            if since_ts is not None and st.st_mtime < since_ts:
+                continue
+            candidate_files.append((st.st_mtime, fpath, fname, parent_session_hint))
+
+    # Most recently modified first so if caps hit, freshest data is kept.
+    candidate_files.sort(key=lambda item: item[0], reverse=True)
+    if len(candidate_files) > MAX_SUBAGENT_FILES:
+        candidate_files = candidate_files[:MAX_SUBAGENT_FILES]
+        summary["scan_truncated"] = True
+
+    # Deduplicate streaming assistant records per (message.id, requestId) using max, matching ClaudeUsageMeter.
+    dedup = {}  # dedup_key -> dict
+    total_bytes = 0
+    for _, fpath, fname, parent_session_hint in candidate_files:
+        real_file = os.path.realpath(fpath)
+        if not real_file.startswith(base_real + os.sep):
+            continue
+        if total_bytes >= MAX_SUBAGENT_BYTES:
+            summary["scan_truncated"] = True
+            break
+        try:
+            fd = os.open(real_file, os.O_RDONLY | os.O_NOFOLLOW)
+        except OSError:
+            continue
+        try:
+            fst = os.fstat(fd)
+            if not stat.S_ISREG(fst.st_mode):
+                os.close(fd)
+                continue
+            handle = os.fdopen(fd, "rb")
+        except OSError:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            continue
+        summary["files_scanned"] += 1
+        agent_stem = fname[len("agent-"):-len(".jsonl")]
+        line_no = 0
+        with handle:
+            for raw_line in handle:
+                line_no += 1
+                total_bytes += len(raw_line)
+                if total_bytes > MAX_SUBAGENT_BYTES:
+                    summary["scan_truncated"] = True
+                    break
+                try:
+                    rec = json.loads(raw_line.decode("utf-8", "replace"))
+                except ValueError:
+                    continue
+                if not isinstance(rec, dict) or rec.get("type") != "assistant":
+                    continue
+                ts = _parse_iso_unix(rec.get("timestamp"))
+                if ts is None:
+                    continue
+                if since_ts is not None and ts < since_ts:
+                    continue
+                if until_ts is not None and ts >= until_ts:
+                    continue
+                msg = rec.get("message")
+                if not isinstance(msg, dict):
+                    continue
+                usage = msg.get("usage")
+                if not isinstance(usage, dict):
+                    continue
+                uncached = _non_neg_int(usage.get("input_tokens"))
+                if uncached is None:
+                    continue
+                created = _non_neg_int(usage.get("cache_creation_input_tokens"))
+                if created is None:
+                    created = 0
+                read = _non_neg_int(usage.get("cache_read_input_tokens"))
+                if read is None:
+                    read = 0
+                output = _non_neg_int(usage.get("output_tokens"))
+                if output is None:
+                    output = 0
+                inp = uncached + created + read
+                cached = read
+
+                raw_sid = rec.get("sessionId")
+                sid = str(raw_sid).lower() if isinstance(raw_sid, str) and raw_sid else parent_session_hint
+                if target_native_id and sid != target_native_id:
+                    continue
+                chat = chats_by_native_id.get(sid) if sid else None
+                chat_id = str(chat["id"]) if isinstance(chat, dict) and chat.get("id") else None
+                if target_chat_id and (chat_id or "").lower() != target_chat_id:
+                    continue
+                pid = str(chat.get("projectID") or "") if isinstance(chat, dict) else ""
+                if target_project_id and pid.lower() != target_project_id:
+                    continue
+                project = projects_by_id.get(pid.lower()) if pid else None
+
+                msg_id = msg.get("id") if isinstance(msg.get("id"), str) and msg.get("id") else None
+                req_id = rec.get("requestId") if isinstance(rec.get("requestId"), str) and rec.get("requestId") else None
+                if msg_id or req_id:
+                    dkey = (msg_id or "", req_id or "")
+                else:
+                    dkey = (real_file, line_no)
+
+                agent_id = str(rec.get("agentId") or agent_stem or "unknown")[:80]
+                model_name = str(msg.get("model") or "")[:120] or None
+                prev = dedup.get(dkey)
+                if prev is None:
+                    dedup[dkey] = {
+                        "ts": ts,
+                        "input": inp,
+                        "cached": cached,
+                        "output": output,
+                        "chat": chat,
+                        "chat_id": chat_id,
+                        "project_id": pid or None,
+                        "project_name": project.get("name") if isinstance(project, dict) else None,
+                        "agent_id": agent_id,
+                        "model": model_name,
+                    }
+                else:
+                    prev["input"] = max(prev["input"], inp)
+                    prev["cached"] = max(prev["cached"], cached)
+                    prev["output"] = max(prev["output"], output)
+                    prev["ts"] = max(prev["ts"], ts)
+                    if not prev["model"] and model_name:
+                        prev["model"] = model_name
+
+    # Aggregate deduplicated subagent API calls.
+    per_subagent = {}
+    records = list(dedup.values())
+    for item in records:
+        inp = item["input"]
+        cached = min(item["cached"], inp)
+        uncached = inp - cached
+        out = item["output"]
+        tot = inp + out
+        summary["calls"] += 1
+        summary["input_tokens"] += inp
+        summary["cached_tokens"] += cached
+        summary["uncached_tokens"] += uncached
+        summary["output_tokens"] += out
+        summary["total_tokens"] += tot
+
+        skey = (item["chat_id"] or "(unattributed)", item["agent_id"])
+        sb = per_subagent.get(skey)
+        if sb is None:
+            sb = {
+                "subagent_id": item["agent_id"],
+                "chat_id": item["chat_id"],
+                "link": ("switchboard-chat:" + item["chat_id"]) if item["chat_id"] else None,
+                "project": item["project_name"],
+                "model": item["model"],
+                "calls": 0,
+                "input_tokens": 0,
+                "cached_tokens": 0,
+                "uncached_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0,
+            }
+            per_subagent[skey] = sb
+        sb["calls"] += 1
+        sb["input_tokens"] += inp
+        sb["cached_tokens"] += cached
+        sb["uncached_tokens"] += uncached
+        sb["output_tokens"] += out
+        sb["total_tokens"] += tot
+        if not sb["model"] and item["model"]:
+            sb["model"] = item["model"]
+
+    top = sorted(per_subagent.values(), key=lambda x: x["total_tokens"], reverse=True)[:10]
+    summary["top_subagents"] = top
+    return summary, records
+
+
+def usage_summary(ctx, arguments):
+    common = _common()
+    allowed_keys = {
+        "since", "until", "project", "agent", "chat_id",
+        "group_by", "sort_by", "include_claude_subagents", "limit", "offset",
+    }
+    if set(arguments) - allowed_keys:
+        raise ValueError("Unexpected arguments / Недопустимые аргументы")
+
+    group_by = arguments.get("group_by", "chat")
+    if group_by not in ("chat", "project", "agent", "day", "hour"):
+        raise ValueError("group_by must be chat, project, agent, day, or hour / Недопустимый group_by")
+    sort_by = arguments.get("sort_by", "tokens")
+    if sort_by not in ("tokens", "turns", "duration", "time"):
+        raise ValueError("sort_by must be tokens, turns, duration, or time / Недопустимый sort_by")
+    include_subagents = arguments.get("include_claude_subagents", False)
+    if not isinstance(include_subagents, bool):
+        raise ValueError("include_claude_subagents must be a boolean / include_claude_subagents должен быть boolean")
+    limit = arguments.get("limit", 15)
+    if type(limit) is not int or not (1 <= limit <= 50):
+        raise ValueError("limit must be an integer between 1 and 50 / limit должен быть целым от 1 до 50")
+    offset = arguments.get("offset", 0)
+    if type(offset) is not int or offset < 0:
+        raise ValueError("offset must be a non-negative integer / offset должен быть неотрицательным целым числом")
+
+    since_ts, until_ts = common.parse_window(arguments.get("since"), arguments.get("until"))
+
+    project_raw = arguments.get("project")
+    if project_raw is not None and (not isinstance(project_raw, str) or not project_raw.strip()):
+        raise ValueError("project must be a non-empty string / project должен быть непустой строкой")
+    agent_raw = arguments.get("agent")
+    agent_filter = None
+    if agent_raw is not None:
+        if not isinstance(agent_raw, str) or not agent_raw.strip():
+            raise ValueError("agent must be a non-empty string / agent должен быть непустой строкой")
+        agent_filter = common.normalize_agent_id(agent_raw)
+    chat_raw = arguments.get("chat_id")
+    if chat_raw is not None and (not isinstance(chat_raw, str) or not chat_raw.strip()):
+        raise ValueError("chat_id must be a non-empty string / chat_id должен быть непустой строкой")
+
+    if include_subagents and chat_raw is None:
+        effective_end = until_ts if until_ts is not None else time.time()
+        if since_ts is None or (effective_end - since_ts) > MAX_SUBAGENT_WINDOW_SECONDS:
+            raise ValueError(
+                "include_claude_subagents requires chat_id or a time window <= 7 days / "
+                "Для include_claude_subagents укажи chat_id или окно не более 7 дней"
+            )
+
+    try:
+        app = ctx.load_app_state()
+    except common.StoreError as exc:
+        if exc.code == "missing":
+            return {
+                "status": "missing",
+                "as_of": common.as_of_now(),
+                "group_by": group_by,
+                "sort_by": sort_by,
+                "totals": _empty_totals(),
+                "claude_subagents_excluded": not include_subagents,
+                "partial_turns": 0,
+                "turns_without_tokens": 0,
+                "unattributed_turns": 0,
+                "tokens_available_by_agent": {},
+                "total_groups": 0,
+                "groups": [],
+                "next_offset": None,
+            }
+        raise
+
+    projects = app.get("projects") if isinstance(app.get("projects"), list) else []
+    chats = app.get("chats") if isinstance(app.get("chats"), list) else []
+    projects_by_id = {str(p["id"]).lower(): p for p in projects if isinstance(p, dict) and p.get("id")}
+    chats_by_id = {}
+    chats_by_native = {}
+    for ch in chats:
+        if not isinstance(ch, dict) or not ch.get("id"):
+            continue
+        cid_low = str(ch["id"]).lower()
+        chats_by_id[cid_low] = ch
+        if cid_low.startswith("web:"):
+            chats_by_id.setdefault(cid_low[4:], ch)
+        elif cid_low.startswith("mobile:"):
+            chats_by_id.setdefault(cid_low[7:], ch)
+        ns = ch.get("nativeSession")
+        if isinstance(ns, dict) and isinstance(ns.get("nativeID"), str) and ns["nativeID"]:
+            chats_by_native[ns["nativeID"].lower()] = ch
+
+    target_project_id = None
+    if project_raw is not None:
+        matched_proj = common.find_project(projects, project_raw, include_removed=True)
+        target_project_id = str(matched_proj["id"]).lower()
+
+    target_chat_id = None
+    target_chat_canonical = None
+    target_native_id = None
+    if chat_raw is not None:
+        norm_cid = common.normalize_chat_id(chat_raw).lower()
+        matched_chat = chats_by_id.get(norm_cid) or chats_by_native.get(norm_cid)
+        if matched_chat is not None:
+            target_chat_canonical = str(matched_chat["id"])
+            target_chat_id = target_chat_canonical.lower()
+            ns = matched_chat.get("nativeSession")
+            if isinstance(ns, dict) and isinstance(ns.get("nativeID"), str):
+                target_native_id = ns["nativeID"].lower()
+        else:
+            target_chat_canonical = common.normalize_chat_id(chat_raw)
+            target_chat_id = norm_cid
+
+    db_path = ctx.metadata_path()
+    db = ctx.connect_ro(db_path, label="metadata.sqlite")
+    try:
+        if target_chat_canonical is not None:
+            timing_rows = db.execute("SELECT key, value FROM state WHERE key = ?", ["timing:" + target_chat_canonical]).fetchall()
+            if not timing_rows:
+                # Fallback scan in case key casing differs.
+                timing_rows = [
+                    r for r in db.execute("SELECT key, value FROM state WHERE key >= 'timing:' AND key < 'timing;'").fetchall()
+                    if r["key"][7:].lower() == target_chat_id
+                ]
+            usage_rows = db.execute("SELECT key, value FROM state WHERE key = ?", ["usage:" + target_chat_canonical]).fetchall()
+        else:
+            # Binary B-tree range scans over PRIMARY KEY `state(key)`.
+            timing_rows = db.execute("SELECT key, value FROM state WHERE key >= 'timing:' AND key < 'timing;'").fetchall()
+            usage_rows = db.execute("SELECT key, value FROM state WHERE key >= 'usage:' AND key < 'usage;'").fetchall()
+    except sqlite3.Error as exc:
+        ctx.drop_connection(db_path)
+        raise common.classify_sqlite_error(exc, db_path, label="metadata.sqlite") from None
+
+    usage_by_chat = {}
+    for row in usage_rows:
+        cid = row["key"][6:]
+        try:
+            val = json.loads(row["value"])
+            if isinstance(val, dict):
+                usage_by_chat[cid.lower()] = val
+        except (ValueError, TypeError):
+            continue
+
+    totals = _empty_totals()
+    partial_turns = 0
+    turns_without_tokens = 0
+    unattributed_turns = 0
+    tokens_available_by_agent = {}
+    groups = {}
+
+    def ensure_group(gkey, meta):
+        grp = groups.get(gkey)
+        if grp is None:
+            grp = {
+                **meta,
+                "turns": 0,
+                "duration_seconds": 0.0,
+                "input_tokens": 0,
+                "cached_tokens": 0,
+                "uncached_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0,
+                "_last_ts": 0.0,
+                "_chats": set(),
+            }
+            groups[gkey] = grp
+        return grp
+
+    def group_key_and_meta(chat, chat_id_str, pid, proj_name, agent_id, ts):
+        if group_by == "chat":
+            return chat_id_str.lower(), {
+                "chat_id": chat_id_str,
+                "link": "switchboard-chat:" + chat_id_str,
+                "title": chat.get("title") if isinstance(chat, dict) else None,
+                "project_id": pid or None,
+                "project": proj_name,
+                "agent": agent_id,
+                "model": chat.get("model") if isinstance(chat, dict) else None,
+            }
+        if group_by == "project":
+            return (pid or "(unattributed)").lower(), {
+                "project_id": pid or None,
+                "project": proj_name or "(unattributed)",
+            }
+        if group_by == "agent":
+            return (agent_id or "unknown").lower(), {"agent": agent_id or "unknown"}
+        if group_by == "day":
+            d = _local_bucket_day(ts)
+            return d, {"day": d}
+        h = _local_bucket_hour(ts)
+        return h, {"hour": h}
+
+    for row in timing_rows:
+        chat_id_str = row["key"][7:]
+        try:
+            timings = json.loads(row["value"])
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(timings, dict):
+            continue
+        chat = chats_by_id.get(chat_id_str.lower())
+        pid = str(chat.get("projectID") or "") if isinstance(chat, dict) else ""
+        project = projects_by_id.get(pid.lower()) if pid else None
+        proj_name = project.get("name") if isinstance(project, dict) else None
+        ns = chat.get("nativeSession") if isinstance(chat, dict) else None
+        conn_obj = ns.get("connection") if isinstance(ns, dict) else None
+        agent_id = str(conn_obj.get("agent") or "unknown") if isinstance(conn_obj, dict) else "unknown"
+
+        if target_project_id is not None and pid.lower() != target_project_id:
+            continue
+        if agent_filter is not None and agent_id.lower() != agent_filter:
+            continue
+        if target_chat_id is not None and chat_id_str.lower() != target_chat_id:
+            continue
+
+        for turn_val in timings.values():
+            if not isinstance(turn_val, dict):
+                continue
+            raw_completed = turn_val.get("completedAt")
+            raw_started = turn_val.get("startedAt")
+            raw_ts = raw_completed if isinstance(raw_completed, (int, float)) else (
+                raw_started if isinstance(raw_started, (int, float)) else None
+            )
+            if raw_ts is None:
+                continue
+            ts = raw_ts + common.REFERENCE_DATE
+            if since_ts is not None and ts < since_ts:
+                continue
+            if until_ts is not None and ts >= until_ts:
+                continue
+
+            if chat is None:
+                unattributed_turns += 1
+
+            dur = turn_val.get("durationSeconds")
+            if isinstance(dur, (int, float)) and dur >= 0:
+                duration = float(dur)
+            elif isinstance(raw_completed, (int, float)) and isinstance(raw_started, (int, float)) and raw_completed >= raw_started:
+                duration = float(raw_completed - raw_started)
+            else:
+                duration = 0.0
+
+            tok_obj = turn_val.get("tokens")
+            counts = tok_obj.get("counts") if isinstance(tok_obj, dict) else None
+            if isinstance(counts, dict) and any(_non_neg_int(counts.get(k)) is not None for k in ("input", "cached", "output")):
+                inp = _non_neg_int(counts.get("input")) or 0
+                cached = min(_non_neg_int(counts.get("cached")) or 0, inp)
+                uncached = inp - cached
+                out = _non_neg_int(counts.get("output")) or 0
+                tot = inp + out
+                if tok_obj.get("isPartial") is True:
+                    partial_turns += 1
+                tokens_available_by_agent[agent_id] = True
+            else:
+                inp = cached = uncached = out = tot = 0
+                turns_without_tokens += 1
+                tokens_available_by_agent.setdefault(agent_id, False)
+
+            totals["turns"] += 1
+            totals["duration_seconds"] += duration
+            totals["input_tokens"] += inp
+            totals["cached_tokens"] += cached
+            totals["uncached_tokens"] += uncached
+            totals["output_tokens"] += out
+            totals["total_tokens"] += tot
+
+            gkey, meta = group_key_and_meta(chat, chat_id_str, pid, proj_name, agent_id, ts)
+            grp = ensure_group(gkey, meta)
+            grp["turns"] += 1
+            grp["duration_seconds"] += duration
+            grp["input_tokens"] += inp
+            grp["cached_tokens"] += cached
+            grp["uncached_tokens"] += uncached
+            grp["output_tokens"] += out
+            grp["total_tokens"] += tot
+            grp["_last_ts"] = max(grp["_last_ts"], ts)
+            grp["_chats"].add(chat_id_str.lower())
+
+    subagent_summary = None
+    if include_subagents and (agent_filter is None or agent_filter == "claude-code"):
+        subagent_summary, sub_records = _scan_claude_subagents(
+            ctx.root,
+            since_ts,
+            until_ts,
+            chats_by_native,
+            projects_by_id,
+            target_project_id,
+            target_chat_id,
+            target_native_id,
+        )
+        for rec in sub_records:
+            inp = rec["input"]
+            cached = min(rec["cached"], inp)
+            uncached = inp - cached
+            out = rec["output"]
+            tot = inp + out
+            totals["input_tokens"] += inp
+            totals["cached_tokens"] += cached
+            totals["uncached_tokens"] += uncached
+            totals["output_tokens"] += out
+            totals["total_tokens"] += tot
+            tokens_available_by_agent["claude-code"] = True
+
+            cid_str = rec["chat_id"] or "(unattributed)"
+            gkey, meta = group_key_and_meta(
+                rec["chat"], cid_str, rec["project_id"], rec["project_name"], "claude-code", rec["ts"]
+            )
+            grp = ensure_group(gkey, meta)
+            grp["input_tokens"] += inp
+            grp["cached_tokens"] += cached
+            grp["uncached_tokens"] += uncached
+            grp["output_tokens"] += out
+            grp["total_tokens"] += tot
+            grp["subagent_calls"] = grp.get("subagent_calls", 0) + 1
+            grp["subagent_tokens"] = grp.get("subagent_tokens", 0) + tot
+            grp["_last_ts"] = max(grp["_last_ts"], rec["ts"])
+            if rec["chat_id"]:
+                grp["_chats"].add(rec["chat_id"].lower())
+
+    totals["duration_seconds"] = round(totals["duration_seconds"])
+    group_list = []
+    for grp in groups.values():
+        last_ts = grp.pop("_last_ts")
+        chat_set = grp.pop("_chats")
+        grp["duration_seconds"] = round(grp["duration_seconds"])
+        grp["last_activity"] = common.local_iso(last_ts) if last_ts else None
+        if group_by != "chat":
+            grp["chats_count"] = len(chat_set)
+        else:
+            usnap = usage_by_chat.get((grp.get("chat_id") or "").lower())
+            if isinstance(usnap, dict) and usnap.get("last") is not None:
+                grp["last_context_tokens"] = usnap.get("last")
+                if usnap.get("window") is not None:
+                    grp["context_window"] = usnap.get("window")
+        grp["_sort_ts"] = last_ts
+        group_list.append(grp)
+
+    sort_key_map = {
+        "tokens": lambda g: (g["total_tokens"], g["turns"], g["_sort_ts"]),
+        "turns": lambda g: (g["turns"], g["total_tokens"], g["_sort_ts"]),
+        "duration": lambda g: (g["duration_seconds"], g["total_tokens"], g["_sort_ts"]),
+        "time": lambda g: (g["_sort_ts"], g["total_tokens"]),
+    }
+    group_list.sort(key=sort_key_map[sort_by], reverse=True)
+    for grp in group_list:
+        grp.pop("_sort_ts", None)
+
+    total_groups = len(group_list)
+    page = group_list[offset:offset + limit]
+    result = {
+        "status": "ok",
+        "as_of": common.as_of_now(),
+        "group_by": group_by,
+        "sort_by": sort_by,
+        "window": {
+            "since": common.local_iso(since_ts) if since_ts is not None else None,
+            "until": common.local_iso(until_ts) if until_ts is not None else None,
+        },
+        "totals": totals,
+        "claude_subagents_excluded": not include_subagents,
+        "partial_turns": partial_turns,
+        "turns_without_tokens": turns_without_tokens,
+        "unattributed_turns": unattributed_turns,
+        "tokens_available_by_agent": tokens_available_by_agent,
+        "total_groups": total_groups,
+        "groups": page,
+        "next_offset": offset + len(page) if offset + len(page) < total_groups else None,
+        "note": (
+            "Context snapshots (`usage:`) flush with ~2 s debounce; `cached_tokens` is a subset of `input_tokens` (`uncached = input - cached`). "
+            + ("Claude subagent transcripts are excluded; pass include_claude_subagents=true for windows <= 7 days or a single chat_id."
+               if not include_subagents else "Includes deduplicated Claude subagent JSONL calls.")
+        ),
+    }
+    if subagent_summary is not None:
+        result["claude_subagents"] = subagent_summary
+    result = common.sanitize_output(result)
+    budget = common.effective_budget(ctx.max_observation_bytes)
+    if budget is not None:
+        def _on_drop(res, _dropped):
+            res["next_offset"] = offset + len(res["groups"]) if offset + len(res["groups"]) < total_groups else None
+        common.shape_utf8_budget(result, budget, list_key="groups", drop_from="end", on_drop=_on_drop)
+    return result

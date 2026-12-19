@@ -102,7 +102,16 @@ public enum ChatDirectory {
         public static let backlogHubFile = "--backlog-hub-file"
         public static let backlogHubInbox = "--backlog-hub-inbox"
         public static let backlogAllowWrites = "--backlog-allow-writes"
+        public static let appState = "--app-state"
         public static let maxObservationBytes = "--max-observation-bytes"
+    }
+
+    /// Read-only Switchboard state tools (`--app-state`) are limited to interactive chats in the built-in
+    /// `Developer` or `Operator` roles (user decision 3a.2, 2026-12-19). `Reader`, `Editor`, `Routine operator`,
+    /// custom roles, `nil`, scheduled runs, chat-search, diagnostics-only and `--references` stay excluded.
+    public static func appStateAllowed(roleID: String?) -> Bool {
+        guard let roleID else { return false }
+        return roleID == AgentRoleID.developer || roleID == AgentRoleID.fullOperator
     }
 
     /// App-owned backlog scope passed to `ChatDirectoryRuntime/server.py` (Channel 3).
@@ -148,11 +157,12 @@ public enum ChatDirectory {
         public var planReview: Bool
         public var backlogRead: Bool
         public var backlogWrite: Bool
+        public var appState: Bool
 
         public init(coreChats: Bool = false, search: Bool = false, inspect: Bool = false,
                     diagnostics: Bool = false, hostTools: Bool = false, mobileInstall: Bool = false,
                     handoff: Bool = false, handoffPlan: Bool = false, planReview: Bool = false,
-                    backlogRead: Bool = false, backlogWrite: Bool = false) {
+                    backlogRead: Bool = false, backlogWrite: Bool = false, appState: Bool = false) {
             self.coreChats = coreChats
             self.search = search
             self.inspect = inspect
@@ -164,15 +174,16 @@ public enum ChatDirectory {
             self.planReview = planReview
             self.backlogRead = backlogRead
             self.backlogWrite = backlogWrite
+            self.appState = appState
         }
 
         public static let all = Capabilities(coreChats: true, search: true, inspect: true,
                                              diagnostics: true, hostTools: true, mobileInstall: true,
                                              handoff: true, handoffPlan: true, planReview: true,
-                                             backlogRead: true, backlogWrite: true)
+                                             backlogRead: true, backlogWrite: true, appState: true)
 
         public var isEmpty: Bool {
-            !(coreChats || search || inspect || diagnostics || hostTools || mobileInstall || handoff || handoffPlan || planReview || backlogRead || backlogWrite)
+            !(coreChats || search || inspect || diagnostics || hostTools || mobileInstall || handoff || handoffPlan || planReview || backlogRead || backlogWrite || appState)
         }
 
         /// Derives enabled capabilities from `ChatDirectoryRuntime/server.py` argv (including `--plan-review`).
@@ -185,6 +196,7 @@ public enum ChatDirectory {
             let hasSnapshot = value(after: Flag.snapshot) != nil
             let hasIndex = value(after: Flag.index) != nil
             let hasRoot = value(after: Flag.root) != nil
+            let hasReferences = value(after: Flag.references) != nil
             let hasChat = value(after: Flag.chat) != nil
             let hasDiagnostics = value(after: Flag.diagnosticsProject) != nil
             let hasHost = hasDiagnostics && value(after: Flag.hostApp) != nil && value(after: Flag.logSubsystem) != nil
@@ -194,13 +206,15 @@ public enum ChatDirectory {
             let hasPlanReview = value(after: Flag.planReview) != nil
             let hasBacklogRead = value(after: Flag.backlogProject) != nil
             let hasBacklogWrite = hasBacklogRead && args.contains(Flag.backlogAllowWrites)
+            let hasAppState = hasRoot && !hasReferences && args.contains(Flag.appState)
             return Capabilities(coreChats: hasSnapshot, search: hasIndex, inspect: hasRoot,
                                 diagnostics: hasDiagnostics, hostTools: hasHost,
                                 mobileInstall: hasMobileInstall, handoff: hasHandoff,
                                 handoffPlan: hasHandoffPlan,
                                 planReview: hasPlanReview,
                                 backlogRead: hasBacklogRead,
-                                backlogWrite: hasBacklogWrite)
+                                backlogWrite: hasBacklogWrite,
+                                appState: hasAppState)
         }
     }
 
@@ -212,17 +226,19 @@ public enum ChatDirectory {
                                        root: String? = nil, references: String? = nil, diagnosticsProject: String? = nil,
                                        host: HostApplication? = nil, mobileInstall: Bool = false, handoffInbox: String? = nil,
                                        handoffPlans: String? = nil, backlog: BacklogConfiguration? = nil,
-                                       maxObservationBytes: Int? = nil) -> [String] {
+                                       appState: Bool = false, maxObservationBytes: Int? = nil) -> [String] {
         var diagnostics: [String] = []
         if let diagnosticsProject {
             diagnostics = [Flag.diagnosticsProject, diagnosticsProject, Flag.language, L10n.language.rawValue] + (host?.arguments ?? [])
                 + (mobileInstall ? [Flag.mobileInstall] : [])
         }
+        let includeAppState = appState && root != nil && references == nil
         return [script] + (snapshot.map { [Flag.snapshot, $0] } ?? []) + [Flag.chat, chat] + (index.map { [Flag.index, $0] } ?? []) + diagnostics
             + (recipe.map { [Flag.recipe, $0] } ?? []) + (root.map { [Flag.root, $0] } ?? []) + (references.map { [Flag.references, $0] } ?? [])
             + (handoffInbox.map { [Flag.handoffInbox, $0] } ?? [])
             + (handoffPlans.map { [Flag.handoffPlans, $0] } ?? [])
             + (backlog?.arguments ?? [])
+            + (includeAppState ? [Flag.appState] : [])
             + (maxObservationBytes.map { [Flag.maxObservationBytes, String($0)] } ?? [])
     }
 

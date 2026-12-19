@@ -308,18 +308,32 @@ func reservedChatToolScopeMatchesItsFirstSend(connection: AgentConnectionID) thr
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
     let model = DeskModel(store: AppStore(file: root.appendingPathComponent("store.sqlite")), summaryResources: nil)
-    let project = Project(path: root.path)
+    var project = Project(path: root.path)
+    project.chatRoleID = AgentRoleID.developer
     let other = Chat(session: .init(connection: connection, nativeID: UUID().uuidString), projectID: project.id, title: "Other", model: "")
     var caller = Chat(session: .init(connection: connection, nativeID: UUID().uuidString), projectID: project.id, title: "New", model: "")
     caller.inheritsProjectAccess = true
     model.state.projects = [project]; model.state.chats = [other]
     defer { ChatReferences.remove(chat: caller.id) }
-    let permissions = caller.resolvedRole(in: project, catalog: model.roleCatalog).profile(for: project, addOns: caller.resolvedAddOns(in: project), sharedRoots: model.sharedRoots)
+    let resolvedRole = caller.resolvedRole(in: project, catalog: model.roleCatalog)
+    let permissions = resolvedRole.profile(for: project, addOns: caller.resolvedAddOns(in: project), sharedRoots: model.sharedRoots)
     model.noteChatReferences(chatID: caller.id, text: "Inspect switchboard-chat:" + other.id)
-    let initial = try #require(model.initialChatDirectoryArguments(id: caller.id, agent: connection, projectPath: root.path, permissions: permissions, script: directoryServer))
+    let initial = try #require(model.initialChatDirectoryArguments(id: caller.id, agent: connection, projectPath: root.path, permissions: permissions, roleID: resolvedRole.id, script: directoryServer))
     model.state.chats.append(caller)
     #expect(initial == model.chatDirectoryArguments(for: caller.id, script: directoryServer))
     #expect(initial.contains("--snapshot") && initial.contains("--index") && initial.contains("--root") && !initial.contains("--references"))
+    #expect(initial.contains(ChatDirectory.Flag.appState))
+
+    // Editor chat also matches initial vs first-send scope and never receives --app-state.
+    var editorChat = Chat(session: .init(connection: connection, nativeID: UUID().uuidString), projectID: project.id, title: "Editor", model: "")
+    editorChat.roleID = AgentRoleID.editor
+    editorChat.inheritsProjectAccess = false
+    let editorRole = editorChat.resolvedRole(in: project, catalog: model.roleCatalog)
+    let editorPermissions = editorRole.profile(for: project, addOns: editorChat.resolvedAddOns(in: project), sharedRoots: model.sharedRoots)
+    let initialEditor = try #require(model.initialChatDirectoryArguments(id: editorChat.id, agent: connection, projectPath: root.path, permissions: editorPermissions, roleID: editorRole.id, script: directoryServer))
+    model.state.chats.append(editorChat)
+    #expect(initialEditor == model.chatDirectoryArguments(for: editorChat.id, script: directoryServer))
+    #expect(!initialEditor.contains(ChatDirectory.Flag.appState))
 }
 
 /// A fake running app: `<project>/build/Switchboard.app` with an executable fixture.
@@ -1281,4 +1295,249 @@ private actor HandoffTestAgent: AgentIntegration {
     let searchCaps = ChatDirectory.Capabilities.from(serverArguments: searchArgs)
     #expect(searchCaps.backlogRead == false)
     #expect(searchCaps.backlogWrite == false)
+}
+
+@Test @MainActor func appStateFlagGatingAcrossRolesModesAndWorkerReplacement() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let projectDir = root.appendingPathComponent("proj")
+    try FileManager.default.createDirectory(at: projectDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("metadata.sqlite")), summaryResources: nil)
+    let customRole = AgentRole(
+        id: "custom-dev",
+        titleRU: "Свой",
+        titleEN: "Custom",
+        summaryRU: "Кастомная роль",
+        summaryEN: "Custom role",
+        profile: AgentRoleCatalog.preset(AgentRoleID.developer).profile,
+        builtin: false
+    )
+    model.state.roles = AgentRoleCatalog(custom: [customRole])
+    var project = Project(path: projectDir.path)
+    project.name = "proj"
+    model.state.projects = [project]
+
+    // 1. Direct helper allowlist: strictly Developer and Operator only.
+    #expect(ChatDirectory.appStateAllowed(roleID: AgentRoleID.developer) == true)
+    #expect(ChatDirectory.appStateAllowed(roleID: AgentRoleID.fullOperator) == true)
+    for excluded in [AgentRoleID.reader, AgentRoleID.editor, AgentRoleID.routineOperator, "custom-dev", "", nil] as [String?] {
+        #expect(ChatDirectory.appStateAllowed(roleID: excluded) == false, "Expected \(String(describing: excluded)) excluded")
+    }
+
+    // 2. Interactive chats across all roles and modes.
+    for connection in [AgentConnectionID.appClaude, .originalCodex, AgentIntegrationFactory.antigravityProfile.connection] {
+        var chat = Chat(session: .init(connection: connection, nativeID: UUID().uuidString), projectID: project.id, title: "T", model: "m")
+        chat.inheritsProjectAccess = false
+        model.state.chats = [chat]
+
+        for (roleID, expected) in [
+            (AgentRoleID.developer, true),
+            (AgentRoleID.fullOperator, true),
+            (AgentRoleID.reader, false),
+            (AgentRoleID.editor, false),
+            (AgentRoleID.routineOperator, false),
+            ("custom-dev", false),
+        ] {
+            model.state.chats[0].roleID = roleID
+            let args = try #require(model.chatDirectoryArguments(for: chat.id, script: directoryServer))
+            #expect(args.contains(ChatDirectory.Flag.appState) == expected, "\(connection) role=\(roleID)")
+            #expect(ChatDirectory.Capabilities.from(serverArguments: args).appState == expected)
+        }
+
+        // Scheduled run excludes --app-state, handoff, and backlog even for Developer/Operator, and matches initial args.
+        model.state.chats[0].roleID = AgentRoleID.developer
+        let devRole = model.state.chats[0].resolvedRole(in: project, catalog: model.roleCatalog)
+        let devPerms = devRole.profile(for: project, sharedRoots: model.sharedRoots)
+        let schedInit = try #require(model.initialChatDirectoryArguments(
+            id: chat.id, agent: connection, projectPath: projectDir.path, projectName: project.name,
+            permissions: devPerms, roleID: devRole.id, scheduled: true, script: directoryServer
+        ))
+        let schedSend = try #require(model.chatDirectoryArguments(for: chat.id, scheduled: true, script: directoryServer))
+        #expect(schedInit == schedSend)
+        #expect(!schedSend.contains(ChatDirectory.Flag.appState))
+        #expect(!schedSend.contains(ChatDirectory.Flag.handoffInbox))
+        #expect(!schedSend.contains(ChatDirectory.Flag.handoffPlans))
+        #expect(!schedSend.contains(ChatDirectory.Flag.backlogProject))
+
+        // Chat-search excludes --app-state even when Developer.
+        model.state.chats[0].chatSearch = true
+        let searchArgs = try #require(model.chatDirectoryArguments(for: chat.id, script: directoryServer))
+        #expect(!searchArgs.contains(ChatDirectory.Flag.appState))
+        model.state.chats[0].chatSearch = false
+
+        // Role switch between Editor and Developer mutates chatDirectoryArguments (triggers worker replacement, invariant 10).
+        model.state.chats[0].roleID = AgentRoleID.editor
+        let editorArgs = try #require(model.chatDirectoryArguments(for: chat.id, script: directoryServer))
+        model.state.chats[0].roleID = AgentRoleID.developer
+        let devArgs = try #require(model.chatDirectoryArguments(for: chat.id, script: directoryServer))
+        #expect(editorArgs != devArgs)
+        #expect(!editorArgs.contains(ChatDirectory.Flag.appState) && devArgs.contains(ChatDirectory.Flag.appState))
+    }
+
+    // 3. --references and diagnostics-only (root == nil) never carry --app-state.
+    let refArgs = ChatDirectory.serverArguments(script: directoryServer.path, snapshot: nil, chat: "c1", root: root.path, references: "/tmp/refs.json", appState: true)
+    #expect(!refArgs.contains(ChatDirectory.Flag.appState))
+    #expect(ChatDirectory.Capabilities.from(serverArguments: refArgs).appState == false)
+    let diagOnly = ChatDirectory.serverArguments(script: directoryServer.path, snapshot: nil, chat: "c1", diagnosticsProject: projectDir.path, appState: true)
+    #expect(!diagOnly.contains(ChatDirectory.Flag.appState))
+    #expect(ChatDirectory.Capabilities.from(serverArguments: diagOnly).appState == false)
+}
+
+@Test func swiftToPythonAppStateContractAndRoleResolutionParity() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let now = Date()
+    let customRole = AgentRole(
+        id: "custom-qa",
+        titleRU: "QA-инженер",
+        titleEN: "QA Engineer",
+        summaryRU: "Тестирование",
+        summaryEN: "Testing",
+        profile: AgentRoleCatalog.preset(AgentRoleID.developer).profile,
+        builtin: false
+    )
+    let catalog = AgentRoleCatalog(custom: [customRole])
+
+    var project = Project(path: root.appendingPathComponent("vacancy-prepare").path)
+    project.name = "vacancy-prepare"
+    project.chatRoleID = AgentRoleID.developer
+    project.jobRoleID = AgentRoleID.editor
+    project.chatRoleAddOns = [RoleAddOn.mail.rawValue]
+    project.accessPresets = ["swift"]
+    project.keychainItems = [AgentPermissionProfile.KeychainItem(service: "vacancy-api", account: "bot")]
+    project.proxyCredentials = [AgentPermissionProfile.ProxyCredential(
+        name: "corp-proxy",
+        upstream: "https://user:s3cr3tpass@proxy.example.com:8443/api",
+        keychainService: "corp-proxy-svc",
+        envVar: "HTTPS_PROXY"
+    )]
+    project.grantOrigins = [
+        "preset:swift": GrantOrigin(addedAt: now, source: "proposal", chatID: nil, reason: "Build"),
+    ]
+
+    var chat = Chat(session: .init(connection: .appClaude, nativeID: UUID().uuidString), projectID: project.id, title: "Scheduled Contract Chat", model: "claude-sonnet-4-6")
+    chat.roleID = customRole.id
+    chat.inheritsProjectAccess = false
+    chat.effort = "high"
+
+    var state = SavedState()
+    state.projects = [project]
+    state.chats = [chat]
+    state.roles = catalog
+    state.sharedRoots = [AgentPermissionProfile.Root(path: "/Users/test/shared", writable: false)]
+    state.mailAccount = MailAccountConfig(enabled: true, preset: .fastmail, email: "secret-mail@example.com")
+
+    let timing = ResponseTiming(
+        startedAt: now.addingTimeInterval(-45),
+        completedAt: now.addingTimeInterval(-5),
+        durationSeconds: 40,
+        tokens: ResponseTokens(counts: TokenCounters(input: 1200, cached: 300, output: 400), isPartial: false)
+    )
+    let usage = UsageSnapshot(last: 1600, window: 200_000, input: 1200, cached: 300, output: 400, measuredAt: now)
+
+    let encoder = JSONEncoder()
+    let appData = try encoder.encode(state)
+    let timingData = try encoder.encode(["turn-1": timing])
+    let usageData = try encoder.encode(usage)
+
+    var db: OpaquePointer?
+    #expect(sqlite3_open(root.appendingPathComponent("metadata.sqlite").path, &db) == SQLITE_OK)
+    defer { sqlite3_close(db) }
+    #expect(sqlite3_exec(db, "CREATE TABLE state (key TEXT PRIMARY KEY, value BLOB NOT NULL)", nil, nil, nil) == SQLITE_OK)
+    for (key, payload) in [
+        ("app", appData),
+        ("timing:\(chat.id)", timingData),
+        ("usage:\(chat.id)", usageData),
+    ] {
+        var stmt: OpaquePointer?
+        #expect(sqlite3_prepare_v2(db, "INSERT INTO state VALUES (?, ?)", -1, &stmt, nil) == SQLITE_OK)
+        key.withCString { _ = sqlite3_bind_text(stmt, 1, $0, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self)) }
+        _ = payload.withUnsafeBytes { buf in
+            sqlite3_bind_blob(stmt, 2, buf.baseAddress, Int32(buf.count), unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+        }
+        #expect(sqlite3_step(stmt) == SQLITE_DONE)
+        sqlite3_finalize(stmt)
+    }
+
+    var job = ManagedJob()
+    job.name = "vacancy-prepare-daily"
+    job.prompt = "Check vacancies"
+    job.engine = .claude
+    job.projectID = project.id
+    job.enabled = true
+    job.roleID = AgentRoleID.developer // exceeds project.jobRoleID (.editor) -> Swift and Python must both clamp to .editor!
+    job.browserSessionImport = try ChromeSessionImportPolicy(profile: "Default", site: "hh.ru")
+
+    let run = JobRun(
+        id: UUID(),
+        jobID: job.id,
+        engine: .claude,
+        name: job.name,
+        started: now.addingTimeInterval(-60),
+        finished: now.addingTimeInterval(-5),
+        status: .completed,
+        threadID: chat.id,
+        turnID: "turn-1",
+        output: "Done"
+    )
+    var ledger = JobLedger()
+    ledger.jobs = [job]
+    ledger.runs = [run]
+    try encoder.encode(ledger).write(to: root.appendingPathComponent("scheduled-jobs.json"))
+
+    // Verify Swift's own role resolution before comparing against Python's output.
+    let swiftChatRole = chat.resolvedRole(in: project, catalog: catalog)
+    let swiftJobRole = job.role(project: project, catalog: catalog)
+    #expect(swiftChatRole.id == customRole.id)
+    #expect(swiftJobRole.id == AgentRoleID.editor)
+
+    let replies = try serve([
+        ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "get_project_settings", "arguments": ["include_origins": true]]],
+        ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["name": "get_scheduled_job", "arguments": ["id": job.id.uuidString]]],
+        ["jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": ["name": "inspect_chat", "arguments": ["id": chat.id]]],
+        ["jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": ["name": "usage_summary", "arguments": ["chat_id": chat.id]]],
+    ], arguments: ["--root", root.path, "--chat", "own", "--app-state"])
+
+    // 1. get_project_settings decodes Swift Project/SavedState cleanly, strips proxy userinfo, excludes mailAccount.
+    let rawSettingsText = ((replies[1]?["result"] as? [String: Any])?["content"] as? [[String: Any]])?.first?["text"] as? String ?? ""
+    #expect(!rawSettingsText.contains("mailAccount") && !rawSettingsText.contains("secret-mail@example.com") && !rawSettingsText.contains("s3cr3tpass"))
+    let settings = text(replies[1])
+    let projObj = try #require((settings["projects"] as? [[String: Any]])?.first)
+    #expect(projObj["project_id"] as? String == project.id.uuidString)
+    #expect(projObj["chat_role"] as? String == AgentRoleID.developer)
+    #expect(projObj["job_role"] as? String == AgentRoleID.editor)
+    let keychainItems = try #require(projObj["keychain_items"] as? [[String: Any]])
+    #expect(keychainItems.first?["service"] as? String == "vacancy-api")
+    #expect(keychainItems.first?["account"] as? String == "bot")
+    let proxyCreds = try #require(projObj["proxy_credentials"] as? [[String: Any]])
+    #expect(proxyCreds.first?["upstream"] as? String == "https://proxy.example.com:8443/api")
+    #expect(proxyCreds.first?["env_var"] as? String == "HTTPS_PROXY")
+
+    // 2. get_scheduled_job decodes Swift JobLedger, clamps role identically to Swift, preserves browserSessionImport and threadID.
+    let jobResp = text(replies[2])
+    let jobObj = try #require(jobResp["job"] as? [String: Any])
+    #expect(jobObj["role_id"] as? String == swiftJobRole.id)
+    #expect(jobObj["role_clamped"] as? Bool == true)
+    let bsi = try #require(jobObj["browser_session_import"] as? [String: Any])
+    #expect(bsi["profile"] as? String == "Default" && bsi["site"] as? String == "hh.ru")
+    let runObj = try #require((jobResp["runs"] as? [[String: Any]])?.first)
+    #expect(runObj["chat_id"] as? String == chat.id)
+
+    // 3. inspect_chat matches Swift custom role resolution, scheduled_job link, and UsageSnapshot decoding.
+    let insp = text(replies[3])
+    #expect((insp["role"] as? [String: Any])?["id"] as? String == swiftChatRole.id)
+    #expect((insp["scheduled_job"] as? [String: Any])?["job_id"] as? String == job.id.uuidString)
+    #expect((insp["usage"] as? [String: Any])?["input"] as? Int == 1200)
+    #expect((insp["usage"] as? [String: Any])?["output"] as? Int == 400)
+
+    // 4. usage_summary decodes Swift ResponseTiming cleanly.
+    let usageResp = text(replies[4])
+    let totals = try #require(usageResp["totals"] as? [String: Any])
+    #expect(totals["turns"] as? Int == 1)
+    #expect(totals["input_tokens"] as? Int == 1200)
+    #expect(totals["cached_tokens"] as? Int == 300)
+    #expect(totals["output_tokens"] as? Int == 400)
 }

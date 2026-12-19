@@ -70,15 +70,25 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
 
 @Test func antigravityToolGuidanceMeetsLengthBudgetsAndOptionalParameterCoverage() throws {
     let requiredOptionals = [
-        "limit", "since", "until", "project", "archived", "events", "before", "message_chars",
+        "limit", "since", "until", "project", "project_id", "agent", "offset", "archived", "scheduled",
+        "events", "before", "kinds", "query", "message_chars",
         "start", "count", "max_chars", "category", "level", "minutes", "worktree", "steps_json", "reviewer", "effort",
         "source", "status", "details", "resolution",
+        "include_recent_runs", "prompt_max_chars", "include_hidden", "include_origins",
+        "group_by", "sort_by", "include_claude_subagents", "mode", "only_non_allowed", "reason",
     ]
+    var withoutAppState = ChatDirectory.Capabilities.all
+    withoutAppState.appState = false
     for lang in [AppLanguage.russian, .english] {
         #expect(AntigravityToolGuidance.antigravityChatDirectory(.init(), language: lang) == nil)
 
+        let baseChats = try #require(AntigravityToolGuidance.antigravityChatDirectory(withoutAppState, language: lang))
+        #expect(baseChats.count <= 2200, "switchboard_chats sheet without appState (\(lang)) length \(baseChats.count) > 2200")
+        #expect(!baseChats.contains("list_scheduled_jobs") && !baseChats.contains("query_capability_ledger"))
+        #expect(!baseChats.contains(#""scheduled":"#))
+
         let chats = try #require(AntigravityToolGuidance.antigravityChatDirectory(.all, language: lang))
-        #expect(chats.count <= 2200, "switchboard_chats sheet (\(lang)) length \(chats.count) > 2200")
+        #expect(chats.count <= 3200, "switchboard_chats sheet .all (\(lang)) length \(chats.count) > 3200")
         for param in requiredOptionals {
             #expect(chats.contains(param), "switchboard_chats sheet (\(lang)) missing optional param \(param)")
         }
@@ -145,13 +155,37 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
             ChatDirectory.Capabilities(backlogRead: true)
         ),
         (
+            "core-search-inspect-references-suppresses-app-state",
+            ChatDirectory.serverArguments(script: script.path, snapshot: root.appendingPathComponent("snap.json").path,
+                                          chat: "c1", index: root.appendingPathComponent("idx.sqlite").path,
+                                          root: root.path, references: root.appendingPathComponent("refs.json").path,
+                                          appState: true),
+            ChatDirectory.Capabilities(coreChats: true, search: true, inspect: true, appState: false)
+        ),
+        (
+            "all-enabled-without-app-state",
+            ChatDirectory.serverArguments(script: script.path, snapshot: root.appendingPathComponent("snap.json").path,
+                                          chat: "c1", index: root.appendingPathComponent("idx.sqlite").path,
+                                          root: root.path, diagnosticsProject: root.path, host: host,
+                                          mobileInstall: true, handoffInbox: root.appendingPathComponent("inbox").path,
+                                          handoffPlans: root.appendingPathComponent("plans").path,
+                                          backlog: .init(projectPath: root.path, projectName: "demo", allowWrites: true),
+                                          appState: false)
+                + [ChatDirectory.Flag.planReview, planReviewDir.path],
+            ChatDirectory.Capabilities(coreChats: true, search: true, inspect: true,
+                                       diagnostics: true, hostTools: true, mobileInstall: true,
+                                       handoff: true, handoffPlan: true, planReview: true,
+                                       backlogRead: true, backlogWrite: true, appState: false)
+        ),
+        (
             "all-enabled",
             ChatDirectory.serverArguments(script: script.path, snapshot: root.appendingPathComponent("snap.json").path,
                                           chat: "c1", index: root.appendingPathComponent("idx.sqlite").path,
                                           root: root.path, diagnosticsProject: root.path, host: host,
                                           mobileInstall: true, handoffInbox: root.appendingPathComponent("inbox").path,
                                           handoffPlans: root.appendingPathComponent("plans").path,
-                                          backlog: .init(projectPath: root.path, projectName: "demo", allowWrites: true))
+                                          backlog: .init(projectPath: root.path, projectName: "demo", allowWrites: true),
+                                          appState: true)
                 + [ChatDirectory.Flag.planReview, planReviewDir.path],
             .all
         ),

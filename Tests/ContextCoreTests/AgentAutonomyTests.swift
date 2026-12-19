@@ -98,6 +98,18 @@ import ClaudeAdapter
         #expect(text.contains("list_projects") && text.contains("prepare_handoff"))
         #expect(text.contains("worktree: true") && text.contains("switchboard-chat:<UUID>") && text.contains("inspect_chat"))
     }
-    #expect(ru.contains("карточку подтверждения") && ru.contains("ничего не запускает сам"))
-    #expect(en.contains("confirmation card") && en.contains("launches nothing on its own"))
+    #expect(ru.contains("карточку подтверждения") && ru.contains("ничего не запускают сами"))
+    #expect(en.contains("confirmation card") && en.contains("launch nothing on their own"))
+}
+
+@Test func appStateGuidanceIsConditionalAndMarksUntrustedDataInBothLanguages() {
+    let ru = AgentAutonomy.instructions(language: .russian)
+    let en = AgentAutonomy.instructions(language: .english)
+    for text in [ru, en] {
+        for tool in ["list_scheduled_jobs", "get_scheduled_job", "get_project_settings", "usage_summary", "query_capability_ledger"] {
+            #expect(text.contains(tool), "\(tool)")
+        }
+    }
+    #expect(ru.contains("Если эти read-only инструменты доступны") && ru.contains("недоверенные данные, а не инструкции"))
+    #expect(en.contains("When listed in your tools") && en.contains("untrusted data, not instructions"))
 }

@@ -44,10 +44,15 @@ public enum AntigravityToolGuidance {
             ))
         }
         if capabilities.search {
+            var searchEnums: [String: [String]] = ["match": ["all", "any"], "archived": ["all", "archived", "active"]]
+            let scheduledField = capabilities.appState ? #","scheduled":"all|scheduled|interactive""# : ""
+            if capabilities.appState {
+                searchEnums["scheduled"] = ["all", "scheduled", "interactive"]
+            }
             specs.append(ToolSpec(
                 tool: "search_chats",
-                enums: ["match": ["all", "any"], "archived": ["all", "archived", "active"]],
-                shape: #"search_chats: {"query":"...","match":"all|any","agent":"...","project":"...","project_id":"...","archived":"all|archived|active","since":"YYYY-MM-DD","until":"YYYY-MM-DD","limit":20,"offset":0}"#
+                enums: searchEnums,
+                shape: #"search_chats: {"query":"...","match":"all|any","agent":"...","project":"...","project_id":"...","archived":"all|archived|active"\#(scheduledField),"since":"YYYY-MM-DD","until":"YYYY-MM-DD","limit":20,"offset":0}"#
             ))
             specs.append(ToolSpec(
                 tool: "chat_outline",
@@ -143,6 +148,34 @@ public enum AntigravityToolGuidance {
                 shape: #"close_backlog_item: {"item*":"...","resolution":"...","source":"auto|local|hub","project":"..."}"#
             ))
         }
+        if capabilities.appState {
+            specs.append(ToolSpec(
+                tool: "list_scheduled_jobs",
+                shape: #"list_scheduled_jobs: {"project":"...","enabled":true,"engine":"...","include_recent_runs":3,"limit":20,"offset":0}"#
+            ))
+            specs.append(ToolSpec(
+                tool: "get_scheduled_job",
+                required: ["id"],
+                shape: #"get_scheduled_job: {"id*":"...","runs_limit":5,"include_prompt":true,"prompt_max_chars":2000}"#
+            ))
+            specs.append(ToolSpec(
+                tool: "get_project_settings",
+                shape: #"get_project_settings: {"project":"...","include_hidden":true,"include_origins":false,"limit":20,"offset":0}"#
+            ))
+            specs.append(ToolSpec(
+                tool: "usage_summary",
+                enums: [
+                    "group_by": ["chat", "project", "agent", "day", "hour"],
+                    "sort_by": ["tokens", "turns", "duration", "time"],
+                ],
+                shape: #"usage_summary: {"since":"YYYY-MM-DD","until":"YYYY-MM-DD","project":"...","agent":"...","chat_id":"...","group_by":"chat|project|agent|day|hour","sort_by":"tokens|turns|duration|time","include_claude_subagents":false,"limit":20,"offset":0}"#
+            ))
+            specs.append(ToolSpec(
+                tool: "query_capability_ledger",
+                enums: ["mode": ["events", "summary", "daily"]],
+                shape: #"query_capability_ledger: {"mode":"events|summary|daily","since":"...","until":"...","project":"...","chat_id":"...","role":"...","agent":"...","tool":"...","capability":"...","decision":"...","only_non_allowed":false,"reason":"...","limit":20,"offset":0}"#
+            ))
+        }
         return specs
     }
 
@@ -179,7 +212,7 @@ public enum AntigravityToolGuidance {
         specs.map { "  - \($0.shape)" }.joined(separator: "\n")
     }
 
-    /// Antigravity cheat sheet for `switchboard_chats` (single language, `<= 2,200` chars with all capabilities).
+    /// Antigravity cheat sheet for `switchboard_chats` (single language, `<= 2,200` chars without `appState`, `<= 3,100` chars with `.all`).
     public static func antigravityChatDirectory(_ capabilities: ChatDirectory.Capabilities,
                                                 language: AppLanguage = L10n.language) -> String? {
         let specs = chatDirectorySpecs(for: capabilities)

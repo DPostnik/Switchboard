@@ -10,7 +10,9 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -484,6 +486,755 @@ class Phase2ChatUpgradesTests(unittest.TestCase):
         r6 = json.loads(replies[6]["result"]["content"][0]["text"])
         self.assertEqual(len(r6["messages"]), 1)
         self.assertNotIn("truncated", r6["messages"][0])
+
+
+def create_ledger_db(path: Path, decisions=None, daily=None, include_reason=True):
+    conn = sqlite3.connect(str(path))
+    if include_reason:
+        conn.execute(
+            """CREATE TABLE decisions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                date REAL NOT NULL,
+                chat TEXT NOT NULL,
+                run TEXT,
+                project TEXT,
+                role TEXT NOT NULL,
+                agent TEXT NOT NULL,
+                tool TEXT NOT NULL,
+                capability TEXT NOT NULL,
+                target TEXT NOT NULL,
+                decision TEXT NOT NULL,
+                turn TEXT,
+                audit INTEGER NOT NULL,
+                request_id TEXT,
+                source TEXT,
+                stage TEXT,
+                outcome TEXT,
+                rule_id TEXT,
+                reason TEXT
+            )"""
+        )
+    else:
+        conn.execute(
+            """CREATE TABLE decisions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                date REAL NOT NULL,
+                chat TEXT NOT NULL,
+                run TEXT,
+                project TEXT,
+                role TEXT NOT NULL,
+                agent TEXT NOT NULL,
+                tool TEXT NOT NULL,
+                capability TEXT NOT NULL,
+                target TEXT NOT NULL,
+                decision TEXT NOT NULL,
+                turn TEXT,
+                audit INTEGER NOT NULL
+            )"""
+        )
+    conn.execute(
+        """CREATE TABLE daily (
+            day TEXT NOT NULL,
+            project TEXT,
+            role TEXT NOT NULL,
+            agent TEXT NOT NULL,
+            capability TEXT NOT NULL,
+            decision TEXT NOT NULL,
+            count INTEGER NOT NULL
+        )"""
+    )
+    for row in (decisions or []):
+        if include_reason:
+            conn.execute(
+                """INSERT INTO decisions (
+                    date, chat, run, project, role, agent, tool, capability, target,
+                    decision, turn, audit, request_id, source, stage, outcome, rule_id, reason
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                row,
+            )
+        else:
+            conn.execute(
+                """INSERT INTO decisions (
+                    date, chat, run, project, role, agent, tool, capability, target,
+                    decision, turn, audit
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                row[:12],
+            )
+    for row in (daily or []):
+        conn.execute(
+            "INSERT INTO daily (day, project, role, agent, capability, decision, count) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            row,
+        )
+    conn.commit()
+    conn.close()
+
+
+class Phase3AppStateToolsTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.proj_a = "11111111-1111-4111-8111-111111111111"
+        self.proj_b = "22222222-2222-4222-8222-222222222222"
+        self.chat_int = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        self.chat_sched = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        self.chat_web = "web:cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+        self.chat_mob = "mobile:dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+        self.job_id = "d5c13f9c-1234-4567-89ab-cdef01234567"
+        self.run_id = "99999999-9999-4999-8999-999999999999"
+        self.sess_int = "55555555-5555-4555-8555-555555555555"
+        self.sess_sched = "66666666-6666-4666-8666-666666666666"
+
+        self.now_ts = time.time()
+        self.apple_now = self.now_ts - 978307200.0
+        self.app_state = {
+            "projects": [
+                {
+                    "id": self.proj_a,
+                    "name": "vacancy-prepare",
+                    "path": "/Users/test/vacancy-prepare",
+                    "chatRoleID": "developer",
+                    "jobRoleID": "developer",
+                    "chatRoleAddOns": ["mail", "userChrome"],
+                    "extraRoots": [{"path": "/Users/test/shared?token=sk-ant-api03-123456789012345678901234", "writable": False}],
+                    "accessPresets": ["swift", "github"],
+                    "commandSandbox": True,
+                    "sandboxCommands": ["git status"],
+                    "developmentEnvFiles": True,
+                    "allowedDomains": ["api.example.com"],
+                    "cookieSites": ["hh.ru"],
+                    "mcpServers": {"github": {"approved": True}, "linear": {"approved": True}},
+                    "chatModels": {"claude": {"model": "claude-sonnet-4-6", "effort": "high"}},
+                    "keychainItems": [{"service": "vacancy-api", "account": "me"}],
+                    "proxyCredentials": [{
+                        "name": "corp-proxy",
+                        "upstream": "https://alice:supersecretpassword@proxy.example.com:8443/v1",
+                        "envVar": "HTTPS_PROXY",
+                    }],
+                    "grantOrigins": {
+                        "preset:swift": {"addedAt": self.apple_now, "source": "proposal", "chatID": self.chat_int, "reason": "Build with sk-ant-api03-abcdef1234567890abcdef1234"},
+                    },
+                    "unknownSecretField": "MUST_NEVER_BE_RETURNED",
+                },
+                {
+                    "id": self.proj_b,
+                    "name": "hidden-proj",
+                    "path": "/Users/test/hidden",
+                    "hidden": True,
+                    "chatRoleID": "editor",
+                    "jobRoleID": "reader",
+                },
+                {
+                    "id": "33333333-3333-4333-8333-333333333333",
+                    "name": "deleted-proj",
+                    "path": "/Users/test/deleted",
+                    "removed": True,
+                },
+            ],
+            "chats": [
+                {
+                    "id": self.chat_int,
+                    "projectID": self.proj_a,
+                    "title": "Interactive Dev Chat",
+                    "inheritsProjectAccess": True,
+                    "model": "claude-sonnet-4-6",
+                    "effort": "high",
+                    "nativeSession": {"connection": {"agent": "claude-code", "profile": "app"}, "nativeID": self.sess_int},
+                },
+                {
+                    "id": self.chat_sched,
+                    "projectID": self.proj_a,
+                    "title": "Scheduled Run Chat",
+                    "roleID": "routine-operator",
+                    "inheritsProjectAccess": False,
+                    "model": "claude-sonnet-4-6",
+                    "nativeSession": {"connection": {"agent": "claude-code", "profile": "app"}, "nativeID": self.sess_sched},
+                },
+                {
+                    "id": self.chat_web,
+                    "projectID": self.proj_b,
+                    "title": "Web Chat",
+                    "inheritsProjectAccess": True,
+                    "nativeSession": {"connection": {"agent": "codex", "profile": "original"}, "nativeID": "sess-web-1"},
+                },
+                {
+                    "id": self.chat_mob,
+                    "projectID": self.proj_a,
+                    "title": "Mobile Chat",
+                    "inheritsProjectAccess": True,
+                    "nativeSession": {"connection": {"agent": "antigravity", "profile": "app"}, "nativeID": "sess-mob-1"},
+                },
+            ],
+            "sharedRoots": [{"path": "/Users/test/common-root", "writable": False}],
+            "roles": {"custom": [{"id": "custom-qa", "titleRU": "QA", "titleEN": "QA", "builtin": False}]},
+            "mailAccount": {
+                "email": "private@example.com",
+                "imapHost": "imap.secret.internal",
+                "password": "NEVER_EXPOSE_MAIL_SECRET",
+            },
+        }
+
+        self.meta_db = self.root / "metadata.sqlite"
+        create_metadata_db(self.meta_db, self.app_state, extra_rows={
+            f"timing:{self.chat_int}": {
+                "turn-int-1": {
+                    "startedAt": self.apple_now - 120,
+                    "completedAt": self.apple_now - 60,
+                    "durationSeconds": 60,
+                    "tokens": {"counts": {"input": 1000, "cached": 200, "output": 500}, "partial": False},
+                },
+            },
+            f"usage:{self.chat_int}": {
+                "last": 1500,
+                "window": 200000,
+                "input": 1000,
+                "cached": 200,
+                "output": 500,
+                "measuredAt": self.apple_now - 60,
+            },
+            f"timing:{self.chat_sched}": {
+                "turn-sched-1": {
+                    "startedAt": self.apple_now - 90,
+                    "completedAt": self.apple_now - 30,
+                    "durationSeconds": 60,
+                    "tokens": {"counts": {"input": 600, "cached": 100, "output": 300}, "partial": False},
+                },
+            },
+            f"usage:{self.chat_sched}": {
+                "last": 900,
+                "window": 200000,
+                "input": 600,
+                "cached": 100,
+                "output": 300,
+                "measuredAt": self.apple_now - 30,
+            },
+        })
+
+        self.jobs_file = self.root / "scheduled-jobs.json"
+        self.jobs_file.write_text(json.dumps({
+            "version": 1,
+            "jobs": [
+                {
+                    "id": self.job_id,
+                    "name": "vacancy-prepare Bearer secret_job_token_1234567890",
+                    "projectID": self.proj_a,
+                    "enabled": True,
+                    "engine": "claude",
+                    "model": "claude-sonnet-4-6",
+                    "effort": "medium",
+                    "roleID": "operator",  # exceeds project jobRoleID=developer -> must clamp to developer!
+                    "schedule": {"rule": "0 9 * * *", "timeZone": "Europe/Warsaw"},
+                    "nextRun": self.apple_now + 3600,
+                    "browserSessionImport": {"profile": "Default", "site": "hh.ru"},
+                    "precondition": {"command": "curl -H 'Authorization: Bearer topsecret1234567890' https://example.com"},
+                    "routine": {"kind": "daily"},
+                    "prompt": "Check vacancies with sk-ant-api03-123456789012345678901234 and ghp_123456789012345678901234567890123456",
+                },
+                {
+                    "id": "e6d24f0a-1234-4567-89ab-cdef01234567",
+                    "name": "nightly-codex-check",
+                    "projectID": self.proj_b,
+                    "enabled": False,
+                    "engine": "codex",
+                    "roleID": "developer",  # exceeds project B jobRoleID=reader -> clamps to reader!
+                    "schedule": {"rule": "0 3 * * *", "timeZone": "UTC"},
+                    "prompt": "Nightly codex summary",
+                },
+            ],
+            "runs": [
+                {
+                    "id": self.run_id,
+                    "jobID": self.job_id,
+                    "name": "vacancy-prepare",
+                    "projectID": self.proj_a,
+                    "threadID": self.chat_sched,
+                    "status": "completed",
+                    "started": self.apple_now - 90,
+                    "finished": self.apple_now - 30,
+                    "output": "Fetched jobs; leaked token Bearer abcdef1234567890abcdef1234 should be redacted",
+                },
+            ],
+        }, ensure_ascii=False), encoding="utf-8")
+
+        self.index_db = self.root / "chat-index.sqlite"
+        create_chat_index_db(
+            self.index_db,
+            chats=[
+                (self.chat_int, self.proj_a, "vacancy-prepare", "/Users/test/vacancy-prepare", "Interactive Dev Chat", "Claude", 0, self.now_ts - 60, "Interactive summary", self.now_ts - 120, self.now_ts - 60, 2, "Check vacancies"),
+                (self.chat_sched, self.proj_a, "vacancy-prepare", "/Users/test/vacancy-prepare", "Scheduled Run Chat", "Claude", 0, self.now_ts - 30, "Scheduled summary", self.now_ts - 90, self.now_ts - 30, 2, "Check vacancies"),
+                (self.chat_web, self.proj_b, "hidden-proj", "/Users/test/hidden", "Web Chat", "Codex", 0, self.now_ts - 10, "Web summary", self.now_ts - 20, self.now_ts - 10, 2, "Check vacancies"),
+            ],
+            messages=[
+                (self.chat_int, 0, "user", self.now_ts - 120, "Check vacancies please"),
+                (self.chat_sched, 0, "user", self.now_ts - 90, "Check vacancies scheduled"),
+                (self.chat_web, 0, "user", self.now_ts - 20, "Check vacancies web"),
+            ],
+        )
+
+        self.ledger_db = self.root / "capability-ledger.sqlite"
+        day_str = datetime.fromtimestamp(self.now_ts, timezone.utc).astimezone().strftime("%Y-%m-%d")
+        create_ledger_db(
+            self.ledger_db,
+            decisions=[
+                (self.now_ts - 50, self.chat_int, None, self.proj_a, "developer", "claude-code", "Bash", "shell", "curl -H 'Authorization: Bearer secret_cmd_1234567890'", "denied", "turn-int-1", 0, "req-1", "hook?token=ghp_123456789012345678901234567890123456", "pre", "blocked", "rule-Bearer secret_rule_12345678", "denyList Bearer secret_reason_12345678"),
+                (self.now_ts - 40, self.chat_int, None, self.proj_a, "developer", "claude-code", "Read", "fileRead", "/Users/test/vacancy-prepare/README.md", "allowed", "turn-int-1", 0, "req-2", "boundary", "pre", "ok", None, "insideProject"),
+                (self.now_ts - 30, self.chat_sched, self.run_id, self.proj_a, "routine-operator", "claude-code", "Bash", "shell", "ls ~/Documents", "denied", "turn-sched-1", 0, "req-3", "boundary", "pre", "blocked", None, "outsideBoundary"),
+            ],
+            daily=[
+                (day_str, self.proj_a, "developer", "claude-code", "shell", "denied", 1),
+                (day_str, self.proj_a, "developer", "claude-code", "fileRead", "allowed", 1),
+            ],
+        )
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_app_state_gating_references_and_tools_list_ceiling(self):
+        refs = self.root / "refs.json"
+        refs.write_text(json.dumps({"chats": [self.chat_int]}), encoding="utf-8")
+        base_args = ["--root", str(self.root), "--index", str(self.index_db), "--chat", "own"]
+
+        # 1) Without --app-state: state tools & search_chats.scheduled hidden and rejected; inspect_chat not enriched.
+        reqs = [
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "list_scheduled_jobs", "arguments": {}}},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "search_chats", "arguments": {"scheduled": "scheduled"}}},
+            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "inspect_chat", "arguments": {"id": self.chat_int}}},
+        ]
+        r_off, _ = run_mcp(RUNTIME_DIR / "server.py", base_args, reqs)
+        tools_off = r_off[1]["result"]["tools"]
+        names_off = [t["name"] for t in tools_off]
+        for state_tool in ("list_scheduled_jobs", "get_scheduled_job", "get_project_settings", "usage_summary", "query_capability_ledger"):
+            self.assertNotIn(state_tool, names_off)
+        search_off = next(t for t in tools_off if t["name"] == "search_chats")
+        self.assertNotIn("scheduled", search_off["inputSchema"]["properties"])
+        self.assertTrue(r_off[2]["result"]["isError"])
+        self.assertTrue(r_off[3]["result"]["isError"])
+        insp_off = json.loads(r_off[4]["result"]["content"][0]["text"])
+        for enriched_key in ("role", "add_ons", "model", "effort", "scheduled_job", "usage"):
+            self.assertNotIn(enriched_key, insp_off)
+        self.assertLessEqual(len(json.dumps(r_off[1]["result"], ensure_ascii=False).encode("utf-8")), 20000)
+
+        # 2) With --app-state AND --references: STILL hidden and rejected!
+        r_ref, _ = run_mcp(RUNTIME_DIR / "server.py", base_args + ["--app-state", "--references", str(refs)], reqs)
+        names_ref = [t["name"] for t in r_ref[1]["result"]["tools"]]
+        self.assertNotIn("list_scheduled_jobs", names_ref)
+        self.assertTrue(r_ref[2]["result"]["isError"])
+        self.assertTrue(r_ref[3]["result"]["isError"])
+        insp_ref = json.loads(r_ref[4]["result"]["content"][0]["text"])
+        self.assertNotIn("role", insp_ref)
+
+        # 3) With --app-state (and no --references): all 5 tools + scheduled enum exposed, tools/list under ceiling.
+        r_on, _ = run_mcp(RUNTIME_DIR / "server.py", base_args + ["--app-state"], [reqs[0], reqs[3]])
+        tools_on = r_on[1]["result"]["tools"]
+        names_on = [t["name"] for t in tools_on]
+        for state_tool in ("list_scheduled_jobs", "get_scheduled_job", "get_project_settings", "usage_summary", "query_capability_ledger"):
+            self.assertIn(state_tool, names_on)
+        search_on = next(t for t in tools_on if t["name"] == "search_chats")
+        self.assertEqual(search_on["inputSchema"]["properties"]["scheduled"]["enum"], ["all", "scheduled", "interactive"])
+        self.assertLessEqual(len(json.dumps(r_on[1]["result"], ensure_ascii=False).encode("utf-8")), 30000)
+        insp_on = json.loads(r_on[4]["result"]["content"][0]["text"])
+        self.assertEqual(insp_on["role"]["id"], "developer")
+        self.assertEqual(insp_on["add_ons"], ["mail", "userChrome"])
+        self.assertEqual(insp_on["model"], "claude-sonnet-4-6")
+        self.assertEqual(insp_on["effort"], "high")
+        self.assertEqual(insp_on["usage"]["input"], 1000)
+        self.assertEqual(insp_on["usage"]["output"], 500)
+        self.assertEqual(insp_on["usage"]["uncached"], 800)
+
+    def test_scheduled_jobs_redaction_role_clamp_and_prompt_override(self):
+        args = ["--root", str(self.root), "--chat", "own", "--app-state", "--max-observation-bytes", "9000"]
+        reqs = [
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "list_scheduled_jobs", "arguments": {"project": "vacancy-prepare", "enabled": True, "engine": "claude-code"}}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "get_scheduled_job", "arguments": {"id": self.job_id, "runs_limit": 5}}},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "list_scheduled_jobs", "arguments": {"limit": 1, "offset": 0}}},
+            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "list_scheduled_jobs", "arguments": {"limit": 1, "offset": 1}}},
+        ]
+        replies, _ = run_mcp(RUNTIME_DIR / "server.py", args, reqs)
+        listed = json.loads(replies[1]["result"]["content"][0]["text"])
+        self.assertEqual(listed["status"], "ok")
+        self.assertEqual(len(listed["jobs"]), 1)
+        job_row = listed["jobs"][0]
+        # Job requested operator but project jobRoleID=developer -> clamped to developer.
+        self.assertEqual(job_row["role_id"], "developer")
+        self.assertTrue(job_row["role_clamped"])
+        self.assertEqual(job_row["browser_session_import"], {"profile": "Default", "site": "hh.ru"})
+        self.assertEqual(job_row["job_id"], self.job_id)
+
+        detail_raw = replies[2]["result"]["content"][0]["text"]
+        self.assertLessEqual(len(detail_raw.encode("utf-8")), 9000)
+        for leaked in ("secret_job_token_1234567890", "topsecret1234567890", "sk-ant-api03-", "ghp_1234567890", "abcdef1234567890abcdef1234"):
+            self.assertNotIn(leaked, detail_raw)
+        detail = json.loads(detail_raw)
+        self.assertTrue(detail["untrusted_data"])
+        self.assertEqual(detail["job"]["job_id"], self.job_id)
+        self.assertEqual(detail["job"]["project_id"], self.proj_a)
+        self.assertEqual(detail["runs"][0]["run_id"], self.run_id)
+        self.assertEqual(detail["runs"][0]["chat_id"], self.chat_sched)
+        # Pagination covers both jobs without gaps or duplicates.
+        p0 = json.loads(replies[3]["result"]["content"][0]["text"])
+        p1 = json.loads(replies[4]["result"]["content"][0]["text"])
+        self.assertEqual(p0["next_offset"], 1)
+        self.assertIsNone(p1["next_offset"])
+        self.assertEqual(len({p0["jobs"][0]["job_id"], p1["jobs"][0]["job_id"]}), 2)
+
+        # Explicit prompt_max_chars lifts the 9000 B observation ceiling.
+        big_jobs = json.loads(self.jobs_file.read_text(encoding="utf-8"))
+        big_jobs["jobs"][0]["prompt"] = "Промпт " * 1500  # ~10500 chars > 9000 UTF-8 bytes
+        self.jobs_file.write_text(json.dumps(big_jobs, ensure_ascii=False), encoding="utf-8")
+        r_big, _ = run_mcp(RUNTIME_DIR / "server.py", args, [
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "get_scheduled_job", "arguments": {"id": self.job_id, "prompt_max_chars": 8000}}},
+        ])
+        d_big = json.loads(r_big[1]["result"]["content"][0]["text"])
+        self.assertGreater(len(d_big["job"]["prompt"]), 7000)
+
+    def test_project_settings_allowlist_redaction_and_mail_exclusion(self):
+        args = ["--root", str(self.root), "--chat", "own", "--app-state"]
+        reqs = [
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "get_project_settings", "arguments": {"include_origins": True}}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "get_project_settings", "arguments": {"include_hidden": False}}},
+        ]
+        replies, _ = run_mcp(RUNTIME_DIR / "server.py", args, reqs)
+        raw = replies[1]["result"]["content"][0]["text"]
+        for forbidden in ("mailAccount", "NEVER_EXPOSE_MAIL_SECRET", "imap.secret.internal", "MUST_NEVER_BE_RETURNED", "unknownSecretField", "supersecretpassword", "sk-ant-api03-"):
+            self.assertNotIn(forbidden, raw)
+        data = json.loads(raw)
+        self.assertEqual(data["status"], "ok")
+        self.assertEqual(len(data["projects"]), 2)  # removed project excluded
+        self.assertEqual(data["shared_roots"], [{"path": "/Users/test/common-root", "writable": False}])
+        proj_a = next(p for p in data["projects"] if p["project_id"] == self.proj_a)
+        self.assertEqual(proj_a["keychain_items"], [{"service": "vacancy-api", "account": "me"}])
+        self.assertEqual(proj_a["proxy_credentials"], [{
+            "name": "corp-proxy",
+            "upstream": "https://proxy.example.com:8443/v1",
+            "env_var": "HTTPS_PROXY",
+        }])
+        self.assertEqual(proj_a["approved_mcp_servers"], ["github", "linear"])
+        self.assertIn("preset:swift", proj_a["grant_origins"])
+        self.assertEqual(proj_a["grant_origins"]["preset:swift"]["chat_id"], self.chat_int)
+
+        # include_hidden=False drops hidden-proj.
+        data_vis = json.loads(replies[2]["result"]["content"][0]["text"])
+        self.assertEqual([p["name"] for p in data_vis["projects"]], ["vacancy-prepare"])
+
+    def test_usage_summary_metadata_and_claude_subagents_dedup_and_symlink_safety(self):
+        # Create Claude subagent transcripts (nested + legacy + main + symlink escape).
+        slug_dir = self.root / "claude" / "projects" / "slug-vac"
+        sub_dir = slug_dir / self.sess_int / "subagents"
+        sub_dir.mkdir(parents=True)
+        iso_now = datetime.fromtimestamp(self.now_ts - 30, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        # Main session file MUST be ignored (otherwise double-counted!).
+        (slug_dir / f"{self.sess_int}.jsonl").write_text(json.dumps({
+            "type": "assistant", "timestamp": iso_now, "sessionId": self.sess_int, "requestId": "main-req",
+            "message": {"id": "main-msg", "model": "claude-sonnet-4-6", "usage": {"input_tokens": 99999, "output_tokens": 99999}},
+        }) + "\n", encoding="utf-8")
+        # Nested subagent file with duplicated streamed (message.id, requestId) and omitted isSidechain (#35800).
+        (sub_dir / "agent-sub1.jsonl").write_text("\n".join([
+            json.dumps({
+                "type": "assistant", "timestamp": iso_now, "sessionId": self.sess_int, "agentId": "sub1", "requestId": "r1",
+                "message": {"id": "m1", "model": "claude-haiku-4-5", "usage": {"input_tokens": 100, "cache_creation_input_tokens": 50, "cache_read_input_tokens": 200, "output_tokens": 40}},
+            }),
+            json.dumps({
+                "type": "assistant", "timestamp": iso_now, "sessionId": self.sess_int, "agentId": "sub1", "requestId": "r1",
+                "message": {"id": "m1", "model": "claude-haiku-4-5", "usage": {"input_tokens": 100, "cache_creation_input_tokens": 50, "cache_read_input_tokens": 200, "output_tokens": 120}},
+            }),
+        ]) + "\n", encoding="utf-8")
+        # Legacy flat subagent file.
+        (slug_dir / "agent-legacy1.jsonl").write_text(json.dumps({
+            "type": "assistant", "timestamp": iso_now, "sessionId": self.sess_int, "agentId": "legacy1", "requestId": "r2",
+            "message": {"id": "m2", "model": "claude-haiku-4-5", "usage": {"input_tokens": 300, "output_tokens": 50}},
+        }) + "\n", encoding="utf-8")
+        # Symlink escaping outside claude/projects/ MUST be skipped!
+        outside = self.root / "outside-secret.jsonl"
+        outside.write_text(json.dumps({
+            "type": "assistant", "timestamp": iso_now, "sessionId": self.sess_int, "agentId": "evil", "requestId": "r3",
+            "message": {"id": "m3", "model": "claude-haiku-4-5", "usage": {"input_tokens": 777777, "output_tokens": 1}},
+        }) + "\n", encoding="utf-8")
+        os.symlink(str(outside), str(sub_dir / "agent-evil.jsonl"))
+
+        today = datetime.fromtimestamp(self.now_ts, timezone.utc).astimezone().strftime("%Y-%m-%d")
+        args = ["--root", str(self.root), "--chat", "own", "--app-state"]
+        reqs = [
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "usage_summary", "arguments": {"since": today, "until": today, "group_by": "chat", "include_claude_subagents": True}}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "usage_summary", "arguments": {"since": "2026-01-01", "until": "2026-01-20", "include_claude_subagents": True}}},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "usage_summary", "arguments": {"since": today, "until": today, "group_by": "project"}}},
+        ]
+        replies, _ = run_mcp(RUNTIME_DIR / "server.py", args, reqs)
+        u = json.loads(replies[1]["result"]["content"][0]["text"])
+        self.assertEqual(u["status"], "ok")
+        sub = u["claude_subagents"]
+        self.assertTrue(sub["included"])
+        self.assertEqual(sub["files_scanned"], 2)  # sub1 + legacy1; main & evil symlink excluded
+        self.assertEqual(sub["calls"], 2)          # deduplicated (m1, r1) + (m2, r2)
+        # sub1: input=100+50+200=350, output=120 (max of 40 and 120); legacy1: input=300, output=50 -> total=820
+        self.assertEqual(sub["output_tokens"], 170)
+        self.assertEqual(sub["total_tokens"], 820)
+        # Window > 7 days without chat_id rejected.
+        self.assertTrue(replies[2]["result"]["isError"])
+        # group_by=project works cleanly.
+        u_proj = json.loads(replies[3]["result"]["content"][0]["text"])
+        self.assertEqual(u_proj["groups"][0]["project"], "vacancy-prepare")
+        self.assertEqual(u_proj["totals"]["turns"], 2)
+
+    def test_capability_ledger_modes_redaction_and_older_schema(self):
+        args = ["--root", str(self.root), "--chat", "own", "--app-state"]
+        reqs = [
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "query_capability_ledger", "arguments": {"mode": "events", "only_non_allowed": True}}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "query_capability_ledger", "arguments": {"mode": "summary", "only_non_allowed": True}}},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "query_capability_ledger", "arguments": {"mode": "daily", "only_non_allowed": True}}},
+            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "query_capability_ledger", "arguments": {"mode": "daily", "reason": "denyList"}}},
+        ]
+        replies, _ = run_mcp(RUNTIME_DIR / "server.py", args, reqs)
+        ev_raw = replies[1]["result"]["content"][0]["text"]
+        for secret in ("secret_cmd_1234567890", "ghp_1234567890", "secret_rule_12345678", "secret_reason_12345678"):
+            self.assertNotIn(secret, ev_raw)
+        ev = json.loads(ev_raw)
+        self.assertEqual(ev["total_events"], 2)
+        self.assertTrue(all(e["decision"] != "allowed" for e in ev["events"]))
+        self.assertEqual(ev["events"][0]["chat_id"], self.chat_sched)
+        self.assertEqual(ev["events"][1]["chat_id"], self.chat_int)
+
+        summ_raw = replies[2]["result"]["content"][0]["text"]
+        self.assertNotIn("secret_cmd_1234567890", summ_raw)
+        summ = json.loads(summ_raw)
+        self.assertEqual(summ["total_decisions"], 2)
+
+        daily = json.loads(replies[3]["result"]["content"][0]["text"])
+        self.assertEqual(daily["total_rows"], 1)
+        self.assertEqual(daily["rows"][0]["decision"], "denied")
+
+        # daily rejects reason/chat_id/tool.
+        self.assertTrue(replies[4]["result"]["isError"])
+
+        # Older ledger schema without 'reason' column: filtering by reason -> unsupported_schema_column; without reason -> ok!
+        old_root = self.root / "old-ledger-root"
+        old_root.mkdir()
+        create_ledger_db(
+            old_root / "capability-ledger.sqlite",
+            decisions=[(self.now_ts - 10, self.chat_int, None, self.proj_a, "developer", "claude-code", "Bash", "shell", "echo ok", "denied", "t1", 0)],
+            include_reason=False,
+        )
+        r_old, _ = run_mcp(RUNTIME_DIR / "server.py", ["--root", str(old_root), "--chat", "own", "--app-state"], [
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "query_capability_ledger", "arguments": {"mode": "events", "reason": "denyList"}}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "query_capability_ledger", "arguments": {"mode": "events"}}},
+        ])
+        self.assertTrue(r_old[1]["result"]["isError"])
+        self.assertIn("unsupported_schema_column", r_old[1]["result"]["content"][0]["text"])
+        self.assertFalse(r_old[2]["result"].get("isError", False))
+
+    def test_search_chats_scheduled_sql_filter_and_protected_ids(self):
+        args = ["--root", str(self.root), "--index", str(self.index_db), "--chat", "own", "--app-state"]
+        reqs = [
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "search_chats", "arguments": {"query": "vacancies", "scheduled": "scheduled", "limit": 1}}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "search_chats", "arguments": {"query": "vacancies", "scheduled": "interactive", "limit": 1, "offset": 0}}},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "search_chats", "arguments": {"query": "vacancies", "scheduled": "interactive", "limit": 1, "offset": 1}}},
+            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "inspect_chat", "arguments": {"id": self.chat_sched}}},
+            {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "inspect_chat", "arguments": {"id": self.chat_web}}},
+            {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "inspect_chat", "arguments": {"id": f"switchboard-chat:{self.chat_mob}"}}},
+        ]
+        replies, _ = run_mcp(RUNTIME_DIR / "server.py", args, reqs)
+        s_sched = json.loads(replies[1]["result"]["content"][0]["text"])
+        self.assertEqual(s_sched["matched_chats"], 1)
+        self.assertEqual([c["chat_id"] for c in s_sched["chats"]], [self.chat_sched])
+        self.assertIn("classification_note", s_sched)
+
+        s_int_0 = json.loads(replies[2]["result"]["content"][0]["text"])
+        s_int_1 = json.loads(replies[3]["result"]["content"][0]["text"])
+        self.assertEqual(s_int_0["matched_chats"], 2)
+        self.assertEqual(s_int_0["next_offset"], 1)
+        self.assertIsNone(s_int_1["next_offset"])
+        self.assertEqual({s_int_0["chats"][0]["chat_id"], s_int_1["chats"][0]["chat_id"]}, {self.chat_int, self.chat_web})
+
+        insp_sched = json.loads(replies[4]["result"]["content"][0]["text"])
+        self.assertEqual(insp_sched["scheduled_job"]["job_id"], self.job_id)
+        self.assertEqual(insp_sched["scheduled_job"]["run_id"], self.run_id)
+        self.assertEqual(insp_sched["role"]["id"], "routine-operator")
+        # Protected ID chains (web:, mobile:, switchboard-chat:) remain intact.
+        insp_web = json.loads(replies[5]["result"]["content"][0]["text"])
+        self.assertEqual(insp_web["chat_id"], self.chat_web)
+        insp_mob = json.loads(replies[6]["result"]["content"][0]["text"])
+        self.assertEqual(insp_mob["chat_id"], self.chat_mob)
+
+    def test_store_error_classification_and_missing_vs_errors(self):
+        # 1) Missing scheduled-jobs.json and capability-ledger.sqlite -> valid status="missing" (not error).
+        empty_root = self.root / "empty-root"
+        empty_root.mkdir()
+        r_miss, _ = run_mcp(RUNTIME_DIR / "server.py", ["--root", str(empty_root), "--chat", "own", "--app-state"], [
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "list_scheduled_jobs", "arguments": {}}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "query_capability_ledger", "arguments": {"mode": "events"}}},
+        ])
+        self.assertFalse(r_miss[1]["result"].get("isError", False))
+        self.assertEqual(json.loads(r_miss[1]["result"]["content"][0]["text"])["status"], "missing")
+        self.assertFalse(r_miss[2]["result"].get("isError", False))
+        self.assertEqual(json.loads(r_miss[2]["result"]["content"][0]["text"])["status"], "missing")
+
+        # 2) unsupported_version on scheduled-jobs.json.
+        ver_root = self.root / "ver-root"
+        ver_root.mkdir()
+        (ver_root / "scheduled-jobs.json").write_text(json.dumps({"version": 99, "jobs": [], "runs": []}), encoding="utf-8")
+        r_ver, _ = run_mcp(RUNTIME_DIR / "server.py", ["--root", str(ver_root), "--chat", "own", "--app-state"], [
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "list_scheduled_jobs", "arguments": {}}},
+        ])
+        self.assertTrue(r_ver[1]["result"]["isError"])
+        self.assertIn("unsupported_version", r_ver[1]["result"]["content"][0]["text"])
+
+        # 3) corrupt JSON and corrupt sqlite.
+        corrupt_root = self.root / "corrupt-root"
+        corrupt_root.mkdir()
+        (corrupt_root / "scheduled-jobs.json").write_text("{not json", encoding="utf-8")
+        (corrupt_root / "capability-ledger.sqlite").write_bytes(b"not a sqlite file at all")
+        r_cor, _ = run_mcp(RUNTIME_DIR / "server.py", ["--root", str(corrupt_root), "--chat", "own", "--app-state"], [
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "list_scheduled_jobs", "arguments": {}}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "query_capability_ledger", "arguments": {"mode": "events"}}},
+        ])
+        self.assertIn("corrupt", r_cor[1]["result"]["content"][0]["text"])
+        self.assertIn("corrupt", r_cor[2]["result"]["content"][0]["text"])
+
+        # 4) permission_denied on scheduled-jobs.json (skip if running as root).
+        if os.geteuid() != 0:
+            perm_root = self.root / "perm-root"
+            perm_root.mkdir()
+            pfile = perm_root / "scheduled-jobs.json"
+            pfile.write_text(json.dumps({"version": 1, "jobs": [], "runs": []}), encoding="utf-8")
+            os.chmod(pfile, 0o000)
+            try:
+                r_perm, _ = run_mcp(RUNTIME_DIR / "server.py", ["--root", str(perm_root), "--chat", "own", "--app-state"], [
+                    {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "list_scheduled_jobs", "arguments": {}}},
+                ])
+                self.assertTrue(r_perm[1]["result"]["isError"])
+                self.assertIn("permission_denied", r_perm[1]["result"]["content"][0]["text"])
+            finally:
+                os.chmod(pfile, 0o600)
+
+        # 5) busy on locked capability-ledger.sqlite.
+        lock_conn = sqlite3.connect(str(self.ledger_db), isolation_level=None)
+        lock_conn.execute("BEGIN EXCLUSIVE")
+        try:
+            r_busy, _ = run_mcp(RUNTIME_DIR / "server.py", ["--root", str(self.root), "--chat", "own", "--app-state"], [
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "query_capability_ledger", "arguments": {"mode": "events"}}},
+            ])
+            self.assertTrue(r_busy[1]["result"]["isError"])
+            self.assertIn("busy", r_busy[1]["result"]["content"][0]["text"])
+        finally:
+            lock_conn.execute("ROLLBACK")
+            lock_conn.close()
+
+    def test_broken_jobs_module_fails_soft_and_no_pycache_without_B(self):
+        rt = self.root / "rt-failsoft"
+        rt.mkdir()
+        for src in RUNTIME_DIR.glob("*.py"):
+            shutil.copy2(src, rt / src.name)
+        (rt / "jobs.py").write_text("def broken(:\n", encoding="utf-8")
+        # Run WITHOUT -B to also verify sys.dont_write_bytecode = True across all loaded modules!
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONDONTWRITEBYTECODE"}
+        proc = subprocess.Popen(
+            ["/usr/bin/python3", str(rt / "server.py"), "--root", str(self.root), "--chat", "own", "--app-state"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+        )
+        reqs = [
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "list_scheduled_jobs", "arguments": {}}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "get_project_settings", "arguments": {}}},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "usage_summary", "arguments": {}}},
+            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "query_capability_ledger", "arguments": {"mode": "events"}}},
+            {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "inspect_chat", "arguments": {"id": self.chat_int}}},
+        ]
+        stdout, _ = proc.communicate("\n".join(json.dumps(r) for r in reqs) + "\n", timeout=15)
+        self.assertEqual(proc.returncode, 0)
+        replies = {json.loads(line)["id"]: json.loads(line) for line in stdout.splitlines() if line.strip()}
+        self.assertTrue(replies[1]["result"]["isError"])
+        for ok_id in (2, 3, 4, 5):
+            self.assertFalse(replies[ok_id]["result"].get("isError", False), f"req {ok_id} should succeed")
+        self.assertEqual(list(rt.rglob("__pycache__")), [])
+        self.assertEqual(list(rt.rglob("*.pyc")), [])
+
+    def test_all_state_tools_obey_9000_byte_cyrillic_budget(self):
+        # Inflate all 5 state stores with heavy Cyrillic payloads.
+        big_jobs = {
+            "version": 1,
+            "jobs": [
+                {
+                    "id": f"d5c13f9c-0000-4000-8000-{i:012d}",
+                    "name": f"Задача кириллица {i} " + ("описание " * 30),
+                    "projectID": self.proj_a,
+                    "enabled": True,
+                    "engine": "claude",
+                    "schedule": {"rule": "0 9 * * *", "timeZone": "Europe/Warsaw"},
+                    "prompt": "Большой промпт на кириллице " * 200,
+                }
+                for i in range(15)
+            ],
+            "runs": [
+                {
+                    "id": f"99999999-0000-4000-8000-{i:012d}",
+                    "jobID": "d5c13f9c-0000-4000-8000-000000000000",
+                    "name": "Задача кириллица 0",
+                    "projectID": self.proj_a,
+                    "status": "completed",
+                    "started": self.apple_now - (i + 1) * 60,
+                    "finished": self.apple_now - i * 60,
+                    "output": "Длинный вывод запуска на русском языке " * 150,
+                }
+                for i in range(15)
+            ],
+        }
+        self.jobs_file.write_text(json.dumps(big_jobs, ensure_ascii=False), encoding="utf-8")
+
+        big_projects = [
+            {
+                "id": f"11111111-0000-4000-8000-{i:012d}",
+                "name": f"Проект кириллица {i}",
+                "path": f"/Users/test/проекты/проект-{i}/" + ("подпапка/" * 8),
+                "chatRoleID": "developer",
+                "extraRoots": [{"path": f"/Users/test/общая-папка-{i}/" + ("данные/" * 8), "writable": False}],
+                "allowedDomains": [f"service-{i}.example.com"],
+                "sandboxCommands": [f"команда проверки {i} " * 10],
+            }
+            for i in range(25)
+        ]
+        big_state = dict(self.app_state, projects=big_projects)
+        big_extra = {}
+        big_chats = []
+        for i in range(25):
+            cid = f"aaaaaaaa-0000-4000-8000-{i:012d}"
+            big_chats.append({"id": cid, "projectID": big_projects[i]["id"], "title": f"Большой чат {i} " + ("тема " * 20), "nativeSession": {"connection": {"agent": "claude-code", "profile": "app"}, "nativeID": f"55555555-0000-4000-8000-{i:012d}"}})
+            big_extra[f"timing:{cid}"] = {
+                f"t-{i}": {
+                    "startedAt": self.apple_now - 100,
+                    "completedAt": self.apple_now - 50,
+                    "durationSeconds": 50,
+                    "tokens": {"counts": {"input": 700 + i, "cached": 100, "output": 300}, "partial": False},
+                }
+            }
+            big_extra[f"usage:{cid}"] = {"input": 700 + i, "cached": 100, "output": 300, "measuredAt": self.apple_now - 50}
+        big_state["chats"] = big_chats
+        for p in (self.meta_db, Path(str(self.meta_db) + "-wal"), Path(str(self.meta_db) + "-shm")):
+            if p.exists():
+                p.unlink()
+        create_metadata_db(self.meta_db, big_state, extra_rows=big_extra)
+
+        big_decisions = [
+            (self.now_ts - i, f"aaaaaaaa-0000-4000-8000-{i % 25:012d}", None, big_projects[i % 25]["id"], "developer", "claude-code", "Bash", "shell", "Команда на кириллице " * 40, "denied", f"t-{i}", 0, f"r-{i}", "hook", "pre", "blocked", None, "denyList")
+            for i in range(40)
+        ]
+        if self.ledger_db.exists():
+            self.ledger_db.unlink()
+        create_ledger_db(self.ledger_db, decisions=big_decisions)
+
+        args = ["--root", str(self.root), "--chat", "own", "--app-state", "--max-observation-bytes", "9000"]
+        reqs = [
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "list_scheduled_jobs", "arguments": {"limit": 15, "include_recent_runs": 3}}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "get_scheduled_job", "arguments": {"id": "d5c13f9c-0000-4000-8000-000000000000", "runs_limit": 15}}},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "get_project_settings", "arguments": {"limit": 25}}},
+            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "usage_summary", "arguments": {"limit": 25, "group_by": "chat"}}},
+            {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "query_capability_ledger", "arguments": {"mode": "events", "limit": 40}}},
+        ]
+        replies, _ = run_mcp(RUNTIME_DIR / "server.py", args, reqs)
+        list_keys = {1: "jobs", 2: "runs", 3: "projects", 4: "groups", 5: "events"}
+        for req_id, key in list_keys.items():
+            raw = replies[req_id]["result"]["content"][0]["text"]
+            self.assertFalse(replies[req_id]["result"].get("isError", False), f"req {req_id} failed: {raw}")
+            self.assertLessEqual(len(raw.encode("utf-8")), 9000, f"req {req_id} exceeded 9000 UTF-8 bytes ({len(raw.encode('utf-8'))})")
+            parsed = json.loads(raw)
+            self.assertGreaterEqual(len(parsed[key]), 1, f"req {req_id} returned empty {key}")
 
 
 if __name__ == "__main__":

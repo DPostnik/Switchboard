@@ -382,7 +382,7 @@ import ContextCore
 
             let session = try await client.createSession(projectPath: workingDirectory, permissions: permissions,
                                                          model: model, route: route, userChromeGrant: chromeGrant, mailGrant: mailGrant,
-                                                         chatDirectory: initialChatDirectoryArguments(id: reservedID, agent: agent, projectPath: workingDirectory, permissions: permissions))
+                                                         chatDirectory: initialChatDirectoryArguments(id: reservedID, agent: agent, projectPath: workingDirectory, projectName: targetProject.name, permissions: permissions, roleID: resolvedRole.id))
             if deferredSessionModelValidation {
                 await refreshModels(agent)
                 let postSessionOutcome = validateHandoffModelSelection(

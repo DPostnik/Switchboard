@@ -1851,7 +1851,8 @@ struct ChatRunState: Equatable {
         let session = try await client.createSession(projectPath: workingDirectory, permissions: permissions,
             model: selectedModel, route: route, context: descriptor.context, userChromeGrant: chromeGrant, mailGrant: mailGrant,
             chatDirectory: initialChatDirectoryArguments(id: reservedID, agent: agent, projectPath: workingDirectory,
-                                                         projectName: project.name, permissions: permissions))
+                                                         projectName: project.name, permissions: permissions,
+                                                         roleID: resolvedRole.id))
         var chat = Chat(session: session, projectID: project.id, title: title ?? String(handoff.goal.prefix(100)), model: selectedModel)
         chat.id = reservedID
         chat.route = route; chat.handoffOrigin = handoff.origin; chat.effort = effort
@@ -2621,20 +2622,24 @@ struct ChatRunState: Equatable {
     /// read-only access to other chats (`list_chats`, `read_chat`, `search_chats`, `chat_outline`, `read_messages`,
     /// `inspect_chat`) without per-chat permission; diagnostics, host tools, mobile install and cross-review keep
     /// their existing role and project gates.
-    func chatDirectoryArguments(for id: String, script: URL? = Bundle.main.resourceURL?.appendingPathComponent("ChatDirectoryRuntime/server.py")) -> [String]? {
+    func chatDirectoryArguments(for id: String, scheduled: Bool = false, script: URL? = Bundle.main.resourceURL?.appendingPathComponent("ChatDirectoryRuntime/server.py")) -> [String]? {
         guard let chat = state.chats.first(where: { $0.id == id }), traits(chat.nativeSession?.connection).contains(.chatDirectory),
               let script, FileManager.default.fileExists(atPath: script.path) else { return nil }
         let root = Locations.root.path
         let project = state.projects.first { $0.id == chat.projectID }
-        let permissions = project.map { chat.resolvedRole(in: $0, catalog: roleCatalog).profile(for: $0, addOns: chat.resolvedAddOns(in: $0), sharedRoots: sharedRoots) }
+        let resolvedRole = project.map { chat.resolvedRole(in: $0, catalog: roleCatalog) }
+        let permissions = project.flatMap { proj in
+            resolvedRole?.profile(for: proj, addOns: chat.resolvedAddOns(in: proj), sharedRoots: sharedRoots)
+        }
         let diagnostics = permissions?.shell != nil && permissions?.shell != .off ? workingDirectory(forChat: id) : nil
         // `app_log` and `request_app_restart` only where the running app bundle lies inside the diagnostics project.
         let host = diagnostics.flatMap { ChatDirectory.hostApplication(bundle: hostBundle.bundle, executable: hostBundle.executable, project: $0) }
         let mobile = permissions.map(ChatDirectory.mobileInstallationAllowed) ?? false
         if !hasReviewBackgroundWork(id) { revokedReviewArguments[id] = nil }
         let review = crossReviews[id]?.arguments ?? revokedReviewArguments[id] ?? []
+        let isInteractive = !scheduled && chat.chatSearch != true
         let backlog: ChatDirectory.BacklogConfiguration? = {
-            guard chat.chatSearch != true, let project, let dir = workingDirectory(forChat: id) else { return nil }
+            guard isInteractive, let project, let dir = workingDirectory(forChat: id) else { return nil }
             return ChatDirectory.BacklogConfiguration(
                 projectPath: dir,
                 projectName: project.name,
@@ -2642,17 +2647,20 @@ struct ChatRunState: Equatable {
                 allowWrites: permissions.map(BacklogHub.allowsWrites) ?? false
             )
         }()
+        let appState = isInteractive && ChatDirectory.appStateAllowed(roleID: resolvedRole?.id)
         return ChatDirectory.serverArguments(script: script.path, snapshot: chatDirectoryFile.path, chat: id, index: chatSearchIndexFile.path,
                                              recipe: chat.chatSearch == true ? chatSearchRecipe.path : nil, root: root, diagnosticsProject: diagnostics, host: host,
                                              mobileInstall: mobile,
-                                             handoffInbox: chat.chatSearch == true ? nil : handoffProposalDirectory.path,
-                                             handoffPlans: chat.chatSearch == true ? nil : handoffPlansDirectory.path,
-                                             backlog: backlog) + review
+                                             handoffInbox: isInteractive ? handoffProposalDirectory.path : nil,
+                                             handoffPlans: isInteractive ? handoffPlansDirectory.path : nil,
+                                             backlog: backlog,
+                                             appState: appState) + review
     }
     /// Reserve the final tool scope before Codex creates an in-memory-only empty thread.
     func initialChatDirectoryArguments(id: String, agent: AgentConnectionID, projectPath: String,
                                        projectName: String? = nil,
                                        permissions: AgentPermissionProfile,
+                                       roleID: String? = nil,
                                        scheduled: Bool = false,
                                        script: URL? = Bundle.main.resourceURL?.appendingPathComponent("ChatDirectoryRuntime/server.py")) -> [String]? {
         guard traits(agent).contains(.chatDirectory), let script,
@@ -2666,12 +2674,14 @@ struct ChatRunState: Equatable {
             hub: backlogHub,
             allowWrites: BacklogHub.allowsWrites(permissions)
         )
+        let appState = !scheduled && ChatDirectory.appStateAllowed(roleID: roleID)
         return ChatDirectory.serverArguments(script: script.path, snapshot: chatDirectoryFile.path, chat: id, index: chatSearchIndexFile.path,
                                              root: Locations.root.path, diagnosticsProject: diagnostics, host: host,
                                              mobileInstall: ChatDirectory.mobileInstallationAllowed(permissions),
-                                             handoffInbox: handoffProposalDirectory.path,
-                                             handoffPlans: handoffPlansDirectory.path,
-                                             backlog: backlog) + (crossReviews[id]?.arguments ?? [])
+                                             handoffInbox: scheduled ? nil : handoffProposalDirectory.path,
+                                             handoffPlans: scheduled ? nil : handoffPlansDirectory.path,
+                                             backlog: backlog,
+                                             appState: appState) + (crossReviews[id]?.arguments ?? [])
     }
     /// Remembers the chats the user names in a message to this chat (`switchboard-chat:<ID>`, a chat ID or its agent
     /// session ID), so this chat may inspect them. IDs of unknown chats are ignored.
@@ -3098,7 +3108,7 @@ struct ChatRunState: Equatable {
                                                                  model: effectiveModel, route: route, browserProfile: browserProfile,
                                                                  kind: scheduledRun == nil ? .interactive : .scheduled, userChromeGrant: userChromeGrant,
                                                                  mailGrant: mailGrant,
-                                                                 chatDirectory: initialChatDirectoryArguments(id: reservedChatID, agent: newConnection, projectPath: workingDirectory, projectName: project.name, permissions: access, scheduled: scheduledRun != nil))
+                                                                 chatDirectory: initialChatDirectoryArguments(id: reservedChatID, agent: newConnection, projectPath: workingDirectory, projectName: project.name, permissions: access, roleID: role.id, scheduled: scheduledRun != nil))
                 if let browserProfile, newChatBrowserProfiles[project.id] == browserProfile.id {
                     newChatBrowserProfiles.removeValue(forKey: project.id)
                 }
@@ -3236,7 +3246,7 @@ struct ChatRunState: Equatable {
                                                           permissions: access, model: effectiveModel, effort: effectiveEffort,
                                                           advisor: modelCatalog(threadID.flatMap { connectionOfChat($0) } ?? newConnection)?.advisor(state.claudeAdvisor, effectiveModel),
                                                           kind: scheduledRun == nil ? .interactive : .scheduled, conversation: ConversationID(id),
-                                                          chatDirectory: chatDirectoryArguments(for: id), userChromeGrant: userChromeGrant,
+                                                          chatDirectory: chatDirectoryArguments(for: id, scheduled: scheduledRun != nil), userChromeGrant: userChromeGrant,
                                                           mailGrant: mailGrant, useSubagents: useSubagents)
             if threadID == nil && scheduledRun == nil {
                 generateChatTitle(id, firstMessage: text, model: effectiveModel, route: route)
@@ -4083,7 +4093,7 @@ struct ChatRunState: Equatable {
         noteChatReferences(chatID: command.chat, text: command.text)
         let session = try await client.createSession(projectPath: project.path, permissions: permissions,
                                                      model: model, route: route, userChromeGrant: chromeGrant, mailGrant: mailGrant,
-                                                     chatDirectory: initialChatDirectoryArguments(id: command.chat, agent: agent, projectPath: project.path, projectName: project.name, permissions: permissions))
+                                                     chatDirectory: initialChatDirectoryArguments(id: command.chat, agent: agent, projectPath: project.path, projectName: project.name, permissions: permissions, roleID: role.id))
         guard !state.chats.contains(where: { $0.id == command.chat }),
               ConversationIdentity.appID(for: session.nativeID, in: state, connection: session.connection) == nil else { throw RemoteFailure.invalidCommand }
         var chat = Chat(session: session, projectID: project.id, title: ChatTitle.placeholder(), model: model)
