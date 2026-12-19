@@ -1256,14 +1256,12 @@ def instructions(path):
     return text.strip() or None
 
 
-# Poll wait stays below Claude's 90s MCP_TOOL_TIMEOUT, Codex's 90s tool_timeout_sec (60s default),
-# and Antigravity's 180s hard MCP deadline; submission stays immediate to confirm receipt creation.
-PLAN_REVIEW_POLL_SECONDS = 55
-
 PLAN_REVIEW_TOOL = {
     "name": "review_plan",
-    "description": ("Request independent plan review in this chat. Submit material once per round (optionally specifying reviewer and effort if the user asked to override the default in this chat); omit material to check status. "
-                    "Запросить независимое ревью плана. Передайте материал один раз за раунд (при желании с reviewer и effort, если пользователь указал замену в чате); без материала проверяется статус."),
+    "description": ("Request independent plan review in this chat. Submit material once per round (optionally specifying reviewer and effort if the user asked to override the default in this chat). "
+                    "Returns immediately with {\"status\": \"pending\", \"round\": N, \"wakeup\": true}; end the turn without polling and wait for Switchboard to wake this chat when the round finishes. "
+                    "Запросить независимое ревью плана. Передайте материал один раз за раунд (при желании с reviewer и effort, если пользователь указал замену в чате). "
+                    "Возвращает немедленный ответ {\"status\": \"pending\", \"round\": N, \"wakeup\": true}; завершите ход без поллинга и дождитесь автоматического пробуждения чата от Switchboard."),
     "inputSchema": {"type": "object", "properties": {
         "round": {"type": "integer", "minimum": 1, "maximum": 3},
         "material": {"type": "string"},
@@ -1322,20 +1320,17 @@ def plan_review(options, arguments):
             try:
                 os.link(staged.name, request_path)
             except FileExistsError:
-                raise ValueError("Already submitted. Check status without material / Запрос уже отправлен. Проверьте статус без материала")
-        return {"status": "pending", "round": number}
+                raise ValueError("Already submitted. Wait for Switchboard wakeup / Запрос уже отправлен. Дождитесь пробуждения от Switchboard")
+        return {"status": "pending", "round": number, "wakeup": True}
     if "reviewer" in arguments or "effort" in arguments or "summary" in arguments or "feedback_summary" in arguments:
         raise ValueError("Status check accepts only round / Проверка статуса принимает только round")
     if not request_path.is_file():
         raise ValueError("Review was not submitted / Ревью не было отправлено")
-    deadline = time.monotonic() + PLAN_REVIEW_POLL_SECONDS
-    while time.monotonic() < deadline and Path(directory).is_dir():
-        if result := load(result_path):
-            return result
-        time.sleep(0.25)
     if not Path(directory).is_dir():
         raise ValueError("Plan review ended / Кросс-ревью завершилось")
-    return {"status": "pending", "round": number}
+    if result := load(result_path):
+        return result
+    return {"status": "pending", "round": number, "wakeup": True}
 
 
 HANDOFF_MAX_TITLE = 160

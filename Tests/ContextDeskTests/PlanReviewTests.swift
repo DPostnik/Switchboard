@@ -370,4 +370,83 @@ import AgentContract
         #expect(!timeoutRU.localizedCaseInsensitiveContains("итог"))
         #expect(!sizeRU.localizedCaseInsensitiveContains("итог"))
     }
+
+    @MainActor @Test func asyncWakeupQueuesOncePerRoundKeepsAliveAcrossTurnsAndRevokesOnFailure() async throws {
+        let projectRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let artifactsRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: artifactsRoot)
+        }
+        let skills = root.appendingPathComponent("Skills")
+        try FileManager.default.createDirectory(at: skills, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: projectRoot.appendingPathComponent(".agents/skills/cross-review"),
+                                         to: skills.appendingPathComponent("cross-review"))
+
+        // Verify across all 3 providers (Antigravity, Claude, Codex) — Invariant 14.
+        let providers: [AgentConnectionID] = [
+            AgentIntegrationFactory.antigravityProfile.connection,
+            AgentIntegrationFactory.claudeProfile.connection,
+            AgentIntegrationFactory.codexProfile.connection,
+        ]
+        for author in providers {
+            let model = DeskModel()
+            let project = Project(path: root.path)
+            let chatID = "chat-\(author.agent.rawValue)"
+            let reviewer = try #require(AgentIntegrationFactory.planReviewer(for: author))
+            let invocation = try #require(PlanReview.Invocation("/cross-review --rounds=2 Async wakeup test"))
+            let reviewState = CrossReviewState.start(
+                task: invocation.task, totalRounds: 2, authorModel: "author-override", authorEffort: "xhigh",
+                reviewerModel: reviewer.model, reviewerEffort: reviewer.effort,
+                reviewerModelLocked: false, reviewerEffortLocked: false
+            )
+            var chat = Chat(session: .init(connection: author, nativeID: "native-\(chatID)"), projectID: project.id, title: "Test", model: "default-model")
+            chat.id = chatID
+            chat.crossReview = reviewState
+            model.state.projects = [project]
+            model.state.chats = [chat]
+
+            let review = try CrossReview(invocation, reviewer: reviewer, resources: root,
+                                         authorModel: "author-override", authorEffort: "xhigh",
+                                         reviewID: reviewState.id, chatID: chatID, artifactsRoot: artifactsRoot)
+            defer { model.stopCrossReview(chatID) }
+            model.crossReviews[chatID] = review
+
+            // Before submission: turn end should NOT keep review alive.
+            #expect(model.shouldKeepCrossReviewAliveAfterTurnEnd(chatID: chatID, outcome: .completed, hasError: false) == false)
+            #expect(model.hasInFlightCrossReview == false)
+
+            // After submitting 1.request on disk: keep alive across clean turn end and block auto-restart.
+            try Data(#"{"material":"draft 1"}"#.utf8).write(to: review.directory.appendingPathComponent("1.request"), options: .atomic)
+            #expect(model.shouldKeepCrossReviewAliveAfterTurnEnd(chatID: chatID, outcome: .completed, hasError: false) == true)
+            #expect(model.shouldKeepCrossReviewAliveAfterTurnEnd(chatID: chatID, outcome: .cancelled, hasError: false) == false)
+            #expect(model.hasInFlightCrossReview == true)
+
+            // Round 1 finishes -> queues exactly one wakeup preserving authorModel/authorEffort (idempotent on duplicate call).
+            let response1 = CrossReview.RoundResponse(findings: "Round 1 finding", reviewer: reviewer.model, effort: reviewer.effort)
+            model.handleCrossReviewRoundFinished(chatID: chatID, review: review, round: 1, outcome: .completed(response1))
+            model.handleCrossReviewRoundFinished(chatID: chatID, review: review, round: 1, outcome: .completed(response1))
+            let queuedAfterR1 = model.queuedMessages.filter { $0.threadID == chatID }
+            #expect(queuedAfterR1.count == 1)
+            #expect(queuedAfterR1[0].id == reviewState.wakeLocalID(for: 1))
+            #expect(queuedAfterR1[0].model == "author-override")
+            #expect(queuedAfterR1[0].effort == "xhigh")
+            #expect(queuedAfterR1[0].text.contains("Round 1 finding"))
+            #expect(model.chat(chatID)?.crossReview?.deliveredWakeRounds == [1])
+            #expect(model.crossReviews[chatID] === review)
+
+            // Round 2 fails -> queues one failure wakeup and immediately revokes `review_plan` folder (Invariant 13).
+            let ephemeralPath = review.directory.path
+            model.handleCrossReviewRoundFinished(chatID: chatID, review: review, round: 2, outcome: .failed("Reviewer timed out"))
+            model.handleCrossReviewRoundFinished(chatID: chatID, review: review, round: 2, outcome: .failed("Reviewer timed out"))
+            let queuedAfterR2 = model.queuedMessages.filter { $0.threadID == chatID }
+            #expect(queuedAfterR2.count == 2)
+            #expect(queuedAfterR2[1].id == reviewState.wakeLocalID(for: 2))
+            #expect(queuedAfterR2[1].text.contains("Reviewer timed out"))
+            #expect(model.crossReviews[chatID] == nil)
+            #expect(!FileManager.default.fileExists(atPath: ephemeralPath))
+            #expect(model.chat(chatID)?.crossReview?.status == .failed)
+        }
+    }
 }

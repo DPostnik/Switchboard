@@ -189,4 +189,63 @@ struct CrossReviewStateTests {
         #expect(decoded.defaultReviewerModelTitle == "Claude Fable 5.2")
         #expect(RemoteCommand.isQueueControlText(RemoteCommand.crossReviewDismissPrefix + state.id))
     }
+
+    @Test func wakeIdempotencyResumeResetBackwardsDecodeAndBilingualMessages() throws {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        var state = CrossReviewState.start(
+            task: "Async wakeup",
+            totalRounds: 2,
+            authorModel: "gemini-4-neon",
+            authorEffort: "high",
+            reviewerModel: "claude-fable-5-2",
+            reviewerEffort: "high",
+            reviewerModelLocked: false,
+            reviewerEffortLocked: false,
+            now: now
+        )
+        #expect(state.wakeAttempt == 0)
+        #expect(state.deliveredWakeRounds.isEmpty)
+        #expect(state.markWakeDelivered(for: 1, now: now) == true)
+        #expect(state.markWakeDelivered(for: 1, now: now) == false)
+        #expect(state.hasDeliveredWake(for: 1) == true)
+        let firstID = state.wakeLocalID(for: 1)
+        #expect(firstID == "cross-review-wake:\(state.id):a0:r1")
+
+        // Resume increments wakeAttempt and clears deliveredWakeRounds so retried rounds get fresh wake IDs.
+        state.markReviewFailed(round: 1, error: "timed out", now: now.addingTimeInterval(5))
+        state.prepareResume(now: now.addingTimeInterval(10))
+        #expect(state.wakeAttempt == 1)
+        #expect(state.deliveredWakeRounds.isEmpty)
+        #expect(state.wakeLocalID(for: 1) == "cross-review-wake:\(state.id):a1:r1")
+        #expect(state.wakeLocalID(for: 1) != firstID)
+        #expect(state.markWakeDelivered(for: 1, now: now.addingTimeInterval(15)) == true)
+
+        // Backwards-compatible decoding when older persisted JSON omits wakeAttempt/deliveredWakeRounds.
+        let encoded = try JSONEncoder().encode(state)
+        var json = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        json.removeValue(forKey: "wakeAttempt")
+        json.removeValue(forKey: "deliveredWakeRounds")
+        let legacyData = try JSONSerialization.data(withJSONObject: json)
+        let decodedLegacy = try JSONDecoder().decode(CrossReviewState.self, from: legacyData)
+        #expect(decodedLegacy.wakeAttempt == 0)
+        #expect(decodedLegacy.deliveredWakeRounds.isEmpty)
+
+        // Fixed app-owned RU/EN wakeup messages for intermediate round, final round, and failure.
+        let midEN = PlanReview.Wake.completedMessage(round: 1, totalRounds: 2, reviewer: "claude-fable-5-2", effort: "high", findings: "Check edge case", language: .english)
+        #expect(midEN.contains("round 1 of 2"))
+        #expect(midEN.contains("Check edge case"))
+        #expect(midEN.contains("round=2"))
+        #expect(midEN.contains("without polling"))
+
+        let finalRU = PlanReview.Wake.completedMessage(round: 2, totalRounds: 2, reviewer: "claude-fable-5-2", effort: "high", findings: "No issues", language: .russian)
+        #expect(finalRU.contains("раунд 2 из 2"))
+        #expect(finalRU.contains("Не вызывай review_plan повторно"))
+
+        let failEN = PlanReview.Wake.failedMessage(round: 1, totalRounds: 2, error: "Reviewer timed out", language: .english)
+        #expect(failEN.contains("Reviewer timed out"))
+        #expect(failEN.contains("Do not resubmit"))
+        let failRU = PlanReview.Wake.failedMessage(round: 1, totalRounds: 2, error: "Таймаут", language: .russian)
+        #expect(failRU.contains("Таймаут"))
+        #expect(failRU.contains("Не отправляй ревью повторно"))
+    }
 }

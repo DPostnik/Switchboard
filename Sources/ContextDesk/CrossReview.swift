@@ -23,6 +23,11 @@ import ContextCore
         let effort: String
     }
 
+    enum RoundOutcome: Equatable, Sendable {
+        case completed(RoundResponse)
+        case failed(String)
+    }
+
     let reviewID: String
     let chatID: String?
     let directory: URL
@@ -30,10 +35,14 @@ import ContextCore
     let invocation: PlanReview.Invocation
     let startRound: Int
     let prompt: String
+    let authorModel: String?
+    let authorEffort: String?
     let reviewer: AgentIntegrationFactory.PlanReviewer
     let reviewerModelLocked: Bool
     let reviewerEffortLocked: Bool
     private(set) var activeReviewer: AgentIntegrationFactory.PlanReviewer
+    private(set) var activeRound: Int?
+    private var claimedWakeRounds: Set<Int> = []
     var targetContexts: [AgentConnectionID: AgentContext] = [:]
     private var worker: Task<Void, Never>?
 
@@ -56,11 +65,14 @@ import ContextCore
     }
 
     init(_ invocation: PlanReview.Invocation, reviewer: AgentIntegrationFactory.PlanReviewer, resources: URL,
+         authorModel: String? = nil, authorEffort: String? = nil,
          reviewerModelLocked: Bool = false, reviewerEffortLocked: Bool = false,
          reviewID: String = UUID().uuidString, chatID: String? = nil,
          resuming: CrossReviewState? = nil, artifactsRoot: URL? = nil) throws {
         self.reviewID = resuming?.id ?? reviewID
         self.chatID = chatID
+        self.authorModel = authorModel ?? resuming?.authorModel
+        self.authorEffort = authorEffort ?? resuming?.authorEffort
         self.reviewer = reviewer
         self.activeReviewer = reviewer
         self.reviewerModelLocked = reviewerModelLocked
@@ -140,9 +152,23 @@ import ContextCore
         return candidate
     }
 
-    func start(review: @escaping @MainActor (RoundRequest) async throws -> RoundResponse) {
+    func claimWakeDelivery(for round: Int) -> Bool {
+        claimedWakeRounds.insert(round).inserted
+    }
+
+    func hasPendingSubmittedRound(nextRound: Int) -> Bool {
+        if activeRound != nil { return true }
+        guard nextRound >= 1, nextRound <= invocation.rounds else { return false }
+        let fm = FileManager.default
+        let req = directory.appendingPathComponent("\(nextRound).request").path
+        let res = directory.appendingPathComponent("\(nextRound).result").path
+        return fm.fileExists(atPath: req) && !fm.fileExists(atPath: res)
+    }
+
+    func start(review: @escaping @MainActor (RoundRequest) async throws -> RoundResponse,
+               onRoundFinished: (@MainActor (Int, RoundOutcome) -> Void)? = nil) {
         guard startRound <= invocation.rounds else { return }
-        worker = Task { [directory, artifactsDirectory, invocation, startRound] in
+        worker = Task { [weak self, directory, artifactsDirectory, invocation, startRound] in
             for round in startRound...invocation.rounds {
                 do {
                     let request = directory.appendingPathComponent("\(round).request")
@@ -150,6 +176,7 @@ import ContextCore
                         try await Task.sleep(for: .milliseconds(250))
                     }
                     try Task.checkCancellation()
+                    self?.activeRound = round
                     let handle = try FileHandle(forReadingFrom: request)
                     defer { try? handle.close() }
                     let data = try handle.read(upToCount: AgentGenerationRequest.maximumInputBytes + 1) ?? Data()
@@ -186,14 +213,19 @@ import ContextCore
                         try? Self.write(resultPayload, round: round, directory: artifactsDirectory)
                     }
                     try Self.write(resultPayload, round: round, directory: directory)
+                    self?.activeRound = nil
+                    onRoundFinished?(round, .completed(response))
                 } catch {
+                    self?.activeRound = nil
                     guard !Task.isCancelled else { return }
+                    let message = error.localizedDescription
                     do {
-                        try Self.write(["status": "failed", "error": error.localizedDescription], round: round, directory: directory)
+                        try Self.write(["status": "failed", "error": message], round: round, directory: directory)
                     } catch {
                         // A missing directory also gives a status poll a terminal result.
                         try? FileManager.default.removeItem(at: directory)
                     }
+                    onRoundFinished?(round, .failed(message))
                     return
                 }
             }
@@ -203,6 +235,7 @@ import ContextCore
     /// Stops the active worker and revokes channel-3 `review_plan` access by deleting the ephemeral
     /// per-turn folder. Durable artifacts in `artifactsDirectory` are intentionally preserved.
     func stop() {
+        activeRound = nil
         worker?.cancel()
         try? FileManager.default.removeItem(at: directory)
     }
@@ -321,8 +354,135 @@ extension DeskModel {
         if changed { persist() }
     }
 
+    func isCrossReviewActive(chatID: String) -> Bool {
+        crossReviews[chatID] != nil
+    }
+
+    var hasInFlightCrossReview: Bool {
+        crossReviews.contains { chatID, review in
+            if review.activeRound != nil { return true }
+            if let next = chat(chatID)?.crossReview?.nextIncompleteReviewRound {
+                return review.hasPendingSubmittedRound(nextRound: next)
+            }
+            return false
+        }
+    }
+
+    func hasQueuedCrossReviewWakeup(chatID: String, reviewID: String) -> Bool {
+        let prefix = "\(CrossReviewState.wakeLocalIDPrefix)\(reviewID):"
+        return queuedMessages.contains { $0.threadID == chatID && $0.id.hasPrefix(prefix) }
+    }
+
+    func removeQueuedCrossReviewWakeups(chatID: String, reviewID: String? = nil, beforeRound: Int? = nil) {
+        let prefix = reviewID.map { "\(CrossReviewState.wakeLocalIDPrefix)\($0):" } ?? CrossReviewState.wakeLocalIDPrefix
+        let filtered = queuedMessages.filter { msg in
+            guard msg.threadID == chatID, msg.id.hasPrefix(prefix) else { return true }
+            if let beforeRound {
+                guard let marker = msg.id.range(of: ":r", options: .backwards),
+                      let round = Int(msg.id[marker.upperBound...]) else { return true }
+                return round >= beforeRound
+            }
+            return false
+        }
+        guard filtered.count != queuedMessages.count else { return }
+        state.queuedMessages = filtered
+        persist()
+    }
+
+    /// Keeps the active `CrossReview` worker and channel-3 folder alive across turn completion when the
+    /// author cleanly ended its turn after submitting a round and is waiting for Switchboard's async wakeup.
+    func shouldKeepCrossReviewAliveAfterTurnEnd(chatID: String, outcome: AgentExecutionOutcome, hasError: Bool) -> Bool {
+        guard outcome == .completed, !hasError,
+              let review = crossReviews[chatID],
+              let current = chat(chatID)?.crossReview,
+              current.id == review.reviewID,
+              current.status == .running else { return false }
+        if review.activeRound != nil { return true }
+        if let next = current.nextIncompleteReviewRound, review.hasPendingSubmittedRound(nextRound: next) {
+            return true
+        }
+        return hasQueuedCrossReviewWakeup(chatID: chatID, reviewID: review.reviewID)
+    }
+
+    /// Wakes the author chat with a fixed app-owned message once an isolated review round completes or fails.
+    /// Enforces persist-before-send idempotency (Invariant 13) so each round can wake the chat at most once per attempt.
+    func handleCrossReviewRoundFinished(chatID: String, review: CrossReview, round: Int, outcome: CrossReview.RoundOutcome) {
+        guard !shuttingDown,
+              crossReviews[chatID] === review,
+              let index = state.chats.firstIndex(where: { $0.id == chatID }),
+              !state.chats[index].isArchived,
+              var current = state.chats[index].crossReview,
+              current.id == review.reviewID else { return }
+
+        if case .failed(let errorMessage) = outcome {
+            if current.rounds.first(where: { $0.number == round })?.review.status != .failed {
+                current.markReviewFailed(round: round, error: errorMessage)
+            }
+        }
+
+        // Idempotency (Invariant 13): each round wakes the chat at most once per attempt.
+        guard review.claimWakeDelivery(for: round), current.markWakeDelivered(for: round) else { return }
+        let localID = current.wakeLocalID(for: round)
+        guard !queuedMessages.contains(where: { $0.id == localID }) else { return }
+
+        // Persist-before-send: commit wake delivery token before queuing the continuation message.
+        state.chats[index].crossReview = current
+        persist()
+
+        let message: String
+        let outcomeLabel: String
+        switch outcome {
+        case .completed(let response):
+            message = PlanReview.Wake.completedMessage(
+                round: round,
+                totalRounds: current.totalRounds,
+                reviewer: response.reviewer,
+                effort: response.effort,
+                findings: response.findings
+            )
+            outcomeLabel = "completed"
+        case .failed(let errorMessage):
+            // Revoke `review_plan` immediately on failure so the author cannot resubmit (Invariant 13).
+            stopCrossReview(chatID)
+            message = PlanReview.Wake.failedMessage(
+                round: round,
+                totalRounds: current.totalRounds,
+                error: errorMessage
+            )
+            outcomeLabel = "failed"
+        }
+
+        if let chat = state.chats.first(where: { $0.id == chatID }),
+           !chatConnected(chatID),
+           let connection = chat.nativeSession?.connection {
+            Task { [weak self] in await self?.connectForContinuation(connection) }
+        }
+
+        let queued = queueContinuation(
+            chatID,
+            text: message,
+            localID: localID,
+            model: review.authorModel,
+            effort: review.authorEffort
+        )
+        if queued {
+            AppLog.lifecycle.notice("Cross-review wake queued for chat \(chatID, privacy: .public) round \(round) (\(outcomeLabel, privacy: .public))")
+            ChatEventLog.append(chat: chatID, kind: "plan-review", text: "Round \(round) \(outcomeLabel); wakeup queued")
+        }
+    }
+
+    func stopActiveCrossReview(chatID: String) {
+        guard crossReviews[chatID] != nil else { return }
+        updateCrossReviewState(for: chatID) {
+            $0.markInterrupted(reason: L10n.text("Кросс-ревью остановлено пользователем. Прогресс и артефакты сохранены.",
+                                                 "Cross-review stopped by user. Progress and artifacts are preserved."))
+        }
+        stopCrossReview(chatID)
+        removeQueuedCrossReviewWakeups(chatID: chatID)
+    }
+
     func dismissCrossReview(chatID: String) {
-        guard crossReviews[chatID] == nil || !isBusy(threadID: chatID) else { return }
+        guard crossReviews[chatID] == nil else { return }
         guard let index = state.chats.firstIndex(where: { $0.id == chatID }),
               let existing = state.chats[index].crossReview else { return }
         CrossReview.removeArtifacts(chatID: chatID, reviewID: existing.id)
@@ -371,6 +531,9 @@ extension DeskModel {
                                          explicitFeedbackSummary: request.feedbackSummary,
                                          reviewerModel: model, reviewerEffort: effort,
                                          requestArtifact: "\(request.round).request")
+            }
+            if request.round > 1 {
+                removeQueuedCrossReviewWakeups(chatID: chatID, reviewID: review.reviewID, beforeRound: request.round)
             }
             if !agentState(target).connected {
                 await connect(target)

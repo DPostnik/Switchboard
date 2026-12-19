@@ -176,7 +176,7 @@ private struct ChatRunState: Equatable {
         activity.hasBackgroundActivity(for: id)
     }
 
-    private func stopCrossReview(_ id: String) {
+    func stopCrossReview(_ id: String) {
         guard let review = crossReviews.removeValue(forKey: id) else { return }
         review.stop()
         revokedReviewArguments[id] = review.arguments
@@ -2531,12 +2531,13 @@ private struct ChatRunState: Equatable {
     /// Queues an app-written continuation; with `removingLimitResume` the chat's limit-resume record goes in the same
     /// state change, so the continuation is queued at most once. It is delivered like any queued message.
     @discardableResult
-    func queueContinuation(_ id: String, text: String, localID: String = "local-user:" + UUID().uuidString, removingLimitResume: Bool = false) -> Bool {
+    func queueContinuation(_ id: String, text: String, localID: String = "local-user:" + UUID().uuidString,
+                           removingLimitResume: Bool = false, model: String? = nil, effort: String? = nil) -> Bool {
         guard let index = state.chats.firstIndex(where: { $0.id == id }), !state.chats[index].isArchived, chatIsAvailable(id) else { return false }
         let chat = state.chats[index]
         if removingLimitResume { state.chats[index].limitResume = nil }
         state.queuedMessages = queuedMessages + [QueuedMessage(id: localID, threadID: id,
-            projectID: chat.projectID, text: text, model: dispatchModel(chat), effort: dispatchEffort(chat))]
+            projectID: chat.projectID, text: text, model: model ?? dispatchModel(chat), effort: effort ?? dispatchEffort(chat))]
         runs[id, default: ChatRunState()].queuePaused = false
         persist()
         scheduleQueue(threadID: id)
@@ -2955,6 +2956,8 @@ private struct ChatRunState: Equatable {
                     effectiveInvocation = invocation
                 }
                 let review = try CrossReview(effectiveInvocation, reviewer: reviewer, resources: resources,
+                                             authorModel: effectiveModel,
+                                             authorEffort: effectiveEffort,
                                              reviewerModelLocked: modelLocked,
                                              reviewerEffortLocked: effortLocked,
                                              reviewID: nextState.id,
@@ -3114,11 +3117,14 @@ private struct ChatRunState: Equatable {
                       chatDirectoryArguments(for: id) != nil else { throw CancellationError() }
                 let authorContext = agentState(author).descriptor?.context
                 let activeAuthor = author
-                review.start { [weak self, weak review] request in
+                review.start(review: { [weak self, weak review] request in
                     guard let self, let review else { throw CancellationError() }
                     return try await self.runPlanReview(request, author: activeAuthor, authorContext: authorContext,
                                                         chatID: id, review: review)
-                }
+                }, onRoundFinished: { [weak self, weak review] round, outcome in
+                    guard let self, let review else { return }
+                    self.handleCrossReviewRoundFinished(chatID: id, review: review, round: round, outcome: outcome)
+                })
             } else if reviewChat != nil { throw CancellationError() }
             let submittedTurn = try await client.send(outgoing, to: sessionForChat(id), projectPath: workingDirectory,
                                                           permissions: access, model: effectiveModel, effort: effectiveEffort,
@@ -3224,11 +3230,16 @@ private struct ChatRunState: Equatable {
             Task { await finishJob(run.id, status: outcome) }
         }
         guard runs[threadID]?.turnID == turnID else { return }
-        if crossReviews[threadID] != nil {
-            let finalText = latestAnswers[threadID]
-            updateCrossReviewState(for: threadID) { $0.markTurnEnded(outcome: status, hasError: hasError, finalMessage: finalText) }
+        if shouldKeepCrossReviewAliveAfterTurnEnd(chatID: threadID, outcome: status, hasError: hasError) {
+            // Author ended its turn cleanly after submitting a round; keep the reviewer worker and
+            // channel-3 folder alive until Switchboard wakes this chat with the round's result.
+        } else {
+            if crossReviews[threadID] != nil {
+                let finalText = latestAnswers[threadID]
+                updateCrossReviewState(for: threadID) { $0.markTurnEnded(outcome: status, hasError: hasError, finalMessage: finalText) }
+            }
+            stopCrossReview(threadID)
         }
-        stopCrossReview(threadID)
         stopTurnProgress(for: threadID)
         runs[threadID, default: ChatRunState()].running = false
         runs[threadID, default: ChatRunState()].turnID = nil
@@ -3284,6 +3295,7 @@ private struct ChatRunState: Equatable {
             }
         }
         stopCrossReview(thread)
+        removeQueuedCrossReviewWakeups(chatID: thread)
         runs[thread, default: ChatRunState()].priorityMessageID = nil
         runs[thread, default: ChatRunState()].interruptedFor = nil
         runs[thread, default: ChatRunState()].queuePaused = true

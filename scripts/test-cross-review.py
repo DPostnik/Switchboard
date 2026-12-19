@@ -65,22 +65,20 @@ class PlanReviewToolTests(unittest.TestCase):
         self.assertEqual(self.call(round=2)["status"], "failed")
         self.assertTrue(self.call(round=2, material="replay")["isError"])
 
-    def test_poll_window_is_extended_while_submit_stays_immediate(self):
+    def test_submit_and_status_are_non_blocking_with_wakeup_flag(self):
         import time
-        self.assertEqual(runtime.PLAN_REVIEW_POLL_SECONDS, 55)
-        original_wait = runtime.PLAN_REVIEW_POLL_SECONDS
-        try:
-            runtime.PLAN_REVIEW_POLL_SECONDS = 0.15
-            t0 = time.monotonic()
-            self.assertEqual(self.call(round=1, material="plan")["status"], "pending")
-            submit_elapsed = time.monotonic() - t0
-            self.assertLess(submit_elapsed, 0.1)
-            t1 = time.monotonic()
-            self.assertEqual(self.call(round=1), {"status": "pending", "round": 1})
-            poll_elapsed = time.monotonic() - t1
-            self.assertGreaterEqual(poll_elapsed, 0.12)
-        finally:
-            runtime.PLAN_REVIEW_POLL_SECONDS = original_wait
+        self.assertFalse(hasattr(runtime, "PLAN_REVIEW_POLL_SECONDS"))
+        t0 = time.monotonic()
+        submit_reply = self.call(round=1, material="plan")
+        submit_elapsed = time.monotonic() - t0
+        self.assertEqual(submit_reply, {"status": "pending", "round": 1, "wakeup": True})
+        self.assertLess(submit_elapsed, 0.2)
+
+        t1 = time.monotonic()
+        status_reply = self.call(round=1)
+        status_elapsed = time.monotonic() - t1
+        self.assertEqual(status_reply, {"status": "pending", "round": 1, "wakeup": True})
+        self.assertLess(status_elapsed, 0.2)
 
 
 if __name__ == "__main__":

@@ -19,10 +19,12 @@ struct CrossReviewBar: View {
         let _ = themeStore.theme
         if let review = model.chat(chatID)?.crossReview {
             let busy = model.isBusy(threadID: chatID)
+            let reviewActive = model.isCrossReviewActive(chatID: chatID)
+            let active = busy || reviewActive
             HStack(spacing: .ui(8)) {
                 Button { openPanel() } label: {
                     HStack(spacing: .ui(6)) {
-                        statusLeadingIcon(review: review, busy: busy)
+                        statusLeadingIcon(review: review, active: active)
                         Text(headline(for: review))
                             .foregroundStyle(review.status == .failed ? DeskPalette.problem : DeskPalette.inkSoft)
                             .lineLimit(1)
@@ -54,7 +56,7 @@ struct CrossReviewBar: View {
                     .background(DeskPalette.subtle, in: Capsule())
                     .fixedSize()
 
-                if review.isResumable && !busy {
+                if review.isResumable && !active {
                     Button { Task { await model.resumeCrossReview(chatID: chatID) } } label: {
                         HStack(spacing: .ui(3)) {
                             Image(systemName: "play.fill").font(.system(size: 9, weight: .semibold))
@@ -67,6 +69,19 @@ struct CrossReviewBar: View {
                     .help(L10n.text("Продолжить кросс-ревью с сохранённого этапа", "Resume cross-review from the saved stage"))
                 }
 
+                if review.status == .running && reviewActive && !busy {
+                    Button { model.stopActiveCrossReview(chatID: chatID) } label: {
+                        HStack(spacing: .ui(3)) {
+                            Image(systemName: "stop.fill").font(.system(size: 8, weight: .semibold))
+                            Text(L10n.text("Остановить", "Stop")).fontWeight(.medium)
+                        }
+                        .fixedSize()
+                        .foregroundStyle(DeskPalette.problem)
+                    }
+                    .buttonStyle(PointerButtonStyle(base: .plain))
+                    .help(L10n.text("Остановить фоновое ревью и сохранить прогресс", "Stop background review and preserve progress"))
+                }
+
                 Button { openPanel() } label: {
                     HStack(spacing: .ui(3)) {
                         Text(L10n.text("Этапы", "Stages")).fontWeight(.medium)
@@ -77,7 +92,7 @@ struct CrossReviewBar: View {
                 }
                 .buttonStyle(PointerButtonStyle(base: .plain))
 
-                if !(busy && review.status == .running) {
+                if !(active && review.status == .running) {
                     Button { model.dismissCrossReview(chatID: chatID) } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 10, weight: .semibold))
@@ -113,10 +128,10 @@ struct CrossReviewBar: View {
     }
 
     @ViewBuilder
-    private func statusLeadingIcon(review: CrossReviewState, busy: Bool) -> some View {
+    private func statusLeadingIcon(review: CrossReviewState, active: Bool) -> some View {
         switch review.status {
         case .running:
-            if busy {
+            if active {
                 ProgressView().controlSize(.mini).frame(width: 12, height: 12)
             } else {
                 Image(systemName: "pause.circle.fill")
@@ -236,6 +251,8 @@ struct CrossReviewPanel: View {
         let _ = themeStore.theme
         let review = model.chat(chatID)?.crossReview
         let busy = model.isBusy(threadID: chatID)
+        let reviewActive = model.isCrossReviewActive(chatID: chatID)
+        let active = busy || reviewActive
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: .ui(8)) {
                 Image(systemName: "arrow.triangle.branch")
@@ -309,7 +326,7 @@ struct CrossReviewPanel: View {
                 .scrollBounceBehavior(.basedOnSize)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
-                if review.isResumable || !(busy && review.status == .running) {
+                if review.isResumable || (reviewActive && !busy && review.status == .running) || !(active && review.status == .running) {
                     Divider().overlay(DeskPalette.border)
                     HStack(spacing: .ui(10)) {
                         if review.isResumable {
@@ -317,10 +334,16 @@ struct CrossReviewPanel: View {
                                 Label(L10n.text("Продолжить с этапа", "Resume from saved stage"), systemImage: "play.fill")
                             }
                             .controlSize(.small)
-                            .disabled(busy)
+                            .disabled(active)
+                        }
+                        if reviewActive && !busy && review.status == .running {
+                            Button { model.stopActiveCrossReview(chatID: chatID) } label: {
+                                Label(L10n.text("Остановить ревью", "Stop review"), systemImage: "stop.fill")
+                            }
+                            .controlSize(.small)
                         }
                         Spacer(minLength: 0)
-                        if !(busy && review.status == .running) {
+                        if !(active && review.status == .running) {
                             Button { model.dismissCrossReview(chatID: chatID) } label: {
                                 Text(L10n.text("Скрыть трекер", "Dismiss tracker"))
                             }

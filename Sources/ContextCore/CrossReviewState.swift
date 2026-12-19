@@ -116,13 +116,18 @@ public struct CrossReviewState: Codable, Hashable, Identifiable, Sendable {
     public var pauseReason: String?
     public var finalSummary: String?
     public var rounds: [CrossReviewRound]
+    /// Monotonic attempt counter incremented on `--resume` so wake IDs never collide across resumed runs.
+    public var wakeAttempt: Int
+    /// Round numbers for which Switchboard has already committed an automatic wakeup in the current attempt (Invariant 13).
+    public var deliveredWakeRounds: [Int]
 
     public init(id: String = UUID().uuidString, task: String, totalRounds: Int, currentRound: Int = 1,
                 status: CrossReviewStatus = .running, authorModel: String? = nil, authorEffort: String? = nil,
                 defaultReviewerModel: String, defaultReviewerEffort: String,
                 reviewerModelLocked: Bool = false, reviewerEffortLocked: Bool = false,
                 startedAt: Date = Date(), updatedAt: Date = Date(), finishedAt: Date? = nil,
-                pauseReason: String? = nil, finalSummary: String? = nil, rounds: [CrossReviewRound]) {
+                pauseReason: String? = nil, finalSummary: String? = nil, rounds: [CrossReviewRound],
+                wakeAttempt: Int = 0, deliveredWakeRounds: [Int] = []) {
         self.id = id
         self.task = CrossReviewSummary.clip(task, limit: Self.maxTaskChars)
         self.totalRounds = max(1, min(3, totalRounds))
@@ -140,6 +145,38 @@ public struct CrossReviewState: Codable, Hashable, Identifiable, Sendable {
         self.pauseReason = pauseReason.map { CrossReviewSummary.clip($0, limit: Self.maxErrorChars) }
         self.finalSummary = finalSummary.map { CrossReviewSummary.clip($0, limit: Self.maxSummaryChars) }
         self.rounds = rounds
+        self.wakeAttempt = max(0, wakeAttempt)
+        self.deliveredWakeRounds = deliveredWakeRounds
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, task, totalRounds, currentRound, status, authorModel, authorEffort
+        case defaultReviewerModel, defaultReviewerEffort, reviewerModelLocked, reviewerEffortLocked
+        case startedAt, updatedAt, finishedAt, pauseReason, finalSummary, rounds
+        case wakeAttempt, deliveredWakeRounds
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        task = try container.decode(String.self, forKey: .task)
+        totalRounds = try container.decode(Int.self, forKey: .totalRounds)
+        currentRound = try container.decode(Int.self, forKey: .currentRound)
+        status = try container.decode(CrossReviewStatus.self, forKey: .status)
+        authorModel = try container.decodeIfPresent(String.self, forKey: .authorModel)
+        authorEffort = try container.decodeIfPresent(String.self, forKey: .authorEffort)
+        defaultReviewerModel = try container.decode(String.self, forKey: .defaultReviewerModel)
+        defaultReviewerEffort = try container.decode(String.self, forKey: .defaultReviewerEffort)
+        reviewerModelLocked = try container.decode(Bool.self, forKey: .reviewerModelLocked)
+        reviewerEffortLocked = try container.decode(Bool.self, forKey: .reviewerEffortLocked)
+        startedAt = try container.decode(Date.self, forKey: .startedAt)
+        updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+        finishedAt = try container.decodeIfPresent(Date.self, forKey: .finishedAt)
+        pauseReason = try container.decodeIfPresent(String.self, forKey: .pauseReason)
+        finalSummary = try container.decodeIfPresent(String.self, forKey: .finalSummary)
+        rounds = try container.decode([CrossReviewRound].self, forKey: .rounds)
+        wakeAttempt = try container.decodeIfPresent(Int.self, forKey: .wakeAttempt) ?? 0
+        deliveredWakeRounds = try container.decodeIfPresent([Int].self, forKey: .deliveredWakeRounds) ?? []
     }
 
     public static func start(task: String, totalRounds: Int, authorModel: String?, authorEffort: String?,
@@ -178,6 +215,29 @@ public struct CrossReviewState: Codable, Hashable, Identifiable, Sendable {
     /// First round number whose isolated review has not completed yet, or `nil` when all reviews finished.
     public var nextIncompleteReviewRound: Int? {
         rounds.first(where: { $0.review.status != .completed })?.number
+    }
+
+    public static let wakeLocalIDPrefix = "cross-review-wake:"
+
+    public func wakeLocalIDPrefixForReview() -> String {
+        "\(Self.wakeLocalIDPrefix)\(id):"
+    }
+
+    public func wakeLocalID(for round: Int) -> String {
+        "\(Self.wakeLocalIDPrefix)\(id):a\(wakeAttempt):r\(round)"
+    }
+
+    public func hasDeliveredWake(for round: Int) -> Bool {
+        deliveredWakeRounds.contains(round)
+    }
+
+    /// Commits wakeup delivery for `round` in the current attempt. Returns `false` if already delivered (Invariant 13).
+    @discardableResult
+    public mutating func markWakeDelivered(for round: Int, now: Date = Date()) -> Bool {
+        guard !deliveredWakeRounds.contains(round) else { return false }
+        deliveredWakeRounds.append(round)
+        updatedAt = now
+        return true
     }
 
     /// The currently active (or most relevant) stage for compact strip headlines.
@@ -345,6 +405,8 @@ public struct CrossReviewState: Codable, Hashable, Identifiable, Sendable {
         status = .running
         pauseReason = nil
         finishedAt = nil
+        wakeAttempt += 1
+        deliveredWakeRounds = []
         updatedAt = now
         if let roundIndex = rounds.firstIndex(where: { $0.review.status != .completed }) {
             currentRound = rounds[roundIndex].number

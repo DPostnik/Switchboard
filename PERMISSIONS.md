@@ -1119,18 +1119,24 @@ basename and remain local to the chat after the temporary transfer files expire.
 
 An explicit `/cross-review`, `/project:cross-review` or `$cross-review` command (including
 `--resume` for a paused or failed run in the same chat) in an interactive Antigravity, Claude
-or Codex chat authorizes that turn to send plan material to an isolated reviewer (user decision
-2026-12-07, updated 2026-12-18). The fixed `review_plan` app-owned tool uses channel 3 through
-the existing chat MCP server. Its ephemeral per-turn exchange folder is supplied by the app and
-stays outside the project's grants. Arguments contain only a bounded text payload, round number,
-and optional typed `summary` (max 600 bytes), `feedback_summary` (max 600 bytes), `reviewer`,
-and `effort` fields on submission (never on status polls). Each round can be submitted once, in
-order, within the user's two- or three-round budget. Status requests reuse the existing receipt.
-Switchboard mirrors submitted requests and completed results into an app-owned, owner-only
-durable folder (`cross-reviews/<chatID>/<reviewID>`, mode `0700`, outside every agent sandbox)
-and persists bounded stage summaries on `Chat.crossReview` so progress survives turn stops and
-app restarts until explicitly dismissed; deleting the ephemeral per-turn folder still revokes
-`review_plan` immediately when a turn stops or finishes.
+or Codex chat authorizes that cross-review run to send plan material to an isolated reviewer (user
+decision 2026-12-07, updated 2026-12-18 and 2026-12-19 decision `3.2`). The fixed `review_plan`
+app-owned tool uses channel 3 through the existing chat MCP server. Its ephemeral exchange folder
+is supplied by the app and stays outside the project's grants. Arguments contain only a bounded
+text payload, round number, and optional typed `summary` (max 600 bytes), `feedback_summary`
+(max 600 bytes), `reviewer`, and `effort` fields on submission (never on status checks). Each
+round can be submitted once, in order, within the user's two- or three-round budget. Submission
+and status checks return immediately without blocking the single-threaded MCP server
+(`{"status": "pending", "round": N, "wakeup": true}`); the author ends its turn and Switchboard
+queues one fixed app-owned wakeup message per completed or failed round (persist-before-send
+idempotent per `(reviewID, wakeAttempt, round)`, Invariant 13). Switchboard mirrors submitted
+requests and completed results into an app-owned, owner-only durable folder
+(`cross-reviews/<chatID>/<reviewID>`, mode `0700`, outside every agent sandbox) and persists
+bounded stage summaries on `Chat.crossReview` so progress survives turn stops and app restarts
+until explicitly dismissed. While a submitted round is running or its wakeup is queued, the
+ephemeral folder stays open across the app-woken turns of that single run; it is still deleted
+immediately to revoke `review_plan` on user stop, review failure, turn completion without a
+pending/woken round, final round completion, agent reset, or app shutdown.
 
 The default reviewer is Claude Fable 5.2 High for Antigravity and Codex authors, and
 GPT-6.2 Astra High for Claude authors. Explicit `--author`/`--executor` and `--reviewer`
