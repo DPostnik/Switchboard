@@ -1,0 +1,269 @@
+import Foundation
+import Testing
+import AgentContract
+@testable import ContextCore
+
+@Test func handoffPlanControlDecodesStage1aPayloadBackwardCompatibly() throws {
+    let legacyJSON = """
+    {
+      "stepChatIDs": {"step-1": "chat-1"},
+      "stepLaunchStates": {"step-1": "launched"},
+      "dismissedStepIDs": [],
+      "skippedStepIDs": [],
+      "manualStepCompletions": {}
+    }
+    """
+    let control = try JSONDecoder().decode(HandoffPlanControl.self, from: Data(legacyJSON.utf8))
+    #expect(control.stepChatIDs["step-1"] == "chat-1")
+    #expect(control.stepLaunchStates["step-1"] == .launched)
+    #expect(control.autoAdvanceEnabled == false)
+    #expect(control.autoAdvanceOpenChat == false)
+    #expect(control.planImmutableDigest == nil)
+    #expect(control.approvedSteps.isEmpty)
+    #expect(control.pausedReason == nil)
+    #expect(control.evaluatedAutoAdvanceStepIDs.isEmpty)
+}
+
+@Test func handoffPlanPauseReasonsHaveNonEmptyRUAndENCopy() {
+    for reason in HandoffPlanPauseReason.allCases {
+        #expect(!reason.localizedDescription(language: .russian).isEmpty)
+        #expect(!reason.localizedDescription(language: .english).isEmpty)
+    }
+    #expect(HandoffPlanPauseReason.planModified.requiresReapproval)
+    #expect(HandoffPlanPauseReason.proposalMismatch.requiresReapproval)
+    #expect(HandoffPlanPauseReason.roleChanged.requiresReapproval)
+    #expect(!HandoffPlanPauseReason.userPaused.requiresReapproval)
+    #expect(HandoffPlanPauseReason.userPaused.isTransient)
+    #expect(HandoffPlanPauseReason.appRestarted.isTransient)
+    #expect(HandoffPlanPauseReason.boundaryCrossing.isBoundaryCrossing)
+    #expect(!HandoffPlanPauseReason.boundaryCrossing.isTransient)
+}
+
+@Test func evaluateDecisionMatrixCoversAllCircuitBreakersAndNoops() {
+    let projectA = UUID()
+    let projectB = UUID()
+    let agent = AgentConnectionID.appClaude
+    let step1 = HandoffPlanStep(title: "Step 1", targetProjectID: projectA, targetProjectName: "ProjA", prompt: "Do 1", status: .completed, summary: "Done 1")
+    let step2 = HandoffPlanStep(title: "Step 2", targetProjectID: projectA, targetProjectName: "ProjA", prompt: "Do 2", useWorktree: false, acceptanceCriteria: "Tests pass", status: .staged)
+    let plan = HandoffPlan(sourceChatID: "creator", title: "Matrix Plan", steps: [step1, step2])
+
+    let det2 = HandoffPlan.deterministicProposalID(planID: plan.id, stepID: step2.id)
+    let proposal2 = HandoffProposal(
+        id: det2,
+        sourceChatID: "chat-1",
+        targetProjectID: projectA,
+        targetProjectName: "ProjA",
+        title: step2.title,
+        prompt: step2.prompt,
+        useWorktree: step2.useWorktree,
+        planID: plan.id,
+        stepID: step2.id,
+        stepPosition: 2,
+        totalSteps: 2
+    )
+
+    let approved2 = HandoffPlanAutoAdvance.approvedStep(for: step2, agent: agent, roleID: nil, effectiveRoleID: AgentRoleID.developer)
+    let baseControl = HandoffPlanControl(
+        autoAdvanceEnabled: true,
+        autoAdvanceOpenChat: true,
+        planImmutableDigest: HandoffPlanAutoAdvance.planImmutableDigest(for: plan),
+        approvedSteps: [step2.id: approved2]
+    )
+
+    func makeInput(
+        plan: HandoffPlan? = plan,
+        currentStepID: String? = step1.id,
+        control: HandoffPlanControl = baseControl,
+        turnStatus: AgentExecutionOutcome = .completed,
+        hasError: Bool = false,
+        wasStopped: Bool = false,
+        hasLimitResume: Bool = false,
+        isChatIdleForAutoAdvance: Bool = true,
+        hasPendingApproval: Bool = false,
+        hasOpenSettingsProposal: Bool = false,
+        isRestartPending: Bool = false,
+        isShuttingDown: Bool = false,
+        alreadyLaunchedStepIDs: Set<String> = [],
+        matchingProposal: HandoffProposal? = proposal2,
+        currentEffectiveRoleID: String = AgentRoleID.developer,
+        currentRoleIsUnrestricted: Bool = false,
+        nextEffectiveRoleID: String? = AgentRoleID.developer,
+        nextRoleIsUnrestricted: Bool = false,
+        targetProjectExists: Bool = true,
+        targetAgentAvailable: Bool = true,
+        targetRoleSupported: Bool = true,
+        hasUnmergedWorktreeCommits: Bool = false
+    ) -> HandoffPlanAutoAdvance.Input {
+        HandoffPlanAutoAdvance.Input(
+            plan: plan,
+            currentStepID: currentStepID,
+            control: control,
+            turnStatus: turnStatus,
+            hasError: hasError,
+            wasStopped: wasStopped,
+            hasLimitResume: hasLimitResume,
+            isChatIdleForAutoAdvance: isChatIdleForAutoAdvance,
+            hasPendingApproval: hasPendingApproval,
+            hasOpenSettingsProposal: hasOpenSettingsProposal,
+            isRestartPending: isRestartPending,
+            isShuttingDown: isShuttingDown,
+            alreadyLaunchedStepIDs: alreadyLaunchedStepIDs,
+            matchingProposal: matchingProposal,
+            currentEffectiveRoleID: currentEffectiveRoleID,
+            currentRoleIsUnrestricted: currentRoleIsUnrestricted,
+            nextEffectiveRoleID: nextEffectiveRoleID,
+            nextRoleIsUnrestricted: nextRoleIsUnrestricted,
+            targetProjectExists: targetProjectExists,
+            targetAgentAvailable: targetAgentAvailable,
+            targetRoleSupported: targetRoleSupported,
+            hasUnmergedWorktreeCommits: hasUnmergedWorktreeCommits
+        )
+    }
+
+    // Happy path -> startCountdown.
+    if case .startCountdown(let p, let next, let cfg) = HandoffPlanAutoAdvance.evaluate(input: makeInput()) {
+        #expect(p.id == det2)
+        #expect(next.id == step2.id)
+        #expect(cfg.agent == agent)
+        #expect(cfg.openChat == true)
+    } else {
+        Issue.record("Expected startCountdown on clean happy path")
+    }
+
+    // Noop cases.
+    #expect(HandoffPlanAutoAdvance.evaluate(input: makeInput(plan: nil)) == .noop)
+    var disabledControl = baseControl
+    disabledControl.autoAdvanceEnabled = false
+    #expect(HandoffPlanAutoAdvance.evaluate(input: makeInput(control: disabledControl)) == .noop)
+    var alreadyPaused = baseControl
+    alreadyPaused.pausedReason = .userPaused
+    #expect(HandoffPlanAutoAdvance.evaluate(input: makeInput(control: alreadyPaused)) == .noop)
+    var alreadyEvaluated = baseControl
+    alreadyEvaluated.evaluatedAutoAdvanceStepIDs.insert(step2.id)
+    #expect(HandoffPlanAutoAdvance.evaluate(input: makeInput(control: alreadyEvaluated)) == .noop)
+    #expect(HandoffPlanAutoAdvance.evaluate(input: makeInput(alreadyLaunchedStepIDs: [step2.id])) == .noop)
+
+    // Multi-turn step (clean turn, step not yet completed) -> .noop (toggle stays armed).
+    var multiTurnPlan = plan
+    multiTurnPlan.steps[0].status = .staged
+    #expect(HandoffPlanAutoAdvance.evaluate(input: makeInput(plan: multiTurnPlan)) == .noop)
+
+    // Cancelled plan -> .pause(.planCancelled).
+    var cancelledControl = baseControl
+    cancelledControl.cancelledAt = Date()
+    #expect(HandoffPlanAutoAdvance.evaluate(input: makeInput(control: cancelledControl)) == .pause(.planCancelled))
+
+    // Turn failures / stop / limit.
+    #expect(HandoffPlanAutoAdvance.evaluate(input: makeInput(hasLimitResume: true)) == .pause(.limitReached))
+    #expect(HandoffPlanAutoAdvance.evaluate(input: makeInput(turnStatus: .cancelled, wasStopped: true)) == .pause(.turnStopped))
+    #expect(HandoffPlanAutoAdvance.evaluate(input: makeInput(hasError: true)) == .pause(.turnFailed))
+    #expect(HandoffPlanAutoAdvance.evaluate(input: makeInput(turnStatus: .failed)) == .pause(.turnFailed))
+
+    // Approvals, settings proposals, restart, busy, dismissed.
+    #expect(HandoffPlanAutoAdvance.evaluate(input: makeInput(hasPendingApproval: true)) == .pause(.pendingApproval))
+    #expect(HandoffPlanAutoAdvance.evaluate(input: makeInput(hasOpenSettingsProposal: true)) == .pause(.settingsProposalOpen))
+    #expect(HandoffPlanAutoAdvance.evaluate(input: makeInput(isRestartPending: true)) == .pause(.restartPending))
+    #expect(HandoffPlanAutoAdvance.evaluate(input: makeInput(isShuttingDown: true)) == .pause(.restartPending))
+    #expect(HandoffPlanAutoAdvance.evaluate(input: makeInput(isChatIdleForAutoAdvance: false)) == .pause(.chatBusy))
+    var dismissedControl = baseControl
+    dismissedControl.dismissedStepIDs.insert(step2.id)
+    #expect(HandoffPlanAutoAdvance.evaluate(input: makeInput(control: dismissedControl)) == .pause(.stepDismissed))
+
+    // Target availability & Operator ban.
+    #expect(HandoffPlanAutoAdvance.evaluate(input: makeInput(targetProjectExists: false)) == .pause(.targetUnavailable))
+    #expect(HandoffPlanAutoAdvance.evaluate(input: makeInput(targetAgentAvailable: false)) == .pause(.targetUnavailable))
+    #expect(HandoffPlanAutoAdvance.evaluate(input: makeInput(targetRoleSupported: false)) == .pause(.targetUnavailable))
+    #expect(HandoffPlanAutoAdvance.evaluate(input: makeInput(currentEffectiveRoleID: AgentRoleID.fullOperator)) == .pause(.operatorRoleNotAutoLaunched))
+    #expect(HandoffPlanAutoAdvance.evaluate(input: makeInput(nextEffectiveRoleID: AgentRoleID.fullOperator)) == .pause(.operatorRoleNotAutoLaunched))
+    #expect(HandoffPlanAutoAdvance.evaluate(input: makeInput(nextRoleIsUnrestricted: true)) == .pause(.operatorRoleNotAutoLaunched))
+
+    // Plan modified / role changed / missing proposal / proposal mismatch.
+    var mutatedPlan = plan
+    mutatedPlan.steps[1].prompt = "Tampered prompt"
+    #expect(HandoffPlanAutoAdvance.evaluate(input: makeInput(plan: mutatedPlan)) == .pause(.planModified))
+    #expect(HandoffPlanAutoAdvance.evaluate(input: makeInput(nextEffectiveRoleID: AgentRoleID.editor)) == .pause(.roleChanged))
+    #expect(HandoffPlanAutoAdvance.evaluate(input: makeInput(matchingProposal: nil)) == .pause(.missingProposal))
+    var tamperedProposal = proposal2
+    tamperedProposal.prompt = "Injected prompt"
+    #expect(HandoffPlanAutoAdvance.evaluate(input: makeInput(matchingProposal: tamperedProposal)) == .pause(.proposalMismatch))
+
+    // Boundary crossing (different project OR different role).
+    let step2OtherProject = HandoffPlanStep(id: step2.id, title: step2.title, targetProjectID: projectB, targetProjectName: "ProjB", prompt: step2.prompt, status: .staged)
+    let crossPlan = HandoffPlan(id: plan.id, sourceChatID: "creator", title: plan.title, steps: [step1, step2OtherProject])
+    var crossControl = baseControl
+    crossControl.planImmutableDigest = HandoffPlanAutoAdvance.planImmutableDigest(for: crossPlan)
+    crossControl.approvedSteps[step2.id] = HandoffPlanAutoAdvance.approvedStep(for: step2OtherProject, agent: agent, roleID: nil, effectiveRoleID: AgentRoleID.developer)
+    var crossProposal = proposal2
+    crossProposal.targetProjectID = projectB
+    #expect(HandoffPlanAutoAdvance.evaluate(input: makeInput(plan: crossPlan, control: crossControl, matchingProposal: crossProposal)) == .pause(.boundaryCrossing))
+
+    // Unmerged worktree commits pause when next step uses worktree: false.
+    #expect(HandoffPlanAutoAdvance.evaluate(input: makeInput(hasUnmergedWorktreeCommits: true)) == .pause(.unmergedWorktreeCommits))
+}
+
+@Test func threeStepChainPerformsTwoConsecutiveAutoAdvancesWithStableDigests() {
+    let project = UUID()
+    let agent = AgentConnectionID.originalCodex
+    let step1 = HandoffPlanStep(title: "Step 1", targetProjectID: project, targetProjectName: "Repo", prompt: "Implement core", status: .staged)
+    let step2 = HandoffPlanStep(title: "Step 2", targetProjectID: project, targetProjectName: "Repo", prompt: "Wire UI", status: .pending)
+    let step3 = HandoffPlanStep(title: "Step 3", targetProjectID: project, targetProjectName: "Repo", prompt: "Add tests", status: .pending)
+    var plan = HandoffPlan(sourceChatID: "creator", title: "3-Step Relay", steps: [step1, step2, step3])
+
+    // User opts into autoAdvance before step 1 finishes: approve all remaining steps once.
+    var control = HandoffPlanControl(
+        autoAdvanceEnabled: true,
+        autoAdvanceOpenChat: false,
+        planImmutableDigest: HandoffPlanAutoAdvance.planImmutableDigest(for: plan),
+        approvedSteps: [
+            step1.id: HandoffPlanAutoAdvance.approvedStep(for: step1, agent: agent, roleID: nil, effectiveRoleID: AgentRoleID.developer),
+            step2.id: HandoffPlanAutoAdvance.approvedStep(for: step2, agent: agent, roleID: nil, effectiveRoleID: AgentRoleID.developer),
+            step3.id: HandoffPlanAutoAdvance.approvedStep(for: step3, agent: agent, roleID: nil, effectiveRoleID: AgentRoleID.developer),
+        ]
+    )
+
+    // Transition 1 -> 2: step 1 mutates runtime fields (status, summary, commitSHA, nextStepNotes); step 2 becomes staged.
+    plan.steps[0].status = .completed
+    plan.steps[0].summary = "Core built"
+    plan.steps[0].commitSHA = "abcdef1"
+    plan.steps[0].nextStepNotes = "Wire the popover"
+    plan.steps[1].status = .staged
+    let det2 = HandoffPlan.deterministicProposalID(planID: plan.id, stepID: step2.id)
+    plan.steps[1].proposalID = det2
+    let prop2 = HandoffProposal(id: det2, sourceChatID: "chat-1", targetProjectID: project, targetProjectName: "Repo", title: step2.title, prompt: step2.prompt, useWorktree: false, planID: plan.id, stepID: step2.id, stepPosition: 2, totalSteps: 3)
+
+    let decision1 = HandoffPlanAutoAdvance.evaluate(input: .init(plan: plan, currentStepID: step1.id, control: control, matchingProposal: prop2))
+    guard case .startCountdown(let p2, let next2, let cfg2) = decision1 else {
+        Issue.record("Expected auto-advance countdown from step 1 -> step 2, got \(decision1)")
+        return
+    }
+    #expect(p2.id == det2)
+    #expect(next2.id == step2.id)
+    #expect(cfg2.nextStepID == step2.id)
+    control.evaluatedAutoAdvanceStepIDs.insert(step2.id)
+    control.stepLaunchStates[step2.id] = .launched
+
+    // Transition 2 -> 3: step 2 mutates runtime fields; step 3 becomes staged. Digests MUST still match!
+    plan.steps[1].status = .completed
+    plan.steps[1].summary = "UI wired"
+    plan.steps[1].commitSHA = "1234567"
+    plan.steps[2].status = .staged
+    let det3 = HandoffPlan.deterministicProposalID(planID: plan.id, stepID: step3.id)
+    plan.steps[2].proposalID = det3
+    let prop3 = HandoffProposal(id: det3, sourceChatID: "chat-2", targetProjectID: project, targetProjectName: "Repo", title: step3.title, prompt: step3.prompt, useWorktree: false, planID: plan.id, stepID: step3.id, stepPosition: 3, totalSteps: 3)
+
+    let decision2 = HandoffPlanAutoAdvance.evaluate(input: .init(plan: plan, currentStepID: step2.id, control: control, matchingProposal: prop3))
+    guard case .startCountdown(let p3, let next3, let cfg3) = decision2 else {
+        Issue.record("Expected auto-advance countdown from step 2 -> step 3, got \(decision2)")
+        return
+    }
+    #expect(p3.id == det3)
+    #expect(next3.id == step3.id)
+    #expect(cfg3.nextStepID == step3.id)
+    control.evaluatedAutoAdvanceStepIDs.insert(step3.id)
+    control.stepLaunchStates[step3.id] = .launched
+
+    // Step 3 completes -> no more steps -> .noop.
+    plan.steps[2].status = .completed
+    let decision3 = HandoffPlanAutoAdvance.evaluate(input: .init(plan: plan, currentStepID: step3.id, control: control))
+    #expect(decision3 == .noop)
+}

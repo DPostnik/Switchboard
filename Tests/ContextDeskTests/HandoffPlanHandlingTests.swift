@@ -192,3 +192,254 @@ import AgentContract
     let dismissCmd = RemoteCommand(owner: "owner", device: "dev", project: UUID().uuidString, chat: "c1", kind: "queue", text: RemoteCommand.handoffDismissPrefix + detID)
     #expect(try dismissCmd.handoffDismissID() == detID)
 }
+
+@MainActor
+@Test func handoffPlanAutoAdvanceProducersOutsideEvaluateAndResumeMachine() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let store = AppStore(file: root.appendingPathComponent("metadata.sqlite"))
+    var project = Project(path: root.path)
+    project.chatRoleID = AgentRoleID.developer
+    let creatorChat = Chat(id: "creator", projectID: project.id, title: "Creator", model: "m")
+    let step1 = HandoffPlanStep(title: "Step 1", targetProjectID: project.id, targetProjectName: project.name, prompt: "Do 1", status: .completed, summary: "Done 1")
+    let step2 = HandoffPlanStep(title: "Step 2", targetProjectID: project.id, targetProjectName: project.name, prompt: "Do 2", status: .staged)
+    var plan = HandoffPlan(sourceChatID: creatorChat.id, title: "Auto Plan", steps: [step1, step2])
+    let det2 = HandoffPlan.deterministicProposalID(planID: plan.id, stepID: step2.id)
+    plan.steps[1].proposalID = det2
+
+    var step1Chat = Chat(id: "step1-chat", projectID: project.id, title: "Step 1", model: "m")
+    step1Chat.handoffPlanRef = HandoffPlanRef(planID: plan.id, stepID: step1.id)
+
+    let inbox = root.appendingPathComponent("handoff-proposals", isDirectory: true)
+    let plansDir = root.appendingPathComponent("handoff-plans", isDirectory: true)
+    try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: plansDir, withIntermediateDirectories: true)
+
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .iso8601
+    try encoder.encode(plan).write(to: HandoffPlanStore.planURL(id: plan.id, directory: plansDir))
+    let prop2 = HandoffProposal(id: det2, sourceChatID: step1Chat.id, targetProjectID: project.id, targetProjectName: project.name, title: step2.title, prompt: step2.prompt, useWorktree: false, planID: plan.id, stepID: step2.id, stepPosition: 2, totalSteps: 2)
+    try HandoffProposalInbox.write(prop2, directory: inbox)
+
+    let model = DeskModel(
+        agents: [],
+        store: store,
+        capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
+        pluginDirectory: root.appendingPathComponent("plugins"),
+        summaryResources: nil,
+        summaryHome: root.appendingPathComponent("claude"),
+        jobStore: JobStore(file: root.appendingPathComponent("jobs.json"))
+    )
+    model.state.projects = [project]
+    model.state.chats = [creatorChat, step1Chat]
+    model.handoffProposalDirectory = inbox
+    model.handoffPlansDirectory = plansDir
+    model.handoffPlanCountdownDuration = 10
+    model.refreshHandoffPlans()
+    model.refreshHandoffProposals()
+
+    // 1. Startup producer: active autoAdvance without .launching -> .appRestarted; with .launching -> .interruptedLaunch.
+    model.mutateHandoffPlanControl(for: plan.id) {
+        $0.autoAdvanceEnabled = true
+        $0.pausedReason = nil
+    }
+    model.recoverHandoffPlanLaunchStatesOnLaunch()
+    #expect(model.handoffPlanControl(for: plan.id).pausedReason == .appRestarted)
+
+    model.mutateHandoffPlanControl(for: plan.id) {
+        $0.stepLaunchStates[step2.id] = .launching
+        $0.pausedReason = nil
+    }
+    model.recoverHandoffPlanLaunchStatesOnLaunch()
+    #expect(model.handoffPlanControl(for: plan.id).stepLaunchStates[step2.id] == .uncertain)
+    #expect(model.handoffPlanControl(for: plan.id).pausedReason == .interruptedLaunch)
+
+    // Clear uncertain launch state and enable autoAdvance cleanly.
+    model.mutateHandoffPlanControl(for: plan.id) { $0.stepLaunchStates.removeValue(forKey: step2.id) }
+    #expect(model.enableHandoffPlanAutoAdvance(planID: plan.id, agent: .appClaude, openChat: false, currentChatID: step1Chat.id) == nil)
+    #expect(model.handoffPlanControl(for: plan.id).autoAdvanceEnabled)
+    #expect(model.handoffPlanControl(for: plan.id).pausedReason == nil)
+
+    // 2. Countdown producers: userPaused, userActivityInChat, restartPending, stepDismissed.
+    let cfg = HandoffPlanAutoAdvance.LaunchConfig(
+        planID: plan.id, currentStepID: step1.id, nextStepID: step2.id, proposalID: det2,
+        targetProjectID: project.id, agent: .appClaude, roleID: nil, effectiveRoleID: AgentRoleID.developer, openChat: false
+    )
+    model.startHandoffPlanCountdown(plan: plan, currentStep: step1, nextStep: step2, proposal: prop2, config: cfg)
+    #expect(model.handoffPlanCountdowns[plan.id] != nil)
+    #expect(!model.readyForRestart)
+
+    // userActivityInChat cancels countdown and pauses.
+    model.noteUserActivityInChatForHandoffPlan(step1Chat.id)
+    #expect(model.handoffPlanCountdowns[plan.id] == nil)
+    #expect(model.handoffPlanControl(for: plan.id).pausedReason == .userActivityInChat)
+
+    // Transient pause resumes cleanly when digests are unchanged.
+    #expect(model.resumeHandoffPlanAutoAdvance(planID: plan.id) == true)
+    #expect(model.handoffPlanControl(for: plan.id).pausedReason == nil)
+
+    // restartPending cancels countdown when restartRequested flips to true.
+    model.startHandoffPlanCountdown(plan: plan, currentStep: step1, nextStep: step2, proposal: prop2, config: cfg)
+    model.restartRequested = true
+    #expect(model.handoffPlanCountdowns[plan.id] == nil)
+    #expect(model.handoffPlanControl(for: plan.id).pausedReason == .restartPending)
+    model.restartRequested = false
+    #expect(model.resumeHandoffPlanAutoAdvance(planID: plan.id) == true)
+
+    // userPaused cancels countdown.
+    model.startHandoffPlanCountdown(plan: plan, currentStep: step1, nextStep: step2, proposal: prop2, config: cfg)
+    model.pauseHandoffPlanAutoAdvance(planID: plan.id, reason: .userPaused)
+    #expect(model.handoffPlanCountdowns[plan.id] == nil)
+    #expect(model.handoffPlanControl(for: plan.id).pausedReason == .userPaused)
+    #expect(model.resumeHandoffPlanAutoAdvance(planID: plan.id) == true)
+
+    // stepDismissed cancels countdown and pauses.
+    model.startHandoffPlanCountdown(plan: plan, currentStep: step1, nextStep: step2, proposal: prop2, config: cfg)
+    model.dismissHandoffProposal(det2)
+    #expect(model.handoffPlanCountdowns[plan.id] == nil)
+    #expect(model.handoffPlanControl(for: plan.id).pausedReason == .stepDismissed)
+    #expect(model.restoreHandoffPlanStep(planID: plan.id, stepID: step2.id, sourceChatID: step1Chat.id))
+    #expect(model.resumeHandoffPlanAutoAdvance(planID: plan.id) == true)
+
+    // 3. Resume state machine: security-change pause after planModified / roleChanged requires re-approval.
+    model.pauseHandoffPlanAutoAdvance(planID: plan.id, reason: .userPaused)
+    // Mutate project default role to Editor while paused -> transient resume must fail and transition to .roleChanged!
+    model.state.projects[0].chatRoleID = AgentRoleID.editor
+    #expect(model.resumeHandoffPlanAutoAdvance(planID: plan.id) == false)
+    #expect(model.handoffPlanControl(for: plan.id).pausedReason == .roleChanged)
+    // Security-change pause cannot resume directly without re-approval.
+    #expect(model.resumeHandoffPlanAutoAdvance(planID: plan.id) == false)
+    // Re-approving updates digests and clears pausedReason.
+    #expect(model.reapproveAndResumeHandoffPlanAutoAdvance(planID: plan.id, agent: .appClaude, openChat: false, currentChatID: step1Chat.id) == nil)
+    #expect(model.handoffPlanControl(for: plan.id).pausedReason == nil)
+
+    // Operator role blocks enabling autoAdvance.
+    model.state.projects[0].chatRoleID = AgentRoleID.fullOperator
+    #expect(model.enableHandoffPlanAutoAdvance(planID: plan.id, agent: .appClaude, openChat: false, currentChatID: step1Chat.id) == .operatorRoleNotAutoLaunched)
+}
+
+@MainActor
+@Test func handoffPlanLaunchGateRejectsTamperedFilesAndHandlesQueuedDrainAndWasStopped() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let store = AppStore(file: root.appendingPathComponent("metadata.sqlite"))
+    var project = Project(path: root.path)
+    project.chatRoleID = AgentRoleID.developer
+    let creatorChat = Chat(id: "creator", projectID: project.id, title: "Creator", model: "m")
+    let step1 = HandoffPlanStep(title: "Step 1", targetProjectID: project.id, targetProjectName: project.name, prompt: "Do 1", status: .completed, summary: "Done")
+    let step2 = HandoffPlanStep(title: "Step 2", targetProjectID: project.id, targetProjectName: project.name, prompt: "Do 2", status: .staged)
+    var plan = HandoffPlan(sourceChatID: creatorChat.id, title: "Gate Plan", steps: [step1, step2])
+    let det2 = HandoffPlan.deterministicProposalID(planID: plan.id, stepID: step2.id)
+    plan.steps[1].proposalID = det2
+
+    var step1Chat = Chat(id: "step1-chat", projectID: project.id, title: "Step 1", model: "m")
+    step1Chat.handoffPlanRef = HandoffPlanRef(planID: plan.id, stepID: step1.id)
+
+    let inbox = root.appendingPathComponent("handoff-proposals", isDirectory: true)
+    let plansDir = root.appendingPathComponent("handoff-plans", isDirectory: true)
+    try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: plansDir, withIntermediateDirectories: true)
+
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .iso8601
+    try encoder.encode(plan).write(to: HandoffPlanStore.planURL(id: plan.id, directory: plansDir))
+    let prop2 = HandoffProposal(id: det2, sourceChatID: step1Chat.id, targetProjectID: project.id, targetProjectName: project.name, title: step2.title, prompt: step2.prompt, useWorktree: false, planID: plan.id, stepID: step2.id, stepPosition: 2, totalSteps: 2)
+    try HandoffProposalInbox.write(prop2, directory: inbox)
+
+    let model = DeskModel(
+        agents: [],
+        store: store,
+        capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
+        pluginDirectory: root.appendingPathComponent("plugins"),
+        summaryResources: nil,
+        summaryHome: root.appendingPathComponent("claude"),
+        jobStore: JobStore(file: root.appendingPathComponent("jobs.json"))
+    )
+    model.state.projects = [project]
+    model.state.chats = [creatorChat, step1Chat]
+    model.handoffProposalDirectory = inbox
+    model.handoffPlansDirectory = plansDir
+    model.refreshHandoffPlans()
+    model.refreshHandoffProposals()
+    #expect(model.enableHandoffPlanAutoAdvance(planID: plan.id, agent: .appClaude, openChat: false, currentChatID: step1Chat.id) == nil)
+
+    // 1. Tampered proposal file on disk -> launch gate rejects with .proposalMismatch.
+    var tamperedProp = prop2
+    tamperedProp.prompt = "Tampered prompt in card"
+    try HandoffProposalInbox.write(tamperedProp, directory: inbox)
+    let outcome1 = await model.launchHandoffProposalOutcome(
+        det2, projectID: project.id, agent: .appClaude, roleID: nil,
+        title: step2.title, prompt: tamperedProp.prompt, useWorktree: false,
+        openAfterLaunch: false, markWebVisible: false, isAutoAdvance: true
+    )
+    if case .rejected = outcome1 {} else { Issue.record("Expected .rejected for tampered proposal") }
+    #expect(model.handoffPlanControl(for: plan.id).pausedReason == .proposalMismatch)
+
+    // Restore valid proposal and re-approve.
+    try HandoffProposalInbox.write(prop2, directory: inbox)
+    #expect(model.reapproveAndResumeHandoffPlanAutoAdvance(planID: plan.id, agent: .appClaude, openChat: false, currentChatID: step1Chat.id) == nil)
+
+    // 2. Tampered plan.json on disk -> launch gate rejects with .planModified.
+    var tamperedPlan = plan
+    tamperedPlan.steps[1].prompt = "Tampered prompt in plan.json"
+    try encoder.encode(tamperedPlan).write(to: HandoffPlanStore.planURL(id: plan.id, directory: plansDir))
+    var matchingTamperedProp = prop2
+    matchingTamperedProp.prompt = tamperedPlan.steps[1].prompt
+    try HandoffProposalInbox.write(matchingTamperedProp, directory: inbox)
+    let outcome2 = await model.launchHandoffProposalOutcome(
+        det2, projectID: project.id, agent: .appClaude, roleID: nil,
+        title: step2.title, prompt: tamperedPlan.steps[1].prompt, useWorktree: false,
+        openAfterLaunch: false, markWebVisible: false, isAutoAdvance: true
+    )
+    if case .rejected = outcome2 {} else { Issue.record("Expected .rejected for tampered plan.json") }
+    #expect(model.handoffPlanControl(for: plan.id).pausedReason == .planModified)
+
+    // Restore valid plan + proposal + re-approve.
+    try encoder.encode(plan).write(to: HandoffPlanStore.planURL(id: plan.id, directory: plansDir))
+    try HandoffProposalInbox.write(prop2, directory: inbox)
+    #expect(model.reapproveAndResumeHandoffPlanAutoAdvance(planID: plan.id, agent: .appClaude, openChat: false, currentChatID: step1Chat.id) == nil)
+
+    // 3. Manual Launch cancels active countdown without double-launching.
+    let cfg = HandoffPlanAutoAdvance.LaunchConfig(
+        planID: plan.id, currentStepID: step1.id, nextStepID: step2.id, proposalID: det2,
+        targetProjectID: project.id, agent: .appClaude, roleID: nil, effectiveRoleID: AgentRoleID.developer, openChat: false
+    )
+    model.handoffPlanCountdownDuration = 10
+    model.startHandoffPlanCountdown(plan: plan, currentStep: step1, nextStep: step2, proposal: prop2, config: cfg)
+    #expect(model.handoffPlanCountdowns[plan.id] != nil)
+    // Manual launch enters gate (cancels countdown immediately even though no agent client is connected in test).
+    _ = await model.launchHandoffProposalOutcome(
+        det2, projectID: project.id, agent: .appClaude, roleID: nil,
+        title: step2.title, prompt: step2.prompt, useWorktree: false,
+        openAfterLaunch: false, markWebVisible: false, isAutoAdvance: false
+    )
+    #expect(model.handoffPlanCountdowns[plan.id] == nil)
+    #expect(model.handoffPlanControl(for: plan.id).stepLaunchStates[step2.id] == nil) // rolled back cleanly from .preparing
+
+    // 4. Queued message drain after finishActiveTurn makes isChatIdleForAutoAdvance false -> pauses with .chatBusy.
+    model.mutateHandoffPlanControl(for: plan.id) {
+        $0.evaluatedAutoAdvanceStepIDs.removeAll()
+        $0.pausedReason = nil
+    }
+    model.state.queuedMessages = [
+        QueuedMessage(id: "q1", threadID: step1Chat.id, projectID: project.id, text: "Wait!", model: "m", effort: "medium")
+    ]
+    #expect(!model.isChatIdleForAutoAdvance(step1Chat.id))
+    await model.evaluateHandoffPlanAutoAdvanceAfterTurn(threadID: step1Chat.id, status: .completed, hasError: false, wasStopped: false)
+    #expect(model.handoffPlanControl(for: plan.id).pausedReason == .chatBusy)
+    model.state.queuedMessages = []
+
+    // 5. Capturing wasStopped before finishActiveTurn resets stopRequested -> pauses with .turnStopped.
+    #expect(model.resumeHandoffPlanAutoAdvance(planID: plan.id) == true)
+    model.runs[step1Chat.id] = ChatRunState(running: true, stopRequested: true, turnID: "turn-1")
+    let capturedWasStopped = (AgentExecutionOutcome.completed == .cancelled) || (model.runs[step1Chat.id]?.stopRequested == true)
+    model.finishActiveTurn(threadID: step1Chat.id, turnID: "turn-1", status: .completed, hasError: false)
+    #expect(model.runs[step1Chat.id]?.stopRequested == false)
+    #expect(capturedWasStopped == true)
+    await model.evaluateHandoffPlanAutoAdvanceAfterTurn(threadID: step1Chat.id, status: .completed, hasError: false, wasStopped: capturedWasStopped)
+    #expect(model.handoffPlanControl(for: plan.id).pausedReason == .turnStopped)
+}

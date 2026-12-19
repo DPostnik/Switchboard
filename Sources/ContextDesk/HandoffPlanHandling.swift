@@ -1,5 +1,29 @@
 import Foundation
+import UserNotifications
+import AgentContract
 import ContextCore
+
+/// Active 5-second auto-advance countdown shown simultaneously in `HandoffProposalCard`, `HandoffPlanBar`
+/// (step chat and creator chat), the sidebar chat row badge, and a macOS system notification.
+struct HandoffPlanAutoAdvanceCountdown: Equatable, Identifiable {
+    var id: String { proposalID }
+    let planID: String
+    let currentStepID: String
+    let nextStepID: String
+    let nextStepPosition: Int
+    let totalSteps: Int
+    let nextStepTitle: String
+    let targetProjectName: String
+    let proposalID: String
+    let sourceChatID: String
+    let creatorChatID: String
+    let summary: String?
+    let nextStepNotes: String?
+    let config: HandoffPlanAutoAdvance.LaunchConfig
+    let startedAt: Date
+    let fireAt: Date
+    var remainingSeconds: Int
+}
 
 /// App-owned lifecycle, reconciliation, recovery, and fallback controls for multi-step `/handoff-plan` workflows.
 /// In Stages 1a/1b, `plan.json` is written only by `ChatDirectoryRuntime/server.py` (except 30-day retention under
@@ -20,11 +44,13 @@ import ContextCore
     }
 
     /// Startup recovery: `.preparing` never created a session and resets safely to nil;
-    /// `.launching` may have created a session before a crash and becomes `.uncertain`.
+    /// `.launching` may have created a session before a crash and becomes `.uncertain` with `interruptedLaunch`;
+    /// active `autoAdvance` plans without an existing pause are paused with `appRestarted`.
     func recoverHandoffPlanLaunchStatesOnLaunch() {
         guard var controls = state.handoffPlanControls, !controls.isEmpty else { return }
         var changed = false
         for (planID, var control) in controls {
+            var hadInterruptedLaunch = false
             for (stepID, launchState) in control.stepLaunchStates {
                 switch launchState {
                 case .preparing:
@@ -32,10 +58,23 @@ import ContextCore
                     changed = true
                 case .launching:
                     control.stepLaunchStates[stepID] = .uncertain
+                    hadInterruptedLaunch = true
                     changed = true
                 case .launched, .uncertain:
                     break
                 }
+            }
+            if hadInterruptedLaunch {
+                if control.pausedReason != .interruptedLaunch {
+                    control.pausedReason = .interruptedLaunch
+                    changed = true
+                }
+            } else if control.autoAdvanceEnabled,
+                      control.pausedReason == nil,
+                      control.cancelledAt == nil,
+                      control.finishedAt == nil {
+                control.pausedReason = .appRestarted
+                changed = true
             }
             controls[planID] = control
         }
@@ -186,10 +225,14 @@ import ContextCore
     func dismissHandoffPlanStep(planID: String, stepID: String) {
         let planKey = planID.lowercased()
         let stepKey = stepID.lowercased()
+        cancelHandoffPlanCountdown(planID: planKey, stepID: stepKey)
         let detID = HandoffPlan.deterministicProposalID(planID: planKey, stepID: stepKey)
         HandoffProposalInbox.remove(detID, directory: handoffProposalDirectory)
         mutateHandoffPlanControl(for: planKey) { control in
             control.dismissedStepIDs.insert(stepKey)
+            if control.autoAdvanceEnabled && control.pausedReason == nil {
+                control.pausedReason = .stepDismissed
+            }
         }
         persist()
         refreshHandoffProposals()
@@ -242,8 +285,11 @@ import ContextCore
 
     func cancelHandoffPlan(_ planID: String) {
         let planKey = planID.lowercased()
+        cancelHandoffPlanCountdown(planID: planKey)
         mutateHandoffPlanControl(for: planKey) { control in
             control.cancelledAt = Date()
+            control.autoAdvanceEnabled = false
+            control.pausedReason = .planCancelled
         }
         for proposal in handoffProposals where proposal.planID?.lowercased() == planKey {
             HandoffProposalInbox.remove(proposal.id, directory: handoffProposalDirectory)
@@ -392,5 +438,456 @@ import ContextCore
             return (branch, checkRef, isMerged == false)
         }
         return (nil, nil, false)
+    }
+
+    // MARK: - Opt-in Auto-Advance, Countdown & Resume State Machine (Stage 1b)
+
+    static let handoffPlanCountdownNoticePrefix = "handoff-plan-countdown:"
+    static func handoffPlanCountdownNoticeID(planID: String, stepID: String) -> String {
+        handoffPlanCountdownNoticePrefix + planID.lowercased() + ":" + stepID.lowercased()
+    }
+
+    /// Strict idle check for auto-advance: covers active turns, in-flight delivery, background tasks/sub-agents, and queued messages.
+    func isChatIdleForAutoAdvance(_ threadID: String) -> Bool {
+        !isBusy(threadID: threadID)
+            && runs[threadID]?.sending != true
+            && !backgroundWorkChatIDs.contains(threadID)
+            && !queuedMessages.contains(where: { $0.threadID == threadID })
+    }
+
+    /// Resolves the effective `AgentRole` for a chat (explicit chat role or its project's default role).
+    func effectiveRole(for chat: Chat) -> AgentRole {
+        if let roleID = chat.roleID, let explicit = roleCatalog.role(roleID) {
+            return explicit
+        }
+        if let project = project(chat.projectID) {
+            return project.chatRole(roleCatalog)
+        }
+        return roleCatalog.role(AgentRoleID.developer) ?? AgentRoleCatalog.presets[0]
+    }
+
+    func handoffPlanCountdown(forProposalID proposalID: String) -> HandoffPlanAutoAdvanceCountdown? {
+        handoffPlanCountdowns.values.first { $0.proposalID == proposalID }
+    }
+
+    func handoffPlanCountdown(forChatID chatID: String) -> HandoffPlanAutoAdvanceCountdown? {
+        handoffPlanCountdowns.values.first { $0.sourceChatID == chatID || $0.creatorChatID == chatID }
+    }
+
+    /// Steps of `plan` that have not been completed or skipped yet (shown in the read-only review sheet before enabling auto-advance).
+    func remainingStepsForAutoAdvanceReview(plan: HandoffPlan) -> [HandoffPlanStep] {
+        let control = handoffPlanControl(for: plan.id)
+        return plan.steps.filter { step in
+            let key = step.id.lowercased()
+            let completed = step.status == .completed
+                || control.manualStepCompletions[key] != nil
+                || control.manualStepCompletions[step.id] != nil
+            let skipped = control.skippedStepIDs.contains(key) || control.skippedStepIDs.contains(step.id)
+            return !completed && !skipped
+        }
+    }
+
+    /// Checks whether enabling auto-advance on `plan` is blocked by an `Operator` role (in the current chat or any remaining step).
+    func operatorBlockerForAutoAdvance(plan: HandoffPlan, currentChatID: String?) -> Bool {
+        if let currentChatID,
+           let currentChat = state.chats.first(where: { $0.id == currentChatID }) {
+            let role = effectiveRole(for: currentChat)
+            if role.id == AgentRoleID.fullOperator || role.profile.effective.isUnrestricted {
+                return true
+            }
+        }
+        for step in remainingStepsForAutoAdvanceReview(plan: plan) {
+            guard let project = state.projects.first(where: { $0.id == step.targetProjectID && !$0.isRemoved }) else { continue }
+            let role = project.chatRole(roleCatalog)
+            if role.id == AgentRoleID.fullOperator || role.profile.effective.isUnrestricted {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Enables opt-in `autoAdvance` after the user reviews all remaining steps on macOS.
+    /// Does not start an immediate countdown for an already-staged card; takes effect on the next step transition.
+    @discardableResult
+    func enableHandoffPlanAutoAdvance(
+        planID: String,
+        agent: AgentConnectionID,
+        openChat: Bool,
+        currentChatID: String? = nil
+    ) -> HandoffPlanPauseReason? {
+        let planKey = planID.lowercased()
+        guard let plan = HandoffPlanStore.load(id: planKey, projects: state.projects, directory: handoffPlansDirectory)
+                ?? handoffPlan(id: planKey) else {
+            return .targetUnavailable
+        }
+        let existingControl = handoffPlanControl(for: planKey)
+        guard existingControl.cancelledAt == nil else { return .planCancelled }
+        if operatorBlockerForAutoAdvance(plan: plan, currentChatID: currentChatID) {
+            self.error = HandoffPlanPauseReason.operatorRoleNotAutoLaunched.localizedDescription()
+            return .operatorRoleNotAutoLaunched
+        }
+        let remaining = remainingStepsForAutoAdvanceReview(plan: plan)
+        var approved: [String: HandoffPlanApprovedStep] = [:]
+        for step in remaining {
+            guard let targetProject = state.projects.first(where: { $0.id == step.targetProjectID && !$0.isRemoved }) else {
+                self.error = HandoffPlanPauseReason.targetUnavailable.localizedDescription()
+                return .targetUnavailable
+            }
+            let effectiveRole = targetProject.chatRole(roleCatalog)
+            if effectiveRole.id == AgentRoleID.fullOperator || effectiveRole.profile.effective.isUnrestricted {
+                self.error = HandoffPlanPauseReason.operatorRoleNotAutoLaunched.localizedDescription()
+                return .operatorRoleNotAutoLaunched
+            }
+            approved[step.id.lowercased()] = HandoffPlanAutoAdvance.approvedStep(
+                for: step,
+                agent: agent,
+                roleID: nil,
+                effectiveRoleID: effectiveRole.id
+            )
+        }
+        let planDigest = HandoffPlanAutoAdvance.planImmutableDigest(for: plan)
+        mutateHandoffPlanControl(for: planKey) { control in
+            control.autoAdvanceEnabled = true
+            control.autoAdvanceOpenChat = openChat
+            control.planImmutableDigest = planDigest
+            control.approvedSteps = approved
+            control.pausedReason = nil
+        }
+        persist()
+        return nil
+    }
+
+    func disableHandoffPlanAutoAdvance(planID: String) {
+        let planKey = planID.lowercased()
+        cancelHandoffPlanCountdown(planID: planKey)
+        mutateHandoffPlanControl(for: planKey) { control in
+            control.autoAdvanceEnabled = false
+            control.pausedReason = nil
+        }
+        persist()
+    }
+
+    func pauseHandoffPlanAutoAdvance(planID: String, reason: HandoffPlanPauseReason) {
+        let planKey = planID.lowercased()
+        cancelHandoffPlanCountdown(planID: planKey)
+        mutateHandoffPlanControl(for: planKey) { control in
+            control.pausedReason = reason
+        }
+        persist()
+    }
+
+    /// Resumes a transiently paused plan after verifying that the plan and remaining step digests have not drifted.
+    /// Returns `false` if re-approval is required (or if digests drifted, in which case `pausedReason` transitions to `.planModified`/`.roleChanged`).
+    @discardableResult
+    func resumeHandoffPlanAutoAdvance(planID: String) -> Bool {
+        let planKey = planID.lowercased()
+        let control = handoffPlanControl(for: planKey)
+        guard control.autoAdvanceEnabled,
+              control.cancelledAt == nil,
+              let reason = control.pausedReason,
+              reason.isTransient else {
+            return false
+        }
+        guard let plan = HandoffPlanStore.load(id: planKey, projects: state.projects, directory: handoffPlansDirectory) else {
+            pauseHandoffPlanAutoAdvance(planID: planKey, reason: .planModified)
+            return false
+        }
+        guard control.planImmutableDigest == HandoffPlanAutoAdvance.planImmutableDigest(for: plan) else {
+            pauseHandoffPlanAutoAdvance(planID: planKey, reason: .planModified)
+            return false
+        }
+        for step in remainingStepsForAutoAdvanceReview(plan: plan) {
+            let stepKey = step.id.lowercased()
+            guard let approved = control.approvedSteps[stepKey] ?? control.approvedSteps[step.id] else {
+                pauseHandoffPlanAutoAdvance(planID: planKey, reason: .planModified)
+                return false
+            }
+            guard let project = state.projects.first(where: { $0.id == step.targetProjectID && !$0.isRemoved }) else {
+                pauseHandoffPlanAutoAdvance(planID: planKey, reason: .targetUnavailable)
+                return false
+            }
+            let effectiveRole = (approved.roleID.flatMap { roleCatalog.role($0) }) ?? project.chatRole(roleCatalog)
+            if effectiveRole.id == AgentRoleID.fullOperator || effectiveRole.profile.effective.isUnrestricted {
+                pauseHandoffPlanAutoAdvance(planID: planKey, reason: .operatorRoleNotAutoLaunched)
+                return false
+            }
+            if approved.effectiveRoleID != effectiveRole.id {
+                pauseHandoffPlanAutoAdvance(planID: planKey, reason: .roleChanged)
+                return false
+            }
+            let expectedDigest = HandoffPlanAutoAdvance.stepDigest(
+                for: step,
+                agent: approved.agent,
+                roleID: approved.roleID,
+                effectiveRoleID: effectiveRole.id
+            )
+            guard approved.digest == expectedDigest else {
+                pauseHandoffPlanAutoAdvance(planID: planKey, reason: .planModified)
+                return false
+            }
+        }
+        mutateHandoffPlanControl(for: planKey) { $0.pausedReason = nil }
+        persist()
+        return true
+    }
+
+    /// Re-approves remaining steps after a security-change pause (`planModified`, `proposalMismatch`, `roleChanged`) and resumes `autoAdvance`.
+    @discardableResult
+    func reapproveAndResumeHandoffPlanAutoAdvance(
+        planID: String,
+        agent: AgentConnectionID,
+        openChat: Bool,
+        currentChatID: String? = nil
+    ) -> HandoffPlanPauseReason? {
+        enableHandoffPlanAutoAdvance(planID: planID, agent: agent, openChat: openChat, currentChatID: currentChatID)
+    }
+
+    /// Post-`finishActiveTurn` hook: sequentially refreshes proposals and plans from disk, then evaluates the pure
+    /// `HandoffPlanAutoAdvance.evaluate(input:)` decision table.
+    func evaluateHandoffPlanAutoAdvanceAfterTurn(
+        threadID: String,
+        status: AgentExecutionOutcome,
+        hasError: Bool,
+        wasStopped: Bool
+    ) async {
+        await refreshHandoffProposalsAsync()
+        await refreshHandoffPlansAsync()
+
+        guard let chat = state.chats.first(where: { $0.id == threadID }),
+              let ref = chat.handoffPlanRef else { return }
+        let planKey = ref.planID.lowercased()
+        let control = handoffPlanControl(for: planKey)
+        guard control.autoAdvanceEnabled, control.pausedReason == nil else { return }
+
+        let plan = HandoffPlanStore.load(id: planKey, projects: state.projects, directory: handoffPlansDirectory)
+            ?? handoffPlan(id: planKey)
+        let currentRole = effectiveRole(for: chat)
+        let nextStep = plan?.nextPendingStep(after: ref.stepID, control: control)
+
+        var targetProjectExists = false
+        var targetAgentAvailable = false
+        var targetRoleSupported = false
+        var nextEffectiveRoleID: String?
+        var nextRoleIsUnrestricted = false
+        var matchingProposal: HandoffProposal?
+        var hasUnmergedWorktreeCommits = false
+
+        if let plan, let nextStep {
+            let nextKey = nextStep.id.lowercased()
+            let detID = HandoffPlan.deterministicProposalID(planID: plan.id, stepID: nextKey)
+            matchingProposal = handoffProposals.first { $0.id == detID }
+
+            if let targetProject = state.projects.first(where: { $0.id == nextStep.targetProjectID && !$0.isRemoved }) {
+                targetProjectExists = true
+                let approved = control.approvedSteps[nextKey] ?? control.approvedSteps[nextStep.id]
+                let explicitRole = approved?.roleID.flatMap { roleCatalog.role($0) }
+                let resolvedNextRole = explicitRole ?? targetProject.chatRole(roleCatalog)
+                nextEffectiveRoleID = resolvedNextRole.id
+                nextRoleIsUnrestricted = resolvedNextRole.profile.effective.isUnrestricted
+
+                let targetAgent = approved?.agent ?? defaultHandoffAgent()
+                let agentStateValue = agentState(targetAgent)
+                targetAgentAvailable = (agentStateValue.connected && agentStateValue.authenticated)
+                    || (!traits(targetAgent).contains(.connectsAtLaunch) && client(targetAgent) != nil)
+                let addOns = Self.projectAddOns(targetProject)
+                let permissions = resolvedNextRole.profile(for: targetProject, addOns: addOns, sharedRoots: sharedRoots)
+                if let support = agentStateValue.descriptor?.permissions {
+                    targetRoleSupported = support.unmet(permissions).isEmpty
+                } else {
+                    targetRoleSupported = true
+                }
+
+                if !nextStep.useWorktree {
+                    let prevInfo = await previousWorktreeInfoForPlanStep(plan: plan, stepID: nextStep.id, targetProject: targetProject)
+                    hasUnmergedWorktreeCommits = prevInfo.unmergedIntoHead
+                }
+            }
+        }
+
+        let alreadyLaunched = Set(state.chats.compactMap { candidate -> String? in
+            guard candidate.handoffPlanRef?.planID.lowercased() == planKey else { return nil }
+            return candidate.handoffPlanRef?.stepID.lowercased()
+        })
+
+        let input = HandoffPlanAutoAdvance.Input(
+            plan: plan,
+            currentStepID: ref.stepID,
+            control: control,
+            turnStatus: status,
+            hasError: hasError,
+            wasStopped: wasStopped,
+            hasLimitResume: chat.limitResume != nil,
+            isChatIdleForAutoAdvance: isChatIdleForAutoAdvance(threadID),
+            hasPendingApproval: pending.contains { $0.threadID == threadID },
+            hasOpenSettingsProposal: settingsProposalsByChat[threadID] != nil,
+            isRestartPending: restartRequested || !restartWaitingChatIDs.isEmpty,
+            isShuttingDown: shuttingDown,
+            alreadyLaunchedStepIDs: alreadyLaunched,
+            matchingProposal: matchingProposal,
+            currentEffectiveRoleID: currentRole.id,
+            currentRoleIsUnrestricted: currentRole.profile.effective.isUnrestricted,
+            nextEffectiveRoleID: nextEffectiveRoleID,
+            nextRoleIsUnrestricted: nextRoleIsUnrestricted,
+            targetProjectExists: targetProjectExists,
+            targetAgentAvailable: targetAgentAvailable,
+            targetRoleSupported: targetRoleSupported,
+            hasUnmergedWorktreeCommits: hasUnmergedWorktreeCommits
+        )
+
+        switch HandoffPlanAutoAdvance.evaluate(input: input) {
+        case .noop:
+            return
+        case .pause(let reason):
+            pauseHandoffPlanAutoAdvance(planID: planKey, reason: reason)
+        case .startCountdown(let proposal, let nextStep, let config):
+            guard let plan, let currentStep = plan.step(id: ref.stepID) else { return }
+            startHandoffPlanCountdown(plan: plan, currentStep: currentStep, nextStep: nextStep, proposal: proposal, config: config)
+        }
+    }
+
+    func startHandoffPlanCountdown(
+        plan: HandoffPlan,
+        currentStep: HandoffPlanStep,
+        nextStep: HandoffPlanStep,
+        proposal: HandoffProposal,
+        config: HandoffPlanAutoAdvance.LaunchConfig
+    ) {
+        let planKey = plan.id.lowercased()
+        let nextKey = nextStep.id.lowercased()
+        cancelHandoffPlanCountdown(planID: planKey)
+
+        mutateHandoffPlanControl(for: planKey) { control in
+            control.evaluatedAutoAdvanceStepIDs.insert(nextKey)
+        }
+        persist()
+
+        let duration = max(0.05, handoffPlanCountdownDuration)
+        let now = Date()
+        let fireAt = now.addingTimeInterval(duration)
+        let initialSeconds = max(1, Int(ceil(duration)))
+        let nextPos = (plan.stepIndex(id: nextKey) ?? 0) + 1
+        let summary = currentStep.summary ?? handoffPlanControl(for: planKey).manualStepCompletions[currentStep.id.lowercased()]?.summary
+        let countdown = HandoffPlanAutoAdvanceCountdown(
+            planID: planKey,
+            currentStepID: currentStep.id.lowercased(),
+            nextStepID: nextKey,
+            nextStepPosition: nextPos,
+            totalSteps: plan.steps.count,
+            nextStepTitle: nextStep.title,
+            targetProjectName: nextStep.targetProjectName,
+            proposalID: proposal.id,
+            sourceChatID: proposal.sourceChatID,
+            creatorChatID: plan.sourceChatID,
+            summary: summary,
+            nextStepNotes: currentStep.nextStepNotes,
+            config: config,
+            startedAt: now,
+            fireAt: fireAt,
+            remainingSeconds: initialSeconds
+        )
+        handoffPlanCountdowns[planKey] = countdown
+
+        let noticeID = Self.handoffPlanCountdownNoticeID(planID: planKey, stepID: nextKey)
+        var bodyParts = ["\(nextStep.targetProjectName) · \(nextStep.title)"]
+        if let summary, !summary.isEmpty {
+            bodyParts.append(String(summary.prefix(120)))
+        } else if let notes = currentStep.nextStepNotes, !notes.isEmpty {
+            bodyParts.append(String(notes.prefix(120)))
+        }
+        postNotice(
+            threadID: proposal.sourceChatID,
+            title: L10n.text(
+                "Автозапуск шага \(nextPos)/\(plan.steps.count) через \(initialSeconds) с",
+                "Auto-launching step \(nextPos)/\(plan.steps.count) in \(initialSeconds)s"
+            ),
+            identifier: noticeID,
+            actionID: noticeID,
+            body: bodyParts.joined(separator: " — ")
+        )
+
+        handoffPlanCountdownTasks[planKey] = Task { [weak self] in
+            guard let self else { return }
+            while !Task.isCancelled {
+                let remaining = fireAt.timeIntervalSinceNow
+                if remaining <= 0 { break }
+                let whole = max(1, Int(ceil(remaining)))
+                if var active = self.handoffPlanCountdowns[planKey], active.remainingSeconds != whole {
+                    active.remainingSeconds = whole
+                    self.handoffPlanCountdowns[planKey] = active
+                }
+                let stepSleep = min(1.0, remaining)
+                try? await Task.sleep(nanoseconds: UInt64(max(10_000_000, stepSleep * 1_000_000_000)))
+                if Task.isCancelled { return }
+                if self.shuttingDown || self.restartRequested || !self.restartWaitingChatIDs.isEmpty {
+                    self.pauseHandoffPlanAutoAdvance(planID: planKey, reason: .restartPending)
+                    return
+                }
+                if !self.isChatIdleForAutoAdvance(proposal.sourceChatID) {
+                    self.pauseHandoffPlanAutoAdvance(planID: planKey, reason: .chatBusy)
+                    return
+                }
+            }
+            guard !Task.isCancelled, let fired = self.handoffPlanCountdowns.removeValue(forKey: planKey) else { return }
+            self.handoffPlanCountdownTasks.removeValue(forKey: planKey)
+            self.removeHandoffPlanCountdownNotice(planID: planKey, stepID: fired.nextStepID)
+
+            guard !self.shuttingDown, !self.restartRequested, self.restartWaitingChatIDs.isEmpty else {
+                self.pauseHandoffPlanAutoAdvance(planID: planKey, reason: .restartPending)
+                return
+            }
+            guard self.isChatIdleForAutoAdvance(fired.sourceChatID) else {
+                self.pauseHandoffPlanAutoAdvance(planID: planKey, reason: .chatBusy)
+                return
+            }
+            _ = await self.launchHandoffProposalOutcome(
+                fired.proposalID,
+                projectID: fired.config.targetProjectID,
+                agent: fired.config.agent,
+                roleID: fired.config.roleID,
+                title: String(fired.nextStepTitle.prefix(HandoffProposal.maximumTitleLength)),
+                prompt: proposal.prompt,
+                useWorktree: nextStep.useWorktree,
+                openAfterLaunch: fired.config.openChat,
+                markWebVisible: false,
+                isAutoAdvance: true
+            )
+        }
+    }
+
+    func cancelHandoffPlanCountdown(planID: String, stepID: String? = nil) {
+        let planKey = planID.lowercased()
+        if let stepID,
+           let active = handoffPlanCountdowns[planKey],
+           active.nextStepID != stepID.lowercased() {
+            return
+        }
+        handoffPlanCountdownTasks.removeValue(forKey: planKey)?.cancel()
+        if let removed = handoffPlanCountdowns.removeValue(forKey: planKey) {
+            removeHandoffPlanCountdownNotice(planID: planKey, stepID: removed.nextStepID)
+        }
+    }
+
+    func pauseActiveHandoffPlanCountdowns(reason: HandoffPlanPauseReason) {
+        let activePlanIDs = Array(handoffPlanCountdowns.keys)
+        for planID in activePlanIDs {
+            pauseHandoffPlanAutoAdvance(planID: planID, reason: reason)
+        }
+    }
+
+    func noteUserActivityInChatForHandoffPlan(_ chatID: String) {
+        let affected = handoffPlanCountdowns.values
+            .filter { $0.sourceChatID == chatID }
+            .map(\.planID)
+        for planID in affected {
+            pauseHandoffPlanAutoAdvance(planID: planID, reason: .userActivityInChat)
+        }
+    }
+
+    private func removeHandoffPlanCountdownNotice(planID: String, stepID: String) {
+        let noticeID = Self.handoffPlanCountdownNoticeID(planID: planID, stepID: stepID)
+        notices.removeAll { $0.actionID == noticeID }
+        if Bundle.main.bundleURL.pathExtension == "app" {
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [noticeID])
+        }
     }
 }

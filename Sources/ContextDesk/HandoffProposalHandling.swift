@@ -114,7 +114,7 @@ import ContextCore
 
     func launchHandoffProposalOutcome(_ id: String, projectID: UUID, agent: AgentConnectionID, roleID: String? = nil,
                                       title: String, prompt: String, useWorktree: Bool, openAfterLaunch: Bool,
-                                      markWebVisible: Bool) async -> HandoffLaunchOutcome {
+                                      markWebVisible: Bool, isAutoAdvance: Bool = false) async -> HandoffLaunchOutcome {
         guard !launchingHandoffProposalIDs.contains(id), !shuttingDown else { return .rejected }
         refreshHandoffProposals()
         guard let proposal = handoffProposals.first(where: { $0.id == id }) else { return .rejected }
@@ -137,8 +137,12 @@ import ContextCore
         if let rawPlanID = proposal.planID, let rawStepID = proposal.stepID {
             let planKey = rawPlanID.lowercased()
             let stepKey = rawStepID.lowercased()
+            cancelHandoffPlanCountdown(planID: planKey, stepID: stepKey)
             guard let loadedPlan = HandoffPlanStore.load(id: planKey, projects: state.projects, directory: handoffPlansDirectory),
                   let stepIndex = loadedPlan.stepIndex(id: stepKey) else {
+                if isAutoAdvance {
+                    pauseHandoffPlanAutoAdvance(planID: planKey, reason: .planModified)
+                }
                 self.error = L10n.text("План хендоффов не найден.", "Handoff plan not found.")
                 return .rejected
             }
@@ -155,9 +159,56 @@ import ContextCore
                   (step.status == .staged || stepManuallyStaged),
                   control.stepLaunchStates[stepKey] == nil,
                   !state.chats.contains(where: { $0.handoffPlanRef == HandoffPlanRef(planID: planKey, stepID: stepKey) }) else {
+                if isAutoAdvance {
+                    let reason: HandoffPlanPauseReason = control.cancelledAt != nil ? .planCancelled : .proposalMismatch
+                    pauseHandoffPlanAutoAdvance(planID: planKey, reason: reason)
+                }
                 self.error = L10n.text("Этот шаг плана уже запущен, отменён или недоступен.",
                                        "This plan step is already launched, cancelled, or unavailable.")
                 return .rejected
+            }
+            if isAutoAdvance {
+                let expectedTitle = String(step.title.prefix(HandoffProposal.maximumTitleLength))
+                let matchesCard = HandoffPlanAutoAdvance.proposalMatchesStep(proposal, step: step, planID: loadedPlan.id)
+                    && projectID == step.targetProjectID
+                    && trimmedTitle == expectedTitle
+                    && trimmedPrompt == step.prompt
+                    && useWorktree == step.useWorktree
+                guard matchesCard else {
+                    pauseHandoffPlanAutoAdvance(planID: planKey, reason: .proposalMismatch)
+                    return .rejected
+                }
+                guard control.autoAdvanceEnabled, control.pausedReason == nil else {
+                    return .rejected
+                }
+                guard control.planImmutableDigest == HandoffPlanAutoAdvance.planImmutableDigest(for: loadedPlan) else {
+                    pauseHandoffPlanAutoAdvance(planID: planKey, reason: .planModified)
+                    return .rejected
+                }
+                guard let approved = control.approvedSteps[stepKey] ?? control.approvedSteps[step.id] else {
+                    pauseHandoffPlanAutoAdvance(planID: planKey, reason: .planModified)
+                    return .rejected
+                }
+                let gateExplicitRole = roleID.flatMap { roleCatalog.role($0) }
+                let gateResolvedRole = gateExplicitRole ?? targetProject.chatRole(roleCatalog)
+                if gateResolvedRole.id == AgentRoleID.fullOperator || gateResolvedRole.profile.effective.isUnrestricted {
+                    pauseHandoffPlanAutoAdvance(planID: planKey, reason: .operatorRoleNotAutoLaunched)
+                    return .rejected
+                }
+                if approved.effectiveRoleID != gateResolvedRole.id {
+                    pauseHandoffPlanAutoAdvance(planID: planKey, reason: .roleChanged)
+                    return .rejected
+                }
+                let expectedDigest = HandoffPlanAutoAdvance.stepDigest(
+                    for: step,
+                    agent: agent,
+                    roleID: roleID,
+                    effectiveRoleID: gateResolvedRole.id
+                )
+                guard approved.digest == expectedDigest else {
+                    pauseHandoffPlanAutoAdvance(planID: planKey, reason: .planModified)
+                    return .rejected
+                }
             }
             planSnapshot = (loadedPlan, step, stepIndex + 1)
             mutateHandoffPlanControl(for: planKey) { $0.stepLaunchStates[stepKey] = .preparing }
@@ -294,6 +345,10 @@ import ContextCore
                     control.stepLaunchStates[snap.step.id] = .launched
                     control.stepChatIDs[snap.step.id] = reservedID
                     control.dismissedStepIDs.remove(snap.step.id)
+                    // Manual launch after a boundaryCrossing pause resumes auto-advance inside the new (project, role) boundary.
+                    if !isAutoAdvance && control.autoAdvanceEnabled && control.pausedReason == .boundaryCrossing {
+                        control.pausedReason = nil
+                    }
                 }
             }
             if markWebVisible { chat.webSince = Date() }
@@ -324,7 +379,10 @@ import ContextCore
             if markWebVisible {
                 let submitted = remoteDeliveryResults.removeValue(forKey: localID) == true
                 if !submitted, let snap = planSnapshot {
-                    mutateHandoffPlanControl(for: snap.plan.id) { $0.stepLaunchStates[snap.step.id] = .uncertain }
+                    mutateHandoffPlanControl(for: snap.plan.id) { control in
+                        control.stepLaunchStates[snap.step.id] = .uncertain
+                        if control.autoAdvanceEnabled { control.pausedReason = .uncertainLaunch }
+                    }
                     try? await store.save(state)
                 }
                 return submitted ? .launched(chat) : .uncertain
@@ -332,7 +390,10 @@ import ContextCore
             return .launched(chat)
         } catch {
             if let snap = planSnapshot {
-                mutateHandoffPlanControl(for: snap.plan.id) { $0.stepLaunchStates[snap.step.id] = .uncertain }
+                mutateHandoffPlanControl(for: snap.plan.id) { control in
+                    control.stepLaunchStates[snap.step.id] = .uncertain
+                    if control.autoAdvanceEnabled { control.pausedReason = .uncertainLaunch }
+                }
                 try? await store.save(state)
             }
             self.error = error.localizedDescription

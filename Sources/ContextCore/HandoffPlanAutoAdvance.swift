@@ -1,0 +1,466 @@
+import CryptoKit
+import Foundation
+import AgentContract
+
+/// Approved per-step snapshot stored in `HandoffPlanControl.approvedSteps` when the user opts into `autoAdvance`.
+/// Its `digest` covers only immutable step intent and execution target (excluding runtime fields like `status`,
+/// `summary`, `commitSHA`, `nextStepNotes`, and `proposalID`), so it remains stable across 1->2->3...->N transitions.
+public struct HandoffPlanApprovedStep: Codable, Equatable, Sendable {
+    public var agent: AgentConnectionID
+    /// `nil` means inherit the target project's default role; manual card role overrides are never carried across projects.
+    public var roleID: String?
+    public var effectiveRoleID: String
+    public var digest: String
+
+    public init(agent: AgentConnectionID, roleID: String?, effectiveRoleID: String, digest: String) {
+        self.agent = agent
+        self.roleID = roleID
+        self.effectiveRoleID = effectiveRoleID
+        self.digest = digest
+    }
+}
+
+/// Typed pause reason for opt-in `autoAdvance` circuit breakers, stored in `HandoffPlanControl.pausedReason`
+/// and localized in macOS / Web UI.
+public enum HandoffPlanPauseReason: String, Codable, Equatable, CaseIterable, Sendable {
+    case turnFailed
+    case turnStopped
+    case limitReached
+    case chatBusy
+    case pendingApproval
+    case settingsProposalOpen
+    case restartPending
+    case missingProposal
+    case proposalMismatch
+    case stepDismissed
+    case planCancelled
+    case planModified
+    case roleChanged
+    case boundaryCrossing
+    case operatorRoleNotAutoLaunched
+    case unmergedWorktreeCommits
+    case targetUnavailable
+    case uncertainLaunch
+    case interruptedLaunch
+    case appRestarted
+    case userActivityInChat
+    case userPaused
+
+    /// Security-change pauses require re-opening the read-only step review and re-confirming digests.
+    public var requiresReapproval: Bool {
+        switch self {
+        case .planModified, .proposalMismatch, .roleChanged:
+            return true
+        default:
+            return false
+        }
+    }
+
+    public var isBoundaryCrossing: Bool {
+        self == .boundaryCrossing
+    }
+
+    /// Transient pauses can be resumed directly after verifying that saved digests still match.
+    public var isTransient: Bool {
+        !requiresReapproval && self != .boundaryCrossing && self != .planCancelled && self != .operatorRoleNotAutoLaunched
+    }
+
+    public func localizedDescription(language: AppLanguage = L10n.language) -> String {
+        switch self {
+        case .turnFailed:
+            return L10n.text("Ход завершился с ошибкой.", "The turn ended with an error.", language: language)
+        case .turnStopped:
+            return L10n.text("Ход был остановлен.", "The turn was stopped.", language: language)
+        case .limitReached:
+            return L10n.text("Достигнут лимит провайдера.", "Provider usage limit was reached.", language: language)
+        case .chatBusy:
+            return L10n.text("Чат занят (активный ход, очередь сообщений или фоновая задача).",
+                             "The chat is busy (active turn, queued messages, or background task).", language: language)
+        case .pendingApproval:
+            return L10n.text("В чате открыт запрос подтверждения или вопрос.",
+                             "An approval request or question is open in the chat.", language: language)
+        case .settingsProposalOpen:
+            return L10n.text("В чате открыт запрос на изменение прав проекта.",
+                             "A project permissions request is open in the chat.", language: language)
+        case .restartPending:
+            return L10n.text("Ожидается перезапуск Switchboard.",
+                             "A Switchboard restart is pending.", language: language)
+        case .missingProposal:
+            return L10n.text("Карточка следующего шага не найдена.",
+                             "The next step card is missing.", language: language)
+        case .proposalMismatch:
+            return L10n.text("Карточка шага не совпадает с утверждённым планом.",
+                             "The step card does not match the approved plan.", language: language)
+        case .stepDismissed:
+            return L10n.text("Карточка шага была отклонена.",
+                             "The step card was dismissed.", language: language)
+        case .planCancelled:
+            return L10n.text("План отменён.", "The plan was cancelled.", language: language)
+        case .planModified:
+            return L10n.text("План или текст шага изменились после подтверждения.",
+                             "The plan or step content changed after approval.", language: language)
+        case .roleChanged:
+            return L10n.text("Роль целевого проекта изменилась после подтверждения.",
+                             "The target project role changed after approval.", language: language)
+        case .boundaryCrossing:
+            return L10n.text("Следующий шаг переходит в другой проект или роль. Проверь и запусти его вручную.",
+                             "The next step crosses into a different project or role. Review and launch it manually.", language: language)
+        case .operatorRoleNotAutoLaunched:
+            return L10n.text("Роль Operator не поддерживается для автозапуска.",
+                             "The Operator role cannot be auto-launched.", language: language)
+        case .unmergedWorktreeCommits:
+            return L10n.text("Коммиты из worktree-ветки предыдущего шага ещё не слиты в текущий HEAD.",
+                             "Commits from the previous step's worktree branch are not merged into current HEAD.", language: language)
+        case .targetUnavailable:
+            return L10n.text("Целевой проект, агент или роль недоступны.",
+                             "The target project, agent, or role is unavailable.", language: language)
+        case .uncertainLaunch:
+            return L10n.text("Предыдущий запуск завершился с неопределённым результатом.",
+                             "The previous launch ended with an uncertain result.", language: language)
+        case .interruptedLaunch:
+            return L10n.text("Запуск шага был прерван при закрытии приложения.",
+                             "A step launch was interrupted when the app closed.", language: language)
+        case .appRestarted:
+            return L10n.text("Автозапуск поставлен на паузу после перезапуска приложения.",
+                             "Auto-advance was paused after the app restarted.", language: language)
+        case .userActivityInChat:
+            return L10n.text("Автозапуск остановлен из-за новой активности в чате.",
+                             "Auto-advance paused due to new activity in the chat.", language: language)
+        case .userPaused:
+            return L10n.text("Автозапуск поставлен на паузу пользователем.",
+                             "Auto-advance was paused by the user.", language: language)
+        }
+    }
+}
+
+/// Pure decision engine and digest helpers for opt-in `/handoff-plan` auto-advance.
+public enum HandoffPlanAutoAdvance {
+    public struct LaunchConfig: Equatable, Sendable {
+        public let planID: String
+        public let currentStepID: String
+        public let nextStepID: String
+        public let proposalID: String
+        public let targetProjectID: UUID
+        public let agent: AgentConnectionID
+        public let roleID: String?
+        public let effectiveRoleID: String
+        public let openChat: Bool
+
+        public init(
+            planID: String,
+            currentStepID: String,
+            nextStepID: String,
+            proposalID: String,
+            targetProjectID: UUID,
+            agent: AgentConnectionID,
+            roleID: String?,
+            effectiveRoleID: String,
+            openChat: Bool
+        ) {
+            self.planID = planID
+            self.currentStepID = currentStepID
+            self.nextStepID = nextStepID
+            self.proposalID = proposalID
+            self.targetProjectID = targetProjectID
+            self.agent = agent
+            self.roleID = roleID
+            self.effectiveRoleID = effectiveRoleID
+            self.openChat = openChat
+        }
+    }
+
+    public enum Decision: Equatable, Sendable {
+        case noop
+        case pause(HandoffPlanPauseReason)
+        case startCountdown(proposal: HandoffProposal, nextStep: HandoffPlanStep, config: LaunchConfig)
+    }
+
+    public struct Input: Sendable {
+        public var plan: HandoffPlan?
+        public var currentStepID: String?
+        public var control: HandoffPlanControl
+        public var turnStatus: AgentExecutionOutcome
+        public var hasError: Bool
+        public var wasStopped: Bool
+        public var hasLimitResume: Bool
+        public var isChatIdleForAutoAdvance: Bool
+        public var hasPendingApproval: Bool
+        public var hasOpenSettingsProposal: Bool
+        public var isRestartPending: Bool
+        public var isShuttingDown: Bool
+        public var alreadyLaunchedStepIDs: Set<String>
+        public var matchingProposal: HandoffProposal?
+        public var currentEffectiveRoleID: String
+        public var currentRoleIsUnrestricted: Bool
+        public var nextEffectiveRoleID: String?
+        public var nextRoleIsUnrestricted: Bool
+        public var targetProjectExists: Bool
+        public var targetAgentAvailable: Bool
+        public var targetRoleSupported: Bool
+        public var hasUnmergedWorktreeCommits: Bool
+
+        public init(
+            plan: HandoffPlan?,
+            currentStepID: String?,
+            control: HandoffPlanControl,
+            turnStatus: AgentExecutionOutcome = .completed,
+            hasError: Bool = false,
+            wasStopped: Bool = false,
+            hasLimitResume: Bool = false,
+            isChatIdleForAutoAdvance: Bool = true,
+            hasPendingApproval: Bool = false,
+            hasOpenSettingsProposal: Bool = false,
+            isRestartPending: Bool = false,
+            isShuttingDown: Bool = false,
+            alreadyLaunchedStepIDs: Set<String> = [],
+            matchingProposal: HandoffProposal? = nil,
+            currentEffectiveRoleID: String = AgentRoleID.developer,
+            currentRoleIsUnrestricted: Bool = false,
+            nextEffectiveRoleID: String? = AgentRoleID.developer,
+            nextRoleIsUnrestricted: Bool = false,
+            targetProjectExists: Bool = true,
+            targetAgentAvailable: Bool = true,
+            targetRoleSupported: Bool = true,
+            hasUnmergedWorktreeCommits: Bool = false
+        ) {
+            self.plan = plan
+            self.currentStepID = currentStepID
+            self.control = control
+            self.turnStatus = turnStatus
+            self.hasError = hasError
+            self.wasStopped = wasStopped
+            self.hasLimitResume = hasLimitResume
+            self.isChatIdleForAutoAdvance = isChatIdleForAutoAdvance
+            self.hasPendingApproval = hasPendingApproval
+            self.hasOpenSettingsProposal = hasOpenSettingsProposal
+            self.isRestartPending = isRestartPending
+            self.isShuttingDown = isShuttingDown
+            self.alreadyLaunchedStepIDs = alreadyLaunchedStepIDs
+            self.matchingProposal = matchingProposal
+            self.currentEffectiveRoleID = currentEffectiveRoleID
+            self.currentRoleIsUnrestricted = currentRoleIsUnrestricted
+            self.nextEffectiveRoleID = nextEffectiveRoleID
+            self.nextRoleIsUnrestricted = nextRoleIsUnrestricted
+            self.targetProjectExists = targetProjectExists
+            self.targetAgentAvailable = targetAgentAvailable
+            self.targetRoleSupported = targetRoleSupported
+            self.hasUnmergedWorktreeCommits = hasUnmergedWorktreeCommits
+        }
+    }
+
+    // MARK: - Canonical Digests
+
+    /// SHA-256 over immutable plan metadata (`title`, `documentPath`, `documentProjectID`, `sharedContext`, ordered `[step.id]`).
+    public static func planImmutableDigest(for plan: HandoffPlan) -> String {
+        var fields: [String] = [
+            "v1",
+            plan.title,
+            plan.documentPath ?? "",
+            plan.documentProjectID?.uuidString.lowercased() ?? "",
+            plan.sharedContext ?? "",
+            String(plan.steps.count)
+        ]
+        fields.append(contentsOf: plan.steps.map { $0.id.lowercased() })
+        return sha256Hex(fields)
+    }
+
+    /// SHA-256 over immutable step intent and target (`stepID`, `title`, `targetProjectID`, `useWorktree`,
+    /// `prompt`, `acceptanceCriteria`, `agent`, `roleID`, `effectiveRoleID`).
+    public static func stepDigest(
+        for step: HandoffPlanStep,
+        agent: AgentConnectionID,
+        roleID: String?,
+        effectiveRoleID: String
+    ) -> String {
+        let fields: [String] = [
+            "v1",
+            step.id.lowercased(),
+            step.title,
+            step.targetProjectID.uuidString.lowercased(),
+            step.useWorktree ? "1" : "0",
+            step.prompt,
+            step.acceptanceCriteria ?? "",
+            agent.agent.rawValue,
+            agent.id.uuidString.lowercased(),
+            roleID ?? "",
+            effectiveRoleID
+        ]
+        return sha256Hex(fields)
+    }
+
+    public static func approvedStep(
+        for step: HandoffPlanStep,
+        agent: AgentConnectionID,
+        roleID: String?,
+        effectiveRoleID: String
+    ) -> HandoffPlanApprovedStep {
+        HandoffPlanApprovedStep(
+            agent: agent,
+            roleID: roleID,
+            effectiveRoleID: effectiveRoleID,
+            digest: stepDigest(for: step, agent: agent, roleID: roleID, effectiveRoleID: effectiveRoleID)
+        )
+    }
+
+    /// Byte-for-byte check that a staged proposal file matches the loaded `plan` step snapshot.
+    public static func proposalMatchesStep(_ proposal: HandoffProposal, step: HandoffPlanStep, planID: String) -> Bool {
+        let planKey = planID.lowercased()
+        let stepKey = step.id.lowercased()
+        let expectedID = HandoffPlan.deterministicProposalID(planID: planKey, stepID: stepKey)
+        let expectedTitle = String(step.title.prefix(HandoffProposal.maximumTitleLength))
+        return proposal.id == expectedID
+            && proposal.planID?.lowercased() == planKey
+            && proposal.stepID?.lowercased() == stepKey
+            && proposal.targetProjectID == step.targetProjectID
+            && proposal.title == expectedTitle
+            && proposal.prompt == step.prompt
+            && proposal.wantsWorktree == step.useWorktree
+    }
+
+    private static func sha256Hex(_ fields: [String]) -> String {
+        var hasher = SHA256()
+        for field in fields {
+            let utf8 = Data(field.utf8)
+            hasher.update(data: Data("\(utf8.count):".utf8))
+            hasher.update(data: utf8)
+            hasher.update(data: Data([0x0A]))
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    // MARK: - Pure Decision Table
+
+    public static func evaluate(input: Input) -> Decision {
+        guard let plan = input.plan,
+              let rawCurrentStepID = input.currentStepID,
+              let currentStep = plan.step(id: rawCurrentStepID) else {
+            return .noop
+        }
+        let control = input.control
+        guard control.autoAdvanceEnabled, control.pausedReason == nil else {
+            return .noop
+        }
+        if control.cancelledAt != nil {
+            return .pause(.planCancelled)
+        }
+
+        // Turn failure / stop / limit signals always pause immediately.
+        if input.hasLimitResume {
+            return .pause(.limitReached)
+        }
+        if input.wasStopped {
+            return .pause(.turnStopped)
+        }
+        if input.hasError || input.turnStatus != .completed {
+            return .pause(.turnFailed)
+        }
+
+        // Open approval or settings proposal pauses auto-advance even before step completion.
+        if input.hasPendingApproval {
+            return .pause(.pendingApproval)
+        }
+        if input.hasOpenSettingsProposal {
+            return .pause(.settingsProposalOpen)
+        }
+
+        // Clean turn on a multi-turn step where the agent has not called `complete_handoff_step` yet:
+        // keep auto-advance armed without pausing.
+        guard currentStep.status == .completed else {
+            return .noop
+        }
+
+        // Resolve the next pending step; if none, the plan is finished.
+        guard let nextStep = plan.nextPendingStep(after: currentStep.id, control: control) else {
+            return .noop
+        }
+        let nextKey = nextStep.id.lowercased()
+
+        // Already evaluated or already launched/launching -> noop (no duplicate triggers).
+        if control.evaluatedAutoAdvanceStepIDs.contains(nextKey)
+            || control.evaluatedAutoAdvanceStepIDs.contains(nextStep.id)
+            || control.stepLaunchStates[nextKey] != nil
+            || control.stepLaunchStates[nextStep.id] != nil
+            || input.alreadyLaunchedStepIDs.contains(nextKey) {
+            return .noop
+        }
+
+        // Runtime safety circuit breakers.
+        if input.isRestartPending || input.isShuttingDown {
+            return .pause(.restartPending)
+        }
+        if !input.isChatIdleForAutoAdvance {
+            return .pause(.chatBusy)
+        }
+        if control.dismissedStepIDs.contains(nextKey) || control.dismissedStepIDs.contains(nextStep.id) {
+            return .pause(.stepDismissed)
+        }
+
+        // Target availability.
+        guard input.targetProjectExists,
+              input.targetAgentAvailable,
+              input.targetRoleSupported,
+              let nextEffectiveRoleID = input.nextEffectiveRoleID else {
+            return .pause(.targetUnavailable)
+        }
+
+        // Operator role is never auto-launched (neither from nor into Operator).
+        if input.currentEffectiveRoleID == AgentRoleID.fullOperator
+            || input.currentRoleIsUnrestricted
+            || nextEffectiveRoleID == AgentRoleID.fullOperator
+            || input.nextRoleIsUnrestricted {
+            return .pause(.operatorRoleNotAutoLaunched)
+        }
+
+        // Plan and per-step digest verification.
+        guard control.planImmutableDigest == planImmutableDigest(for: plan) else {
+            return .pause(.planModified)
+        }
+        guard let approved = control.approvedSteps[nextKey] ?? control.approvedSteps[nextStep.id] else {
+            return .pause(.planModified)
+        }
+        if approved.effectiveRoleID != nextEffectiveRoleID {
+            return .pause(.roleChanged)
+        }
+        let expectedStepDigest = stepDigest(
+            for: nextStep,
+            agent: approved.agent,
+            roleID: approved.roleID,
+            effectiveRoleID: nextEffectiveRoleID
+        )
+        guard approved.digest == expectedStepDigest else {
+            return .pause(.planModified)
+        }
+
+        // Staged proposal file presence and byte-for-byte parity with the loaded plan snapshot.
+        guard let proposal = input.matchingProposal else {
+            return .pause(.missingProposal)
+        }
+        guard proposalMatchesStep(proposal, step: nextStep, planID: plan.id) else {
+            return .pause(.proposalMismatch)
+        }
+
+        // Boundary crossing between step k and step k+1: pause when (project, effectiveRole) changes.
+        if currentStep.targetProjectID != nextStep.targetProjectID
+            || input.currentEffectiveRoleID != nextEffectiveRoleID {
+            return .pause(.boundaryCrossing)
+        }
+
+        // Unmerged worktree commits when transitioning from worktree: true to worktree: false.
+        if !nextStep.useWorktree && input.hasUnmergedWorktreeCommits {
+            return .pause(.unmergedWorktreeCommits)
+        }
+
+        let config = LaunchConfig(
+            planID: plan.id.lowercased(),
+            currentStepID: currentStep.id.lowercased(),
+            nextStepID: nextKey,
+            proposalID: proposal.id,
+            targetProjectID: nextStep.targetProjectID,
+            agent: approved.agent,
+            roleID: approved.roleID,
+            effectiveRoleID: nextEffectiveRoleID,
+            openChat: control.autoAdvanceOpenChat
+        )
+        return .startCountdown(proposal: proposal, nextStep: nextStep, config: config)
+    }
+}

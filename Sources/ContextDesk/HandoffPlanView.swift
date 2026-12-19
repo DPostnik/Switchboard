@@ -1,4 +1,5 @@
 import SwiftUI
+import AgentContract
 import ContextCore
 import ContextTranscript
 
@@ -43,6 +44,7 @@ private struct HandoffPlanRow: View {
         let activeChatIDs = Set(model.state.chats.filter { !$0.isArchived && !$0.isScheduledRecord }.map(\.id))
         let completed = plan.completedCount(control: control)
         let cancelled = control.cancelledAt != nil
+        let countdown = model.handoffPlanCountdowns[plan.id.lowercased()]
 
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: .ui(6)) {
@@ -65,6 +67,24 @@ private struct HandoffPlanRow: View {
                             .padding(.horizontal, .ui(5))
                             .padding(.vertical, .ui(1))
                             .background(cancelled ? DeskPalette.subtle : DeskPalette.accentWash, in: Capsule())
+                        if !cancelled && control.autoAdvanceEnabled {
+                            if let paused = control.pausedReason {
+                                Text(L10n.text("Пауза", "Paused"))
+                                    .font(.ui(.caption2).weight(.medium))
+                                    .foregroundStyle(DeskPalette.attentionInk)
+                                    .padding(.horizontal, .ui(5))
+                                    .padding(.vertical, .ui(1))
+                                    .background(DeskPalette.attentionWash, in: Capsule())
+                                    .help(paused.localizedDescription())
+                            } else {
+                                Text(L10n.text("Авто", "Auto"))
+                                    .font(.ui(.caption2).weight(.medium))
+                                    .foregroundStyle(DeskPalette.positive)
+                                    .padding(.horizontal, .ui(5))
+                                    .padding(.vertical, .ui(1))
+                                    .background(DeskPalette.subtle, in: Capsule())
+                            }
+                        }
                     }
                     .padding(.horizontal, .ui(8))
                     .padding(.vertical, .ui(3))
@@ -75,6 +95,32 @@ private struct HandoffPlanRow: View {
                 .help(L10n.text("Открыть детали плана хендоффов", "Open handoff plan details"))
                 .popover(isPresented: $isPopoverPresented, arrowEdge: .bottom) {
                     HandoffPlanPopover(model: model, plan: plan, chat: chat)
+                }
+
+                if let countdown {
+                    HStack(spacing: .ui(6)) {
+                        Image(systemName: "timer")
+                            .font(.ui(.caption2).weight(.semibold))
+                            .foregroundStyle(DeskPalette.accentDeep)
+                        Text(L10n.text(
+                            "Шаг \(countdown.nextStepPosition) через \(countdown.remainingSeconds) с",
+                            "Step \(countdown.nextStepPosition) in \(countdown.remainingSeconds)s"
+                        ))
+                        .font(.ui(.caption).weight(.semibold).monospacedDigit())
+                        .foregroundStyle(DeskPalette.ink)
+                        Button(L10n.text("Пауза", "Pause")) {
+                            model.pauseHandoffPlanAutoAdvance(planID: countdown.planID, reason: .userPaused)
+                        }
+                        .buttonStyle(.plain)
+                        .font(.ui(.caption2).weight(.semibold))
+                        .foregroundStyle(DeskPalette.accentDeep)
+                        .pointingHandCursor()
+                    }
+                    .padding(.horizontal, .ui(8))
+                    .padding(.vertical, .ui(3))
+                    .background(DeskPalette.accentWash, in: Capsule())
+                    .overlay(Capsule().strokeBorder(DeskPalette.accent, lineWidth: 1))
+                    .help(countdownTooltip(countdown))
                 }
 
                 ForEach(Array(plan.steps.enumerated()), id: \.element.id) { index, step in
@@ -145,6 +191,17 @@ private struct HandoffPlanRow: View {
         }
         return base + " · \(status.rawValue)"
     }
+
+    private func countdownTooltip(_ countdown: HandoffPlanAutoAdvanceCountdown) -> String {
+        var parts = ["\(countdown.targetProjectName) · \(countdown.nextStepTitle)"]
+        if let summary = countdown.summary, !summary.isEmpty {
+            parts.append(summary)
+        }
+        if let notes = countdown.nextStepNotes, !notes.isEmpty {
+            parts.append(notes)
+        }
+        return parts.joined(separator: "\n")
+    }
 }
 
 private struct HandoffPlanPopover: View {
@@ -154,12 +211,16 @@ private struct HandoffPlanPopover: View {
 
     @State private var confirmCancel = false
     @State private var resetStepTarget: HandoffPlanStep?
+    @State private var showAutoAdvanceReview = false
+    @State private var isReapproving = false
 
     var body: some View {
         let control = model.handoffPlanControl(for: plan.id)
         let activeChatIDs = Set(model.state.chats.filter { !$0.isArchived && !$0.isScheduledRecord }.map(\.id))
         let cancelled = control.cancelledAt != nil
         let finished = plan.isFinished(control: control)
+        let remainingSteps = model.remainingStepsForAutoAdvanceReview(plan: plan)
+        let operatorBlocked = model.operatorBlockerForAutoAdvance(plan: plan, currentChatID: chat.id)
 
         VStack(alignment: .leading, spacing: .ui(10)) {
             HStack(alignment: .firstTextBaseline) {
@@ -188,6 +249,82 @@ private struct HandoffPlanPopover: View {
                                "This plan was cancelled. Remaining steps will not be staged."))
                     .font(.ui(.caption))
                     .foregroundStyle(DeskPalette.muted)
+            } else if !finished && !remainingSteps.isEmpty {
+                VStack(alignment: .leading, spacing: .ui(6)) {
+                    HStack(spacing: .ui(8)) {
+                        Toggle(isOn: Binding(
+                            get: { control.autoAdvanceEnabled },
+                            set: { newValue in
+                                if newValue {
+                                    isReapproving = false
+                                    showAutoAdvanceReview = true
+                                } else {
+                                    model.disableHandoffPlanAutoAdvance(planID: plan.id)
+                                }
+                            }
+                        )) {
+                            Text(L10n.text("Автозапуск следующих шагов", "Auto-advance next steps"))
+                                .font(.ui(.callout).weight(.medium))
+                                .foregroundStyle(DeskPalette.ink)
+                        }
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .disabled(!control.autoAdvanceEnabled && operatorBlocked)
+                        Spacer(minLength: 0)
+                        if control.autoAdvanceEnabled && control.pausedReason == nil {
+                            Button(L10n.text("Пауза", "Pause")) {
+                                model.pauseHandoffPlanAutoAdvance(planID: plan.id, reason: .userPaused)
+                            }
+                            .buttonStyle(DeskButtonStyle())
+                        }
+                    }
+
+                    if operatorBlocked && !control.autoAdvanceEnabled {
+                        Text(HandoffPlanPauseReason.operatorRoleNotAutoLaunched.localizedDescription())
+                            .font(.ui(.caption))
+                            .foregroundStyle(DeskPalette.attentionInk)
+                    } else if control.autoAdvanceEnabled, let reason = control.pausedReason {
+                        VStack(alignment: .leading, spacing: .ui(6)) {
+                            HStack(spacing: .ui(6)) {
+                                Image(systemName: "pause.circle.fill")
+                                    .foregroundStyle(DeskPalette.attention)
+                                Text(reason.localizedDescription())
+                                    .font(.ui(.caption))
+                                    .foregroundStyle(DeskPalette.attentionInk)
+                            }
+                            if reason.requiresReapproval {
+                                Button(L10n.text("Подтвердить и возобновить", "Confirm & resume")) {
+                                    isReapproving = true
+                                    showAutoAdvanceReview = true
+                                }
+                                .buttonStyle(DeskButtonStyle(kind: .primary))
+                            } else if reason.isTransient {
+                                Button(L10n.text("Возобновить автозапуск", "Resume auto-advance")) {
+                                    if !model.resumeHandoffPlanAutoAdvance(planID: plan.id) {
+                                        let updated = model.handoffPlanControl(for: plan.id)
+                                        if updated.pausedReason?.requiresReapproval == true {
+                                            isReapproving = true
+                                            showAutoAdvanceReview = true
+                                        }
+                                    }
+                                }
+                                .buttonStyle(DeskButtonStyle(kind: .primary))
+                            }
+                        }
+                        .padding(.ui(8))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(DeskPalette.attentionWash, in: RoundedRectangle(cornerRadius: 8))
+                    } else if control.autoAdvanceEnabled {
+                        Text(L10n.text(
+                            "После чистого завершения шага начнётся 5-секундный отсчёт перед запуском следующего шага в том же проекте и роли.",
+                            "After a clean step completion, a 5-second countdown will launch the next step in the same project and role."
+                        ))
+                        .font(.ui(.caption))
+                        .foregroundStyle(DeskPalette.muted)
+                    }
+                }
+                .padding(.ui(8))
+                .background(DeskPalette.subtle, in: RoundedRectangle(cornerRadius: 8))
             }
 
             Divider()
@@ -306,6 +443,14 @@ private struct HandoffPlanPopover: View {
             Text(L10n.text("Предыдущий запуск этого шага прервался без сохранённого чата. Сбросить статус и показать карточку шага заново?",
                            "The previous launch of this step was interrupted without a saved chat. Reset its status and show the step card again?"))
         }
+        .sheet(isPresented: $showAutoAdvanceReview) {
+            HandoffPlanAutoAdvanceReviewSheet(
+                model: model,
+                plan: plan,
+                chat: chat,
+                isReapproving: isReapproving
+            )
+        }
     }
 
     private func statusLabel(_ status: HandoffPlanEffectiveStepStatus) -> String {
@@ -320,5 +465,170 @@ private struct HandoffPlanPopover: View {
         case .cancelled: L10n.text("Отменён", "Cancelled")
         case .pending: L10n.text("Ожидает", "Pending")
         }
+    }
+}
+
+/// Read-only review sheet required on macOS before opting into `autoAdvance` or re-approving after
+/// `planModified`, `proposalMismatch`, or `roleChanged`. Shows full prompts, acceptance criteria,
+/// target project, agent, effective role, and worktree setting for every remaining step.
+private struct HandoffPlanAutoAdvanceReviewSheet: View {
+    @ObservedObject var model: DeskModel
+    let plan: HandoffPlan
+    let chat: Chat
+    let isReapproving: Bool
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var selectedAgent: AgentConnectionID
+    @State private var openChatAfterAutoLaunch: Bool
+
+    init(model: DeskModel, plan: HandoffPlan, chat: Chat, isReapproving: Bool) {
+        self.model = model
+        self.plan = plan
+        self.chat = chat
+        self.isReapproving = isReapproving
+        let control = model.handoffPlanControl(for: plan.id)
+        let existingAgent = control.approvedSteps.values.first?.agent
+        _selectedAgent = State(initialValue: existingAgent ?? model.defaultHandoffAgent())
+        _openChatAfterAutoLaunch = State(initialValue: control.autoAdvanceOpenChat)
+    }
+
+    var body: some View {
+        let remaining = model.remainingStepsForAutoAdvanceReview(plan: plan)
+        let operatorBlocked = model.operatorBlockerForAutoAdvance(plan: plan, currentChatID: chat.id)
+
+        VStack(alignment: .leading, spacing: .ui(12)) {
+            Text(isReapproving
+                 ? L10n.text("Подтвердить обновлённые шаги плана", "Confirm updated plan steps")
+                 : L10n.text("Просмотр шагов перед автозапуском", "Review steps before enabling auto-advance"))
+                .font(.ui(.headline))
+                .foregroundStyle(DeskPalette.ink)
+
+            Text(L10n.text(
+                "Проверь промпты, проекты, роли и ветки всех оставшихся шагов. Уже выставленная карточка запускается вручную; автозапуск начнёт действовать со следующего перехода и остановится при смене проекта или роли.",
+                "Review the prompts, projects, roles, and worktrees of all remaining steps. Any already staged card still launches manually; auto-advance begins on the next transition and pauses on project or role changes."
+            ))
+            .font(.ui(.caption))
+            .foregroundStyle(DeskPalette.muted)
+
+            HStack(spacing: .ui(12)) {
+                DeskSelect(
+                    title: L10n.text("Агент", "Agent"),
+                    selection: $selectedAgent,
+                    options: model.selectableAgentIDs.map { DeskSelectOption(value: $0, title: model.agentName($0)) }
+                )
+                Toggle(L10n.text("Открывать чат после автозапуска", "Open chat after auto-launch"), isOn: $openChatAfterAutoLaunch)
+                    .toggleStyle(.checkbox)
+                    .font(.ui(.callout))
+                    .foregroundStyle(DeskPalette.ink)
+                Spacer(minLength: 0)
+            }
+
+            if operatorBlocked {
+                HStack(spacing: .ui(6)) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(DeskPalette.attention)
+                    Text(HandoffPlanPauseReason.operatorRoleNotAutoLaunched.localizedDescription())
+                        .font(.ui(.caption))
+                        .foregroundStyle(DeskPalette.attentionInk)
+                }
+                .padding(.ui(8))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(DeskPalette.attentionWash, in: RoundedRectangle(cornerRadius: 8))
+            }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: .ui(10)) {
+                    ForEach(remaining) { step in
+                        let position = (plan.stepIndex(id: step.id) ?? 0) + 1
+                        let targetProject = model.state.projects.first { $0.id == step.targetProjectID && !$0.isRemoved }
+                        let effectiveRole = targetProject?.chatRole(model.roleCatalog)
+                        let isOperator = effectiveRole?.id == AgentRoleID.fullOperator || effectiveRole?.profile.effective.isUnrestricted == true
+
+                        VStack(alignment: .leading, spacing: .ui(6)) {
+                            HStack(spacing: .ui(6)) {
+                                Text("\(position). \(step.title)")
+                                    .font(.ui(.callout).weight(.semibold))
+                                    .foregroundStyle(DeskPalette.ink)
+                                Spacer(minLength: 0)
+                                if step.useWorktree {
+                                    Text("worktree")
+                                        .font(.ui(.caption2))
+                                        .foregroundStyle(DeskPalette.accentDeep)
+                                        .padding(.horizontal, .ui(5))
+                                        .padding(.vertical, .ui(1))
+                                        .background(DeskPalette.accentWash, in: Capsule())
+                                }
+                            }
+                            HStack(spacing: .ui(8)) {
+                                Text(L10n.text("Проект: ", "Project: ") + step.targetProjectName)
+                                Text("·")
+                                Text(L10n.text("Агент: ", "Agent: ") + model.agentName(selectedAgent))
+                                Text("·")
+                                Text(L10n.text("Роль: ", "Role: ") + (effectiveRole?.title ?? L10n.text("неизвестна", "unknown")))
+                                    .foregroundStyle(isOperator ? DeskPalette.attentionInk : DeskPalette.muted)
+                            }
+                            .font(.ui(.caption))
+                            .foregroundStyle(DeskPalette.muted)
+
+                            Text(step.prompt)
+                                .font(.ui(.caption))
+                                .foregroundStyle(DeskPalette.inkSoft)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.ui(6))
+                                .background(DeskPalette.subtle, in: RoundedRectangle(cornerRadius: 6))
+
+                            if let criteria = step.acceptanceCriteria, !criteria.isEmpty {
+                                Text(L10n.text("Критерии приёмки: ", "Acceptance criteria: ") + criteria)
+                                    .font(.ui(.caption))
+                                    .foregroundStyle(DeskPalette.muted)
+                                    .textSelection(.enabled)
+                            }
+                        }
+                        .padding(.ui(10))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(DeskPalette.surface, in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DeskPalette.border, lineWidth: 1))
+                    }
+                }
+            }
+            .frame(maxHeight: 360)
+
+            HStack {
+                Spacer(minLength: 0)
+                Button(L10n.text("Отмена", "Cancel")) {
+                    dismiss()
+                }
+                .buttonStyle(DeskButtonStyle())
+
+                Button(isReapproving
+                       ? L10n.text("Подтвердить и возобновить", "Confirm & resume")
+                       : L10n.text("Включить автозапуск", "Enable auto-advance")) {
+                    let failure: HandoffPlanPauseReason?
+                    if isReapproving {
+                        failure = model.reapproveAndResumeHandoffPlanAutoAdvance(
+                            planID: plan.id,
+                            agent: selectedAgent,
+                            openChat: openChatAfterAutoLaunch,
+                            currentChatID: chat.id
+                        )
+                    } else {
+                        failure = model.enableHandoffPlanAutoAdvance(
+                            planID: plan.id,
+                            agent: selectedAgent,
+                            openChat: openChatAfterAutoLaunch,
+                            currentChatID: chat.id
+                        )
+                    }
+                    if failure == nil {
+                        dismiss()
+                    }
+                }
+                .buttonStyle(DeskButtonStyle(kind: .primary))
+                .disabled(operatorBlocked || remaining.isEmpty)
+            }
+        }
+        .padding(16)
+        .frame(width: 560)
     }
 }

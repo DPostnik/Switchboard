@@ -63,6 +63,12 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
     public var manualStepCompletions: [String: HandoffPlanManualCompletion]
     public var cancelledAt: Date?
     public var finishedAt: Date?
+    public var autoAdvanceEnabled: Bool
+    public var autoAdvanceOpenChat: Bool
+    public var planImmutableDigest: String?
+    public var approvedSteps: [String: HandoffPlanApprovedStep]
+    public var pausedReason: HandoffPlanPauseReason?
+    public var evaluatedAutoAdvanceStepIDs: Set<String>
 
     public init(
         stepChatIDs: [String: String] = [:],
@@ -71,7 +77,13 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         skippedStepIDs: Set<String> = [],
         manualStepCompletions: [String: HandoffPlanManualCompletion] = [:],
         cancelledAt: Date? = nil,
-        finishedAt: Date? = nil
+        finishedAt: Date? = nil,
+        autoAdvanceEnabled: Bool = false,
+        autoAdvanceOpenChat: Bool = false,
+        planImmutableDigest: String? = nil,
+        approvedSteps: [String: HandoffPlanApprovedStep] = [:],
+        pausedReason: HandoffPlanPauseReason? = nil,
+        evaluatedAutoAdvanceStepIDs: Set<String> = []
     ) {
         self.stepChatIDs = stepChatIDs
         self.stepLaunchStates = stepLaunchStates
@@ -80,10 +92,17 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         self.manualStepCompletions = manualStepCompletions
         self.cancelledAt = cancelledAt
         self.finishedAt = finishedAt
+        self.autoAdvanceEnabled = autoAdvanceEnabled
+        self.autoAdvanceOpenChat = autoAdvanceOpenChat
+        self.planImmutableDigest = planImmutableDigest
+        self.approvedSteps = approvedSteps
+        self.pausedReason = pausedReason
+        self.evaluatedAutoAdvanceStepIDs = evaluatedAutoAdvanceStepIDs
     }
 
     private enum CodingKeys: String, CodingKey {
         case stepChatIDs, stepLaunchStates, dismissedStepIDs, skippedStepIDs, manualStepCompletions, cancelledAt, finishedAt
+        case autoAdvanceEnabled, autoAdvanceOpenChat, planImmutableDigest, approvedSteps, pausedReason, evaluatedAutoAdvanceStepIDs
     }
 
     public init(from decoder: Decoder) throws {
@@ -95,6 +114,12 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         manualStepCompletions = try container.decodeIfPresent([String: HandoffPlanManualCompletion].self, forKey: .manualStepCompletions) ?? [:]
         cancelledAt = try container.decodeIfPresent(Date.self, forKey: .cancelledAt)
         finishedAt = try container.decodeIfPresent(Date.self, forKey: .finishedAt)
+        autoAdvanceEnabled = try container.decodeIfPresent(Bool.self, forKey: .autoAdvanceEnabled) ?? false
+        autoAdvanceOpenChat = try container.decodeIfPresent(Bool.self, forKey: .autoAdvanceOpenChat) ?? false
+        planImmutableDigest = try container.decodeIfPresent(String.self, forKey: .planImmutableDigest)
+        approvedSteps = try container.decodeIfPresent([String: HandoffPlanApprovedStep].self, forKey: .approvedSteps) ?? [:]
+        pausedReason = try container.decodeIfPresent(HandoffPlanPauseReason.self, forKey: .pausedReason)
+        evaluatedAutoAdvanceStepIDs = try container.decodeIfPresent(Set<String>.self, forKey: .evaluatedAutoAdvanceStepIDs) ?? []
     }
 }
 

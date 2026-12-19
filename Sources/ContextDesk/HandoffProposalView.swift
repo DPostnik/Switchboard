@@ -115,6 +115,60 @@ struct HandoffProposalCard: View {
                 }
             }
 
+            if let countdown = model.handoffPlanCountdown(forProposalID: proposal.id) {
+                VStack(alignment: .leading, spacing: .ui(6)) {
+                    HStack(spacing: .ui(6)) {
+                        Image(systemName: "timer")
+                            .foregroundStyle(DeskPalette.accentDeep)
+                        Text(L10n.text(
+                            "Автозапуск шага \(countdown.nextStepPosition) из \(countdown.totalSteps) через \(countdown.remainingSeconds) с",
+                            "Auto-launching step \(countdown.nextStepPosition) of \(countdown.totalSteps) in \(countdown.remainingSeconds)s"
+                        ))
+                        .font(.ui(.callout).weight(.semibold))
+                        .foregroundStyle(DeskPalette.ink)
+                        Spacer(minLength: 0)
+                        Button(L10n.text("Пауза", "Pause")) {
+                            model.pauseHandoffPlanAutoAdvance(planID: countdown.planID, reason: .userPaused)
+                        }
+                        .buttonStyle(DeskButtonStyle())
+                        Button(L10n.text("Запустить сейчас", "Launch now")) {
+                            let openAfter = countdown.config.openChat || remainingCount <= 1
+                            Task {
+                                _ = await model.launchHandoffProposal(
+                                    proposal.id,
+                                    projectID: projectID,
+                                    agent: agent,
+                                    roleID: roleID,
+                                    title: title,
+                                    prompt: prompt,
+                                    useWorktree: useWorktree,
+                                    openAfterLaunch: openAfter
+                                )
+                            }
+                        }
+                        .buttonStyle(DeskButtonStyle(kind: .primary))
+                        .disabled(!canLaunch)
+                    }
+                    if let summary = countdown.summary, !summary.isEmpty {
+                        Text(L10n.text("Итог шага: ", "Step summary: ") + summary)
+                            .font(.ui(.caption))
+                            .foregroundStyle(DeskPalette.inkSoft)
+                            .lineLimit(2)
+                    }
+                    if let notes = countdown.nextStepNotes, !notes.isEmpty {
+                        Text(L10n.text("Заметки: ", "Notes: ") + notes)
+                            .font(.ui(.caption))
+                            .foregroundStyle(DeskPalette.muted)
+                            .lineLimit(2)
+                    }
+                }
+                .padding(.horizontal, .ui(10))
+                .padding(.vertical, .ui(8))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(DeskPalette.accentWash, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DeskPalette.accent, lineWidth: 1))
+            }
+
             if !useWorktree, let branch = unmergedWorktreeBranch {
                 HStack(spacing: .ui(6)) {
                     Image(systemName: "exclamationmark.triangle.fill")

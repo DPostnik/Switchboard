@@ -10,6 +10,8 @@ struct SidebarChatRow: Equatable, Identifiable {
     let pending: Bool
     let restartWaiting: Bool
     let browserOpen: Bool
+    /// Remaining seconds for an active handoff-plan auto-advance countdown involving this chat (step or creator).
+    let handoffCountdownSeconds: Int?
     /// Being deleted, archived or reconfigured: the row is disabled.
     let changing: Bool
     /// The folder the chat works in, for the branch it left (`GitStatusStore.branchChange`).
@@ -105,10 +107,16 @@ extension DeskModel {
     func sidebarSnapshot(_ listing: SidebarListing) -> SidebarSnapshot {
         // A chat with an access request card waits like one with an approval (amber dot).
         let pendingChats = Set(pending.map(\.threadID)).union(settingsProposalsByChat.keys).union(handoffProposalsByChat.keys), restartWaiting = Set(restartWaitingChatIDs)
+        var countdownByChat: [String: Int] = [:]
+        for countdown in handoffPlanCountdowns.values {
+            countdownByChat[countdown.sourceChatID] = min(countdownByChat[countdown.sourceChatID] ?? countdown.remainingSeconds, countdown.remainingSeconds)
+            countdownByChat[countdown.creatorChatID] = min(countdownByChat[countdown.creatorChatID] ?? countdown.remainingSeconds, countdown.remainingSeconds)
+        }
         func row(_ chat: Chat, favorite: Bool) -> SidebarChatRow {
             let project = favorite ? project(chat.projectID) : nil
             return SidebarChatRow(chat: chat, busy: isBusy(threadID: chat.id), pending: pendingChats.contains(chat.id),
                                   restartWaiting: restartWaiting.contains(chat.id), browserOpen: runningBrowserChats[chat.id] != nil,
+                                  handoffCountdownSeconds: countdownByChat[chat.id],
                                   changing: isChangingChat(chat.id), workingDirectory: favorite ? nil : workingDirectory(forChat: chat.id),
                                   projectName: project?.name, projectPath: project?.path)
         }

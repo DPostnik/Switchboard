@@ -809,6 +809,22 @@ struct DeskView: View {
                         .accessibilityLabel(L10n.text("Не архивировать автоматически", "Keep from auto-archiving"))
                 }
                 Spacer(minLength: 0)
+                if let secs = row.handoffCountdownSeconds {
+                    HStack(spacing: .ui(3)) {
+                        Image(systemName: "timer")
+                            .font(.ui(.caption2).weight(.semibold))
+                        Text(L10n.text("\(secs)с", "\(secs)s"))
+                            .font(.ui(.caption2).weight(.semibold).monospacedDigit())
+                    }
+                    .foregroundStyle(DeskPalette.accentDeep)
+                    .padding(.horizontal, .ui(5))
+                    .padding(.vertical, .ui(1))
+                    .background(DeskPalette.accentWash, in: Capsule())
+                    .help(L10n.text("Автозапуск следующего шага плана через \(secs) с",
+                                    "Auto-launching next plan step in \(secs)s"))
+                    .accessibilityLabel(L10n.text("Автозапуск шага через \(secs) с",
+                                                  "Auto-launching step in \(secs)s"))
+                }
                 // Amber: the chat waits for the user or for the app restart. Moss: an unread response.
                 if row.restartWaiting {
                     Image(systemName: "arrow.clockwise.circle.fill").font(.ui(.caption)).foregroundStyle(DeskPalette.attention)

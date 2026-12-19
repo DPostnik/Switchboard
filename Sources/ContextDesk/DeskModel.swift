@@ -88,7 +88,7 @@ struct StateLookup {
     }
 }
 
-private struct ChatRunState: Equatable {
+struct ChatRunState: Equatable {
     var running = false
     var sending = false
     var stopRequested = false
@@ -289,6 +289,9 @@ private struct ChatRunState: Equatable {
         didSet {
             if oldValue != restartRequested {
                 verificationObserver.reconcileAll(forceWritePaths: Set(state.projects.map(\.path)))
+                if restartRequested {
+                    pauseActiveHandoffPlanCountdowns(reason: .restartPending)
+                }
             }
         }
     }
@@ -487,7 +490,7 @@ private struct ChatRunState: Equatable {
         didSet { syncMenu() }
     }
     /// Run flags per chat; they change at turn and send boundaries. The live activity line is in `activity.statuses`.
-    @Published private var runs: [String: ChatRunState] = [:]
+    @Published var runs: [String: ChatRunState] = [:]
     /// Values that change many times per turn, observed per property by the views that show them (`ChatActivityStore`).
     let activity = ChatActivityStore()
     /// Every change Combine consumers (phone sync, notch island, Fringe) follow: the model's publications and `activity`'s.
@@ -591,6 +594,9 @@ private struct ChatRunState: Equatable {
     @Published var handoffPlans: [HandoffPlan] = []
     var handoffPlansDirectory = HandoffPlanStore.directory
     var handoffPlansLoaded = false
+    @Published var handoffPlanCountdowns: [String: HandoffPlanAutoAdvanceCountdown] = [:]
+    var handoffPlanCountdownTasks: [String: Task<Void, Never>] = [:]
+    var handoffPlanCountdownDuration: TimeInterval = 5
     /// Warnings for added trusted commands under the external boundary, by proposal id; recomputed when the proposals change.
     @Published private(set) var settingsProposalBoundaryNotes: [String: [SettingsProposalBoundaryNote]] = [:]
     /// The helper and resources the review plans with: the bundled ones, as both adapters use; tests inject fixtures.
@@ -2772,7 +2778,10 @@ private struct ChatRunState: Equatable {
     }
     func send() async {
         guard canSend, let project = selectedProject else { return }
-        if let thread = chatID { await cancelScheduledQuota(in: thread); dropLimitResume(thread) } // The user's own message replaces a planned continuation.
+        if let thread = chatID {
+            await cancelScheduledQuota(in: thread); dropLimitResume(thread) // The user's own message replaces a planned continuation.
+            noteUserActivityInChatForHandoffPlan(thread)
+        }
         if let record = selectedChat, record.isScheduledRecord {
             await followUpScheduledRecord(record, text: composer.text, project: project); return
         }
@@ -3163,7 +3172,16 @@ private struct ChatRunState: Equatable {
             if let turn = submittedTurn, runs[id]?.running == true {
                 runs[id, default: ChatRunState()].turnID = turn
                 if let completion = completedTurns[id + ":" + turn] {
+                    let wasStopped = (completion.status == .cancelled) || (runs[id]?.stopRequested == true)
                     finishActiveTurn(threadID: id, turnID: turn, status: completion.status, hasError: completion.hasError)
+                    Task { [weak self] in
+                        await self?.evaluateHandoffPlanAutoAdvanceAfterTurn(
+                            threadID: id,
+                            status: completion.status,
+                            hasError: completion.hasError,
+                            wasStopped: wasStopped
+                        )
+                    }
                 } else if runs[id]?.stopRequested == true {
                     await interruptThread(id)
                 }
@@ -4718,7 +4736,6 @@ private struct ChatRunState: Equatable {
                 let title = completion.hasError || (status != .completed && status != .cancelled) ? L10n.text("Ошибка в разговоре", "Conversation error") : status == .cancelled ? L10n.text("Ответ остановлен", "Response stopped") : L10n.text("Ответ готов", "Response ready")
                 let completionID = "turn:" + threadID + ":" + turnID
                 recordRecap(threadID: threadID, failed: completion.hasError || (status != .completed && status != .cancelled), error: completion.error)
-                Task { [weak self] in await self?.refreshHandoffProposalsAsync() }
                 if !(await suspendScheduledQuota(threadID: threadID, completion: completion)) {
                     noteLimitStop(threadID: threadID, completion: completion)
                 }
@@ -4729,9 +4746,20 @@ private struct ChatRunState: Equatable {
                     subject: completion.hasError || (status != .completed && status != .cancelled) ? .turnFailed : status == .cancelled ? .turnStopped : .turnReady,
                     text: state.chats.first { $0.id == threadID }?.recap)
             }
+            let wasStopped = (completion.status == .cancelled) || (thread.flatMap { runs[$0]?.stopRequested } == true)
             finishActiveTurn(threadID: thread, turnID: turnID,
                              status: completion.status, hasError: completion.hasError)
-            if let thread { refreshHistoryAfterTurn(thread) }
+            if let thread {
+                refreshHistoryAfterTurn(thread)
+                Task { [weak self] in
+                    await self?.evaluateHandoffPlanAutoAdvanceAfterTurn(
+                        threadID: thread,
+                        status: completion.status,
+                        hasError: completion.hasError,
+                        wasStopped: wasStopped
+                    )
+                }
+            }
             let resolved = pending.filter { $0.threadID == thread && $0.interaction.turn == turnID }
             if !resolved.isEmpty {
                 pending.removeAll { action in resolved.contains { $0.id == action.id } }
@@ -4824,7 +4852,7 @@ private struct ChatRunState: Equatable {
             watch($attention, "attention"), watch($showingAttention, "showingAttention"), watch($archiveSummaries, "archiveSummaries"),
             watch($activeArchiveSummaries, "activeArchiveSummaries"), watch($localHistoryNotice, "localHistoryNotice"), watch($routines, "routines"),
             watch($creatingHandoff, "creatingHandoff"), watch($preparingHandoff, "preparingHandoff"), watch($handoffProgress, "handoffProgress"),
-            watch($handoffProposals, "handoffProposals"), watch($launchingHandoffProposalIDs, "launchingHandoffProposalIDs"), watch($handoffPlans, "handoffPlans"),
+            watch($handoffProposals, "handoffProposals"), watch($launchingHandoffProposalIDs, "launchingHandoffProposalIDs"), watch($handoffPlans, "handoffPlans"), watch($handoffPlanCountdowns, "handoffPlanCountdowns"),
             watch($pending, "pending"), watch($restartWaitingChatIDs, "restartWaitingChatIDs"),
             watch($draftEffort, "draftEffort"), watch($newChatModelChoices, "newChatModelChoices"), watch($agentStates, "agentStates"), watch($isBootstrapping, "isBootstrapping"),
             watch($runs, "runs"), watch($stoppingTasks, "stoppingTasks"), watch($deletingChatIDs, "deletingChatIDs"),
