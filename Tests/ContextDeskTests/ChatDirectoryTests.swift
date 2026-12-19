@@ -955,6 +955,65 @@ private actor HandoffTestAgent: AgentIntegration {
     #expect((overLimitReplies[1]?["result"] as? [String: Any])?["isError"] as? Bool == true)
     let existingPlansAfter = try FileManager.default.contentsOfDirectory(at: plansDir, includingPropertiesForKeys: nil).filter { $0.pathExtension == "json" }.count
     #expect(existingPlansBefore == existingPlansAfter)
+
+    // 8. steps_json flat string input + diagnostic null-element error on steps.
+    for i in 0..<10 {
+        HandoffProposalInbox.remove("dummy-\(i)", directory: inbox)
+    }
+    let stepsJSONPayload = try JSONSerialization.data(withJSONObject: [
+        ["project": pA.name, "title": "JSON Step 1", "prompt": "Build via steps_json", "worktree": false, "acceptance_criteria": "Tests pass"],
+        ["project": pB.name, "title": "JSON Step 2", "prompt": "Verify via steps_json", "worktree": true],
+    ])
+    let stepsJSONString = try #require(String(data: stepsJSONPayload, encoding: .utf8))
+    let stepsJSONReplies = try serve([
+        ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "create_handoff_plan", "arguments": [
+            "title": "Flat JSON Plan",
+            "steps_json": stepsJSONString,
+        ]]],
+        ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["name": "create_handoff_plan", "arguments": [
+            "title": "Null Steps Plan",
+            "steps": [NSNull()],
+        ]]],
+        ["jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": ["name": "create_handoff_plan", "arguments": [
+            "title": "Both Steps Plan",
+            "steps": [["project": pA.name, "title": "S1", "prompt": "Do"]],
+            "steps_json": stepsJSONString,
+        ]]],
+        ["jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": ["name": "create_handoff_plan", "arguments": [
+            "title": "Missing Steps Plan",
+        ]]],
+        ["jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": ["name": "create_handoff_plan", "arguments": [
+            "title": "Bad JSON Plan",
+            "steps_json": "{not-valid-json",
+        ]]],
+        ["jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": ["name": "create_handoff_plan", "arguments": [
+            "title": "Non-Array JSON Plan",
+            "steps_json": "{\"project\":\"\(pA.name)\"}",
+        ]]],
+        ["jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": ["name": "create_handoff_plan", "arguments": [
+            "title": "Extra Field JSON Plan",
+            "steps_json": "[{\"project\":\"\(pA.name)\",\"title\":\"S1\",\"prompt\":\"Do\",\"auto_advance\":true}]",
+        ]]],
+    ], arguments: ["--root", root.path, "--chat", sourceChat.id, "--handoff-inbox", inbox.path, "--handoff-plans", plansDir.path])
+
+    let jsonCreated = text(stepsJSONReplies[1])
+    let jsonPlanID = try #require(jsonCreated["plan_id"] as? String)
+    #expect(jsonCreated["step_count"] as? Int == 2)
+    let loadedJSONPlan = try #require(HandoffPlanStore.load(id: jsonPlanID, projects: [pA, pB], directory: plansDir))
+    #expect(loadedJSONPlan.title == "Flat JSON Plan")
+    #expect(loadedJSONPlan.steps.map(\.title) == ["JSON Step 1", "JSON Step 2"])
+    #expect(loadedJSONPlan.steps[0].acceptanceCriteria == "Tests pass")
+    #expect(loadedJSONPlan.steps[1].useWorktree == true)
+
+    let nullStepResult = try #require(stepsJSONReplies[2]?["result"] as? [String: Any])
+    #expect(nullStepResult["isError"] as? Bool == true)
+    let nullStepMsg = ((nullStepResult["content"] as? [[String: Any]])?.first?["text"] as? String) ?? ""
+    #expect(nullStepMsg.contains("got null"))
+    #expect(nullStepMsg.contains("steps_json"))
+
+    for id in 3...7 {
+        #expect((stepsJSONReplies[id]?["result"] as? [String: Any])?["isError"] as? Bool == true)
+    }
 }
 
 @Test func swiftAndPythonConcurrentFlockPreservesBothUpdates() async throws {

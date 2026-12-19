@@ -106,8 +106,8 @@ public enum AntigravityToolGuidance {
         if capabilities.handoffPlan {
             specs.append(ToolSpec(
                 tool: "create_handoff_plan",
-                required: ["title", "steps"],
-                shape: #"create_handoff_plan: {"title*":"...","steps*":[{"project*":"...","title*":"...","prompt*":"...","worktree":false,"acceptance_criteria":"..."}],"document_path":"...","shared_context":"..."}"#
+                required: ["title"],
+                shape: #"create_handoff_plan: {"title*":"...","steps_json":"[{\"project*\":\"...\",\"title*\":\"...\",\"prompt*\":\"...\",\"worktree\":false,\"acceptance_criteria\":\"...\"}]","document_path":"...","shared_context":"..."}"#
             ))
             specs.append(ToolSpec(
                 tool: "complete_handoff_step",

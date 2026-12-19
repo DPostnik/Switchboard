@@ -1528,6 +1528,7 @@ CREATE_HANDOFF_PLAN_TOOL = {
                 "type": "array",
                 "minItems": 1,
                 "maxItems": HANDOFF_PLAN_MAX_STEPS,
+                "description": "Ordered step objects (1..15). Provide either steps or steps_json, not both.",
                 "items": {
                     "type": "object",
                     "properties": {
@@ -1541,10 +1542,15 @@ CREATE_HANDOFF_PLAN_TOOL = {
                     "additionalProperties": False,
                 },
             },
+            "steps_json": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Alternative to steps: JSON-encoded array of 1..15 step objects with the same fields as steps (preferred when calling via untyped call_mcp_tool wrappers). Provide either steps or steps_json, not both.",
+            },
             "document_path": {"type": "string", "description": "Optional repo-relative spec path (<= 512 UTF-8 bytes, no leading / or ..)"},
             "shared_context": {"type": "string", "description": "Optional shared context across all steps (<= 8 KiB)"},
         },
-        "required": ["title", "steps"],
+        "required": ["title"],
         "additionalProperties": False,
     },
     "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False},
@@ -1751,17 +1757,89 @@ def _build_plan_proposal(plan_id, step, step_position, total_steps, source_chat_
     }
 
 
+def _json_type_name(value):
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, (int, float)):
+        return "number"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, list):
+        return "array"
+    if isinstance(value, dict):
+        return "object"
+    return type(value).__name__
+
+
+def _extract_handoff_plan_steps(arguments):
+    has_steps = "steps" in arguments
+    has_steps_json = "steps_json" in arguments
+    if has_steps and has_steps_json:
+        raise ValueError(
+            "Provide either steps or steps_json, not both "
+            "/ Передайте либо steps, либо steps_json, но не оба параметра"
+        )
+    if not has_steps and not has_steps_json:
+        raise ValueError(
+            "Either steps or steps_json is required "
+            "/ Требуется передать steps или steps_json"
+        )
+    if has_steps_json:
+        raw_json = arguments.get("steps_json")
+        if not isinstance(raw_json, str) or not raw_json.strip():
+            actual = _json_type_name(raw_json)
+            raise ValueError(
+                f"steps_json must be a non-empty JSON array string (got {actual}) "
+                f"/ steps_json должен быть непустой JSON-строкой массива (получено: {actual})"
+            )
+        if len(raw_json.encode("utf-8")) > HANDOFF_PLAN_MAX_FILE_BYTES:
+            raise ValueError("Handoff plan exceeds 1 MiB size budget / План хендоффов превышает лимит 1 МиБ")
+        try:
+            raw_steps = json.loads(raw_json)
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                f"steps_json must be valid JSON ({exc.msg}) "
+                f"/ steps_json должен быть валидным JSON ({exc.msg})"
+            ) from None
+        if not isinstance(raw_steps, list):
+            actual = _json_type_name(raw_steps)
+            raise ValueError(
+                f"steps_json must decode to a JSON array of 1..{HANDOFF_PLAN_MAX_STEPS} step objects (got {actual}) "
+                f"/ steps_json должен декодироваться в JSON-массив из 1..{HANDOFF_PLAN_MAX_STEPS} объектов шагов (получено: {actual})"
+            )
+        if not (1 <= len(raw_steps) <= HANDOFF_PLAN_MAX_STEPS):
+            raise ValueError(
+                f"steps_json must contain 1..{HANDOFF_PLAN_MAX_STEPS} items "
+                f"/ steps_json должен содержать от 1 до {HANDOFF_PLAN_MAX_STEPS} шагов"
+            )
+        return raw_steps, True
+
+    raw_steps = arguments.get("steps")
+    if not isinstance(raw_steps, list):
+        actual = _json_type_name(raw_steps)
+        raise ValueError(
+            f"steps must be an array of 1..{HANDOFF_PLAN_MAX_STEPS} step objects (got {actual}; pass steps_json as a JSON string when using call_mcp_tool) "
+            f"/ steps должен быть массивом из 1..{HANDOFF_PLAN_MAX_STEPS} объектов шагов (получено: {actual}; передайте steps_json как JSON-строку при вызове через call_mcp_tool)"
+        )
+    if not (1 <= len(raw_steps) <= HANDOFF_PLAN_MAX_STEPS):
+        raise ValueError(
+            f"steps must contain 1..{HANDOFF_PLAN_MAX_STEPS} items "
+            f"/ steps должен содержать от 1 до {HANDOFF_PLAN_MAX_STEPS} шагов"
+        )
+    return raw_steps, False
+
+
 def create_handoff_plan(options, arguments):
     if not handoff_plans_available(options):
         raise ValueError("Handoff plans are unavailable in this chat / Планы хендоффов недоступны в этом чате")
-    if arguments.keys() - {"title", "steps", "document_path", "shared_context"}:
+    if arguments.keys() - {"title", "steps", "steps_json", "document_path", "shared_context"}:
         raise ValueError("Unexpected arguments / Недопустимые аргументы")
     title = _sanitize_single_line(arguments.get("title"), HANDOFF_PLAN_MAX_TITLE_BYTES, "title")
     document_path = _sanitize_document_path(arguments.get("document_path"))
     shared_context = _sanitize_multi_line(arguments.get("shared_context"), HANDOFF_PLAN_MAX_SHARED_CONTEXT_BYTES, "shared_context", required=False)
-    raw_steps = arguments.get("steps")
-    if not isinstance(raw_steps, list) or not (1 <= len(raw_steps) <= HANDOFF_PLAN_MAX_STEPS):
-        raise ValueError(f"steps must contain 1..{HANDOFF_PLAN_MAX_STEPS} items / steps должен содержать от 1 до {HANDOFF_PLAN_MAX_STEPS} шагов")
+    raw_steps, used_steps_json = _extract_handoff_plan_steps(arguments)
 
     app = state_value(options.root, "app")
     if not isinstance(app, dict):
@@ -1789,7 +1867,16 @@ def create_handoff_plan(options, arguments):
     steps = []
     for idx, raw_step in enumerate(raw_steps):
         if not isinstance(raw_step, dict):
-            raise ValueError(f"Step {idx + 1} must be an object / Шаг {idx + 1} должен быть объектом")
+            actual = _json_type_name(raw_step)
+            if used_steps_json:
+                raise ValueError(
+                    f"Step {idx + 1} must be an object (got {actual}) "
+                    f"/ Шаг {idx + 1} должен быть объектом (получено: {actual})"
+                )
+            raise ValueError(
+                f"Step {idx + 1} must be an object (got {actual}; if your tool wrapper drops nested objects inside steps, pass steps_json as a JSON string instead) "
+                f"/ Шаг {idx + 1} должен быть объектом (получено: {actual}; если обёртка инструмента сбрасывает вложенные объекты в steps, передайте steps_json как JSON-строку)"
+            )
         if raw_step.keys() - {"project", "title", "prompt", "worktree", "acceptance_criteria"}:
             raise ValueError(f"Unexpected fields in step {idx + 1} / Недопустимые поля в шаге {idx + 1}")
         matched = _resolve_project(raw_step.get("project"), projects)
