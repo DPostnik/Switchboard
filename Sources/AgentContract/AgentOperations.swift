@@ -71,10 +71,12 @@ public struct AgentGenerationRequest: Sendable {
     public let model: AgentModelSelection
     public let route: AgentRoute
     public let language: String
+    /// Optional caller-scoped key enabling bounded session reuse for repeated digests of the same turn.
+    public let scopeKey: String?
     public init(id: UUID = UUID(), source: AgentSessionReference?, recipe: Recipe, historicalInput: String,
-                model: AgentModelSelection, route: AgentRoute, language: String) {
+                model: AgentModelSelection, route: AgentRoute, language: String, scopeKey: String? = nil) {
         self.id = id; self.source = source; self.recipe = recipe; self.historicalInput = historicalInput
-        self.model = model; self.route = route; self.language = language
+        self.model = model; self.route = route; self.language = language; self.scopeKey = scopeKey
     }
 }
 
@@ -249,10 +251,13 @@ public protocol AgentIntegration: Sendable {
     func generate(_ request: AgentGenerationRequest, environment: AgentGenerationEnvironment,
                   willStart: @escaping @Sendable () async throws -> Void) async -> AgentResult<AgentGenerationOutput>
     func cancelGeneration(_ id: UUID) async
+    /// Releases any cached generation session associated with `scopeKey` (e.g., when a monitored turn finishes).
+    func releaseGenerationScope(_ scopeKey: String) async
     /// Stops idle per-chat worker processes and releases cached session records without interrupting active turns or background tasks.
     func releaseIdleWorkers() async
 }
 extension AgentIntegration {
+    public func releaseGenerationScope(_ scopeKey: String) async {}
     public func releaseIdleWorkers() async {}
     public func stopTasks(_ task: String?, session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> {
         .rejected(.unsupported(.taskCancellation))

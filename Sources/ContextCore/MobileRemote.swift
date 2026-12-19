@@ -349,16 +349,20 @@ public struct RemoteTurnProgress: Codable, Sendable, Equatable {
     public var done: [String]
     public var next: String?
     public var updatedAt: String?
+    public var startedAt: String?
+    public var activeTool: String?
     public var refreshing: Bool?
     public var model: String?
     public var steps: [Step]?
     public var history: [Checkpoint]?
 
     public init(turnID: String, current: String? = nil, done: [String] = [], next: String? = nil,
-                updatedAt: String? = nil, refreshing: Bool? = nil, model: String? = nil,
+                updatedAt: String? = nil, startedAt: String? = nil, activeTool: String? = nil,
+                refreshing: Bool? = nil, model: String? = nil,
                 steps: [Step]? = nil, history: [Checkpoint]? = nil) {
         self.turnID = turnID; self.current = current; self.done = done; self.next = next
-        self.updatedAt = updatedAt; self.refreshing = refreshing; self.model = model
+        self.updatedAt = updatedAt; self.startedAt = startedAt; self.activeTool = activeTool
+        self.refreshing = refreshing; self.model = model
         self.steps = steps; self.history = history
     }
 
@@ -379,6 +383,8 @@ public struct RemoteTurnProgress: Codable, Sendable, Equatable {
             done: latest?.done.prefix(TurnProgress.maxDoneItems).map { String($0.prefix(TurnProgress.maxDoneItemChars)) } ?? [],
             next: latest?.nextStep.map { String($0.prefix(TurnProgress.maxNextChars)) },
             updatedAt: latest.map { formatDate($0.generatedAt) },
+            startedAt: formatDate(state.startedAt),
+            activeTool: state.activeToolTitle.map { String($0.prefix(140)) },
             refreshing: state.isRefreshing ? true : nil,
             model: latest?.model,
             steps: remoteSteps.isEmpty ? nil : Array(remoteSteps),

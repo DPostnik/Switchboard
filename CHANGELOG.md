@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Optimized Antigravity live turn progress (Wave 1B): disabled automatic 60-second AI progress summaries by default (opt-in toggle in Settings → General) while preserving the zero-token live progress bar across macOS and Web (`update_steps` checklist, latest active tool, elapsed timer, and manual Refresh button), and added bounded per-turn session reuse in `ACPGenerationRunner` (`scopeKey`, LRU cap 4, rollover after 8 reuses, 180 s TTL sweep, tombstone release on turn stop, `TurnProgressSessionReuseOff` kill-switch) validated by the 1B.0 caching spike (−55.2% weighted token cost / −68.0% uncached input tokens).
+
 - Optimized Antigravity and cross-provider tool use (Wave 1A): forced `GIT_PAGER=cat` and `PAGER=cat` in mediated `git` under the external boundary (`ExternalSandbox`, eliminating `cannot run less` failures without exposing caller `GIT_PAGER`), added composite `preflight` and `all` operations to `project_diagnostics` with per-section error isolation and an 8 KB UTF-8 ceiling (`ChatDirectoryRuntime`, RU/EN `AgentAutonomy`), added typed RU/EN Antigravity MCP cheat sheets for `switchboard_chats` and `switchboard_mail` (`AntigravityToolGuidance`, `ChatDirectory.Capabilities`, `ACPIntegration`), and added `scripts/audit-gemini-tools.py` for reproducible baseline metrics.
 
 - Fixed native macOS transcript file chips (`TranscriptLinks`): rasterized 2× Retina chip icons across the full 28×28 bitmap, separated folder icons from extensionless file icons, and replaced the thin space (`U+2009`) with a proportional narrow no-break space (`U+202F`) so chip icons stay attached to filenames on line wraps.

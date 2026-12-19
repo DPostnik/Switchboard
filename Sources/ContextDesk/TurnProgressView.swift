@@ -53,6 +53,14 @@ struct TurnProgressBar: View {
                         .font(.ui(.caption).monospacedDigit())
                         .foregroundStyle(.secondary)
                         .fixedSize()
+                } else {
+                    TimelineView(.periodic(from: progress.startedAt, by: 1)) { context in
+                        let elapsed = max(0, Int(context.date.timeIntervalSince(progress.startedAt)))
+                        Text(ResponseTiming.duration(elapsed))
+                            .font(.ui(.caption).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .fixedSize()
+                    }
                 }
 
                 Button { model.refreshTurnProgress(chatID: chatID, manual: true) } label: {
@@ -64,8 +72,8 @@ struct TurnProgressBar: View {
                 }
                 .buttonStyle(PointerButtonStyle(base: .plain))
                 .disabled(progress.isRefreshing)
-                .help(L10n.text("Обновить сводку хода сейчас", "Refresh turn progress summary now"))
-                .accessibilityLabel(L10n.text("Обновить сводку хода", "Refresh turn progress"))
+                .help(L10n.text("Обновить AI-сводку хода", "Refresh AI turn progress summary"))
+                .accessibilityLabel(L10n.text("Обновить AI-сводку хода", "Refresh AI turn progress"))
 
                 Button { openPanel() } label: {
                     HStack(spacing: .ui(3)) {
@@ -104,15 +112,21 @@ struct TurnProgressBar: View {
             return current
         }
         if progress.isRefreshing {
-            return L10n.text("Готовит сводку хода…", "Preparing progress summary…")
+            return L10n.text("Готовит AI-сводку хода…", "Preparing AI progress summary…")
         }
         if let active = progress.steps.first(where: { $0.status == .inProgress }) {
             return active.title
         }
+        if let tool = progress.activeToolTitle, !tool.isEmpty {
+            return tool
+        }
         if let error = progress.lastError, !error.isEmpty {
             return L10n.text("Сводка недоступна — нажми «Обновить»", "Summary unavailable — click Refresh")
         }
-        return L10n.text("Ход выполняется · сводка обновится автоматически", "Turn in progress · summary updates automatically")
+        if model.turnProgressAutoSummaryEnabled() {
+            return L10n.text("Ход выполняется · сводка обновится автоматически", "Turn in progress · summary updates automatically")
+        }
+        return L10n.text("Ход выполняется · нажми ↻ для AI-сводки", "Turn in progress · click ↻ for AI summary")
     }
 
     static func freshnessLabel(since date: Date, now: Date = Date()) -> String {
@@ -228,16 +242,30 @@ struct TurnProgressPanel: View {
                                 }
                             }
                         } else {
-                            sectionCard(title: L10n.text("Статус сводки", "Summary status")) {
+                            if let tool = progress.activeToolTitle, !tool.isEmpty {
+                                sectionCard(title: L10n.text("Последнее действие", "Latest activity")) {
+                                    Text(tool)
+                                        .font(.ui(.callout))
+                                        .foregroundStyle(DeskPalette.ink)
+                                        .textSelection(.enabled)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                            sectionCard(title: L10n.text("AI-сводка хода", "AI summary")) {
                                 HStack(spacing: .ui(8)) {
                                     if progress.isRefreshing {
                                         ProgressView().controlSize(.small)
-                                        Text(L10n.text("Собирает первый срез по ходу работы…", "Building the first progress summary…"))
+                                        Text(L10n.text("Собирает AI-сводку по ходу работы…", "Building AI progress summary…"))
+                                            .font(.ui(.callout)).foregroundStyle(.secondary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    } else if model.turnProgressAutoSummaryEnabled() {
+                                        Text(L10n.text("Автоматическая AI-сводка появляется раз в минуту на долгих ходах. Можно нажать «Обновить» прямо сейчас.",
+                                                       "Automatic AI summaries run once per minute during long turns. You can also click Refresh now."))
                                             .font(.ui(.callout)).foregroundStyle(.secondary)
                                             .fixedSize(horizontal: false, vertical: true)
                                     } else {
-                                        Text(L10n.text("Автоматическая сводка появляется раз в минуту на долгих ходах. Можно нажать «Обновить» прямо сейчас.",
-                                                       "Automatic summaries run once per minute during long turns. You can also click Refresh now."))
+                                        Text(L10n.text("Автоматическая AI-сводка отключена для экономии токенов. Нажми «Обновить» для сводки по запросу или включи авто-сводку в Настройках → Основные.",
+                                                       "Automatic AI summaries are off to save tokens. Click Refresh for an on-demand summary, or enable auto-summary in Settings → General."))
                                             .font(.ui(.callout)).foregroundStyle(.secondary)
                                             .fixedSize(horizontal: false, vertical: true)
                                     }
@@ -348,6 +376,28 @@ struct TurnProgressPanel: View {
             Image(systemName: "circle.lefthalf.filled").font(.system(size: 11)).foregroundStyle(DeskPalette.attention)
         case .pending:
             Image(systemName: "circle").font(.system(size: 11)).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// Settings toggle for opt-in periodic automatic AI turn progress summaries (off by default to avoid background token spend).
+struct TurnProgressSettings: View {
+    @AppStorage(TurnProgress.autoSummaryPreferenceKey) private var autoSummaryEnabled = false
+
+    var body: some View {
+        DeskSettingsCard(L10n.text("Сводка долгих ходов", "Long-turn progress summary")) {
+            Toggle(
+                L10n.text("Автоматическая AI-сводка каждые 60 с (Antigravity)",
+                          "Automatic AI summary every 60s (Antigravity)"),
+                isOn: $autoSummaryEnabled
+            )
+            Text(L10n.text(
+                "Когда выключено, панель прогресса работает с нулевым расходом токенов (шаги, активный инструмент и таймер), а AI-сводку можно запросить вручную кнопкой ↻.",
+                "When off, the progress bar uses zero tokens (steps, active tool, and timer), and you can still request an AI summary manually with ↻."
+            ))
+            .font(.ui(.caption))
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

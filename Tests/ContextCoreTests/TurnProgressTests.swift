@@ -58,6 +58,8 @@ import AgentContract
     call.toolCall = AgentToolCall(id: "c1", kind: .read, status: .inProgress, title: "Read ACPTurn.swift")
     buffer.observe(call)
     #expect(buffer.tools.count == 1 && buffer.tools[0].status == "in_progress")
+    #expect(buffer.activeToolTitle == "Read ACPTurn.swift")
+    #expect(!buffer.progressScopeKey.isEmpty)
     let fp2 = buffer.fingerprint()
     #expect(fp2 != fp1)
 
@@ -65,6 +67,7 @@ import AgentContract
     result.turnID = "t1"
     buffer.observe(result)
     #expect(buffer.tools[0].status == "completed")
+    #expect(buffer.activeToolTitle == "Read ACPTurn.swift")
     #expect(buffer.fingerprint() != fp2)
 
     // Plan updates become steps.
@@ -116,7 +119,7 @@ import AgentContract
     var state = TurnProgressState(turnID: "turn-9", startedAt: baseDate, steps: [
         .init(title: "Шаг 1", status: .completed),
         .init(title: "Шаг 2", status: .inProgress)
-    ])
+    ], activeToolTitle: "Read TurnProgress.swift")
     for i in 1...10 {
         state.record(TurnProgressEntry(id: "e\(i)", currentStep: "Шаг \(i)", done: ["Готово \(i)"],
                                        nextStep: "Дальше \(i)", generatedAt: baseDate.addingTimeInterval(Double(i * 60)),
@@ -126,6 +129,8 @@ import AgentContract
     let formatter = ISO8601DateFormatter()
     let remoteProgress = RemoteTurnProgress(state: state, formatDate: formatter.string(from:))
     #expect(remoteProgress.current == "Шаг 10")
+    #expect(remoteProgress.activeTool == "Read TurnProgress.swift")
+    #expect(remoteProgress.startedAt == formatter.string(from: baseDate))
     #expect(remoteProgress.history?.count == TurnProgress.maxRemoteHistoryEntries)
     #expect(remoteProgress.steps?.count == 2)
 

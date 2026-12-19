@@ -160,6 +160,8 @@ export interface RemoteTurnProgress {
   done: string[]
   next?: string | null
   updatedAt?: string | null
+  startedAt?: string | null
+  activeTool?: string | null
   refreshing?: boolean | null
   model?: string | null
   steps?: RemoteTurnProgressStep[] | null

@@ -2088,6 +2088,9 @@ struct SettingsView: View {
             DictationSettings(expandTrigger: dictationExpandTrigger)
                 .settingsAnchor("general.dictation", highlighted: highlightedAnchor)
 
+            TurnProgressSettings()
+                .settingsAnchor("general.turnProgress", highlighted: highlightedAnchor)
+
             DeskSettingsCard(L10n.text("Окно и Mac", "Window & Mac")) {
                 MainWindowScreenSettings()
                     .settingsAnchor("general.window", highlighted: highlightedAnchor, cornerRadius: 8)

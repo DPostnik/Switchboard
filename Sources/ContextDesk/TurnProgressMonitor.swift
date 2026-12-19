@@ -2,10 +2,10 @@ import Foundation
 import AgentContract
 import ContextCore
 
-/// Periodic and on-demand live turn progress summarization for long-running Antigravity turns.
-/// Keeps a bounded in-memory buffer per running turn, schedules isolated lightweight digests (~every 60s
-/// after an initial 45s delay, skipped when no new activity arrived), and publishes live state to
-/// `ChatActivityStore.turnProgress` (consumed by both macOS `TurnProgressBar` and Web remote sync).
+/// Live turn progress monitor for long-running Antigravity turns.
+/// Keeps a bounded in-memory buffer per running turn, surfaces zero-token live state (steps checklist,
+/// active tool, elapsed timer) to `ChatActivityStore.turnProgress` (consumed by macOS `TurnProgressBar`
+/// and Web remote sync), and supports on-demand AI digests plus opt-in periodic auto-summaries.
 @MainActor extension DeskModel {
     func supportsLiveProgressSummary(for chatID: String) -> Bool {
         guard let connection = connectionOfChat(chatID) else { return false }
@@ -56,12 +56,15 @@ import ContextCore
                 do { try await Task.sleep(for: revealDelay) } catch { return }
                 self?.revealTurnProgressStripIfRunning(chatID: chatID, turnID: turnID)
             }
+            guard let self, self.turnProgressAutoSummaryEnabled() else { return }
             if remainingInitial > .zero {
                 do { try await Task.sleep(for: remainingInitial) } catch { return }
             }
             while !Task.isCancelled {
-                guard let self, self.isRunningTurn(chatID: chatID, turnID: turnID) else { return }
-                self.refreshTurnProgress(chatID: chatID, manual: false)
+                guard self.isRunningTurn(chatID: chatID, turnID: turnID) else { return }
+                if self.turnProgressAutoSummaryEnabled() {
+                    self.refreshTurnProgress(chatID: chatID, manual: false)
+                }
                 do { try await Task.sleep(for: interval) } catch { return }
             }
         }
@@ -71,12 +74,17 @@ import ContextCore
         guard var buffer = turnProgressBuffers[chatID] else { return }
         if let itemTurn = item.turnID, itemTurn != buffer.turnID { return }
         let previousSteps = buffer.steps
+        let previousActiveTool = buffer.activeToolTitle
         buffer.observe(item)
         turnProgressBuffers[chatID] = buffer
-        if buffer.steps != previousSteps, !buffer.steps.isEmpty {
+        let stepsChanged = buffer.steps != previousSteps
+        let toolChanged = buffer.activeToolTitle != previousActiveTool
+        if stepsChanged || toolChanged {
+            guard !buffer.steps.isEmpty || buffer.activeToolTitle != nil || activity.turnProgress[chatID] != nil else { return }
             var state = activity.turnProgress[chatID] ?? TurnProgressState(turnID: buffer.turnID, startedAt: buffer.startedAt)
             guard state.turnID == buffer.turnID else { return }
             state.steps = buffer.steps
+            state.activeToolTitle = buffer.activeToolTitle
             activity.setTurnProgress(state, for: chatID)
         }
     }
@@ -128,8 +136,9 @@ import ContextCore
             return
         }
 
-        var refreshingState = existing ?? TurnProgressState(turnID: turnID, startedAt: buffer.startedAt, steps: buffer.steps)
+        var refreshingState = existing ?? TurnProgressState(turnID: turnID, startedAt: buffer.startedAt, steps: buffer.steps, activeToolTitle: buffer.activeToolTitle)
         refreshingState.steps = buffer.steps
+        refreshingState.activeToolTitle = buffer.activeToolTitle
         refreshingState.isRefreshing = true
         refreshingState.lastError = nil
         activity.setTurnProgress(refreshingState, for: chatID)
@@ -138,6 +147,7 @@ import ContextCore
         let environment = generationEnvironment(connection: connection, workspace: ".turn-progress-workspace")
         turnProgressRunners[chatID] = runner
         let startedAt = buffer.startedAt
+        let scopeKey = buffer.progressScopeKey
         let callStart = Date()
         AppLog.turnProgress.info("Starting turn progress digest for chat \(chatID, privacy: .public) turn \(turnID, privacy: .public) model \(modelID, privacy: .public) manual=\(manual, privacy: .public)")
 
@@ -152,7 +162,7 @@ import ContextCore
                     source: source, input: input, model: modelID,
                     effort: effort,
                     route: .direct, environment: environment,
-                    language: language, context: context
+                    language: language, context: context, scopeKey: scopeKey
                 )
                 try Task.checkCancellation()
                 guard self.isRunningTurn(chatID: chatID, turnID: turnID) else { return }
@@ -164,7 +174,10 @@ import ContextCore
                 )
                 var next = self.activity.turnProgress[chatID].flatMap { $0.turnID == turnID ? $0 : nil }
                     ?? TurnProgressState(turnID: turnID, startedAt: startedAt)
-                if let liveSteps = self.turnProgressBuffers[chatID]?.steps { next.steps = liveSteps }
+                if let liveBuffer = self.turnProgressBuffers[chatID], liveBuffer.turnID == turnID {
+                    next.steps = liveBuffer.steps
+                    next.activeToolTitle = liveBuffer.activeToolTitle
+                }
                 next.record(entry, observedDigest: fingerprint)
                 self.activity.setTurnProgress(next, for: chatID)
                 AppLog.turnProgress.info("Turn progress ready for chat \(chatID, privacy: .public) in \(Date().timeIntervalSince(callStart), format: .fixed(precision: 1), privacy: .public)s")
@@ -189,7 +202,11 @@ import ContextCore
         if let runner = turnProgressRunners.removeValue(forKey: chatID) {
             Task { await runner.stop() }
         }
-        turnProgressBuffers.removeValue(forKey: chatID)
+        let scopeKey = turnProgressBuffers.removeValue(forKey: chatID)?.progressScopeKey
+        if let scopeKey, let connection = connectionOfChat(chatID), let client = client(connection) {
+            let integration = client.integration
+            Task { await integration.releaseGenerationScope(scopeKey) }
+        }
         activity.setTurnProgress(nil, for: chatID)
     }
 
@@ -206,7 +223,10 @@ import ContextCore
               let buffer = turnProgressBuffers[chatID], buffer.turnID == turnID,
               buffer.hasMeaningfulActivity else { return }
         if activity.turnProgress[chatID] == nil {
-            activity.setTurnProgress(TurnProgressState(turnID: turnID, startedAt: buffer.startedAt, steps: buffer.steps), for: chatID)
+            activity.setTurnProgress(
+                TurnProgressState(turnID: turnID, startedAt: buffer.startedAt, steps: buffer.steps, activeToolTitle: buffer.activeToolTitle),
+                for: chatID
+            )
         }
     }
 

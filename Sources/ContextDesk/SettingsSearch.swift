@@ -246,6 +246,15 @@ enum AppSettingsCatalog {
                 keywords: ["голос", "voice", "диктовка", "dictation", "микрофон", "mic", "речь", "speech", "anthropic"]
             ),
             .init(
+                id: "general.turnProgress",
+                target: .init(tab: .general, anchor: "general.turnProgress"),
+                title: L10n.text("Сводка долгих ходов", "Long-turn progress summary"),
+                subtitle: L10n.text("Автоматическая AI-сводка Antigravity (по умолчанию отключена)", "Automatic Antigravity AI summary (off by default)"),
+                location: general,
+                icon: "sparkles",
+                keywords: ["сводка", "прогресс", "progress", "summary", "turn", "ход", "helium", "токены", "tokens", "antigravity"]
+            ),
+            .init(
                 id: "general.window",
                 target: .init(tab: .general, anchor: "general.window"),
                 title: L10n.text("Экран главного окна", "Main window display"),

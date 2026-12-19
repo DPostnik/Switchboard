@@ -2147,6 +2147,7 @@ private actor LiveProgressStubAgent: AgentIntegration {
     let connection = AntigravityProfile.connection
     let context: AgentContext
     private(set) var requests: [AgentGenerationRequest] = []
+    private(set) var releasedScopes: [String] = []
     private var counter = 0
 
     init() {
@@ -2194,6 +2195,7 @@ private actor LiveProgressStubAgent: AgentIntegration {
         return .success(.turnProgress(json))
     }
     func cancelGeneration(_ id: UUID) async {}
+    func releaseGenerationScope(_ scopeKey: String) async { releasedScopes.append(scopeKey) }
 }
 
 @MainActor @Test func deskModelTurnProgressMonitorPublishesSkipsUnchangedAndClearsOnFinish() async throws {
@@ -2226,11 +2228,41 @@ private actor LiveProgressStubAgent: AgentIntegration {
     model.turnProgressInitialDelay = .milliseconds(60)
     model.turnProgressInterval = .milliseconds(80)
     model.turnProgressMinimumManualInterval = 0
+    // Part 1 default: automatic periodic AI summaries are OFF (zero-token compromise).
+    model.turnProgressAutoSummaryEnabled = { false }
 
     await model.connect(AntigravityProfile.connection)
     #expect(model.agentState(AntigravityProfile.connection).connected)
 
-    // Start turn and feed thinking + plan in background chat.
+    // Turn 1 (zero-token default): steps and active tool appear immediately, 0 automatic LLM calls fire.
+    await model.receive(.init(session: session, payload: .started(turn: "turn-0")), from: AntigravityProfile.connection)
+    var toolItem = TranscriptItem(id: "turn-0:tool:t1", kind: "activity", text: "Read TurnProgress.swift")
+    toolItem.turnID = "turn-0"
+    toolItem.toolCall = AgentToolCall(id: "t1", kind: .read, status: .inProgress, title: "Read TurnProgress.swift")
+    await model.receive(.init(session: session, payload: .item(toolItem)), from: AntigravityProfile.connection)
+    #expect(model.activity.turnProgress[chat.id]?.activeToolTitle == "Read TurnProgress.swift")
+    try await Task.sleep(for: .milliseconds(160))
+    #expect(await stub.requests.count == 0)
+
+    // Manual refresh still triggers an on-demand AI digest with the turn's scopeKey.
+    model.refreshTurnProgress(chatID: chat.id, manual: true)
+    let deadline0 = ContinuousClock.now + .seconds(5)
+    while model.activity.turnProgress[chat.id]?.latest == nil && ContinuousClock.now < deadline0 {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(await stub.requests.count == 1)
+    let firstScope = try #require(await stub.requests.first?.scopeKey)
+    let completed0 = AgentTurnCompletion(id: "turn-0", status: .completed, hasError: false, error: nil,
+                                         history: AgentHistoryTurn(id: "turn-0", items: [], startedAt: nil, completedAt: Date(), duration: nil, isComplete: true))
+    await model.receive(.init(session: session, payload: .completed(completed0)), from: AntigravityProfile.connection)
+    let releaseDeadline = ContinuousClock.now + .seconds(2)
+    while !(await stub.releasedScopes.contains(firstScope)) && ContinuousClock.now < releaseDeadline {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(await stub.releasedScopes.contains(firstScope))
+
+    // Turn 2 (opt-in auto-summary ON): periodic digest runs, skips unchanged, manual refresh reuses scopeKey, completion releases.
+    model.turnProgressAutoSummaryEnabled = { true }
     await model.receive(.init(session: session, payload: .started(turn: "turn-1")), from: AntigravityProfile.connection)
     var thought = TranscriptItem(id: "th-1", kind: ActivityDetail.thinkingKind, text: "Inspecting ACPTurn and Web ChatView")
     thought.turnID = "turn-1"
@@ -2250,34 +2282,196 @@ private actor LiveProgressStubAgent: AgentIntegration {
     }
     let firstState = try #require(model.activity.turnProgress[chat.id])
     #expect(firstState.latest?.model == "gemini-helium")
-    #expect(firstState.latest?.currentStep == "Срез 1: разбирает код")
+    #expect(firstState.latest?.currentStep == "Срез 2: разбирает код")
     let callsAfterFirst = await stub.requests.count
-    #expect(callsAfterFirst == 1)
-    #expect(await stub.requests.first?.model.model == "gemini-helium")
-    #expect(await stub.requests.first?.model.effort == "low")
+    #expect(callsAfterFirst == 2)
+    let turn1Scope = try #require(await stub.requests.last?.scopeKey)
+    #expect(turn1Scope != firstScope)
+    #expect(await stub.requests.last?.model.model == "gemini-helium")
+    #expect(await stub.requests.last?.model.effort == "low")
 
     // Snapshot carries progress to Web.
     let snapshot = await model.remoteSnapshot(projects: [project.id.uuidString])
     let remoteChat = try #require(snapshot.chats.first { $0.id == chat.id })
-    #expect(remoteChat.progress?.current == "Срез 1: разбирает код")
+    #expect(remoteChat.progress?.current == "Срез 2: разбирает код")
     #expect(remoteChat.progress?.steps?.count == 2)
+    #expect(remoteChat.progress?.startedAt != nil)
 
     // Without new activity, the periodic interval skips redundant model calls.
     try await Task.sleep(for: .milliseconds(160))
-    #expect(await stub.requests.count == 1)
+    #expect(await stub.requests.count == 2)
 
-    // Manual refresh triggers an immediate second digest.
+    // Manual refresh triggers an immediate second digest using the same turn scopeKey.
     model.refreshTurnProgress(chatID: chat.id, manual: true)
     let deadline2 = ContinuousClock.now + .seconds(5)
     while (model.activity.turnProgress[chat.id]?.history.count ?? 0) < 2 && ContinuousClock.now < deadline2 {
         try await Task.sleep(for: .milliseconds(20))
     }
-    #expect(await stub.requests.count == 2)
+    #expect(await stub.requests.count == 3)
+    #expect(await stub.requests.last?.scopeKey == turn1Scope)
 
-    // Completing the turn stops timers and clears live progress cleanly.
+    // Completing the turn stops timers, releases the scope, and clears live progress cleanly.
     let completed = AgentTurnCompletion(id: "turn-1", status: .completed, hasError: false, error: nil,
                                         history: AgentHistoryTurn(id: "turn-1", items: [], startedAt: nil, completedAt: Date(), duration: nil, isComplete: true))
     await model.receive(.init(session: session, payload: .completed(completed)), from: AntigravityProfile.connection)
     #expect(model.activity.turnProgress[chat.id] == nil)
     #expect(model.turnProgressBuffers[chat.id] == nil)
+    let releaseDeadline2 = ContinuousClock.now + .seconds(2)
+    while !(await stub.releasedScopes.contains(turn1Scope)) && ContinuousClock.now < releaseDeadline2 {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(await stub.releasedScopes.contains(turn1Scope))
+}
+
+@Test func acpGenerationRunnerSessionReuseRolloverTombstoneLRUTTLAndFailClosed() async throws {
+    let configOptions: [[String: Any]] = [
+        ["id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "gemini-helium",
+         "options": [["value": "gemini-helium", "name": "Gemini Helium"]]],
+        ["id": "thought_level", "name": "Thinking Level", "category": "thought_level", "type": "select", "currentValue": "low",
+         "options": [["value": "low", "name": "Low"]]]
+    ]
+    let validJSON = #"{"current":"Проверяет переиспользование","done":["Тик выполнен"],"next":"Дальше"}"#
+    let fixture = try ACPFixture(["configOptions": configOptions, "progressResponse": validJSON],
+                                 connection: AntigravityProfile.connection)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    try ACPAccountState(authenticated: true).save(home: fixture.home)
+    let workspace = fixture.root.appendingPathComponent(".turn-progress-workspace", isDirectory: true)
+    let instructions = TurnProgress.instructions(language: .russian)
+
+    // 1. Reuse without second session/new + rollover after maxSessionReuses (2) + LRU (2) + tombstone on release during in-flight.
+    let runner = ACPGenerationRunner(
+        profile: fixture.profile,
+        clientInfo: ACPImplementation(name: "SwitchboardTest", version: "1.0"),
+        sessionIdleTTL: .seconds(30),
+        maxCachedSessions: 2,
+        maxSessionReuses: 2,
+        reuseDisabled: { false }
+    )
+    _ = try await runner.generateTurnProgress(
+        id: UUID(), input: "{\"tick\":1}", instructions: instructions, model: "gemini-helium", effort: "low",
+        home: fixture.home, executable: fixture.executable, workspace: workspace, resources: nil,
+        boundaryHelper: nil, scopeKey: "scope-A", willStart: {}
+    )
+    #expect(await runner.cachedSessionCount == 1)
+    let newsAfter1 = fixture.received().filter { $0["method"].string == "session/new" }.count
+    #expect(newsAfter1 == 1)
+
+    // Tick 2 on same scope reuses the cached session (no new session/new) and rolls over at maxSessionReuses == 2.
+    _ = try await runner.generateTurnProgress(
+        id: UUID(), input: "{\"tick\":2}", instructions: instructions, model: "gemini-helium", effort: "low",
+        home: fixture.home, executable: fixture.executable, workspace: workspace, resources: nil,
+        boundaryHelper: nil, scopeKey: "scope-A", willStart: {}
+    )
+    let newsAfter2 = fixture.received().filter { $0["method"].string == "session/new" }.count
+    #expect(newsAfter2 == 1)
+    #expect(await runner.cachedSessionCount == 0) // Rolled over after 2nd reuse.
+
+    // Tick 3 opens a fresh session.
+    _ = try await runner.generateTurnProgress(
+        id: UUID(), input: "{\"tick\":3}", instructions: instructions, model: "gemini-helium", effort: "low",
+        home: fixture.home, executable: fixture.executable, workspace: workspace, resources: nil,
+        boundaryHelper: nil, scopeKey: "scope-A", willStart: {}
+    )
+    #expect(fixture.received().filter { $0["method"].string == "session/new" }.count == 2)
+    #expect(await runner.cachedSessionCount == 1)
+
+    // LRU cap (maxCachedSessions = 2): adding scope-B and scope-C evicts LRU scope-A.
+    _ = try await runner.generateTurnProgress(
+        id: UUID(), input: "{\"tick\":1}", instructions: instructions, model: "gemini-helium", effort: "low",
+        home: fixture.home, executable: fixture.executable, workspace: workspace, resources: nil,
+        boundaryHelper: nil, scopeKey: "scope-B", willStart: {}
+    )
+    _ = try await runner.generateTurnProgress(
+        id: UUID(), input: "{\"tick\":1}", instructions: instructions, model: "gemini-helium", effort: "low",
+        home: fixture.home, executable: fixture.executable, workspace: workspace, resources: nil,
+        boundaryHelper: nil, scopeKey: "scope-C", willStart: {}
+    )
+    #expect(await runner.cachedSessionCount == 2)
+
+    // Release during in-flight tick: tombstone prevents caching back after await.
+    let tombstoneScope = "scope-tombstone"
+    _ = try await runner.generateTurnProgress(
+        id: UUID(), input: "{\"tick\":1}", instructions: instructions, model: "gemini-helium", effort: "low",
+        home: fixture.home, executable: fixture.executable, workspace: workspace, resources: nil,
+        boundaryHelper: nil, scopeKey: tombstoneScope,
+        willStart: { await runner.releaseScope(tombstoneScope) }
+    )
+    #expect(await runner.cachedSessionCount == 2) // scope-B and scope-C only; tombstoneScope NOT cached.
+    await runner.stop()
+    #expect(await runner.cachedSessionCount == 0)
+
+    // 2. Timer-driven TTL sweep removes idle cached sessions automatically.
+    let ttlRunner = ACPGenerationRunner(
+        profile: fixture.profile,
+        clientInfo: ACPImplementation(name: "SwitchboardTest", version: "1.0"),
+        sessionIdleTTL: .milliseconds(80),
+        maxCachedSessions: 4,
+        maxSessionReuses: 4,
+        reuseDisabled: { false }
+    )
+    _ = try await ttlRunner.generateTurnProgress(
+        id: UUID(), input: "{\"tick\":1}", instructions: instructions, model: "gemini-helium", effort: "low",
+        home: fixture.home, executable: fixture.executable, workspace: workspace, resources: nil,
+        boundaryHelper: nil, scopeKey: "scope-ttl", willStart: {}
+    )
+    #expect(await ttlRunner.cachedSessionCount == 1)
+    let ttlDeadline = ContinuousClock.now + .seconds(2)
+    while await ttlRunner.cachedSessionCount > 0 && ContinuousClock.now < ttlDeadline {
+        try await Task.sleep(for: .milliseconds(25))
+    }
+    #expect(await ttlRunner.cachedSessionCount == 0)
+    await ttlRunner.stop()
+
+    // 3. Kill-switch disables reuse (forces one-shot).
+    let offRunner = ACPGenerationRunner(
+        profile: fixture.profile,
+        clientInfo: ACPImplementation(name: "SwitchboardTest", version: "1.0"),
+        reuseDisabled: { true }
+    )
+    let beforeOff = fixture.received().filter { $0["method"].string == "session/new" }.count
+    _ = try await offRunner.generateTurnProgress(
+        id: UUID(), input: "{\"tick\":1}", instructions: instructions, model: "gemini-helium", effort: "low",
+        home: fixture.home, executable: fixture.executable, workspace: workspace, resources: nil,
+        boundaryHelper: nil, scopeKey: "scope-off", willStart: {}
+    )
+    _ = try await offRunner.generateTurnProgress(
+        id: UUID(), input: "{\"tick\":2}", instructions: instructions, model: "gemini-helium", effort: "low",
+        home: fixture.home, executable: fixture.executable, workspace: workspace, resources: nil,
+        boundaryHelper: nil, scopeKey: "scope-off", willStart: {}
+    )
+    #expect(fixture.received().filter { $0["method"].string == "session/new" }.count - beforeOff == 2)
+    #expect(await offRunner.cachedSessionCount == 0)
+    await offRunner.stop()
+
+    // 4. ACPIntegration fails closed when request.source == nil, reuses scopeKey with a valid source, and disconnect() clears cache.
+    let adapter = ACPIntegration(profile: fixture.profile, drift: fixture.drift, boundaryHelper: nil)
+    let desc = try await adapter.connect(.init(executable: fixture.executable, home: fixture.home)).value()
+    let env = AgentGenerationEnvironment(executable: fixture.executable, home: fixture.home, workspace: workspace)
+    let beforeNilSource = fixture.received().filter { $0["method"].string == "session/new" }.count
+    let nilSourceReq = AgentGenerationRequest(
+        source: nil, recipe: .turnProgressV1, historicalInput: "{\"task\":\"nil-source\"}",
+        model: .init(context: desc.context, model: "gemini-helium", effort: "low"),
+        route: .direct, language: "ru", scopeKey: "scope-nil-source"
+    )
+    guard case .rejected(.wrongConnection) = await adapter.generate(nilSourceReq, environment: env, willStart: {}) else {
+        Issue.record("Expected nil-source turnProgressV1 request to fail closed"); return
+    }
+    #expect(fixture.received().filter { $0["method"].string == "session/new" }.count == beforeNilSource)
+
+    // With a valid source and shared scopeKey, ACPIntegration reuses the session across calls and releases on releaseGenerationScope.
+    let source = AgentSessionReference(connection: AntigravityProfile.connection, nativeID: "sess-reuse")
+    let beforeReuse = fixture.received().filter { $0["method"].string == "session/new" }.count
+    for tick in 1...2 {
+        let req = AgentGenerationRequest(
+            source: source, recipe: .turnProgressV1, historicalInput: "{\"tick\":\(tick)}",
+            model: .init(context: desc.context, model: "gemini-helium", effort: "low"),
+            route: .direct, language: "ru", scopeKey: "scope-integration-reuse"
+        )
+        guard case .success(.turnProgress) = await adapter.generate(req, environment: env, willStart: {}) else {
+            Issue.record("Expected turnProgress output for tick \(tick)"); return
+        }
+    }
+    #expect(fixture.received().filter { $0["method"].string == "session/new" }.count - beforeReuse == 1)
+    await adapter.releaseGenerationScope("scope-integration-reuse")
+    await adapter.disconnect()
 }

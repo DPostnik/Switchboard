@@ -457,12 +457,16 @@ function CrossReviewCard({ engine, device, chat, review }: { engine: EngineLike;
 function TurnProgressCard({ engine, device, chat, progress }: { engine: EngineLike; device: RemoteDevice; chat: RemoteChat; progress: RemoteTurnProgress }) {
   const [open, setOpen] = useState(false)
   const [requesting, setRequesting] = useState(false)
+  const now = useNow(1000, chat.running && Boolean(progress.startedAt))
   const steps = progress.steps ?? []
   const completedSteps = steps.filter((step) => step.status === 'completed').length
   const history = progress.history ?? []
   const activeStep = steps.find((step) => step.status === 'in_progress')
+  const activeTool = progress.activeTool?.trim() || ''
+  const startedMs = progress.startedAt ? Date.parse(progress.startedAt) : Number.NaN
+  const elapsedSeconds = Number.isFinite(startedMs) ? Math.max(0, Math.floor((now - startedMs) / 1000)) : null
   const headline = progress.current?.trim()
-    || (progress.refreshing ? s('progressRefreshing') : activeStep?.title || s('progressWaiting'))
+    || (progress.refreshing ? s('progressRefreshing') : activeStep?.title || activeTool || s('progressWaiting'))
   const refreshing = progress.refreshing === true || requesting
 
   const refresh = async () => {
@@ -486,6 +490,9 @@ function TurnProgressCard({ engine, device, chat, progress }: { engine: EngineLi
           {steps.length > 0 && (
             <span className="turn-progress-badge">{completedSteps}/{steps.length}</span>
           )}
+          {elapsedSeconds !== null && (
+            <span className="turn-progress-elapsed">{formatElapsed(elapsedSeconds)}</span>
+          )}
           <Icon name="chevronRight" size={14} className={'turn-progress-chevron' + (open ? ' open' : '')} />
         </button>
         <button
@@ -508,6 +515,12 @@ function TurnProgressCard({ engine, device, chat, progress }: { engine: EngineLi
               {progress.next && (
                 <p className="turn-progress-next"><strong>{s('progressNext')}:</strong> {progress.next}</p>
               )}
+            </div>
+          )}
+          {!progress.current && activeTool && (
+            <div className="turn-progress-block">
+              <div className="turn-progress-label">{s('progressActivity')}</div>
+              <p className="turn-progress-text">{activeTool}</p>
             </div>
           )}
           {progress.done.length > 0 && (

@@ -1751,11 +1751,13 @@ public actor ACPIntegration: AgentIntegration {
             try await self.checkGeneration(id, context: epoch)
         }
         do {
+            // Fail closed to one-shot when source is nil.
+            let effectiveScopeKey = request.source != nil ? request.scopeKey : nil
             let text = try await generationRunner.generateTurnProgress(
                 id: id, input: request.historicalInput, instructions: instructions,
                 model: request.model.model, effort: request.model.effort ?? AntigravityProfile.progressSummaryEffort,
                 home: home, executable: executable, workspace: environment.workspace,
-                resources: resources, boundaryHelper: boundaryHelper, willStart: check
+                resources: resources, boundaryHelper: boundaryHelper, scopeKey: effectiveScopeKey, willStart: check
             )
             guard context == epoch else {
                 return .failed(.init(delivery: .confirmed, diagnostic: L10n.text("Аккаунт изменился во время обновления сводки.", "The account changed during progress summarization.")))
@@ -1780,6 +1782,10 @@ public actor ACPIntegration: AgentIntegration {
     public func cancelGeneration(_ id: UUID) async {
         cancelledGenerations.insert(id)
         await generationRunner.cancel(id: id)
+    }
+
+    public func releaseGenerationScope(_ scopeKey: String) async {
+        await generationRunner.releaseScope(scopeKey)
     }
 
     private func sessionFailure<T>(_ error: any Error) async -> AgentResult<T> {

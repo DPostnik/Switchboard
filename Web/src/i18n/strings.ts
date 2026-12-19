@@ -302,10 +302,11 @@ export const strings = {
   progressNext: ['Дальше', 'Next'],
   progressSteps: ['Шаги', 'Steps'],
   progressHistory: ['Срезы по ходу', 'Checkpoints'],
-  progressRefreshing: ['Готовит сводку хода…', 'Preparing progress summary…'],
-  progressWaiting: ['Ход выполняется · сводка обновится автоматически', 'Turn in progress · summary updates automatically'],
-  progressRefresh: ['Обновить сводку хода', 'Refresh turn progress'],
-  statusProgressRefreshed: ['Сводка запрошена', 'Summary requested'],
+  progressActivity: ['Последнее действие', 'Latest activity'],
+  progressRefreshing: ['Готовит AI-сводку хода…', 'Preparing AI progress summary…'],
+  progressWaiting: ['Ход выполняется · нажми ↻ для AI-сводки', 'Turn in progress · click ↻ for AI summary'],
+  progressRefresh: ['Обновить AI-сводку хода', 'Refresh AI turn summary'],
+  statusProgressRefreshed: ['AI-сводка запрошена', 'AI summary requested'],
 
   // Cross-review tracker
   crossReviewTitle: ['Кросс-ревью плана', 'Plan cross-review'],

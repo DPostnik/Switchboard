@@ -18,19 +18,40 @@ struct ACPGenerationRejection: Error, Sendable {
 actor ACPGenerationRunner {
     static let defaultTimeout: Duration = .seconds(45)
     static let defaultIdleTimeout: Duration = .seconds(180)
+    static let defaultSessionIdleTTL: Duration = .seconds(180)
+    static let defaultMaxCachedSessions = 4
+    /// Validated by 1B.0 caching spike (Antigravity 1.5.26, gemini-helium-low, 60s interval):
+    /// 8 ticks in 1 session saved 55.2% weighted token cost (40.7% even at 0.25x cache / 6x output) with 8/8 valid digests.
+    static let defaultMaxSessionReuses = 8
+    private static let maxReleasedTombstones = 256
 
     private struct ActivePrompt {
         let id: UUID
         let sessionID: String
+        let scopeKey: String?
         var requestID: JSONValue?
         var text = ""
         var continuation: CheckedContinuation<String, any Error>?
         var settled: Result<String, any Error>?
     }
 
+    private struct CachedSession {
+        let sessionID: String
+        let model: String
+        let effort: String?
+        let instructions: String
+        var reuseCount: Int
+        var lastUsedAt: ContinuousClock.Instant
+        let workerID: ObjectIdentifier
+    }
+
     private let profile: ACPLaunchProfile
     private let clientInfo: ACPImplementation
     private let idleTimeout: Duration
+    private let sessionIdleTTL: Duration
+    private let maxCachedSessions: Int
+    private let maxSessionReuses: Int
+    private let reuseDisabled: @Sendable () -> Bool
     private var connection: ACPConnection?
     private var reader: Task<Void, Never>?
     private var capabilities = ACPAgentCapabilities()
@@ -38,18 +59,35 @@ actor ACPGenerationRunner {
     private var earlyResponses: [JSONValue: Result<JSONValue, ACPTransportError>] = [:]
     private var busy = false
     private var idleTask: Task<Void, Never>?
+    private var sessionSweepTask: Task<Void, Never>?
     private var cancelledIDs = Set<UUID>()
+    private var cachedSessions: [String: CachedSession] = [:]
+    private var inFlightScopeKeys: Set<String> = []
+    private var releasedScopes: [String] = []
+    private var releasedScopeSet: Set<String> = []
 
-    init(profile: ACPLaunchProfile, clientInfo: ACPImplementation, idleTimeout: Duration = defaultIdleTimeout) {
+    init(profile: ACPLaunchProfile, clientInfo: ACPImplementation,
+         idleTimeout: Duration = defaultIdleTimeout,
+         sessionIdleTTL: Duration = defaultSessionIdleTTL,
+         maxCachedSessions: Int = defaultMaxCachedSessions,
+         maxSessionReuses: Int = defaultMaxSessionReuses,
+         reuseDisabled: @escaping @Sendable () -> Bool = { TurnProgress.isSessionReuseDisabled }) {
         self.profile = profile
         self.clientInfo = clientInfo
         self.idleTimeout = idleTimeout
+        self.sessionIdleTTL = sessionIdleTTL
+        self.maxCachedSessions = max(1, maxCachedSessions)
+        self.maxSessionReuses = max(1, maxSessionReuses)
+        self.reuseDisabled = reuseDisabled
     }
 
     deinit {
         reader?.cancel()
         idleTask?.cancel()
+        sessionSweepTask?.cancel()
     }
+
+    var cachedSessionCount: Int { cachedSessions.count }
 
     static func isolationBoundaryInput(workspace: URL, home: URL, executable: URL, resources: URL?) -> ExternalSandboxPlanner.Input {
         let role = AgentPermissionProfile(
@@ -86,6 +124,7 @@ actor ACPGenerationRunner {
         id: UUID, input: String, instructions: String, model: String, effort: String?,
         home: URL, executable: URL, workspace: URL, resources: URL?,
         boundaryHelper: (@Sendable () -> Result<ExternalSandboxHelper, ExternalSandboxHelper.Failure>)?,
+        scopeKey: String? = nil,
         timeout: Duration = defaultTimeout,
         willStart: @Sendable () async throws -> Void
     ) async throws -> String {
@@ -96,7 +135,18 @@ actor ACPGenerationRunner {
         }
         busy = true
         idleTask?.cancel(); idleTask = nil
+        let effectiveScopeKey: String? = if let scopeKey, !scopeKey.isEmpty, !reuseDisabled(), !releasedScopeSet.contains(scopeKey) {
+            scopeKey
+        } else {
+            nil
+        }
+        if let key = effectiveScopeKey {
+            inFlightScopeKeys.insert(key)
+        }
         defer {
+            if let key = effectiveScopeKey {
+                inFlightScopeKeys.remove(key)
+            }
             busy = false
             scheduleIdleStop()
         }
@@ -108,23 +158,45 @@ actor ACPGenerationRunner {
         try Task.checkCancellation()
         guard !cancelledIDs.contains(id) else { throw CancellationError() }
 
+        let workerID = ObjectIdentifier(worker)
         let meta = capabilities.supportsAntigravitySystemPromptAppend
             ? ACPSessionRequest.antigravitySystemPromptMeta(instructions) : nil
-        let sessionRaw = try await worker.request("session/new",
-            params: ACPCodec.encode(ACPSessionRequest(cwd: workspace.path, mcpServers: [], meta: meta)),
-            timeout: profile.sessionTimeout, closeOnTimeout: true)
-        guard let sessionID = sessionRaw["sessionId"].string, !sessionID.isEmpty else {
-            throw ACPGenerationFailure(delivery: .notSent,
-                                       message: L10n.text("Агент не открыл сессию для сводки хода.", "The agent did not open a progress summary session."))
-        }
-        defer {
-            if connection === worker {
-                Task { [weak self] in await self?.cleanupSession(sessionID, on: worker) }
+
+        var reusedSession: CachedSession?
+        if let key = effectiveScopeKey, let cached = cachedSessions.removeValue(forKey: key) {
+            let now = ContinuousClock.now
+            let fresh = now - cached.lastUsedAt < sessionIdleTTL
+            let matches = cached.workerID == workerID && cached.model == model && cached.effort == effort
+                && cached.instructions == instructions && cached.reuseCount < maxSessionReuses && fresh
+            if matches {
+                reusedSession = cached
+            } else if connection === worker, cached.workerID == workerID {
+                await cleanupSession(cached.sessionID, on: worker)
             }
         }
 
-        if let options = ACPConfigOption.session(sessionRaw) {
-            try await configure(sessionID: sessionID, options: options, model: model, effort: effort, on: worker)
+        let sessionID: String
+        if let reused = reusedSession {
+            sessionID = reused.sessionID
+        } else {
+            let sessionRaw = try await worker.request("session/new",
+                params: ACPCodec.encode(ACPSessionRequest(cwd: workspace.path, mcpServers: [], meta: meta)),
+                timeout: profile.sessionTimeout, closeOnTimeout: true)
+            guard let openedID = sessionRaw["sessionId"].string, !openedID.isEmpty else {
+                throw ACPGenerationFailure(delivery: .notSent,
+                                           message: L10n.text("Агент не открыл сессию для сводки хода.", "The agent did not open a progress summary session."))
+            }
+            sessionID = openedID
+            if let options = ACPConfigOption.session(sessionRaw) {
+                try await configure(sessionID: sessionID, options: options, model: model, effort: effort, on: worker)
+            }
+        }
+
+        var keepSessionCached = false
+        defer {
+            if !keepSessionCached, connection === worker {
+                Task { [weak self] in await self?.cleanupSession(sessionID, on: worker) }
+            }
         }
 
         try Task.checkCancellation()
@@ -138,7 +210,7 @@ actor ACPGenerationRunner {
             : instructions + "\n\nTurn observation JSON:\n" + input
         let params = try ACPCodec.encode(ACPPromptRequest(sessionId: sessionID, prompt: [.text(promptText)]))
 
-        active = ActivePrompt(id: id, sessionID: sessionID)
+        active = ActivePrompt(id: id, sessionID: sessionID, scopeKey: effectiveScopeKey)
         earlyResponses.removeAll()
         var dispatched = false
         let deadlineTask = Task { [weak self] in
@@ -161,10 +233,29 @@ actor ACPGenerationRunner {
             } onCancel: {
                 Task { await self.cancel(id: id) }
             }
-            // Validate strictly at the adapter boundary before returning.
+            // Validate strictly at the adapter boundary before returning or caching the session.
             _ = try TurnProgress.validate(rawText)
+
+            let nextReuseCount = (reusedSession?.reuseCount ?? 0) + 1
+            // Check tombstone (`releasedScopeSet`) AFTER every await before caching back.
+            if let key = effectiveScopeKey,
+               !reuseDisabled(),
+               !releasedScopeSet.contains(key),
+               connection === worker,
+               nextReuseCount < maxSessionReuses {
+                evictLRUIfNeeded(excluding: key, on: worker)
+                cachedSessions[key] = CachedSession(
+                    sessionID: sessionID, model: model, effort: effort, instructions: instructions,
+                    reuseCount: nextReuseCount, lastUsedAt: ContinuousClock.now, workerID: workerID
+                )
+                keepSessionCached = true
+                scheduleSessionSweep()
+            }
             return rawText
         } catch is CancellationError {
+            if let key = effectiveScopeKey, releasedScopeSet.contains(key) {
+                throw CancellationError()
+            }
             await abortWorker(sessionID: dispatched ? sessionID : nil)
             throw CancellationError()
         } catch let failure as ACPGenerationFailure {
@@ -178,6 +269,24 @@ actor ACPGenerationRunner {
         }
     }
 
+    func releaseScope(_ scopeKey: String) async {
+        guard !scopeKey.isEmpty else { return }
+        recordReleased(scopeKey)
+        if let cached = cachedSessions.removeValue(forKey: scopeKey),
+           let worker = connection, ObjectIdentifier(worker) == cached.workerID {
+            await cleanupSession(cached.sessionID, on: worker)
+        }
+        if let current = active, current.scopeKey == scopeKey {
+            let sessionID = current.sessionID
+            settleActive(.failure(CancellationError()))
+            if let worker = connection {
+                try? await worker.notify("session/cancel", params: .object(["sessionId": .string(sessionID)]))
+                await cleanupSession(sessionID, on: worker)
+            }
+        }
+        scheduleSessionSweep()
+    }
+
     func cancel(id: UUID) async {
         cancelledIDs.insert(id)
         guard active?.id == id else { return }
@@ -188,16 +297,76 @@ actor ACPGenerationRunner {
 
     func stop() async {
         idleTask?.cancel(); idleTask = nil
+        sessionSweepTask?.cancel(); sessionSweepTask = nil
         if active != nil {
             settleActive(.failure(CancellationError()))
         }
         reader?.cancel(); reader = nil
         earlyResponses.removeAll()
+        cachedSessions.removeAll()
+        inFlightScopeKeys.removeAll()
+        releasedScopes.removeAll()
+        releasedScopeSet.removeAll()
         if let worker = connection {
             connection = nil
             await worker.stop()
         }
         capabilities = ACPAgentCapabilities()
+    }
+
+    private func recordReleased(_ scopeKey: String) {
+        if releasedScopeSet.insert(scopeKey).inserted {
+            releasedScopes.append(scopeKey)
+            if releasedScopes.count > Self.maxReleasedTombstones {
+                let oldest = releasedScopes.removeFirst()
+                releasedScopeSet.remove(oldest)
+            }
+        }
+    }
+
+    private func evictLRUIfNeeded(excluding protectedKey: String?, on worker: ACPConnection) {
+        let workerID = ObjectIdentifier(worker)
+        while cachedSessions.count >= maxCachedSessions {
+            guard let victim = cachedSessions
+                .filter({ $0.key != protectedKey && !inFlightScopeKeys.contains($0.key) })
+                .min(by: { $0.value.lastUsedAt < $1.value.lastUsedAt }) else {
+                break
+            }
+            cachedSessions.removeValue(forKey: victim.key)
+            if connection === worker, victim.value.workerID == workerID {
+                let sid = victim.value.sessionID
+                Task { [weak self] in await self?.cleanupSession(sid, on: worker) }
+            }
+        }
+    }
+
+    private func scheduleSessionSweep() {
+        sessionSweepTask?.cancel(); sessionSweepTask = nil
+        guard !cachedSessions.isEmpty else { return }
+        let eligible = cachedSessions.filter { !inFlightScopeKeys.contains($0.key) }
+        guard let earliest = eligible.values.map(\.lastUsedAt).min() else { return }
+        let deadline = earliest + sessionIdleTTL
+        let now = ContinuousClock.now
+        let delay: Duration = deadline > now ? (deadline - now) : .milliseconds(10)
+        sessionSweepTask = Task { [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            await self?.sweepExpiredSessions()
+        }
+    }
+
+    private func sweepExpiredSessions() async {
+        let now = ContinuousClock.now
+        let expiredKeys = cachedSessions.compactMap { key, entry -> String? in
+            guard !inFlightScopeKeys.contains(key), now - entry.lastUsedAt >= sessionIdleTTL else { return nil }
+            return key
+        }
+        for key in expiredKeys {
+            guard let entry = cachedSessions.removeValue(forKey: key) else { continue }
+            if let worker = connection, ObjectIdentifier(worker) == entry.workerID {
+                await cleanupSession(entry.sessionID, on: worker)
+            }
+        }
+        scheduleSessionSweep()
     }
 
     func releaseIfIdle() async {
@@ -375,6 +544,8 @@ actor ACPGenerationRunner {
         case .closed(_, let reason):
             connection = nil
             reader?.cancel(); reader = nil
+            sessionSweepTask?.cancel(); sessionSweepTask = nil
+            cachedSessions.removeAll()
             if active != nil {
                 settleActive(.failure(ACPGenerationFailure(delivery: .uncertain,
                     message: reason ?? L10n.text("Соединение для сводки хода закрылось.", "The progress summary connection closed."))))

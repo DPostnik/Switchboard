@@ -51,6 +51,7 @@ public struct TurnProgressState: Equatable, Sendable {
     public var latest: TurnProgressEntry?
     public var history: [TurnProgressEntry]
     public var steps: [TurnProgressStep]
+    public var activeToolTitle: String?
     public var isRefreshing: Bool
     public var lastError: String?
     public var lastObservedDigest: String?
@@ -58,6 +59,7 @@ public struct TurnProgressState: Equatable, Sendable {
 
     public init(turnID: String, startedAt: Date = Date(), latest: TurnProgressEntry? = nil,
                 history: [TurnProgressEntry] = [], steps: [TurnProgressStep] = [],
+                activeToolTitle: String? = nil,
                 isRefreshing: Bool = false, lastError: String? = nil,
                 lastObservedDigest: String? = nil, lastAttemptAt: Date? = nil) {
         self.turnID = turnID
@@ -65,6 +67,7 @@ public struct TurnProgressState: Equatable, Sendable {
         self.latest = latest
         self.history = history
         self.steps = steps
+        self.activeToolTitle = activeToolTitle
         self.isRefreshing = isRefreshing
         self.lastError = lastError
         self.lastObservedDigest = lastObservedDigest
@@ -86,7 +89,7 @@ public struct TurnProgressState: Equatable, Sendable {
     public var completedStepCount: Int { steps.filter { $0.status == .completed }.count }
 
     public var hasVisibleContent: Bool {
-        latest != nil || isRefreshing || lastError != nil || !steps.isEmpty
+        latest != nil || isRefreshing || lastError != nil || !steps.isEmpty || activeToolTitle != nil
     }
 }
 
@@ -114,6 +117,8 @@ public struct TurnProgressBuffer: Equatable, Sendable {
 
     public let turnID: String
     public let startedAt: Date
+    /// Unique per-turn key for managed session reuse across repeated progress digests of this turn.
+    public let progressScopeKey: String
     public private(set) var userPrompt: String = ""
     public private(set) var thinkingTail: String = ""
     public private(set) var thinkingTotalBytes: Int = 0
@@ -124,12 +129,18 @@ public struct TurnProgressBuffer: Equatable, Sendable {
     private var thinkingTexts: [String: String] = [:]
     private var thinkingOrder: [String] = []
 
-    public init(turnID: String, startedAt: Date = Date(), userPrompt: String = "") {
+    public init(turnID: String, startedAt: Date = Date(), userPrompt: String = "", progressScopeKey: String = UUID().uuidString) {
         self.turnID = turnID
         self.startedAt = startedAt
+        self.progressScopeKey = progressScopeKey
         if !userPrompt.isEmpty {
             self.userPrompt = TurnProgress.clipHead(userPrompt, limit: Self.maxPromptChars)
         }
+    }
+
+    /// Latest active tool title (preferring an in-progress call, else the most recent tool call) for zero-token progress UI.
+    public var activeToolTitle: String? {
+        tools.last(where: { $0.status == "in_progress" })?.title ?? tools.last?.title
     }
 
     public var hasMeaningfulActivity: Bool {
@@ -236,6 +247,19 @@ public struct TurnProgressBuffer: Equatable, Sendable {
 
 /// Recipe instructions, bounded input assembly, and strict output validation for live turn progress digests.
 public enum TurnProgress {
+    /// Opt-in preference for periodic automatic AI turn progress summaries (off by default: zero-token strip + manual Refresh).
+    public static let autoSummaryPreferenceKey = "turnProgressAutoSummaryEnabled"
+    /// Runtime kill-switch that forces one-shot generation sessions instead of per-turn session reuse.
+    public static let sessionReuseOffKey = "TurnProgressSessionReuseOff"
+
+    public static var isAutoSummaryEnabled: Bool {
+        UserDefaults.standard.bool(forKey: autoSummaryPreferenceKey)
+    }
+
+    public static var isSessionReuseDisabled: Bool {
+        UserDefaults.standard.bool(forKey: sessionReuseOffKey)
+    }
+
     public static let maxInputBytes = 20_000
     public static let maxOutputBytes = 16_384
     public static let maxHistoryEntries = 12

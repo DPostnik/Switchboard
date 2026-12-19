@@ -238,9 +238,10 @@ public actor AgentGenerationRunner {
     /// One live progress digest for an active turn (isolated, no tools, bounded input).
     public func turnProgress(source: AgentSessionReference, input: String, model: String, effort: String? = "low",
                              route: RequestRoute = .direct, environment: AgentGenerationEnvironment,
-                             language: AppLanguage, context: AgentContext) async throws -> TurnProgress.ParsedDigest {
+                             language: AppLanguage, context: AgentContext, scopeKey: String? = nil) async throws -> TurnProgress.ParsedDigest {
         let request = AgentGenerationRequest(source: source, recipe: .turnProgressV1, historicalInput: input,
-            model: .init(context: context, model: model, effort: effort), route: route.agentRoute, language: language.rawValue)
+            model: .init(context: context, model: model, effort: effort), route: route.agentRoute,
+            language: language.rawValue, scopeKey: scopeKey)
         try Task.checkCancellation()
         active = request.id; defer { active = nil }
         return try await withTaskCancellationHandler {

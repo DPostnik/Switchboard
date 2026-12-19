@@ -164,6 +164,8 @@ private struct ChatRunState: Equatable {
     var turnProgressInitialDelay: Duration = .seconds(45)
     var turnProgressInterval: Duration = .seconds(60)
     var turnProgressMinimumManualInterval: TimeInterval = 5
+    /// Injectable check for opt-in periodic automatic AI turn progress summaries (defaults to UserDefaults: off).
+    var turnProgressAutoSummaryEnabled: () -> Bool = { TurnProgress.isAutoSummaryEnabled }
 
     func runningTurnID(for chatID: String) -> String? {
         guard let run = runs[chatID], run.running else { return nil }
