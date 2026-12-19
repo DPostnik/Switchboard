@@ -10,26 +10,28 @@ With --diagnostics-project it adds project_diagnostics; when the app also passes
 executable, inside that project) and --log-subsystem, it adds app_log and request_app_restart. Both values come from
 the app, never from the agent. Standard library only.
 """
+import sys
+
+sys.dont_write_bytecode = True
+
 import argparse
+import contextlib
 import fcntl
 import hashlib
-import shutil
-import tempfile
-import time
-import collections
-import contextlib
-import glob
+import importlib.util
 import json
 import os
-import re
-import sqlite3
-import sys
-import subprocess
 import plistlib
+import re
+import shutil
+import sqlite3
 import stat
+import subprocess
+import tempfile
+import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
-from datetime import datetime, timedelta, timezone
 
 PROTOCOL = "2025-06-18"
 STATES = ["needs-approval", "needs-answer", "failed", "unread", "working", "idle"]
@@ -734,205 +736,17 @@ def load(path):
         return None
 
 
-def age(snapshot):
-    try:
-        generated = datetime.fromisoformat(snapshot["generatedAt"].replace("Z", "+00:00"))
-        return int((datetime.now(timezone.utc) - generated).total_seconds())
-    except (KeyError, ValueError, AttributeError):
-        return None
-
-
-def list_chats(snapshot, own, arguments):
-    wanted = arguments.get("filter", "waiting")
-    project = (arguments.get("project") or "").lower()
-    rows = []
-    for chat in snapshot.get("chats", []):
-        if chat.get("id") == own:
-            continue
-        state = chat.get("state", "idle")
-        if wanted == "waiting" and state not in STATES[:4] or wanted == "working" and state != "working":
-            continue
-        if project and project not in chat.get("project", "").lower():
-            continue
-        rows.append({key: chat.get(key) for key in ("id", "title", "project", "agent", "state", "detail", "activity", "updated") if chat.get(key)})
-    # Most urgent first, then the most recently updated.
-    rows.sort(key=lambda row: row.get("updated", ""), reverse=True)
-    rows.sort(key=lambda row: STATES.index(row["state"]) if row.get("state") in STATES else len(STATES))
-    return {"snapshotAgeSeconds": age(snapshot), "chats": rows}
-
-
-def read_chat(snapshot, arguments):
-    chat_id = arguments.get("chat_id")
-    count = max(1, min(int(arguments.get("last_n", 8)), 8))
-    for chat in snapshot.get("chats", []):
-        if chat.get("id") == chat_id:
-            return {"snapshotAgeSeconds": age(snapshot), "title": chat.get("title"), "state": chat.get("state"),
-                    "messages": chat.get("messages", [])[-count:]}
-    raise ValueError("Unknown chat id")
-
-
 def connect(path):
-    connection = sqlite3.connect("file:" + path + "?mode=ro", uri=True, timeout=5)
+    resolved = os.path.realpath(str(path))
+    connection = sqlite3.connect(Path(resolved).as_uri() + "?mode=ro", uri=True, timeout=5)
     connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA query_only = ON")
     return connection
-
-
-def match_query(text, mode):
-    words = [word.replace('"', "") for word in (text or "").split()]
-    words = [word for word in words if any(character.isalnum() for character in word)]
-    return (" OR " if mode == "any" else " ").join('"%s"*' % word for word in words) or None
-
-
-def day(value, end=False):
-    if not value:
-        return None
-    try:
-        date = datetime.strptime(value, "%Y-%m-%d") + (timedelta(days=1) if end else timedelta())
-    except ValueError:
-        raise ValueError("Dates must look like 2026-10-29")
-    return date.timestamp()  # Local midnight.
-
-
-def stamp(value):
-    return datetime.fromtimestamp(value).isoformat(timespec="minutes") if value else None
-
-
-def chat_card(row):
-    return {"chat_id": row["id"], "title": row["title"], "project": row["project"], "agent": row["agent"],
-            "archived": bool(row["archived"]), "started": stamp(row["started"]), "last_activity": stamp(row["updated"]),
-            "messages": row["message_count"], "first_request": (row["first_request"] or "")[:200],
-            "link": "switchboard-chat:" + row["id"]}
-
-
-def search_chats(index, own, arguments):
-    limit = max(1, min(int(arguments.get("limit", 15)), 30))
-    filters, values = ["chats.id != ?"], [own]
-    project = arguments.get("project")
-    if project:
-        filters.append("(chats.project LIKE ? OR chats.project_path LIKE ?)")
-        values += ["%" + project + "%"] * 2
-    archived = arguments.get("archived", "all")
-    if archived != "all":
-        filters.append("chats.archived = ?")
-        values.append(1 if archived == "archived" else 0)
-    since, until = day(arguments.get("since")), day(arguments.get("until"), end=True)
-    if since is not None:
-        filters.append("chats.updated >= ?")
-        values.append(since)
-    if until is not None:
-        filters.append("(chats.started = 0 OR chats.started < ?)")
-        values.append(until)
-    where = " AND ".join(filters)
-    query = match_query(arguments.get("query"), arguments.get("match", "all"))
-    with connect(index) as db:
-        if query is None:
-            rows = db.execute("SELECT * FROM chats WHERE " + where + " ORDER BY updated DESC LIMIT ?", values + [limit]).fetchall()
-            return {"chats": [chat_card(row) for row in rows]}
-        try:
-            hits = db.execute(
-                "SELECT messages.chat_id, messages.position, messages.role, "
-                "snippet(messages, 4, '«', '»', '…', 16) AS snippet, bm25(messages) AS score "
-                "FROM messages JOIN chats ON chats.id = messages.chat_id "
-                "WHERE messages MATCH ? AND " + where + " ORDER BY score LIMIT 3000", [query] + values).fetchall()
-        except sqlite3.OperationalError:
-            raise ValueError("The query could not be searched; use plain words")
-        found = {}
-        for hit in hits:
-            entry = found.setdefault(hit["chat_id"], {"score": hit["score"], "matches": 0, "snippets": []})
-            entry["matches"] += 1
-            if len(entry["snippets"]) < 2:
-                entry["snippets"].append({"position": hit["position"], "role": hit["role"], "text": hit["snippet"].replace("\n", " ")})
-        ranked = sorted(found.items(), key=lambda item: item[1]["score"])[:limit]
-        cards = []
-        for chat_id, entry in ranked:
-            row = db.execute("SELECT * FROM chats WHERE id = ?", [chat_id]).fetchone()
-            if row is None:
-                continue
-            card = chat_card(row)
-            card["matching_messages"] = entry["matches"]
-            card["snippets"] = entry["snippets"]
-            cards.append(card)
-        return {"matched_chats": len(found), "chats": cards}
-
-
-def normalize_chat_id(value):
-    text = str(value or "").strip()
-    if text.lower().startswith("switchboard-chat:"):
-        text = text.split(":", 1)[1].strip()
-    return text
-
-
-def chat_outline(index, arguments):
-    chat_id = normalize_chat_id(arguments.get("chat_id"))
-    with connect(index) as db:
-        row = db.execute("SELECT * FROM chats WHERE id = ?", [chat_id]).fetchone()
-        if row is None:
-            raise ValueError("Unknown chat id")
-        requests = db.execute("SELECT position, date, text FROM messages WHERE chat_id = ? AND role = 'user' ORDER BY position",
-                              [row["id"]]).fetchall()
-    lines = [{"position": item["position"], "date": stamp(item["date"]), "text": " ".join(item["text"].split())[:200]} for item in requests]
-    omitted = 0
-    if len(lines) > 150:
-        omitted = len(lines) - 150
-        lines = lines[:50] + lines[-100:]
-    result = chat_card(row)
-    result.update({"summary": row["summary"] or None, "user_messages": lines, "omitted_user_messages": omitted})
-    return result
-
-
-def read_messages(index, arguments):
-    chat_id = normalize_chat_id(arguments.get("chat_id"))
-    start = max(0, int(arguments.get("start", 0)))
-    count = max(1, min(int(arguments.get("count", 10)), 20))
-    max_chars = max(100, min(int(arguments.get("max_chars", 3000)), MAX_MESSAGE_LIMIT))
-    with connect(index) as db:
-        row = db.execute("SELECT id, title, message_count FROM chats WHERE id = ?", [chat_id]).fetchone()
-        if row is None:
-            raise ValueError("Unknown chat id")
-        items = db.execute("SELECT position, role, date, text FROM messages WHERE chat_id = ? AND position >= ? ORDER BY position LIMIT ?",
-                           [row["id"], start, count]).fetchall()
-    messages = []
-    for item in items:
-        raw = item["text"] or ""
-        entry = {"position": item["position"], "role": item["role"], "date": stamp(item["date"])}
-        if len(raw) > max_chars:
-            entry["text"] = raw[:max_chars] + "…"
-            entry["truncated"] = True
-            entry["total_chars"] = len(raw)
-        else:
-            entry["text"] = raw
-        messages.append(entry)
-    following = start + count if start + count < row["message_count"] else None
-    return {"title": row["title"], "total_messages": row["message_count"], "messages": messages, "next_start": following}
-
-
-def short(text, limit=TEXT_LIMIT):
-    text = " ".join(str(text or "").split())
-    return text if len(text) <= limit else text[:limit] + "…"
-
-
-def message_entry(base, text, limit):
-    cleaned = str(text or "").strip()
-    if len(cleaned) > limit:
-        return {**base, "text": cleaned[:limit] + "…", "truncated": True, "total_chars": len(cleaned)}
-    return {**base, "text": cleaned}
-
-
-def local(value, reference=False):
-    """ISO time in the Mac's time zone from Unix seconds, app seconds (since 2001) or an ISO string."""
-    try:
-        if isinstance(value, str):
-            moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        else:
-            moment = datetime.fromtimestamp(value + (REFERENCE_DATE if reference else 0), timezone.utc)
-        return moment.astimezone().isoformat(timespec="seconds")
-    except (TypeError, ValueError, OverflowError, OSError):
-        return None
 
 
 def state_value(root, key):
     try:
-        with connect(os.path.join(root, "metadata.sqlite")) as db:
+        with contextlib.closing(connect(os.path.join(str(root), "metadata.sqlite"))) as db:
             row = db.execute("SELECT value FROM state WHERE key = ?", [key]).fetchone()
     except sqlite3.Error:
         return None
@@ -942,307 +756,92 @@ def state_value(root, key):
         return None
 
 
-def resolve(root, wanted):
-    """The app's chat record for a chat, session or turn ID, and how the ID matched."""
-    app = state_value(root, "app") or {}
-    chats, key = app.get("chats", []), wanted.lower()
-    for chat in chats:
-        # Web client chats keep their `web:` prefix; callers pass the bare UUID.
-        if chat.get("id", "").lower() in (key, "web:" + key):
-            return chat, "chat", app
-    for chat in chats:
-        if ((chat.get("nativeSession") or {}).get("nativeID") or "").lower() == key:
-            return chat, "agent session", app
+ALLOWED_MODULES = ("_common", "chats", "jobs", "projects", "usage", "ledger")
+_SIBLING_CACHE = {}
+
+
+def load_sibling(name):
+    """Lazily load an allowlisted sibling module without mutating sys.path or writing bytecode."""
+    if name not in ALLOWED_MODULES:
+        raise ValueError(f"Unknown runtime module: {name}")
+    cached = _SIBLING_CACHE.get(name)
+    if cached is not None:
+        return cached
+    if name != "_common":
+        load_sibling("_common")
+    mod_key = f"_swb_chatdir_{name}"
+    existing = sys.modules.get(mod_key)
+    if existing is not None:
+        _SIBLING_CACHE[name] = existing
+        return existing
+    base_dir = os.path.dirname(os.path.realpath(__file__))
+    mod_path = os.path.join(base_dir, f"{name}.py")
+    if not os.path.isfile(mod_path):
+        raise RuntimeError(f"Runtime module {name}.py is missing / Модуль {name}.py отсутствует")
+    spec = importlib.util.spec_from_file_location(mod_key, mod_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Could not load runtime module {name}.py / Не удалось загрузить модуль {name}.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[mod_key] = module
     try:
-        with connect(os.path.join(root, "metadata.sqlite")) as db:
-            row = db.execute("SELECT key FROM state WHERE key LIKE 'timing:%' AND value LIKE ? LIMIT 1", ["%" + wanted + "%"]).fetchone()
-    except sqlite3.Error:
-        row = None
-    if row:
-        owner = row["key"].split(":", 1)[1].lower()
-        for chat in chats:
-            if chat.get("id", "").lower() == owner:
-                return chat, "turn", app
-    return None, None, app
+        spec.loader.exec_module(module)
+    except Exception as exc:
+        sys.modules.pop(mod_key, None)
+        raise RuntimeError(f"Failed to load runtime module {name}.py: {exc} / Ошибка загрузки модуля {name}.py: {exc}") from None
+    _SIBLING_CACHE[name] = module
+    return module
 
 
-def transcript_path(root, session):
-    native, agent = session.get("nativeID"), (session.get("connection") or {}).get("agent")
-    if not native or not UUID.fullmatch(native):
-        return None
-    if agent == "claude-code":
-        found = glob.glob(os.path.join(glob.escape(root), "claude", "projects", "*", native + ".jsonl"))
-    elif agent == "codex":
-        found = [path for folder in ("sessions", "archived_sessions")
-                 for path in glob.glob(os.path.join(glob.escape(root), "codex", folder, "**", "rollout-*" + native + ".jsonl"), recursive=True)]
-    elif agent == "antigravity":
-        found = [path for name in dict.fromkeys((native.lower(), native))
-                 for path in (os.path.join(root, "antigravity", ".gemini", "antigravity-cli", "brain", name,
-                                           ".system_generated", "logs", "transcript.jsonl"),)
-                 if os.path.isfile(path)]
-    else:
-        found = []
-    return max(found, key=os.path.getmtime) if found else None
-
-
-def claude_events(value, message_limit=MESSAGE_LIMIT):
-    kind, when, message = value.get("type"), value.get("timestamp"), value.get("message") or {}
-    if kind not in ("user", "assistant", "system") or value.get("isSidechain"):
-        return []
-    if kind == "system":
-        return [{"time": when, "kind": "system", "text": short(value.get("content") or value.get("subtype"))}]
-    content = message.get("content")
-    if isinstance(content, str):
-        if content.lstrip().startswith("<task-notification>"):
-            status = re.search(r"<status>(.*?)</status>", content, re.S)
-            summary = re.search(r"<summary>(.*?)</summary>", content, re.S)
-            return [{"time": when, "kind": "task_notification", "status": status and status.group(1).strip(),
-                     "text": short(summary.group(1) if summary else content)}]
-        return [message_entry({"time": when, "kind": kind}, content, message_limit)]
-    events = []
-    for part in content or []:
-        if not isinstance(part, dict):
-            continue
-        if part.get("type") == "text" and part.get("text", "").strip():
-            events.append(message_entry({"time": when, "kind": kind}, part["text"], message_limit))
-        elif part.get("type") == "tool_use":
-            arguments = part.get("input") or {}
-            events.append({"time": when, "kind": "tool_call", "tool": part.get("name"), "id": part.get("id"),
-                           "text": short(json.dumps(arguments, ensure_ascii=False))})
-        elif part.get("type") == "tool_result":
-            result = part.get("content")
-            if isinstance(result, list):
-                result = " ".join(item.get("text", "") for item in result if isinstance(item, dict))
-            events.append({"time": when, "kind": "tool_result", "id": part.get("tool_use_id"),
-                           "error": bool(part.get("is_error")), "text": short(result)})
-    return events
-
-
-def codex_events(value, message_limit=MESSAGE_LIMIT):
-    when, payload = value.get("timestamp"), value.get("payload") or {}
-    kind, item = value.get("type"), payload.get("type")
-    if kind == "event_msg" and item in ("task_started", "task_complete", "turn_aborted", "error", "stream_error"):
-        return [{"time": when, "kind": item, "text": short(payload.get("message") or payload.get("reason") or payload.get("last_agent_message"))}]
-    if kind != "response_item":
-        return []
-    if item == "message":
-        text = "\n".join(part.get("text", "") for part in payload.get("content") or [] if isinstance(part, dict) and part.get("text"))
-        return [message_entry({"time": when, "kind": payload.get("role", "message")}, text, message_limit)] if text.strip() else []
-    if item in ("function_call", "custom_tool_call", "local_shell_call"):
-        return [{"time": when, "kind": "tool_call", "tool": payload.get("name") or item, "id": payload.get("call_id"),
-                 "text": short(payload.get("arguments") or payload.get("input") or payload.get("action"))}]
-    if item in ("function_call_output", "custom_tool_call_output"):
-        output = payload.get("output")
-        if isinstance(output, dict):
-            output = output.get("content") or output
-        if isinstance(output, list):
-            output = " ".join(part.get("text", "") for part in output if isinstance(part, dict))
-        return [{"time": when, "kind": "tool_result", "id": payload.get("call_id"), "text": short(output)}]
-    return []
-
-
-def antigravity_events(value, message_limit=MESSAGE_LIMIT):
-    kind, when = value.get("type"), value.get("created_at")
-    if kind == "USER_INPUT":
-        content = value.get("content") or ""
-        match = re.search(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", content, re.S)
-        text = match.group(1) if match else content
-        return [message_entry({"time": when, "kind": "user"}, text, message_limit)] if text.strip() else []
-    if kind == "PLANNER_RESPONSE":
-        events = []
-        content = value.get("content") or ""
-        if isinstance(content, str) and content.strip():
-            events.append(message_entry({"time": when, "kind": "assistant"}, content, message_limit))
-        for call in value.get("tool_calls") or []:
-            if not isinstance(call, dict):
-                continue
-            arguments = call.get("args") or {}
-            events.append({"time": when, "kind": "tool_call", "tool": call.get("name"),
-                           "text": short(json.dumps(arguments, ensure_ascii=False))})
-        return events
-    if kind == "GENERIC":
-        content = value.get("content") or ""
-        if isinstance(content, str) and content.strip():
-            return [{"time": when, "kind": "tool_result", "error": value.get("status") == "ERROR", "text": short(content)}]
-        return []
-    if kind == "ERROR_MESSAGE":
-        text = value.get("error") or value.get("content") or ""
-        return [{"time": when, "kind": "error", "text": short(text)}] if str(text).strip() else []
-    if kind in ("SYSTEM_MESSAGE", "CHECKPOINT"):
-        content = value.get("content") or ""
-        return [{"time": when, "kind": "system", "text": short(content)}] if isinstance(content, str) and content.strip() else []
-    return []
-
-
-def snapshot_events(root, chat_id, count, before, message_limit=MESSAGE_LIMIT):
-    snapshot = state_value(root, "transcript:" + chat_id) or {}
-    raw = snapshot.get("items")
-    if not isinstance(raw, list) or not raw:
-        return []
-    events = []
-    for item in raw:
-        if not isinstance(item, dict):
-            continue
-        presentation = item.get("presentation") if isinstance(item.get("presentation"), dict) else {}
-        text = item.get("text") or presentation.get("text") or ""
-        if not isinstance(text, str) or not text.strip():
-            continue
-        item_id = str(item.get("id") or presentation.get("id") or "")
-        kind = item.get("kind") or presentation.get("kind") or "activity"
-        timing = presentation.get("timing") if isinstance(presentation.get("timing"), dict) else {}
-        when = local(timing.get("completedAt") or timing.get("startedAt"), reference=True)
-        if kind in ("user", "assistant"):
-            entry = message_entry({"time": when, "kind": kind}, text, message_limit)
-        else:
-            entry = {"time": when, "kind": kind, "text": short(text)}
-        if kind == "activity":
-            if item_id.endswith(":result"):
-                entry["kind"] = "tool_result"
-                exit_code = presentation.get("exitCode")
-                entry["error"] = bool(presentation.get("failed") or (exit_code is not None and exit_code != 0))
-            elif presentation.get("tool"):
-                entry["kind"] = "tool_call"
-                entry["tool"] = presentation.get("tool")
-        events.append(entry)
-    return events[:max(0, len(events) - before)][-count:]
-
-
-def transcript_events(path, agent, count, before, message_limit=MESSAGE_LIMIT):
-    if agent == "claude-code":
-        parse = claude_events
-    elif agent == "antigravity":
-        parse = antigravity_events
-    else:
-        parse = codex_events
-    latest = collections.deque(maxlen=count + before)
-    with open(path, encoding="utf-8", errors="replace") as handle:
-        for line in handle:
-            try:
-                value = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(value, dict):
-                latest.extend(parse(value, message_limit))
-    events = list(latest)
-    events = events[:max(0, len(events) - before)][-count:]
-    for event in events:
-        event["time"] = local(event["time"]) or event["time"]
-    return events
-
-
-def app_events(root, names):
-    events = []
-    for name in names:
-        if not name or not UUID.fullmatch(name):
-            continue
-        try:
-            with open(os.path.join(root, "chat-events", name + ".jsonl"), encoding="utf-8") as handle:
-                for line in handle:
-                    try:
-                        value = json.loads(line)
-                    except ValueError:
-                        continue
-                    events.append({"time": value.get("date"), "kind": value.get("kind"), "text": short(value.get("text"))})
-        except OSError:
-            continue
-    events.sort(key=lambda event: event["time"] or "")
-    for event in events:
-        event["time"] = local(event["time"]) or event["time"]
-    return events[-30:]
-
-
-def refused_requests(root, chat):
+def _runtime_context(options):
+    ctx = getattr(options, "_runtime_ctx", None)
+    if ctx is not None:
+        return ctx
+    common = load_sibling("_common")
+    ctx = common.RuntimeContext(
+        root=getattr(options, "root", None),
+        index=getattr(options, "index", None),
+        max_observation_bytes=getattr(options, "max_observation_bytes", None),
+        app_state=bool(getattr(options, "app_state", False)),
+    )
     try:
-        with contextlib.closing(connect(os.path.join(root, "capability-ledger.sqlite"))) as db:
-            # `reason` (why the app asked or denied) exists only in ledgers written since 2026-11-12.
-            columns = {row[1] for row in db.execute("PRAGMA table_info(decisions)")}
-            reason = "reason" if "reason" in columns else "NULL AS reason"
-            rows = db.execute("SELECT date, tool, decision, target, turn, " + reason + " FROM decisions WHERE chat = ? "
-                              "AND decision NOT IN ('used', 'allowed') ORDER BY id DESC LIMIT 10", [chat]).fetchall()
-    except sqlite3.Error:
-        return []
-    return [{"time": local(row["date"]), "tool": row["tool"], "decision": row["decision"], "turn": row["turn"],
-             "target": short(row["target"], 200), **({"reason": row["reason"]} if row["reason"] else {})} for row in reversed(rows)]
+        options._runtime_ctx = ctx
+    except (AttributeError, TypeError):
+        pass
+    return ctx
 
 
-def denied_then_retried(root, chat):
-    """Bash commands the app denied (denied, hookDenied) and how many of them the agent ran or asked again in the same turn:
-    a later ledger record of the same chat, turn and command target, whatever its decision."""
-    try:
-        with contextlib.closing(connect(os.path.join(root, "capability-ledger.sqlite"))) as db:
-            row = db.execute("SELECT COUNT(*) AS denied, COALESCE(SUM(EXISTS (SELECT 1 FROM decisions later WHERE later.chat = d.chat "
-                             "AND later.turn = d.turn AND later.tool = 'Bash' AND later.target = d.target AND later.id > d.id)), 0) AS retried "
-                             "FROM decisions d WHERE d.chat = ? AND d.tool = 'Bash' AND d.decision IN ('denied', 'hookDenied') "
-                             "AND d.target IS NOT NULL AND d.turn IS NOT NULL", [chat]).fetchone()
-    except sqlite3.Error:
-        return None
-    return {"denied": row["denied"], "retried": row["retried"]}
+# Lazy thin wrappers keep direct callers (`scripts/test-access-review.py`, `--inspect`) working
+# without importing sibling modules when `server.py` itself is imported.
+def list_chats(snapshot, own, arguments, ctx=None):
+    return load_sibling("chats").list_chats(snapshot, own, arguments, ctx=ctx)
 
 
-def turns(root, chat):
-    timing = state_value(root, "timing:" + chat) or {}
-    rows = []
-    for turn, value in timing.items():
-        if not isinstance(value, dict):
-            continue
-        started, completed = value.get("startedAt"), value.get("completedAt")
-        changes = value.get("changes") or {}
-        rows.append({"turn": turn, "started": local(started, reference=True), "completed": local(completed, reference=True),
-                     "seconds": round(completed - started) if isinstance(started, (int, float)) and isinstance(completed, (int, float)) else None,
-                     "output_tokens": ((value.get("tokens") or {}).get("counts") or {}).get("output"),
-                     "files_changed": changes.get("files"), "_order": completed or started or 0})
-    rows.sort(key=lambda row: row.pop("_order"))
-    return rows[-10:]
+def read_chat(snapshot, arguments, ctx=None):
+    return load_sibling("chats").read_chat(snapshot, arguments, ctx=ctx)
 
 
-def allowed_chats(path, own):
-    if path is None:
-        return None  # Access to all chats.
-    try:
-        with open(path, encoding="utf-8") as handle:
-            stored = json.load(handle)
-    except (OSError, ValueError):
-        stored = {}
-    return {item.lower() for item in stored.get("chats", []) if isinstance(item, str)} | {own.lower()}
+def search_chats(index, own, arguments, ctx=None):
+    return load_sibling("chats").search_chats(index, own, arguments, ctx=ctx)
 
 
-def inspect_chat(root, own, references, arguments):
-    raw = str(arguments.get("id") or "")
-    match = UUID.search(raw)
-    if not match:
-        raise ValueError("Give a chat ID: switchboard-chat:<UUID>, a chat UUID, an agent session UUID or a turn UUID")
-    wanted = match.group(0)
-    count = max(1, min(int(arguments.get("events", 40)), 150))
-    before = max(0, int(arguments.get("before", 0)))
-    message_limit = max(100, min(int(arguments.get("message_chars", MESSAGE_LIMIT)), MAX_MESSAGE_LIMIT))
-    chat, matched, app = resolve(root, wanted)
-    if chat is None:
-        raise ValueError("No Switchboard chat has this ID as its chat, agent session or turn ID")
-    allowed = allowed_chats(references, own)
-    if allowed is not None and chat["id"].lower() not in allowed:
-        raise ValueError("This chat may inspect only chats the user named in its own messages (switchboard-chat:<ID>). "
-                         "Ask the user to send the chat reference in this chat.")
-    session = chat.get("nativeSession") or {}
-    agent = (session.get("connection") or {}).get("agent")
-    project = next((item for item in app.get("projects", []) if item.get("id") == chat.get("projectID")), {})
-    path = transcript_path(root, session)
-    result = {"chat_id": chat["id"], "link": "switchboard-chat:" + chat["id"], "matched_as": matched, "title": chat.get("title"),
-              "project": project.get("name"), "project_path": (chat.get("worktree") or {}).get("workingDirectory") or project.get("path"),
-              "agent": agent, "agent_session_id": session.get("nativeID"), "archived": bool(chat.get("isArchived") or chat.get("archived")),
-              "last_update": local(chat.get("updated"), reference=True), "transcript_file": path,
-              "turns": turns(root, chat["id"]), "app_events": app_events(root, [chat["id"], session.get("nativeID")]),
-              "refused_requests": refused_requests(root, chat["id"]),
-              "denied_then_retried": denied_then_retried(root, chat["id"])}
-    if path:
-        result["transcript_events"] = transcript_events(path, agent, count, before, message_limit)
-    else:
-        fallback = snapshot_events(root, chat["id"], count, before, message_limit)
-        result["transcript_events"] = fallback
-        if fallback:
-            result["note"] = "Showing Switchboard's saved transcript snapshot (the agent's own transcript file was not found)."
-        else:
-            result["note"] = "The agent's own transcript file was not found; only the app's records are shown."
-    return result
+def chat_outline(index, arguments, ctx=None):
+    return load_sibling("chats").chat_outline(index, arguments, ctx=ctx)
+
+
+def read_messages(index, arguments, ctx=None):
+    return load_sibling("chats").read_messages(index, arguments, ctx=ctx)
+
+
+def inspect_chat(root, own, references, arguments, ctx=None):
+    return load_sibling("chats").inspect_chat(root, own, references, arguments, ctx=ctx)
+
+
+def refused_requests(root, chat, ctx=None):
+    return load_sibling("chats").refused_requests(str(root), chat, ctx=ctx)
+
+
+def denied_then_retried(root, chat, ctx=None):
+    return load_sibling("chats").denied_then_retried(str(root), chat, ctx=ctx)
 
 
 def instructions(path):
@@ -3007,31 +2606,34 @@ def handle(request, options):
                     raise ValueError("Diagnostics unavailable / Диагностика недоступна")
                 result = project_diagnostics(options.diagnostics_project, arguments)
             elif name == "inspect_chat":
-                if not options.root:
+                if not getattr(options, "root", None):
                     raise ValueError("Unknown tool")
-                result = inspect_chat(options.root, options.chat, options.references, arguments)
-            elif name in ("list_chats", "read_chat") and not options.snapshot:
+                result = inspect_chat(options.root, getattr(options, "chat", ""), getattr(options, "references", None),
+                                      arguments, ctx=_runtime_context(options))
+            elif name in ("list_chats", "read_chat") and not getattr(options, "snapshot", None):
                 raise ValueError("Unknown tool")
             elif name in ("search_chats", "chat_outline", "read_messages"):
-                if not options.index:
+                if not getattr(options, "index", None):
                     raise ValueError("Unknown tool")
+                ctx = _runtime_context(options)
                 try:
                     if name == "search_chats":
-                        result = search_chats(options.index, options.chat, arguments)
+                        result = search_chats(options.index, getattr(options, "chat", ""), arguments, ctx=ctx)
                     elif name == "chat_outline":
-                        result = chat_outline(options.index, arguments)
+                        result = chat_outline(options.index, arguments, ctx=ctx)
                     else:
-                        result = read_messages(options.index, arguments)
+                        result = read_messages(options.index, arguments, ctx=ctx)
                 except sqlite3.Error:
                     raise ValueError("The chat index is not available yet. Switchboard builds it in the background; try again in a minute.")
             elif name in ("list_chats", "read_chat"):
                 snapshot = load(options.snapshot)
                 if snapshot is None:
                     return {"isError": True, "content": [{"type": "text", "text": "The chat list is not available. Open Switchboard and try again."}]}
-                result = list_chats(snapshot, options.chat, arguments) if name == "list_chats" else read_chat(snapshot, arguments)
+                ctx = _runtime_context(options)
+                result = list_chats(snapshot, getattr(options, "chat", ""), arguments, ctx=ctx) if name == "list_chats" else read_chat(snapshot, arguments, ctx=ctx)
             else:
                 raise ValueError("Unknown tool")
-        except (ValueError, TypeError, OSError, subprocess.SubprocessError, plistlib.InvalidFileException) as error:
+        except (ValueError, TypeError, OSError, RuntimeError, subprocess.SubprocessError, plistlib.InvalidFileException) as error:
             return {"isError": True, "content": [{"type": "text", "text": str(error)}]}
         return {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}]}
     raise LookupError(method)
@@ -3082,24 +2684,29 @@ def main():
             result = inspect_chat(options.root or default_root(), options.chat, options.references,
                                   {"id": options.inspect, "events": options.events, "before": options.before,
                                    "message_chars": options.message_chars})
-        except (ValueError, TypeError, OSError, subprocess.SubprocessError, plistlib.InvalidFileException) as error:
+        except (ValueError, TypeError, OSError, RuntimeError, subprocess.SubprocessError, plistlib.InvalidFileException) as error:
             sys.exit(str(error))
         print(json.dumps(result, ensure_ascii=False, indent=1))
         return
-    for line in sys.stdin:
-        try:
-            request = json.loads(line)
-        except ValueError:
-            continue
-        if "id" not in request:
-            continue  # Notifications need no answer.
-        try:
-            reply = {"jsonrpc": "2.0", "id": request["id"], "result": handle(request, options)}
-        except LookupError:
-            # Unknown requests fail closed.
-            reply = {"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32601, "message": "Method not found"}}
-        sys.stdout.write(json.dumps(reply, ensure_ascii=False) + "\n")
-        sys.stdout.flush()
+    try:
+        for line in sys.stdin:
+            try:
+                request = json.loads(line)
+            except ValueError:
+                continue
+            if "id" not in request:
+                continue  # Notifications need no answer.
+            try:
+                reply = {"jsonrpc": "2.0", "id": request["id"], "result": handle(request, options)}
+            except LookupError:
+                # Unknown requests fail closed.
+                reply = {"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32601, "message": "Method not found"}}
+            sys.stdout.write(json.dumps(reply, ensure_ascii=False) + "\n")
+            sys.stdout.flush()
+    finally:
+        ctx = getattr(options, "_runtime_ctx", None)
+        if ctx is not None:
+            ctx.close()
 
 
 if __name__ == "__main__":

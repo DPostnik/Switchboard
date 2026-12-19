@@ -33,7 +33,7 @@ else
   echo "warning: actool not found; building without the app accent colour" >&2
 fi
 mkdir -p "$app/Contents/Resources/ChatDirectoryRuntime"
-cp ChatDirectoryRuntime/server.py "$app/Contents/Resources/ChatDirectoryRuntime/"
+cp ChatDirectoryRuntime/*.py "$app/Contents/Resources/ChatDirectoryRuntime/"
 mkdir -p "$app/Contents/Resources/MailRuntime"
 cp MailRuntime/server.py "$app/Contents/Resources/MailRuntime/"
 mkdir -p "$app/Contents/Resources/BrowserRuntime"
@@ -49,8 +49,36 @@ cp -R UserChromeExtension/_locales "$app/Contents/Resources/UserChromeExtension/
 cp -R Skills "$app/Contents/Resources/Skills"
 cp -R .agents/skills/cross-review "$app/Contents/Resources/Skills/"
 # MCP servers run under /usr/bin/python3; a source it cannot read breaks every chat at startup.
-# Run each entry script: Python 3.9's file reader rejects some long non-ASCII lines that py_compile accepts.
-for script in ChatDirectoryRuntime/server.py MailRuntime/server.py BrowserRuntime/server.py BrowserRuntime/broker.py UserChromeRuntime/server.py SandboxRuntime/mcp_host.py; do
+# Parse every ChatDirectoryRuntime module under /usr/bin/python3 -B, verify server.py under -I -B
+# with both --help and a stdin JSON-RPC initialize + tools/list round-trip, and assert no __pycache__ is created.
+/usr/bin/python3 -B - "$app/Contents/Resources/ChatDirectoryRuntime" <<'PY'
+import ast
+import json
+import pathlib
+import subprocess
+import sys
+
+runtime_dir = pathlib.Path(sys.argv[1])
+py_files = sorted(runtime_dir.glob("*.py"))
+if not py_files:
+    sys.exit("error: no ChatDirectoryRuntime/*.py files staged in bundle")
+for path in py_files:
+    ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+server = runtime_dir / "server.py"
+subprocess.run(["/usr/bin/python3", "-I", "-B", str(server), "--help"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, check=True)
+requests = (
+    json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}) + "\n"
+    + json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}) + "\n"
+)
+proc = subprocess.run(["/usr/bin/python3", "-I", "-B", str(server)], input=requests, text=True, capture_output=True, check=True)
+replies = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+if len(replies) != 2 or replies[0].get("id") != 1 or "tools" not in (replies[1].get("result") or {}):
+    sys.exit("error: ChatDirectoryRuntime/server.py JSON-RPC round-trip failed")
+if list(runtime_dir.rglob("__pycache__")) or list(runtime_dir.rglob("*.pyc")):
+    sys.exit("error: bytecode artifacts created in staged ChatDirectoryRuntime")
+PY
+# Run each remaining entry script: Python 3.9's file reader rejects some long non-ASCII lines that py_compile accepts.
+for script in MailRuntime/server.py BrowserRuntime/server.py BrowserRuntime/broker.py UserChromeRuntime/server.py SandboxRuntime/mcp_host.py; do
   if ! /usr/bin/python3 -B "$app/Contents/Resources/$script" --help </dev/null >/dev/null; then
     echo "error: /usr/bin/python3 cannot start $script" >&2
     exit 1

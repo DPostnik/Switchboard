@@ -1,0 +1,587 @@
+"""Read-only chat directory, full-text search, and chat inspection tools for Switchboard.
+
+Loaded lazily by ChatDirectoryRuntime/server.py without sys.path mutation or bytecode generation.
+"""
+import sys
+
+sys.dont_write_bytecode = True
+
+import collections
+import glob
+import importlib.util
+import json
+import os
+import re
+import sqlite3
+
+
+_COMMON_MODULE = None
+
+
+def _common():
+    global _COMMON_MODULE
+    if _COMMON_MODULE is not None:
+        return _COMMON_MODULE
+    existing = sys.modules.get("_swb_chatdir__common")
+    if existing is not None:
+        _COMMON_MODULE = existing
+        return _COMMON_MODULE
+    mod_path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "_common.py")
+    spec = importlib.util.spec_from_file_location("_swb_chatdir__common", mod_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("Runtime module _common.py is unavailable / Модуль _common.py недоступен")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["_swb_chatdir__common"] = module
+    try:
+        spec.loader.exec_module(module)
+    except Exception as exc:
+        sys.modules.pop("_swb_chatdir__common", None)
+        raise RuntimeError(f"Failed to load _common.py: {exc} / Ошибка загрузки _common.py: {exc}") from None
+    _COMMON_MODULE = module
+    return _COMMON_MODULE
+
+
+def _with_ctx(ctx, root=None, index=None):
+    common = _common()
+    if ctx is not None:
+        return ctx, False
+    return common.RuntimeContext(root=root, index=index), True
+
+
+def list_chats(snapshot, own, arguments, ctx=None):
+    common = _common()
+    wanted = arguments.get("filter", "waiting")
+    project = (arguments.get("project") or "").lower()
+    rows = []
+    for chat in snapshot.get("chats", []):
+        if chat.get("id") == own:
+            continue
+        state = chat.get("state", "idle")
+        if wanted == "waiting" and state not in common.STATES[:4] or wanted == "working" and state != "working":
+            continue
+        if project and project not in chat.get("project", "").lower():
+            continue
+        rows.append({key: chat.get(key) for key in ("id", "title", "project", "agent", "state", "detail", "activity", "updated") if chat.get(key)})
+    # Most urgent first, then the most recently updated.
+    rows.sort(key=lambda row: row.get("updated", ""), reverse=True)
+    rows.sort(key=lambda row: common.STATES.index(row["state"]) if row.get("state") in common.STATES else len(common.STATES))
+    return {"snapshotAgeSeconds": common.age(snapshot), "chats": rows}
+
+
+def read_chat(snapshot, arguments, ctx=None):
+    common = _common()
+    chat_id = arguments.get("chat_id")
+    count = max(1, min(int(arguments.get("last_n", 8)), 8))
+    for chat in snapshot.get("chats", []):
+        if chat.get("id") == chat_id:
+            return {"snapshotAgeSeconds": common.age(snapshot), "title": chat.get("title"), "state": chat.get("state"),
+                    "messages": chat.get("messages", [])[-count:]}
+    raise ValueError("Unknown chat id")
+
+
+def match_query(text, mode):
+    words = [word.replace('"', "") for word in (text or "").split()]
+    words = [word for word in words if any(character.isalnum() for character in word)]
+    return (" OR " if mode == "any" else " ").join('"%s"*' % word for word in words) or None
+
+
+def chat_card(row):
+    common = _common()
+    return {"chat_id": row["id"], "title": row["title"], "project": row["project"], "agent": row["agent"],
+            "archived": bool(row["archived"]), "started": common.stamp(row["started"]), "last_activity": common.stamp(row["updated"]),
+            "messages": row["message_count"], "first_request": (row["first_request"] or "")[:200],
+            "link": "switchboard-chat:" + row["id"]}
+
+
+def _open_index(index, ctx):
+    common = _common()
+    try:
+        return ctx.connect_ro(index, label="chat-index.sqlite")
+    except common.StoreError as exc:
+        if exc.code == "permission_denied":
+            raise
+        raise ValueError("The chat index is not available yet. Switchboard builds it in the background; try again in a minute.")
+
+
+def search_chats(index, own, arguments, ctx=None):
+    common = _common()
+    active_ctx, owned = _with_ctx(ctx, index=index)
+    try:
+        limit = max(1, min(int(arguments.get("limit", 15)), 30))
+        filters, values = ["chats.id != ?"], [own]
+        project = arguments.get("project")
+        if project:
+            filters.append("(chats.project LIKE ? OR chats.project_path LIKE ?)")
+            values += ["%" + project + "%"] * 2
+        archived = arguments.get("archived", "all")
+        if archived != "all":
+            filters.append("chats.archived = ?")
+            values.append(1 if archived == "archived" else 0)
+        since, until = common.day(arguments.get("since")), common.day(arguments.get("until"), end=True)
+        if since is not None:
+            filters.append("chats.updated >= ?")
+            values.append(since)
+        if until is not None:
+            filters.append("(chats.started = 0 OR chats.started < ?)")
+            values.append(until)
+        where = " AND ".join(filters)
+        query = match_query(arguments.get("query"), arguments.get("match", "all"))
+        db = _open_index(index, active_ctx)
+        try:
+            if query is None:
+                rows = db.execute("SELECT * FROM chats WHERE " + where + " ORDER BY updated DESC LIMIT ?", values + [limit]).fetchall()
+                return {"chats": [chat_card(row) for row in rows]}
+            try:
+                hits = db.execute(
+                    "SELECT messages.chat_id, messages.position, messages.role, "
+                    "snippet(messages, 4, '«', '»', '…', 16) AS snippet, bm25(messages) AS score "
+                    "FROM messages JOIN chats ON chats.id = messages.chat_id "
+                    "WHERE messages MATCH ? AND " + where + " ORDER BY score LIMIT 3000", [query] + values).fetchall()
+            except sqlite3.OperationalError:
+                raise ValueError("The query could not be searched; use plain words")
+            found = {}
+            for hit in hits:
+                entry = found.setdefault(hit["chat_id"], {"score": hit["score"], "matches": 0, "snippets": []})
+                entry["matches"] += 1
+                if len(entry["snippets"]) < 2:
+                    entry["snippets"].append({"position": hit["position"], "role": hit["role"], "text": hit["snippet"].replace("\n", " ")})
+            ranked = sorted(found.items(), key=lambda item: item[1]["score"])[:limit]
+            cards = []
+            for chat_id, entry in ranked:
+                row = db.execute("SELECT * FROM chats WHERE id = ?", [chat_id]).fetchone()
+                if row is None:
+                    continue
+                card = chat_card(row)
+                card["matching_messages"] = entry["matches"]
+                card["snippets"] = entry["snippets"]
+                cards.append(card)
+            return {"matched_chats": len(found), "chats": cards}
+        except sqlite3.Error:
+            active_ctx.drop_connection(index)
+            raise ValueError("The chat index is not available yet. Switchboard builds it in the background; try again in a minute.")
+    finally:
+        if owned:
+            active_ctx.close()
+
+
+def chat_outline(index, arguments, ctx=None):
+    common = _common()
+    active_ctx, owned = _with_ctx(ctx, index=index)
+    try:
+        chat_id = common.normalize_chat_id(arguments.get("chat_id"))
+        db = _open_index(index, active_ctx)
+        try:
+            row = db.execute("SELECT * FROM chats WHERE id = ?", [chat_id]).fetchone()
+            if row is None:
+                raise ValueError("Unknown chat id")
+            requests = db.execute("SELECT position, date, text FROM messages WHERE chat_id = ? AND role = 'user' ORDER BY position",
+                                  [row["id"]]).fetchall()
+        except sqlite3.Error:
+            active_ctx.drop_connection(index)
+            raise ValueError("The chat index is not available yet. Switchboard builds it in the background; try again in a minute.")
+        lines = [{"position": item["position"], "date": common.stamp(item["date"]), "text": " ".join(item["text"].split())[:200]} for item in requests]
+        omitted = 0
+        if len(lines) > 150:
+            omitted = len(lines) - 150
+            lines = lines[:50] + lines[-100:]
+        result = chat_card(row)
+        result.update({"summary": row["summary"] or None, "user_messages": lines, "omitted_user_messages": omitted})
+        return result
+    finally:
+        if owned:
+            active_ctx.close()
+
+
+def read_messages(index, arguments, ctx=None):
+    common = _common()
+    active_ctx, owned = _with_ctx(ctx, index=index)
+    try:
+        chat_id = common.normalize_chat_id(arguments.get("chat_id"))
+        start = max(0, int(arguments.get("start", 0)))
+        count = max(1, min(int(arguments.get("count", 10)), 20))
+        max_chars = max(100, min(int(arguments.get("max_chars", 3000)), common.MAX_MESSAGE_LIMIT))
+        db = _open_index(index, active_ctx)
+        try:
+            row = db.execute("SELECT id, title, message_count FROM chats WHERE id = ?", [chat_id]).fetchone()
+            if row is None:
+                raise ValueError("Unknown chat id")
+            items = db.execute("SELECT position, role, date, text FROM messages WHERE chat_id = ? AND position >= ? ORDER BY position LIMIT ?",
+                               [row["id"], start, count]).fetchall()
+        except sqlite3.Error:
+            active_ctx.drop_connection(index)
+            raise ValueError("The chat index is not available yet. Switchboard builds it in the background; try again in a minute.")
+        messages = []
+        for item in items:
+            raw = item["text"] or ""
+            entry = {"position": item["position"], "role": item["role"], "date": common.stamp(item["date"])}
+            if len(raw) > max_chars:
+                entry["text"] = raw[:max_chars] + "…"
+                entry["truncated"] = True
+                entry["total_chars"] = len(raw)
+            else:
+                entry["text"] = raw
+            messages.append(entry)
+        following = start + count if start + count < row["message_count"] else None
+        return {"title": row["title"], "total_messages": row["message_count"], "messages": messages, "next_start": following}
+    finally:
+        if owned:
+            active_ctx.close()
+
+
+def resolve(root, wanted, ctx=None):
+    """The app's chat record for a chat, session or turn ID, and how the ID matched."""
+    common = _common()
+    active_ctx, owned = _with_ctx(ctx, root=root)
+    try:
+        app = active_ctx.state_value("app", root=root) or {}
+        chats, key = app.get("chats", []), wanted.lower()
+        for chat in chats:
+            # Web client chats keep their `web:` prefix; callers pass the bare UUID.
+            if chat.get("id", "").lower() in (key, "web:" + key):
+                return chat, "chat", app
+        for chat in chats:
+            if ((chat.get("nativeSession") or {}).get("nativeID") or "").lower() == key:
+                return chat, "agent session", app
+        try:
+            db = active_ctx.connect_ro(os.path.join(str(root), "metadata.sqlite"), label="metadata.sqlite")
+            row = db.execute("SELECT key FROM state WHERE key LIKE 'timing:%' AND value LIKE ? LIMIT 1", ["%" + wanted + "%"]).fetchone()
+        except (common.StoreError, sqlite3.Error):
+            row = None
+        if row:
+            owner = row["key"].split(":", 1)[1].lower()
+            for chat in chats:
+                if chat.get("id", "").lower() == owner:
+                    return chat, "turn", app
+        return None, None, app
+    finally:
+        if owned:
+            active_ctx.close()
+
+
+def transcript_path(root, session):
+    common = _common()
+    native, agent = session.get("nativeID"), (session.get("connection") or {}).get("agent")
+    if not native or not common.UUID.fullmatch(native):
+        return None
+    root_str = str(root)
+    if agent == "claude-code":
+        found = glob.glob(os.path.join(glob.escape(root_str), "claude", "projects", "*", native + ".jsonl"))
+    elif agent == "codex":
+        found = [path for folder in ("sessions", "archived_sessions")
+                 for path in glob.glob(os.path.join(glob.escape(root_str), "codex", folder, "**", "rollout-*" + native + ".jsonl"), recursive=True)]
+    elif agent == "antigravity":
+        found = [path for name in dict.fromkeys((native.lower(), native))
+                 for path in (os.path.join(root_str, "antigravity", ".gemini", "antigravity-cli", "brain", name,
+                                           ".system_generated", "logs", "transcript.jsonl"),)
+                 if os.path.isfile(path)]
+    else:
+        found = []
+    return max(found, key=os.path.getmtime) if found else None
+
+
+def claude_events(value, message_limit=None):
+    common = _common()
+    if message_limit is None:
+        message_limit = common.MESSAGE_LIMIT
+    kind, when, message = value.get("type"), value.get("timestamp"), value.get("message") or {}
+    if kind not in ("user", "assistant", "system") or value.get("isSidechain"):
+        return []
+    if kind == "system":
+        return [{"time": when, "kind": "system", "text": common.short(value.get("content") or value.get("subtype"))}]
+    content = message.get("content")
+    if isinstance(content, str):
+        if content.lstrip().startswith("<task-notification>"):
+            status = re.search(r"<status>(.*?)</status>", content, re.S)
+            summary = re.search(r"<summary>(.*?)</summary>", content, re.S)
+            return [{"time": when, "kind": "task_notification", "status": status and status.group(1).strip(),
+                     "text": common.short(summary.group(1) if summary else content)}]
+        return [common.message_entry({"time": when, "kind": kind}, content, message_limit)]
+    events = []
+    for part in content or []:
+        if not isinstance(part, dict):
+            continue
+        if part.get("type") == "text" and part.get("text", "").strip():
+            events.append(common.message_entry({"time": when, "kind": kind}, part["text"], message_limit))
+        elif part.get("type") == "tool_use":
+            arguments = part.get("input") or {}
+            events.append({"time": when, "kind": "tool_call", "tool": part.get("name"), "id": part.get("id"),
+                           "text": common.short(json.dumps(arguments, ensure_ascii=False))})
+        elif part.get("type") == "tool_result":
+            result = part.get("content")
+            if isinstance(result, list):
+                result = " ".join(item.get("text", "") for item in result if isinstance(item, dict))
+            events.append({"time": when, "kind": "tool_result", "id": part.get("tool_use_id"),
+                           "error": bool(part.get("is_error")), "text": common.short(result)})
+    return events
+
+
+def codex_events(value, message_limit=None):
+    common = _common()
+    if message_limit is None:
+        message_limit = common.MESSAGE_LIMIT
+    when, payload = value.get("timestamp"), value.get("payload") or {}
+    kind, item = value.get("type"), payload.get("type")
+    if kind == "event_msg" and item in ("task_started", "task_complete", "turn_aborted", "error", "stream_error"):
+        return [{"time": when, "kind": item, "text": common.short(payload.get("message") or payload.get("reason") or payload.get("last_agent_message"))}]
+    if kind != "response_item":
+        return []
+    if item == "message":
+        text = "\n".join(part.get("text", "") for part in payload.get("content") or [] if isinstance(part, dict) and part.get("text"))
+        return [common.message_entry({"time": when, "kind": payload.get("role", "message")}, text, message_limit)] if text.strip() else []
+    if item in ("function_call", "custom_tool_call", "local_shell_call"):
+        return [{"time": when, "kind": "tool_call", "tool": payload.get("name") or item, "id": payload.get("call_id"),
+                 "text": common.short(payload.get("arguments") or payload.get("input") or payload.get("action"))}]
+    if item in ("function_call_output", "custom_tool_call_output"):
+        output = payload.get("output")
+        if isinstance(output, dict):
+            output = output.get("content") or output
+        if isinstance(output, list):
+            output = " ".join(part.get("text", "") for part in output if isinstance(part, dict))
+        return [{"time": when, "kind": "tool_result", "id": payload.get("call_id"), "text": common.short(output)}]
+    return []
+
+
+def antigravity_events(value, message_limit=None):
+    common = _common()
+    if message_limit is None:
+        message_limit = common.MESSAGE_LIMIT
+    kind, when = value.get("type"), value.get("created_at")
+    if kind == "USER_INPUT":
+        content = value.get("content") or ""
+        match = re.search(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", content, re.S)
+        text = match.group(1) if match else content
+        return [common.message_entry({"time": when, "kind": "user"}, text, message_limit)] if text.strip() else []
+    if kind == "PLANNER_RESPONSE":
+        events = []
+        content = value.get("content") or ""
+        if isinstance(content, str) and content.strip():
+            events.append(common.message_entry({"time": when, "kind": "assistant"}, content, message_limit))
+        for call in value.get("tool_calls") or []:
+            if not isinstance(call, dict):
+                continue
+            arguments = call.get("args") or {}
+            events.append({"time": when, "kind": "tool_call", "tool": call.get("name"),
+                           "text": common.short(json.dumps(arguments, ensure_ascii=False))})
+        return events
+    if kind == "GENERIC":
+        content = value.get("content") or ""
+        if isinstance(content, str) and content.strip():
+            return [{"time": when, "kind": "tool_result", "error": value.get("status") == "ERROR", "text": common.short(content)}]
+        return []
+    if kind == "ERROR_MESSAGE":
+        text = value.get("error") or value.get("content") or ""
+        return [{"time": when, "kind": "error", "text": common.short(text)}] if str(text).strip() else []
+    if kind in ("SYSTEM_MESSAGE", "CHECKPOINT"):
+        content = value.get("content") or ""
+        return [{"time": when, "kind": "system", "text": common.short(content)}] if isinstance(content, str) and content.strip() else []
+    return []
+
+
+def snapshot_events(root, chat_id, count, before, message_limit=None, ctx=None):
+    common = _common()
+    if message_limit is None:
+        message_limit = common.MESSAGE_LIMIT
+    active_ctx, owned = _with_ctx(ctx, root=root)
+    try:
+        snapshot = active_ctx.state_value("transcript:" + chat_id, root=root) or {}
+    finally:
+        if owned:
+            active_ctx.close()
+    raw = snapshot.get("items")
+    if not isinstance(raw, list) or not raw:
+        return []
+    events = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        presentation = item.get("presentation") if isinstance(item.get("presentation"), dict) else {}
+        text = item.get("text") or presentation.get("text") or ""
+        if not isinstance(text, str) or not text.strip():
+            continue
+        item_id = str(item.get("id") or presentation.get("id") or "")
+        kind = item.get("kind") or presentation.get("kind") or "activity"
+        timing = presentation.get("timing") if isinstance(presentation.get("timing"), dict) else {}
+        when = common.local_iso(timing.get("completedAt") or timing.get("startedAt"), reference=True)
+        if kind in ("user", "assistant"):
+            entry = common.message_entry({"time": when, "kind": kind}, text, message_limit)
+        else:
+            entry = {"time": when, "kind": kind, "text": common.short(text)}
+        if kind == "activity":
+            if item_id.endswith(":result"):
+                entry["kind"] = "tool_result"
+                exit_code = presentation.get("exitCode")
+                entry["error"] = bool(presentation.get("failed") or (exit_code is not None and exit_code != 0))
+            elif presentation.get("tool"):
+                entry["kind"] = "tool_call"
+                entry["tool"] = presentation.get("tool")
+        events.append(entry)
+    return events[:max(0, len(events) - before)][-count:]
+
+
+def transcript_events(path, agent, count, before, message_limit=None):
+    common = _common()
+    if message_limit is None:
+        message_limit = common.MESSAGE_LIMIT
+    if agent == "claude-code":
+        parse = claude_events
+    elif agent == "antigravity":
+        parse = antigravity_events
+    else:
+        parse = codex_events
+    latest = collections.deque(maxlen=count + before)
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            try:
+                value = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(value, dict):
+                latest.extend(parse(value, message_limit))
+    events = list(latest)
+    events = events[:max(0, len(events) - before)][-count:]
+    for event in events:
+        event["time"] = common.local_iso(event["time"]) or event["time"]
+    return events
+
+
+def app_events(root, names):
+    common = _common()
+    events = []
+    root_str = str(root)
+    for name in names:
+        if not name or not common.UUID.fullmatch(name):
+            continue
+        try:
+            with open(os.path.join(root_str, "chat-events", name + ".jsonl"), encoding="utf-8") as handle:
+                for line in handle:
+                    try:
+                        value = json.loads(line)
+                    except ValueError:
+                        continue
+                    events.append({"time": value.get("date"), "kind": value.get("kind"), "text": common.short(value.get("text"))})
+        except OSError:
+            continue
+    events.sort(key=lambda event: event["time"] or "")
+    for event in events:
+        event["time"] = common.local_iso(event["time"]) or event["time"]
+    return events[-30:]
+
+
+def refused_requests(root, chat, ctx=None):
+    common = _common()
+    active_ctx, owned = _with_ctx(ctx, root=root)
+    ledger_path = os.path.join(str(root), "capability-ledger.sqlite")
+    try:
+        db = active_ctx.connect_ro(ledger_path, label="capability-ledger.sqlite")
+        # `reason` (why the app asked or denied) exists only in ledgers written since 2026-11-12.
+        columns = {row[1] for row in db.execute("PRAGMA table_info(decisions)")}
+        reason = "reason" if "reason" in columns else "NULL AS reason"
+        rows = db.execute("SELECT date, tool, decision, target, turn, " + reason + " FROM decisions WHERE chat = ? "
+                          "AND decision NOT IN ('used', 'allowed') ORDER BY id DESC LIMIT 10", [chat]).fetchall()
+    except (common.StoreError, sqlite3.Error):
+        active_ctx.drop_connection(ledger_path)
+        return []
+    finally:
+        if owned:
+            active_ctx.close()
+    return [{"time": common.local_iso(row["date"]), "tool": row["tool"], "decision": row["decision"], "turn": row["turn"],
+             "target": common.short(row["target"], 200), **({"reason": row["reason"]} if row["reason"] else {})} for row in reversed(rows)]
+
+
+def denied_then_retried(root, chat, ctx=None):
+    """Bash commands the app denied (denied, hookDenied) and how many of them the agent ran or asked again in the same turn:
+    a later ledger record of the same chat, turn and command target, whatever its decision."""
+    common = _common()
+    active_ctx, owned = _with_ctx(ctx, root=root)
+    ledger_path = os.path.join(str(root), "capability-ledger.sqlite")
+    try:
+        db = active_ctx.connect_ro(ledger_path, label="capability-ledger.sqlite")
+        row = db.execute("SELECT COUNT(*) AS denied, COALESCE(SUM(EXISTS (SELECT 1 FROM decisions later WHERE later.chat = d.chat "
+                         "AND later.turn = d.turn AND later.tool = 'Bash' AND later.target = d.target AND later.id > d.id)), 0) AS retried "
+                         "FROM decisions d WHERE d.chat = ? AND d.tool = 'Bash' AND d.decision IN ('denied', 'hookDenied') "
+                         "AND d.target IS NOT NULL AND d.turn IS NOT NULL", [chat]).fetchone()
+    except (common.StoreError, sqlite3.Error):
+        active_ctx.drop_connection(ledger_path)
+        return None
+    finally:
+        if owned:
+            active_ctx.close()
+    return {"denied": row["denied"], "retried": row["retried"]}
+
+
+def turns(root, chat, ctx=None):
+    common = _common()
+    active_ctx, owned = _with_ctx(ctx, root=root)
+    try:
+        timing = active_ctx.state_value("timing:" + chat, root=root) or {}
+    finally:
+        if owned:
+            active_ctx.close()
+    rows = []
+    for turn, value in timing.items():
+        if not isinstance(value, dict):
+            continue
+        started, completed = value.get("startedAt"), value.get("completedAt")
+        changes = value.get("changes") or {}
+        rows.append({"turn": turn, "started": common.local_iso(started, reference=True), "completed": common.local_iso(completed, reference=True),
+                     "seconds": round(completed - started) if isinstance(started, (int, float)) and isinstance(completed, (int, float)) else None,
+                     "output_tokens": ((value.get("tokens") or {}).get("counts") or {}).get("output"),
+                     "files_changed": changes.get("files"), "_order": completed or started or 0})
+    rows.sort(key=lambda row: row.pop("_order"))
+    return rows[-10:]
+
+
+def allowed_chats(path, own):
+    if path is None:
+        return None  # Access to all chats.
+    try:
+        with open(path, encoding="utf-8") as handle:
+            stored = json.load(handle)
+    except (OSError, ValueError):
+        stored = {}
+    return {item.lower() for item in stored.get("chats", []) if isinstance(item, str)} | {own.lower()}
+
+
+def inspect_chat(root, own, references, arguments, ctx=None):
+    common = _common()
+    active_ctx, owned = _with_ctx(ctx, root=root)
+    try:
+        raw = str(arguments.get("id") or "")
+        match = common.UUID.search(raw)
+        if not match:
+            raise ValueError("Give a chat ID: switchboard-chat:<UUID>, a chat UUID, an agent session UUID or a turn UUID")
+        wanted = match.group(0)
+        count = max(1, min(int(arguments.get("events", 40)), 150))
+        before = max(0, int(arguments.get("before", 0)))
+        message_limit = max(100, min(int(arguments.get("message_chars", common.MESSAGE_LIMIT)), common.MAX_MESSAGE_LIMIT))
+        chat, matched, app = resolve(root, wanted, ctx=active_ctx)
+        if chat is None:
+            raise ValueError("No Switchboard chat has this ID as its chat, agent session or turn ID")
+        allowed = allowed_chats(references, own)
+        if allowed is not None and chat["id"].lower() not in allowed:
+            raise ValueError("This chat may inspect only chats the user named in its own messages (switchboard-chat:<ID>). "
+                             "Ask the user to send the chat reference in this chat.")
+        session = chat.get("nativeSession") or {}
+        agent = (session.get("connection") or {}).get("agent")
+        project = next((item for item in app.get("projects", []) if item.get("id") == chat.get("projectID")), {})
+        path = transcript_path(root, session)
+        result = {"chat_id": chat["id"], "link": "switchboard-chat:" + chat["id"], "matched_as": matched, "title": chat.get("title"),
+                  "project": project.get("name"), "project_path": (chat.get("worktree") or {}).get("workingDirectory") or project.get("path"),
+                  "agent": agent, "agent_session_id": session.get("nativeID"), "archived": bool(chat.get("isArchived") or chat.get("archived")),
+                  "last_update": common.local_iso(chat.get("updated"), reference=True), "transcript_file": path,
+                  "turns": turns(root, chat["id"], ctx=active_ctx), "app_events": app_events(root, [chat["id"], session.get("nativeID")]),
+                  "refused_requests": refused_requests(root, chat["id"], ctx=active_ctx),
+                  "denied_then_retried": denied_then_retried(root, chat["id"], ctx=active_ctx)}
+        if path:
+            result["transcript_events"] = transcript_events(path, agent, count, before, message_limit)
+        else:
+            fallback = snapshot_events(root, chat["id"], count, before, message_limit, ctx=active_ctx)
+            result["transcript_events"] = fallback
+            if fallback:
+                result["note"] = "Showing Switchboard's saved transcript snapshot (the agent's own transcript file was not found)."
+            else:
+                result["note"] = "The agent's own transcript file was not found; only the app's records are shown."
+        return result
+    finally:
+        if owned:
+            active_ctx.close()

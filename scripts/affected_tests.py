@@ -32,6 +32,7 @@ PATH_TESTS = {
     # Registry behaviour is derived from the profiles' traits (for example `chatSearchAgent` from a trait set), so a
     # profile edit changes it without naming anything the registry tests reference.
     'Sources/ContextDesk/AgentIntegrationFactory.swift': ['AgentRegistryTests'],
+    'ChatDirectoryRuntime/': ['ChatDirectoryTests', 'ChatSearchIndexTests', 'AppRestartTests', 'ACPIntegrationTests', 'CodexClientTests', 'ClaudeInteractiveTests', 'AntigravityToolGuidanceTests'],
 }
 COMMON = {'body', 'init', 'main', 'description', 'hash', 'encode', 'decode', 'value', 'state', 'title', 'text', 'name', 'path', 'items', 'error', 'result', 'update', 'start', 'stop', 'reset', 'load', 'save', 'Self'}
 WORD_TOKEN = re.compile(r'\w+')
