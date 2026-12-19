@@ -2220,8 +2220,8 @@ struct SettingsView: View {
                         Text(L10n.text("По умолчанию — 2. При достижении лимита закрой неиспользуемый браузер вручную.",
                                        "Default: 2. When the limit is reached, close an unused browser manually."))
                             .font(.ui(.caption)).foregroundStyle(.secondary)
-                        Text(L10n.text("Codex и изолированные чаты Claude используют расширение Switchboard; чаты Claude без изоляции — Claude in Chrome. Изменения применяются, когда чаты свободны.",
-                                       "Codex and sandboxed Claude chats use the Switchboard extension; unrestricted Claude chats use Claude in Chrome. Changes apply when chats are idle."))
+                        Text(L10n.text("Все агенты используют расширение Switchboard для Chrome. Изменения применяются, когда чаты свободны.",
+                                       "All agents use the Switchboard extension for Chrome. Changes apply when chats are idle."))
                             .font(.ui(.caption)).foregroundStyle(.secondary)
                         Button(L10n.text("Техническая инструкция", "Technical instructions")) {
                             if let resources = Bundle.main.resourceURL {

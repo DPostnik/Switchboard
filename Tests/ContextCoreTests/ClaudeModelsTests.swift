@@ -143,19 +143,16 @@ import Testing
     #expect(ClaudeEffort.resolved("low") == "low")
 }
 
-@Test func claudeUserChromeOnlyForAttendedFullAccessChats() throws {
+@Test func claudeNeverEmitsLegacyChromeFlagAndUsesSwitchboardUserChromeServer() throws {
     let id = UUID().uuidString
-    let full = try ClaudeIntegration.arguments(id: id, resumed: false, access: .fullAccess, model: "", effort: nil, userChrome: true)
-    #expect(full.contains("--chrome"))
-    #expect(full[full.firstIndex(of: "--append-system-prompt")! + 1].contains("mcp__claude-in-chrome__"))
-    #expect(!(try ClaudeIntegration.arguments(id: id, resumed: false, access: .fullAccess, model: "", effort: nil)).contains("--chrome"))
+    let server = ["-I", "/app/UserChromeRuntime/server.py", "mcp", "--chat-id", "c"]
+    let full = try ClaudeIntegration.arguments(id: id, resumed: false, permissions: AgentRoleCatalog.preset(AgentRoleID.fullOperator).profile,
+                                               model: "", effort: nil, userChrome: true, userChromeServer: server)
+    #expect(!full.contains("--chrome"))
+    #expect(full[full.firstIndex(of: "--append-system-prompt")! + 1].contains("mcp__switchboard_user_chrome__"))
+    #expect(!full[full.firstIndex(of: "--append-system-prompt")! + 1].contains("mcp__claude-in-chrome__"))
+    #expect(!(try ClaudeIntegration.arguments(id: id, resumed: false, access: .fullAccess, model: "", effort: nil, userChrome: true)).contains("--chrome"))
     #expect(!(try ClaudeIntegration.arguments(id: id, resumed: false, access: .standard, model: "", effort: nil, userChrome: true)).contains("--chrome"))
     #expect(!(try ClaudeIntegration.arguments(id: id, resumed: false, access: .fullAccess, model: "", effort: nil,
                                               scheduled: true, userChrome: true)).contains("--chrome"))
-    for language in [AppLanguage.russian, .english] {
-        #expect(ClaudeIntegration.userChromeInstructions(language: language).contains("tabs_context_mcp"))
-        #expect(ClaudeIntegration.userChromeInstructions(language: language).contains("switchboard_browser"))
-    }
-    #expect(ClaudeIntegration.userChromeInstructions(language: .russian).contains("в моём браузере"))
-    #expect(ClaudeIntegration.userChromeInstructions(language: .english).contains("in my browser"))
 }

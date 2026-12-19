@@ -334,11 +334,10 @@ public actor ClaudeIntegration: AgentIntegration {
             // it. Stable across turns, so it never changes the launch identity by itself.
             let inbox = SettingsProposalInbox.chatFolder(id, create: true)
             // Recompiled at every turn: a changed project setting changes the plan's authority and so replaces the process.
-            // The user's Chrome under the boundary: the app's own adapter with this chat's grant, never the CLI's `--chrome`.
+            // The user's Chrome uses the app's own `switchboard_user_chrome` server with this chat's grant.
             let chromeServer = policy.userChrome ? Self.userChromeServer(resources: resources, grant: request.userChromeGrant) : nil
             let mailServer = policy.connectors ? MailBroker.serverArguments(resources: resources, grant: request.mailGrant) : nil
-            let boundaryDecision = boundaryPlan(profile: profile, cwd: record.cwd, skills: skills, scheduled: scheduled, inbox: inbox,
-                                                userChromeReady: chromeServer != nil)
+            let boundaryDecision = boundaryPlan(profile: profile, cwd: record.cwd, skills: skills, scheduled: scheduled, inbox: inbox)
             var boundary: ClaudeBoundaryLaunch? = if case .success(let value) = boundaryDecision { value } else { nil }
             /// The launch identity: the CLI arguments and, under the boundary, the plan's authority.
             func identity(_ arguments: [String], _ boundary: ClaudeBoundaryLaunch?) -> [String] {
@@ -356,7 +355,7 @@ public actor ClaudeIntegration: AgentIntegration {
             }
             // A scheduled turn's CLI still running background tasks (sub-agents) takes the user's message instead of
             // restarting, which would end them: the attended approval rules are applied to the live process first.
-            // `--chrome` cannot be added live, so that CLI stays without the user's Chrome until it is replaced.
+            // `switchboard_user_chrome` cannot be added live, so that CLI stays without the user's Chrome until it is replaced.
             var adopted = false
             var selection = (model: request.model.model, effort: request.model.effort, advisor: request.model.advisor)
             if let current = wires[id], !scheduled, !(backgroundTasks[id] ?? []).isEmpty {
@@ -603,11 +602,9 @@ public actor ClaudeIntegration: AgentIntegration {
         let policy = ClaudeLaunchPolicy(requested, scheduled: scheduled, userChromeEnabled: userChrome, boundary: boundary)
         // Only roles with connectors load the account's claude.ai connectors such as Gmail.
         let connectors = policy.connectors
-        // Under the boundary the user's Chrome is the app's own server behind the relay; the CLI's `--chrome` bridge is
-        // not verified under nono, so it stays for the launches outside the boundary.
-        let appChrome = policy.userChrome && policy.boundary ? userChromeServer : nil
+        // The user's Chrome uses the app's own `switchboard_user_chrome` MCP server (behind the relay under the boundary).
+        let appChrome = policy.userChrome ? userChromeServer : nil
         let appMail = connectors ? mailServer : nil
-        let chrome = policy.userChrome && appChrome == nil
         var args = ["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
                     "--permission-prompt-tool", "stdio", "--setting-sources", ""]
         if !connectors { args.append("--strict-mcp-config") }
@@ -618,8 +615,8 @@ public actor ClaudeIntegration: AgentIntegration {
         if browser != nil || !projectServers.isEmpty || chatDirectory != nil || appChrome != nil || appMail != nil {
             // The app's browser server (its tools run without a prompt, like scheduled runs) and the project's approved servers.
             args += skillArguments + (try Self.mcpArguments(browser: browser, project: projectServers, chats: chatDirectory, userChrome: appChrome, mail: appMail))
-        } else if connectors || chrome || skills != nil {
-            // `--safe-mode` would also drop claude.ai connectors, the user's Chrome and skill plugins, so its isolation is spelled out as in browser chats.
+        } else if connectors || skills != nil {
+            // `--safe-mode` would also drop claude.ai connectors and skill plugins, so its isolation is spelled out as in browser chats.
             args += skillArguments + ["--mcp-config", "{\"mcpServers\":{}}"]
         } else { args += ["--safe-mode", "--mcp-config", "{\"mcpServers\":{}}"] }
         // `--setting-sources ""` also skips the profile's settings.json; only its commit/PR attribution is carried over.
@@ -640,8 +637,6 @@ public actor ClaudeIntegration: AgentIntegration {
             let encoder = JSONEncoder(); encoder.outputFormatting = [.withoutEscapingSlashes, .sortedKeys]
             args += ["--settings", String(decoding: try encoder.encode(JSONValue.object(settings)), as: UTF8.self)]
         }
-        // `--setting-sources ""` skips `claudeInChromeDefaultEnabled`, so the flag is explicit.
-        if chrome { args.append("--chrome") }
         args += [resumed ? "--resume" : "--session-id", id]
         if policy.restricted { args.append("--restricted") }
         if let tools = policy.tools { args += ["--tools", tools.joined(separator: ",")] }
@@ -663,7 +658,7 @@ public actor ClaudeIntegration: AgentIntegration {
         let proposals = policy.sandbox != nil || policy.boundary ? settingsProposalInstructions() : nil
         let sandboxRules = policy.boundary ? boundaryCommandInstructions() : policy.sandbox != nil
             ? sandboxCommandInstructions(trusted: AgentCommandPolicy(policy.profile).trustedPrefixes.map(\.command)) : nil
-        args += ["--append-system-prompt", ([AgentAutonomy.instructions(), delegation, appChrome != nil ? appChromeInstructions() : chrome ? userChromeInstructions() : nil, sandboxRules, proposals,
+        args += ["--append-system-prompt", ([AgentAutonomy.instructions(), delegation, appChrome != nil ? appChromeInstructions() : nil, sandboxRules, proposals,
                                              home.flatMap { ClaudeProfile.instructions(home: $0) },
                                              projectSkills && skills != nil ? ClaudeSkills.projectInstructions() : nil,
                                              projectInstructions].compactMap { $0 }).joined(separator: "\n\n")]
@@ -715,27 +710,6 @@ public actor ClaudeIntegration: AgentIntegration {
             - Read the page before you act (`switchboard_user_chrome_read`) and pass the exact `expectedURL` and `documentToken` from the latest read or screenshot. Omit `actionId` on ordinary steps (the server generates a UUID). Never repeat an action with an unknown outcome: observe the tab (`read`/`find`/`screenshot`/`verify`) first — the next mutation on that tab is blocked until observed.
             - Prefer DOM (`find` by label words and `read` with `mode: "controls"` or `"text"` plus `controlsOffset`/`textOffset` pagination, or `mode: "full"` for full text) and `ref`/`set_value` actions before screenshots; `ref` actions scroll the element automatically. Fill multiple independent fields in one call via `input(action="batch", steps=[...])` (up to 15 `ref` steps); on custom comboboxes, use `options` returned directly by `input`. Reads (`read`, `find`) give element `ref`s and form state: field values, checked state, required fields, errors and alerts. `screenshot` shows the page; `clip` zooms into a region. Clicks (`input` action click, double_click, triple_click, right_click) take a `ref` or `x`,`y` in pixels of the latest screenshot; after a scroll or navigation take a new screenshot. Text (`type`) goes into the field at `ref` or the focused field; keys (`key`) take modifiers such as cmd+a or shift+Tab. Set selects and checkboxes with `set_value`. Scroll (`scroll`) at a `ref`, at `x`,`y` or at the centre. For file uploads, never click a file field or upload button directly; call `switchboard_user_chrome_upload` with project-local paths, `expectedURL`, `documentToken`, and either the `ref` of the file field, label, or upload button (e.g. "Upload resume") or `x`,`y` of the latest screenshot, then confirm the uploaded file name on the page. For a loading page pass `waitSeconds` to `read` or `screenshot`. Read and act on elements inside a frame with the `frameId` from `read.frames`.
             - If Chrome is not running or the extension is not connected, tell the user in one sentence and continue independent work; do not restart Chrome and do not retry in a loop.
-            - Being signed in does not authorize new external actions: sending messages or applications, purchases and posts keep their usual approval rules.
-            """, language: language)
-    }
-    static func userChromeInstructions(language: AppLanguage = L10n.language) -> String {
-        L10n.text(
-            """
-            Chrome пользователя в Switchboard:
-            - Инструменты `mcp__claude-in-chrome__*` управляют настоящим Chrome пользователя через расширение Claude in Chrome: его входы на сайты, его вкладки.
-            - Если пользователь просит использовать его браузер или его Chrome («в моём браузере», «через мой Chrome»), работай этими инструментами, а не встроенным браузером.
-            - Иначе начинай со встроенного браузера `switchboard_browser`, если он подключён. Когда он не может получить нужное, переходи в Chrome пользователя сам, без отдельного вопроса: нет входа на сайт (и импорт сессии недоступен или не помог), сайт блокирует встроенный браузер или не пускает дальше, нужное действие встроенный браузер не выполняет. Файлы встроенный браузер загружает сам (`browser_input` action=upload по ref поля или кнопки загрузки); в Chrome пользователя (`file_upload`) переходи, только если такая загрузка не удалась. Если встроенный браузер не подключён, сразу используй Chrome пользователя. Кратко сообщи пользователю, что перешёл в его Chrome и почему.
-            - Сначала вызови `tabs_context_mcp` и работай в своих вкладках (`tabs_create_mcp`). Не закрывай и не меняй вкладки пользователя без его просьбы.
-            - Если расширение не подключено или не вошло в аккаунт, сообщи об этом пользователю одной фразой и продолжи независимую работу; не повторяй вызов в цикле.
-            - Вход на сайт не разрешает новых внешних действий: отправка сообщений, заявок, покупки и публикации требуют прежних подтверждений.
-            """,
-            """
-            The user's Chrome in Switchboard:
-            - The `mcp__claude-in-chrome__*` tools drive the user's real Chrome through the Claude in Chrome extension, with the user's site sign-ins and tabs.
-            - When the user asks you to use their browser or their Chrome ("in my browser", "with my Chrome"), use these tools rather than the built-in browser.
-            - Otherwise start with the built-in `switchboard_browser` when it is attached. When it cannot get what the task needs, switch to the user's Chrome on your own without asking: a missing site sign-in (and session import is unavailable or did not help), the site blocks the built-in browser or will not let it proceed, or an action the built-in browser cannot perform. The built-in browser uploads files itself (`browser_input` action=upload with the ref of the file field or upload button); switch to the user's Chrome (`file_upload`) only if that upload fails. If the built-in browser is not attached, use the user's Chrome directly. Briefly tell the user that you switched to their Chrome and why.
-            - Call `tabs_context_mcp` first and work in your own tabs (`tabs_create_mcp`). Do not close or change the user's tabs unless asked.
-            - If the extension is not connected or not signed in, tell the user in one sentence and continue independent work; do not retry in a loop.
             - Being signed in does not authorize new external actions: sending messages or applications, purchases and posts keep their usual approval rules.
             """, language: language)
     }
@@ -1062,11 +1036,9 @@ public actor ClaudeIntegration: AgentIntegration {
     /// Model API hostnames Claude Code needs when `nono` proxy domain filtering (`network.allow_domain`) is active.
     public static let modelDomains = ["api.anthropic.com"]
 
-    private func boundaryPlan(profile: AgentPermissionProfile, cwd: String, skills: String?, scheduled: Bool, inbox: URL?,
-                              userChromeReady: Bool) -> Result<ClaudeBoundaryLaunch, ClaudeBoundaryFallback>? {
+    private func boundaryPlan(profile: AgentPermissionProfile, cwd: String, skills: String?, scheduled: Bool, inbox: URL?) -> Result<ClaudeBoundaryLaunch, ClaudeBoundaryFallback>? {
         guard let runtime = boundaryRuntime, let home, let executable else { return nil }
         if let reason = ExternalSandboxPlanner.eligibility(profile, modelDomains: Self.modelDomains) { return .failure(.planner(reason)) }
-        if !scheduled, !Self.boundaryCandidate(profile, userChromeEnabled: userChrome, userChromeReady: userChromeReady) { return .failure(.userChrome) }
         let helper = runtime.helper()
         var input = ExternalSandboxPlanner.Input(project: cwd, profile: profile, providerHome: home, providerExecutable: executable,
                                                  resources: resources, home: runtime.home)
@@ -1131,7 +1103,7 @@ public actor ClaudeIntegration: AgentIntegration {
         case "Agent", "Task", "SendMessage": return .subagent
         case "AskUserQuestion": return .question
         default:
-            if tool.hasPrefix("mcp__switchboard_browser__") || tool.hasPrefix("mcp__claude-in-chrome__")
+            if tool.hasPrefix("mcp__switchboard_browser__")
                 || tool.hasPrefix("mcp__" + userChromeServerName + "__") { return .browser }
             if tool.hasPrefix(connectorToolPrefix) {
                 return connectorApprovalRules.contains { rule in ClaudeToolRule.matches(tool, rule) } ? .connectorWrite : .connector
@@ -1319,7 +1291,7 @@ public actor ClaudeIntegration: AgentIntegration {
             if Self.ownSubagent(input["to"].string ?? "", started: subagents[id]?.startedIDs ?? []) { await allow("roleAllows"); return }
             await deny(Self.sendRefusal(), reason: "notOwnSubagent"); return
         default:
-            if name.hasPrefix("mcp__switchboard_browser__") || name.hasPrefix("mcp__claude-in-chrome__")
+            if name.hasPrefix("mcp__switchboard_browser__")
                 || name.hasPrefix("mcp__" + Self.userChromeServerName + "__") { await allow("roleAllows"); return }
             // The chat directory only reads the app's snapshot; it is attached only to chats the user opted in.
             if name.hasPrefix("mcp__" + ChatDirectory.serverName + "__") { await allow("roleAllows"); return }

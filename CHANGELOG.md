@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Removed the legacy Claude in Chrome bridge (`--chrome`, `mcp__claude-in-chrome__*`, `ClaudeIntegration.userChromeInstructions`, `ClaudeBoundaryFallback.userChrome`, and `ClaudeIntegration.boundaryCandidate`): all Claude chats with the My Chrome add-on now use Switchboard's own `switchboard_user_chrome` extension server (channel 3) consistently both inside and outside the external boundary, without falling back to the CLI sandbox when the extension is unpaired.
+
 - Removed legacy portable routines (`PortableWork`, `PortableWorkViews`, template library), the old `HandoffSummary` / `HandoffEditor` (`.contextHandoffV1`, superseded by `/handoff` and `/handoff-plan`), and external schedule import (`ScheduledJobs`, `ScheduleImport`, `ScheduleControl.importRequest`), moving `TOMLDecoder` to test-only on `ContextCoreTests` (leaving `ContextCore` with zero external SPM dependencies) while preserving `Chat.handoffOrigin`, `ManagedJob.routine`, and SQLite `handoff:*` rows for safe downgrade.
 
 - Removed the retired print-mode `ClaudeJobRunner` (`~/.claude` external CLI runner), `AgentIntegrationFactory.claudeRunner`, and runtime `ManagedJob.acceptsExternalPolicy` branching (moving `version`, `executable()`, and `mcpArguments()` onto `ClaudeIntegration` while keeping legacy `ManagedJob` decode compatibility); all scheduled Claude jobs run as resumable app-profile chats through `ClaudeIntegration`.

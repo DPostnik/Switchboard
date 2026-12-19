@@ -2715,16 +2715,14 @@ func claudeBoundaryStartupFailsBeforeInitialize(_ mode: String) async throws {
     #expect(fixture.launches().count == 1)
     try await send(3, grant: grant("b"))
     #expect(fixture.launches().count == 2 && fixture.helperArguments().count == 2)
-    // Negative: no grant (extension not paired or switched off). The chat keeps the CLI's bridge on the CLI sandbox, with one notice.
+    // Negative: no grant (extension not paired or switched off). The chat stays under the boundary without user Chrome and never falls back to legacy `--chrome`.
     try await send(4, grant: nil)
     try await send(5, grant: nil)
-    #expect(fixture.launches().count == 3 && fixture.helperArguments().count == 2)
-    let outside = try #require(fixture.launches().last)
-    #expect(outside["argv"].array.compactMap(\.string).contains("--chrome") && outside["fd_token"] == .null)
-    #expect(outside["mcp"]["mcpServers"][ClaudeIntegration.userChromeServerName] == .null && outside["settings"]["sandbox"]["enabled"] == .bool(true))
-    #expect(await events.diagnostics().filter { $0 == ClaudeBoundaryFallback.userChrome.notice() }.count == 1)
-    #expect(ClaudeBoundaryFallback.userChrome.notice(language: .english).contains("Settings → Browser → My Chrome")
-            && ClaudeBoundaryFallback.userChrome.notice(language: .russian).contains("Настройки → Браузер → Мой Chrome"))
+    #expect(fixture.launches().count == 3 && fixture.helperArguments().count == 3)
+    let withoutGrant = try #require(fixture.launches().last)
+    #expect(withoutGrant["argv"].array.compactMap(\.string).contains("--chrome") == false && withoutGrant["fd_token"].string == fixture.token)
+    #expect(withoutGrant["mcp"]["mcpServers"][ClaudeIntegration.userChromeServerName] == .null && withoutGrant["settings"]["sandbox"]["enabled"] == .bool(false))
+    #expect(await events.diagnostics().filter { $0.hasPrefix("External boundary unavailable") || $0.hasPrefix("Внешняя граница недоступна") }.isEmpty)
     // Negative: an invalid grant (capability file outside the state folder) is no grant.
     let stray = AgentUserChromeGrant(chatID: "chat-1", profileID: UUID().uuidString, stateDirectory: state, capabilityFile: fixture.root.appendingPathComponent("x.token"))
     #expect(ClaudeIntegration.userChromeServer(resources: fixture.resources, grant: stray) == nil)

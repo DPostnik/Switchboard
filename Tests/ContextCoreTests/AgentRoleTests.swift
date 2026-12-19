@@ -155,7 +155,7 @@ private func settings(_ args: [String]) throws -> JSONValue {
     #expect(editor == (try ClaudeIntegration.arguments(id: value(after: "--session-id", in: editor)!, resumed: false, access: .standard, model: "", effort: nil, projectAgents: #"{"w":{"description":"d","prompt":"p"}}"#, userChrome: true)))
     let operatorArgs = try claudeArguments(preset(AgentRoleID.fullOperator), agents: #"{"w":{"description":"d","prompt":"p"}}"#)
     #expect(!operatorArgs.contains("--strict-mcp-config") && !operatorArgs.contains("--safe-mode") && !operatorArgs.contains("--restricted") && !operatorArgs.contains("--tools"))
-    #expect(value(after: "--permission-mode", in: operatorArgs) == "bypassPermissions" && operatorArgs.contains("--chrome"))
+    #expect(value(after: "--permission-mode", in: operatorArgs) == "bypassPermissions" && !operatorArgs.contains("--chrome"))
     #expect(try settings(operatorArgs)["permissions"]["ask"].array.count == ClaudeIntegration.connectorApprovalRules.count)
     #expect(value(after: "--agents", in: operatorArgs) == #"{"w":{"description":"d","prompt":"p"}}"#)
     let scheduled = try claudeArguments(preset(AgentRoleID.fullOperator), scheduled: true)

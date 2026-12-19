@@ -1880,8 +1880,7 @@ struct ChatRunState: Equatable {
         let kinds = connections.compactMap { connection -> SettingsProposalBoundary.Kind? in
             guard let registration = registration(connection) else { return nil }
             return AgentIntegrationFactory.proposalBoundaryKind(registration.profile, home: registration.home, executable: registration.generationExecutable,
-                                                                resources: proposalBoundaryResources, userChromeEnabled: state.userChromeEnabled != false,
-                                                                permissions: permissions)
+                                                                resources: proposalBoundaryResources, permissions: permissions)
         }
         return SettingsProposalBoundary.notes(review, state: state, kinds: kinds, helper: proposalBoundaryHelper())
     }

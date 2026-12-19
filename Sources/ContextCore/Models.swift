@@ -360,7 +360,7 @@ public struct SavedState: Codable, Sendable {
     /// Advisor for Claude chats on a weaker main model ("opus", "fable"); absent or empty runs without one.
     public var claudeAdvisor: String?
     public var browserEnabled: Bool?
-    /// Absent means on: full-access Claude chats may use the user's Chrome via Claude in Chrome.
+    /// Absent means on: interactive chats with the My Chrome add-on may use the user's Chrome via the Switchboard extension.
     public var userChromeEnabled: Bool?
     /// App-owned IMAP/SMTP mail connector settings (password stays in Keychain under `Switchboard.Mail.v1`).
     public var mailAccount: MailAccountConfig?

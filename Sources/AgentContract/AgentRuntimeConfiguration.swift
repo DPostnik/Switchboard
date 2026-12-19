@@ -5,7 +5,7 @@ public struct AgentConnectionConfiguration: Sendable {
     public let home: URL
     public let resources: URL?
     public let browserEnabled: Bool
-    /// Lets full-access Claude chats drive the user's own Chrome through the Claude in Chrome extension.
+    /// Lets interactive chats with the My Chrome add-on drive the user's own Chrome through the Switchboard extension.
     public let userChromeEnabled: Bool
     public init(executable: URL? = nil, home: URL, resources: URL? = nil, browserEnabled: Bool = false,
                 userChromeEnabled: Bool = false) {
