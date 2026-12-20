@@ -60,9 +60,18 @@ public struct GitWorktrees: Sendable {
 
     public let root: URL
     let git: GitRunner
+    let processorCount: @Sendable () -> Int
 
     public init(root: URL = GitWorktrees.defaultRoot, git: GitRunner = GitRunner(timeout: 120)) {
-        self.root = root.standardizedFileURL; self.git = git
+        self.root = root.standardizedFileURL
+        self.git = git
+        self.processorCount = { ProcessInfo.processInfo.activeProcessorCount }
+    }
+
+    init(root: URL = GitWorktrees.defaultRoot, git: GitRunner = GitRunner(timeout: 120), processorCount: @escaping @Sendable () -> Int) {
+        self.root = root.standardizedFileURL
+        self.git = git
+        self.processorCount = processorCount
     }
 
     // MARK: Names
@@ -197,9 +206,28 @@ public struct GitWorktrees: Sendable {
         }
         do { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
         catch { throw Failure(error.localizedDescription) }
-        let result = try await run(["worktree", "add", "-b", branch, path, base], in: top)
+        let arguments = await worktreeAddArguments(branch: branch, path: path, base: base, in: top)
+        let result = try await run(arguments, in: top)
         guard result.succeeded else { throw Failure(Self.message(result, "git worktree add")) }
         return ChatWorktree(path: path, branch: branch, subfolder: subfolder)
+    }
+
+    /// Builds `git worktree add` arguments. On macOS, enables bounded parallel checkout (`checkout.workers=min(cores, 6)`,
+    /// validated -27.6% in Wave 0A-2) only when `checkout.workers` is not configured in the repository/user config;
+    /// config errors or timeouts fall back cleanly without `-c`.
+    func worktreeAddArguments(branch: String, path: String, base: String, in top: String) async -> [String] {
+        let baseArguments = ["worktree", "add", "-b", branch, path, base]
+        #if os(macOS)
+        let workers = min(processorCount(), 6)
+        guard workers > 1 else { return baseArguments }
+        guard let config = try? await run(["config", "--get", "checkout.workers"], in: top),
+              config.status == 1 else {
+            return baseArguments
+        }
+        return ["-c", "checkout.workers=\(workers)"] + baseArguments
+        #else
+        return baseArguments
+        #endif
     }
 
     /// Resolves `ref` to its commit SHA inside `projectPath`, returning nil if it does not exist or is invalid.

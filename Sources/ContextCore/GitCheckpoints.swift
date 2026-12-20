@@ -1,4 +1,5 @@
 import Foundation
+import os
 import AgentContract
 
 /// Turn checkpoints: snapshots of a project's working tree stored as commits under hidden refs
@@ -59,9 +60,71 @@ public struct GitCheckpoints: Sendable {
         public var errorDescription: String? { message }
     }
 
-    let git: GitRunner
+    /// Caches `git rev-parse --git-path index` per `(repoRoot, .git lstat stamp)` to avoid a subprocess
+    /// spawn on every snapshot while invalidating immediately on `.git` / worktree changes or errors.
+    final class IndexPathCache: @unchecked Sendable {
+        struct Stamp: Equatable, Sendable {
+            let dev: dev_t
+            let ino: ino_t
+            let mtimeSec: Int
+            let mtimeNsec: Int
+            let size: off_t
+        }
 
-    public init(git: GitRunner = GitRunner(timeout: 30)) { self.git = git }
+        private struct Entry {
+            let stamp: Stamp
+            let indexPath: String
+        }
+
+        private let lock = OSAllocatedUnfairLock(initialState: [String: Entry]())
+        private static let maxEntries = 128
+
+        static func stamp(for root: String) -> Stamp? {
+            var st = stat()
+            guard lstat(root + "/.git", &st) == 0 else { return nil }
+            return Stamp(
+                dev: st.st_dev,
+                ino: st.st_ino,
+                mtimeSec: st.st_mtimespec.tv_sec,
+                mtimeNsec: st.st_mtimespec.tv_nsec,
+                size: st.st_size
+            )
+        }
+
+        func lookup(root: String, stamp: Stamp) -> String? {
+            lock.withLock { entries in
+                guard let entry = entries[root], entry.stamp == stamp else { return nil }
+                return entry.indexPath
+            }
+        }
+
+        func store(root: String, stamp: Stamp, indexPath: String) {
+            lock.withLock { entries in
+                if entries.count >= Self.maxEntries, entries[root] == nil {
+                    entries.removeAll(keepingCapacity: true)
+                }
+                entries[root] = Entry(stamp: stamp, indexPath: indexPath)
+            }
+        }
+
+        func invalidate(root: String) {
+            lock.withLock { entries in
+                entries.removeValue(forKey: root)
+            }
+        }
+
+        var count: Int {
+            lock.withLock { $0.count }
+        }
+    }
+
+    let git: GitRunner
+    let indexCache: IndexPathCache
+
+    public init(git: GitRunner = GitRunner(timeout: 30)) {
+        self.git = git
+        self.indexCache = IndexPathCache()
+    }
 
     // MARK: Snapshots
 
@@ -104,16 +167,43 @@ public struct GitCheckpoints: Sendable {
             try? FileManager.default.removeItem(at: index.appendingPathExtension("lock"))
         }
         let privateIndex = ["GIT_INDEX_FILE": index.path]
+        do {
+            var (userIndex, fromCache) = try await resolveUserIndexPath(root: root)
+            var copied = (try? FileManager.default.copyItem(at: URL(fileURLWithPath: userIndex), to: index)) != nil
+            if !copied, fromCache {
+                let parent = URL(fileURLWithPath: userIndex).deletingLastPathComponent().path
+                if !FileManager.default.fileExists(atPath: parent) {
+                    indexCache.invalidate(root: root)
+                    (userIndex, _) = try await resolveUserIndexPath(root: root)
+                    copied = (try? FileManager.default.copyItem(at: URL(fileURLWithPath: userIndex), to: index)) != nil
+                }
+            }
+            if !copied {
+                // No index yet: start from HEAD, or empty in a repository without commits.
+                _ = try await git.run(["read-tree", "HEAD"], in: root, input: nil, environment: privateIndex)
+            }
+            try await checkUntracked(root: root, environment: privateIndex)
+            // Unreadable files are skipped rather than failing the whole snapshot; both ends of a turn skip them alike.
+            _ = try await git.run(["add", "-A", "--ignore-errors"], in: root, input: nil, environment: privateIndex)
+            return try await checked(["write-tree"], in: root, environment: privateIndex).text.trimmingCharacters(in: .whitespacesAndNewlines)
+        } catch {
+            indexCache.invalidate(root: root)
+            throw error
+        }
+    }
+
+    func resolveUserIndexPath(root: String) async throws -> (path: String, fromCache: Bool) {
+        let bypassCache = git.environment["GIT_DIR"] != nil || git.environment["GIT_INDEX_FILE"] != nil
+        let stamp = bypassCache ? nil : IndexPathCache.stamp(for: root)
+        if let stamp, let cached = indexCache.lookup(root: root, stamp: stamp) {
+            return (cached, true)
+        }
         let located = try await checked(["rev-parse", "--git-path", "index"], in: root).text.trimmingCharacters(in: .newlines)
         let userIndex = located.hasPrefix("/") ? located : root + "/" + located
-        if (try? FileManager.default.copyItem(at: URL(fileURLWithPath: userIndex), to: index)) == nil {
-            // No index yet: start from HEAD, or empty in a repository without commits.
-            _ = try await git.run(["read-tree", "HEAD"], in: root, input: nil, environment: privateIndex)
+        if let stamp {
+            indexCache.store(root: root, stamp: stamp, indexPath: userIndex)
         }
-        try await checkUntracked(root: root, environment: privateIndex)
-        // Unreadable files are skipped rather than failing the whole snapshot; both ends of a turn skip them alike.
-        _ = try await git.run(["add", "-A", "--ignore-errors"], in: root, input: nil, environment: privateIndex)
-        return try await checked(["write-tree"], in: root, environment: privateIndex).text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (userIndex, false)
     }
 
     private func checkUntracked(root: String, environment: [String: String]) async throws {
@@ -136,9 +226,8 @@ public struct GitCheckpoints: Sendable {
     /// Files that differ between two checkpoints, with rename detection and line counts (nil for binary files).
     public func changes(root: String, from start: String, to end: String) async throws -> [FileChange] {
         if start == end { return [] }
-        let names = try await checked(["diff-tree", "-r", "-z", "-M", "--no-commit-id", "--name-status", start, end], in: root)
-        let counts = try await checked(["diff-tree", "-r", "-z", "-M", "--no-commit-id", "--numstat", start, end], in: root)
-        return Self.parse(nameStatus: names.output, numstat: counts.output)
+        let combined = try await checked(["diff-tree", "-r", "-z", "-M", "--no-commit-id", "--raw", "--numstat", start, end], in: root)
+        return Self.parseRawAndNumstat(combined.output)
     }
 
     /// Read the immutable bytes captured by this checkpoint. Tree mode excludes symlinks.
@@ -167,6 +256,40 @@ public struct GitCheckpoints: Sendable {
         guard let name = parts.last else { return true }
         if name == ".env" || name.hasPrefix(".env.") || [".netrc", ".npmrc", ".pypirc", "credentials", "id_rsa", "id_ed25519", "id_ecdsa"].contains(name) { return true }
         return ["pem", "key", "p12", "pfx", "keychain", "keychain-db", "mobileprovision", "jks", "keystore"].contains((name as NSString).pathExtension)
+    }
+
+    static func parseRawAndNumstat(_ data: Data) -> [FileChange] {
+        var tokens = Self.fields(data)[...]
+        var entries: [(path: String, oldPath: String?, status: FileChange.Status)] = []
+        while let header = tokens.first, header.hasPrefix(":") {
+            _ = tokens.popFirst()
+            guard let code = header.split(separator: " ").last, let letter = code.first else { continue }
+            let status: FileChange.Status
+            switch letter {
+            case "A": status = .added
+            case "D": status = .deleted
+            case "R": status = .renamed
+            case "C": status = .copied
+            case "T": status = .typeChanged
+            default: status = .modified
+            }
+            var oldPath: String?
+            if status == .renamed || status == .copied { oldPath = tokens.popFirst() }
+            guard let path = tokens.popFirst() else { break }
+            entries.append((path: path, oldPath: oldPath, status: status))
+        }
+        var lines: [String: (Int?, Int?)] = [:]
+        while let record = tokens.popFirst() {
+            let parts = record.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
+            guard parts.count == 3 else { continue }
+            var path = String(parts[2])
+            if path.isEmpty { _ = tokens.popFirst(); path = tokens.popFirst() ?? "" }
+            lines[path] = (Int(parts[0]), Int(parts[1]))
+        }
+        return entries.map { entry in
+            let count = lines[entry.path]
+            return FileChange(path: entry.path, oldPath: entry.oldPath, status: entry.status, added: count?.0, removed: count?.1)
+        }
     }
 
     static func parse(nameStatus: Data, numstat: Data) -> [FileChange] {
@@ -214,10 +337,45 @@ public struct GitCheckpoints: Sendable {
 
     /// Paths among `files` whose current content differs from the end checkpoint (edited after the turn).
     public func editedSince(root: String, end: String, files: [FileChange]) async throws -> Set<String> {
-        let current = try await workTree(root: root)
-        let differing = try await checked(["diff-tree", "-r", "-z", "--no-renames", "--name-only", end, current], in: root)
         let touched = Set(files.flatMap { [$0.path, $0.oldPath].compactMap { $0 } })
-        return Set(Self.fields(differing.output)).intersection(touched)
+        guard !touched.isEmpty else { return [] }
+        let sortedPaths = touched.sorted()
+        let index = FileManager.default.temporaryDirectory.appendingPathComponent("switchboard-edited-\(UUID().uuidString).index")
+        defer {
+            try? FileManager.default.removeItem(at: index)
+            try? FileManager.default.removeItem(at: index.appendingPathExtension("lock"))
+        }
+        let privateIndex = ["GIT_INDEX_FILE": index.path]
+        _ = try await checked(["read-tree", end], in: root, environment: privateIndex)
+        var edited = Set<String>()
+        let chunkSize = 200
+        for offset in stride(from: 0, to: sortedPaths.count, by: chunkSize) {
+            let chunk = Array(sortedPaths[offset..<min(offset + chunkSize, sortedPaths.count)])
+            let differing = try await checked(
+                ["--literal-pathspecs", "diff", "-z", "--no-renames", "--name-only", "--no-ext-diff", end, "--"] + chunk,
+                in: root,
+                environment: privateIndex
+            )
+            for path in Self.fields(differing.output) where touched.contains(path) {
+                edited.insert(path)
+            }
+            let remainingOnDisk = chunk.filter { path in
+                guard !edited.contains(path) else { return false }
+                var st = stat()
+                return lstat(root + "/" + path, &st) == 0
+            }
+            if !remainingOnDisk.isEmpty {
+                let untracked = try await checked(
+                    ["--literal-pathspecs", "ls-files", "-z", "--others", "--exclude-standard", "--"] + remainingOnDisk,
+                    in: root,
+                    environment: privateIndex
+                )
+                for path in Self.fields(untracked.output) where touched.contains(path) {
+                    edited.insert(path)
+                }
+            }
+        }
+        return edited
     }
 
     // MARK: Restore

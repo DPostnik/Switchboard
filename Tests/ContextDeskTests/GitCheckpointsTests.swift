@@ -366,3 +366,266 @@ private struct Repo {
     try await store.saveTiming(threadID: "t", turnID: "one", timing: timing)
     #expect(try await store.loadTimings(threadID: "t")["one"]?.changes == nil)
 }
+
+// MARK: - Wave 1C-3 Differential & Index Cache Tests
+
+/// Reference implementation of the pre-1C-3 two-command `changes` and full-workTree `editedSince`
+/// used as an oracle to verify exact behavioral parity across all repository edge cases.
+private func legacyChanges(git: GitRunner = GitRunner(), root: String, from start: String, to end: String) async throws -> [GitCheckpoints.FileChange] {
+    if start == end { return [] }
+    let names = try await git.run(["diff-tree", "-r", "-z", "-M", "--no-commit-id", "--name-status", start, end], in: root)
+    let counts = try await git.run(["diff-tree", "-r", "-z", "-M", "--no-commit-id", "--numstat", start, end], in: root)
+    #expect(names.succeeded && counts.succeeded)
+    return GitCheckpoints.parse(nameStatus: names.output, numstat: counts.output)
+}
+
+private func legacyEditedSince(checkpoints: GitCheckpoints, git: GitRunner = GitRunner(), root: String, end: String, files: [GitCheckpoints.FileChange]) async throws -> Set<String> {
+    let current = try await checkpoints.workTree(root: root)
+    let differing = try await git.run(["diff-tree", "-r", "-z", "--no-renames", "--name-only", end, current], in: root)
+    #expect(differing.succeeded)
+    let touched = Set(files.flatMap { [$0.path, $0.oldPath].compactMap { $0 } })
+    return Set(GitCheckpoints.fields(differing.output)).intersection(touched)
+}
+
+@Test func checkpointParseRawAndNumstatHandlesRenamesCopiesBinaryAndSpecialPaths() {
+    let raw = [
+        ":100644 100644 1111111 2222222 M\0dir with spaces/привет.txt\0",
+        ":100644 100644 1111111 2222222 R090\0old\nname.txt\0:new\tname.txt\0",
+        ":100644 100644 1111111 2222222 C095\0src.txt\0dst.txt\0",
+        ":000000 100644 0000000 3333333 A\0bin.dat\0",
+        ":100644 120000 4444444 5555555 T\0link.txt\0",
+        "3\t1\tdir with spaces/привет.txt\0",
+        "2\t1\t\0old\nname.txt\0:new\tname.txt\0",
+        "1\t0\t\0src.txt\0dst.txt\0",
+        "-\t-\tbin.dat\0",
+        "1\t2\tlink.txt\0",
+    ].joined()
+    let parsed = GitCheckpoints.parseRawAndNumstat(Data(raw.utf8))
+    #expect(parsed == [
+        .init(path: "dir with spaces/привет.txt", status: .modified, added: 3, removed: 1),
+        .init(path: ":new\tname.txt", oldPath: "old\nname.txt", status: .renamed, added: 2, removed: 1),
+        .init(path: "dst.txt", oldPath: "src.txt", status: .copied, added: 1, removed: 0),
+        .init(path: "bin.dat", status: .added, added: nil, removed: nil),
+        .init(path: "link.txt", status: .typeChanged, added: 1, removed: 2),
+    ])
+}
+
+@Test func checkpointDifferentialMatrixMatchesLegacyAcrossEdgeCases() async throws {
+    let checkpoints = GitCheckpoints()
+
+    // 1. Standard repo: renames, copies, spaces/Unicode/newlines/glob/colon paths, binaries,
+    //    typeChange, untracked directories, post-turn edits (modified, deleted, recreated untracked, ignored, rm --cached).
+    do {
+        let repo = try await Repo.make()
+        defer { repo.remove() }
+        let renameBody = String(repeating: "rename line content\n", count: 25)
+        try repo.write("old name.txt", renameBody)
+        try repo.write("dir with spaces/привет мир.txt", "hello\nмир\n")
+        try repo.write("multi\nline.txt", "a\nb\n")
+        try repo.write(":colon-and-[glob]*?.txt", "one\n")
+        try repo.write("to-delete.txt", "bye\n")
+        try repo.write("to-symlink.txt", "regular\n")
+        try Data([0, 1, 2, 0, 255]).write(to: repo.root.appendingPathComponent("old.bin"))
+        try await repo.commit("seed matrix")
+
+        let start = try await checkpoints.snapshot(root: repo.path, chatID: "matrix")
+
+        // Mutate during turn
+        try FileManager.default.moveItem(
+            at: repo.root.appendingPathComponent("old name.txt"),
+            to: repo.root.appendingPathComponent("new name.txt")
+        )
+        try repo.write("dir with spaces/привет мир.txt", "hello\nМИР\nadded\n")
+        try repo.write("multi\nline.txt", "a\nB\nc\n")
+        try repo.write(":colon-and-[glob]*?.txt", "two\n")
+        try FileManager.default.removeItem(at: repo.root.appendingPathComponent("to-delete.txt"))
+        try FileManager.default.removeItem(at: repo.root.appendingPathComponent("to-symlink.txt"))
+        try FileManager.default.createSymbolicLink(atPath: repo.root.appendingPathComponent("to-symlink.txt").path, withDestinationPath: "tracked.txt")
+        try Data([0, 9, 8, 0, 254, 1]).write(to: repo.root.appendingPathComponent("old.bin"))
+        try Data([0, 0, 1, 2]).write(to: repo.root.appendingPathComponent("fresh.bin"))
+        // Untracked directory with nested file + ignored file
+        try repo.write("untracked-dir/sub/file with spaces.txt", "nested\n")
+        try repo.write("untracked-dir/sub/ignored.log", "skip\n")
+
+        let end = try await checkpoints.snapshot(root: repo.path, chatID: "matrix", previous: start)
+        let newChanges = try await checkpoints.changes(root: repo.path, from: start.commit, to: end.commit)
+        let oldChanges = try await legacyChanges(root: repo.path, from: start.commit, to: end.commit)
+        #expect(newChanges == oldChanges)
+        #expect(newChanges.contains { $0.path == "new name.txt" && $0.oldPath == "old name.txt" && $0.status == .renamed })
+        #expect(newChanges.contains { $0.path == "multi\nline.txt" && $0.status == .modified })
+        #expect(newChanges.contains { $0.path == "dir with spaces/привет мир.txt" && $0.status == .modified })
+        #expect(newChanges.contains { $0.path == ":colon-and-[glob]*?.txt" && $0.status == .modified })
+        #expect(newChanges.contains { $0.path == "to-symlink.txt" && $0.status == .typeChanged })
+        #expect(newChanges.contains { $0.path == "fresh.bin" && $0.isBinary })
+        #expect(newChanges.contains { $0.path == "untracked-dir/sub/file with spaces.txt" && $0.status == .added })
+
+        // No post-turn edits yet
+        #expect(try await checkpoints.editedSince(root: repo.path, end: end.commit, files: newChanges) ==
+                legacyEditedSince(checkpoints: checkpoints, root: repo.path, end: end.commit, files: newChanges))
+        #expect(try await checkpoints.editedSince(root: repo.path, end: end.commit, files: newChanges).isEmpty)
+
+        // Post-turn edits: modify one, delete one, recreate deleted file as untracked, rm --cached unchanged file
+        try repo.write("multi\nline.txt", "post-turn edit\n")
+        try FileManager.default.removeItem(at: repo.root.appendingPathComponent(":colon-and-[glob]*?.txt"))
+        try repo.write("to-delete.txt", "recreated untracked\n")
+        try await repo.run("rm", "--cached", "dir with spaces/привет мир.txt")
+
+        let newEdited = try await checkpoints.editedSince(root: repo.path, end: end.commit, files: newChanges)
+        let oldEdited = try await legacyEditedSince(checkpoints: checkpoints, root: repo.path, end: end.commit, files: newChanges)
+        #expect(newEdited == oldEdited)
+        #expect(newEdited == ["multi\nline.txt", ":colon-and-[glob]*?.txt", "to-delete.txt"])
+    }
+
+    // 2. Submodules (gitlink 160000)
+    do {
+        let sub = try await Repo.make()
+        let repo = try await Repo.make()
+        defer { sub.remove(); repo.remove() }
+        try await repo.run("-c", "protocol.file.allow=always", "submodule", "add", "-q", sub.path, "submod")
+        try await repo.commit("add submodule")
+        let start = try await checkpoints.snapshot(root: repo.path, chatID: "sub")
+
+        // Advance submodule commit
+        let subWork = repo.root.appendingPathComponent("submod").path
+        try Data("updated\n".utf8).write(to: repo.root.appendingPathComponent("submod/tracked.txt"))
+        let subGit = GitRunner()
+        _ = try await subGit.run(["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
+                                  "-c", "core.hooksPath=/dev/null", "add", "-A"], in: subWork)
+        _ = try await subGit.run(["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
+                                  "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "bump"], in: subWork)
+
+        let end = try await checkpoints.snapshot(root: repo.path, chatID: "sub", previous: start)
+        let newChanges = try await checkpoints.changes(root: repo.path, from: start.commit, to: end.commit)
+        let oldChanges = try await legacyChanges(root: repo.path, from: start.commit, to: end.commit)
+        #expect(newChanges == oldChanges)
+        #expect(newChanges.contains { $0.path == "submod" && $0.status == .modified })
+        #expect(try await checkpoints.editedSince(root: repo.path, end: end.commit, files: newChanges) ==
+                legacyEditedSince(checkpoints: checkpoints, root: repo.path, end: end.commit, files: newChanges))
+    }
+
+    // 3. Unmerged entries (merge conflict in user's index)
+    do {
+        let repo = try await Repo.make()
+        defer { repo.remove() }
+        try await repo.run("checkout", "-q", "-b", "branch-a")
+        try repo.write("tracked.txt", "branch a\n")
+        try await repo.commit("a")
+        try await repo.run("checkout", "-q", "main")
+        try repo.write("tracked.txt", "branch main\n")
+        try await repo.commit("main change")
+        // Trigger conflict (expected non-zero exit)
+        _ = try await repo.git.run(["merge", "--no-commit", "branch-a"], in: repo.path)
+
+        let start = try await checkpoints.snapshot(root: repo.path, chatID: "unmerged")
+        try repo.write("tracked.txt", "resolved\n")
+        let end = try await checkpoints.snapshot(root: repo.path, chatID: "unmerged", previous: start)
+        let newChanges = try await checkpoints.changes(root: repo.path, from: start.commit, to: end.commit)
+        let oldChanges = try await legacyChanges(root: repo.path, from: start.commit, to: end.commit)
+        #expect(newChanges == oldChanges)
+        #expect(newChanges.map(\.path) == ["tracked.txt"])
+        #expect(try await checkpoints.editedSince(root: repo.path, end: end.commit, files: newChanges) ==
+                legacyEditedSince(checkpoints: checkpoints, root: repo.path, end: end.commit, files: newChanges))
+    }
+
+    // 4. Detached HEAD
+    do {
+        let repo = try await Repo.make()
+        defer { repo.remove() }
+        try await repo.run("checkout", "-q", "--detach")
+        let start = try await checkpoints.snapshot(root: repo.path, chatID: "detached")
+        try repo.write("tracked.txt", "detached edit\n")
+        let end = try await checkpoints.snapshot(root: repo.path, chatID: "detached", previous: start)
+        let newChanges = try await checkpoints.changes(root: repo.path, from: start.commit, to: end.commit)
+        let oldChanges = try await legacyChanges(root: repo.path, from: start.commit, to: end.commit)
+        #expect(newChanges == oldChanges)
+        try repo.write("tracked.txt", "post-detached\n")
+        #expect(try await checkpoints.editedSince(root: repo.path, end: end.commit, files: newChanges) ==
+                legacyEditedSince(checkpoints: checkpoints, root: repo.path, end: end.commit, files: newChanges))
+    }
+
+    // 5. Unborn / no-commit repo
+    do {
+        let empty = try await Repo.make(commit: false)
+        defer { empty.remove() }
+        try empty.write("first.txt", "one\n")
+        let start = try await checkpoints.snapshot(root: empty.path, chatID: "unborn")
+        try empty.write("first.txt", "one\ntwo\n")
+        try empty.write("second.txt", "new\n")
+        let end = try await checkpoints.snapshot(root: empty.path, chatID: "unborn", previous: start)
+        let newChanges = try await checkpoints.changes(root: empty.path, from: start.commit, to: end.commit)
+        let oldChanges = try await legacyChanges(root: empty.path, from: start.commit, to: end.commit)
+        #expect(newChanges == oldChanges)
+        try empty.write("second.txt", "edited\n")
+        #expect(try await checkpoints.editedSince(root: empty.path, end: end.commit, files: newChanges) ==
+                legacyEditedSince(checkpoints: checkpoints, root: empty.path, end: end.commit, files: newChanges))
+    }
+
+    // 6. Linked worktree
+    do {
+        let repo = try await Repo.make()
+        defer { repo.remove() }
+        let linked = repo.root.deletingLastPathComponent().appendingPathComponent("linked-matrix-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: linked) }
+        try await repo.run("worktree", "add", "-q", "-b", "side-matrix", linked.path)
+        let linkedRoot = try #require(await checkpoints.repositoryRoot(for: linked.path))
+        let start = try await checkpoints.snapshot(root: linkedRoot, chatID: "linked")
+        try Data("worktree edit\n".utf8).write(to: linked.appendingPathComponent("tracked.txt"))
+        let end = try await checkpoints.snapshot(root: linkedRoot, chatID: "linked", previous: start)
+        let newChanges = try await checkpoints.changes(root: linkedRoot, from: start.commit, to: end.commit)
+        let oldChanges = try await legacyChanges(root: linkedRoot, from: start.commit, to: end.commit)
+        #expect(newChanges == oldChanges)
+        try Data("post-worktree edit\n".utf8).write(to: linked.appendingPathComponent("tracked.txt"))
+        #expect(try await checkpoints.editedSince(root: linkedRoot, end: end.commit, files: newChanges) ==
+                legacyEditedSince(checkpoints: checkpoints, root: linkedRoot, end: end.commit, files: newChanges))
+    }
+}
+
+@Test func checkpointIndexPathCacheHitsAndInvalidatesOnChangeOrError() async throws {
+    let repo = try await Repo.make()
+    defer { repo.remove() }
+    let checkpoints = GitCheckpoints()
+
+    let first = try await checkpoints.resolveUserIndexPath(root: repo.path)
+    #expect(!first.fromCache)
+    #expect(first.path.hasSuffix("/.git/index"))
+
+    let second = try await checkpoints.resolveUserIndexPath(root: repo.path)
+    #expect(second.fromCache)
+    #expect(second.path == first.path)
+
+    // Linked worktree: rewriting its `.git` pointer file changes stamp and invalidates cache.
+    let linked = repo.root.deletingLastPathComponent().appendingPathComponent("linked-cache-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: linked) }
+    try await repo.run("worktree", "add", "-q", "-b", "cache-side", linked.path)
+    let linkedRoot = try #require(await checkpoints.repositoryRoot(for: linked.path))
+
+    let wtFirst = try await checkpoints.resolveUserIndexPath(root: linkedRoot)
+    #expect(!wtFirst.fromCache)
+    let wtSecond = try await checkpoints.resolveUserIndexPath(root: linkedRoot)
+    #expect(wtSecond.fromCache)
+    #expect(wtSecond.path == wtFirst.path)
+
+    // Replace `.git` file atomically (new inode) to simulate worktree recreation.
+    let gitPointer = URL(fileURLWithPath: linkedRoot).appendingPathComponent(".git")
+    let pointerContent = try Data(contentsOf: gitPointer)
+    let tempPointer = URL(fileURLWithPath: linkedRoot).appendingPathComponent(".git.tmp")
+    try pointerContent.write(to: tempPointer)
+    _ = try FileManager.default.replaceItemAt(gitPointer, withItemAt: tempPointer)
+
+    let wtAfterReplace = try await checkpoints.resolveUserIndexPath(root: linkedRoot)
+    #expect(!wtAfterReplace.fromCache)
+    #expect(wtAfterReplace.path == wtFirst.path)
+
+    // Error during workTree invalidates the cached entry for that root.
+    let big = repo.root.appendingPathComponent("too-big.bin")
+    FileManager.default.createFile(atPath: big.path, contents: nil)
+    let handle = try FileHandle(forWritingTo: big)
+    try handle.truncate(atOffset: UInt64(GitCheckpoints.untrackedFileLimit + 1))
+    try handle.close()
+    await #expect(throws: GitCheckpoints.Failure.self) {
+        _ = try await checkpoints.workTree(root: repo.path)
+    }
+    try FileManager.default.removeItem(at: big)
+    let afterError = try await checkpoints.resolveUserIndexPath(root: repo.path)
+    #expect(!afterError.fromCache)
+}

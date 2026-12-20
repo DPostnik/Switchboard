@@ -4,6 +4,7 @@ import Foundation
 import Testing
 @testable import ContextCore
 @testable import ContextDesk
+import TestSupport
 
 /// A temporary repository plus a temporary worktree root; worktrees are never created in real repositories.
 private struct Sandbox {
@@ -233,4 +234,59 @@ private struct Sandbox {
     #expect(await model.worktreeForNewChat(project).worktree == created)
     model.consumeNewChatWorktree(created, project: project.id)
     #expect(model.newChatWorkspaces[project.id] == nil)
+}
+
+@Test func worktreeAddArgumentsEnableBoundedCheckoutWorkersWhenUnconfigured() async throws {
+    let sandbox = try await Sandbox.make(name: "workers-test")
+    defer { sandbox.remove() }
+    let isolatedGit = GitRunner(environment: ["GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"])
+    let baseArgs = ["worktree", "add", "-b", "switchboard/chat-123456", "/tmp/wt", "main"]
+
+    // Unconfigured checkout.workers: uses min(activeProcessorCount, 6) on macOS.
+    let eightCore = GitWorktrees(root: sandbox.root, git: isolatedGit, processorCount: { 8 })
+    let args8 = await eightCore.worktreeAddArguments(branch: "switchboard/chat-123456", path: "/tmp/wt", base: "main", in: sandbox.repo.path)
+    #if os(macOS)
+    #expect(args8 == ["-c", "checkout.workers=6"] + baseArgs)
+    #else
+    #expect(args8 == baseArgs)
+    #endif
+
+    let fourCore = GitWorktrees(root: sandbox.root, git: isolatedGit, processorCount: { 4 })
+    let args4 = await fourCore.worktreeAddArguments(branch: "switchboard/chat-123456", path: "/tmp/wt", base: "main", in: sandbox.repo.path)
+    #if os(macOS)
+    #expect(args4 == ["-c", "checkout.workers=4"] + baseArgs)
+    #else
+    #expect(args4 == baseArgs)
+    #endif
+
+    let oneCore = GitWorktrees(root: sandbox.root, git: isolatedGit, processorCount: { 1 })
+    let args1 = await oneCore.worktreeAddArguments(branch: "switchboard/chat-123456", path: "/tmp/wt", base: "main", in: sandbox.repo.path)
+    #expect(args1 == baseArgs)
+
+    // User/repo-configured checkout.workers is respected (no -c override).
+    try await sandbox.run("config", "checkout.workers", "2")
+    let configured = await eightCore.worktreeAddArguments(branch: "switchboard/chat-123456", path: "/tmp/wt", base: "main", in: sandbox.repo.path)
+    #expect(configured == baseArgs)
+}
+
+@Test func worktreeAddArgumentsFallbackCleanlyOnConfigErrorOrTimeout() async throws {
+    let sandbox = try await Sandbox.make(name: "workers-fallback")
+    defer { sandbox.remove() }
+    let baseArgs = ["worktree", "add", "-b", "switchboard/chat-abcdef", "/tmp/wt", "main"]
+
+    // 1. Config command exits with non-1 error (exit 2 = invalid config)
+    let failingGit = sandbox.folder.appendingPathComponent("fake-git-fail")
+    try Data("#!\(fixturePython)\nimport sys\nsys.exit(2)\n".utf8).write(to: failingGit)
+    try installFixtureExecutable(at: failingGit)
+    let failEngine = GitWorktrees(root: sandbox.root, git: GitRunner(executable: failingGit.path, timeout: 5), processorCount: { 8 })
+    let argsAfterError = await failEngine.worktreeAddArguments(branch: "switchboard/chat-abcdef", path: "/tmp/wt", base: "main", in: sandbox.repo.path)
+    #expect(argsAfterError == baseArgs)
+
+    // 2. Config command times out
+    let slowGit = sandbox.folder.appendingPathComponent("fake-git-slow")
+    try Data("#!\(fixturePython)\nimport time\ntime.sleep(5)\n".utf8).write(to: slowGit)
+    try installFixtureExecutable(at: slowGit)
+    let slowEngine = GitWorktrees(root: sandbox.root, git: GitRunner(executable: slowGit.path, timeout: 0.2), processorCount: { 8 })
+    let argsAfterTimeout = await slowEngine.worktreeAddArguments(branch: "switchboard/chat-abcdef", path: "/tmp/wt", base: "main", in: sandbox.repo.path)
+    #expect(argsAfterTimeout == baseArgs)
 }
