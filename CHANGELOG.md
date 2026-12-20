@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Optimized `BrowserRuntime` CDP session reuse and process checks (Wave 1D-4): reused persistent `self.cdp` connections in `Browser.page_session()` for verified `(port, target, pid, birth)` identities (performing full `page_targets()` re-verification on any error, reconnect, target switch, or listener PID/start-time change) and collapsed `ChromeHost.process_gone()` from two `ps` spawns (`stat` + `lstart`) into a single `ps -o stat=,lstart=` invocation.
+
 - Optimized `ExternalSandboxPlanner` git resolution and `prepare -> submit` boundary handoff (Wave 1D-1): made `locate("git")` lazy in `ExternalSandboxPlanner.resolveGit` with a `(resolvedPath, symlink dev/ino/mtime, target dev/ino/mtime)` cache that invalidates immediately on symlink retargeting or binary changes, and passed single-use prepared boundary state from `prepare` to `submit` in `CodexIntegration` and `ACPIntegration` (discarding and recompiling on any grant, permission, project, route, or MCP change).
 
 - Optimized `ClaudeIntegration` account probing and CLI probe execution (Wave 1D-3): cached positive `probeAccount()` results for cold launches keyed by profile home directory, credential/config file stamps (`.credentials.json`, `.claude.json`, `settings.json`), and optional external credential stamp with a 60 s backstop TTL and immediate invalidation on auth/turn errors, `oauth_token_refresh`, `authenticate()`, and `disconnect()`, and replaced 25 ms polling in `ClaudeProfile.command` with event-driven `terminationHandler` wakeups.

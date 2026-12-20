@@ -518,6 +518,64 @@ class BrowserTests(unittest.TestCase):
             self.browser.close_after_failure('owner', seconds=0.2)
         self.assertTrue(self.browser.failed)
 
+    def test_page_session_reuses_verified_cdp_and_refuses_changed_pid_or_birth(self):
+        target = 'A' * 32
+        self.browser.checkpoint = {'targetId': target}
+        chrome = Mock()
+        chrome.owner = {'port': 9222, 'pid': 1001, 'birth': 'Sun Dec 20 11:00:00 2026'}
+        chrome.page_targets.return_value = {target: 'https://example.test/'}
+        self.browser.chrome = chrome
+        created = []
+
+        class FakePageSession:
+            def __init__(self, port, target_id, persistent=True):
+                self.port = port
+                self.target = target_id
+                self.persistent = persistent
+                self.socket = object()
+                self.closed = False
+                created.append(self)
+
+            def shutdown(self):
+                self.closed = True
+                self.socket = None
+
+        with patch('server.PageSession', FakePageSession):
+            # First call verifies page_targets and creates a persistent PageSession.
+            first = self.browser.page_session()
+            self.assertEqual(chrome.page_targets.call_count, 1)
+            self.assertEqual(len(created), 1)
+
+            # Second call with identical (port, target, pid, birth) reuses cached CDP without page_targets.
+            second = self.browser.page_session()
+            self.assertIs(second, first)
+            self.assertEqual(chrome.page_targets.call_count, 1)
+
+            # Negative test: changed listener PID refuses cached CDP and re-verifies page_targets.
+            chrome.owner = {'port': 9222, 'pid': 2002, 'birth': 'Sun Dec 20 11:00:00 2026'}
+            third = self.browser.page_session()
+            self.assertIsNot(third, first)
+            self.assertTrue(first.closed)
+            self.assertEqual(chrome.page_targets.call_count, 2)
+
+            # Negative test: changed listener lstart (birth) refuses cached CDP; failed page_targets fails closed.
+            chrome.owner = {'port': 9222, 'pid': 2002, 'birth': 'Sun Dec 20 12:34:56 2026'}
+            chrome.page_targets.return_value = None
+            with self.assertRaises(Rejected):
+                self.browser.page_session()
+            self.assertEqual(chrome.page_targets.call_count, 3)
+
+            # Negative test: target switch refuses cached CDP and opens new PageSession.
+            chrome.owner = {'port': 9222, 'pid': 2002, 'birth': 'Sun Dec 20 11:00:00 2026'}
+            other_target = 'B' * 32
+            self.browser.checkpoint = {'targetId': other_target}
+            chrome.page_targets.return_value = {other_target: 'https://example.test/next'}
+            fourth = self.browser.page_session()
+            self.assertIsNot(fourth, third)
+            self.assertTrue(third.closed)
+            self.assertEqual(fourth.target, other_target)
+            self.assertEqual(chrome.page_targets.call_count, 4)
+
     def observation(self, cards, **extra):
         return {'url': 'https://example.test/', 'cards': cards, 'placeholders': len(cards),
                 'truncated': False, 'bottom': True, 'scroll': {'top': 0, 'height': 50, 'total': 50},

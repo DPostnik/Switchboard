@@ -111,6 +111,7 @@ class Browser:
         self.dialog = None  # (session, info) of a dialog seen and not yet answered
         self.dialog_session = None  # CDP session of the frame showing it (None: the tab)
         self.cdp = None  # Persistent PageSession for the owned tab
+        self.cdp_identity = None  # Verified (port, target, pid, birth) for self.cdp
         self.frames = {}  # cross-origin frame target ID -> {'session', 'parent' session, 'url'}
         self.ref_frames = {}  # ref -> frame target ID of the document that issued it
 
@@ -536,17 +537,24 @@ class Browser:
         require(target, tr('Вкладка задачи не опознана. Открой новую задачу через browser_open.',
                            'The task tab was not identified. Start a new task with browser_open.'))
         require(self.chrome is not None and self.chrome.owner is not None, 'dedicated_browser_not_found')
-        targets = self.chrome.page_targets(self.chrome.owner)
+        owner = self.chrome.owner
+        identity = (owner.get('port'), target, owner.get('pid'), owner.get('birth'))
+        if (self.cdp is not None and self.cdp.socket is not None
+                and self.cdp_identity == identity
+                and all(identity)):
+            return self.cdp
+        targets = self.chrome.page_targets(owner)
         require(isinstance(targets, dict) and target in targets, 'owned_page_target_missing')
-        if self.cdp is None or self.cdp.socket is None or self.cdp.target != target or self.cdp.port != self.chrome.owner['port']:
-            self.drop_cdp()
-            self.cdp = PageSession(self.chrome.owner['port'], target, persistent=True)
+        self.drop_cdp()
+        self.cdp = PageSession(owner['port'], target, persistent=True)
+        self.cdp_identity = identity
         return self.cdp
 
     def drop_cdp(self):
         if self.cdp is not None:
             self.cdp.shutdown()
             self.cdp = None
+        self.cdp_identity = None
         # Child sessions belong to the connection; refs in frames become unreachable (stale).
         self.frames = {}
         self.ref_frames = {}

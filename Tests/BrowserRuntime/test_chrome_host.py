@@ -288,3 +288,26 @@ class ChromeHostTests(unittest.TestCase):
              patch.object(ChromeHost, 'control_owned', return_value={'running': False}) as close:
             self.assertEqual(self.host.close_if_idle(), {'running': False})
         close.assert_called_once_with(True)
+
+    def test_process_gone_uses_single_ps_invocation(self):
+        owner = dict(self.owner, birth='Sun Dec 20 11:00:00 2026')
+        with patch('chrome_host.subprocess.run') as run:
+            run.return_value = Mock(returncode=0, stdout='S   Sun Dec 20 11:00:00 2026\n')
+            self.assertFalse(self.host.process_gone(owner))
+            self.assertEqual(run.call_count, 1)
+            self.assertEqual(run.call_args[0][0], ['/bin/ps', '-p', str(owner['pid']), '-o', 'stat=,lstart='])
+
+            run.reset_mock()
+            run.return_value = Mock(returncode=0, stdout='Z   Sun Dec 20 11:00:00 2026\n')
+            self.assertTrue(self.host.process_gone(owner))
+            self.assertEqual(run.call_count, 1)
+
+            run.reset_mock()
+            run.return_value = Mock(returncode=0, stdout='S   Sun Dec 20 12:00:00 2026\n')
+            self.assertTrue(self.host.process_gone(owner))
+            self.assertEqual(run.call_count, 1)
+
+            run.reset_mock()
+            run.return_value = Mock(returncode=1, stdout='')
+            self.assertTrue(self.host.process_gone(owner))
+            self.assertEqual(run.call_count, 1)

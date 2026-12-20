@@ -99,6 +99,24 @@ class ChromeHost:
                                 capture_output=True, text=True, timeout=3)
         return result.stdout.strip() if result.returncode == 0 else None
 
+    def process_stat_and_birth(self, pid):
+        """Read `stat` and `lstart` in a single `ps` invocation unless `process_field` is mocked."""
+        if (type(self).process_field is not ChromeHost.process_field
+                or 'process_field' in self.__dict__):
+            state = self.process_field(pid, 'stat')
+            if state is None:
+                return None, None
+            return state, self.process_field(pid, 'lstart')
+        result = subprocess.run(['/bin/ps', '-p', str(pid), '-o', 'stat=,lstart='],
+                                capture_output=True, text=True, timeout=3)
+        if result.returncode != 0:
+            return None, None
+        line = result.stdout.strip()
+        if not line:
+            return None, None
+        parts = line.split(None, 1)
+        return parts[0], (parts[1].strip() if len(parts) > 1 else None)
+
     def process_gone(self, owner):
         """Only definite exit or the recorded zombie permits a fresh launch."""
         if not isinstance(owner, dict) or type(owner.get('pid')) is not int or owner['pid'] <= 0:
@@ -107,12 +125,11 @@ class ChromeHost:
             # Reap our own exited child; never wait on or signal an adopted PID.
             if self.child.poll() is not None:
                 return True
-        state = self.process_field(owner['pid'], 'stat')
+        state, birth = self.process_stat_and_birth(owner['pid'])
         if state is None:
             return True
         if not owner.get('birth'):
             return False
-        birth = self.process_field(owner['pid'], 'lstart')
         if birth and birth != owner['birth']:
             # The PID was reused by another process: the recorded Chrome exited.
             return True
