@@ -502,6 +502,33 @@ public actor CodexClient {
     public func summarySource(_ session: AgentSessionReference) async throws -> SummarySource {
         try await CodexDecoding.summarySource(thread: read(session))
     }
+
+    func generatedImages(_ session: AgentSessionReference) -> [(url: URL, modified: Date)] {
+        guard session.connection == .originalCodex, UUID(uuidString: session.nativeID) != nil,
+              let root = generatedImagesHome else { return [] }
+        return GeneratedImageScanner.scan(directory: root.appendingPathComponent(session.nativeID, isDirectory: true))
+    }
+
+    func generatedImageItem(_ url: URL, turn: String?) -> TranscriptItem {
+        GeneratedImageScanner.item(for: url, turn: turn)
+    }
+
+    func publishGeneratedImages(method: String, params: JSONValue) {
+        guard ["turn/started", "turn/completed"].contains(method),
+              let native = params["threadId"].string,
+              let turn = params["turn"]["id"].string else { return }
+        let session = AgentSessionReference(connection: .originalCodex, nativeID: native)
+        guard knownSessions.contains(session) else { return }
+        let images = generatedImages(session)
+        if method == "turn/started" {
+            generatedImageBaselines[session] = Set(images.map { $0.url.lastPathComponent })
+        } else {
+            guard let baseline = generatedImageBaselines.removeValue(forKey: session) else { return }
+            for image in images where !baseline.contains(image.url.lastPathComponent) {
+                eventSink.yield(.init(session: session, payload: .item(generatedImageItem(image.url, turn: turn))))
+            }
+        }
+    }
     private func read(_ session: AgentSessionReference) async throws -> JSONValue {
         let id = try nativeID(session)
         let result: JSONValue

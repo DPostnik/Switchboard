@@ -2,35 +2,6 @@ import Foundation
 import AgentContract
 import ContextCore
 
-/// Splits stdout into lines, scanning each byte once and capping one message. Same rules as the Codex adapter's buffer.
-struct ACPLineBuffer {
-    private var partial = Data()
-    let maximumLineBytes: Int
-    enum Failure: Error { case lineTooLarge }
-
-    init(maximumLineBytes: Int = 32 * 1024 * 1024) { self.maximumLineBytes = maximumLineBytes }
-
-    mutating func append(_ chunk: Data) throws -> [Data] {
-        var lines: [Data] = []
-        try chunk.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
-            var start = 0
-            for index in bytes.indices where bytes[index] == 10 {
-                try appendSegment(bytes[start..<index])
-                lines.append(partial)
-                partial = Data()
-                start = index + 1
-            }
-            try appendSegment(bytes[start..<bytes.count])
-        }
-        return lines
-    }
-
-    private mutating func appendSegment(_ bytes: Slice<UnsafeRawBufferPointer>) throws {
-        guard bytes.count <= maximumLineBytes - partial.count else { throw Failure.lineTooLarge }
-        partial.append(contentsOf: bytes)
-    }
-}
-
 /// Why a request produced no result. `delivery` tells the caller whether the agent may have acted on it.
 enum ACPTransportError: Error, LocalizedError, Equatable {
     /// No process; nothing was written.
@@ -87,7 +58,7 @@ actor ACPConnection {
     private var input: FileHandle?
     private var outputPipe: Pipe?
     private var errorPipe: Pipe?
-    private var buffer: ACPLineBuffer
+    private var buffer: JSONLineBuffer
     private let maximumLineBytes: Int
     private var sequence = 0
     private var generation = UUID()
@@ -104,7 +75,7 @@ actor ACPConnection {
     private var finished = false
 
     init(maximumLineBytes: Int = 32 * 1024 * 1024) {
-        self.maximumLineBytes = maximumLineBytes; buffer = ACPLineBuffer(maximumLineBytes: maximumLineBytes)
+        self.maximumLineBytes = maximumLineBytes; buffer = JSONLineBuffer(maximumLineBytes: maximumLineBytes)
         let pair = AsyncStream<Event>.makeStream(); events = pair.stream; sink = pair.continuation
     }
 
@@ -238,7 +209,7 @@ actor ACPConnection {
     private func ingest(_ data: Data, token: UUID) {
         guard token == generation, !finished else { return }
         let lines: [Data]
-        do { lines = try buffer.append(data) } catch {
+        do { lines = try buffer.appendStrict(data) } catch {
             close(reason: L10n.text("Сообщение агента превышает допустимый размер", "An agent message exceeds the size limit"))
             return
         }
@@ -309,7 +280,7 @@ actor ACPConnection {
         errorPipe?.fileHandleForReading.readabilityHandler = nil
         try? input?.close(); input = nil
         reader?.cancel(); reader = nil
-        buffer = ACPLineBuffer(maximumLineBytes: maximumLineBytes)
+        buffer = JSONLineBuffer(maximumLineBytes: maximumLineBytes)
         for task in timeouts.values { task.cancel() }
         timeouts.removeAll()
         let waiting = pending; pending.removeAll()

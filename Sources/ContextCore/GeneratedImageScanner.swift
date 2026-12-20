@@ -1,22 +1,20 @@
 import Foundation
 import AgentContract
-import ContextCore
 
-/// Session-scoped generated images saved by an ACP agent (such as Antigravity's `image-generator` subagent
-/// writing into `<home>/.gemini/antigravity-cli/brain/<sessionID>/`). Only direct regular, non-symlink image files
-/// inside the session's own directory are surfaced; subdirectories (such as `scratch/` or `.system_generated/`) and
-/// project files are never scanned here.
-extension ACPIntegration {
-    func generatedImages(sessionID: String) -> [(url: URL, modified: Date)] {
-        guard let home, let resolve = profile.generatedImagesDirectory,
-              let folder = resolve(home, sessionID)?.standardizedFileURL,
-              folder.resolvingSymlinksInPath() == folder,
+/// Scans a session's dedicated output directory for direct, regular, non-symlink generated image files
+/// and builds transcript items / turn attachments shared across Codex and ACP adapters.
+/// Never scans subdirectories or project files.
+public enum GeneratedImageScanner {
+    public static let extensions: Set<String> = ["png", "jpg", "jpeg", "webp", "gif"]
+
+    public static func scan(directory: URL) -> [(url: URL, modified: Date)] {
+        let folder = directory.standardizedFileURL
+        guard folder.resolvingSymlinksInPath() == folder,
               let files = try? FileManager.default.contentsOfDirectory(
                 at: folder,
                 includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey],
                 options: [.skipsHiddenFiles]
               ) else { return [] }
-        let extensions: Set<String> = ["png", "jpg", "jpeg", "webp", "gif"]
         return files.compactMap { url -> (url: URL, modified: Date)? in
             guard extensions.contains(url.pathExtension.lowercased()),
                   let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey]),
@@ -26,7 +24,7 @@ extension ACPIntegration {
         }.sorted { $0.modified == $1.modified ? $0.url.path < $1.url.path : $0.modified < $1.modified }
     }
 
-    static func generatedImageItem(_ url: URL, turn: String?) -> TranscriptItem {
+    public static func item(for url: URL, turn: String?) -> TranscriptItem {
         // URL encoding keeps spaces, parentheses and other Markdown punctuation in a file name unambiguous.
         let label = L10n.text("Созданное изображение", "Generated image")
         var item = TranscriptItem(id: "generated-image:" + url.lastPathComponent, kind: "assistant",
@@ -38,9 +36,8 @@ extension ACPIntegration {
     }
 
     /// Reconciles session generated images into completed turns whose `[startedAt, completedAt]` window matches,
-    /// skipping any image already persisted in the session record.
-    func attachGeneratedImages(to turns: [AgentHistoryTurn], sessionID: String) -> [AgentHistoryTurn] {
-        let images = generatedImages(sessionID: sessionID)
+    /// skipping any image already persisted in the turns.
+    public static func attach(images: [(url: URL, modified: Date)], to turns: [AgentHistoryTurn]) -> [AgentHistoryTurn] {
         guard !images.isEmpty else { return turns }
         var alreadyAttached = Set(turns.flatMap(\.items).map(\.id))
         return turns.enumerated().map { index, turn in
@@ -51,7 +48,7 @@ extension ACPIntegration {
             let additions = images.compactMap { image -> TranscriptItem? in
                 let time = image.modified.timeIntervalSince1970
                 guard time >= start.timeIntervalSince1970 && time < upper else { return nil }
-                let item = Self.generatedImageItem(image.url, turn: turn.id)
+                let item = Self.item(for: image.url, turn: turn.id)
                 guard alreadyAttached.insert(item.id).inserted else { return nil }
                 return item
             }

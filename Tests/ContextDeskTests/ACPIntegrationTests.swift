@@ -694,10 +694,10 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
 }
 
 @Test func acpLineBufferCapsOneMessage() throws {
-    var buffer = ACPLineBuffer(maximumLineBytes: 8)
-    #expect(try buffer.append(Data("{}\n{\"a\"".utf8)) == [Data("{}".utf8)])
-    #expect(try buffer.append(Data(":1}\n".utf8)) == [Data("{\"a\":1}".utf8)])
-    #expect(throws: ACPLineBuffer.Failure.self) { try buffer.append(Data("123456789".utf8)) }
+    var buffer = JSONLineBuffer(maximumLineBytes: 8)
+    #expect(try buffer.appendStrict(Data("{}\n{\"a\"".utf8)) == [Data("{}".utf8)])
+    #expect(try buffer.appendStrict(Data(":1}\n".utf8)) == [Data("{\"a\":1}".utf8)])
+    #expect(throws: JSONLineBuffer.Failure.self) { try buffer.appendStrict(Data("123456789".utf8)) }
 }
 
 @Test func antigravityProfileUsesDedicatedHomeFileTokensExternalBoundaryAndDeveloperOrOperatorRoles() throws {

@@ -168,3 +168,37 @@ public struct ArchiveSummaryRecipe: Sendable {
         ClientFailure(L10n.text("Итог не прошёл проверку формата или ссылок", "Summary failed format or source-reference validation"))
     }
 }
+
+extension AgentSummarySource {
+    /// Normalizes app-owned session history into bounded, referenceable evidence fragments.
+    public static func from(turns: [AgentHistoryTurn]) throws -> AgentSummarySource {
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]; encoder.dateEncodingStrategy = .secondsSince1970
+        let digest = SummarySource.hash(try encoder.encode(turns))
+        var fragments: [AgentSummaryFragment] = [], seen = Set<String>(), turnDates: [String: Double] = [:]
+        var omittedDetails = false
+        for (index, turn) in turns.enumerated() {
+            let turnID = turn.id ?? "turn-\(index)"
+            if let completed = turn.timing(fallback: nil)?.completedAt { turnDates[turnID] = completed.timeIntervalSince1970 }
+            // Thinking is not needed to infer the user's repeated activities (as Codex reasoning is skipped).
+            for item in turn.items where item.kind != ActivityDetail.thinkingKind {
+                let kind: String, text: String
+                switch item.kind {
+                case "user": kind = "userMessage"; text = item.text
+                case "assistant": kind = "agentMessage"; text = item.text
+                default:
+                    kind = "toolActivity"; text = String(item.text.prefix(3000))
+                    if item.text.count > 3000 { omittedDetails = true }
+                }
+                let characters = Array(text)
+                for offset in stride(from: 0, to: max(1, characters.count), by: 6000) {
+                    let reference = "\(turnID)/\(item.id)/\(offset / 6000)"
+                    guard seen.insert(reference).inserted else {
+                        throw ClientFailure(L10n.text("Повторяющийся идентификатор в истории", "Duplicate history identifier"))
+                    }
+                    fragments.append(.init(reference: reference, kind: kind, text: String(characters[offset..<min(offset + 6000, characters.count)])))
+                }
+            }
+        }
+        return AgentSummarySource(digest: digest, fragments: fragments, turnDates: turnDates, omittedDetails: omittedDetails)
+    }
+}

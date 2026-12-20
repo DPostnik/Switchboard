@@ -1724,31 +1724,22 @@ public actor ACPIntegration: AgentIntegration {
             guard record.active == nil, turns[session.nativeID] == nil else {
                 throw ClientFailure(L10n.text("История содержит незавершённый запрос", "History contains an active turn"))
             }
-            return .success(try Self.summarySource(turns: record.turns))
+            return .success(try AgentSummarySource.from(turns: record.turns))
         } catch { return .failed(.init(delivery: .notSent, diagnostic: error.localizedDescription)) }
     }
 
-    static func summarySource(turns: [AgentHistoryTurn]) throws -> AgentSummarySource {
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]; encoder.dateEncodingStrategy = .secondsSince1970
-        var fragments: [AgentSummaryFragment] = [], seen = Set<String>(), dates: [String: Double] = [:], omitted = false
-        for (index, turn) in turns.enumerated() {
-            let turnID = turn.id ?? "turn-\(index)"
-            if let completed = turn.timing(fallback: nil)?.completedAt { dates[turnID] = completed.timeIntervalSince1970 }
-            for item in turn.items where item.kind != ActivityDetail.thinkingKind {
-                let kind = item.kind == "user" ? "userMessage" : item.kind == "assistant" ? "agentMessage" : "toolActivity"
-                var text = item.text
-                if kind == "toolActivity", text.count > 3000 { text = String(text.prefix(3000)); omitted = true }
-                let characters = Array(text)
-                for offset in stride(from: 0, to: max(1, characters.count), by: 6000) {
-                    let reference = "\(turnID)/\(item.id)/\(offset / 6000)"
-                    guard seen.insert(reference).inserted else {
-                        throw ClientFailure(L10n.text("Повторяющийся идентификатор в истории", "Duplicate history identifier"))
-                    }
-                    fragments.append(.init(reference: reference, kind: kind, text: String(characters[offset..<min(offset + 6000, characters.count)])))
-                }
-            }
-        }
-        return AgentSummarySource(digest: SummarySource.hash(try encoder.encode(turns)), fragments: fragments, turnDates: dates, omittedDetails: omitted)
+    func generatedImages(sessionID: String) -> [(url: URL, modified: Date)] {
+        guard let home, let resolve = profile.generatedImagesDirectory,
+              let folder = resolve(home, sessionID) else { return [] }
+        return GeneratedImageScanner.scan(directory: folder)
+    }
+
+    static func generatedImageItem(_ url: URL, turn: String?) -> TranscriptItem {
+        GeneratedImageScanner.item(for: url, turn: turn)
+    }
+
+    func attachGeneratedImages(to turns: [AgentHistoryTurn], sessionID: String) -> [AgentHistoryTurn] {
+        GeneratedImageScanner.attach(images: generatedImages(sessionID: sessionID), to: turns)
     }
 
     /// Rewrites `switchboard-sessions/<sha256>.json` with the tool bodies of its turns reduced (`ActivityRetention.reduce`).
