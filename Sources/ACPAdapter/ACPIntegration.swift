@@ -639,9 +639,11 @@ public actor ACPIntegration: AgentIntegration {
         asked.reason = reason
         record(asked, session: session)
         let canAllow = options.contains { $0.kind == "allow_once" }
+        let command = state.kind == "execute" ? Self.commandText(state) : nil
         sink.yield(.init(session: reference(session), payload: .interaction(.init(
             id: token, session: reference(session), turn: turn.id, kind: .approval(canAllow: canAllow),
-            reason: state.title, details: ACPTurn.callText(state), canAllowTurn: false))))
+            reason: state.title, details: ACPTurn.callText(state), canAllowTurn: false,
+            command: command, workingDirectory: turn.cwd))))
     }
 
     enum PermissionDecision: Equatable {

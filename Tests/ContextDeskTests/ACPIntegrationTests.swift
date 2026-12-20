@@ -857,6 +857,8 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     _ = try await adapter.submit(fixture.request(descriptor, prompt: "exec:git reset --hard", session: session, permissions: .profile(developer, root: fixture.project.path))).value()
     try await waitFor { await events.interactions().count == 1 }
     let askInteraction = try #require(await events.interactions().first)
+    #expect(askInteraction.command == "git reset --hard")
+    #expect(askInteraction.workingDirectory == fixture.project.path)
     #expect(await events.capabilities().contains { $0.decision == .asked && $0.reason == "askList" })
     _ = try await adapter.answer(askInteraction.id, session: session, context: descriptor.context, response: .deny).value()
     try await waitFor { await events.completions().count == 7 }

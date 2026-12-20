@@ -1,3 +1,4 @@
+import AgentContract
 import AppKit
 import ContextCore
 import SwiftUI
@@ -12,6 +13,24 @@ private struct ProposalWarningLayoutProbe: Layout {
         let readable = subviews[0].sizeThatFits(ProposedViewSize(width: 600, height: nil))
         #expect(readable.height > 0)
         #expect(readable.height < 200)
+        return readable
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
+    }
+}
+
+/// Probes `ActionView` with both zero-width minimum proposals that `NavigationSplitView` issues.
+private struct ActionCardLayoutProbe: Layout {
+    let label: String
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let zero = subviews[0].sizeThatFits(.zero)
+        #expect(zero.height < 260, "\(label): zero proposal height \(zero.height) must stay bounded")
+        let narrowUnbounded = subviews[0].sizeThatFits(ProposedViewSize(width: 0, height: nil))
+        #expect(narrowUnbounded.height < 460, "\(label): zero-width height \(narrowUnbounded.height) must stay bounded")
+        let readable = subviews[0].sizeThatFits(ProposedViewSize(width: 600, height: nil))
+        #expect(readable.height > 0 && readable.height < 520, "\(label): readable height \(readable.height) out of range")
         return readable
     }
 
@@ -39,6 +58,52 @@ struct SettingsProposalLayoutTests {
                 #expect(host.fittingSize.height > 0)
             }
         }
+    }
+
+    @Test func actionViewBoundsHeightUnderSplitViewMinimumSizeProbes() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("action-layout-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")),
+                              capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
+                              summaryResources: nil, summaryHome: root,
+                              jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
+        let project = Project(path: root.path)
+        let session = AgentSessionReference(connection: AgentIntegrationFactory.antigravityProfile.connection, nativeID: "layout-session")
+        let chat = Chat(session: session, projectID: project.id, title: "Layout", model: "")
+        model.state.projects = [project]
+        model.state.chats = [chat]
+        model.state.chats[0].roleID = AgentRoleID.developer
+
+        let longCommand = "python3 scripts/verify-project.py wait --title \"Wave 0A-2: Fix perf probe sandbox cache paths and post-cleanup DeskModel init\" && "
+            + "python3 scripts/verify-project.py publish 37c775f1d7444507a294965233ddd6ac --message \"Wave 0A-2: Fix perf probe sandbox cache paths and post-cleanup DeskModel init\" "
+            + "--expected-remote-base 4acdcd4651000117a92e7409c16516aec4547151 && git fetch origin && git reset --hard origin/main && git rev-parse --short HEAD && git status --short"
+        let longText = String(repeating: "A very long action description with path /Users/example/project/file.swift. ", count: 12)
+        let field = AgentInteraction.Field(id: "q1", text: longText, options: [
+            .init(label: "Option one", description: longText)
+        ], secret: false, required: true)
+        let cases: [(String, AgentInteraction)] = [
+            ("approval", AgentInteraction(id: UUID(), session: session, turn: "t1", kind: .approval(canAllow: true),
+                                          reason: longCommand, details: longCommand, command: longCommand, workingDirectory: root.path)),
+            ("form", AgentInteraction(id: UUID(), session: session, turn: "t1", kind: .form(message: longText, fields: [field]),
+                                      reason: nil, details: longText)),
+            ("link", AgentInteraction(id: UUID(), session: session, turn: "t1", kind: .link(message: longText, url: URL(string: "https://example.com")!),
+                                      reason: nil, details: longText)),
+            ("unsupported", AgentInteraction(id: UUID(), session: session, turn: "t1", kind: .unsupported(message: longText),
+                                             reason: nil, details: longText)),
+            ("questions", AgentInteraction(id: UUID(), session: session, turn: "t1", kind: .questions([field]),
+                                           reason: nil, details: longText))
+        ]
+        for (label, interaction) in cases {
+            let action = PendingAction(interaction: interaction, threadID: chat.id)
+            let host = NSHostingView(rootView: ActionCardLayoutProbe(label: label) {
+                ActionView(action: action, model: model)
+            })
+            host.frame = NSRect(x: 0, y: 0, width: 600, height: 600)
+            host.layoutSubtreeIfNeeded()
+            #expect(host.fittingSize.height > 0)
+        }
+        await model.shutdown()
     }
 }
 

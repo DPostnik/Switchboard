@@ -23,21 +23,38 @@ extension DeskModel {
         return AgentCommandPolicy(profile).assessInvocation(command: command, support: support)
     }
 
-    func permissionExplanation(for action: PendingAction) -> String? {
+    func permissionExplanation(for action: PendingAction, language: AppLanguage = L10n.language) -> String? {
+        if let command = action.interaction.command,
+           let chat = state.chats.first(where: { $0.id == action.threadID }),
+           let project = state.projects.first(where: { $0.id == chat.projectID }) {
+            let role = chat.resolvedRole(in: project, catalog: roleCatalog)
+            let profile = role.profile(for: project, addOns: chat.resolvedAddOns(in: project), sharedRoots: sharedRoots)
+            if let pattern = AgentCommandPolicy.askListMatch(command: command, profile: profile, cwd: action.interaction.workingDirectory) {
+                let roleTitle = role.title(language: language)
+                return L10n.text(
+                    "Команда содержит «\(pattern)» из списка подтверждений роли «\(roleTitle)». Полная команда — в «Деталях запроса».",
+                    "This command includes “\(pattern)” from the “\(roleTitle)” role's approval list. See Request details for the full command.",
+                    language: language
+                )
+            }
+        }
         if let assessment = commandAssessment(for: action), !assessment.ruleIDs.isEmpty {
             switch assessment.decision {
             case .unsupportedGrant:
                 return L10n.text("Запуск содержит команду из разрешений проекта, но этот провайдер не поддерживает такие разрешения для отдельного чата. Требуется подтверждение провайдера.",
-                                 "This invocation contains a command from the project's grants, but this provider cannot apply those grants to an individual chat. Provider approval is required.")
+                                 "This invocation contains a command from the project's grants, but this provider cannot apply those grants to an individual chat. Provider approval is required.",
+                                 language: language)
             case .providerApprovalRequired, .granted:
                 return L10n.text("Запуск содержит команду из разрешений проекта. Провайдер запросил отдельное подтверждение выполнения.",
-                                 "This invocation contains a command from the project's grants. The provider requested separate execution approval.")
+                                 "This invocation contains a command from the project's grants. The provider requested separate execution approval.",
+                                 language: language)
             case .notGranted: break
             }
         }
         if action.interaction.origin == .tool {
             return L10n.text("Запрос получен от инструмента. Подключение инструмента не заменяет подтверждение конкретной операции.",
-                             "This request came from a tool. Connecting a tool does not replace approval for a specific operation.")
+                             "This request came from a tool. Connecting a tool does not replace approval for a specific operation.",
+                             language: language)
         }
         return nil
     }

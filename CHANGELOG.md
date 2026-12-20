@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Prevent long approval cards (`ActionView`) and branch-switch errors (`BranchChangeBanner`) from inflating `NavigationSplitView` and hiding the sidebar/composer/transcript scroll, and show the matched role `askList` pattern (for example `git reset --hard`) directly on approval cards across Claude, Codex, and Antigravity.
+
 - Hardened and optimized `CapabilityLedger` (Wave 1D-2): explicitly set `PRAGMA synchronous=FULL` (fixing macOS SQLite's `NORMAL` WAL default per Decision #2) and `PRAGMA temp_store=MEMORY`, wrapped `sweep()` deletes in a single `BEGIN IMMEDIATE` transaction, added partial index `decisions_presented` for `interruptions(days:)`, and cached the `DateFormatter` in `CapabilityLedger.day(_:)`.
 
 - Optimized `GitCheckpoints` and `GitWorktrees` (Wave 1C-3): consolidated `GitCheckpoints.changes` into a single `git diff-tree -r -z -M --no-commit-id --raw --numstat` subprocess, cached `git rev-parse --git-path index` per `(repoRoot, .git lstat stamp)` with invalidation on worktree change or error, scoped `GitCheckpoints.editedSince` to literal pathspecs on a read-only private index (`read-tree` + `diff` + `ls-files --others`), and enabled bounded parallel checkout (`-c checkout.workers=min(cores, 6)`) on macOS in `GitWorktrees.create` when `checkout.workers` is not configured (validated -27.6% in Wave 0A-2, with clean fallback on config error or timeout).

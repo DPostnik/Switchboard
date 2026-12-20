@@ -189,8 +189,11 @@ struct BranchChangeBanner: View {
                     .accessibilityLabel(L10n.text("Скрыть уведомление о ветке", "Dismiss the branch notice"))
             }
             if let failure, failure.key == key {
+                // Accepts the proposed height: fixedSize(vertical: true) inside ChatView's VStack
+                // wraps at NavigationSplitView's zero-width probe and inflates the window.
                 Text(failure.text).font(.ui(.caption)).foregroundStyle(DeskPalette.problemInk)
-                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(4)
+                    .textSelection(.enabled)
             }
         }
         .font(.ui(.callout))

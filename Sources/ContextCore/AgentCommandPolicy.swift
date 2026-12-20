@@ -606,13 +606,29 @@ public struct AgentCommandPolicy: Sendable {
         if !effective.network, let hit = networkCommands.first(where: { pattern in heads.contains { ($0.resolved + " ").hasPrefix(pattern) } }) {
             return .network(hit.trimmingCharacters(in: .whitespaces))
         }
+        if askListPattern(in: heads, effective: effective, cwd: cwd) != nil {
+            return .ask
+        }
+        return .allow
+    }
+
+    /// Returns the role `ask`-list pattern matched by `command` (e.g. `git reset --hard`), or nil when no ask-list
+    /// rule matches (including safe `rm` inside writable project, extra, or temporary roots).
+    public static func askListMatch(command: String, profile: AgentPermissionProfile, cwd: String?) -> String? {
+        let effective = profile.effective
+        let heads = inspectedHeads(stripDescriptorCopies(command) + " ")
+        return askListPattern(in: heads, effective: effective, cwd: cwd)
+    }
+
+    private static func askListPattern(in heads: [(written: String, resolved: String)],
+                                       effective: AgentPermissionProfile, cwd: String?) -> String? {
         let writableRoots = effective.extraRoots.filter(\.writable).map(\.path)
         for head in heads {
             guard let pattern = effective.commandInspection.ask.first(where: { (head.resolved + " ").hasPrefix($0) }) else { continue }
             if pattern.hasPrefix("rm "), head.written.hasPrefix("rm "), let cwd, safeRemoval(head.written, cwd: cwd, writableRoots: writableRoots) { continue }
-            return .ask
+            return pattern.trimmingCharacters(in: .whitespaces)
         }
-        return .allow
+        return nil
     }
 
     /// `rm` targets that are plain paths inside the project, a writable extra root or a temporary folder.

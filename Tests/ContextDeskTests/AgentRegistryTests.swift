@@ -390,6 +390,11 @@ private final class Flag: @unchecked Sendable { var value = false }
     #expect(model.permissionExplanation(for: matching) != nil)
     #expect(model.commandAssessment(for: commandAction(cwd: root.path, command: "/bin/zsh -lc 'zsh scripts/test.sh'"))?.decision == .unsupportedGrant)
     #expect(model.commandAssessment(for: commandAction(cwd: "/another-project")) == nil)
+    let chainedReset = commandAction(cwd: root.path, command: "zsh scripts/test.sh && git fetch origin && git reset --hard origin/main")
+    let ruAsk = try #require(model.permissionExplanation(for: chainedReset, language: .russian))
+    let enAsk = try #require(model.permissionExplanation(for: chainedReset, language: .english))
+    #expect(ruAsk.contains("git reset --hard") && ruAsk.contains("Разработчик"))
+    #expect(enAsk.contains("git reset --hard") && enAsk.contains("Developer"))
     #expect(model.pending.count == 1)
     await model.shutdown()
 }

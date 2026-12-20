@@ -281,6 +281,13 @@ private func projectPolicy() -> AgentCommandPolicy {
     var noSandboxDev = developer; noSandboxDev.commandSandbox = nil
     #expect(AgentCommandPolicy.decideBash(command: "echo ok", profile: noSandboxDev, cwd: cwd, mode: .noBoundary, headless: false) == .ask(reason: "noSandbox"))
     #expect(AgentCommandPolicy.decideBash(command: "echo ok", profile: noSandboxDev, cwd: cwd, mode: .noBoundary, headless: true) == .deny(reason: "unattended"))
+
+    // askListMatch identifies the exact ask-list pattern in chained commands and skips safe project-local removals.
+    #expect(AgentCommandPolicy.askListMatch(command: "python3 scripts/verify-project.py publish abc && git fetch origin && git reset --hard origin/main", profile: developer, cwd: cwd) == "git reset --hard")
+    #expect(AgentCommandPolicy.askListMatch(command: "git clean -fd", profile: developer, cwd: cwd) == "git clean")
+    #expect(AgentCommandPolicy.askListMatch(command: "rm -rf /outside", profile: developer, cwd: cwd) == "rm -rf")
+    #expect(AgentCommandPolicy.askListMatch(command: "rm -rf build-tmp", profile: developer, cwd: cwd) == nil)
+    #expect(AgentCommandPolicy.askListMatch(command: "python3 scripts/verify-project.py publish abc", profile: developer, cwd: cwd) == nil)
 }
 
 @Test func claudeBoundaryTokenSeamControlsOAuthFallbackThreshold() throws {
