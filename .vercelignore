@@ -1,0 +1,17 @@
+# Only the static web client in Web/ is deployed to Vercel.
+# Exclude everything else at the repository root (including .build/, build/,
+# Swift sources, docs/, and local artifacts) so Vercel CLI never scans or
+# uploads them.
+/*
+!Web
+!Web/**
+Web/node_modules
+Web/node_modules/**
+Web/dist
+Web/dist/**
+Web/.env
+Web/.env.*
+!Web/.env.example
+Web/*.tsbuildinfo
+Web/.vercel
+Web/.vercel/**

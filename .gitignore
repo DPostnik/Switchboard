@@ -19,3 +19,4 @@ plugins/*/data/
 
 # Xcode per-user state.
 **/xcuserdata/
+.vercel

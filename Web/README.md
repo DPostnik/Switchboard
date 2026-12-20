@@ -33,7 +33,10 @@ Both are baked into the static build, so they must be set in the Vercel project 
 ## Deploy (Vercel)
 
 - Vercel project `switchboard-web` (team "daniil's projects"), connected to `DPostnik/Switchboard`; every push to
-  `main` deploys. Project root directory: `Web` (framework preset Vite, build `npm run build`, output `dist`).
+  `main` deploys automatically. Project root directory: `Web` (framework preset Vite, build `npm run build`, output `dist`).
+- Manual CLI deploys are normally unnecessary. If you do run `npx vercel deploy` locally, run it from the repository root
+  with `-p switchboard-web` (never from `Web/`, because Vercel's Root Directory is already `Web`). The root `.vercelignore`
+  allowlists only `Web/` so local `.build/` and `build/` artifacts are never scanned or uploaded.
 - `vercel.json` rewrites every path to `index.html` (single-page app) and adds basic security headers.
 - Domain: `switchboard.daniilpostnik.com` (DNS on Vercel).
 - Password sign-in needs no redirect URLs in Supabase Auth.
