@@ -33,7 +33,7 @@ The build stages the complete bundle before replacing the previous workspace app
 
 ## First agent session
 
-1. Install [Codex CLI](https://learn.chatgpt.com/docs/codex/cli), or use a supported official ChatGPT/Codex desktop installation. Verify its reported version. The locally tested binary reports `codex-cli 0.158.0-alpha.2.1`; archive summaries explicitly require that version.
+1. Install [Codex CLI](https://learn.chatgpt.com/docs/codex/cli), or use a supported official ChatGPT/Codex desktop installation. Verify its reported version. The locally tested binary reports `codex-cli 0.160.0`; archive summaries explicitly require a verified version.
 2. Start Switchboard. The initial interface may be Russian. Use the settings gear → **Язык / Language** → **English**, then Cmd+Q and reopen.
 3. Choose **Open Project…** (Cmd+O) and select the copied [code exercise](examples.md). Keep **Ask for approval** and **No plugin** for the first run.
 4. Choose **Sign in** and complete ChatGPT authentication. Switchboard uses its own Codex home; signing into another Codex client does not transfer credentials here.

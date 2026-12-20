@@ -59,7 +59,7 @@ To **use agents**, install the [official Codex CLI](https://learn.chatgpt.com/do
 
 For **Claude Code**, install the [official Claude Code CLI](https://code.claude.com/docs). In Settings, **Sign in** opens the official `claude auth login --claudeai` in Terminal with the app's own profile; then choose **Check sign-in**. A Claude subscription is required. Your existing `~/.claude` login, settings and history are not used or copied.
 
-Verified engine versions: Codex `0.158.0-alpha.2.1`, `0.159.0`, `0.159.2` and `0.160.0`; Claude Code `2.1.322`; Antigravity `1.5.26`. All protocols are evolving; a newer CLI is not automatically a verified replacement, and Codex archive summaries refuse unverified versions. [Build guide and troubleshooting](guides/building.md) · [Permissions model](PERMISSIONS.md).
+Verified engine versions: Codex `0.160.0`; Claude Code `2.1.322`; Antigravity `1.5.26`. All protocols are evolving; a newer CLI is not automatically a verified replacement, and Codex archive summaries refuse unverified versions. [Build guide and troubleshooting](guides/building.md) · [Permissions model](PERMISSIONS.md).
 
 ## Optional integrations and boundaries
 

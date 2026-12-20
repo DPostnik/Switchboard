@@ -91,7 +91,7 @@ private func history(_ text: String = "Prepare a weekly report") -> JSONValue {
     #expect(try await AppStore(file: file).loadArchiveSummaries().isEmpty)
 }
 
-private func fixture(_ root: URL, mode: String = "success", version: String = "0.159.0") throws -> URL {
+private func fixture(_ root: URL, mode: String = "success", version: String = "0.160.0") throws -> URL {
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     try JSONEncoder().encode(history()).write(to: root.appendingPathComponent("source.json"))
     try Data(mode.utf8).write(to: root.appendingPathComponent("mode"))
@@ -153,7 +153,7 @@ private func fixture(_ root: URL, mode: String = "success", version: String = "0
     return executable
 }
 
-@Test(arguments: ["success", "route", "tools", "disconnect", "approval"], ["0.158.0-alpha.2.1", "0.159.0"])
+@Test(arguments: ["success", "route", "tools", "disconnect", "approval"], ["0.160.0"])
 func summaryRunnerRoutesAndFailsClosed(mode: String, version: String) async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
@@ -543,8 +543,7 @@ func chatTitleRunnerPreservesRouteAndIsolation(mode: String) async throws {
         Issue.record("Unverified summary engine accepted")
     } catch let failure as SummaryRunFailure {
         #expect(!failure.uncertain)
-        #expect(failure.message.contains("0.158.0-alpha.2.1"))
-        #expect(failure.message.contains("0.159.0"))
+        #expect(failure.message.contains("0.160.0"))
     }
     let calls = try String(contentsOf: root.appendingPathComponent("calls.jsonl"), encoding: .utf8)
     #expect(!calls.contains("thread/start"))

@@ -17,7 +17,7 @@ import TestSupport
     for line in sys.stdin:
         m=json.loads(line)
         if 'id' not in m: continue
-        method=m['method']; result={'userAgent':'codex/0.158.0-alpha.2.1 fixture'}
+        method=m['method']; result={'userAgent':'codex/0.160.0 fixture'}
         if method=='thread/start': result={'thread':{'id':'quota-session'}}
         if method=='thread/resume': result={'thread':{'id':'quota-session'}}
         if method=='turn/start':

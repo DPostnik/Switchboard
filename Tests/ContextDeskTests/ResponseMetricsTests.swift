@@ -129,7 +129,7 @@ import ContextTranscript
     for line in sys.stdin:
         message = json.loads(line)
         if 'id' not in message: continue
-        result = {'userAgent': 'codex/0.158.0-alpha.2.1 fixture', 'thread': {'id': 'thread', 'turns': [{'id': 'turn', 'status': 'completed',
+        result = {'userAgent': 'codex/0.160.0 fixture', 'thread': {'id': 'thread', 'turns': [{'id': 'turn', 'status': 'completed',
             'startedAt': 100, 'completedAt': 168, 'durationMs': 67500,
             'items': [{'id': 'comment', 'type': 'agentMessage', 'text': 'Checking'},
                       {'id': 'answer', 'type': 'agentMessage', 'text': 'Done', 'phase': 'final_answer'}]}]}}

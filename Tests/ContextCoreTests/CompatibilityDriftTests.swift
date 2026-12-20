@@ -103,7 +103,7 @@ private func names(_ found: [(CompatibilityDrift.Category, String)]) -> [String]
     for line in sys.stdin:
         m = json.loads(line)
         if m.get("method") == "initialize":
-            print(json.dumps({"id": m["id"], "result": {"userAgent": "codex/0.158.0-alpha.2.1 fixture"}}), flush=True)
+            print(json.dumps({"id": m["id"], "result": {"userAgent": "codex/0.160.0 fixture"}}), flush=True)
         elif m.get("method") == "initialized":
             for _ in range(3): print(json.dumps({"method": "MARKER", "params": {"secret": "do not record"}}), flush=True)
     """#.replacingOccurrences(of: "MARKER", with: marker).utf8).write(to: executable)
@@ -125,7 +125,7 @@ private func names(_ found: [(CompatibilityDrift.Category, String)]) -> [String]
     await connection.stop()
     #expect(delivered == 3)
     let entry = try #require(CompatibilityDrift.shared.snapshot(agent: .codex).first { $0.key.name == marker })
-    #expect(entry.count == 3 && entry.key.category == .notification && entry.key.version == "0.158.0-alpha.2.1")
+    #expect(entry.count == 3 && entry.key.category == .notification && entry.key.version == "0.160.0")
 }
 
 @Test func claudeDriftNamesUnknownFramesSubtypesEventsAndMissingFields() {

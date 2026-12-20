@@ -21,7 +21,7 @@ private func fixture() throws -> (URL, URL) {
         m = json.loads(line)
         method = m.get("method")
         if method == "initialize":
-            emit({"id": m["id"], "result": {"userAgent": "codex/0.158.0-alpha.2.1 fixture"}})
+            emit({"id": m["id"], "result": {"userAgent": "codex/0.160.0 fixture"}})
         elif method == "test/history":
             payload = (json.dumps({"id": m["id"], "result": {"text": "x" * (8 * 1024 * 1024)}}) + "\n").encode()
             for offset in range(0, len(payload), 1024):

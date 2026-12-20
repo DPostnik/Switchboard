@@ -49,8 +49,8 @@ enum CodexProtocolSurface {
     // What the adapter actually uses. CompatibilitySnapshotTests checks it against Tests/Fixtures/compat/codex-<version>.json
     // (scripts/compat-snapshot.py) for every supported version that has a snapshot; keep both lists in step with the code.
 
-    /// Supported versions verified before snapshots existed; no binary is installed to generate them. New versions need one.
-    static let versionsWithoutSnapshot: Set<String> = ["0.158.0-alpha.2.1", "0.159.0", "0.159.2"]
+    /// Supported versions verified before snapshots existed. All currently supported versions have snapshots.
+    static let versionsWithoutSnapshot: Set<String> = []
     /// Client requests the adapter sends (`CodexClient`, `CodexConnection`, `ArchiveSummaryRunner`).
     static let requests: Set<String> = [
         "initialize", "account/read", "account/login/start", "account/logout", "model/list", "account/rateLimits/read",

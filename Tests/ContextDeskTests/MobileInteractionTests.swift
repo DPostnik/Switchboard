@@ -208,7 +208,7 @@ private func interaction(_ kind: AgentInteraction.Kind) -> AgentInteraction {
             record(m); continue
         if 'id' not in m: continue
         method = m['method']
-        result = {'userAgent': 'codex/0.158.0-alpha.2.1 fixture'}
+        result = {'userAgent': 'codex/0.160.0 fixture'}
         if method == 'test/refuseInterrupt': refusal.touch()
         if method == 'turn/interrupt' and refusal.exists():
             record(m)

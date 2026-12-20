@@ -153,7 +153,7 @@ private let codexLimitError = #"{"message":"You've hit your usage limit. Upgrade
         m = json.loads(line)
         if 'id' not in m: continue
         method = m['method']
-        result = {'userAgent': 'codex/0.158.0-alpha.2.1 fixture'}
+        result = {'userAgent': 'codex/0.160.0 fixture'}
         if method == 'turn/start':
             turns += 1
             result = {'turn': {'id': 'n' + str(turns)}}

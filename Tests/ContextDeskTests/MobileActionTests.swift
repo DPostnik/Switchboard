@@ -44,7 +44,7 @@ import TestSupport
         if 'method' not in request or 'id' not in request: continue
         method = request['method']
         result = {}
-        if method == 'initialize': result = {'userAgent':'codex/0.158.0-alpha.2.1 fixture'}
+        if method == 'initialize': result = {'userAgent':'codex/0.160.0 fixture'}
         if method == 'thread/start': result = {'thread':{'id':'created-native'}}
         if method == 'turn/start': result = {'turn':{'id':'remote-turn'}}
         if method == 'test/emit': print(json.dumps(request['params']), flush=True)
@@ -310,7 +310,7 @@ import TestSupport
         with calls.open('a') as log:
             log.write(json.dumps({'method': method, 'pid': os.getpid(), 'threadId': tid}) + '\n')
         if method == 'initialize':
-            result = {'userAgent': 'codex/0.158.0-alpha.2.1 fixture'}
+            result = {'userAgent': 'codex/0.160.0 fixture'}
         elif method == 'thread/start':
             result = {'thread': {'id': 'fresh-thread'}}
         elif method == 'thread/resume':

@@ -1,7 +1,10 @@
 #!/bin/zsh
 # Install Switchboard's verified native CLI independently of ChatGPT desktop updates.
 set -euo pipefail
-version=0.160.0
+repo_root="${0:A:h:h}"
+default_version="$(sed -n 's/.*static let currentVersion = "\([^"]*\)".*/\1/p' "$repo_root/Sources/CodexAdapter/CodexProtocolCompatibility.swift")"
+version="${1:-$default_version}"
+[[ -n "$version" ]]
 case "$(uname -m)" in
   arm64) arch=arm64; triple=aarch64-apple-darwin ;;
   x86_64) arch=x64; triple=x86_64-apple-darwin ;;

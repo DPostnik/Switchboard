@@ -5,20 +5,20 @@ import Foundation
 import Testing
 
 @Test func codexVersionGateUsesOnlyTheEngineProductToken() {
-    for agent in ["context_desk/0.160.0 (Mac OS; arm64)", "context_desk/0.159.2 (Mac OS; arm64)", "context_desk/0.159.0 (Mac OS; arm64)", "codex/0.158.0-alpha.2.1 fixture"] {
+    for agent in ["context_desk/0.160.0 (Mac OS; arm64)"] {
         #expect(CodexProtocolCompatibility.verdict(userAgent: agent) == .verified)
         #expect(CodexProtocolCompatibility.engine(userAgent: agent)?.verified == true)
     }
     // Same major.minor as a verified build: accepted as unverified (user decision 2026-11-02).
-    for (agent, nearest) in [("codex/0.160.1 fixture", "0.160.0"), ("codex/0.160.0-dev fixture", "0.160.0"), ("codex/0.159.1 fixture", "0.159.2"),
-                             ("codex/0.159.0-dev fixture", "0.159.2"), ("codex/0.158.3 fixture", "0.158.0-alpha.2.1")] {
+    for (agent, nearest) in [("codex/0.160.1 fixture", "0.160.0"), ("codex/0.160.0-dev fixture", "0.160.0")] {
         #expect(CodexProtocolCompatibility.verdict(userAgent: agent) == .sameMinor(nearest: nearest))
         let engine = CodexProtocolCompatibility.engine(userAgent: agent)
         #expect(engine?.verified == false && engine?.nearestVerified == nearest)
         #expect(CodexProtocolCompatibility.accepts(userAgent: agent))
     }
-    for agent in ["", "0.160.0", "/0.160.0", "codex/0.161.0 fixture", "codex/1.160.0 fixture", "codex/0.157.9 fixture", "codex/0.160 fixture",
-                  "codex/0.160.00 fixture", "codex/0.160.0- fixture", "codex/999.0 client/0.159.0 fixture"] {
+    for agent in ["", "0.160.0", "/0.160.0", "codex/0.161.0 fixture", "codex/1.160.0 fixture", "codex/0.159.2 fixture",
+                  "codex/0.159.0 fixture", "codex/0.158.0-alpha.2.1 fixture", "codex/0.157.9 fixture", "codex/0.160 fixture",
+                  "codex/0.160.00 fixture", "codex/0.160.0- fixture", "codex/999.0 client/0.160.0 fixture"] {
         #expect(!CodexProtocolCompatibility.accepts(userAgent: agent))
         #expect(CodexProtocolCompatibility.engine(userAgent: agent) == nil)
     }

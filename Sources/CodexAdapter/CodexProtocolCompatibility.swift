@@ -7,7 +7,7 @@ import AgentContract
 /// diagnostics; any other version is rejected before anything is dispatched.
 enum CodexProtocolCompatibility {
     static let currentVersion = "0.160.0"
-    static let supportedVersions = ["0.158.0-alpha.2.1", "0.159.0", "0.159.2", currentVersion]
+    static let supportedVersions = [currentVersion]
 
     /// The engine version from `initialize`'s `userAgent`: the first product token's version.
     static func version(userAgent: String) -> String? {

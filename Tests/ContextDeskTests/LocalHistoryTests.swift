@@ -99,7 +99,7 @@ import ContextCore
         method=m['method']; p=m.get('params',{}); result={}
         if method=='test/calls': result=calls
         else: calls.append(method)
-        if method=='initialize': result={'userAgent':'codex/0.158.0-alpha.2.1 fixture'}
+        if method=='initialize': result={'userAgent':'codex/0.160.0 fixture'}
         if method=='thread/read': result={'thread':{'id':p['threadId'],'turns':[{'id':'t','status':'completed','items':[{'id':'a','type':'agentMessage','text':'Saved by backfill'}]}]}}
         print(json.dumps({'id':m['id'],'result':result}),flush=True)
     """#.utf8).write(to: executable)
@@ -171,7 +171,7 @@ import ContextCore
         method=m['method']; p=m.get('params',{}); result={}
         if method=='test/calls': result=calls
         else: calls.append(method)
-        if method=='initialize': result={'userAgent':'codex/0.158.0-alpha.2.1 fixture'}
+        if method=='initialize': result={'userAgent':'codex/0.160.0 fixture'}
         if method=='thread/read': result={'thread':{'id':p['threadId'],'turns':[{'id':'t','status':'completed','items':[{'id':'a','type':'agentMessage','text':'Synced answer'}]}]}}
         print(json.dumps({'id':m['id'],'result':result}),flush=True)
     """#.utf8).write(to: executable)

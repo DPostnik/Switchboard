@@ -186,7 +186,7 @@ func schedulerRecoveryPreservesNextOccurrenceWithoutReplaying(activeStatus: JobR
         m=json.loads(line)
         if 'id' not in m: continue
         method=m['method']
-        result={'userAgent':'codex/0.158.0-alpha.2.1 fixture'}
+        result={'userAgent':'codex/0.160.0 fixture'}
         if method=='thread/start': result={'thread':{'id':'scheduled-thread'}}
         if method=='turn/start': result={'turn':{'id':'scheduled-turn'}}
         if method=='test/requests': result=recorded()
@@ -256,12 +256,12 @@ func schedulerRecoveryPreservesNextOccurrenceWithoutReplaying(activeStatus: JobR
     for line in sys.stdin:
         m=json.loads(line)
         if 'id' not in m: continue
-        method=m['method']; result={'userAgent':'codex/0.158.0-alpha.2.1 fixture'}
+        method=m['method']; result={'userAgent':'codex/0.160.0 fixture'}
         if method=='thread/start': result={'thread':{'id':'uncertain-thread-'+str(starts())}}
         if method=='turn/start':
             counter.write_text(str(starts() + 1))
             # A malformed acknowledgement leaves delivery unconfirmed.
-            result={'userAgent':'codex/0.158.0-alpha.2.1 fixture'}
+            result={'userAgent':'codex/0.160.0 fixture'}
         if method=='test/count': result={'starts':starts()}
         print(json.dumps({'id':m['id'],'result':result}),flush=True)
     """#.utf8).write(to: executable)

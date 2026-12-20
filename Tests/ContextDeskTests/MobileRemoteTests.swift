@@ -191,7 +191,7 @@ import ContextCore
     for line in sys.stdin:
         request = json.loads(line)
         if 'id' not in request: continue
-        result = {'userAgent':'codex/0.158.0-alpha.2.1 fixture'}
+        result = {'userAgent':'codex/0.160.0 fixture'}
         if request.get('method') == 'turn/start': result = {'turn': {'id':'remote-turn'}}
         print(json.dumps({'id':request['id'], 'result':result}), flush=True)
     """#.utf8).write(to: executable)

@@ -121,7 +121,7 @@ import ContextCore
     for line in sys.stdin:
         m = json.loads(line)
         if 'id' not in m: continue
-        result = {'userAgent': 'codex/0.158.0-alpha.2.1 fixture'}
+        result = {'userAgent': 'codex/0.160.0 fixture'}
         if m['method'] == 'turn/start':
             turns += 1
             result = {'turn': {'id': 'v' + str(turns)}}

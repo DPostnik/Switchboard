@@ -6,7 +6,7 @@ import ContextCore
 import AgentContract
 @testable import ContextDesk
 
-private func contractFixture(version: String = "0.159.0", disconnect: Bool = false, changeDuring: String = "") throws -> (URL, URL) {
+private func contractFixture(version: String = "0.160.0", disconnect: Bool = false, changeDuring: String = "") throws -> (URL, URL) {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     let executable = root.appendingPathComponent("engine.py")
@@ -41,7 +41,7 @@ private func contractFixture(version: String = "0.159.0", disconnect: Bool = fal
     return (root, executable)
 }
 
-@Test(arguments: ["999.0", "0.161.0", "1.159.0", "0.159.00", "999.0 metadata/0.159.0"])
+@Test(arguments: ["999.0", "0.161.0", "0.159.2", "0.158.0-alpha.2.1", "1.160.0", "0.160.00", "999.0 metadata/0.160.0"])
 func contractRuntimeRejectsUnverifiedVersionsBeforeSessionDispatch(version: String) async throws {
     let (root, executable) = try contractFixture(version: version)
     defer { try? FileManager.default.removeItem(at: root) }
@@ -55,7 +55,7 @@ func contractRuntimeRejectsUnverifiedVersionsBeforeSessionDispatch(version: Stri
 }
 
 /// Same major.minor as a verified build: connects, and the descriptor marks the engine unverified for the warning.
-@Test(arguments: ["0.159.1", "0.159.0-alpha.1", "0.160.9"])
+@Test(arguments: ["0.160.1", "0.160.0-alpha.1", "0.160.9"])
 func contractRuntimeConnectsSameBranchVersionsAsUnverified(version: String) async throws {
     let (root, executable) = try contractFixture(version: version)
     defer { try? FileManager.default.removeItem(at: root) }
@@ -67,12 +67,12 @@ func contractRuntimeConnectsSameBranchVersionsAsUnverified(version: String) asyn
     #expect(descriptor.engine?.verified == false)
     #expect(descriptor.engine?.nearestVerified != nil)
     await integration.disconnect()
-    let (verifiedRoot, verifiedExecutable) = try contractFixture(version: "0.159.0")
+    let (verifiedRoot, verifiedExecutable) = try contractFixture(version: "0.160.0")
     defer { try? FileManager.default.removeItem(at: verifiedRoot) }
     guard case .success(let verified) = await integration.connect(.init(executable: verifiedExecutable, home: verifiedRoot)) else {
         Issue.record("Verified version rejected"); return
     }
-    #expect(verified.engine == AgentEngineVersion(version: "0.159.0", verified: true))
+    #expect(verified.engine == AgentEngineVersion(version: "0.160.0", verified: true))
     await integration.disconnect()
 }
 
@@ -202,7 +202,7 @@ func obsoleteMetadataIsTypedRejection(method: String) async throws {
     await adapter.disconnect()
 }
 
-@Test(arguments: ["0.158.0-alpha.2.1", "0.159.0"])
+@Test(arguments: ["0.160.0"])
 func contractRuntimeAcceptsVerifiedVersions(version: String) async throws {
     let (root, executable) = try contractFixture(version: version)
     defer { try? FileManager.default.removeItem(at: root) }

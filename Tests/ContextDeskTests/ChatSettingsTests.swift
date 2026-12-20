@@ -75,7 +75,7 @@ import ContextCore
     for line in sys.stdin:
         m=json.loads(line)
         if 'id' not in m: continue
-        method=m['method']; result={'userAgent':'codex/0.158.0-alpha.2.1 fixture'}
+        method=m['method']; result={'userAgent':'codex/0.160.0 fixture'}
         if method=='turn/start': result={'turn':{'id':'turn-'+m['params']['threadId']}}
         if method=='thread/start':
             sessions = (int(counter.read_text()) if counter.exists() else 0) + 1

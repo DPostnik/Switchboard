@@ -98,7 +98,7 @@ private actor ScriptedScheduledExecutor: AgentScheduledExecutor {
     for line in sys.stdin:
         m=json.loads(line)
         if 'id' not in m: continue
-        method=m['method']; result={'userAgent':'codex/0.158.0-alpha.2.1 fixture'}
+        method=m['method']; result={'userAgent':'codex/0.160.0 fixture'}
         if method=='account/read': result={'account':{'type':'chatgpt','email':'executor@example.com','planType':'plus'}}
         if method=='account/rateLimits/read': result={'rateLimits':{'limitId':'codex','primary':{'usedPercent':0}}}
         if method=='thread/start': result={'thread':{'id':'session-'+str(len(list(pathlib.Path('.').glob('sent-*'))))}}
