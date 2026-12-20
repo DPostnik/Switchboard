@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Completed Deep Cleanup Wave 7: restructured `PERMISSIONS.md` (1,362 -> 597 lines, archiving 2026-11–2026-12 rollout diaries to `guides/archive/permissions-history.md`, validating invariants 1–16 and all cross-referenced anchors/paths, and triaging open known gaps) alongside modular splits of `DeskModel`/`DeskView`/`JobsView`/`ChatDirectoryRuntime` and `BrowserRuntime` test reorganization.
+
 - Pruned obsolete Codex `0.158`/`0.159` compatibility branches (`CodexProtocolCompatibility`, `CodexProtocolSurface`, and `scripts/install-codex-cli.sh` reading `currentVersion` dynamically) and added a live no-inference Antigravity handshake compatibility check (`AntigravityCompatibilityTests`, `scripts/compat-check.py`) with a clean skip when the binary is absent in CI (Wave 6B/6C).
 
 - Made the unverified engine version warning (`AgentOperationFailure.versionMessage`) provider-agnostic in Russian and English, and consolidated shared MCP descriptor building (`SwitchboardMCPServers`), line buffering (`JSONLineBuffer`), generated-image scanning (`GeneratedImageScanner`), and history summary normalization (`AgentSummarySource.from(turns:)`) into `ContextCore` across Claude, Codex, and ACP adapters (Wave 6A).
