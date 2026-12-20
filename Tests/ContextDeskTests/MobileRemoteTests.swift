@@ -901,3 +901,463 @@ private actor CompactionStubAgent: AgentIntegration {
     #expect(await slashStub.submittedPrompts == ["/compact"])
     await model.shutdown()
 }
+
+private struct DeterministicPRNG {
+    private var state: UInt64
+    init(seed: UInt64) { self.state = seed }
+    mutating func next() -> UInt64 {
+        state = state &* 6364136223846793005 &+ 1442695040888963407
+        return state
+    }
+    mutating func nextInt(_ upperBound: Int) -> Int {
+        Int(next() % UInt64(upperBound))
+    }
+    mutating func nextBool() -> Bool { (next() & 1) == 1 }
+}
+
+@Test @MainActor func remoteSnapshotCacheMatchesUncachedAcrossRandomizedFieldMutations() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("remote-diff-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+
+    let model = DeskModel(store: AppStore(file: folder.appendingPathComponent("metadata.sqlite")),
+                          summaryResources: nil,
+                          jobStore: JobStore(file: folder.appendingPathComponent("jobs.json")))
+    let project = Project(path: folder.path)
+    let codexConn = AgentConnectionID.originalCodex
+    let now = Date(timeIntervalSince1970: 1_770_000_000)
+
+    var c1 = Chat(session: AgentSessionReference(connection: codexConn, nativeID: "n1"), projectID: project.id, title: "Alpha", model: "gpt-6.2-sol")
+    c1.updated = now
+    var c2 = Chat(session: AgentSessionReference(connection: codexConn, nativeID: "n2"), projectID: project.id, title: "Beta", model: "gpt-6.2-astra")
+    c2.updated = now.addingTimeInterval(-60)
+    var c3 = Chat(id: "c3-sched", projectID: project.id, title: "Gamma", model: "gpt-6.2-sol")
+    c3.updated = now.addingTimeInterval(-120)
+
+    model.state.projects = [project]
+    model.state.chats = [c1, c2, c3]
+    try await model.store.save(model.state)
+    model.chatID = c1.id
+    model.items = [
+        TranscriptItem(id: "u1", kind: "user", text: "Hello"),
+        TranscriptItem(id: "a1", kind: "assistant", text: "World"),
+    ]
+    try await model.store.saveTranscript(AgentTranscriptSnapshot(
+        conversation: ConversationID(c2.id),
+        source: c2.nativeSession!,
+        revision: "r0",
+        capturedAt: now,
+        completeness: .complete,
+        items: [
+            AgentTranscriptItem(id: "u2", kind: .user, text: "Stored question"),
+            AgentTranscriptItem(id: "a2", kind: .assistant, text: "Stored answer"),
+        ]
+    ))
+    model.agentStates[codexConn] = {
+        var state = model.agentState(codexConn)
+        state.connected = true
+        state.authenticated = true
+        state.models = [
+            AgentModelInfo(id: "gpt-6.2-sol", displayName: "GPT-6.2 Sol", isDefault: true, defaultEffort: "medium", efforts: ["low", "medium", "high"]),
+            AgentModelInfo(id: "gpt-6.2-astra", displayName: "GPT-6.2 Astra", isDefault: false, defaultEffort: "high", efforts: ["medium", "high"]),
+        ]
+        return state
+    }()
+
+    let projects: Set<String> = [project.id.uuidString]
+    let initialCached = await model.remoteSnapshot(projects: projects, useCache: true)
+    let initialUncached = await model.remoteSnapshot(projects: projects, useCache: false)
+    #expect(initialCached == initialUncached)
+    #expect(model.remoteChatCache.count == 3)
+
+    // Repeat without changes: every chat hits cache and matches uncached identically.
+    let repeatCached = await model.remoteSnapshot(projects: projects, useCache: true)
+    #expect(repeatCached == initialUncached)
+    #expect(repeatCached.chats.count == 3)
+
+    var rng = DeterministicPRNG(seed: 0x51A7_2026_002A)
+    for round in 0..<35 {
+        let chatIndex = rng.nextInt(model.state.chats.count)
+        let targetID = model.state.chats[chatIndex].id
+        switch round % 14 {
+        case 0:
+            model.state.chats[chatIndex].title = "Title-\(round)"
+            model.state.chats[chatIndex].updated = now.addingTimeInterval(Double(round * 5))
+        case 1:
+            model.state.chats[chatIndex].pinned = rng.nextBool()
+            model.state.chats[chatIndex].keepActive = rng.nextBool()
+            model.state.chats[chatIndex].sidebarOrder = rng.nextBool() ? round : nil
+        case 2:
+            model.state.chats[chatIndex].unreadCompletionID = rng.nextBool() ? "turn:\(targetID):t\(round)" : nil
+            model.state.chats[chatIndex].webSince = rng.nextBool() ? Date() : nil
+            model.state.chats[chatIndex].chatSearch = rng.nextBool() ? true : nil
+        case 3:
+            model.state.chats[chatIndex].model = rng.nextBool() ? "gpt-6.2-sol" : "gpt-6.2-astra"
+            model.state.chats[chatIndex].effort = rng.nextBool() ? "high" : nil
+            model.state.chats[chatIndex].roleID = rng.nextBool() ? AgentRoleID.fullOperator : nil
+            model.state.chats[chatIndex].roleAddOns = rng.nextBool() ? [RoleAddOn.mail.rawValue] : nil
+        case 4:
+            if targetID == model.chatID {
+                model.items.append(TranscriptItem(id: "m-\(round)", kind: round.isMultiple(of: 2) ? "user" : "assistant",
+                                                  text: String(repeating: "Word \(round). ", count: 10)))
+            } else {
+                let source = model.state.chats[chatIndex].nativeSession ?? AgentSessionReference(connection: codexConn, nativeID: targetID)
+                try await model.store.saveTranscript(AgentTranscriptSnapshot(
+                    conversation: ConversationID(targetID),
+                    source: source,
+                    revision: "r-\(round)",
+                    capturedAt: now,
+                    completeness: .complete,
+                    items: [
+                        AgentTranscriptItem(id: "su-\(round)", kind: .user, text: "Prompt \(round)"),
+                        AgentTranscriptItem(id: "sa-\(round)", kind: .assistant, text: "Reply \(round)"),
+                    ]
+                ))
+            }
+        case 5:
+            var run = model.runs[targetID] ?? ChatRunState()
+            run.running = rng.nextBool()
+            run.turnID = run.running ? "turn-\(round)" : nil
+            run.sending = rng.nextBool()
+            run.queuePaused = rng.nextBool()
+            model.runs[targetID] = run
+            if let turnID = run.turnID {
+                model.turnStarts[targetID + ":" + turnID] = now.addingTimeInterval(Double(round))
+                model.activity.setStatus("Running step \(round)", for: targetID)
+                var progress = TurnProgressState(turnID: turnID, startedAt: now)
+                progress.activeToolTitle = "Tool \(round)"
+                model.activity.setTurnProgress(progress, for: targetID)
+            } else {
+                model.activity.setStatus(nil, for: targetID)
+                model.activity.setTurnProgress(nil, for: targetID)
+            }
+        case 6:
+            let session = model.state.chats[chatIndex].nativeSession ?? AgentSessionReference(connection: codexConn, nativeID: targetID)
+            if rng.nextBool() {
+                let approval = PendingAction(
+                    interaction: AgentInteraction(id: UUID(), session: session, turn: nil, kind: .approval(canAllow: true), reason: nil,
+                                                  details: "Allow command \(round)", canAllowTurn: true, canAllowChat: rng.nextBool()),
+                    threadID: targetID
+                )
+                model.pending = [approval]
+            } else {
+                let question = AgentInteraction.Field(id: "q1", text: "Choose?", options: [.init(label: "A")], secret: false, required: true)
+                model.pending = [PendingAction(
+                    interaction: AgentInteraction(id: UUID(), session: session, turn: nil, kind: .questions([question]), reason: nil, details: "Q"),
+                    threadID: targetID
+                )]
+            }
+        case 7:
+            model.state.queuedMessages = (0..<(1 + rng.nextInt(4))).map { i in
+                QueuedMessage(id: i == 0 ? DeskModel.phoneQueuePrefix + "cmd-\(round)" : "local-\(round)-\(i)",
+                              threadID: targetID, projectID: project.id, text: "Queued \(round)-\(i)",
+                              model: "gpt-6.2-sol", effort: "medium")
+            }
+        case 8:
+            let stage = CrossReviewStage(kind: .draft, status: .completed, startedAt: now, finishedAt: now.addingTimeInterval(10),
+                                         summary: "Summary \(round)", model: "gpt-6.2-sol", effort: "high")
+            let reviewRound = CrossReviewRound(number: 1, reviewerModel: "gpt-6.2-astra", reviewerEffort: "medium",
+                                               draft: stage, review: stage, feedback: stage)
+            model.state.chats[chatIndex].crossReview = CrossReviewState(
+                id: "cr-\(round)", task: "Task \(round)", totalRounds: 1, currentRound: 1, status: .completed,
+                authorModel: "gpt-6.2-sol", authorEffort: "high", defaultReviewerModel: "gpt-6.2-astra",
+                defaultReviewerEffort: "medium", startedAt: now, updatedAt: now.addingTimeInterval(Double(round)),
+                rounds: [reviewRound]
+            )
+        case 9:
+            var agentState = model.agentState(codexConn)
+            agentState.connected = rng.nextBool()
+            agentState.models = [
+                AgentModelInfo(id: "gpt-6.2-sol", displayName: "Sol v\(round)", isDefault: true, defaultEffort: "medium", efforts: ["medium", "high"]),
+                AgentModelInfo(id: "gpt-6.2-astra", displayName: "Astra v\(round)", isDefault: false, defaultEffort: "high", efforts: ["high"]),
+            ]
+            model.agentStates[codexConn] = agentState
+        case 10:
+            model.state.projects[0].chatRoleID = rng.nextBool() ? AgentRoleID.fullOperator : AgentRoleID.developer
+            model.state.projects[0].chatRoleAddOns = rng.nextBool() ? [RoleAddOn.mail.rawValue] : []
+        case 11:
+            model.state.chats[chatIndex].scheduledRecord = rng.nextBool() ? UUID() : nil
+        case 12:
+            model.pending = []
+            model.state.queuedMessages = []
+        default:
+            model.state.chats[chatIndex].archived = false
+        }
+
+        let cached = await model.remoteSnapshot(projects: projects, useCache: true)
+        let uncached = await model.remoteSnapshot(projects: projects, useCache: false)
+        #expect(cached == uncached, "Mismatch on mutation round \(round)")
+        #expect(cached.chats.count == model.state.chats.filter { !$0.isArchived }.count)
+    }
+}
+
+@Test @MainActor func remoteSnapshotGoldenWireFormatPreservesWebPWAContract() async throws {
+    let model = DeskModel()
+    let projectID = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!
+    var project = Project(path: "/tmp/golden-project")
+    project.id = projectID
+    project.name = "Golden Project"
+    let fixedDate = Date(timeIntervalSince1970: 1_770_000_000)
+
+    var chat = Chat(session: AgentSessionReference(connection: .originalCodex, nativeID: "native-golden"),
+                    projectID: projectID, title: "Golden Chat", model: "gpt-6.2-sol")
+    chat.id = "chat-golden-1"
+    chat.updated = fixedDate
+    chat.pinned = true
+    chat.keepActive = true
+    chat.sidebarOrder = 2
+    chat.unreadCompletionID = "turn:chat-golden-1:t1"
+    chat.webSince = Date()
+
+    model.state.projects = [project]
+    model.state.chats = [chat]
+    model.chatID = chat.id
+    let longText = "Intro paragraph.\n\n1. First item\n2. Second item\n\n" + String(repeating: "Sentence here. ", count: 200)
+    model.items = [
+        TranscriptItem(id: "m1", kind: "user", text: "Hello web"),
+        TranscriptItem(id: "m2", kind: "assistant", text: longText),
+    ]
+    var run = ChatRunState()
+    run.running = true
+    run.turnID = "t1"
+    model.runs[chat.id] = run
+    model.turnStarts[chat.id + ":t1"] = fixedDate
+    model.activity.setStatus("Running tests", for: chat.id)
+    var goldenState = model.agentState(.originalCodex)
+    goldenState.connected = true
+    goldenState.authenticated = true
+    goldenState.models = [AgentModelInfo(id: "gpt-6.2-sol", displayName: "GPT-6.2 Sol", isDefault: true, defaultEffort: "medium", efforts: ["medium", "high"])]
+    model.agentStates[.originalCodex] = goldenState
+
+    let snapshot = await model.remoteSnapshot(projects: [projectID.uuidString])
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    let encoded = try encoder.encode(snapshot)
+    let jsonObject = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+
+    // Verify top-level Web/PWA wire contract keys.
+    #expect(Set(jsonObject.keys).isSuperset(of: ["projects", "chats"]))
+    let jsonProjects = try #require(jsonObject["projects"] as? [[String: Any]])
+    #expect(jsonProjects.count == 1)
+    let jsonProject = jsonProjects[0]
+    #expect(jsonProject["id"] as? String == projectID.uuidString)
+    #expect(jsonProject["name"] as? String == "Golden Project")
+    #expect(jsonProject["canCreateChat"] as? Bool == true)
+    #expect(jsonProject["models"] != nil)
+    #expect(jsonProject["newChatModels"] != nil)
+    #expect(jsonProject["settings"] != nil)
+
+    let jsonChats = try #require(jsonObject["chats"] as? [[String: Any]])
+    #expect(jsonChats.count == 1)
+    let jsonChat = jsonChats[0]
+    #expect(jsonChat["id"] as? String == "chat-golden-1")
+    #expect(jsonChat["project"] as? String == projectID.uuidString)
+    #expect(jsonChat["title"] as? String == "Golden Chat")
+    #expect(jsonChat["running"] as? Bool == true)
+    #expect(jsonChat["turn"] as? String == "t1")
+    #expect(jsonChat["activity"] as? String == "Running tests")
+    #expect(jsonChat["runningSince"] as? String != nil)
+    #expect(jsonChat["pinned"] as? Bool == true)
+    #expect(jsonChat["keepActive"] as? Bool == true)
+    #expect(jsonChat["sidebarOrder"] as? Int == 2)
+    #expect(jsonChat["unread"] as? Bool == true)
+    #expect(jsonChat["unreadCompletionID"] as? String == "turn:chat-golden-1:t1")
+    #expect(jsonChat["web"] as? Bool == true)
+    #expect(jsonChat["agent"] as? String == "codex")
+    #expect(jsonChat["canQueue"] as? Bool == true)
+    #expect(jsonChat["canInterrupt"] as? Bool == true)
+    #expect(jsonChat["supportsPhotos"] as? Bool == true)
+    #expect(jsonChat["settings"] != nil)
+
+    let jsonMessages = try #require(jsonChat["messages"] as? [[String: Any]])
+    #expect(jsonMessages.count == 2)
+    #expect(jsonMessages[0]["id"] as? String == "m1")
+    #expect(jsonMessages[0]["role"] as? String == "user")
+    #expect(jsonMessages[0]["text"] as? String == "Hello web")
+    #expect(jsonMessages[1]["id"] as? String == "m2")
+    #expect(jsonMessages[1]["truncated"] as? Bool == true)
+    #expect((jsonMessages[1]["text"] as? String ?? "").count <= RemoteMessage.textLimit)
+
+    // Exact round-trip fidelity.
+    let decoded = try JSONDecoder().decode(RemoteSnapshot.self, from: encoded)
+    #expect(decoded == snapshot)
+
+    // Verify static regexes in RemoteMessage.clip preserve ordered-list & sentence-boundary clipping.
+    let listDoc = String(repeating: "a", count: 900) + "\n12. Next item\n" + String(repeating: "b", count: 1500)
+    #expect(RemoteMessage.clip(listDoc, limit: 2000) == String(repeating: "a", count: 900))
+    let sentenceDoc = String(repeating: "word ", count: 220) + "Done! " + String(repeating: "tail ", count: 300)
+    #expect(RemoteMessage.clip(sentenceDoc, limit: 2000).hasSuffix("Done!"))
+}
+
+private final class BlockingPublishProtocol: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) static var blockedHost: String?
+    nonisolated(unsafe) static var onPatchStarted: (() -> Void)?
+    nonisolated(unsafe) static var releaseSemaphore: DispatchSemaphore?
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host == blockedHost
+    }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let url = request.url!
+        if url.path.contains("patch_remote_snapshot") {
+            Self.onPatchStarted?()
+            Self.releaseSemaphore?.wait()
+        }
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data("[]".utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+@Test @MainActor func mobileRemoteHostPublishGenerationRejectsStaleAckAndReconcilesOnReconnectAndNewDevice() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("remote-gen-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+
+    let model = DeskModel(store: AppStore(file: folder.appendingPathComponent("metadata.sqlite")), summaryResources: nil)
+    let project = Project(path: folder.path)
+    var chat = Chat(id: "c-web", projectID: project.id, title: "Web Chat", model: "m")
+    chat.updated = Date()
+    chat.webSince = chat.updated
+    model.state.projects = [project]
+    model.state.chats = [chat]
+    model.chatID = chat.id
+    model.items = [TranscriptItem(id: "m1", kind: "assistant", text: "Initial reply")]
+
+    let recorder = PushRecorder()
+    let hostName = UUID().uuidString.lowercased() + ".invalid"
+    let api = try pushAPI(recorder, host: hostName)
+    defer { PushURLProtocol.registry.set(hostName, nil) }
+
+    let deviceA = UUID().uuidString.lowercased()
+    let remoteHost = MobileRemoteHost(setupFile: folder.appendingPathComponent("setup.json"),
+                                      configFile: folder.appendingPathComponent("config.json"))
+    remoteHost.projects = [project.id.uuidString]
+    remoteHost.attachForTesting(model: model, api: api, device: deviceA, webReady: true)
+
+    // 1. First publish populates lastPublished and webPublishCache.
+    try await remoteHost.publishCurrentNow()
+    let firstGen = remoteHost.publishGeneration
+    #expect(firstGen >= 1)
+    #expect(remoteHost.lastPublishedSnapshot?.chats.map(\.id) == ["c-web"])
+    #expect(remoteHost.webPublishCacheCount == 1)
+    let countAfterFirst = recorder.lock.withLock { recorder.requests.count }
+    #expect(countAfterFirst >= 2)
+
+    // 2. Second publish with no changes hits cache and sends 0 network requests.
+    try await remoteHost.publishCurrentNow()
+    #expect(recorder.lock.withLock { recorder.requests.count } == countAfterFirst)
+
+    // 3. Reconnect (invalidatePublishState) bumps generation and forces full reconcile (previous == nil).
+    let genBeforeReconnect = remoteHost.publishGeneration
+    remoteHost.invalidatePublishState()
+    #expect(remoteHost.publishGeneration > genBeforeReconnect)
+    #expect(remoteHost.lastPublishedSnapshot == nil)
+    try await remoteHost.publishCurrentNow()
+    #expect(recorder.lock.withLock { recorder.requests.count } > countAfterFirst)
+    #expect(remoteHost.lastPublishedSnapshot?.chats.map(\.id) == ["c-web"])
+
+    // 4. Switching to a new device forces full reconcile.
+    let countBeforeNewDevice = recorder.lock.withLock { recorder.requests.count }
+    let deviceB = UUID().uuidString.lowercased()
+    remoteHost.attachForTesting(model: model, api: api, device: deviceB, webReady: true)
+    #expect(remoteHost.lastPublishedSnapshot == nil)
+    try await remoteHost.publishCurrentNow()
+    #expect(recorder.lock.withLock { recorder.requests.count } > countBeforeNewDevice)
+
+    // 5. Stale in-flight ACK cannot overwrite state after publishGeneration advances.
+    let blockHost = "blocking-" + UUID().uuidString.lowercased() + ".invalid"
+    let startedSem = DispatchSemaphore(value: 0)
+    let releaseSem = DispatchSemaphore(value: 0)
+    BlockingPublishProtocol.blockedHost = blockHost
+    BlockingPublishProtocol.onPatchStarted = { startedSem.signal() }
+    BlockingPublishProtocol.releaseSemaphore = releaseSem
+    defer {
+        BlockingPublishProtocol.blockedHost = nil
+        BlockingPublishProtocol.onPatchStarted = nil
+        BlockingPublishProtocol.releaseSemaphore = nil
+    }
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [BlockingPublishProtocol.self]
+    let sessionData = try JSONSerialization.data(withJSONObject: ["access_token": "a", "refresh_token": "r",
+        "expires_at": Date().timeIntervalSince1970 + 3600, "user": ["id": "11111111-1111-1111-1111-111111111111"]])
+    let blockingAPI = try RemoteAPI(url: "https://" + blockHost, key: "sb_publishable_fixture",
+                                    transport: URLSession(configuration: config),
+                                    storage: RemoteSessionStorage(read: { _ in sessionData }, write: { _, _ in }))
+    remoteHost.attachForTesting(model: model, api: blockingAPI, device: deviceB, webReady: false)
+    remoteHost.invalidatePublishState()
+
+    let inFlight = Task { @MainActor in
+        try await remoteHost.publishCurrentNow()
+    }
+    // Wait until patch_remote_snapshot is in-flight off-main, then invalidate (simulating reconnect).
+    await withCheckedContinuation { continuation in
+        DispatchQueue.global(qos: .userInitiated).async {
+            startedSem.wait()
+            continuation.resume()
+        }
+    }
+    remoteHost.invalidatePublishState()
+    let invalidatedGen = remoteHost.publishGeneration
+    releaseSem.signal()
+    try await inFlight.value
+    #expect(remoteHost.publishGeneration == invalidatedGen)
+    #expect(remoteHost.lastPublishedSnapshot == nil)
+}
+
+@Test @MainActor func mobileRemoteHostOffMainIOHasZeroMainThreadHits() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("remote-offmain-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+
+    let model = DeskModel(store: AppStore(file: folder.appendingPathComponent("metadata.sqlite")), summaryResources: nil)
+    let project = Project(path: folder.path)
+    var chat = Chat(id: "c-io", projectID: project.id, title: "IO Chat", model: "m")
+    chat.updated = Date()
+    chat.webSince = chat.updated
+    model.state.projects = [project]
+    model.state.chats = [chat]
+    model.chatID = chat.id
+    var ioItem = TranscriptItem(id: "m1", kind: "assistant", text: "Off-main test")
+    ioItem.turnID = "turn-io"
+    model.items = [ioItem]
+
+    let recorder = PushRecorder()
+    let hostName = UUID().uuidString.lowercased() + ".invalid"
+    let api = try pushAPI(recorder, host: hostName)
+    defer { PushURLProtocol.registry.set(hostName, nil) }
+
+    let remoteHost = MobileRemoteHost(setupFile: folder.appendingPathComponent("setup.json"),
+                                      configFile: folder.appendingPathComponent("config.json"))
+    remoteHost.projects = [project.id.uuidString]
+    remoteHost.attachmentsEnabled = true
+    remoteHost.attachForTesting(model: model, api: api, device: UUID().uuidString.lowercased(), webReady: true, attachmentsReady: true)
+
+    Perf.resetMainThreadIOCounts()
+    try await remoteHost.publishCurrentNow()
+    _ = await RemoteSlideArchive.shared.slides(scope: project.id.uuidString + "/" + chat.id, turn: "turn-io")
+    _ = await RemoteSlideArchive.shared.slides(scope: project.id.uuidString + "/" + chat.id, turn: "turn-io")
+
+    let counts = Perf.mainThreadIOSnapshot()
+    #expect(counts["MobileRemoteHost.publishWeb"] == nil)
+    #expect(counts["RemoteAttachmentInbox.statuses"] == nil)
+    #expect(counts["RemoteSlideArchive.slides"] == nil)
+}
+
+@Test @MainActor func mobileRemoteOffMainWorkersPassUnderAssertOffMain() async {
+    let projectID = UUID()
+    let chatID = "offmain-" + UUID().uuidString
+    let statuses = await RemoteAttachmentInbox.loadStatuses(project: projectID, root: "/tmp", chat: chatID)
+    #expect(statuses.isEmpty)
+    let slides = await RemoteSlideArchive.shared.slides(scope: projectID.uuidString + "/" + chatID, turn: "turn-1")
+    #expect(slides.isEmpty)
+    let prepared = await MobileRemoteHost.prepareWebMessages(
+        stored: [.init(id: "m1", role: "assistant", text: "Hello", turnID: "turn-1")],
+        live: [],
+        limit: 10,
+        previousSeqs: [:]
+    )
+    #expect(prepared.messages.count == 1)
+    #expect(prepared.turnByMessage["m1"] == "turn-1")
+}

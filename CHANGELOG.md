@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Optimized `MobileRemoteHost`, `DeskModel+RemoteSnapshot`, `RemoteAttachmentInbox`, and `RemoteSlideArchive` (Wave 2A): added `Equatable` `RemoteChatCacheKey` caching in `DeskModel.remoteSnapshot` (reusing unchanged `RemoteChat` entries without dropping chats), added monotonic `publishGeneration` guarding in `MobileRemoteHost` so stale network ACKs cannot overwrite newer state with full reconcile on reconnect or device change, added per-chat `publishWeb` caching and off-main serial `DispatchQueue`s for `publishWeb` preparation, `RemoteAttachmentInbox.statuses`, and cached `RemoteSlideArchive.slides`, promoted `RemoteMessage.clip` regexes to `static let`, and switched `MobileRemoteHost` chat/project lookups to `model.chat(_:)`/`model.project(_:)`.
+
 - Added context-budget and early-clarification guidance in `AgentAutonomy`, fixed remote Antigravity/session-model chats to honor `medium` and project default reasoning effort instead of raw ACP `high`, and added a one-click context compaction shortcut at >=65% usage (using Codex `thread/compact/start` RPC or `/compact` on Claude and Antigravity).
 
 - Optimized `BrowserRuntime` CDP session reuse and process checks (Wave 1D-4): reused persistent `self.cdp` connections in `Browser.page_session()` for verified `(port, target, pid, birth)` identities (performing full `page_targets()` re-verification on any error, reconnect, target switch, or listener PID/start-time change) and collapsed `ChromeHost.process_gone()` from two `ps` spawns (`stat` + `lstart`) into a single `ps -o stat=,lstart=` invocation.

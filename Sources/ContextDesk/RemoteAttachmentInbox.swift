@@ -113,6 +113,16 @@ enum RemoteAttachmentInbox {
         let repo = URL(fileURLWithPath: projectPath).resolvingSymlinksInPath().standardizedFileURL.path
         return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/state/psy-wiki/" + RemoteSlideArchive.key(repo).prefix(16))
     }
+    private static let statusQueue = DispatchQueue(label: "local.daniil.switchboard.remote-attachment-inbox", qos: .utility)
+
+    static func loadStatuses(project: UUID, root: String, chat: String) async -> [RemoteAudioJob] {
+        await withCheckedContinuation { continuation in
+            statusQueue.async {
+                continuation.resume(returning: statuses(project: project, root: root, chat: chat))
+            }
+        }
+    }
+
     static func statuses(project: UUID, root: String, chat: String) -> [RemoteAudioJob] {
         Perf.recordMainThreadIO("RemoteAttachmentInbox.statuses")
         let fm = FileManager.default

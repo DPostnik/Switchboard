@@ -60,7 +60,7 @@ import UniformTypeIdentifiers
         if chatID.hasPrefix("create:") {
             return Self.allowsNewChatVoice(chatID, enabledProjects: projects, publishedProjects: lastPublished?.projects ?? [])
         }
-        guard let chat = model?.state.chats.first(where: { $0.id == chatID }), !chat.isArchived,
+        guard let chat = model?.chat(chatID), !chat.isArchived,
               projects.contains(chat.projectID.uuidString),
               let published = lastPublished?.chats.first(where: { $0.id == chatID }), published.readOnly != true else { return false }
         return true
@@ -120,6 +120,38 @@ import UniformTypeIdentifiers
     private var modelChanges: AnyCancellable?
     private weak var model: DeskModel?
     private var lastPublished: RemoteSnapshot?
+    private var lastPublishedDevice: String?
+    /// Monotonic counter bumped on every publish start, reconnect, disable, or device change so stale network ACKs
+    /// cannot overwrite newer published state.
+    private(set) var publishGeneration: UInt64 = 0
+    private nonisolated static let webWorkQueue = DispatchQueue(label: "local.daniil.switchboard.mobile-remote-web", qos: .utility)
+    struct WebMessageInput: Equatable, Sendable {
+        var id: String
+        var role: String
+        var text: String
+        var turnID: String?
+    }
+    private struct WebMessageDigest: Equatable, Sendable {
+        var seq: Int
+        var hash: Int
+    }
+    private struct WebChatCacheKey: Equatable, Sendable {
+        var limit: Int
+        var projectID: UUID
+        var nativeSession: AgentSessionReference?
+        var attachmentsEnabled: Bool
+        var attachmentsReady: Bool
+        var webImagesReady: Bool
+        var previousSeqs: [String: Int]
+        var stored: [WebMessageInput]
+        var live: [WebMessageInput]
+        var slideRevision: UInt64
+    }
+    private struct WebChatCacheEntry: Sendable {
+        var key: WebChatCacheKey
+        var messages: [RemoteWebMessage]
+        var current: [String: WebMessageDigest]
+    }
     private var liveMessages: [String: [RemoteMessage]] = [:]
     /// Thread ID -> readable current tool call of its running turn.
     private var liveActivity: [String: String] = [:]
@@ -137,7 +169,9 @@ import UniformTypeIdentifiers
     /// Chat ID -> full text of messages streamed while the chat is not open on the desktop.
     private var webLive: [String: [(id: String, role: String, text: String)]] = [:]
     /// Chat ID -> what this subscription uploaded: message ID -> order number and content hash, and the last activity.
-    private var webPublished: [String: (messages: [String: (seq: Int, hash: Int)], active: Date)] = [:]
+    private var webPublished: [String: (messages: [String: WebMessageDigest], active: Date)] = [:]
+    /// Chat ID -> cached prepared `publishWeb` messages and hashes, invalidated on input or slide-archive changes.
+    private var webPublishCache: [String: WebChatCacheEntry] = [:]
     /// Web chats the cloud held when this subscription started; the ones no longer shown are removed once.
     private var webCloud: Set<String> = []
     /// Chats whose full text the cloud refused in this subscription. They keep their clipped snapshot text, and the
@@ -247,11 +281,13 @@ import UniformTypeIdentifiers
             active = true
             try FileManager.default.createDirectory(at: configFile.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(currentConfig()).write(to: configFile, options: .atomic)
-            api = client; self.model = model; enabled = true; lastPublished = nil
+            api = client; self.model = model; enabled = true
+            invalidatePublishState()
             let channel = RemoteRealtime(role: "mac", device: device, credentials: { try await client.realtimeCredentials() }) { [weak self] in
                 try await client.checkRealtimeSchema()
                 guard let self, self.enabled, !self.sleeping else { throw CancellationError() }
-                self.lastPublished = nil // A new subscription always reconciles current local state.
+                // A new subscription always reconciles current local state and uploads web chats in full again.
+                self.invalidatePublishState()
                 async let attachments = client.attachmentSchemaReady()
                 async let interactions = (try? await client.supportsInteractions()) ?? false
                 async let web = (try? await client.supportsWeb()) ?? false
@@ -260,8 +296,6 @@ import UniformTypeIdentifiers
                 self.interactionsReady = await interactions
                 self.webReady = await web
                 self.webImagesReady = await webImages
-                // A new subscription uploads web chats in full again and removes what the cloud should no longer hold.
-                self.webPublished = [:]; self.webRejected = []
                 self.webCloud = self.webReady ? Set(try await client.webChats(device: self.device)) : []
                 try await self.publishCurrent()
             }
@@ -306,7 +340,7 @@ import UniformTypeIdentifiers
         guard enabled, pushEnabled, let api else { return }
         push.valid = { [weak self] event in
             guard let self, let model, let id = event.chat,
-                  let chat = model.state.chats.first(where: { $0.id == id }) else { return false }
+                  let chat = model.chat(id) else { return false }
             return enabled && pushEnabled && !chat.isArchived && projects.contains(chat.projectID.uuidString)
         }
         push.badge = { [weak self] in
@@ -321,9 +355,9 @@ import UniformTypeIdentifiers
     }
     func postPush(thread: String, id: String, subject: PushSubject, text: String? = nil) {
         guard enabled, pushEnabled, let model,
-              let chat = model.state.chats.first(where: { $0.id == thread }), !chat.isArchived,
+              let chat = model.chat(thread), !chat.isArchived,
               projects.contains(chat.projectID.uuidString),
-              let project = model.state.projects.first(where: { $0.id == chat.projectID }) else { return }
+              let project = model.project(chat.projectID) else { return }
         push.post(PushEvent(id: id, subject: subject, chat: thread, project: project.name,
                             chatTitle: chat.title, text: text, created: Date()))
     }
@@ -335,15 +369,57 @@ import UniformTypeIdentifiers
             .union(model.attention.items.filter { $0.threadID == chat }.map { PushEvent.attentionID($0.id) })
         push.withdraw(events: events, chats: [chat])
     }
+    var lastPublishedSnapshot: RemoteSnapshot? { lastPublished }
+    var webPublishCacheCount: Int { webPublishCache.count }
+
+    /// Forces a full reconcile on reconnect, disable, or device change and invalidates any in-flight publish ACK.
+    func invalidatePublishState(clearWebCache: Bool = true) {
+        publishGeneration &+= 1
+        lastPublished = nil
+        lastPublishedDevice = nil
+        webPublished = [:]
+        webRejected = []
+        if clearWebCache { webPublishCache = [:] }
+    }
+
+    func attachForTesting(model: DeskModel, api: RemoteAPI, device: String? = nil, webReady: Bool = true,
+                          attachmentsReady: Bool = false, interactionsReady: Bool = true, webImagesReady: Bool = true) {
+        if let device, device != self.device {
+            self.device = device
+            invalidatePublishState()
+        }
+        self.model = model
+        self.api = api
+        self.enabled = true
+        self.sleeping = false
+        self.webReady = webReady
+        self.attachmentsReady = attachmentsReady
+        self.interactionsReady = interactionsReady
+        self.webImagesReady = webImagesReady
+    }
+
+    func publishCurrentNow() async throws {
+        try await publishCurrent()
+    }
+
     private func publishCurrent() async throws {
         guard enabled, !sleeping, let model, let api else { throw CancellationError() }
+        if lastPublishedDevice != nil && lastPublishedDevice != device {
+            invalidatePublishState()
+        }
+        publishGeneration &+= 1
+        let generation = publishGeneration
+        let targetDevice = device
         var snapshot = await model.remoteSnapshot(projects: projects)
         try Task.checkCancellation()
+        guard generation == publishGeneration, enabled, !sleeping else { return }
         for index in snapshot.chats.indices {
             let chat = snapshot.chats[index].id
-            if attachmentsEnabled, let record = model.state.chats.first(where: { $0.id == chat }),
-               let project = model.state.projects.first(where: { $0.id == record.projectID }) {
-                let jobs = RemoteAttachmentInbox.statuses(project: project.id, root: record.workingDirectory(in: project), chat: chat)
+            if attachmentsEnabled, let record = model.chat(chat),
+               let project = model.project(record.projectID) {
+                let jobs = await RemoteAttachmentInbox.loadStatuses(project: project.id, root: record.workingDirectory(in: project), chat: chat)
+                try Task.checkCancellation()
+                guard generation == publishGeneration, enabled, !sleeping else { return }
                 snapshot.chats[index].audioJobs = jobs.isEmpty ? nil : jobs
             }
             // Off-screen streaming events are not in the selected desktop transcript.
@@ -359,7 +435,7 @@ import UniformTypeIdentifiers
         // Snapshots remain bounded even when several chats contain generated images.
         var imageBudget = 512 * 1024
         for index in snapshot.chats.indices {
-            let chat = model.state.chats.first { $0.id == snapshot.chats[index].id }
+            let chat = model.chat(snapshot.chats[index].id)
             let session = chat?.nativeSession
             let scope = attachmentsEnabled && attachmentsReady ? chat.map { $0.projectID.uuidString + "/" + $0.id } : nil
             for messageIndex in snapshot.chats[index].messages.indices.reversed() {
@@ -372,6 +448,8 @@ import UniformTypeIdentifiers
                     previews = await imagePreviews.previews(text: message.text, session: session, scope: scope,
                                                             maxCount: 4, maxPerImageBytes: 64 * 1024)
                 } else { continue }
+                try Task.checkCancellation()
+                guard generation == publishGeneration, enabled, !sleeping else { return }
                 let bytes = previews.images.reduce(0) { $0 + $1.data.utf8.count }
                 if !previews.images.isEmpty, bytes <= imageBudget {
                     snapshot.chats[index].messages[messageIndex].images = previews.images
@@ -394,88 +472,162 @@ import UniformTypeIdentifiers
         liveMessages = liveMessages.filter { key, _ in snapshot.chats.contains { $0.id == key } }
         liveActivity = liveActivity.filter { key, _ in snapshot.chats.contains { $0.id == key && $0.running } }
         // Before the snapshot check: a long message keeps growing after its clipped snapshot copy stopped changing.
-        try await publishWeb(&snapshot, model: model, api: api)
-        guard snapshot != lastPublished else { return }
-        try await api.publishChanges(RemoteDevice(id: device, owner: api.owner(), snapshot: snapshot), previous: lastPublished)
+        try await publishWeb(&snapshot, model: model, api: api, generation: generation, targetDevice: targetDevice)
+        guard generation == publishGeneration, enabled, !sleeping else { return }
+        let previousPublished = lastPublishedDevice == targetDevice ? lastPublished : nil
+        guard snapshot != previousPublished else { return }
+        let owner = try await api.owner()
         try Task.checkCancellation()
+        guard generation == publishGeneration, enabled, !sleeping else { return }
+        try await api.publishChanges(RemoteDevice(id: targetDevice, owner: owner, snapshot: snapshot), previous: previousPublished)
+        try Task.checkCancellation()
+        guard generation == publishGeneration, enabled, !sleeping, device == targetDevice else { return }
         lastPublished = snapshot
+        lastPublishedDevice = targetDevice
+    }
+    nonisolated static func prepareWebMessages(stored: [WebMessageInput], live: [WebMessageInput], limit: Int,
+                                               previousSeqs: [String: Int]) async -> (list: [WebMessageInput], messages: [RemoteWebMessage], turnByMessage: [String: String]) {
+        await withCheckedContinuation { continuation in
+            webWorkQueue.async {
+                Perf.recordMainThreadIO("MobileRemoteHost.publishWeb")
+                var list = stored
+                for item in live {
+                    if let i = list.firstIndex(where: { $0.id == item.id }) { list[i] = item }
+                    else { list.append(item) }
+                }
+                list = Array(list.suffix(limit))
+                let seqs = WebChats.sequence(list.map(\.id), previous: previousSeqs)
+                let messages = zip(list, seqs).map { RemoteWebMessage(id: $0.id, seq: $1, role: $0.role, fullText: $0.text) }
+                var lastID: [String: String] = [:]
+                for item in stored where item.role == "assistant" {
+                    if let turn = item.turnID { lastID[turn] = item.id }
+                }
+                let turnByMessage = Dictionary(uniqueKeysWithValues: lastID.map { ($0.value, $0.key) })
+                continuation.resume(returning: (list, messages, turnByMessage))
+            }
+        }
+    }
+    nonisolated private static func hashWebMessages(_ messages: [RemoteWebMessage]) async -> [String: WebMessageDigest] {
+        await withCheckedContinuation { continuation in
+            webWorkQueue.async {
+                let current = Dictionary(messages.map { ($0.id, WebMessageDigest(seq: $0.seq, hash: $0.hashValue)) },
+                                         uniquingKeysWith: { first, _ in first })
+                continuation.resume(returning: current)
+            }
+        }
     }
     /// Uploads the full text of the chats the snapshot lists (web chats: the latest `WebChats.messageLimit` messages,
     /// the phone's other chats: `phoneMessageLimit`): only changed messages, in bounded chunks, with the complete ID
     /// list when messages left the chat's window. Chats that left the snapshot leave the cloud.
-    private func publishWeb(_ snapshot: inout RemoteSnapshot, model: DeskModel, api: RemoteAPI) async throws {
-        Perf.recordMainThreadIO("MobileRemoteHost.publishWeb")
+    private func publishWeb(_ snapshot: inout RemoteSnapshot, model: DeskModel, api: RemoteAPI,
+                            generation: UInt64, targetDevice: String) async throws {
         guard webReady else { return }
+        let slideRevision = await RemoteSlideArchive.shared.revision
+        guard generation == publishGeneration, enabled, !sleeping else { return }
         var shown: Set<String> = []
         for index in snapshot.chats.indices {
             let id = snapshot.chats[index].id
             let limit = snapshot.chats[index].web == true ? WebChats.messageLimit : WebChats.phoneMessageLimit
-            guard let chat = model.state.chats.first(where: { $0.id == id }),
+            guard let chat = model.chat(id),
                   let stored = await model.webMessages(id, limit: limit) else { continue }
             // The cloud drops a chat 15 days after this date; a phone chat idle that long shows its clipped text until
             // the next subscription uploads it again.
             let active = WebChats.lastActive(updated: chat.updated, webSince: chat.webSince) ?? chat.updated
             try Task.checkCancellation()
+            guard generation == publishGeneration, enabled, !sleeping else { return }
             shown.insert(id)
             guard !webRejected.contains(id) else { continue }
-            var list = stored.map { (id: $0.id, role: $0.kind, text: $0.text) }
-            if id != model.chatID, let live = webLive[id] {
-                for item in live {
-                    if let i = list.firstIndex(where: { $0.id == item.id }) { list[i] = item } else { list.append(item) }
-                }
-            }
-            list = Array(list.suffix(limit))
             let previous = webPublished[id]
-            let seqs = WebChats.sequence(list.map(\.id), previous: previous?.messages.mapValues(\.seq) ?? [:])
-            var messages = zip(list, seqs).map { RemoteWebMessage(id: $0.id, seq: $1, role: $0.role, fullText: $0.text) }
-            var lastID: [String: String] = [:]
-            for item in stored where item.kind == "assistant" { if let turn = item.turnID { lastID[turn] = item.id } }
-            let turnByMessage = Dictionary(uniqueKeysWithValues: lastID.map { ($0.value, $0.key) })
-            let scope = attachmentsEnabled && attachmentsReady ? chat.projectID.uuidString + "/" + id : nil
-            for messageIndex in messages.indices {
-                let message = messages[messageIndex]
-                let previews: RemoteGeneratedImagePreviews.Result
-                if message.role == "user" {
-                    previews = await imagePreviews.received(text: list[messageIndex].text, project: chat.projectID, chat: id,
-                                                            originals: attachmentsEnabled)
-                } else if message.role == "assistant" {
-                    previews = await imagePreviews.previews(text: message.text, session: chat.nativeSession,
-                                                          scope: scope, turn: turnByMessage[message.id],
-                                                          maxCount: scope == nil ? 4 : 16, maxPerImageBytes: 160 * 1024)
-                } else { continue }
-                if webImagesReady {
-                    messages[messageIndex].images = previews.images.isEmpty ? nil : previews.images
-                    messages[messageIndex].imageError = previews.failed ? true : nil
-                } else if !previews.images.isEmpty || previews.failed {
-                    messages[messageIndex].text = RemoteMessage.clip(messages[messageIndex].text + "\n\n" + L10n.text(
-                        "Для показа изображения в браузере обновите облачную схему Switchboard (web images).",
-                        "To show this image in the browser, update the Switchboard cloud schema (web images)."), limit: RemoteWebMessage.textLimit)
+            let previousSeqs = previous?.messages.mapValues(\.seq) ?? [:]
+            let storedInputs = stored.map { WebMessageInput(id: $0.id, role: $0.kind, text: $0.text, turnID: $0.turnID) }
+            let liveInputs: [WebMessageInput] = (id != model.chatID ? webLive[id] : nil)?.map {
+                WebMessageInput(id: $0.id, role: $0.role, text: $0.text, turnID: nil)
+            } ?? []
+            let cacheKey = WebChatCacheKey(
+                limit: limit,
+                projectID: chat.projectID,
+                nativeSession: chat.nativeSession,
+                attachmentsEnabled: attachmentsEnabled,
+                attachmentsReady: attachmentsReady,
+                webImagesReady: webImagesReady,
+                previousSeqs: previousSeqs,
+                stored: storedInputs,
+                live: liveInputs,
+                slideRevision: slideRevision
+            )
+            let messages: [RemoteWebMessage]
+            let current: [String: WebMessageDigest]
+            if let cached = webPublishCache[id], cached.key == cacheKey {
+                messages = cached.messages
+                current = cached.current
+            } else {
+                let prepared = await Self.prepareWebMessages(stored: storedInputs, live: liveInputs, limit: limit, previousSeqs: previousSeqs)
+                try Task.checkCancellation()
+                guard generation == publishGeneration, enabled, !sleeping else { return }
+                var built = prepared.messages
+                let scope = attachmentsEnabled && attachmentsReady ? chat.projectID.uuidString + "/" + id : nil
+                for messageIndex in built.indices {
+                    let message = built[messageIndex]
+                    let previews: RemoteGeneratedImagePreviews.Result
+                    if message.role == "user" {
+                        previews = await imagePreviews.received(text: prepared.list[messageIndex].text, project: chat.projectID, chat: id,
+                                                                originals: attachmentsEnabled)
+                    } else if message.role == "assistant" {
+                        previews = await imagePreviews.previews(text: message.text, session: chat.nativeSession,
+                                                              scope: scope, turn: prepared.turnByMessage[message.id],
+                                                              maxCount: scope == nil ? 4 : 16, maxPerImageBytes: 160 * 1024)
+                    } else { continue }
+                    try Task.checkCancellation()
+                    guard generation == publishGeneration, enabled, !sleeping else { return }
+                    if webImagesReady {
+                        built[messageIndex].images = previews.images.isEmpty ? nil : previews.images
+                        built[messageIndex].imageError = previews.failed ? true : nil
+                    } else if !previews.images.isEmpty || previews.failed {
+                        built[messageIndex].text = RemoteMessage.clip(built[messageIndex].text + "\n\n" + L10n.text(
+                            "Для показа изображения в браузере обновите облачную схему Switchboard (web images).",
+                            "To show this image in the browser, update the Switchboard cloud schema (web images)."), limit: RemoteWebMessage.textLimit)
+                    }
                 }
+                let digests = await Self.hashWebMessages(built)
+                try Task.checkCancellation()
+                guard generation == publishGeneration, enabled, !sleeping else { return }
+                messages = built
+                current = digests
+                webPublishCache[id] = WebChatCacheEntry(key: cacheKey, messages: built, current: digests)
             }
             snapshot.chats[index].webMessages = messages.count
-            let current = Dictionary(messages.map { ($0.id, (seq: $0.seq, hash: $0.hashValue)) }, uniquingKeysWith: { first, _ in first })
-            let changed = messages.filter { previous?.messages[$0.id]?.hash != $0.hashValue }
+            let changed = messages.filter { previous?.messages[$0.id]?.hash != current[$0.id]?.hash }
             // The first upload of a subscription, or messages that left the window: the cloud keeps only `current`.
             let replace = previous == nil || previous!.messages.keys.contains { current[$0] == nil }
             guard !changed.isEmpty || replace || previous?.active != active else { continue }
             let chunks = changed.isEmpty ? [[]] : WebChats.chunks(changed)
             do {
                 for (number, chunk) in chunks.enumerated() {
-                    try await api.putWebChat(device: device, chat: id, active: active, messages: chunk,
+                    try await api.putWebChat(device: targetDevice, chat: id, active: active, messages: chunk,
                                              keep: replace && number == chunks.count - 1 ? messages.map(\.id) : nil)
                     try Task.checkCancellation()
+                    guard generation == publishGeneration, enabled, !sleeping else { return }
                 }
             } catch let failure as RemoteFailure where failure.refusedRows {
+                guard generation == publishGeneration else { return }
                 AppLog.remote.error("Full text of chat \(id, privacy: .public) refused by the cloud (\(failure.localizedDescription, privacy: .public)); its clipped text stays")
                 webRejected.insert(id); snapshot.chats[index].webMessages = nil
                 continue
             }
+            guard generation == publishGeneration else { return }
             webPublished[id] = (current, active)
+            if var entry = webPublishCache[id] {
+                entry.key.previousSeqs = current.mapValues(\.seq)
+                webPublishCache[id] = entry
+            }
         }
+        guard generation == publishGeneration else { return }
         model.keepWebHistory(shown)
         webLive = webLive.filter { shown.contains($0.key) }
+        webPublishCache = webPublishCache.filter { shown.contains($0.key) }
         for id in Set(webPublished.keys).union(webCloud).subtracting(shown) {
-            try await api.dropWebChat(device: device, chat: id)
+            try await api.dropWebChat(device: targetDevice, chat: id)
+            guard generation == publishGeneration else { return }
             webPublished[id] = nil; webCloud.remove(id)
         }
     }
@@ -524,7 +676,7 @@ import UniformTypeIdentifiers
     }
     func observe(_ event: AgentEvent, thread: String?) {
         guard enabled, let thread, let model,
-              let chat = model.state.chats.first(where: { $0.id == thread }), projects.contains(chat.projectID.uuidString) else { return }
+              let chat = model.chat(thread), projects.contains(chat.projectID.uuidString) else { return }
         if webReady { observeWeb(event, thread: thread) }
         switch event.payload {
         case .item(let item) where item.kind == "activity":
@@ -622,8 +774,8 @@ import UniformTypeIdentifiers
     }
     /// Publishes an archived generated-image original for Switchboard Web (`original:<id>`); the agent is not involved.
     private func answerFile(_ command: RemoteCommand, model: DeskModel, api: RemoteAPI) async throws -> String {
-        guard let project = model.state.projects.first(where: { $0.id.uuidString == command.project }),
-              let chat = model.state.chats.first(where: { $0.id == command.chat && $0.projectID == project.id }) else { throw RemoteFailure.invalidCommand }
+        guard let project = UUID(uuidString: command.project).flatMap({ model.project($0) }),
+              let chat = model.chat(command.chat), chat.projectID == project.id else { throw RemoteFailure.invalidCommand }
         let path = command.text
         guard path.hasPrefix("original:"), attachmentsEnabled, attachmentsReady,
               let file = await RemoteSlideArchive.shared.original(scope: project.id.uuidString + "/" + chat.id, id: String(path.dropFirst(9))) else {
@@ -645,8 +797,9 @@ import UniformTypeIdentifiers
         workspaceObservers.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
         workspaceObservers = []
         if let powerSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), powerSource, .commonModes) }
-        powerSource = nil; liveMessages = [:]; liveActivity = [:]; lastPublished = nil
-        webLive = [:]; webPublished = [:]; webCloud = []; webRejected = []
+        powerSource = nil; liveMessages = [:]; liveActivity = [:]
+        webLive = [:]; webCloud = []
+        invalidatePublishState()
         phonePresent = false; phoneActiveUntil = nil
         releaseSleepAssertion()
         status = L10n.text("Удалённый доступ выключен. Очередь в облаке сохранена.", "Remote access disabled. Cloud queue retained.")

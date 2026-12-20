@@ -97,6 +97,8 @@ struct ChatRunState: Equatable {
     var configuringRemoteChats: Set<String> = []
     /// Chat ID -> last stored messages sent to the phone, keyed by store revision and native session.
     var remoteHistoryCache: [String: (revision: Int, session: AgentSessionReference?, messages: [TranscriptItem])] = [:]
+    /// Chat ID -> cached `RemoteChat` snapshot entry, keyed by every input field of `RemoteChat`.
+    var remoteChatCache: [String: (key: RemoteChatCacheKey, value: RemoteChat)] = [:]
     /// Chat ID -> the latest stored messages of a web chat in full (`WebChats.messageLimit`), keyed the same way.
     var webHistoryCache: [String: (revision: Int, session: AgentSessionReference?, limit: Int, messages: [TranscriptItem])] = [:]
     @Published var configuringBrowserChats: Set<String> = []
@@ -341,6 +343,7 @@ struct ChatRunState: Equatable {
     func releaseMemoryCaches(keeping kept: String? = nil) {
         releaseOpenTranscriptCache(keeping: kept)
         remoteHistoryCache.removeAll()
+        remoteChatCache.removeAll()
         webHistoryCache.removeAll()
         directoryHistoryCache.removeAll()
     }
@@ -1437,6 +1440,7 @@ struct ChatRunState: Equatable {
         loadedThreads.remove(id)
         invalidateCachedTranscript(id)
         remoteHistoryCache.removeValue(forKey: id)
+        remoteChatCache.removeValue(forKey: id)
         webHistoryCache.removeValue(forKey: id)
         directoryHistoryCache.removeValue(forKey: id)
         runs.removeValue(forKey: id)

@@ -14,6 +14,10 @@ actor RemoteSlideArchive {
     }
     private struct Stamp: Equatable { let size: Int; let modified: Date; let inode: UInt64 }
     private struct Start { let root: URL; let files: [String: Stamp]; var exclusive: Bool }
+    private struct SlideCacheKey: Hashable { let scope: String; let turn: String }
+    private static let ioQueue = DispatchQueue(label: "local.daniil.switchboard.remote-slide-archive", qos: .utility)
+    private var slidesCache: [SlideCacheKey: [Slide]] = [:]
+    private(set) var revision: UInt64 = 0
     private var running: [String: String] = [:]
     private var starts: [String: Start] = [:]
     private static let types = Set(["png", "jpg", "jpeg", "webp"])
@@ -55,7 +59,7 @@ actor RemoteSlideArchive {
             starts[chat]?.exclusive = false
         }
     }
-    func finish(chat: String, scope: String, turn: String) {
+    func finish(chat: String, scope: String, turn: String) async {
         running.removeValue(forKey: chat)
         guard let start = starts.removeValue(forKey: chat), start.exclusive, let end = listing(start.root) else { return }
         let paths = end.keys.filter { start.files[$0] != end[$0] }.sorted()
@@ -68,8 +72,11 @@ actor RemoteSlideArchive {
                 if let slide = try remember(bytes, name: (path as NSString).lastPathComponent, scope: scope) { slides.append(slide) }
             }
             if !slides.isEmpty {
-                let merged = Self.mergedSlides(slides + self.slides(scope: scope, turn: turn))
+                let existing = await self.slides(scope: scope, turn: turn)
+                let merged = Self.mergedSlides(slides + existing)
                 try JSONEncoder().encode(merged).write(to: folder.appendingPathComponent(Self.key(turn) + ".json"), options: .atomic)
+                slidesCache[SlideCacheKey(scope: scope, turn: turn)] = merged
+                revision &+= 1
             }
         } catch { return }
     }
@@ -85,9 +92,13 @@ actor RemoteSlideArchive {
             additions.append(slide)
         }
         if !additions.isEmpty {
-            let merged = Self.mergedSlides(slides(scope: scope, turn: turn) + additions)
+            let existing = await slides(scope: scope, turn: turn)
+            let merged = Self.mergedSlides(existing + additions)
             let file = archive(scope).appendingPathComponent(Self.key(turn) + ".json")
-            try? JSONEncoder().encode(merged).write(to: file, options: .atomic)
+            if (try? JSONEncoder().encode(merged).write(to: file, options: .atomic)) != nil {
+                slidesCache[SlideCacheKey(scope: scope, turn: turn)] = merged
+                revision &+= 1
+            }
         }
     }
     private static func mergedSlides(_ list: [Slide]) -> [Slide] {
@@ -118,14 +129,36 @@ actor RemoteSlideArchive {
         let folder = archive(scope)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let file = folder.appendingPathComponent(id)
-        if !FileManager.default.fileExists(atPath: file.path) { try data.write(to: file, options: .atomic) }
+        if !FileManager.default.fileExists(atPath: file.path) {
+            try data.write(to: file, options: .atomic)
+            revision &+= 1
+        }
         return Slide(id: id, name: name)
     }
-    func slides(scope: String, turn: String) -> [Slide] {
-        Perf.recordMainThreadIO("RemoteSlideArchive.slides")
+    func slides(scope: String, turn: String) async -> [Slide] {
+        let cacheKey = SlideCacheKey(scope: scope, turn: turn)
+        if let cached = slidesCache[cacheKey] { return cached }
         let file = archive(scope).appendingPathComponent(Self.key(turn) + ".json")
-        guard let data = try? Data(contentsOf: file) else { return [] }
-        return (try? JSONDecoder().decode([Slide].self, from: data)) ?? []
+        let decoded: [Slide] = await withCheckedContinuation { continuation in
+            Self.ioQueue.async {
+                Perf.recordMainThreadIO("RemoteSlideArchive.slides")
+                guard let data = try? Data(contentsOf: file),
+                      let list = try? JSONDecoder().decode([Slide].self, from: data) else {
+                    continuation.resume(returning: [])
+                    return
+                }
+                continuation.resume(returning: list)
+            }
+        }
+        if slidesCache[cacheKey] == nil {
+            if slidesCache.count >= 512 { slidesCache.removeAll(keepingCapacity: true) }
+            slidesCache[cacheKey] = decoded
+        }
+        return slidesCache[cacheKey] ?? decoded
+    }
+    func invalidateSlidesCache() {
+        slidesCache.removeAll()
+        revision &+= 1
     }
     func original(scope: String, id: String) -> URL? {
         guard id.range(of: #"^[a-f0-9]{64}\.(png|jpe?g|webp)$"#, options: .regularExpression) != nil else { return nil }

@@ -538,6 +538,9 @@ public struct RemoteMessage: Codable, Identifiable, Sendable, Equatable {
         text = Self.clip(combined)
         if combined.count > Self.textLimit { truncated = true }
     }
+    private static let orderedListRegex = try! NSRegularExpression(pattern: #"\d{1,3}[.)] "#)
+    private static let sentenceBoundaryRegex = try! NSRegularExpression(pattern: #"[.!?…](?=\s)"#)
+
     /// Cuts at the last whole Markdown block that fits, never inside a code fence or table.
     /// Falls back to a sentence or word boundary (closing an open fence), then to a hard cut.
     public static func clip(_ text: String, limit: Int = textLimit) -> String {
@@ -553,7 +556,7 @@ public struct RemoteMessage: Codable, Identifiable, Sendable, Equatable {
             let value = line.drop { $0 == " " }
             if value.isEmpty || value.hasPrefix("#") || value.hasPrefix(">") || fence(line) || table(line) { return true }
             if ["- ", "* ", "+ "].contains(where: value.hasPrefix) { return true }
-            return value.range(of: #"^\d{1,3}[.)] "#, options: .regularExpression) != nil
+            return Self.orderedListRegex.firstMatch(in: head, options: .anchored, range: NSRange(value.startIndex..<value.endIndex, in: head)) != nil
         }
         // Character offsets where a line ends and the next one starts a new block outside a fence.
         var inFence = false, offset = 0, block: Int?
@@ -572,8 +575,7 @@ public struct RemoteMessage: Codable, Identifiable, Sendable, Equatable {
             return String(head.prefix(block)).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         let minimum = head.index(head.startIndex, offsetBy: limit * 2 / 5)
-        let sentences = try! NSRegularExpression(pattern: #"[.!?…](?=\s)"#)
-        let sentence = sentences.matches(in: head, range: NSRange(minimum..., in: head)).last
+        let sentence = Self.sentenceBoundaryRegex.matches(in: head, range: NSRange(minimum..., in: head)).last
             .flatMap { Range($0.range, in: head)?.upperBound }
         let word = head[minimum...].lastIndex(where: \.isWhitespace)
         guard let cut = sentence ?? word else { return head }
