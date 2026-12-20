@@ -22,7 +22,7 @@ import Darwin
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let model = DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")),
-                              pluginDirectory: root, summaryResources: nil,
+                              summaryResources: nil,
                               jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
         let project = Project(path: root.path)
         model.state.projects = [project]; model.projectID = project.id

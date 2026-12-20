@@ -386,7 +386,7 @@ extension String {
         try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
         let model = DeskModel(store: AppStore(file: data.appendingPathComponent("state.sqlite")),
                               capabilityLedger: CapabilityLedger(file: data.appendingPathComponent("ledger.sqlite")),
-                              pluginDirectory: data, summaryResources: nil, summaryHome: data, claudeHome: data,
+                              summaryResources: nil, summaryHome: data, claudeHome: data,
                               jobStore: JobStore(file: data.appendingPathComponent("jobs.json")))
         let meter = RunLoopMeter()
         var lineCounts: [String: Int] = [:]

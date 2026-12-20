@@ -50,7 +50,7 @@ import AgentContract
         defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let model = DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")),
-                              pluginDirectory: root.appendingPathComponent("plugins"), summaryResources: nil,
+                              summaryResources: nil,
                               jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
         var projects: [Project] = []
         for index in 0..<4 {

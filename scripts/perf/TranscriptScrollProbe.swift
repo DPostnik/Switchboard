@@ -804,7 +804,7 @@ func stats(_ values: [Double]) -> [String: Any] {
         defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let model = DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")),
-                              pluginDirectory: root, summaryResources: nil,
+                              summaryResources: nil,
                               jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
         let projectRecord = Project(path: project ?? root.path)
         model.state.projects = [projectRecord]; model.projectID = projectRecord.id

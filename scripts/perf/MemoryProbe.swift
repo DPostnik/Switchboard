@@ -284,7 +284,7 @@ func memory() -> [String: Double] {
         await store.flushTranscripts()
         report["transcript"] = stats.first ?? [:]
         try await checkpoint("transcripts stored (AppStore keeps its LRU of 4)")
-        model = DeskModel(store: store, pluginDirectory: root, summaryResources: nil,
+        model = DeskModel(store: store, summaryResources: nil,
                           jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
         model.state.projects = [projectRecord]; model.projectID = projectRecord.id
         model.state.chats = chats

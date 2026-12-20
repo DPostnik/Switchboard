@@ -56,9 +56,7 @@ private func jsonValueFromObject(_ object: Any) -> JSONValue {
     if object is NSNull { return .null }
     if let number = object as? NSNumber {
         if CFGetTypeID(number) == CFBooleanGetTypeID() { return .bool(number.boolValue) }
-        let dbl = number.doubleValue
-        if let int = Int(exactly: dbl) { return .int(int) }
-        return .double(dbl)
+        return .number(number.doubleValue)
     }
     if let string = object as? String { return .string(string) }
     if let array = object as? [Any] { return .array(array.map(jsonValueFromObject)) }
@@ -73,20 +71,20 @@ private func benchCase(name: String, payload: Data, iterations: Int) throws -> [
 
     // Warmup
     var warmBuf = JSONLineBuffer()
-    warmBuf.append(payload)
-    let warmLines = warmBuf.drainLines()
+    let warmLines = warmBuf.append(payload)
     lineCount = warmLines.count
     let decoder = JSONDecoder()
-    for line in warmLines { _ = try decoder.decode(JSONValue.self, from: line) }
+    for line in warmLines { if case .complete(let data) = line { _ = try decoder.decode(JSONValue.self, from: data) } }
 
     for _ in 0..<iterations {
         let t0 = now()
         var buf = JSONLineBuffer()
         for chunkStart in stride(from: 0, to: payload.count, by: 4096) {
             let chunkEnd = min(chunkStart + 4096, payload.count)
-            buf.append(payload[chunkStart..<chunkEnd])
-            for line in buf.drainLines() {
-                _ = try decoder.decode(JSONValue.self, from: line)
+            for line in buf.append(Data(payload[chunkStart..<chunkEnd])) {
+                if case .complete(let data) = line {
+                    _ = try decoder.decode(JSONValue.self, from: data)
+                }
             }
         }
         decoderSamples.append(ms(t0))
@@ -95,10 +93,11 @@ private func benchCase(name: String, payload: Data, iterations: Int) throws -> [
         var buf2 = JSONLineBuffer()
         for chunkStart in stride(from: 0, to: payload.count, by: 4096) {
             let chunkEnd = min(chunkStart + 4096, payload.count)
-            buf2.append(payload[chunkStart..<chunkEnd])
-            for line in buf2.drainLines() {
-                let raw = try JSONSerialization.jsonObject(with: line, options: .fragmentsAllowed)
-                _ = jsonValueFromObject(raw)
+            for line in buf2.append(Data(payload[chunkStart..<chunkEnd])) {
+                if case .complete(let data) = line {
+                    let raw = try JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)
+                    _ = jsonValueFromObject(raw)
+                }
             }
         }
         serializationSamples.append(ms(t1))

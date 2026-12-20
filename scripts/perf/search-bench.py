@@ -21,7 +21,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parent.parent.parent
 APP_DATA = Path.home() / 'Library/Application Support/Switchboard'
 DATABASES = ['chat-index.sqlite', 'metadata.sqlite']
-CACHE = Path.home() / 'Library/Caches/switchboard-search-bench'
+CACHE = Path(os.environ.get('SWITCHBOARD_PERF_CACHE', str(ROOT / '.build/perf-cache'))) / 'search-bench'
 
 PROBE_TARGET = '''
 package.targets.append(.executableTarget(name: "SearchProbe", dependencies: ["AgentContract", "ContextCore", "CSQLite"], path: "Probe"))

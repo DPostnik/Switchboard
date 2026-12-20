@@ -68,8 +68,9 @@ def main():
     args = parser.parse_args()
     info = json.loads((ROOT / '.build/local-build/build-info.json').read_text())
     sdk = info['sdk']
-    source, scratch = args.work / 'src', args.work / f'build-{args.config}'
-    executable = args.work / f'TranscriptScrollProbe-{args.config}'
+    work = args.work.resolve()
+    source, scratch = work / 'src', work / f'build-{args.config}'
+    executable = work / f'TranscriptScrollProbe-{args.config}'
     sandbox = ['--disable-sandbox', '-Xswiftc', '-Xfrontend', '-Xswiftc', '-disable-sandbox'] if os.environ.get('SWITCHBOARD_EXTERNAL_SANDBOX') == '1' else []
     if not args.skip_build:
         snapshot(source, args.worktree, args.revision)

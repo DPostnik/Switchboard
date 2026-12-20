@@ -8,7 +8,7 @@ import shutil
 import subprocess
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-CACHE = Path.home() / 'Library/Caches/switchboard-jsonl-bench'
+CACHE = Path(os.environ.get('SWITCHBOARD_PERF_CACHE', str(ROOT / '.build/perf-cache'))) / 'jsonl-bench'
 PROBE_TARGET = '''
 package.targets.append(.executableTarget(name: "JSONLProbe", dependencies: ["ContextCore"], path: "Probe"))
 '''
