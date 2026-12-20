@@ -1,6 +1,7 @@
 // Agent text is data: rendered as sanitized Markdown, never as HTML.
 import DOMPurify from 'dompurify'
-import { Marked, type Tokens } from 'marked'
+import { Marked, type Token, type Tokens } from 'marked'
+import { language } from '../i18n'
 import { s } from '../i18n/strings'
 import { chatLinkID, chatLinkScheme } from '../protocol/links'
 
@@ -62,21 +63,104 @@ function purifier(): typeof DOMPurify {
   return DOMPurify
 }
 
-export function renderMarkdown(text: string, links: ChatLinkRender | null = null): string {
+const SANITIZE_OPTIONS = {
+  ADD_ATTR: ['target'],
+  FORBID_TAGS: ['style', 'img', 'form', 'iframe', 'video', 'audio', 'svg', 'math'],
+  ALLOW_DATA_ATTR: true,
+}
+
+const MAX_BLOCK_CACHE = 1000
+const blockCache = new Map<string, string>()
+
+function getCachedBlock(key: string): string | undefined {
+  const hit = blockCache.get(key)
+  if (hit !== undefined) {
+    blockCache.delete(key)
+    blockCache.set(key, hit)
+  }
+  return hit
+}
+
+function setCachedBlock(key: string, value: string): void {
+  if (blockCache.size >= MAX_BLOCK_CACHE) {
+    const oldest = blockCache.keys().next().value
+    if (oldest !== undefined) blockCache.delete(oldest)
+  }
+  blockCache.set(key, value)
+}
+
+/** Clears the block-level Markdown LRU cache (used by tests/benchmarks). */
+export function clearMarkdownCache(): void {
+  blockCache.clear()
+}
+
+function wrapTablesAndSanitize(html: string): string {
+  // Wide tables scroll inside their rounded frame. Raw HTML in agent text is escaped, so only rendered tables match.
+  const wrapped = html
+    .replace(/<table>/g, '<div class="table-wrap"><table>')
+    .replace(/<\/table>/g, '</table></div>')
+  return purifier().sanitize(wrapped, SANITIZE_OPTIONS)
+}
+
+/** Uncached full-document Markdown render; used as fallback for def/html/footnotes/chatLinks and for differential tests. */
+export function renderMarkdownFull(text: string, links: ChatLinkRender | null = null): string {
   chatLinks = links
   try {
-    // Wide tables scroll inside their rounded frame. Raw HTML in agent text is escaped, so only rendered tables match.
-    const html = (marked.parse(text) as string)
-      .replace(/<table>/g, '<div class="table-wrap"><table>')
-      .replace(/<\/table>/g, '</table></div>')
-    return purifier().sanitize(html, {
-      ADD_ATTR: ['target'],
-      FORBID_TAGS: ['style', 'img', 'form', 'iframe', 'video', 'audio', 'svg', 'math'],
-      ALLOW_DATA_ATTR: true,
-    })
+    return wrapTablesAndSanitize(marked.parse(text) as string)
   } finally {
     chatLinks = null
   }
+}
+
+/** Pre-sanitization HTML from block-wise lexer/parser vs full parse (exported for differential tests). */
+export function renderMarkdownRaw(text: string, blockWise: boolean): string {
+  if (!text) return ''
+  const wrap = (html: string) => html
+    .replace(/<table>/g, '<div class="table-wrap"><table>')
+    .replace(/<\/table>/g, '</table></div>')
+  if (!blockWise) return wrap(marked.parse(text) as string)
+  const tokens = marked.lexer(text)
+  if (needsFullRender(text, tokens)) return wrap(marked.parse(text) as string)
+  let out = ''
+  for (const token of tokens) {
+    if (token.type === 'space') continue
+    out += wrap(marked.parser([token as Token]))
+  }
+  return out
+}
+
+const FOOTNOTE_RE = /\[\^[^\]]+\]/
+
+function needsFullRender(text: string, tokens: ReturnType<Marked['lexer']>): boolean {
+  if (FOOTNOTE_RE.test(text)) return true
+  if (Object.keys(tokens.links).length > 0) return true
+  for (const token of tokens) {
+    if (token.type === 'def' || token.type === 'html') return true
+  }
+  return false
+}
+
+export function renderMarkdown(text: string, links: ChatLinkRender | null = null): string {
+  if (!text) return ''
+  // Dynamic archive-search restore buttons depend on live command state; skip block cache.
+  if (links !== null) return renderMarkdownFull(text, links)
+
+  const tokens = marked.lexer(text)
+  if (needsFullRender(text, tokens)) return renderMarkdownFull(text, null)
+
+  const lang = language()
+  let out = ''
+  for (const token of tokens) {
+    if (token.type === 'space') continue
+    const key = `${lang}\0${token.type}\0${token.raw}`
+    let rendered = getCachedBlock(key)
+    if (rendered === undefined) {
+      rendered = wrapTablesAndSanitize(marked.parser([token as Token]))
+      setCachedBlock(key, rendered)
+    }
+    out += rendered
+  }
+  return out
 }
 
 /** Copies text and shows "Copied" on the button for a moment. */

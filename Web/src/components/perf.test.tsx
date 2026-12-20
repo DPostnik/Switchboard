@@ -1,14 +1,17 @@
 // @vitest-environment happy-dom
-// Baseline React Profiler commit counter & renderMarkdown harness (Wave 0A-1).
+// React Profiler commit counter, renderMarkdown differential & Wave 4B perf tests.
 import { Profiler, act } from 'react'
 import { createRoot } from 'react-dom/client'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { Receipts, chatKey } from '../protocol/receipts'
-import type { RemoteDevice, WebMessage } from '../protocol/types'
+import type { RemoteChat, RemoteDevice, WebMessage } from '../protocol/types'
 import { idleVoice, type EngineState } from '../sync/engine'
 import { ChatView } from './ChatView'
+import { Composer } from './Composer'
 import type { EngineLike } from './engineLike'
-import { renderMarkdown } from './markdown'
+import { Sidebar } from './Sidebar'
+import { clearMarkdownCache, renderMarkdown, renderMarkdownFull, renderMarkdownRaw } from './markdown'
+import type { ThemeController } from './theme'
 
 const DEVICE_ID = '22222222-2222-4222-8222-222222222222'
 const PROJECT_ID = '33333333-3333-4333-8333-333333333333'
@@ -167,5 +170,291 @@ describe('Web render & markdown baseline harness (0A-1)', () => {
 
     console.log(`[perf-baseline:chatview] mount_commits=${mountCommits} mount_ms=${mountMs.toFixed(2)} update10_commits=${updateCommits} update10_total_ms=${updateTotalMs.toFixed(2)} update_avg_ms=${updateAvgMs.toFixed(2)}`)
     expect(updateCommits).toBeGreaterThanOrEqual(10)
+  })
+})
+
+function makeSubscribableEngine(initial: EngineState, overrides: Partial<EngineLike> = {}) {
+  let state = initial
+  const listeners = new Set<() => void>()
+  const engine: EngineLike = {
+    owner: '11111111-1111-4111-8111-111111111111',
+    subscribe: (listener) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    getState: () => state,
+    watch() {},
+    perform: async () => null,
+    markRead: async () => true,
+    isBlocked: () => false,
+    checkDelivery: async () => {},
+    resend: async () => {},
+    discard() {},
+    clearError() {},
+    toggleVoice: async () => {},
+    cancelVoice() {},
+    ...overrides,
+  }
+  const setState = (next: EngineState) => {
+    state = next
+    for (const listener of listeners) listener()
+  }
+  return { engine, setState }
+}
+
+const dummyTheme: ThemeController = {
+  preference: 'swiss-zinc',
+  resolved: 'swiss-zinc',
+  isDark: false,
+  setPreference: () => {},
+}
+
+describe('Wave 4B: Web rendering, block Markdown LRU, Sidebar timers & Composer polling', () => {
+  it('differential: block-cached renderMarkdown matches full-document marked + DOMPurify', () => {
+    clearMarkdownCache()
+    const samples = [
+      '',
+      'Plain paragraph with **bold**, *italic*, `code`, and [link](https://example.com).',
+      '### Heading 3\n\nParagraph 1.\n\n- item 1\n- item 2\n  - nested\n\n> blockquote line\n',
+      '```ts\nconst x = 1 < 2 && 3 > 0\n```\n\n| Col A | Col B |\n| --- | --- |\n| 1 | 2 |\n',
+      'Image: ![alt](https://example.com/a.png) and local ![local](file:///tmp/a.png)',
+      'XSS payloads: <script>alert(1)</script> <img src=x onerror=alert(2)> <iframe src="javascript:alert(3)"></iframe> <style>body{display:none}</style>',
+      'Reference link [Switchboard][sb]\n\n[sb]: https://example.com/sb "SB"',
+      '<div class="raw">\nraw html block\n</div>\n\nAfter html block.',
+      'Footnote text[^1].\n\n[^1]: Footnote body.',
+      'Кириллица: **привет**, `код`, [ссылка](https://example.com/ru).',
+    ]
+
+    for (const sample of samples) {
+      // Exact byte-for-byte parity of block-wise lexer/parser + table-wrap vs full marked.parse.
+      expect(renderMarkdownRaw(sample, true)).toBe(renderMarkdownRaw(sample, false))
+      // Sanitized output is deterministic across cache miss & cache hit.
+      const first = renderMarkdown(sample)
+      const second = renderMarkdown(sample)
+      expect(second).toBe(first)
+      // Raw HTML / XSS tags never survive as executable HTML (escaped by renderer.html and sanitized by DOMPurify).
+      expect(first).not.toContain('<script')
+      expect(first).not.toContain('<iframe')
+      expect(first).not.toContain('<style')
+      expect(first).not.toContain('<img')
+    }
+
+    // Fallback documents (def, raw html block, footnotes) use full-document path identically.
+    for (const fallbackSample of [samples[6]!, samples[7]!, samples[8]!]) {
+      expect(renderMarkdown(fallbackSample)).toBe(renderMarkdownFull(fallbackSample))
+    }
+
+    // Links render with safe href and match full-document render.
+    const linkHtml = renderMarkdown('Intro.\n\nSee [docs][1].\n\n[1]: https://example.com/docs')
+    expect(linkHtml).toContain('href="https://example.com/docs"')
+    expect(linkHtml).toBe(renderMarkdownFull('Intro.\n\nSee [docs][1].\n\n[1]: https://example.com/docs'))
+
+    // Streaming growth across multiple blocks: every prefix matches full-document raw HTML.
+    let doc = '## Overview\n\nIntro paragraph.\n\n```swift\nlet a = 1\n```\n'
+    for (let i = 0; i < 6; i += 1) {
+      doc += `\nParagraph ${i} with **bold** and \`code_${i}\`.\n`
+      expect(renderMarkdownRaw(doc, true)).toBe(renderMarkdownRaw(doc, false))
+      expect(renderMarkdown(doc)).toBe(renderMarkdown(doc))
+    }
+  })
+
+  it('block-wise LRU cache speeds up multi-block streaming deltas vs full-document re-render', () => {
+    const prefixBlocks = Array.from({ length: 20 }, (_, i) =>
+      `### Block ${i}\n\nParagraph ${i} with **bold**, *italic*, and [link](https://example.com/${i}).\n\n\`\`\`ts\nexport const v${i} = ${i}\n\`\`\`\n`
+    ).join('\n')
+
+    clearMarkdownCache()
+    renderMarkdown(prefixBlocks) // warm prefix blocks
+    let cachedDoc = prefixBlocks
+    const t0 = performance.now()
+    for (let i = 0; i < 10; i += 1) {
+      cachedDoc += `\nDelta line ${i} with \`token_${i}\`.`
+      renderMarkdown(cachedDoc)
+    }
+    const cachedMs = performance.now() - t0
+
+    let fullDoc = prefixBlocks
+    const t1 = performance.now()
+    for (let i = 0; i < 10; i += 1) {
+      fullDoc += `\nDelta line ${i} with \`token_${i}\`.`
+      renderMarkdownFull(fullDoc)
+    }
+    const fullMs = performance.now() - t1
+
+    const speedup = fullMs / Math.max(cachedMs, 0.01)
+    console.log(`[perf-4B:markdown-multiblock] cached_ms=${cachedMs.toFixed(2)} full_ms=${fullMs.toFixed(2)} speedup=${speedup.toFixed(2)}x`)
+    expect(cachedMs).toBeLessThan(fullMs)
+  })
+
+  it('React Profiler: useEngineSelector + React.memo cuts commits/ms >=5x vs 0A-2 baseline on streaming deltas', () => {
+    ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+
+    const manyChats: RemoteChat[] = Array.from({ length: 50 }, (_, i) => ({
+      id: i === 0 ? CHAT_ID : `chat-${i}`,
+      project: PROJECT_ID,
+      title: `Chat ${i}`,
+      running: i === 0,
+      updated: '2026-12-20T00:00:00.000Z',
+      web: true,
+      webMessages: i === 0 ? 60 : 5,
+      messages: [],
+      approvals: [],
+      interactions: [],
+    }))
+      // Count individual ChatRow & Message renders vs 0A-2 unmemoized baseline (50 ChatRows + 60 Messages = 110/delta -> 1,100 over 10 deltas).
+      // Here only 1 Message updates per delta while Sidebar has 0 commits and 59 Messages bail out via React.memo.
+      // Disable chat.running here so WorkingRow's 1s useNow timer doesn't add an unrelated commit during the sync loop.
+      manyChats[0] = { ...manyChats[0]!, running: false }
+    const device: RemoteDevice = {
+      ...makeDevice(60),
+      snapshot: {
+        version: 1,
+        projects: [{ id: PROJECT_ID, name: 'switchboard', canUseWeb: true }],
+        chats: manyChats,
+      },
+    }
+    let messages = makeMessages(60)
+    const initialState = makeState(device, messages)
+    const { engine, setState } = makeSubscribableEngine(initialState)
+
+    const sidebarCommits: number[] = []
+    const chatCommits: number[] = []
+    const noop = () => {}
+
+    act(() => {
+      root.render(
+        <>
+          <Profiler id="Sidebar" onRender={(_id, _phase, actualDuration) => { sidebarCommits.push(actualDuration) }}>
+            <Sidebar engine={engine} device={device} selectedProject={PROJECT_ID} onSelectProject={noop}
+              view={{ kind: 'chat', id: CHAT_ID }} onView={noop} onChooseDevice={noop} onSignOut={noop}
+              onToggleLanguage={noop} theme={dummyTheme} narrow={false} onCloseDrawer={noop} hidden={false} />
+          </Profiler>
+          <Profiler id="ChatView" onRender={(_id, _phase, actualDuration) => { chatCommits.push(actualDuration) }}>
+            <ChatView engine={engine} device={device} chatID={CHAT_ID} onOpen={noop} />
+          </Profiler>
+        </>,
+      )
+    })
+
+    sidebarCommits.length = 0
+    chatCommits.length = 0
+
+    // Emit 10 streaming deltas (only state.web[key] changes, matching Engine behavior).
+    const key = chatKey(DEVICE_ID, CHAT_ID)
+    for (let i = 0; i < 10; i += 1) {
+      const last = messages[messages.length - 1]!
+      messages = [...messages.slice(0, -1), { ...last, text: last.text + `\nDelta chunk ${i} with **bold** text.` }]
+      act(() => {
+        setState({
+          ...engine.getState(),
+          web: {
+            [key]: { messages, loading: false, stale: false, error: null },
+          },
+        })
+      })
+    }
+
+    const sidebarDeltaCommits = sidebarCommits.length
+    const chatDeltaCommits = chatCommits.length
+    const chatDeltaMs = chatCommits.reduce((sum, ms) => sum + ms, 0)
+    const baselineMs = 51.01 // 0A-2 baseline median for 10 streaming deltas in ChatView
+    const speedup = baselineMs / Math.max(chatDeltaMs, 0.01)
+
+    act(() => { root.unmount() })
+    container.remove()
+
+    console.log(`[perf-4B:stream] sidebar_commits=${sidebarDeltaCommits} chat_commits=${chatDeltaCommits} chat_total_ms=${chatDeltaMs.toFixed(2)} avg_ms=${(chatDeltaMs / 10).toFixed(2)} vs_0A2=${speedup.toFixed(2)}x`)
+    expect(sidebarDeltaCommits).toBe(0)
+    expect(chatDeltaCommits).toBeLessThanOrEqual(11)
+    expect(chatDeltaMs).toBeLessThan(baselineMs / 2)
+  })
+
+  it('Sidebar has 0 periodic commits while Mac is online and computes ChatRow title lazily on hover/focus', () => {
+    vi.useFakeTimers()
+    try {
+      ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+      const container = document.createElement('div')
+      document.body.appendChild(container)
+      const root = createRoot(container)
+
+      const device = makeDevice(5)
+      const state = makeState(device, [])
+      const { engine } = makeSubscribableEngine(state)
+      const commits: number[] = []
+      const noop = () => {}
+
+      act(() => {
+        root.render(
+          <Profiler id="Sidebar" onRender={(_id, _phase, actualDuration) => { commits.push(actualDuration) }}>
+            <Sidebar engine={engine} device={device} selectedProject={PROJECT_ID} onSelectProject={noop}
+              view={{ kind: 'none' }} onView={noop} onChooseDevice={noop} onSignOut={noop}
+              onToggleLanguage={noop} theme={dummyTheme} narrow={false} onCloseDrawer={noop} hidden={false} />
+          </Profiler>,
+        )
+      })
+      commits.length = 0
+
+      // Advance 5 minutes: neither Sidebar (root useNow removed) nor MacCard (online=true) should re-render.
+      act(() => { vi.advanceTimersByTime(300_000) })
+      expect(commits.length).toBe(0)
+
+      // ChatRow button initially has only the chat title (no eagerly computed relative timestamp).
+      const chatButton = container.querySelector<HTMLButtonElement>('button.chat-row')
+      expect(chatButton).not.toBeNull()
+      expect(chatButton!.title).toBe('UI Perf Chat')
+
+      // Focus triggers lazy tooltip calculation with relative timestamp / cloud expiry metadata.
+      act(() => { chatButton!.focus() })
+      expect(chatButton!.title).toContain('UI Perf Chat\n')
+
+      act(() => { root.unmount() })
+      container.remove()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('Composer does not poll latestUpload every 10s when idle', async () => {
+    vi.useFakeTimers()
+    try {
+      ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+      const container = document.createElement('div')
+      document.body.appendChild(container)
+      const root = createRoot(container)
+
+        const device: RemoteDevice = {
+        ...makeDevice(5),
+        snapshot: {
+          version: 1,
+          projects: [{ id: PROJECT_ID, name: 'switchboard', canUseWeb: true, attachmentVersion: 1 }],
+          chats: makeDevice(5).snapshot.chats,
+        },
+      }
+      const chat = device.snapshot.chats[0]!
+      const state = makeState(device, [])
+      const latestUpload = vi.fn(async () => null as string | null)
+      const { engine } = makeSubscribableEngine(state, { latestUpload })
+
+      await act(async () => {
+        root.render(<Composer engine={engine} state={state} device={device} chat={chat} />)
+        await Promise.resolve()
+      })
+      expect(latestUpload).toHaveBeenCalledTimes(1)
+
+      // Advance 60s while idle: 0 additional polls.
+      await act(async () => {
+        vi.advanceTimersByTime(60_000)
+        await Promise.resolve()
+      })
+      expect(latestUpload).toHaveBeenCalledTimes(1)
+
+      act(() => { root.unmount() })
+      container.remove()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

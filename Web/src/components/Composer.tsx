@@ -97,16 +97,27 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
   const capable = findProject(device, chat.project)?.attachmentVersion === 1
   const [delivery, setDelivery] = useState<string | null>(null)
   const [dismissedDelivery, setDismissedDelivery] = useState<string | null>(null)
+  const refreshDelivery = () => {
+    if (!capable || !engine.latestUpload) return
+    void engine.latestUpload(device.id, chat.id).then((result) => setDelivery(result), () => {})
+  }
   useEffect(() => {
     let active = true
     setDelivery(null)
     setDismissedDelivery(null)
     if (!capable || !engine.latestUpload) return
-    const refresh = () => { void engine.latestUpload!(device.id, chat.id).then((result) => { if (active) setDelivery(result) }, () => {}) }
-    refresh()
-    const timer = setInterval(refresh, 10000)
-    return () => { active = false; clearInterval(timer) }
+    void engine.latestUpload(device.id, chat.id).then((result) => { if (active) setDelivery(result) }, () => {})
+    return () => { active = false }
   }, [capable, chat.id, device.id, engine])
+  useEffect(() => {
+    if (!capable || !engine.latestUpload) return
+    if (delivery !== 'uploading' && delivery !== 'ready') return
+    let active = true
+    const timer = setInterval(() => {
+      void engine.latestUpload!(device.id, chat.id).then((result) => { if (active) setDelivery(result) }, () => {})
+    }, 10000)
+    return () => { active = false; clearInterval(timer) }
+  }, [capable, chat.id, delivery, device.id, engine])
 
   const attachments = useAttachments(
     key,
@@ -154,7 +165,10 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
       if (sentPhotos.length) value.photos = sentPhotos
       return value
     }, attachments.upload)
-    if (command) attachments.clearSent(sentPhotos, sentOriginal)
+    if (command) {
+      attachments.clearSent(sentPhotos, sentOriginal)
+      if (sentOriginal) refreshDelivery()
+    }
     // The draft clears only after the queue holds the command, and only if unchanged meanwhile.
     if (command && (drafts.get(key) ?? '') === text) setDraft('')
   }

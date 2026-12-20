@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { language, t, tx } from '../i18n'
 import { s } from '../i18n/strings'
 import { commands } from '../protocol/commands'
@@ -20,6 +20,7 @@ import { ProviderIcon, providerOf, type ProviderKind } from './ProviderIcon'
 import { copyText, renderMarkdown, type ChatLinkRender } from './markdown'
 import { pendingCreations } from './selectors'
 import { Toolbar } from './Toolbar'
+import { useEngineSelector } from './useEngineSelector'
 import { useNow } from './useNow'
 
 function jobStage(stage: string): string {
@@ -39,14 +40,38 @@ function jobStage(stage: string): string {
 
 interface Props {
   engine: EngineLike
-  state: EngineState
+  state?: EngineState
   device: RemoteDevice
   chatID: string
   covered?: boolean
   onOpen: (id: string) => void
 }
 
-export function ChatView({ engine, state, device, chatID, covered = false, onOpen }: Props) {
+function sameChatViewState(key: string) {
+  return (a: EngineState, b: EngineState): boolean =>
+    a === b || (
+      a.web[key] === b.web[key] &&
+      a.connection === b.connection &&
+      a.error === b.error &&
+      a.synced === b.synced &&
+      a.devices === b.devices &&
+      a.commands === b.commands &&
+      a.own === b.own &&
+      a.macs === b.macs &&
+      a.receipts === b.receipts &&
+      a.undelivered === b.undelivered &&
+      a.inFlight === b.inFlight &&
+      a.chatErrors === b.chatErrors &&
+      a.lastActive === b.lastActive &&
+      a.readCompletions === b.readCompletions &&
+      a.voice === b.voice
+    )
+}
+
+export function ChatView({ engine, state: stateProp, device, chatID, covered = false, onOpen }: Props) {
+  const key = chatKey(device.id, chatID)
+  const selectedState = useEngineSelector(engine, (s) => s, sameChatViewState(key))
+  const state = stateProp ?? selectedState
   const chat = device.snapshot.chats.find((value) => value.id === chatID)
   useEffect(() => {
     engine.watch(device.id, chatID)
@@ -112,25 +137,28 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
 
   // Archive-search answers: "Open in browser" for each found chat.
   const [restoring, setRestoring] = useState<Record<string, string>>({})
-  const restoreCommand = (id: string): RemoteCommand | undefined => {
-    const commandID = restoring[id]
-    return commandID ? state.commands.find((command) => command.id === commandID) : undefined
-  }
-  const isListedChat = (id: string) => device.snapshot.chats.some((value) => value.id === id)
-  const linkRender: ChatLinkRender | null = chat.chatSearch === true ? {
-    label: (id) => {
-      if (isListedChat(id)) return s('open')
-      if (state.inFlight.has(chatKey(device.id, id))) return s('opening')
-      const command = restoreCommand(id)
-      if (command?.status === 'rejected' || command?.status === 'uncertain') return s('restoreFailed')
-      if (command) return s('opening')
-      return s('openInBrowser')
-    },
-    disabled: (id) => !isListedChat(id) && (state.inFlight.has(chatKey(device.id, id)) || (restoreCommand(id) !== undefined && !['rejected', 'uncertain'].includes(restoreCommand(id)!.status))),
-  } : null
+  const linkRender = useMemo<ChatLinkRender | null>(() => {
+    if (chat.chatSearch !== true) return null
+    const restoreCommand = (id: string): RemoteCommand | undefined => {
+      const commandID = restoring[id]
+      return commandID ? state.commands.find((command) => command.id === commandID) : undefined
+    }
+    const isListedChat = (id: string) => device.snapshot.chats.some((value) => value.id === id)
+    return {
+      label: (id) => {
+        if (isListedChat(id)) return s('open')
+        if (state.inFlight.has(chatKey(device.id, id))) return s('opening')
+        const command = restoreCommand(id)
+        if (command?.status === 'rejected' || command?.status === 'uncertain') return s('restoreFailed')
+        if (command) return s('opening')
+        return s('openInBrowser')
+      },
+      disabled: (id) => !isListedChat(id) && (state.inFlight.has(chatKey(device.id, id)) || (restoreCommand(id) !== undefined && !['rejected', 'uncertain'].includes(restoreCommand(id)!.status))),
+    }
+  }, [chat.chatSearch, device.id, device.snapshot.chats, restoring, state.commands, state.inFlight])
 
   const restore = async (id: string) => {
-    if (isListedChat(id)) {
+    if (device.snapshot.chats.some((value) => value.id === id)) {
       onOpen(id)
       return
     }
@@ -211,6 +239,19 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
     }).catch(() => {})
   }
 
+  const onImageLoad = useCallback(() => {
+    const element = scroller.current
+    if (element && atBottom.current) element.scrollTop = element.scrollHeight
+  }, [])
+  const canDownloadOriginal = project?.attachmentVersion === 1 && Boolean(engine.downloadOriginal)
+  const downloadOriginal = useMemo(
+    () => (canDownloadOriginal
+      ? (id: string) => engine.downloadOriginal!(device.id, chat.project, chat.id, id)
+      : undefined),
+    [canDownloadOriginal, engine, device.id, chat.project, chat.id],
+  )
+  const currentLang = language()
+
   return (
     <section className="chat">
       <Toolbar title={chat.title || s('newChat')} subtitle={project?.name}>
@@ -233,10 +274,10 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
             {web?.error && <p className="transcript-note error">{tx(web.error)}</p>}
             {messages.length === 0 && !loading && <p className="transcript-note">{s('emptyChat')}</p>}
             {messages.map((message, index) => (
-              <Message key={message.id} message={message} links={linkRender} original={project?.attachmentVersion === 1 && engine.downloadOriginal ? id => engine.downloadOriginal!(device.id, chat.project, chat.id, id) : undefined}
-                onImageLoad={() => { const element = scroller.current; if (element && atBottom.current) element.scrollTop = element.scrollHeight }}
+              <Message key={message.id} message={message} links={linkRender} original={downloadOriginal}
+                onImageLoad={onImageLoad}
                 author={message.role !== 'user' && (index === 0 || messages[index - 1].role === 'user') ? author : null}
-                authorProvider={authorProvider} />
+                authorProvider={authorProvider} lang={currentLang} />
             ))}
             {chat.audioJobs && chat.audioJobs.length > 0 && (
               <div className="job-list">
@@ -275,12 +316,38 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
           <Icon name="arrowDown" />
         </button>
       </div>
-      <Dock engine={engine} state={state} device={device} chat={chat}>
-        <Composer engine={engine} state={state} device={device} chat={chat} />
-      </Dock>
+      <ChatDock engine={engine} state={state} device={device} chat={chat} lang={currentLang} />
     </section>
   )
 }
+
+function sameDockProps(
+  prev: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat; lang: string },
+  next: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat; lang: string },
+): boolean {
+  return (
+    prev.engine === next.engine &&
+    prev.device === next.device &&
+    prev.chat === next.chat &&
+    prev.lang === next.lang &&
+    prev.state.commands === next.state.commands &&
+    prev.state.own === next.state.own &&
+    prev.state.macs === next.state.macs &&
+    prev.state.receipts === next.state.receipts &&
+    prev.state.undelivered === next.state.undelivered &&
+    prev.state.inFlight === next.state.inFlight &&
+    prev.state.chatErrors === next.state.chatErrors &&
+    prev.state.voice === next.state.voice
+  )
+}
+
+const ChatDock = memo(function ChatDock({ engine, state, device, chat }: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat; lang: string }) {
+  return (
+    <Dock engine={engine} state={state} device={device} chat={chat}>
+      <Composer engine={engine} state={state} device={device} chat={chat} />
+    </Dock>
+  )
+}, sameDockProps)
 
 /** Persistent collapsible `/cross-review` stage tracker synced from the Mac. */
 function CrossReviewCard({ engine, device, chat, review }: { engine: EngineLike; device: RemoteDevice; chat: RemoteChat; review: RemoteCrossReview }) {
@@ -594,7 +661,7 @@ function TurnProgressCard({ engine, device, chat, progress }: { engine: EngineLi
 }
 
 /** The last row of the transcript while the agent works: pulsing dot, latest activity, elapsed time. */
-function WorkingRow({ chat }: { chat: RemoteChat }) {
+const WorkingRow = memo(function WorkingRow({ chat }: { chat: RemoteChat }) {
   const now = useNow(1000, chat.running)
   const elapsed = elapsedSeconds(chat, now)
   return (
@@ -604,13 +671,41 @@ function WorkingRow({ chat }: { chat: RemoteChat }) {
       {elapsed !== null && <span className="working-time" aria-hidden="true">{formatElapsed(elapsed)}</span>}
     </div>
   )
+})
+
+interface MessageProps {
+  original?: (id: string) => Promise<Blob>
+  message: TranscriptMessage
+  links?: ChatLinkRender | null
+  author?: string | null
+  authorProvider?: ProviderKind
+  onImageLoad?: () => void
+  lang?: string
 }
 
-function Message({ message, links = null, author = null, authorProvider = 'openai', onImageLoad, original }: { original?: (id: string) => Promise<Blob>; message: TranscriptMessage; links?: ChatLinkRender | null; author?: string | null; authorProvider?: ProviderKind; onImageLoad?: () => void }) {
+function areMessagePropsEqual(prev: MessageProps, next: MessageProps): boolean {
+  return (
+    prev.lang === next.lang &&
+    prev.author === next.author &&
+    prev.authorProvider === next.authorProvider &&
+    prev.links === next.links &&
+    prev.onImageLoad === next.onImageLoad &&
+    prev.original === next.original &&
+    prev.message.id === next.message.id &&
+    prev.message.role === next.message.role &&
+    prev.message.text === next.message.text &&
+    prev.message.truncated === next.message.truncated &&
+    prev.message.full === next.message.full &&
+    prev.message.imageError === next.message.imageError &&
+    prev.message.images === next.message.images
+  )
+}
+
+const Message = memo(function Message({ message, links = null, author = null, authorProvider = 'openai', onImageLoad, original, lang: langProp }: MessageProps) {
   const user = message.role === 'user'
   // Link and copy labels change with the restore state and the language; the HTML is rebuilt when they do.
   const labels = links ? collectLabels(message.text, links).join('|') : ''
-  const lang = language()
+  const lang = langProp ?? language()
   const html = useMemo(() => (user ? '' : renderMarkdown(message.text, links)), [user, message.text, labels, links === null, lang])
   const [copied, setCopied] = useState(false)
   const copy = () => {
@@ -638,7 +733,7 @@ function Message({ message, links = null, author = null, authorProvider = 'opena
       </div>
     </article>
   )
-}
+}, areMessagePropsEqual)
 
 /** Labels of the chat links of one message, so its rendering updates when a restore progresses. */
 function collectLabels(text: string, links: ChatLinkRender): string[] {

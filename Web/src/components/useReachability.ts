@@ -16,7 +16,7 @@ export function reachability(state: Pick<EngineState, 'connection' | 'macs' | 's
 }
 
 /** The reachability problem once it has lasted `reachabilityGrace`; recovery shows at once. */
-export function useReachability(state: EngineState, device: RemoteDevice | undefined, grace = reachabilityGrace): Reachability {
+export function useReachability(state: Pick<EngineState, 'connection' | 'macs' | 'synced'>, device: RemoteDevice | undefined, grace = reachabilityGrace): Reachability {
   const current = reachability(state, device)
   const [shown, setShown] = useState<Reachability>('ok')
   useEffect(() => {

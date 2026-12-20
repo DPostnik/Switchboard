@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type TouchEvent } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type TouchEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { t, tx } from '../i18n'
 import { s, type StringKey } from '../i18n/strings'
@@ -14,6 +14,7 @@ import type { EngineLike } from './engineLike'
 import { formatDate, formatRelative } from './format'
 import { Icon } from './Icon'
 import { pendingCreations } from './selectors'
+import { useEngineSelector } from './useEngineSelector'
 import { useMediaQuery } from './useMediaQuery'
 import { useNow } from './useNow'
 import type { View } from './Workspace'
@@ -28,7 +29,7 @@ const connectionText: Record<Connection, StringKey> = {
 
 interface Props {
   engine: EngineLike
-  state: EngineState
+  state?: EngineState
   device: RemoteDevice | undefined
   selectedProject: string
   onSelectProject: (id: string) => void
@@ -44,6 +45,23 @@ interface Props {
   hidden: boolean
 }
 
+function sameSidebarState(a: EngineState, b: EngineState): boolean {
+  return (
+    a === b || (
+      a.synced === b.synced &&
+      a.connection === b.connection &&
+      a.error === b.error &&
+      a.devices === b.devices &&
+      a.commands === b.commands &&
+      a.own === b.own &&
+      a.receipts === b.receipts &&
+      a.macs === b.macs &&
+      a.lastActive === b.lastActive &&
+      a.readCompletions === b.readCompletions
+    )
+  )
+}
+
 const expansionKey = 'switchboard.expanded'
 
 function readExpansion(): Record<string, boolean> {
@@ -56,34 +74,42 @@ function readExpansion(): Record<string, boolean> {
 }
 
 /** The Mac app's sidebar: title, the Mac, page rows, projects with their browser chats, and the bottom dock. */
-export function Sidebar({ engine, state, device, selectedProject, onSelectProject, view, onView, onChooseDevice, onSignOut, onToggleLanguage, theme, push, narrow, onCloseDrawer, hidden }: Props) {
-  const now = useNow(60_000)
+export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device, selectedProject, onSelectProject, view, onView, onChooseDevice, onSignOut, onToggleLanguage, theme, push, narrow, onCloseDrawer, hidden }: Props) {
+  const selectedState = useEngineSelector(engine, (s) => s, sameSidebarState)
+  const state = stateProp ?? selectedState
   const [expansion, setExpansion] = useState(readExpansion)
   const [menuTarget, setMenuTarget] = useState<{ chatID: string; x: number; y: number } | null>(null)
   const projects = device?.snapshot.projects ?? []
-  const pending = device ? pendingCreations(state, device) : []
+  const pending = useMemo(() => (device ? pendingCreations(state, device) : []), [device, state.commands, state.own, state.receipts])
   const canCreate = projects.some((project) => project.canUseWeb === true && project.canCreateChat !== false)
   const canSearch = projects.some((project) => project.canUseWeb === true && project.canSearchChats === true)
   const anyWeb = projects.some((project) => project.canUseWeb === true)
-  const lastActive = device ? state.lastActive[device.id] ?? {} : {}
+  const lastActive = useMemo(() => (device ? state.lastActive[device.id] ?? {} : {}), [device, state.lastActive])
   const selectedChat = view.kind === 'chat' ? view.id : null
   const tone = state.connection === 'connected' ? 'ok' : ['failed', 'signedOut', 'offline'].includes(state.connection) ? 'bad' : 'wait'
-  const pinnedChats = device ? listedChats(device).filter((chat) => chat.pinned === true) : []
+  const pinnedChats = useMemo(() => (device ? listedChats(device).filter((chat) => chat.pinned === true) : []), [device])
   const attentionCount = needsYouCount(device)
   const menuChat = menuTarget && device ? device.snapshot.chats.find((chat) => chat.id === menuTarget.chatID) : undefined
 
-  const openChatMenu = (chat: RemoteChat, point: { x: number; y: number }) => {
+  const openChatMenu = useCallback((chat: RemoteChat, point: { x: number; y: number }) => {
     const active = document.activeElement
     if (active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) active.blur()
     setMenuTarget({ chatID: chat.id, x: point.x, y: point.y })
-  }
+  }, [])
 
-  const toggle = (project: RemoteProject, open: boolean) => {
-    const next = { ...expansion, [project.id]: !open }
-    setExpansion(next)
-    store(expansionKey, JSON.stringify(next))
-    onSelectProject(project.id)
-  }
+  const toggleProject = useCallback((projectID: string, open: boolean) => {
+    setExpansion((prev) => {
+      const next = { ...prev, [projectID]: !open }
+      store(expansionKey, JSON.stringify(next))
+      return next
+    })
+    onSelectProject(projectID)
+  }, [onSelectProject])
+
+  const newChatInProject = useCallback((projectID: string) => {
+    onSelectProject(projectID)
+    onView({ kind: 'new' })
+  }, [onSelectProject, onView])
 
   return (
     <aside className="sidebar" id="sidebar" aria-hidden={hidden || undefined} inert={hidden || undefined}>
@@ -124,8 +150,7 @@ export function Sidebar({ engine, state, device, selectedProject, onSelectProjec
             <div className="favorites-list">
               {pinnedChats.map((chat) => (
                 <ChatRow key={'fav-' + chat.id} chat={chat} unread={isChatUnread(chat, state.readCompletions[chatKey(device.id, chat.id)])} selected={selectedChat === chat.id}
-                  active={lastActive[chat.id] ?? chat.updated ?? undefined} now={now} onOpen={() => onView({ kind: 'chat', id: chat.id })}
-                  onContextMenu={(point) => openChatMenu(chat, point)} />
+                  active={lastActive[chat.id] ?? chat.updated ?? undefined} onView={onView} onOpenMenu={openChatMenu} />
               ))}
             </div>
           </>
@@ -138,8 +163,8 @@ export function Sidebar({ engine, state, device, selectedProject, onSelectProjec
           const open = expansion[project.id] ?? has
           return (
             <ProjectGroup key={project.id} deviceID={device.id} project={project} chats={chats} creations={creations} open={open}
-              selected={selectedProject === project.id} selectedChat={selectedChat} lastActive={lastActive} readCompletions={state.readCompletions} now={now}
-              onToggle={() => toggle(project, open)} onNewChat={() => { onSelectProject(project.id); onView({ kind: 'new' }) }}
+              selected={selectedProject === project.id} selectedChat={selectedChat} lastActive={lastActive} readCompletions={state.readCompletions}
+              onToggleProject={toggleProject} onNewChatInProject={newChatInProject}
               onView={onView} onOpenMenu={openChatMenu} />
           )
         })}
@@ -184,13 +209,13 @@ export function Sidebar({ engine, state, device, selectedProject, onSelectProjec
       </div>
     </aside>
   )
-}
+})
 
 /** The Mac this site talks to, with its presence; a picker when the account has several. */
 function MacCard({ state, device, onChooseDevice }: { state: EngineState; device: RemoteDevice; onChooseDevice: (id: string) => void }) {
-  const now = useNow(30_000)
   const online = state.macs.has(device.id.toLowerCase())
-  const seen = formatRelative(device.seen, now)
+  const now = useNow(30_000, !online)
+  const seen = !online ? formatRelative(device.seen, now) : null
   return (
     <div className="mac-card">
       <Icon name="desktop" className="mac-icon" />
@@ -227,14 +252,13 @@ interface GroupProps {
   selectedChat: string | null
   lastActive: Readonly<Record<string, string>>
   readCompletions: Readonly<Record<string, string>>
-  now: number
-  onNewChat: () => void
-  onToggle: () => void
+  onNewChatInProject: (projectID: string) => void
+  onToggleProject: (projectID: string, open: boolean) => void
   onView: (view: View) => void
   onOpenMenu: (chat: RemoteChat, point: { x: number; y: number }) => void
 }
 
-function ProjectGroup({ deviceID, project, chats, creations, open, selected, selectedChat, lastActive, readCompletions, now, onToggle, onNewChat, onView, onOpenMenu }: GroupProps) {
+const ProjectGroup = memo(function ProjectGroup({ deviceID, project, chats, creations, open, selected, selectedChat, lastActive, readCompletions, onToggleProject, onNewChatInProject, onView, onOpenMenu }: GroupProps) {
   const waiting = chats.some(needsYou) || (project.attention?.length ?? 0) > 0
   const running = chats.some((chat) => chat.running) || creations.length > 0
   const unread = !waiting && !running && chats.some((chat) => isChatUnread(chat, readCompletions[chatKey(deviceID, chat.id)]))
@@ -243,7 +267,7 @@ function ProjectGroup({ deviceID, project, chats, creations, open, selected, sel
   return (
     <div className="project-group">
       <div className={'project-row' + (selected && !selectedChat ? ' selected' : '')}>
-        <button type="button" className="project-toggle" aria-expanded={open} aria-controls={listID} onClick={onToggle}>
+        <button type="button" className="project-toggle" aria-expanded={open} aria-controls={listID} onClick={() => onToggleProject(project.id, open)}>
           <Icon name="chevronRight" size={12} className={'chevron' + (open ? ' open' : '')} />
           <Icon name={selected ? 'folderFill' : 'folder'} className="folder-icon" />
           <span className="project-name ellipsis">{project.name}</span>
@@ -252,7 +276,7 @@ function ProjectGroup({ deviceID, project, chats, creations, open, selected, sel
           {!open && unread && <span className="dot unread" role="img" aria-label={s('unreadResponse')} title={s('unreadResponse')} />}
         </button>
         {canCreate && (
-          <button type="button" className="row-tool" onClick={onNewChat}
+          <button type="button" className="row-tool" onClick={() => onNewChatInProject(project.id)}
             title={t(`Новый чат в проекте ${project.name}`, `New chat in ${project.name}`)} aria-label={t(`Новый чат в проекте ${project.name}`, `New chat in ${project.name}`)}>
             <Icon name="compose" />
           </button>
@@ -269,28 +293,26 @@ function ProjectGroup({ deviceID, project, chats, creations, open, selected, sel
           ))}
           {chats.map((chat) => (
             <ChatRow key={chat.id} chat={chat} unread={isChatUnread(chat, readCompletions[chatKey(deviceID, chat.id)])} selected={selectedChat === chat.id}
-              active={lastActive[chat.id] ?? chat.updated ?? undefined} now={now} onOpen={() => onView({ kind: 'chat', id: chat.id })}
-              onContextMenu={(point) => onOpenMenu(chat, point)} />
+              active={lastActive[chat.id] ?? chat.updated ?? undefined} onView={onView} onOpenMenu={onOpenMenu} />
           ))}
           {chats.length === 0 && creations.length === 0 && <div className="project-empty">{s('noChatsInProject')}</div>}
         </div>
       </div>
     </div>
   )
-}
+})
 
 const longPressMs = 450
 const longPressMovePx = 10
 const mobileSheetQuery = '(max-width: 640px)'
 
-function ChatRow({ chat, unread, selected, active, now, onOpen, onContextMenu }: {
+const ChatRow = memo(function ChatRow({ chat, unread, selected, active, onView, onOpenMenu }: {
   chat: RemoteChat
   unread: boolean
   selected: boolean
   active: string | undefined
-  now: number
-  onOpen: () => void
-  onContextMenu: (point: { x: number; y: number }) => void
+  onView: (view: View) => void
+  onOpenMenu: (chat: RemoteChat, point: { x: number; y: number }) => void
 }) {
   const timer = useRef<number | null>(null)
   const start = useRef<{ x: number; y: number } | null>(null)
@@ -316,7 +338,7 @@ function ChatRow({ chat, unread, selected, active, now, onOpen, onContextMenu }:
     timer.current = window.setTimeout(() => {
       timer.current = null
       suppressClick.current = true
-      onContextMenu({ x: touch.clientX, y: touch.clientY })
+      onOpenMenu(chat, { x: touch.clientX, y: touch.clientY })
     }, longPressMs)
   }
 
@@ -331,7 +353,7 @@ function ChatRow({ chat, unread, selected, active, now, onOpen, onContextMenu }:
   const handleContextMenu = (event: MouseEvent<HTMLButtonElement>) => {
     event.preventDefault()
     clearTimer()
-    onContextMenu({ x: event.clientX, y: event.clientY })
+    onOpenMenu(chat, { x: event.clientX, y: event.clientY })
   }
 
   const handleClick = () => {
@@ -339,19 +361,27 @@ function ChatRow({ chat, unread, selected, active, now, onOpen, onContextMenu }:
       suppressClick.current = false
       return
     }
-    onOpen()
+    onView({ kind: 'chat', id: chat.id })
   }
 
-  const expiry = chat.web === true ? expiryDate(active) : null
-  const showExpiry = expiry && expiry.getTime() > now
   const title = chat.title || s('newChat')
-  const meta = [formatRelative(active, now), showExpiry ? t(`в облаке до ${formatDate(expiry)}`, `in the cloud until ${formatDate(expiry)}`) : null].filter(Boolean).join(' · ')
+  const tooltipKey = title + '\0' + (active ?? '')
+  const [tooltip, setTooltip] = useState<{ key: string; text: string } | null>(null)
+  const refreshTooltip = () => {
+    const now = Date.now()
+    const expiry = chat.web === true ? expiryDate(active) : null
+    const showExpiry = expiry && expiry.getTime() > now
+    const meta = [formatRelative(active, now), showExpiry ? t(`в облаке до ${formatDate(expiry)}`, `in the cloud until ${formatDate(expiry)}`) : null].filter(Boolean).join(' · ')
+    setTooltip({ key: tooltipKey, text: meta ? title + '\n' + meta : title })
+  }
   return (
     <button
       type="button"
       className={'chat-row' + (selected ? ' selected' : '')}
       aria-current={selected ? 'page' : undefined}
-      title={meta ? title + '\n' + meta : title}
+      title={tooltip?.key === tooltipKey ? tooltip.text : title}
+      onMouseEnter={refreshTooltip}
+      onFocus={refreshTooltip}
       onClick={handleClick}
       onContextMenu={handleContextMenu}
       onTouchStart={onTouchStart}
@@ -370,7 +400,7 @@ function ChatRow({ chat, unread, selected, active, now, onOpen, onContextMenu }:
       )}
     </button>
   )
-}
+})
 
 function ChatContextMenu({ engine, device, chat, point, onClose }: {
   engine: EngineLike

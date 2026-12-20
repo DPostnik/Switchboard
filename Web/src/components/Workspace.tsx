@@ -4,7 +4,7 @@ import { t, tx, type Language } from '../i18n'
 import { s } from '../i18n/strings'
 import { useWebPush, type WebPushController } from '../protocol/webPush'
 import { attentionBadgeCount, syncAppBadge, usePwaUpdate } from '../pwa'
-import { Engine } from '../sync/engine'
+import { Engine, type EngineState } from '../sync/engine'
 import { purgeTranscriptCache } from '../sync/transcriptCache'
 import { AttentionView } from './AttentionView'
 import { ChatView } from './ChatView'
@@ -20,6 +20,7 @@ import { store, stored } from './storage'
 import type { ThemeController } from './theme'
 import { ShellContext, Toolbar } from './Toolbar'
 import { formatRelative } from './format'
+import { useEngineSelector, shallowEqual } from './useEngineSelector'
 import { useMediaQuery, useVisualViewportHeight } from './useMediaQuery'
 import { useNow } from './useNow'
 import { useReachability } from './useReachability'
@@ -69,7 +70,13 @@ interface ShellProps {
 
 /** Sidebar and content, as in the Mac app's main window. */
 export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOut, push }: ShellProps) {
-  const state = useSyncExternalStore(engine.subscribe, engine.getState)
+  const state = useEngineSelector(engine, (s) => ({
+    synced: s.synced,
+    connection: s.connection,
+    error: s.error,
+    devices: s.devices,
+    macs: s.macs,
+  }), shallowEqual)
   const narrow = useMediaQuery(narrowQuery)
   useVisualViewportHeight(narrow)
   const [sidebarHidden, setSidebarHidden] = useState(() => stored('switchboard.sidebar') === 'hidden')
@@ -158,24 +165,26 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
   const [deviceChoice, setDeviceChoice] = useState(() => stored('switchboard.device'))
   const [projectChoice, setProjectChoiceState] = useState(() => stored('switchboard.project'))
   const device = state.devices.find((value) => value.id === deviceChoice) ?? state.devices[0]
-  const chooseDevice = (id: string) => {
+  const chooseDevice = useCallback((id: string) => {
     store('switchboard.device', id)
     setDeviceChoice(id)
     setView({ kind: 'none' })
-  }
-  const chooseProject = (id: string) => {
+  }, [setView])
+  const chooseProject = useCallback((id: string) => {
     store('switchboard.project', id)
     setProjectChoiceState(id)
-  }
+  }, [])
   // The selected project preselects the project of a new chat or search.
   const selectedProject = device?.snapshot.projects.some((project) => project.id === projectChoice) ? projectChoice : ''
   const newChatProjects = device?.snapshot.projects.filter(project => project.canUseWeb && project.canCreateChat !== false) ?? []
   const draftProject = newChatProjects.find(project => project.id === selectedProject) ?? newChatProjects[0]
   const [draftStart, setDraftStart] = useState(0)
-  const selectSidebarProject = (id: string) => {
+  const selectSidebarProject = useCallback((id: string) => {
     if (view.kind === 'new' && id !== draftProject?.id) setDraftStart(value => value + 1)
     chooseProject(id)
-  }
+  }, [chooseProject, draftProject?.id, view.kind])
+  const openChat = useCallback((id: string) => setView({ kind: 'chat', id }), [setView])
+  const closeDrawer = useCallback(() => setDrawerOpen(false), [])
   const reach = useReachability(state, device)
   const now = useNow(30_000, reach === 'mac')
   const seen = reach === 'mac' ? formatRelative(device?.seen, now) : null
@@ -183,10 +192,10 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
   let main
   if (!state.synced) main = <Page title={s('appName')}><EmptyState icon="desktop" title={state.error ? tx(state.error) : s('waitingForData')} busy={!state.error} /></Page>
   else if (!device) main = <Page title={s('appName')}><EmptyState icon="desktop" title={s('noMacs')} /></Page>
-  else if (view.kind === 'new') main = <NewChatForm key={device.id + '|' + draftStart} engine={engine} state={state} device={device} projects={newChatProjects} project={draftProject} onOpen={(id) => setView({ kind: 'chat', id })} onCancel={() => setView({ kind: 'none' })} />
-  else if (view.kind === 'search') main = <SearchForm engine={engine} state={state} device={device} initialProject={selectedProject} onOpen={(id) => setView({ kind: 'chat', id })} onCancel={() => setView({ kind: 'none' })} />
-  else if (view.kind === 'attention') main = <AttentionView engine={engine} state={state} device={device} onOpen={(id) => setView({ kind: 'chat', id })} />
-  else if (view.kind === 'chat') main = <ChatView key={device.id + '|' + view.id} engine={engine} state={state} device={device} chatID={view.id} covered={narrow && drawerOpen} onOpen={(id) => setView({ kind: 'chat', id })} />
+  else if (view.kind === 'new') main = <WithEngineState engine={engine}>{(full) => <NewChatForm key={device.id + '|' + draftStart} engine={engine} state={full} device={device} projects={newChatProjects} project={draftProject} onOpen={openChat} onCancel={() => setView({ kind: 'none' })} />}</WithEngineState>
+  else if (view.kind === 'search') main = <WithEngineState engine={engine}>{(full) => <SearchForm engine={engine} state={full} device={device} initialProject={selectedProject} onOpen={openChat} onCancel={() => setView({ kind: 'none' })} />}</WithEngineState>
+  else if (view.kind === 'attention') main = <WithEngineState engine={engine}>{(full) => <AttentionView engine={engine} state={full} device={device} onOpen={openChat} />}</WithEngineState>
+  else if (view.kind === 'chat') main = <ChatView key={device.id + '|' + view.id} engine={engine} device={device} chatID={view.id} covered={narrow && drawerOpen} onOpen={openChat} />
   else {
     const canCreate = device.snapshot.projects.some((project) => project.canUseWeb === true && project.canCreateChat !== false)
     const canSearch = device.snapshot.projects.some((project) => project.canUseWeb === true && project.canSearchChats === true)
@@ -212,9 +221,9 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
   return (
     <ShellContext.Provider value={shell}>
       <div className={className} data-lang={lang}>
-        <Sidebar engine={engine} state={state} device={device} selectedProject={view.kind === 'new' ? draftProject?.id ?? '' : selectedProject} onSelectProject={selectSidebarProject} view={view} onView={setView}
-          onChooseDevice={chooseDevice} onSignOut={onSignOut} onToggleLanguage={onToggleLanguage} theme={theme} push={push} narrow={narrow} onCloseDrawer={() => setDrawerOpen(false)} hidden={!sidebarVisible} />
-        {narrow && <div className="scrim" onClick={() => setDrawerOpen(false)} aria-hidden="true" />}
+        <Sidebar engine={engine} device={device} selectedProject={view.kind === 'new' ? draftProject?.id ?? '' : selectedProject} onSelectProject={selectSidebarProject} view={view} onView={setView}
+          onChooseDevice={chooseDevice} onSignOut={onSignOut} onToggleLanguage={onToggleLanguage} theme={theme} push={push} narrow={narrow} onCloseDrawer={closeDrawer} hidden={!sidebarVisible} />
+        {narrow && <div className="scrim" onClick={closeDrawer} aria-hidden="true" />}
         <main className="main">
           {pwaUpdate.updateAvailable && (
             <div className="banner neutral" role="status">
@@ -260,6 +269,11 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
       </div>
     </ShellContext.Provider>
   )
+}
+
+function WithEngineState({ engine, children }: { engine: EngineLike; children: (state: EngineState) => ReactNode }) {
+  const state = useSyncExternalStore(engine.subscribe, engine.getState)
+  return <>{children(state)}</>
 }
 
 function Page({ title, subtitle, children }: { title: string; subtitle?: string; children: ReactNode }) {
