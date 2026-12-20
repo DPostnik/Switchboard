@@ -81,8 +81,8 @@ struct ACPTurn {
             if lastRefusal != nil { hadAssistantTextAfterRefusal = true }
             var payloads = closeThought(at: now)
             let named = update["messageId"].string.map { id + ":assistant:" + $0 }
-            if let current = message, named == nil || named == current.id {
-                message = (current.id, current.text + text)
+            if let currentID = message?.id, named == nil || named == currentID {
+                message?.text.append(text)
             } else {
                 payloads += closeMessage()
                 segment += 1
@@ -95,14 +95,15 @@ struct ACPTurn {
             let text = Self.chunkText(update)
             guard !text.isEmpty else { return [] }
             var payloads = closeMessage()
-            if let current = thought {
-                thought = (current.id, current.text + text, current.started, current.published)
+            if thought != nil {
+                thought?.text.append(text)
             } else {
                 segment += 1
                 thought = (id + ":thinking:\(segment)", text, now, .distantPast)
                 payloads.append(.status(turn: id, text: L10n.text("Думает…", "Thinking…")))
             }
-            if let current = thought, now.timeIntervalSince(current.published) >= Self.thinkingInterval {
+            if let published = thought?.published, now.timeIntervalSince(published) >= Self.thinkingInterval,
+               let current = thought {
                 thought?.published = now
                 var item = TranscriptItem(id: current.id, kind: ActivityDetail.thinkingKind, text: current.text)
                 item.turnID = id
@@ -110,7 +111,7 @@ struct ACPTurn {
             }
             return payloads
         case "tool_call", "tool_call_update":
-            guard let call = try? ACPCodec.decode(ACPToolCall.self, from: update) else { return [] }
+            guard let call = ACPToolCall(json: update) else { return [] }
             return closeMessage() + closeThought(at: now) + tool(call, at: now)
         case "plan":
             let plan = Self.plan(update)
@@ -123,7 +124,7 @@ struct ACPTurn {
         case "compaction_summary_chunk":
             let text = Self.chunkText(update)
             guard !text.isEmpty, let compaction = update["compactionId"].string else { return [] }
-            compactionSummaries[compaction, default: ""] += text
+            compactionSummaries[compaction, default: ""].append(text)
             return []
         case "compaction_update":
             guard let compaction = update["compactionId"].string else { return [] }
@@ -260,7 +261,7 @@ struct ACPTurn {
     }
 
     static func chunkText(_ update: JSONValue) -> String {
-        (try? ACPCodec.decode(ACPContentBlock.self, from: update["content"]))?.display ?? ""
+        ACPContentBlock(json: update["content"])?.display ?? ""
     }
 
     /// Title first (the transcript's headline), then kind, locations and the raw input as data.
@@ -363,7 +364,7 @@ struct ACPTurn {
     }
 
     static func plan(_ update: JSONValue) -> AgentPlan {
-        let entries = update["entries"].array.compactMap { try? ACPCodec.decode(ACPPlanEntry.self, from: $0) }
+        let entries = update["entries"].array.compactMap(ACPPlanEntry.init(json:))
         return AgentPlan(entries: entries.map { entry in
             let status: AgentPlan.Entry.Status = switch entry.status { case "completed": .completed; case "in_progress": .inProgress; default: .pending }
             let priority = entry.priority.flatMap(AgentPlan.Entry.Priority.init(rawValue:)) ?? .medium

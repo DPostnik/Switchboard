@@ -561,7 +561,7 @@ public actor ACPIntegration: AgentIntegration {
     }
 
     private func permission(id: JSONValue, params: JSONValue, connection: ACPConnection) async {
-        guard let request = try? ACPCodec.decode(ACPPermissionRequest.self, from: params), var turn = turns[request.sessionId], !turn.cancelRequested else {
+        guard let request = ACPPermissionRequest(json: params), var turn = turns[request.sessionId], !turn.cancelRequested else {
             // Outside a running turn nothing can be approved.
             try? await connection.respond(id: id, result: ACPPermissionOutcome.cancelled)
             return

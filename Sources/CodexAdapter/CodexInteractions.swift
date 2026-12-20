@@ -47,7 +47,7 @@ extension CodexClient {
     }
     func receiveWire(_ wire: CodexWireEvent) async {
         let epoch = interactionEpoch
-        guard await transport.isCurrent(wire.generation), epoch == interactionEpoch else { return }
+        guard transport.isCurrent(wire.generation), epoch == interactionEpoch else { return }
         if requestGeneration != wire.generation {
             requestGeneration = wire.generation; seenRequestIDs.removeAll()
         }

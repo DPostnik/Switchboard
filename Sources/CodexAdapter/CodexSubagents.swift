@@ -10,6 +10,7 @@ struct CodexSubagentTracker {
     private var seenSteps: [String: Set<String>] = [:]
     private var seenTools: [String: Set<String>] = [:]
     private var lists: [String: [AgentSubagent]] = [:]
+    private var childToParent: [String: String] = [:]
 
     static func interruptTarget(_ response: JSONValue, child: String) throws -> String? {
         let thread = response["thread"]
@@ -41,7 +42,7 @@ struct CodexSubagentTracker {
     }
 
     mutating func reset() -> [AgentEvent] {
-        defer { lists.removeAll(); finalHistory.removeAll(); seenTools.removeAll(); seenSteps.removeAll() }
+        defer { lists.removeAll(); childToParent.removeAll(); finalHistory.removeAll(); seenTools.removeAll(); seenSteps.removeAll() }
         return lists.keys.map { .init(session: .init(connection: .originalCodex, nativeID: $0), payload: .subagents([])) }
     }
 
@@ -58,7 +59,7 @@ struct CodexSubagentTracker {
                 if let event = childStep(raw, now: Date()) { events.append(event) }
             }
         }
-        guard let parent = lists.keys.first(where: { lists[$0]?.contains(where: { $0.id == child }) == true }),
+        guard let parent = childToParent[child],
               let index = lists[parent]?.firstIndex(where: { $0.id == child }) else { return events }
         let before = lists[parent]![index]
         var agent = before
@@ -97,7 +98,7 @@ struct CodexSubagentTracker {
     private mutating func childStep(_ raw: JSONValue, now: Date) -> AgentEvent? {
         let p = raw["params"]
         guard let child = p["threadId"].string,
-              let parent = lists.keys.sorted().first(where: { lists[$0]?.contains(where: { $0.id == child }) == true }),
+              let parent = childToParent[child],
               var agents = lists[parent], let index = agents.firstIndex(where: { $0.id == child }) else { return nil }
         var agent = agents[index]
         let method = raw["method"].string ?? ""
@@ -181,7 +182,11 @@ struct CodexSubagentTracker {
     mutating func receive(_ raw: JSONValue, now: Date = Date()) -> AgentEvent? {
         if let event = childStep(raw, now: now) { return event }
         if raw["method"].string == "turn/started", let parent = raw["params"]["threadId"].string, let before = lists[parent] {
-            lists[parent]?.removeAll { $0.status != .running }
+            lists[parent]?.removeAll { agent in
+                guard agent.status != .running else { return false }
+                if childToParent[agent.id] == parent { childToParent[agent.id] = nil }
+                return true
+            }
             if lists[parent] != before { return .init(session: .init(connection: .originalCodex, nativeID: parent), payload: .subagents(lists[parent] ?? [])) }
         }
         let method = raw["method"].string, p = raw["params"], item = p["item"]
@@ -194,6 +199,7 @@ struct CodexSubagentTracker {
             var agents = lists[parent] ?? []
             if !agents.contains(where: { $0.id == id }) {
                 agents.append(.init(id: id, title: Self.displayName(item["agentPath"].string ?? id), type: nil, prompt: "", background: true, depth: 1, startedAt: now))
+                childToParent[id] = parent
             }
             let index = agents.firstIndex(where: { $0.id == id })!
             if let path = item["agentPath"].string { agents[index].title = Self.displayName(path) }
@@ -228,6 +234,7 @@ struct CodexSubagentTracker {
                 agents.append(.init(id: id, title: String((prompt.isEmpty ? id : prompt).prefix(200)),
                                     type: item["model"].string, prompt: String(prompt.prefix(8000)), background: true,
                                     depth: 1, startedAt: now))
+                childToParent[id] = parent
             }
             guard let index = agents.firstIndex(where: { $0.id == id }) else { continue }
             if let prompt = item["prompt"].string, agents[index].prompt.isEmpty {
@@ -248,7 +255,9 @@ struct CodexSubagentTracker {
             var excess = agents.count - Self.agentLimit
             agents.removeAll { agent in
                 guard excess > 0, agent.status != .running else { return false }
-                excess -= 1; return true
+                excess -= 1
+                if childToParent[agent.id] == parent { childToParent[agent.id] = nil }
+                return true
             }
         }
         guard agents != before else { return nil }

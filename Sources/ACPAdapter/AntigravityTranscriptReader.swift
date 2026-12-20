@@ -120,13 +120,14 @@ struct AntigravityTranscriptReader: Sendable {
         offset += UInt64(complete.count)
 
         var latestUsage: (total: TokenCounters, snapshot: UsageSnapshot)?
+        let decoder = JSONDecoder()
         var start = complete.startIndex
         while start < complete.endIndex {
             let end = complete[start...].firstIndex(of: 0x0A) ?? complete.endIndex
             let lineData = complete[start..<end]
             start = end < complete.endIndex ? complete.index(after: end) : complete.endIndex
             guard !lineData.isEmpty,
-                  let entry = try? JSONDecoder().decode(JSONValue.self, from: Data(lineData)) else { continue }
+                  let entry = try? decoder.decode(JSONValue.self, from: lineData) else { continue }
             result.contextSignals.append(.entry)
             process(entry, turnID: turnID, at: now, latestUsage: &latestUsage, into: &result)
         }
@@ -488,13 +489,14 @@ struct AntigravityTranscriptReader: Sendable {
             let complete = chunk[...lastNewline]
             childOffsets[id] = childOffset + UInt64(complete.count)
 
+            let decoder = JSONDecoder()
             var start = complete.startIndex
             while start < complete.endIndex {
                 let end = complete[start...].firstIndex(of: 0x0A) ?? complete.endIndex
                 let lineData = complete[start..<end]
                 start = end < complete.endIndex ? complete.index(after: end) : complete.endIndex
                 guard !lineData.isEmpty,
-                      let entry = try? JSONDecoder().decode(JSONValue.self, from: Data(lineData)) else { continue }
+                      let entry = try? decoder.decode(JSONValue.self, from: lineData) else { continue }
                 processChildEntry(entry, for: index, at: now)
             }
         }

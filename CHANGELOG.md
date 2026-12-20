@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Optimized Claude, ACP, and Codex streaming adapters (Wave 1A): switched `ClaudeWire` to O(N) `JSONLineBuffer`, reused `JSONDecoder` without per-line `Data` copies across adapters, replaced `ACPCodec.decode` encode/decode round-trips with direct `init?(json:)` initializers, made `ACPTurn`/`ClaudeThinkingCapture`/`CodexReasoningStream` delta appends COW-safe, and added nonisolated `OSAllocatedUnfairLock` generation early-drop, O(1) `childToParent` sub-agent routing, and per-chunk `(thread, turn, item, kind)` delta coalescing in `CodexAdapter`.
+
 - Added Wave 0A-1 performance instrumentation and baseline harnesses: non-fatal rate-limited main-thread I/O counters (`Perf.recordMainThreadIO`), passive main-runloop watchdog histogram (`>16 ms` / `>50 ms`), one-shot startup SQLite PRAGMA dumps for `AppStore`/`ChatSearchIndex`/`CapabilityLedger`, sidebar row-build test counter, restored/extended `scripts/perf/` probes (FTS phase breakdown, `wal_autocheckpoint` + `checkpoint_fullfsync` matrix, 100 KB JSONL, `git worktree add`, and Claude session `phys_footprint`), and pinned `fake-indexeddb`/`happy-dom` Web sync and React `Profiler` test harnesses.
 
 - Completed Deep Cleanup Wave 7: restructured `PERMISSIONS.md` (1,362 -> 597 lines, archiving 2026-11–2026-12 rollout diaries to `guides/archive/permissions-history.md`, validating invariants 1–16 and all cross-referenced anchors/paths, and triaging open known gaps) alongside modular splits of `DeskModel`/`DeskView`/`JobsView`/`ChatDirectoryRuntime` and `BrowserRuntime` test reorganization.

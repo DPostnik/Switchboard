@@ -31,9 +31,11 @@ struct CodexReplyTooLarge: LocalizedError, Sendable {
     private var outputPipe: Pipe?
     private var errorPipe: Pipe?
     private var buffer: JSONLineBuffer
+    private let decoder = JSONDecoder()
     private let maximumLineBytes: Int
     private var sequence = 0
-    private var generation = UUID()
+    private var generation: UUID
+    private let liveGeneration: OSAllocatedUnfairLock<UUID>
     // All provider processes for one account invalidate the same dispatch context.
     private let revision: OSAllocatedUnfairLock<UUID>
     private let preservesAccountRevision: Bool
@@ -66,6 +68,9 @@ struct CodexReplyTooLarge: LocalizedError, Sendable {
                  pinnedBinary: URL? = nil) {
         self.revision = revision; self.preservesAccountRevision = preservesAccountRevision; self.pinnedBinary = pinnedBinary
         self.maximumLineBytes = maximumLineBytes; buffer = JSONLineBuffer(maximumLineBytes: maximumLineBytes)
+        let initialGeneration = UUID()
+        generation = initialGeneration
+        liveGeneration = OSAllocatedUnfairLock(initialState: initialGeneration)
         let scoped = AsyncStream<CodexWireEvent>.makeStream()
         scopedEvents = scoped.stream; scopedSink = scoped.continuation
     }
@@ -106,7 +111,7 @@ struct CodexReplyTooLarge: LocalizedError, Sendable {
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true,
                                                attributes: [.posixPermissions: 0o700])
         let child = Process(), stdin = Pipe(), stdout = Pipe(), stderr = Pipe()
-        let token = UUID(); generation = token
+        let token = UUID(); generation = token; liveGeneration.withLock { $0 = token }
         if !preservesAccountRevision { revision.withLock { $0 = UUID() } }
         // Pin the managed pointer for this process. Other launchers may dispatch by their symlink name.
         let binary = Self.launchBinary(executable: executable, managed: Locations.agentsHome.appendingPathComponent("codex/bin/codex"),
@@ -192,7 +197,7 @@ struct CodexReplyTooLarge: LocalizedError, Sendable {
     }
 
     func invalidateAccount() { revision.withLock { $0 = UUID() }; approvalRequests.removeAll() }
-    func isCurrent(_ token: UUID) -> Bool { token == generation }
+    nonisolated func isCurrent(_ token: UUID) -> Bool { liveGeneration.withLock { $0 == token } }
     func answer(id: JSONValue, result: JSONValue, generation token: UUID, requestToken: UUID) throws {
         if let expected = CodexDispatchContext.epoch, expected != accountEpoch { throw CodexDispatchRejection.stale }
         guard token == generation, approvalRequests[id]?.epoch == accountEpoch, approvalRequests[id]?.token == requestToken else { throw CodexPendingInteraction.invalidResponse }
@@ -248,21 +253,32 @@ struct CodexReplyTooLarge: LocalizedError, Sendable {
     }
     private func ingest(_ data: Data, token: UUID) {
         guard token == generation else { return }
+        var coalescer = CodexDeltaCoalescer()
         for entry in buffer.append(data) {
             let line: Data
             switch entry {
             case .complete(let complete): line = complete
-            case .oversized(let head, let bytes): skipOversized(OversizedLineHead(head), bytes: bytes); continue
+            case .oversized(let head, let bytes):
+                if let flushed = coalescer.flush() { emit(flushed) }
+                skipOversized(OversizedLineHead(head), bytes: bytes)
+                continue
             }
             guard !line.isEmpty else { continue }
-            guard let message = try? JSONDecoder().decode(JSONValue.self, from: Data(line)) else { continue }
-            if message["method"].string != nil { emit(message); continue }
+            guard let message = try? decoder.decode(JSONValue.self, from: line) else { continue }
+            if message["method"].string != nil {
+                if let ready = coalescer.push(message) {
+                    for item in ready { emit(item) }
+                }
+                continue
+            }
+            if let flushed = coalescer.flush() { emit(flushed) }
             guard let id = message["id"].string, let c = pending.removeValue(forKey: id) else { continue }
             timeouts.removeValue(forKey: id)?.cancel()
             if message["error"] != .null {
                 c.resume(throwing: ClientFailure(message["error"]["message"].string ?? L10n.text("Ошибка протокола", "Protocol error")))
             } else { c.resume(returning: message["result"]) }
         }
+        if let flushed = coalescer.flush() { emit(flushed) }
     }
     /// One message over the limit (for example a large tool result) is skipped; the process and its turn keep
     /// running. A reply the app waits for fails at once, a server request is declined, and the chat gets a notice.
@@ -303,7 +319,9 @@ struct CodexReplyTooLarge: LocalizedError, Sendable {
     }
     public func stop() {
         let child = process, group = boundaryGroup
-        generation = UUID()
+        let nextGeneration = UUID()
+        generation = nextGeneration
+        liveGeneration.withLock { $0 = nextGeneration }
         if !preservesAccountRevision { revision.withLock { $0 = UUID() } }
         cleanUp()
         if let group {
@@ -326,3 +344,73 @@ struct CodexReplyTooLarge: LocalizedError, Sendable {
 }
 
 struct CodexWireEvent: Sendable { let generation: UUID; let message: JSONValue; var requestToken: UUID? = nil }
+
+/// Coalesces consecutive Codex streaming delta notifications within a single pipe chunk strictly by
+/// `(thread, turn, item, kind)`, flushing before any non-delta, different key, EOF, or cancel.
+struct CodexDeltaCoalescer: Sendable {
+    struct Key: Hashable, Sendable {
+        let thread: String
+        let turn: String
+        let item: String
+        let kind: String
+    }
+
+    private struct Pending {
+        let key: Key
+        var envelope: [String: JSONValue]
+        var params: [String: JSONValue]
+        var text: String
+    }
+
+    private var pending: Pending?
+
+    /// Returns any messages ready to emit in order (0, 1, or 2 items).
+    mutating func push(_ message: JSONValue) -> [JSONValue]? {
+        if let parsed = Self.delta(message) {
+            if pending?.key == parsed.key {
+                pending!.text.append(parsed.text)
+                return nil
+            }
+            let flushed = flush()
+            pending = parsed
+            return flushed.map { [$0] }
+        }
+        if let flushed = flush() {
+            return [flushed, message]
+        }
+        return [message]
+    }
+
+    mutating func flush() -> JSONValue? {
+        guard var current = pending else { return nil }
+        pending = nil
+        current.params["delta"] = .string(current.text)
+        current.envelope["params"] = .object(current.params)
+        return .object(current.envelope)
+    }
+
+    private static func delta(_ message: JSONValue) -> Pending? {
+        guard case .object(let envelope) = message,
+              envelope["id"] == nil || envelope["id"] == .null,
+              let method = envelope["method"]?.string,
+              case .object(let params) = envelope["params"],
+              let thread = params["threadId"]?.string, !thread.isEmpty,
+              let item = params["itemId"]?.string, !item.isEmpty,
+              let text = params["delta"]?.string else { return nil }
+        let kind: String
+        switch method {
+        case "item/agentMessage/delta":
+            kind = "agentMessage"
+        case "item/commandExecution/outputDelta":
+            kind = "commandOutput"
+        case "item/reasoning/summaryTextDelta":
+            kind = "reasoningSummary:\(params["summaryIndex"]?.int ?? 0)"
+        case "item/reasoning/textDelta":
+            kind = "reasoningText:\(params["contentIndex"]?.int ?? 0)"
+        default:
+            return nil
+        }
+        let key = Key(thread: thread, turn: params["turnId"]?.string ?? "", item: item, kind: kind)
+        return Pending(key: key, envelope: envelope, params: params, text: text)
+    }
+}

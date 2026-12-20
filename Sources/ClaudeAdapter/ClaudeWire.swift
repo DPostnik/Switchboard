@@ -15,7 +15,9 @@ actor ClaudeWire {
     // received before the caller starts waiting is observed as well.
     private var boundaryStartup: AsyncThrowingStream<Void, any Error>?
     private var startupSignal: AsyncThrowingStream<Void, any Error>.Continuation?
-    private var buffer = Data()
+    private var startupBuffer = Data()
+    private var lineBuffer = JSONLineBuffer(maximumLineBytes: 4 * 1024 * 1024)
+    private let decoder = JSONDecoder()
     private var pending: [String: CheckedContinuation<JSONValue, any Error>] = [:]
     /// Read-only requests that timed out; their late answers are dropped.
     private var abandoned: Set<String> = []
@@ -102,23 +104,27 @@ actor ClaudeWire {
     }
     private func ingest(_ data: Data) {
         guard !ended else { return }
-        buffer.append(data)
+        var payload = data
         if let signal = startupSignal {
             let marker = ClaudeBoundaryLaunch.readyLine.utf8
-            guard let newline = buffer.firstIndex(of: 10) else {
-                if buffer.count > marker.count { close() }
+            startupBuffer.append(payload)
+            guard let newline = startupBuffer.firstIndex(of: 10) else {
+                if startupBuffer.count > marker.count { close() }
                 return
             }
-            guard buffer[..<newline].elementsEqual(marker) else { close(); return }
-            buffer.removeSubrange(...newline)
+            guard startupBuffer[..<newline].elementsEqual(marker) else { close(); return }
+            let remainderStart = startupBuffer.index(after: newline)
+            payload = remainderStart < startupBuffer.endIndex ? Data(startupBuffer[remainderStart...]) : Data()
+            startupBuffer = Data()
             startupSignal = nil
             signal.finish()
+            if payload.isEmpty { return }
         }
-        while let newline = buffer.firstIndex(of: 10) {
-            let line = buffer[..<newline]; buffer.removeSubrange(...newline)
-            guard line.count <= 4 * 1024 * 1024 else { close(); return }
+        let lines: [Data]
+        do { lines = try lineBuffer.appendStrict(payload) } catch { close(); return }
+        for line in lines {
             if line.isEmpty { continue }
-            guard let value = try? JSONDecoder().decode(JSONValue.self, from: line) else { close(); return }
+            guard let value = try? decoder.decode(JSONValue.self, from: line) else { close(); return }
             if value["type"].string == "control_response", let id = value["response"]["request_id"].string, abandoned.remove(id) != nil { continue }
             if value["type"].string == "control_response", let id = value["response"]["request_id"].string,
                let continuation = pending.removeValue(forKey: id) {
@@ -126,7 +132,6 @@ actor ClaudeWire {
                 else { continuation.resume(throwing: ClaudeControlRefusal(message: value["response"]["error"].string)) }
             } else { sink.yield(value) }
         }
-        if buffer.count > 4 * 1024 * 1024 { close() }
     }
     func close() {
         if let process, process.isRunning {
@@ -149,6 +154,8 @@ actor ClaudeWire {
     }
     private func closed() {
         guard !ended else { return }; ended = true
+        startupBuffer = Data()
+        lineBuffer = JSONLineBuffer(maximumLineBytes: 4 * 1024 * 1024)
         startupSignal?.finish(throwing: ClientFailure(L10n.text(
             "Песочница завершила работу до запуска Claude.", "The sandbox exited before starting Claude.")))
         startupSignal = nil

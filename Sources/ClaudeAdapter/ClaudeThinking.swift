@@ -30,13 +30,16 @@ struct ClaudeThinkingCapture {
     mutating func delta(_ text: String, index: Int, at now: Date) -> TranscriptItem? {
         guard var current = block, current.index == index, !text.isEmpty else { return nil }
         let id = Self.itemID(message: current.message)
-        var item = items[id] ?? TranscriptItem(id: id, kind: ActivityDetail.thinkingKind, text: "")
-        item.text += (current.separated ? "" : "\n\n") + text
+        let needsSeparator = !current.separated
         current.separated = true; block = current
-        items[id] = item
+        if items[id] == nil {
+            items[id] = TranscriptItem(id: id, kind: ActivityDetail.thinkingKind, text: "")
+        }
+        if needsSeparator { items[id]!.text.append("\n\n") }
+        items[id]!.text.append(text)
         guard now.timeIntervalSince(lastPublished) >= Self.interval else { return nil }
         lastPublished = now
-        return item
+        return items[id]
     }
 
     /// Ends the block and adds its duration; returns the item when the message has thinking text.
@@ -54,10 +57,13 @@ struct ClaudeThinkingCapture {
     mutating func message(_ message: String, thinking: String) -> TranscriptItem? {
         guard !thinking.isEmpty else { return nil }
         let id = Self.itemID(message: message)
-        var item = items[id] ?? TranscriptItem(id: id, kind: ActivityDetail.thinkingKind, text: "")
-        guard !item.text.contains(thinking) else { return nil }
-        item.text += (item.text.isEmpty ? "" : "\n\n") + thinking
-        items[id] = item
-        return item
+        if items[id] == nil {
+            items[id] = TranscriptItem(id: id, kind: ActivityDetail.thinkingKind, text: thinking)
+            return items[id]
+        }
+        guard !items[id]!.text.contains(thinking) else { return nil }
+        if !items[id]!.text.isEmpty { items[id]!.text.append("\n\n") }
+        items[id]!.text.append(thinking)
+        return items[id]
     }
 }

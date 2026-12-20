@@ -2542,3 +2542,94 @@ private actor LiveProgressStubAgent: AgentIntegration {
     await adapter.releaseGenerationScope("scope-integration-reuse")
     await adapter.disconnect()
 }
+
+@Test func acpDirectJSONInitializersMatchCodableDecoder() throws {
+    func decodeCodable<T: Decodable>(_ type: T.Type, _ json: JSONValue) -> T? {
+        guard let data = try? JSONEncoder().encode(json) else { return nil }
+        return try? JSONDecoder().decode(T.self, from: data)
+    }
+    func assertParity<T: Decodable & ACPJSONDecodable & Equatable>(_ type: T.Type, _ cases: [JSONValue]) {
+        for json in cases {
+            #expect(T(json: json) == decodeCodable(type, json), "Mismatch for \(type) on \(json)")
+        }
+    }
+
+    assertParity(ACPInitializeResponse.self, [
+        .object([
+            "protocolVersion": .number(1),
+            "agentCapabilities": .object([
+                "loadSession": .bool(true),
+                "promptCapabilities": .object(["image": .bool(true), "audio": .string("bad")]),
+                "sessionCapabilities": .object(["resume": .object([:]), "close": .bool(true)]),
+                "auth": .object(["logout": .object([:])]),
+                "_meta": .object(["antigravity": .object(["systemPrompt": .object(["append": .bool(true)])])])
+            ]),
+            "authMethods": .array([
+                .object(["id": .string("a"), "name": .string("OAuth"), "type": .string("agent")]),
+                .object(["id": .number(7), "name": .string("bad")]),
+                .object(["id": .string("b"), "name": .string("Term"), "description": .null, "type": .number(1)]),
+            ]),
+            "agentInfo": .object(["name": .string("ag"), "title": .string("AG"), "version": .string("1.5.26")]),
+        ]),
+        .object(["protocolVersion": .number(1.5)]),
+        .object(["protocolVersion": .string("1")]),
+        .string("not-an-object"),
+    ])
+
+    assertParity(ACPConfigOption.self, [
+        .object([
+            "id": .string("model"), "name": .string("Model"), "category": .string("model"), "type": .string("select"),
+            "currentValue": .string("neon"),
+            "options": .array([
+                .object(["group": .string("g1"), "options": .array([
+                    .object(["value": .string("neon"), "name": .string("Neon"), "description": .string("Fast")]),
+                    .object(["value": .number(1), "name": .string("Bad")]),
+                ])]),
+                .object(["value": .string("pro"), "name": .string("Pro"), "description": .null]),
+            ]),
+        ]),
+        .object(["id": .string("only-id")]),
+    ])
+
+    assertParity(ACPCommand.self, [
+        .object(["name": .string("plan"), "description": .string("Make plan"), "input": .object(["hint": .string("goal")])]),
+        .object(["name": .string("x"), "description": .number(1)]),
+        .object(["description": .string("missing-name")]),
+    ])
+
+    assertParity(ACPToolCall.self, [
+        .object([
+            "toolCallId": .string("tc-1"), "title": .string("Read"), "kind": .string("read"), "status": .string("completed"),
+            "content": .array([
+                .object(["type": .string("content"), "content": .object(["type": .string("text"), "text": .string("ok")])]),
+                .object(["type": .string("diff"), "path": .string("a.swift"), "newText": .string("x")]),
+                .object(["type": .number(9)]),
+            ]),
+            "locations": .array([
+                .object(["path": .string("a.swift"), "line": .number(42)]),
+                .object(["path": .string("b.swift"), "line": .number(3.5)]),
+            ]),
+            "rawInput": .object(["k": .string("v")]),
+            "rawOutput": .null,
+        ]),
+        .object(["title": .string("no-id")]),
+    ])
+
+    assertParity(ACPPlanEntry.self, [
+        .object(["content": .string("Step 1"), "priority": .string("high"), "status": .string("pending")]),
+        .object(["content": .string("Step 2"), "priority": .number(1)]),
+    ])
+
+    assertParity(ACPPermissionRequest.self, [
+        .object([
+            "sessionId": .string("s1"),
+            "toolCall": .object(["toolCallId": .string("tc-1"), "title": .string("Run")]),
+            "options": .array([.object(["optionId": .string("o1"), "name": .string("Allow"), "kind": .string("allow_once")])]),
+        ]),
+        .object([
+            "sessionId": .string("s1"),
+            "toolCall": .object(["toolCallId": .string("tc-1")]),
+            "options": .array([.object(["optionId": .string("o1"), "name": .string("Bad")])]),
+        ]),
+    ])
+}

@@ -11,9 +11,28 @@ extension KeyedDecodingContainer {
     func lenient<T: Decodable>(_ type: T.Type, _ key: Key) -> T? { (try? decodeIfPresent(T.self, forKey: key)) ?? nil }
 }
 
+protocol ACPJSONDecodable {
+    init?(json: JSONValue)
+}
+
+private func exactInt(_ value: JSONValue) -> Int? {
+    guard case .number(let n) = value, n.isFinite, n.rounded(.towardZero) == n,
+          n >= Double(Int.min), n < Double(Int.max) else { return nil }
+    return Int(n)
+}
+
+private func strictOptional<T>(_ object: [String: JSONValue], _ key: String, _ parse: (JSONValue) -> T?) -> (valid: Bool, value: T?) {
+    guard let raw = object[key], raw != .null else { return (true, nil) }
+    guard let parsed = parse(raw) else { return (false, nil) }
+    return (true, parsed)
+}
+
 enum ACPCodec {
-    static func decode<T: Decodable>(_ type: T.Type, from value: JSONValue) throws -> T {
-        try JSONDecoder().decode(T.self, from: JSONEncoder().encode(value))
+    static func decode<T: ACPJSONDecodable>(_ type: T.Type, from value: JSONValue) throws -> T {
+        guard let decoded = T(json: value) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Invalid \(type) JSON"))
+        }
+        return decoded
     }
     static func encode<T: Encodable>(_ value: T) throws -> JSONValue {
         try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(value))
@@ -21,8 +40,11 @@ enum ACPCodec {
 }
 
 /// An object whose presence is the information (capability markers such as `sessionCapabilities.resume: {}`).
-struct ACPMarker: Codable, Equatable, Sendable {
+struct ACPMarker: Codable, Equatable, Sendable, ACPJSONDecodable {
     init() {}
+    init?(json: JSONValue) {
+        guard case .object = json else { return nil }
+    }
     init(from decoder: any Decoder) throws {
         guard case .object = try JSONValue(from: decoder) else {
             throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "capability marker is not an object"))
@@ -31,10 +53,21 @@ struct ACPMarker: Codable, Equatable, Sendable {
     func encode(to encoder: any Encoder) throws { var c = encoder.singleValueContainer(); try c.encode([String: String]()) }
 }
 
-struct ACPImplementation: Codable, Equatable, Sendable {
+struct ACPImplementation: Codable, Equatable, Sendable, ACPJSONDecodable {
     var name: String
     var title: String?
     var version: String
+    init(name: String, title: String? = nil, version: String) {
+        self.name = name; self.title = title; self.version = version
+    }
+    init?(json: JSONValue) {
+        guard case .object(let o) = json,
+              let name = o["name"]?.string,
+              let version = o["version"]?.string else { return nil }
+        let title = strictOptional(o, "title", \.string)
+        guard title.valid else { return nil }
+        self.init(name: name, title: title.value, version: version)
+    }
 }
 
 // MARK: initialize
@@ -61,11 +94,19 @@ struct ACPInitializeRequest: Codable, Sendable {
     var clientInfo: ACPImplementation
 }
 
-struct ACPAgentCapabilities: Decodable, Equatable, Sendable {
-    struct Session: Decodable, Equatable, Sendable {
+struct ACPAgentCapabilities: Decodable, Equatable, Sendable, ACPJSONDecodable {
+    struct Session: Decodable, Equatable, Sendable, ACPJSONDecodable {
         var list: ACPMarker?, resume: ACPMarker?, close: ACPMarker?, delete: ACPMarker?, additionalDirectories: ACPMarker?
         enum CodingKeys: String, CodingKey { case list, resume, close, delete, additionalDirectories }
         init() {}
+        init?(json: JSONValue) {
+            guard case .object(let o) = json else { return nil }
+            list = o["list"].flatMap(ACPMarker.init(json:))
+            resume = o["resume"].flatMap(ACPMarker.init(json:))
+            close = o["close"].flatMap(ACPMarker.init(json:))
+            delete = o["delete"].flatMap(ACPMarker.init(json:))
+            additionalDirectories = o["additionalDirectories"].flatMap(ACPMarker.init(json:))
+        }
         init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             list = c.lenient(ACPMarker.self, .list); resume = c.lenient(ACPMarker.self, .resume)
@@ -73,20 +114,30 @@ struct ACPAgentCapabilities: Decodable, Equatable, Sendable {
             additionalDirectories = c.lenient(ACPMarker.self, .additionalDirectories)
         }
     }
-    struct Prompt: Decodable, Equatable, Sendable {
+    struct Prompt: Decodable, Equatable, Sendable, ACPJSONDecodable {
         var image = false, audio = false, embeddedContext = false
         enum CodingKeys: String, CodingKey { case image, audio, embeddedContext }
         init() {}
+        init?(json: JSONValue) {
+            guard case .object(let o) = json else { return nil }
+            image = o["image"]?.bool ?? false
+            audio = o["audio"]?.bool ?? false
+            embeddedContext = o["embeddedContext"]?.bool ?? false
+        }
         init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             image = c.lenient(Bool.self, .image) ?? false; audio = c.lenient(Bool.self, .audio) ?? false
             embeddedContext = c.lenient(Bool.self, .embeddedContext) ?? false
         }
     }
-    struct Auth: Decodable, Equatable, Sendable {
+    struct Auth: Decodable, Equatable, Sendable, ACPJSONDecodable {
         var logout: ACPMarker?
         enum CodingKeys: String, CodingKey { case logout }
         init() {}
+        init?(json: JSONValue) {
+            guard case .object(let o) = json else { return nil }
+            logout = o["logout"].flatMap(ACPMarker.init(json:))
+        }
         init(from decoder: any Decoder) throws { logout = try decoder.container(keyedBy: CodingKeys.self).lenient(ACPMarker.self, .logout) }
     }
     var loadSession = false
@@ -98,6 +149,14 @@ struct ACPAgentCapabilities: Decodable, Equatable, Sendable {
     var supportsAntigravitySystemPromptAppend = false
     enum CodingKeys: String, CodingKey { case loadSession, promptCapabilities, sessionCapabilities, auth, meta = "_meta" }
     init() {}
+    init?(json: JSONValue) {
+        guard case .object(let o) = json else { return nil }
+        loadSession = o["loadSession"]?.bool ?? false
+        promptCapabilities = o["promptCapabilities"].flatMap(Prompt.init(json:)) ?? Prompt()
+        sessionCapabilities = o["sessionCapabilities"].flatMap(Session.init(json:)) ?? Session()
+        auth = o["auth"].flatMap(Auth.init(json:)) ?? Auth()
+        supportsAntigravitySystemPromptAppend = o["_meta"]?["antigravity"]["systemPrompt"]["append"].bool == true
+    }
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         loadSession = c.lenient(Bool.self, .loadSession) ?? false
@@ -109,27 +168,47 @@ struct ACPAgentCapabilities: Decodable, Equatable, Sendable {
     }
 }
 
-struct ACPAuthMethod: Decodable, Equatable, Sendable {
+struct ACPAuthMethod: Decodable, Equatable, Sendable, ACPJSONDecodable {
     var id: String
     var name: String
     var description: String?
     /// Absent or "agent": the agent runs the flow inside `authenticate`. "terminal": the client must run the agent in a terminal.
     var type: String?
     var isAgentFlow: Bool { type == nil || type == "agent" }
+    init(id: String, name: String, description: String? = nil, type: String? = nil) {
+        self.id = id; self.name = name; self.description = description; self.type = type
+    }
+    init?(json: JSONValue) {
+        guard case .object(let o) = json,
+              let id = o["id"]?.string,
+              let name = o["name"]?.string else { return nil }
+        let description = strictOptional(o, "description", \.string)
+        let type = strictOptional(o, "type", \.string)
+        guard description.valid, type.valid else { return nil }
+        self.init(id: id, name: name, description: description.value, type: type.value)
+    }
 }
 
-struct ACPInitializeResponse: Decodable, Sendable {
+struct ACPInitializeResponse: Decodable, Equatable, Sendable, ACPJSONDecodable {
     var protocolVersion: Int
     var agentCapabilities: ACPAgentCapabilities
     var authMethods: [ACPAuthMethod]
     var agentInfo: ACPImplementation?
     enum CodingKeys: String, CodingKey { case protocolVersion, agentCapabilities, authMethods, agentInfo }
+    init?(json: JSONValue) {
+        guard case .object(let o) = json,
+              let protocolVersion = o["protocolVersion"].flatMap(exactInt) else { return nil }
+        self.protocolVersion = protocolVersion
+        agentCapabilities = o["agentCapabilities"].flatMap(ACPAgentCapabilities.init(json:)) ?? ACPAgentCapabilities()
+        authMethods = (o["authMethods"]?.array ?? []).compactMap(ACPAuthMethod.init(json:))
+        agentInfo = o["agentInfo"].flatMap(ACPImplementation.init(json:))
+    }
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         protocolVersion = try c.decode(Int.self, forKey: .protocolVersion)
         agentCapabilities = c.lenient(ACPAgentCapabilities.self, .agentCapabilities) ?? ACPAgentCapabilities()
         // Invalid entries are skipped, as the schema says (`x-deserialize-skip-invalid-items`).
-        authMethods = (c.lenient([JSONValue].self, .authMethods) ?? []).compactMap { try? ACPCodec.decode(ACPAuthMethod.self, from: $0) }
+        authMethods = (c.lenient([JSONValue].self, .authMethods) ?? []).compactMap(ACPAuthMethod.init(json:))
         agentInfo = c.lenient(ACPImplementation.self, .agentInfo)
     }
 }
@@ -183,8 +262,21 @@ struct ACPSessionRequest: Encodable, Sendable {
     }
 }
 
-struct ACPConfigOption: Codable, Equatable, Sendable {
-    struct Choice: Codable, Equatable, Sendable { var value: String; var name: String; var description: String? }
+struct ACPConfigOption: Codable, Equatable, Sendable, ACPJSONDecodable {
+    struct Choice: Codable, Equatable, Sendable, ACPJSONDecodable {
+        var value: String; var name: String; var description: String?
+        init(value: String, name: String, description: String? = nil) {
+            self.value = value; self.name = name; self.description = description
+        }
+        init?(json: JSONValue) {
+            guard case .object(let o) = json,
+                  let value = o["value"]?.string,
+                  let name = o["name"]?.string else { return nil }
+            let description = strictOptional(o, "description", \.string)
+            guard description.valid else { return nil }
+            self.init(value: value, name: name, description: description.value)
+        }
+    }
     var id: String
     var name: String
     var category: String?
@@ -197,6 +289,21 @@ struct ACPConfigOption: Codable, Equatable, Sendable {
     init(id: String, name: String, category: String?, type: String, currentValue: JSONValue, options: [Choice]) {
         self.id = id; self.name = name; self.category = category; self.type = type; self.currentValue = currentValue; self.options = options
     }
+    init?(json: JSONValue) {
+        guard case .object(let o) = json,
+              let id = o["id"]?.string,
+              let name = o["name"]?.string,
+              let type = o["type"]?.string else { return nil }
+        self.id = id
+        self.name = name
+        self.category = o["category"]?.string
+        self.type = type
+        self.currentValue = o["currentValue"] ?? .null
+        self.options = (o["options"]?.array ?? []).flatMap { entry -> [Choice] in
+            if entry["group"] != .null { return entry["options"].array.compactMap(Choice.init(json:)) }
+            return Choice(json: entry).map { [$0] } ?? []
+        }
+    }
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
@@ -205,13 +312,13 @@ struct ACPConfigOption: Codable, Equatable, Sendable {
         type = try c.decode(String.self, forKey: .type)
         currentValue = c.lenient(JSONValue.self, .currentValue) ?? .null
         options = (c.lenient([JSONValue].self, .options) ?? []).flatMap { entry -> [Choice] in
-            if entry["group"] != .null { return entry["options"].array.compactMap { try? ACPCodec.decode(Choice.self, from: $0) } }
-            return (try? ACPCodec.decode(Choice.self, from: entry)).map { [$0] } ?? []
+            if entry["group"] != .null { return entry["options"].array.compactMap(Choice.init(json:)) }
+            return Choice(json: entry).map { [$0] } ?? []
         }
     }
     static func list(_ value: JSONValue) -> [Self]? {
         guard case .array(let entries) = value else { return nil }
-        return entries.compactMap { try? ACPCodec.decode(Self.self, from: $0) }
+        return entries.compactMap(Self.init(json:))
     }
     /// A session's config options from a `session/new`, `session/load` or `session/resume` response.
     static func session(_ response: JSONValue) -> [Self]? {
@@ -243,11 +350,17 @@ struct ACPConfigOption: Codable, Equatable, Sendable {
 }
 
 /// One `available_commands_update` entry, typed as "/name" in the composer.
-struct ACPCommand: Decodable, Equatable, Sendable {
+struct ACPCommand: Decodable, Equatable, Sendable, ACPJSONDecodable {
     var name: String
     var description: String?
     var hint: String?
     enum CodingKeys: String, CodingKey { case name, description, input }
+    init?(json: JSONValue) {
+        guard case .object(let o) = json, let name = o["name"]?.string else { return nil }
+        self.name = name
+        self.description = o["description"]?.string
+        self.hint = o["input"]?["hint"].string
+    }
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         name = try c.decode(String.self, forKey: .name)
@@ -255,20 +368,36 @@ struct ACPCommand: Decodable, Equatable, Sendable {
         hint = c.lenient(JSONValue.self, .input)?["hint"].string
     }
     static func list(_ value: JSONValue) -> [AgentCommand] {
-        value.array.compactMap { try? ACPCodec.decode(Self.self, from: $0) }.filter { !$0.name.isEmpty }
+        value.array.compactMap(Self.init(json:)).filter { !$0.name.isEmpty }
             .map { AgentCommand(name: $0.name, description: $0.description ?? "", inputHint: $0.hint) }
     }
 }
 
-struct ACPNewSessionResponse: Decodable, Sendable {
+struct ACPNewSessionResponse: Decodable, Equatable, Sendable, ACPJSONDecodable {
     var sessionId: String
+    init(sessionId: String) { self.sessionId = sessionId }
+    init?(json: JSONValue) {
+        guard case .object(let o) = json, let sessionId = o["sessionId"]?.string else { return nil }
+        self.sessionId = sessionId
+    }
 }
 
-struct ACPContentBlock: Codable, Equatable, Sendable {
+struct ACPContentBlock: Codable, Equatable, Sendable, ACPJSONDecodable {
     var type: String
     var text: String?
     var uri: String?
     var name: String?
+    init(type: String, text: String? = nil, uri: String? = nil, name: String? = nil) {
+        self.type = type; self.text = text; self.uri = uri; self.name = name
+    }
+    init?(json: JSONValue) {
+        guard case .object(let o) = json, let type = o["type"]?.string else { return nil }
+        let text = strictOptional(o, "text", \.string)
+        let uri = strictOptional(o, "uri", \.string)
+        let name = strictOptional(o, "name", \.string)
+        guard text.valid, uri.valid, name.valid else { return nil }
+        self.init(type: type, text: text.value, uri: uri.value, name: name.value)
+    }
     static func text(_ text: String) -> Self { .init(type: "text", text: text) }
     /// Readable form of a block; non-text blocks are named, never fetched.
     var display: String {
@@ -305,15 +434,37 @@ enum ACPStopReason {
 
 // MARK: session/update
 
-struct ACPToolCallLocation: Codable, Equatable, Sendable { var path: String; var line: Int? }
+struct ACPToolCallLocation: Codable, Equatable, Sendable, ACPJSONDecodable {
+    var path: String; var line: Int?
+    init(path: String, line: Int? = nil) { self.path = path; self.line = line }
+    init?(json: JSONValue) {
+        guard case .object(let o) = json, let path = o["path"]?.string else { return nil }
+        let line = strictOptional(o, "line", exactInt)
+        guard line.valid else { return nil }
+        self.init(path: path, line: line.value)
+    }
+}
 
-struct ACPToolCallContent: Decodable, Equatable, Sendable {
+struct ACPToolCallContent: Decodable, Equatable, Sendable, ACPJSONDecodable {
     var type: String
     var content: ACPContentBlock?
     var path: String?
     var oldText: String?
     var newText: String?
     var terminalId: String?
+    init(type: String, content: ACPContentBlock? = nil, path: String? = nil, oldText: String? = nil, newText: String? = nil, terminalId: String? = nil) {
+        self.type = type; self.content = content; self.path = path; self.oldText = oldText; self.newText = newText; self.terminalId = terminalId
+    }
+    init?(json: JSONValue) {
+        guard case .object(let o) = json, let type = o["type"]?.string else { return nil }
+        let content = strictOptional(o, "content", ACPContentBlock.init(json:))
+        let path = strictOptional(o, "path", \.string)
+        let oldText = strictOptional(o, "oldText", \.string)
+        let newText = strictOptional(o, "newText", \.string)
+        let terminalId = strictOptional(o, "terminalId", \.string)
+        guard content.valid, path.valid, oldText.valid, newText.valid, terminalId.valid else { return nil }
+        self.init(type: type, content: content.value, path: path.value, oldText: oldText.value, newText: newText.value, terminalId: terminalId.value)
+    }
     var display: String {
         switch type {
         case "content": return content?.display ?? ""
@@ -328,7 +479,7 @@ struct ACPToolCallContent: Decodable, Equatable, Sendable {
 }
 
 /// A `tool_call`, a `tool_call_update` or the `toolCall` of a permission request: everything but the ID is optional on update.
-struct ACPToolCall: Decodable, Sendable {
+struct ACPToolCall: Decodable, Equatable, Sendable, ACPJSONDecodable {
     var toolCallId: String
     var title: String?
     var kind: String?
@@ -338,29 +489,78 @@ struct ACPToolCall: Decodable, Sendable {
     var rawInput: JSONValue?
     var rawOutput: JSONValue?
     enum CodingKeys: String, CodingKey { case toolCallId, title, kind, status, content, locations, rawInput, rawOutput }
+    init?(json: JSONValue) {
+        guard case .object(let o) = json, let toolCallId = o["toolCallId"]?.string else { return nil }
+        self.toolCallId = toolCallId
+        title = o["title"]?.string
+        kind = o["kind"]?.string
+        status = o["status"]?.string
+        if case .array(let items) = o["content"] { content = items.compactMap(ACPToolCallContent.init(json:)) }
+        if case .array(let items) = o["locations"] { locations = items.compactMap(ACPToolCallLocation.init(json:)) }
+        rawInput = o["rawInput"].flatMap { $0 == .null ? nil : $0 }
+        rawOutput = o["rawOutput"].flatMap { $0 == .null ? nil : $0 }
+    }
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         toolCallId = try c.decode(String.self, forKey: .toolCallId)
         title = c.lenient(String.self, .title); kind = c.lenient(String.self, .kind); status = c.lenient(String.self, .status)
-        content = c.lenient([JSONValue].self, .content).map { $0.compactMap { try? ACPCodec.decode(ACPToolCallContent.self, from: $0) } }
-        locations = c.lenient([JSONValue].self, .locations).map { $0.compactMap { try? ACPCodec.decode(ACPToolCallLocation.self, from: $0) } }
+        content = c.lenient([JSONValue].self, .content).map { $0.compactMap(ACPToolCallContent.init(json:)) }
+        locations = c.lenient([JSONValue].self, .locations).map { $0.compactMap(ACPToolCallLocation.init(json:)) }
         rawInput = c.lenient(JSONValue.self, .rawInput); rawOutput = c.lenient(JSONValue.self, .rawOutput)
     }
 }
 
-struct ACPPlanEntry: Decodable, Equatable, Sendable { var content: String; var priority: String?; var status: String? }
+struct ACPPlanEntry: Decodable, Equatable, Sendable, ACPJSONDecodable {
+    var content: String; var priority: String?; var status: String?
+    init(content: String, priority: String? = nil, status: String? = nil) {
+        self.content = content; self.priority = priority; self.status = status
+    }
+    init?(json: JSONValue) {
+        guard case .object(let o) = json, let content = o["content"]?.string else { return nil }
+        let priority = strictOptional(o, "priority", \.string)
+        let status = strictOptional(o, "status", \.string)
+        guard priority.valid, status.valid else { return nil }
+        self.init(content: content, priority: priority.value, status: status.value)
+    }
+}
 
-struct ACPPermissionOption: Decodable, Equatable, Sendable {
+struct ACPPermissionOption: Decodable, Equatable, Sendable, ACPJSONDecodable {
     var optionId: String
     var name: String
     /// allow_once, allow_always, reject_once or reject_always.
     var kind: String
+    init(optionId: String, name: String, kind: String) {
+        self.optionId = optionId; self.name = name; self.kind = kind
+    }
+    init?(json: JSONValue) {
+        guard case .object(let o) = json,
+              let optionId = o["optionId"]?.string,
+              let name = o["name"]?.string,
+              let kind = o["kind"]?.string else { return nil }
+        self.init(optionId: optionId, name: name, kind: kind)
+    }
 }
 
-struct ACPPermissionRequest: Decodable, Sendable {
+struct ACPPermissionRequest: Decodable, Equatable, Sendable, ACPJSONDecodable {
     var sessionId: String
     var toolCall: ACPToolCall
     var options: [ACPPermissionOption]
+    init(sessionId: String, toolCall: ACPToolCall, options: [ACPPermissionOption]) {
+        self.sessionId = sessionId; self.toolCall = toolCall; self.options = options
+    }
+    init?(json: JSONValue) {
+        guard case .object(let o) = json,
+              let sessionId = o["sessionId"]?.string,
+              let toolCall = o["toolCall"].flatMap(ACPToolCall.init(json:)),
+              case .array(let rawOptions) = o["options"] else { return nil }
+        var parsedOptions: [ACPPermissionOption] = []
+        parsedOptions.reserveCapacity(rawOptions.count)
+        for item in rawOptions {
+            guard let option = ACPPermissionOption(json: item) else { return nil }
+            parsedOptions.append(option)
+        }
+        self.init(sessionId: sessionId, toolCall: toolCall, options: parsedOptions)
+    }
 }
 
 enum ACPPermissionOutcome {

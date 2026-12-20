@@ -121,4 +121,29 @@ struct SubagentTimelineTests {
         #expect(sub.report == "## Overview\n\n- First bullet\n- Second bullet")
         #expect(AntigravityTranscriptReader.subagentTranscriptURL(sessionTranscript: parentFile, subagentID: "../escape") == nil)
     }
+
+    @Test func acpTurnAndClaudeThinkingAppendInLinearTime() {
+        let start = Date(timeIntervalSince1970: 1_000)
+        var thinking = ClaudeThinkingCapture(turn: "turn-1")
+        thinking.start(message: "msg-1", index: 0, at: start)
+        for i in 0..<2_000 {
+            _ = thinking.delta("chunk-\(i) ", index: 0, at: start)
+        }
+        let stopped = thinking.stop(index: 0, at: start.addingTimeInterval(1))
+        #expect(stopped?.text.hasPrefix("chunk-0 chunk-1 ") == true)
+        #expect(stopped?.text.hasSuffix("chunk-1999 ") == true)
+
+        var turn = ACPTurn(id: "turn-1", cwd: "/tmp", prompt: ACPTurn.userItem(turn: "turn-1", text: "hi"), attended: true, startedAt: start)
+        for i in 0..<2_000 {
+            _ = turn.apply("agent_thought_chunk", .object(["content": .object(["type": .string("text"), "text": .string("t\(i) ")])]), at: start)
+        }
+        for i in 0..<2_000 {
+            _ = turn.apply("agent_message_chunk", .object(["content": .object(["type": .string("text"), "text": .string("m\(i) ")])]), at: start)
+        }
+        _ = turn.close(at: start.addingTimeInterval(1))
+        let thought = turn.items.first { $0.kind == ActivityDetail.thinkingKind }
+        let assistant = turn.items.first { $0.kind == "assistant" }
+        #expect(thought?.text.hasPrefix("t0 t1 ") == true && thought?.text.hasSuffix("t1999 ") == true)
+        #expect(assistant?.text.hasPrefix("m0 m1 ") == true && assistant?.text.hasSuffix("m1999 ") == true)
+    }
 }

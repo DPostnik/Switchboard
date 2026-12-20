@@ -23,14 +23,17 @@ struct CodexReasoningStream {
         case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
             guard let thread = p["threadId"].string, !thread.isEmpty, let id = p["itemId"].string,
                   let delta = p["delta"].string, !delta.isEmpty else { return nil }
-            var entry = entries[id] ?? Entry(thread: thread)
-            guard entry.thread == thread else { return nil }
-            if method == "item/reasoning/summaryTextDelta" { entry.summary[p["summaryIndex"].int ?? 0, default: ""] += delta }
-            else { entry.content[p["contentIndex"].int ?? 0, default: ""] += delta }
-            let due = now.timeIntervalSince(entry.lastPublished) >= Self.interval
-            if due { entry.lastPublished = now }
-            entries[id] = entry
+            if entries[id] == nil { entries[id] = Entry(thread: thread) }
+            guard entries[id]!.thread == thread else { return nil }
+            if method == "item/reasoning/summaryTextDelta" {
+                entries[id]!.summary[p["summaryIndex"].int ?? 0, default: ""].append(delta)
+            } else {
+                entries[id]!.content[p["contentIndex"].int ?? 0, default: ""].append(delta)
+            }
+            let due = now.timeIntervalSince(entries[id]!.lastPublished) >= Self.interval
+            if due { entries[id]!.lastPublished = now }
             guard due else { return nil }
+            let entry = entries[id]!
             let text = CodexDecoding.reasoningText(summary: entry.summary.sorted { $0.key < $1.key }.map(\.value),
                                                    content: entry.content.sorted { $0.key < $1.key }.map(\.value))
             guard !text.isEmpty else { return nil }

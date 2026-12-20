@@ -59,6 +59,7 @@ actor ACPConnection {
     private var outputPipe: Pipe?
     private var errorPipe: Pipe?
     private var buffer: JSONLineBuffer
+    private let decoder = JSONDecoder()
     private let maximumLineBytes: Int
     private var sequence = 0
     private var generation = UUID()
@@ -215,7 +216,7 @@ actor ACPConnection {
         }
         for line in lines {
             guard !line.allSatisfy({ $0 == 32 || $0 == 9 || $0 == 13 }) else { continue }
-            guard let message = try? JSONDecoder().decode(JSONValue.self, from: line), case .object = message else {
+            guard let message = try? decoder.decode(JSONValue.self, from: line), case .object = message else {
                 sink.yield(.malformed("invalid-json")); continue
             }
             if message["method"].string != nil { sink.yield(.message(message)); continue }
