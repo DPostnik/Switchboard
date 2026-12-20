@@ -46,27 +46,51 @@ public actor ChatSearchIndex {
         public var isEmpty: Bool { content.isEmpty && metadata.isEmpty && removed.isEmpty }
     }
 
-    /// Owns one SQLite handle and closes it when released, so the actor needs no deinit of its own.
+    /// Owns one SQLite handle and its cached statements; finalizes every statement strictly before closing.
     private final class Connection {
         let db: OpaquePointer
+        private var statements: [String: OpaquePointer] = [:]
         init(db: OpaquePointer) { self.db = db }
-        deinit { sqlite3_close(db) }
+        func statement(_ sql: String) throws -> OpaquePointer {
+            if let cached = statements[sql] { return cached }
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { throw ChatSearchIndex.failure }
+            statements[sql] = stmt
+            return stmt
+        }
+        func finalizeAll() {
+            for stmt in statements.values { sqlite3_finalize(stmt) }
+            statements.removeAll()
+        }
+        deinit {
+            finalizeAll()
+            sqlite3_close(db)
+        }
     }
 
     private let file: URL
+    private let checkpointInterval: Duration
     /// Opened on first use and kept for the actor's lifetime; dropped after a failed call so the next call reopens.
     private var connection: Connection?
+    private var walDirty = false
+    private var checkpointTask: Task<Void, Never>?
+    /// Number of passive WAL checkpoints executed; exposed for tests.
+    var checkpointCount = 0
     /// Searches run on their own read-only connection, so a query never waits behind `index()` (WAL lets it read
     /// the last commit while a write is in progress).
     private let reader: Reader
     /// The newest search per scope; an older one still running in that scope stops at its next progress check.
     private let generations = OSAllocatedUnfairLock(initialState: [String: UInt64]())
-    public init(file: URL) { self.file = file; reader = Reader(file: file) }
+    public init(file: URL) { self.init(file: file, checkpointInterval: .seconds(60)) }
+    init(file: URL, checkpointInterval: Duration) {
+        self.file = file; self.checkpointInterval = checkpointInterval; reader = Reader(file: file)
+    }
+    deinit { checkpointTask?.cancel() }
 
     public func plan(_ chats: [ChatInfo]) throws -> Plan {
-        try withDatabase { db in
+        try withDatabase { conn in
             var stored: [String: (content: Double, updated: Double, info: ChatInfo)] = [:]
-            try Self.query(db, "SELECT id, project_id, project, project_path, title, agent, archived, updated, summary, content_updated FROM chats") { row in
+            try Self.cachedQuery(conn, "SELECT id, project_id, project, project_path, title, agent, archived, updated, summary, content_updated FROM chats") { row in
                 let info = ChatInfo(id: row.text(0), projectID: row.text(1), project: row.text(2), projectPath: row.text(3), title: row.text(4),
                                     agent: row.text(5), archived: row.int(6) != 0, updated: Date(timeIntervalSince1970: row.double(7)),
                                     summary: row.text(8), session: nil)
@@ -92,46 +116,49 @@ public actor ChatSearchIndex {
     public func index(_ chats: [(info: ChatInfo, transcript: Data?)]) throws {
         let decoder = JSONDecoder()
         let prepared = chats.map { chat in (chat.info, Self.messages(chat.transcript, info: chat.info, decoder: decoder)) }
-        try withDatabase { db in
-            try Self.transaction(db) {
+        try withDatabase { conn in
+            try Self.transaction(conn.db) {
                 for (info, messages) in prepared {
                     var stored: (count: Int, digest: String)?
-                    try Self.query(db, "SELECT chats.message_count, message_digests.digest FROM chats JOIN message_digests ON message_digests.chat_id = chats.id WHERE chats.id=?",
-                                   [info.id]) { stored = ($0.int(0), $0.text(1)) }
+                    try Self.cachedQuery(conn, "SELECT chats.message_count, message_digests.digest FROM chats JOIN message_digests ON message_digests.chat_id = chats.id WHERE chats.id=?",
+                                         [info.id]) { stored = ($0.int(0), $0.text(1)) }
                     let digests = Self.digests(messages, prefix: stored?.count ?? 0)
                     if let stored, stored.count <= messages.count, digests.prefix == stored.digest {
-                        try Self.deleteMessages(db, id: info.id, below: 0)
-                        try Self.run(db, "DELETE FROM chats WHERE id=?", [info.id])
-                        try Self.insertChat(db, info, messages: messages, from: stored.count)
+                        try Self.deleteMessages(conn, id: info.id, below: 0)
+                        try Self.cachedStep(conn, "DELETE FROM chats WHERE id=?", [info.id])
+                        try Self.insertChat(conn, info, messages: messages, from: stored.count)
                     } else {
-                        try Self.removeRows(db, id: info.id)
-                        try Self.insertChat(db, info, messages: messages, from: 0)
+                        try Self.removeRows(conn, id: info.id)
+                        try Self.insertChat(conn, info, messages: messages, from: 0)
                     }
-                    try Self.run(db, "INSERT OR REPLACE INTO message_digests (chat_id, digest) VALUES (?,?)", [info.id, digests.all])
+                    try Self.cachedStep(conn, "INSERT OR REPLACE INTO message_digests (chat_id, digest) VALUES (?,?)", [info.id, digests.all])
                 }
             }
-            try Self.reclaimFreePages(db)
+            try Self.reclaimFreePages(conn)
+            markWALDirty()
         }
     }
 
     public func updateMetadata(_ chats: [ChatInfo]) throws {
-        try withDatabase { db in
-            try Self.transaction(db) {
+        try withDatabase { conn in
+            try Self.transaction(conn.db) {
                 for info in chats {
-                    try Self.run(db, "UPDATE chats SET project_id=?, project=?, project_path=?, title=?, agent=?, archived=?, updated=?, summary=? WHERE id=?",
-                                 [info.projectID, info.project, info.projectPath, info.title, info.agent, info.archived ? 1 : 0,
-                                  info.updated.timeIntervalSince1970, info.summary, info.id])
-                    try Self.deleteMessages(db, id: info.id, below: 0)
-                    try Self.insertMessages(db, chatID: info.id, Self.headerRows(info))
+                    try Self.cachedStep(conn, "UPDATE chats SET project_id=?, project=?, project_path=?, title=?, agent=?, archived=?, updated=?, summary=? WHERE id=?",
+                                        [info.projectID, info.project, info.projectPath, info.title, info.agent, info.archived ? 1 : 0,
+                                         info.updated.timeIntervalSince1970, info.summary, info.id])
+                    try Self.deleteMessages(conn, id: info.id, below: 0)
+                    try Self.insertMessages(conn, chatID: info.id, Self.headerRows(info))
                 }
             }
+            markWALDirty()
         }
     }
 
     public func remove(_ ids: [String]) throws {
-        try withDatabase { db in
-            try Self.transaction(db) { for id in ids { try Self.removeRows(db, id: id) } }
-            try Self.reclaimFreePages(db)
+        try withDatabase { conn in
+            try Self.transaction(conn.db) { for id in ids { try Self.removeRows(conn, id: id) } }
+            try Self.reclaimFreePages(conn)
+            markWALDirty()
         }
     }
 
@@ -197,7 +224,7 @@ public actor ChatSearchIndex {
                     var best: [(row: Int, chat: String)] = [], seen: Set<String> = []
                     let order = recent ? "rowid DESC" : "bm25(messages)"
                     // Stops reading once `limit` chats are found; newest-first rows then never reach the rest.
-                    try ChatSearchIndex.queryWhile(db, "SELECT rowid, chat_id FROM messages WHERE messages MATCH ? ORDER BY \(order) LIMIT 3000", [match]) { row in
+                    try ChatSearchIndex.cachedQueryWhile(connection, "SELECT rowid, chat_id FROM messages WHERE messages MATCH ? ORDER BY \(order) LIMIT 3000", [match]) { row in
                         let id = row.text(1)
                         if seen.insert(id).inserted { best.append((row.int(0), id)) }
                         return best.count < limit
@@ -219,6 +246,18 @@ public actor ChatSearchIndex {
             }
         }
 
+        func rows(_ sql: String) throws -> [[String]] {
+            let connection = try connection ?? open()
+            var rows: [[String]] = []
+            try ChatSearchIndex.query(connection.db, sql) { row in rows.append((0..<row.count).map(row.text)) }
+            return rows
+        }
+
+        func hasOpenTransaction() -> Bool {
+            guard let connection else { return false }
+            return sqlite3_txn_state(connection.db, nil) != SQLITE_TXN_NONE
+        }
+
         private func open() throws -> Connection {
             var db: OpaquePointer?
             guard sqlite3_open_v2(file.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
@@ -227,6 +266,9 @@ public actor ChatSearchIndex {
             }
             let connection = Connection(db: db)
             sqlite3_busy_timeout(db, 5000)
+            // Read-only connection: apply only read-compatible PRAGMAs (no write PRAGMAs or mmap_size).
+            try ChatSearchIndex.exec(db, "PRAGMA temp_store=MEMORY")
+            try ChatSearchIndex.exec(db, "PRAGMA cache_size=-16000")
             Perf.logSQLitePragmas(name: "ChatSearchIndex.reader", db: db)
             self.connection = connection
             return connection
@@ -298,10 +340,52 @@ public actor ChatSearchIndex {
 
     /// Text columns of every row of `sql`; tests read query plans, pragmas and counts through it.
     func rows(_ sql: String) throws -> [[String]] {
-        try withDatabase { db in
+        try withDatabase { conn in
             var rows: [[String]] = []
-            try Self.query(db, sql) { row in rows.append((0..<row.count).map(row.text)) }
+            try Self.query(conn.db, sql) { row in rows.append((0..<row.count).map(row.text)) }
             return rows
+        }
+    }
+
+    /// Test seam: reads PRAGMAs/rows from the read-only `Reader` connection.
+    func readerRows(_ sql: String) async throws -> [[String]] {
+        try await reader.rows(sql)
+    }
+
+    /// Test seam: reports whether the writer connection currently holds an open transaction.
+    func writerHasOpenTransaction() -> Bool {
+        guard let connection else { return false }
+        return sqlite3_txn_state(connection.db, nil) != SQLITE_TXN_NONE
+    }
+
+    /// Test seam: reports whether the read-only `Reader` connection currently holds an open transaction.
+    func readerHasOpenTransaction() async -> Bool {
+        await reader.hasOpenTransaction()
+    }
+
+    private func markWALDirty() {
+        walDirty = true
+        guard checkpointTask == nil else { return }
+        checkpointTask = Task { [weak self, checkpointInterval] in
+            try? await Task.sleep(for: checkpointInterval)
+            guard !Task.isCancelled else { return }
+            await self?.checkpointIfDirty()
+        }
+    }
+
+    /// Runs a non-blocking passive WAL checkpoint when writes have occurred since the last checkpoint.
+    public func checkpointIfDirty() {
+        checkpointTask?.cancel(); checkpointTask = nil
+        guard walDirty, let connection else { return }
+        var logFrames: Int32 = 0, checkpointedFrames: Int32 = 0
+        let rc = sqlite3_wal_checkpoint_v2(connection.db, nil, SQLITE_CHECKPOINT_PASSIVE, &logFrames, &checkpointedFrames)
+        if rc == SQLITE_OK {
+            checkpointCount += 1
+            if logFrames <= 0 || checkpointedFrames >= logFrames {
+                walDirty = false
+            } else {
+                markWALDirty()
+            }
         }
     }
 
@@ -353,11 +437,11 @@ public actor ChatSearchIndex {
     private static let deleteRecordsSQL = "DELETE FROM message_rows WHERE chat_id=? AND position<?"
 
     /// Writes the chat's row, its header rows and its messages from position `from` on; earlier ones are already stored.
-    private static func insertChat(_ db: OpaquePointer, _ info: ChatInfo, messages: [Message], from: Int) throws {
+    private static func insertChat(_ conn: Connection, _ info: ChatInfo, messages: [Message], from: Int) throws {
         let first = messages.first { $0.role == "user" }.map { String($0.text.prefix(300)) } ?? ""
         // 0 when no message carries a time; date filters then rely on the last activity alone.
         let started = messages.lazy.compactMap(\.date).first?.timeIntervalSince1970 ?? 0
-        try run(db, """
+        try cachedStep(conn, """
             INSERT INTO chats (id, project_id, project, project_path, title, agent, archived, updated, summary, content_updated, started, message_count, first_request)
             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
             """, [info.id, info.projectID, info.project, info.projectPath, info.title, info.agent, info.archived ? 1 : 0,
@@ -365,7 +449,7 @@ public actor ChatSearchIndex {
         let rows = messages.enumerated().dropFirst(from).map { position, message in
             MessageRow(position: position, role: message.role, date: message.date?.timeIntervalSince1970, text: message.text)
         }
-        try insertMessages(db, chatID: info.id, headerRows(info) + rows)
+        try insertMessages(conn, chatID: info.id, headerRows(info) + rows)
     }
 
     /// Title and summary are searchable rows with negative positions, so a title match ranks with the text.
@@ -376,26 +460,28 @@ public actor ChatSearchIndex {
     }
 
     /// Every inserted message records its rowid, which later deletes look up by chat.
-    private static func insertMessages(_ db: OpaquePointer, chatID: String, _ rows: [MessageRow]) throws {
-        try prepare(db, "INSERT INTO messages (chat_id, position, role, date, text) VALUES (?,?,?,?,?)") { insert in
-            try prepare(db, "INSERT INTO message_rows (chat_id, row, position) VALUES (?,?,?)") { record in
-                for row in rows {
-                    try step(insert, [chatID, row.position, row.role, row.date, row.text])
-                    try step(record, [chatID, Int(sqlite3_last_insert_rowid(db)), row.position])
-                }
-            }
+    private static func insertMessages(_ conn: Connection, chatID: String, _ rows: [MessageRow]) throws {
+        let insert = try conn.statement("INSERT INTO messages (chat_id, position, role, date, text) VALUES (?,?,?,?,?)")
+        let record = try conn.statement("INSERT INTO message_rows (chat_id, row, position) VALUES (?,?,?)")
+        defer {
+            sqlite3_reset(insert); sqlite3_clear_bindings(insert)
+            sqlite3_reset(record); sqlite3_clear_bindings(record)
+        }
+        for row in rows {
+            try step(insert, [chatID, row.position, row.role, row.date, row.text])
+            try step(record, [chatID, Int(sqlite3_last_insert_rowid(conn.db)), row.position])
         }
     }
 
-    private static func deleteMessages(_ db: OpaquePointer, id: String, below position: Int) throws {
-        try run(db, deleteMessagesSQL, [id, position])
-        try run(db, deleteRecordsSQL, [id, position])
+    private static func deleteMessages(_ conn: Connection, id: String, below position: Int) throws {
+        try cachedStep(conn, deleteMessagesSQL, [id, position])
+        try cachedStep(conn, deleteRecordsSQL, [id, position])
     }
 
-    private static func removeRows(_ db: OpaquePointer, id: String) throws {
-        try deleteMessages(db, id: id, below: Int.max)
-        try run(db, "DELETE FROM chats WHERE id=?", [id])
-        try run(db, "DELETE FROM message_digests WHERE chat_id=?", [id])
+    private static func removeRows(_ conn: Connection, id: String) throws {
+        try deleteMessages(conn, id: id, below: Int.max)
+        try cachedStep(conn, "DELETE FROM chats WHERE id=?", [id])
+        try cachedStep(conn, "DELETE FROM message_digests WHERE chat_id=?", [id])
     }
 
     /// FNV-1a over role, text and time of the first `prefix` messages and of all of them: an equal prefix digest
@@ -421,18 +507,22 @@ public actor ChatSearchIndex {
 
     /// Returns free pages to the file system once deletes have left a megabyte of them (the file uses incremental
     /// auto-vacuum since schema 3).
-    private static func reclaimFreePages(_ db: OpaquePointer) throws {
+    private static func reclaimFreePages(_ conn: Connection) throws {
         var free = 0
-        try query(db, "PRAGMA freelist_count") { free = $0.int(0) }
-        if free >= 256 { try exec(db, "PRAGMA incremental_vacuum") }
+        try cachedQuery(conn, "PRAGMA freelist_count") { free = $0.int(0) }
+        if free >= 256 { try exec(conn.db, "PRAGMA incremental_vacuum") }
     }
 
     /// Runs `operation` on the actor's connection, opening it on the first call. A failed call drops the handle,
     /// so a broken connection is replaced on the next call instead of being reused.
-    private func withDatabase<T>(_ operation: (OpaquePointer) throws -> T) throws -> T {
+    private func withDatabase<T>(_ operation: (Connection) throws -> T) throws -> T {
         let connection = try connection ?? open()
-        do { return try operation(connection.db) }
-        catch { self.connection = nil; throw error }
+        do { return try operation(connection) }
+        catch {
+            checkpointTask?.cancel(); checkpointTask = nil; walDirty = false
+            self.connection = nil
+            throw error
+        }
     }
 
     private func open() throws -> Connection {
@@ -443,7 +533,14 @@ public actor ChatSearchIndex {
         sqlite3_busy_timeout(db, 5000)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         // Readers in other processes (the chat tools) keep working while this process writes.
+        // Write PRAGMAs strictly on writer (Decisions #2 & #7; no mmap_size).
         try Self.exec(db, "PRAGMA journal_mode=WAL")
+        try Self.exec(db, "PRAGMA synchronous=NORMAL")
+        try Self.exec(db, "PRAGMA temp_store=MEMORY")
+        try Self.exec(db, "PRAGMA cache_size=-16000")
+        try Self.exec(db, "PRAGMA journal_size_limit=33554432")
+        try Self.exec(db, "PRAGMA wal_autocheckpoint=1000")
+        try Self.exec(db, "PRAGMA checkpoint_fullfsync=OFF")
         Perf.logSQLitePragmas(name: "ChatSearchIndex.writer", db: db)
         var version: String?
         if (try? Self.query(db, "SELECT value FROM meta WHERE key='schema'", [], { version = $0.text(0) })) == nil || version != Self.schemaVersion {
@@ -522,8 +619,28 @@ public actor ChatSearchIndex {
         guard sqlite3_step(statement) == SQLITE_DONE else { throw failure }
     }
 
-    private static func run(_ db: OpaquePointer, _ sql: String, _ values: [Any?]) throws {
-        try prepare(db, sql) { try step($0, values) }
+    private static func cachedStep(_ conn: Connection, _ sql: String, _ values: [Any?]) throws {
+        let statement = try conn.statement(sql)
+        defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
+        try step(statement, values)
+    }
+
+    private static func cachedQuery(_ conn: Connection, _ sql: String, _ values: [Any?] = [], _ each: (Row) -> Void) throws {
+        try cachedQueryWhile(conn, sql, values) { each($0); return true }
+    }
+
+    /// Steps a cached statement until rows end or `each` returns false; always resets and clears bindings on exit
+    /// so no read transaction remains open between calls.
+    private static func cachedQueryWhile(_ conn: Connection, _ sql: String, _ values: [Any?], _ each: (Row) -> Bool) throws {
+        let statement = try conn.statement(sql)
+        defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
+        bind(statement, values)
+        while true {
+            let result = sqlite3_step(statement)
+            if result == SQLITE_DONE { return }
+            guard result == SQLITE_ROW else { throw failure }
+            guard each(Row(statement: statement)) else { return }
+        }
     }
 
     private static func query(_ db: OpaquePointer, _ sql: String, _ values: [Any?] = [], _ each: (Row) -> Void) throws {
@@ -533,6 +650,7 @@ public actor ChatSearchIndex {
     /// Steps until the rows end or `each` returns false.
     private static func queryWhile(_ db: OpaquePointer, _ sql: String, _ values: [Any?], _ each: (Row) -> Bool) throws {
         try prepare(db, sql) { statement in
+            defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
             bind(statement, values)
             while true {
                 let result = sqlite3_step(statement)

@@ -449,3 +449,85 @@ private func savedChat(_ store: AppStore, id: String = "chat") async throws -> (
     let reencoded = try JSONDecoder().decode(ManagedJob.self, from: JSONEncoder().encode(decodedJob))
     #expect(reencoded.routine == decodedJob.routine)
 }
+
+@Test func appStoreAppliesConfiguredPragmasAndLeavesNoOpenTransactions() async throws {
+    let file = temporaryStoreFile()
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    let store = AppStore(file: file, flushDelay: .seconds(30), flushInterval: .seconds(30), checkpointInterval: .milliseconds(50))
+    let (chat, source) = try await savedChat(store, id: "pragma-chat")
+
+    // In-process PRAGMA read-back on the live writer connection.
+    #expect(try await store.pragmaText("journal_mode")?.lowercased() == "wal")
+    #expect(try await store.pragmaText("synchronous") == "1")
+    #expect(try await store.pragmaText("temp_store") == "2")
+    #expect(try await store.pragmaText("cache_size") == "-16000")
+    #expect(try await store.pragmaText("journal_size_limit") == "33554432")
+    #expect(try await store.pragmaText("wal_autocheckpoint") == "1000")
+    #expect(try await store.pragmaText("checkpoint_fullfsync") == "0")
+    #expect(try await store.pragmaText("mmap_size") == "0")
+
+    // Cached statements leave zero open transactions after every operation.
+    try await store.recordTranscriptItem(TranscriptItem(id: "m1", kind: "user", text: "Hello PRAGMA"), conversationID: chat.id, source: source)
+    #expect(try await store.hasOpenTransaction() == false)
+    await store.flushTranscripts()
+    #expect(try await store.hasOpenTransaction() == false)
+    _ = try await store.loadTranscript(conversationID: chat.id)
+    #expect(try await store.hasOpenTransaction() == false)
+    _ = try await store.recentMessages(conversationID: chat.id, limit: 10)
+    #expect(try await store.hasOpenTransaction() == false)
+    _ = try await store.loadUsage()
+    #expect(try await store.hasOpenTransaction() == false)
+    _ = try await store.loadArchiveSummaries()
+    #expect(try await store.hasOpenTransaction() == false)
+
+    // Periodic passive WAL checkpoint fires after dirty writes.
+    var state = try await store.load()
+    state.chats[0].title = "Updated Title"
+    try await store.save(state)
+    let before = await store.checkpointCount
+    let deadline = Date().addingTimeInterval(5)
+    while await store.checkpointCount <= before, Date() < deadline {
+        try await Task.sleep(for: .milliseconds(25))
+    }
+    #expect(await store.checkpointCount > before)
+}
+
+@Test func cachedDataVersionDetectsExternalCommitsAndSingleEncodeMatchesRevision() async throws {
+    let file = temporaryStoreFile()
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    let first = AppStore(file: file, flushDelay: .seconds(30), flushInterval: .seconds(30))
+    let second = AppStore(file: file, flushDelay: .seconds(30), flushInterval: .seconds(30))
+    let (chat, source) = try await savedChat(first, id: "shared-chat")
+
+    // External writer updates app state; first instance's cached PRAGMA data_version invalidates chatMeta/app caches.
+    var state = try await second.load()
+    state.chats[0].archived = true
+    try await second.save(state)
+    let reloaded = try await first.load()
+    #expect(reloaded.chats.first?.isArchived == true)
+
+    // Single-encode itemsJSON splice produces byte-identical revision and exact round-trip.
+    let items = [
+        TranscriptItem(id: "u1", kind: "user", text: "Привет, мир"),
+        TranscriptItem(id: "a1", kind: "assistant", text: "Hello, world", phase: "final_answer",
+                       timing: ResponseTiming(startedAt: nil, completedAt: Date(timeIntervalSince1970: 1_700_000_000)))
+    ]
+    let capturedAt = Date(timeIntervalSince1970: 1_700_000_005)
+    let baseline = try LocalHistory.snapshot(conversation: chat.conversationID, source: source, items: items, capturedAt: capturedAt)
+    let (built, itemsJSON) = try LocalHistory.snapshotWithItemsJSON(conversation: chat.conversationID, source: source, items: items, capturedAt: capturedAt)
+    #expect(built.revision == baseline.revision)
+    #expect(built == baseline)
+    let spliced = try LocalHistory.encodeSnapshot(built, itemsJSON: itemsJSON)
+    let decoded = try JSONDecoder().decode(AgentTranscriptSnapshot.self, from: spliced)
+    #expect(decoded == baseline)
+    #expect(decoded.revision == baseline.revision)
+
+    // End-to-end through AppStore.recordTranscriptItem + flushTranscripts + reload on second instance.
+    for item in items {
+        try await first.recordTranscriptItem(item, conversationID: chat.id, source: source)
+    }
+    await first.flushTranscripts()
+    let fromSecond = try #require(try await second.loadTranscript(conversationID: chat.id))
+    #expect(fromSecond.revision == baseline.revision)
+    #expect(fromSecond.items == baseline.items)
+}

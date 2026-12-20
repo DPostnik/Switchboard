@@ -459,3 +459,100 @@ private func call(_ id: Int, _ name: String, _ arguments: [String: Any]) -> [Str
     #expect(ChatDirectory.serverArguments(script: "/s.py", snapshot: "/d.json", chat: "c", index: "/i.sqlite", recipe: "/r.md")
             == ["/s.py", "--snapshot", "/d.json", "--chat", "c", "--index", "/i.sqlite", "--recipe", "/r.md"])
 }
+
+@Test func chatSearchIndexAppliesWriterAndReaderPragmasWithoutDanglingReadTransactions() async throws {
+    let root = try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent(ChatSearchIndex.fileName)
+    let index = ChatSearchIndex(file: file, checkpointInterval: .milliseconds(50))
+    let a = info("a", title: "Alpha search"), b = info("b", title: "Beta search")
+    try await index.index([
+        (a, blob(a, [("user", "alpha keyword one"), ("assistant", "alpha keyword two")])),
+        (b, blob(b, [("user", "alpha keyword three"), ("assistant", "beta keyword four")]))
+    ])
+
+    // Writer PRAGMAs (Decisions #2 & #7; no mmap_size).
+    #expect(try await index.rows("PRAGMA journal_mode").first?.first?.lowercased() == "wal")
+    #expect(try await index.rows("PRAGMA synchronous").first?.first == "1")
+    #expect(try await index.rows("PRAGMA temp_store").first?.first == "2")
+    #expect(try await index.rows("PRAGMA cache_size").first?.first == "-16000")
+    #expect(try await index.rows("PRAGMA journal_size_limit").first?.first == "33554432")
+    #expect(try await index.rows("PRAGMA wal_autocheckpoint").first?.first == "1000")
+    #expect(try await index.rows("PRAGMA checkpoint_fullfsync").first?.first == "0")
+    #expect(try await index.rows("PRAGMA mmap_size").first?.first == "0")
+
+    // Reader (SQLITE_OPEN_READONLY) PRAGMAs: read-compatible only.
+    _ = try await index.search("alpha", limit: 1) // early stop in cachedQueryWhile
+    #expect(await index.readerHasOpenTransaction() == false)
+    _ = try await index.search("al", limit: 10) // 2-char recent path
+    #expect(await index.readerHasOpenTransaction() == false)
+    #expect(try await index.readerRows("PRAGMA temp_store").first?.first == "2")
+    #expect(try await index.readerRows("PRAGMA cache_size").first?.first == "-16000")
+    #expect(await index.readerHasOpenTransaction() == false)
+    #expect(await index.writerHasOpenTransaction() == false)
+
+    // Interrupted search also resets cached statements and leaves zero open read transactions.
+    let interrupted = ChatSearchIndex.Interrupt { true }
+    do {
+        _ = try await index.search("alpha", limit: 10, interrupt: interrupted)
+        Issue.record("Expected CancellationError")
+    } catch is CancellationError {}
+    #expect(await index.readerHasOpenTransaction() == false)
+
+    // Writer WAL checkpoint must report busy=0 right after Reader searches (no lingering WAL read lock).
+    let ckpt = try await index.rows("PRAGMA wal_checkpoint(TRUNCATE)").first
+    #expect(ckpt?.first == "0")
+
+    // Periodic passive WAL checkpoint fires after dirty writes.
+    let before = await index.checkpointCount
+    var renamed = a; renamed.title = "Alpha renamed"
+    try await index.updateMetadata([renamed])
+    let deadline = Date().addingTimeInterval(5)
+    while await index.checkpointCount <= before, Date() < deadline {
+        try await Task.sleep(for: .milliseconds(25))
+    }
+    #expect(await index.checkpointCount > before)
+}
+
+@Test func chatSearchIndexRecoversBidirectionalDivergenceAndFutureSchemaDowngrade() async throws {
+    let root = try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent(ChatSearchIndex.fileName)
+    let index = ChatSearchIndex(file: file)
+
+    let t1 = Date(timeIntervalSince1970: 1_800_000_000)
+    let t2 = Date(timeIntervalSince1970: 1_800_000_120)
+    let a1 = info("a", title: "Alpha v1", updated: t1)
+    let a2 = info("a", title: "Alpha v2", updated: t2)
+    let b1 = info("b", title: "Beta", updated: t2)
+    let c1 = info("c", title: "Orphan", updated: t2)
+
+    // Case 1: chat-index lagging behind metadata (metadata has a2 + b1; index only has a1).
+    try await index.index([(a1, blob(a1, [("user", "old alpha words")]))])
+    let lagPlan = try await index.plan([a2, b1])
+    #expect(lagPlan.content.sorted() == ["a", "b"])
+    try await index.index([
+        (a2, blob(a2, [("user", "new alpha words")])),
+        (b1, blob(b1, [("user", "beta words")]))
+    ])
+    #expect(try await index.search("new alpha").map(\.chatID) == ["a"])
+    #expect(try await index.search("beta").map(\.chatID) == ["b"])
+
+    // Case 2: chat-index ahead of metadata (index has a2 + b1 + c1; metadata rolled back to a1 only).
+    try await index.index([(c1, blob(c1, [("user", "orphan words")]))])
+    let aheadPlan = try await index.plan([a1])
+    #expect(aheadPlan.content == ["a"])
+    #expect(aheadPlan.removed.sorted() == ["b", "c"])
+    try await index.remove(aheadPlan.removed)
+    try await index.index([(a1, blob(a1, [("user", "old alpha words")]))])
+    #expect(try await index.search("orphan").isEmpty)
+    #expect(try await index.search("beta").isEmpty)
+    #expect(try await index.search("old alpha").map(\.chatID) == ["a"])
+
+    // Case 3: v4 -> v3 downgrade recovery (future schema version triggers clean v3 rebuild).
+    _ = try await index.rows("UPDATE meta SET value='4' WHERE key='schema'")
+    let reopened = ChatSearchIndex(file: file)
+    #expect(try await reopened.rows("SELECT value FROM meta WHERE key='schema'").first?.first == "3")
+    let rebuildPlan = try await reopened.plan([a1])
+    #expect(rebuildPlan.content == ["a"])
+    try await reopened.index([(a1, blob(a1, [("user", "rebuilt alpha words")]))])
+    #expect(try await reopened.search("rebuilt").map(\.chatID) == ["a"])
+}

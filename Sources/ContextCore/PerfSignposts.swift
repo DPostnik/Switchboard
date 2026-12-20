@@ -163,10 +163,11 @@ public enum Perf {
         let pageSize = pragma("page_size")
         let journalMode = pragma("journal_mode")
         let synchronous = pragma("synchronous")
+        let tempStore = pragma("temp_store")
         let cacheSize = pragma("cache_size")
         let autocheckpoint = pragma("wal_autocheckpoint")
         let journalSizeLimit = pragma("journal_size_limit")
-        log.notice("sqlite.pragma[\(name, privacy: .public)]: page_size=\(pageSize, privacy: .public) journal_mode=\(journalMode, privacy: .public) synchronous=\(synchronous, privacy: .public) cache_size=\(cacheSize, privacy: .public) wal_autocheckpoint=\(autocheckpoint, privacy: .public) journal_size_limit=\(journalSizeLimit, privacy: .public)")
+        log.notice("sqlite.pragma[\(name, privacy: .public)]: page_size=\(pageSize, privacy: .public) journal_mode=\(journalMode, privacy: .public) synchronous=\(synchronous, privacy: .public) temp_store=\(tempStore, privacy: .public) cache_size=\(cacheSize, privacy: .public) wal_autocheckpoint=\(autocheckpoint, privacy: .public) journal_size_limit=\(journalSizeLimit, privacy: .public)")
     }
 
     static var heartbeatRunning: Bool { heartbeat.isRunning }

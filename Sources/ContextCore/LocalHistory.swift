@@ -20,6 +20,15 @@ public enum LocalHistory {
     public static func snapshot(conversation: ConversationID, source: AgentSessionReference,
                                 items: [TranscriptItem], completeness: AgentTranscriptSnapshot.Completeness = .partial,
                                 capturedAt: Date = Date()) throws -> AgentTranscriptSnapshot {
+        try snapshotWithItemsJSON(conversation: conversation, source: source, items: items,
+                                  completeness: completeness, capturedAt: capturedAt).snapshot
+    }
+
+    /// Builds a normalized snapshot and returns the `.sortedKeys` JSON bytes of `items` used to compute `revision`,
+    /// so `AppStore` can splice them into the stored blob without encoding `items` a second time.
+    public static func snapshotWithItemsJSON(conversation: ConversationID, source: AgentSessionReference,
+                                             items: [TranscriptItem], completeness: AgentTranscriptSnapshot.Completeness = .partial,
+                                             capturedAt: Date = Date()) throws -> (snapshot: AgentTranscriptSnapshot, itemsJSON: Data) {
         // Tool bodies enter the store capped (`ActivityRetention`), whichever path recorded them.
         let normalized = items.map { entry in
             let item = ActivityRetention.cap(entry)
@@ -27,9 +36,37 @@ public enum LocalHistory {
                                        text: item.text, presentation: item)
         }
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
-        let revision = SHA256.hash(data: try encoder.encode(normalized)).map { String(format: "%02x", $0) }.joined()
-        return AgentTranscriptSnapshot(conversation: conversation, source: source, revision: revision,
-                                       capturedAt: capturedAt, completeness: completeness, items: normalized)
+        let itemsJSON = try encoder.encode(normalized)
+        let revision = SHA256.hash(data: itemsJSON).map { String(format: "%02x", $0) }.joined()
+        let snapshot = AgentTranscriptSnapshot(conversation: conversation, source: source, revision: revision,
+                                               capturedAt: capturedAt, completeness: completeness, items: normalized)
+        return (snapshot, itemsJSON)
+    }
+
+    private struct SnapshotHeader: Encodable {
+        let version: Int
+        let conversation: ConversationID
+        let source: AgentSessionReference
+        let revision: String
+        let capturedAt: Date
+        let completeness: AgentTranscriptSnapshot.Completeness
+    }
+
+    /// Encodes `snapshot` by encoding its small header and splicing pre-encoded `itemsJSON` bytes directly.
+    public static func encodeSnapshot(_ snapshot: AgentTranscriptSnapshot, itemsJSON: Data) throws -> Data {
+        let header = SnapshotHeader(version: snapshot.version, conversation: snapshot.conversation,
+                                    source: snapshot.source, revision: snapshot.revision,
+                                    capturedAt: snapshot.capturedAt, completeness: snapshot.completeness)
+        let headerData = try JSONEncoder().encode(header)
+        guard headerData.last == UInt8(ascii: "}") else {
+            return try JSONEncoder().encode(snapshot)
+        }
+        var out = Data(capacity: headerData.count + 9 + itemsJSON.count)
+        out.append(headerData.dropLast())
+        out.append(contentsOf: #","items":"#.utf8)
+        out.append(itemsJSON)
+        out.append(UInt8(ascii: "}"))
+        return out
     }
 
     public static func agentName(for agent: AgentID) -> String {
