@@ -421,6 +421,19 @@ export interface WebMessage {
   truncated?: boolean | null
   images?: RemoteImage[] | null
   imageError?: boolean | null
+  updated?: string | null
+}
+
+/** Lightweight `(id, updated)` row returned by reconciliation index queries. */
+export interface WebMessageStub {
+  id: string
+  updated?: string | null
+}
+
+/** Cheap safety-probe result (`count` + latest `updated`) for active chats. */
+export interface WebMessagesProbe {
+  count: number
+  maxUpdated: string | null
 }
 
 /** Realtime invalidation (`changed` broadcast on `remote:<owner>`). */

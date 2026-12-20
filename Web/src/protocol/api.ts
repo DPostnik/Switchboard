@@ -3,7 +3,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { commandRow, isUUID, validateCommand } from './commands'
 import { normalizeWebMessages } from './messages'
-import type { RemoteCommand, RemoteDevice, RemoteSnapshotDelta, WebMessage } from './types'
+import type { RemoteCommand, RemoteDevice, RemoteSnapshotDelta, WebMessage, WebMessageStub, WebMessagesProbe } from './types'
 
 export type RemoteErrorKind = 'signedOut' | 'request' | 'notStored' | 'uncertain' | 'setup' | 'invalid'
 
@@ -118,20 +118,68 @@ export class RemoteAPI {
     if (outcome === 'uncertain') throw new RemoteError('uncertain', status, message)
   }
 
-  /** Full messages of one web chat in order, paginated by 1000 rows. */
-  async webMessages(device: string, chat: string): Promise<WebMessage[]> {
+  /** Full or incremental (`updated >= since`) messages of one web chat in order, paginated by 1000 rows. */
+  async webMessages(device: string, chat: string, since?: string): Promise<WebMessage[]> {
     if (!isUUID(device)) throw new RemoteError('invalid')
     const page = 1000
     const rows: WebMessage[] = []
     for (let from = 0; from < 100_000; from += page) {
       // Optional attachment fields are absent on older hosts/schemas.
-      const result = await this.client.from('remote_web_messages').select('*')
-        .eq('device', device).eq('chat', chat).order('seq', { ascending: true }).range(from, from + page - 1).abortSignal(this.signal())
+      let query = this.client.from('remote_web_messages').select('*')
+        .eq('device', device).eq('chat', chat)
+      if (since) query = query.gte('updated', since)
+      const result = await query.order('seq', { ascending: true }).range(from, from + page - 1).abortSignal(this.signal())
       const batch = check(result as Result<WebMessage[]>) ?? []
       rows.push(...batch)
       if (batch.length < page) break
     }
     return normalizeWebMessages(rows)
+  }
+
+  /** Lightweight `(id, updated)` index of one web chat for reconciliation. */
+  async webMessageIndex(device: string, chat: string): Promise<WebMessageStub[]> {
+    if (!isUUID(device)) throw new RemoteError('invalid')
+    const page = 1000
+    const rows: WebMessageStub[] = []
+    for (let from = 0; from < 100_000; from += page) {
+      const result = await this.client.from('remote_web_messages').select('id,updated')
+        .eq('device', device).eq('chat', chat).order('seq', { ascending: true }).range(from, from + page - 1).abortSignal(this.signal())
+      const batch = check(result as Result<WebMessageStub[]>) ?? []
+      rows.push(...batch)
+      if (batch.length < page) break
+    }
+    return rows
+  }
+
+  /** Fetches specific web messages by ID (chunked for URL length safety). */
+  async webMessagesByIDs(device: string, chat: string, ids: string[]): Promise<WebMessage[]> {
+    if (!isUUID(device)) throw new RemoteError('invalid')
+    if (ids.length === 0) return []
+    const chunkSize = 100
+    const rows: WebMessage[] = []
+    for (let index = 0; index < ids.length; index += chunkSize) {
+      const chunk = ids.slice(index, index + chunkSize)
+      const result = await this.client.from('remote_web_messages').select('*')
+        .eq('device', device).eq('chat', chat).in('id', chunk).order('seq', { ascending: true }).abortSignal(this.signal())
+      const batch = check(result as Result<WebMessage[]>) ?? []
+      rows.push(...batch)
+    }
+    return normalizeWebMessages(rows)
+  }
+
+  /** Cheap ~100 B safety probe (`count` + latest `updated`) for running/active chats. */
+  async webMessagesProbe(device: string, chat: string): Promise<WebMessagesProbe> {
+    if (!isUUID(device)) throw new RemoteError('invalid')
+    const result = await this.client.from('remote_web_messages')
+      .select('updated', { count: 'exact' })
+      .eq('device', device).eq('chat', chat)
+      .order('updated', { ascending: false })
+      .limit(1)
+      .abortSignal(this.signal())
+    const rows = check(result as Result<{ updated?: string | null }[]>) ?? []
+    const rawCount = (result as { count?: unknown }).count
+    const count = typeof rawCount === 'number' ? rawCount : rows.length
+    return { count, maxUpdated: rows[0]?.updated ?? null }
   }
 
   /** Last activity of every web chat of one Mac (chat ID -> ISO date); null when the cloud schema has no web tables. */

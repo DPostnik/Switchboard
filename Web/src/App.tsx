@@ -8,6 +8,7 @@ import { Workspace } from './components/Workspace'
 import { language, setLanguage, type Language } from './i18n'
 import { s } from './i18n/strings'
 import { configProblem, supabase } from './supabase'
+import { bootTranscriptCache, purgeTranscriptCache, shouldPurgeOnAuthChange } from './sync/transcriptCache'
 
 export default function App() {
   const [lang, setLang] = useState<Language>(language())
@@ -24,12 +25,20 @@ export default function App() {
   useEffect(() => {
     if (!supabase) return
     let alive = true
+    let lastUserID: string | null = null
     void supabase.auth.getSession().then(({ data }) => {
       if (!alive) return
+      lastUserID = data.session?.user.id ?? null
+      if (!data.session) void bootTranscriptCache(null)
       setSession(data.session)
       setReady(true)
     })
-    const { data } = supabase.auth.onAuthStateChange((_event, value) => {
+    const { data } = supabase.auth.onAuthStateChange((event, value) => {
+      const nextUserID = value?.user.id ?? null
+      if (shouldPurgeOnAuthChange(event, lastUserID, nextUserID)) {
+        void purgeTranscriptCache(event === 'SIGNED_OUT' ? 'auth-signed-out' : 'auth-user-mismatch')
+      }
+      lastUserID = nextUserID
       // Only the user identity matters here; token refreshes keep the same workspace.
       setSession((previous) => (previous?.user.id === value?.user.id ? previous ?? value : value))
       setReady(true)

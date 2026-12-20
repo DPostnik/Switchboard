@@ -13,12 +13,14 @@ import {
   parseVoicePacket,
 } from '../protocol/dictation'
 import { Receipts, chatKey, receiptKey } from '../protocol/receipts'
+import { normalizeWebMessages } from '../protocol/messages'
 import { channelName, parseInvalidation, presenceRole, presentMacs } from '../protocol/realtime'
 import { changedChats, mergeFetched, pruneReadCompletions, replaceDevice } from '../protocol/snapshot'
-import type { RemoteCommand, RemoteDevice, WebMessage } from '../protocol/types'
+import type { RemoteChat, RemoteCommand, RemoteDevice, WebMessage } from '../protocol/types'
 import { dismissChatTurnNotifications } from '../pwa'
 import { DictationCapture, DictationCaptureError } from './dictationCapture'
 import { describeError } from './errors'
+import { bootTranscriptCache, haltTranscriptCacheWrites, purgeDeviceTranscripts, purgeTranscriptCache } from './transcriptCache'
 
 export type Connection = 'connecting' | 'syncing' | 'connected' | 'retrying' | 'offline' | 'signedOut' | 'failed' | 'stopped'
 
@@ -109,6 +111,51 @@ const presenceIdle = 120_000
 const webDebounce = 300
 const lastActiveDebounce = 2000
 const maxVoiceQueueFrames = 24
+const deltaOverlapMs = 5_000
+const activeChatWindowMs = 120_000
+const probeBackoffMs = [30_000, 60_000, 120_000] as const
+const maxSelectiveFetchIDs = 200
+
+interface WebSyncMeta {
+  cursor: string | null
+  reconciledLatch: string | null
+  needsReconcile: boolean
+}
+
+function normalizeTimestamp(value: string): string {
+  return value.replace(/\+00:00$/, 'Z')
+}
+
+function timestampsEqual(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a && !b) return true
+  if (!a || !b) return false
+  if (normalizeTimestamp(a) === normalizeTimestamp(b)) return true
+  const hasSubMs = (s: string) => /\.\d{4,}/.test(s)
+  if (hasSubMs(a) || hasSubMs(b)) return false
+  const ta = Date.parse(a)
+  const tb = Date.parse(b)
+  return Number.isFinite(ta) && Number.isFinite(tb) && ta === tb
+}
+
+function maxUpdatedCursor(messages: readonly WebMessage[]): string | null {
+  let best: string | null = null
+  let bestMs = Number.NEGATIVE_INFINITY
+  for (const msg of messages) {
+    if (!msg.updated) continue
+    const ms = Date.parse(msg.updated)
+    if (!Number.isFinite(ms)) continue
+    if (ms > bestMs || (ms === bestMs && (!best || normalizeTimestamp(msg.updated) > normalizeTimestamp(best)))) {
+      bestMs = ms
+      best = msg.updated
+    }
+  }
+  return best
+}
+
+function makeReconciledLatch(webMessages: number | null | undefined, cursor: string | null): string | null {
+  if (typeof webMessages !== 'number') return null
+  return `${webMessages}|${cursor ? normalizeTimestamp(cursor) : ''}`
+}
 
 interface ActiveVoiceSession {
   id: string
@@ -169,9 +216,15 @@ export class Engine {
   private retryAttempt = 0
   private retryTimer: ReturnType<typeof setTimeout> | null = null
   private replicationReady = false
+  private resolveReplicationReady: (() => void) | null = null
+  private replicationPromise: Promise<void> = Promise.resolve()
   private webTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private webLoading = new Set<string>()
   private webAgain = new Set<string>()
+  private webMeta = new Map<string, WebSyncMeta>()
+  private probeTimer: ReturnType<typeof setTimeout> | null = null
+  private probeStep = 0
+  private probeInFlight = false
   private activeTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private sentReads = new Map<string, string>()
   private watched: { device: string; chat: string } | null = null
@@ -216,6 +269,7 @@ export class Engine {
   start(): void {
     if (!this.stopped) return
     this.stopped = false
+    void bootTranscriptCache(this.owner)
     const online = () => {
       if (this.state.connection === 'offline') this.set({ connection: 'retrying' })
       this.requestFullSync()
@@ -245,6 +299,9 @@ export class Engine {
     this.sentReads.clear()
     if (this.retryTimer) clearTimeout(this.retryTimer)
     if (this.hiddenTimer) clearTimeout(this.hiddenTimer)
+    this.clearProbeTimer()
+    this.resolveReplicationReady?.()
+    this.resolveReplicationReady = null
     const channel = this.channel
     this.channel = null
     if (channel) void this.client.removeChannel(channel)
@@ -259,6 +316,9 @@ export class Engine {
   private async connect(): Promise<void> {
     const ticket = ++this.generation
     this.replicationReady = false
+    this.replicationPromise = new Promise<void>((resolve) => {
+      this.resolveReplicationReady = resolve
+    })
     this.set({ connection: navigator.onLine === false ? 'offline' : 'connecting' })
     try {
       // Private channels authorize with the session token.
@@ -286,7 +346,11 @@ export class Engine {
       }
     })
     channel.on('system', {}, (payload: Record<string, unknown>) => {
-      if (payload?.extension === 'system' && payload?.status === 'ok') this.replicationReady = true
+      if (payload?.extension === 'system' && payload?.status === 'ok') {
+        this.replicationReady = true
+        this.resolveReplicationReady?.()
+        this.resolveReplicationReady = null
+      }
     })
     channel.subscribe((status, error) => {
       if (ticket !== this.generation || this.stopped) return
@@ -348,10 +412,16 @@ export class Engine {
     this.dirtyDevices.clear()
     this.dirtyCommands.clear()
     if (document.visibilityState !== 'hidden') await this.track(true)
-    const began = Date.now()
-    while (!this.replicationReady && Date.now() - began < replicationWait) {
-      await new Promise((resolve) => setTimeout(resolve, 100))
-      if (ticket !== this.generation) return
+    if (!this.replicationReady) {
+      let timer: ReturnType<typeof setTimeout> | null = null
+      await Promise.race([
+        this.replicationPromise,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, replicationWait)
+        }),
+      ])
+      if (timer) clearTimeout(timer)
+      if (ticket !== this.generation || this.stopped) return
     }
     this.set({ connection: 'syncing' })
     this.needsFullSync = true
@@ -375,6 +445,7 @@ export class Engine {
     if (this.hiddenTimer) clearTimeout(this.hiddenTimer)
     this.hiddenTimer = null
     if (document.visibilityState === 'hidden') {
+      this.clearProbeTimer()
       this.hiddenTimer = setTimeout(() => void this.track(false), presenceIdle)
     } else {
       void this.track(true)
@@ -409,6 +480,8 @@ export class Engine {
   private syncFailed(error: unknown): void {
     if (error instanceof Cancelled || this.stopped) return
     if (error instanceof RemoteError && error.kind === 'signedOut') {
+      if (error.status === 401) void this.handleUnauthorized()
+      this.clearProbeTimer()
       this.set({ connection: 'signedOut', error: describeError(error) })
       return
     }
@@ -424,41 +497,80 @@ export class Engine {
     setTimeout(() => this.requestUpdates(0), delay)
   }
 
+  private async handleUnauthorized(): Promise<void> {
+    haltTranscriptCacheWrites()
+    try {
+      const { data } = await this.client.auth.getSession()
+      if (!data.session) {
+        await purgeTranscriptCache('401-no-session')
+      }
+    } catch {
+      // Keep writes halted; do not purge when session state is unknown.
+    }
+  }
+
+  private handleDeviceUnpaired(deviceID: string): void {
+    const prefix = deviceID.toLowerCase() + '|'
+    for (const key of [...this.webMeta.keys()]) {
+      if (key.toLowerCase().startsWith(prefix)) this.webMeta.delete(key)
+    }
+    void purgeDeviceTranscripts(deviceID)
+  }
+
   private async synchronize(): Promise<void> {
     const ticket = this.generation
     if (this.state.connection !== 'connected') await this.api.checkRealtimeSchema()
     const fetched = await this.api.devices()
-    const updated: RemoteCommand[] = []
-    for (const device of fetched) updated.push(...(await this.api.commands(device.id)))
+    const [commandLists, webChatResults] = await Promise.all([
+      Promise.all(fetched.map((device) => this.api.commands(device.id))),
+      Promise.all(fetched.map(async (device) => {
+        try {
+          return { id: device.id, value: await this.api.webChats(device.id) }
+        } catch {
+          // Older cloud schema: no expiry dates.
+          return { id: device.id, value: undefined }
+        }
+      })),
+    ])
+    const updated: RemoteCommand[] = commandLists.flat()
     // An unconfirmed command may be older than the bounded recent list.
-    for (const receipt of this.state.receipts.commands) {
-      if (updated.some((command) => command.id === receipt.id)) continue
-      const found = await this.api.command(receipt.id)
-      if (found) updated.push(found)
+    const seenCommandIDs = new Set(updated.map((command) => command.id))
+    const missingReceipts = this.state.receipts.commands.filter((receipt) => !seenCommandIDs.has(receipt.id))
+    if (missingReceipts.length > 0) {
+      const foundCommands = await Promise.all(missingReceipts.map((receipt) => this.api.command(receipt.id)))
+      for (const found of foundCommands) {
+        if (found) updated.push(found)
+      }
     }
     const lastActive: Record<string, Record<string, string>> = {}
     let webTables = this.state.webTables
-    for (const device of fetched) {
-      try {
-        const value = await this.api.webChats(device.id)
-        if (value === null) webTables = false
-        else {
-          lastActive[device.id] = value
-          webTables = true
-        }
-      } catch {
-        // Older cloud schema: no expiry dates.
+    for (const entry of webChatResults) {
+      if (entry.value === null) webTables = false
+      else if (entry.value !== undefined) {
+        lastActive[entry.id] = entry.value
+        webTables = true
       }
     }
     if (ticket !== this.generation || this.stopped) throw new Cancelled()
-    const devices = mergeFetched(this.state.devices, fetched)
+    const previousDevices = this.state.devices
+    const devices = mergeFetched(previousDevices, fetched)
+    const nextDeviceIDs = new Set(devices.map((device) => device.id.toLowerCase()))
+    for (const previousDevice of previousDevices) {
+      if (!nextDeviceIDs.has(previousDevice.id.toLowerCase())) {
+        this.handleDeviceUnpaired(previousDevice.id)
+      }
+    }
     const readCompletions = pruneReadCompletions(this.state.readCompletions, devices)
     this.sentReads.clear()
     const known = new Set(updated.map((command) => command.id))
     const kept = this.state.commands.filter((command) => this.state.own.has(command.id) && !known.has(command.id) && devices.some((device) => device.id === command.device))
-    // A reconnect may have missed web broadcasts: every transcript is read again when opened.
+    // A reconnect may have missed web broadcasts: reconcile every existing transcript when opened.
     const web: Record<string, WebTranscript> = {}
-    for (const [key, value] of Object.entries(this.state.web)) web[key] = { ...value, stale: true }
+    for (const [key, value] of Object.entries(this.state.web)) {
+      web[key] = { ...value, stale: true }
+      const meta = this.getWebMeta(key)
+      meta.needsReconcile = true
+    }
     this.set({ devices, commands: [...updated, ...kept], lastActive, webTables, web, readCompletions, synced: true, error: null, connection: 'connected' })
     this.retryAttempt = 0
     this.resolveDelivery()
@@ -479,6 +591,7 @@ export class Engine {
       const previous = this.state.devices.find((device) => device.id === id)
       const delta = await this.api.changes(id, previous?.revision ?? -1)
       if (ticket !== this.generation || this.stopped) throw new Cancelled()
+      if (!delta && previous) this.handleDeviceUnpaired(id)
       const devices = replaceDevice(this.state.devices, id, delta)
       const next = devices.find((device) => device.id === id)
       const readCompletions = pruneReadCompletions(this.state.readCompletions, devices)
@@ -488,6 +601,7 @@ export class Engine {
         commands: delta ? this.state.commands : this.state.commands.filter((command) => command.device !== id),
       })
       for (const chat of changedChats(previous, next)) this.snapshotChatChanged(id, chat)
+      this.scheduleProbeIfEligible()
     }
     for (const id of commandIDs) {
       const value = await this.api.command(id)
@@ -507,12 +621,34 @@ export class Engine {
 
   // MARK: Web transcripts
 
+  private getWebMeta(key: string): WebSyncMeta {
+    let meta = this.webMeta.get(key)
+    if (!meta) {
+      meta = { cursor: null, reconciledLatch: null, needsReconcile: false }
+      this.webMeta.set(key, meta)
+    }
+    return meta
+  }
+
+  /** Marks a chat for `select('id,updated')` reconciliation on next load (used on IDB hydration in 4A-2). */
+  markWebNeedsReconcile(device: string, chat: string): void {
+    const key = chatKey(device, chat)
+    this.getWebMeta(key).needsReconcile = true
+  }
+
   /** The chat open on screen; its full transcript is kept current. */
   watch(device: string | null, chat: string | null): void {
-    this.watched = device && chat ? { device: device.toLowerCase(), chat } : null
+    const next = device && chat ? { device: device.toLowerCase(), chat } : null
+    const changed = this.watched?.device !== next?.device || this.watched?.chat !== next?.chat
+    this.watched = next
+    if (changed) {
+      this.clearProbeTimer()
+      this.probeStep = 0
+    }
     if (this.watched) {
       const entry = this.state.web[chatKey(this.watched.device, this.watched.chat)]
       if (!entry || entry.stale) this.loadWeb(this.watched.device, this.watched.chat)
+      else this.scheduleProbeIfEligible()
     }
   }
 
@@ -564,10 +700,180 @@ export class Engine {
     }
   }
 
+  private clearProbeTimer(): void {
+    if (this.probeTimer) {
+      clearTimeout(this.probeTimer)
+      this.probeTimer = null
+    }
+  }
+
+  private findRemoteChat(device: string, chat: string): RemoteChat | undefined {
+    return this.state.devices
+      .find((value) => value.id.toLowerCase() === device.toLowerCase())
+      ?.snapshot.chats.find((value) => value.id === chat)
+  }
+
+  private isChatActiveForProbe(device: string, chat: string, chatValue: RemoteChat | undefined): boolean {
+    if (!chatValue) return false
+    if (chatValue.running) return true
+    const lastUpdated = chatValue.updated ?? this.state.lastActive[device]?.[chat]
+    if (!lastUpdated) return false
+    const ms = Date.parse(lastUpdated)
+    if (!Number.isFinite(ms)) return false
+    return Date.now() - ms < activeChatWindowMs
+  }
+
+  private scheduleProbeIfEligible(): void {
+    if (this.stopped || !this.watched || this.state.connection !== 'connected' || this.state.webTables === false) {
+      this.clearProbeTimer()
+      return
+    }
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      this.clearProbeTimer()
+      return
+    }
+    const { device, chat } = this.watched
+    const key = chatKey(device, chat)
+    const entry = this.state.web[key]
+    if (!entry?.messages || entry.loading) return
+    const chatValue = this.findRemoteChat(device, chat)
+    if (!this.isChatActiveForProbe(device, chat, chatValue)) {
+      this.clearProbeTimer()
+      return
+    }
+    if (this.probeTimer || this.probeInFlight) return
+    const delay = probeBackoffMs[Math.min(this.probeStep, probeBackoffMs.length - 1)]
+    const ticket = this.generation
+    this.probeTimer = setTimeout(() => {
+      this.probeTimer = null
+      void this.runSafetyProbe(device, chat, ticket)
+    }, delay)
+  }
+
+  private async runSafetyProbe(device: string, chat: string, ticket: number): Promise<void> {
+    if (ticket !== this.generation || this.stopped || !this.isWatched(device, chat)) return
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+    const key = chatKey(device, chat)
+    if (this.webLoading.has(key) || this.probeInFlight) return
+    const entry = this.state.web[key]
+    if (!entry?.messages) return
+    const chatValue = this.findRemoteChat(device, chat)
+    if (!this.isChatActiveForProbe(device, chat, chatValue)) return
+
+    this.probeInFlight = true
+    try {
+      const probe = await this.api.webMessagesProbe(device, chat)
+      if (ticket !== this.generation || this.stopped || !this.isWatched(device, chat)) return
+      const current = this.state.web[key]
+      if (!current?.messages) return
+      const meta = this.getWebMeta(key)
+      const countMatches = probe.count === current.messages.length
+      const updatedMatches = timestampsEqual(probe.maxUpdated, meta.cursor)
+      if (countMatches && updatedMatches) {
+        this.probeStep = Math.min(this.probeStep + 1, probeBackoffMs.length - 1)
+      } else {
+        this.probeStep = 0
+        meta.needsReconcile = true
+        this.loadWeb(device, chat)
+        return
+      }
+    } catch (error) {
+      if (error instanceof RemoteError && error.status === 401) {
+        void this.handleUnauthorized()
+        return
+      }
+      this.probeStep = Math.min(this.probeStep + 1, probeBackoffMs.length - 1)
+    } finally {
+      this.probeInFlight = false
+    }
+    this.scheduleProbeIfEligible()
+  }
+
+  private async reconcileWebMessages(device: string, chat: string, localMessages: WebMessage[]): Promise<WebMessage[]> {
+    const stubs = await this.api.webMessageIndex(device, chat)
+    const remoteMap = new Map<string, string | null>()
+    for (const stub of stubs) {
+      if (stub && typeof stub.id === 'string') {
+        remoteMap.set(stub.id, stub.updated ?? null)
+      }
+    }
+    const localMap = new Map<string, WebMessage>()
+    for (const msg of localMessages) localMap.set(msg.id, msg)
+
+    const toFetch: string[] = []
+    for (const [id, remoteUpdated] of remoteMap) {
+      const local = localMap.get(id)
+      if (!local || (remoteUpdated !== null && !timestampsEqual(local.updated, remoteUpdated))) {
+        toFetch.push(id)
+      }
+    }
+
+    if (toFetch.length > maxSelectiveFetchIDs) {
+      return this.api.webMessages(device, chat)
+    }
+    const fetchSet = new Set(toFetch)
+    const kept = localMessages.filter((msg) => remoteMap.has(msg.id) && !fetchSet.has(msg.id))
+    if (toFetch.length === 0) return kept
+    const fetched = await this.api.webMessagesByIDs(device, chat, toFetch)
+    return normalizeWebMessages([...kept, ...fetched])
+  }
+
+  private async fetchWebTranscript(
+    device: string,
+    chat: string,
+    key: string,
+    previousMessages: WebMessage[] | null,
+    chatValue: RemoteChat | undefined,
+  ): Promise<WebMessage[]> {
+    const meta = this.getWebMeta(key)
+
+    // Full initial load when we have no local messages or no `updated` cursor yet.
+    if (!previousMessages || !meta.cursor) {
+      const messages = await this.api.webMessages(device, chat)
+      meta.cursor = maxUpdatedCursor(messages)
+      meta.needsReconcile = false
+      meta.reconciledLatch = makeReconciledLatch(chatValue?.webMessages, meta.cursor)
+      return messages
+    }
+
+    // Trigger (a) reconnect / synchronize, (b) IDB hydration, or (d) safety probe escalation.
+    if (meta.needsReconcile) {
+      const messages = await this.reconcileWebMessages(device, chat, previousMessages)
+      meta.cursor = maxUpdatedCursor(messages)
+      meta.needsReconcile = false
+      meta.reconciledLatch = makeReconciledLatch(chatValue?.webMessages, meta.cursor)
+      return messages
+    }
+
+    // Incremental fetch with 5s overlap window to cover Postgres tx-start `now()` skew and same-timestamp writes.
+    const cursorMs = Date.parse(meta.cursor)
+    if (!Number.isFinite(cursorMs)) {
+      const messages = await this.api.webMessages(device, chat)
+      meta.cursor = maxUpdatedCursor(messages)
+      meta.reconciledLatch = makeReconciledLatch(chatValue?.webMessages, meta.cursor)
+      return messages
+    }
+    const sinceISO = new Date(cursorMs - deltaOverlapMs).toISOString()
+    const delta = await this.api.webMessages(device, chat, sinceISO)
+    let messages = delta.length > 0 ? normalizeWebMessages([...previousMessages, ...delta]) : previousMessages
+    meta.cursor = maxUpdatedCursor(messages)
+
+    // Trigger (c): snapshot message count mismatch (including 500-window eviction after delta merge),
+    // gated by `reconciledLatch = (webMessages, cursor)` to prevent reconciliation loops.
+    const remoteCount = chatValue?.webMessages
+    const latch = makeReconciledLatch(remoteCount, meta.cursor)
+    if (typeof remoteCount === 'number' && remoteCount !== messages.length && meta.reconciledLatch !== latch) {
+      messages = await this.reconcileWebMessages(device, chat, messages)
+      meta.cursor = maxUpdatedCursor(messages)
+      meta.reconciledLatch = makeReconciledLatch(remoteCount, meta.cursor)
+    }
+    return messages
+  }
+
   private loadWeb(device: string, chat: string): void {
     const key = chatKey(device, chat)
     if (this.stopped || this.state.webTables === false) return
-    const chatValue = this.state.devices.find((value) => value.id === device)?.snapshot.chats.find((value) => value.id === chat)
+    const chatValue = this.findRemoteChat(device, chat)
     if (chatValue && chatValue.web !== true && !(chatValue.webMessages && chatValue.webMessages > 0)) return
     if (this.webLoading.has(key)) {
       this.webAgain.add(key)
@@ -577,14 +883,22 @@ export class Engine {
     const ticket = this.generation
     const previous = this.state.web[key]
     this.set({ web: { ...this.state.web, [key]: { messages: previous?.messages ?? null, loading: true, stale: false, error: null } } })
-    void this.api.webMessages(device, chat).then(
+    void this.fetchWebTranscript(device, chat, key, previous?.messages ?? null, chatValue).then(
       (messages) => {
         if (ticket !== this.generation || this.stopped) return
         const current = this.state.web[key]
         this.set({ web: { ...this.state.web, [key]: { messages, loading: false, stale: current?.stale ?? false, error: null } } })
+        if (this.isWatched(device, chat)) {
+          this.clearProbeTimer()
+          this.probeStep = 0
+          this.scheduleProbeIfEligible()
+        }
       },
       (error: unknown) => {
         if (ticket !== this.generation || this.stopped) return
+        if (error instanceof RemoteError && error.status === 401) {
+          void this.handleUnauthorized()
+        }
         const current = this.state.web[key]
         const missing = error instanceof RemoteError && error.status === 404
         this.set({

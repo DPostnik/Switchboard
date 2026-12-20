@@ -44,6 +44,7 @@ export function changedChats(before: RemoteDevice | undefined, after: RemoteDevi
   const previous = new Map((before?.snapshot.chats ?? []).map((chat) => [chat.id, chat]))
   for (const chat of after.snapshot.chats) {
     const old = previous.get(chat.id)
+    if (old === chat) continue
     if (!old || JSON.stringify(old) !== JSON.stringify(chat)) result.add(chat.id)
   }
   return result

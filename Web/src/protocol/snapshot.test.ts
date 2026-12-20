@@ -61,9 +61,10 @@ describe('snapshot delta merge', () => {
     expect(mergeFetched(current, [{ ...device(8, []), snapshot: { version: 2, projects: [], chats: [] } }])).toEqual([])
   })
 
-  it('reports changed chats', () => {
-    const before = device(1, [chat('a'), chat('b')])
-    const after = device(2, [chat('a'), chat('b', { running: true }), chat('c')])
+  it('reports changed chats and skips identical references', () => {
+    const unchanged = chat('a')
+    const before = device(1, [unchanged, chat('b')])
+    const after = device(2, [unchanged, chat('b', { running: true }), chat('c')])
     expect([...changedChats(before, after)].sort()).toEqual(['b', 'c'])
   })
 

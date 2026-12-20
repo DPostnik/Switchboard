@@ -5,6 +5,7 @@ import { s } from '../i18n/strings'
 import { useWebPush, type WebPushController } from '../protocol/webPush'
 import { attentionBadgeCount, syncAppBadge, usePwaUpdate } from '../pwa'
 import { Engine } from '../sync/engine'
+import { purgeTranscriptCache } from '../sync/transcriptCache'
 import { AttentionView } from './AttentionView'
 import { ChatView } from './ChatView'
 import { needsYouCount } from '../protocol/snapshot'
@@ -45,6 +46,7 @@ export function Workspace({ client, owner, lang, theme, onToggleLanguage }: Prop
   const signOut = async () => {
     engine.stop()
     syncAppBadge(0)
+    await purgeTranscriptCache('sign-out')
     await push.unsubscribeOnSignOut()
     // Only this browser's session: the default global scope would also sign out the Mac and the iPhone,
     // which share the owner account.
