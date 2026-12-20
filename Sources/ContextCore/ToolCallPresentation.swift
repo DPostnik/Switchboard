@@ -1,4 +1,5 @@
 import Foundation
+import os
 import AgentContract
 
 /// Shared pieces of the structured tool calls (stage C, 2026-11-02): the titles both adapters give their calls, input
@@ -104,28 +105,116 @@ public enum ToolCallDiffLines {
     /// Above this many lines on a side the sides are not matched: every old line shows as removed, every new one as added.
     public static let matchLimit = 600
 
-    /// Old and new side as context, removed and added lines (longest common subsequence of lines). A new file is all
-    /// added lines; a deleted one all removed lines.
+    private struct CacheKey: Hashable, Sendable {
+        let old: String?
+        let new: String
+    }
+
+    private struct CacheState {
+        var entries: [CacheKey: [Line]] = [:]
+        var order: [CacheKey] = []
+    }
+
+    private static let maxCachedEntries = 128
+    private static let maxCachedBytes = 256 * 1024
+    private static let cache = OSAllocatedUnfairLock(initialState: CacheState())
+
+    /// Clears the diff result cache (for tests and cold benchmarks).
+    public static func clearCache() {
+        cache.withLock { state in
+            state.entries.removeAll(keepingCapacity: false)
+            state.order.removeAll(keepingCapacity: false)
+        }
+    }
+
+    /// Old and new side as context, removed and added lines (common prefix/suffix trim + Myers shortest edit script).
+    /// A new file is all added lines; a deleted one all removed lines.
     public static func lines(old: String?, new: String) -> [Line] {
+        let cacheable = (old?.utf8.count ?? 0) + new.utf8.count <= maxCachedBytes
+        let key = CacheKey(old: old, new: new)
+        if cacheable, let cached = cache.withLock({ $0.entries[key] }) {
+            return cached
+        }
+        let result = computeLines(old: old, new: new)
+        if cacheable {
+            cache.withLock { state in
+                if state.entries[key] == nil {
+                    if state.order.count >= maxCachedEntries, let evicted = state.order.first {
+                        state.order.removeFirst()
+                        state.entries.removeValue(forKey: evicted)
+                    }
+                    state.order.append(key)
+                }
+                state.entries[key] = result
+            }
+        }
+        return result
+    }
+
+    private static func computeLines(old: String?, new: String) -> [Line] {
         let before = old.map(split) ?? [], after = split(new)
         guard !before.isEmpty else { return after.map { Line(.added, $0) } }
         guard !after.isEmpty else { return before.map { Line(.removed, $0) } }
         guard before.count <= matchLimit, after.count <= matchLimit else {
             return before.map { Line(.removed, $0) } + after.map { Line(.added, $0) }
         }
-        let n = before.count, m = after.count
-        var table = [[Int]](repeating: [Int](repeating: 0, count: m + 1), count: n + 1)
-        for i in stride(from: n - 1, through: 0, by: -1) {
-            for j in stride(from: m - 1, through: 0, by: -1) {
-                table[i][j] = before[i] == after[j] ? table[i + 1][j + 1] + 1 : max(table[i + 1][j], table[i][j + 1])
+        // Trim unchanged leading and trailing lines before running Myers diff on the changed middle slice.
+        let minCount = min(before.count, after.count)
+        var prefixCount = 0
+        while prefixCount < minCount && before[prefixCount] == after[prefixCount] {
+            prefixCount += 1
+        }
+        var suffixCount = 0
+        let remaining = minCount - prefixCount
+        while suffixCount < remaining
+                && before[before.count - 1 - suffixCount] == after[after.count - 1 - suffixCount] {
+            suffixCount += 1
+        }
+        let beforeMid = before[prefixCount..<(before.count - suffixCount)]
+        let afterMid = after[prefixCount..<(after.count - suffixCount)]
+
+        var result: [Line] = []
+        result.reserveCapacity(prefixCount + beforeMid.count + afterMid.count + suffixCount)
+        for index in 0..<prefixCount {
+            result.append(Line(.context, before[index]))
+        }
+        if beforeMid.isEmpty {
+            for line in afterMid { result.append(Line(.added, line)) }
+        } else if afterMid.isEmpty {
+            for line in beforeMid { result.append(Line(.removed, line)) }
+        } else {
+            let diff = afterMid.difference(from: beforeMid)
+            var removed = [Bool](repeating: false, count: beforeMid.count)
+            var inserted = [Bool](repeating: false, count: afterMid.count)
+            for change in diff {
+                switch change {
+                case .remove(let offset, _, _): removed[offset] = true
+                case .insert(let offset, _, _): inserted[offset] = true
+                }
+            }
+            var i = 0, j = 0
+            let beforeStart = beforeMid.startIndex
+            let afterStart = afterMid.startIndex
+            while i < beforeMid.count || j < afterMid.count {
+                // Removed lines come before the added lines that replace them.
+                while i < beforeMid.count && removed[i] {
+                    result.append(Line(.removed, beforeMid[beforeStart + i]))
+                    i += 1
+                }
+                while j < afterMid.count && inserted[j] {
+                    result.append(Line(.added, afterMid[afterStart + j]))
+                    j += 1
+                }
+                if i < beforeMid.count && j < afterMid.count {
+                    result.append(Line(.context, beforeMid[beforeStart + i]))
+                    i += 1
+                    j += 1
+                }
             }
         }
-        var result: [Line] = [], i = 0, j = 0
-        while i < n || j < m {
-            if i < n, j < m, before[i] == after[j] { result.append(Line(.context, before[i])); i += 1; j += 1 }
-            // Removed lines come before the added lines that replace them.
-            else if i < n, j == m || table[i + 1][j] >= table[i][j + 1] { result.append(Line(.removed, before[i])); i += 1 }
-            else { result.append(Line(.added, after[j])); j += 1 }
+        let suffixStart = before.count - suffixCount
+        for index in suffixStart..<before.count {
+            result.append(Line(.context, before[index]))
         }
         return result
     }

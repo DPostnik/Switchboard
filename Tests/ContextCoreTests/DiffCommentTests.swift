@@ -92,3 +92,40 @@ new mode 100755
     #expect(DiffComment.copyText(try #require(DiffLine.hunk(containing: 4, in: lines)))
             == "@@ -10,4 +10,4 @@ struct A {\n let a = 1\n-let b = 2\n+let b = 3\n+let c = 4\n let d = 5")
 }
+
+@Test func toolCallDiffLinesPrefixSuffixMyersAndCache() {
+    typealias Line = ToolCallDiffLines.Line
+    ToolCallDiffLines.clearCache()
+
+    // Identical files: pure context via prefix trim.
+    let same = (0..<50).map { "line \($0)" }.joined(separator: "\n")
+    let sameLines = ToolCallDiffLines.lines(old: same, new: same)
+    #expect(sameLines.count == 50)
+    #expect(sameLines.allSatisfy { $0.sign == .context })
+
+    // Middle edit with shared prefix and suffix: removed precedes added in replacement hunks.
+    let oldText = "h1\nh2\noldA\noldB\nmid\noldC\nt1\nt2"
+    let newText = "h1\nh2\nnewA\nmid\nnewC1\nnewC2\nt1\nt2"
+    let expected: [Line] = [
+        Line(.context, "h1"),
+        Line(.context, "h2"),
+        Line(.removed, "oldA"),
+        Line(.removed, "oldB"),
+        Line(.added, "newA"),
+        Line(.context, "mid"),
+        Line(.removed, "oldC"),
+        Line(.added, "newC1"),
+        Line(.added, "newC2"),
+        Line(.context, "t1"),
+        Line(.context, "t2"),
+    ]
+    let first = ToolCallDiffLines.lines(old: oldText, new: newText)
+    #expect(first == expected)
+    // Repeated call hits cache and returns identical result.
+    let cached = ToolCallDiffLines.lines(old: oldText, new: newText)
+    #expect(cached == expected)
+
+    // Pure insertion and pure deletion inside shared prefix/suffix.
+    #expect(ToolCallDiffLines.lines(old: "a\nc", new: "a\nb\nc") == [Line(.context, "a"), Line(.added, "b"), Line(.context, "c")])
+    #expect(ToolCallDiffLines.lines(old: "a\nb\nc", new: "a\nc") == [Line(.context, "a"), Line(.removed, "b"), Line(.context, "c")])
+}

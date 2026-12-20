@@ -49,19 +49,25 @@ enum TranscriptCompactionDivider {
             var full = NSRange()
             _ = storage.attribute(.compactionDivider, at: range.location, longestEffectiveRange: &full,
                                   in: NSRange(location: 0, length: storage.length))
-            let glyphs = manager.glyphRange(forCharacterRange: full, actualCharacterRange: nil)
-            // A caption wrapped onto several lines (a very narrow window) stands without rules.
-            var lines = 0
-            manager.enumerateLineFragments(forGlyphRange: glyphs) { _, _, _, _, _ in lines += 1 }
-            guard lines == 1 else { return }
-            let caption = manager.boundingRect(forGlyphRange: glyphs, in: container)
-            let padding = container.lineFragmentPadding
-            let left = origin.x + padding, right = origin.x + container.containerSize.width - padding
-            let y = (origin.y + caption.midY).rounded() - 0.5
-            (active ? activeRule : rule).setFill()
-            let leading = origin.x + caption.minX - gap, trailing = origin.x + caption.maxX + gap
-            if leading > left { NSRect(x: left, y: y, width: leading - left, height: 1).fill() }
-            if right > trailing { NSRect(x: trailing, y: y, width: right - trailing, height: 1).fill() }
+            drawRule(for: full, active: active, manager: manager, container: container, origin: origin)
         }
+    }
+
+    /// Rules left and right of a single divider caption run `full`, vertically centered on the caption's line.
+    static func drawRule(for full: NSRange, active: Bool, manager: NSLayoutManager,
+                         container: NSTextContainer, origin: NSPoint) {
+        let glyphs = manager.glyphRange(forCharacterRange: full, actualCharacterRange: nil)
+        // A caption wrapped onto several lines (a very narrow window) stands without rules.
+        var lines = 0
+        manager.enumerateLineFragments(forGlyphRange: glyphs) { _, _, _, _, _ in lines += 1 }
+        guard lines == 1 else { return }
+        let caption = manager.boundingRect(forGlyphRange: glyphs, in: container)
+        let padding = container.lineFragmentPadding
+        let left = origin.x + padding, right = origin.x + container.containerSize.width - padding
+        let y = (origin.y + caption.midY).rounded() - 0.5
+        (active ? activeRule : rule).setFill()
+        let leading = origin.x + caption.minX - gap, trailing = origin.x + caption.maxX + gap
+        if leading > left { NSRect(x: left, y: y, width: leading - left, height: 1).fill() }
+        if right > trailing { NSRect(x: trailing, y: y, width: right - trailing, height: 1).fill() }
     }
 }

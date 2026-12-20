@@ -167,6 +167,9 @@ public struct NativeTranscript: NSViewRepresentable {
     /// True from a trackpad gesture's start through its momentum. Moving the clip view meanwhile fought the
     /// rubber band at the end, so streamed text waits; `deferredEndScroll` is the end the reader was at.
     private var liveScrolling = false
+    /// Debounced reading-position capture while a live scroll gesture is in flight.
+    private var positionDebounceWork: DispatchWorkItem?
+    private static let positionDebounceInterval: TimeInterval = 0.12
     private var deferredEndScroll: CGFloat?
     public private(set) var editCount = 0
     public let workingIndicator = WorkingIndicatorView()
@@ -369,6 +372,7 @@ public struct NativeTranscript: NSViewRepresentable {
     /// items as usual, so only rows that changed meanwhile are rendered); a chat whose turn finished meanwhile renders
     /// again, as a finished turn does (file chips and images may exist by now).
     private func switchRenderedChat(to next: String?, isWorking: Bool) -> Bool {
+        positionDebounceWork?.cancel(); positionDebounceWork = nil
         if let id = conversationID, let position = pendingPosition ?? capturePosition() { positions.values[id] = position }
         pendingPosition = nil; needsEndScroll = false; deferredEndScroll = nil
         hoveredItemID = nil; incrementalState = nil
@@ -686,7 +690,8 @@ public struct NativeTranscript: NSViewRepresentable {
     /// a reader further up too, if laying out the text above their place stays this short.
     static let historyRelayoutCharacters = 120_000
     /// Up to this size an insertion at the start costs less than copying the text (`prepend`).
-    static let directInsertCharacters = 4_000
+    /// Covers `scrollingSliceCharacters` (6,000) so upward scrolling prepends directly without O(K²) full-storage copies.
+    static let directInsertCharacters = 8_000
     /// When the viewport last moved other than by the transcript itself: parts wait while the reader scrolls.
     private var lastScrolled: TimeInterval = 0
 
@@ -805,6 +810,7 @@ public struct NativeTranscript: NSViewRepresentable {
         }
         let text = NSMutableAttributedString()
         var added: [NSRange] = []
+        added.reserveCapacity(parts.count)
         for part in parts {
             added.append(NSRange(location: text.length, length: part.length))
             text.append(part)
@@ -1008,6 +1014,8 @@ public struct NativeTranscript: NSViewRepresentable {
     /// A reader who stayed at the end through the gesture follows the text that arrived meanwhile.
     @objc private func liveScrollEnded() {
         liveScrolling = false
+        flushRememberPosition()
+        refreshHover()
         guard let end = deferredEndScroll else { return }
         deferredEndScroll = nil
         if contentView.bounds.maxY >= end - 2 { scrollToEnd() }
@@ -1044,7 +1052,7 @@ public struct NativeTranscript: NSViewRepresentable {
         // then indexed past the end of `previous` and crashed. The next scroll or mouse move finds the hover again.
         if !changingLayout {
             lastScrolled = ProcessInfo.processInfo.systemUptime
-            refreshHover()
+            if !liveScrolling { refreshHover() }
             if historyPendingStart == 0 && !historyPending.isEmpty
                 && contentView.bounds.minY < 2 * max(contentView.bounds.height, 1) {
                 scheduleHistoryChunk(after: 0.005)
@@ -1059,8 +1067,49 @@ public struct NativeTranscript: NSViewRepresentable {
         layoutTowardEnd()
         keepEndPinned()
         updateJumpToLatest()
-        rememberPosition()
+        if liveScrolling {
+            scheduleRememberPosition()
+        } else {
+            positionDebounceWork?.cancel(); positionDebounceWork = nil
+            rememberPosition()
+        }
         scheduleReadCheck()
+    }
+
+    private func scheduleRememberPosition() {
+        positionDebounceWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.positionDebounceWork = nil
+            self.rememberPosition()
+        }
+        positionDebounceWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.positionDebounceInterval, execute: work)
+    }
+
+    private func flushRememberPosition() {
+        guard let work = positionDebounceWork else { return }
+        work.cancel()
+        positionDebounceWork = nil
+        rememberPosition()
+    }
+
+    /// Binary search over sorted non-overlapping `NSRange`s (O(log N)).
+    nonisolated static func rangeIndex(containing character: Int, in ranges: [NSRange]) -> Int? {
+        var low = 0
+        var high = ranges.count - 1
+        while low <= high {
+            let mid = low + (high - low) / 2
+            let range = ranges[mid]
+            if character < range.location {
+                high = mid - 1
+            } else if character >= NSMaxRange(range) {
+                low = mid + 1
+            } else {
+                return mid
+            }
+        }
+        return nil
     }
 
     private func rememberPosition() {
@@ -1087,7 +1136,7 @@ public struct NativeTranscript: NSViewRepresentable {
         let glyph = manager.glyphIndex(for: point, in: container)
         guard glyph < manager.numberOfGlyphs else { return nil }
         let character = manager.characterIndexForGlyph(at: glyph)
-        guard let index = ranges.firstIndex(where: { NSLocationInRange(character, $0) }) else { return nil }
+        guard let index = Self.rangeIndex(containing: character, in: ranges) else { return nil }
         let line = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
         return .anchor(itemID: previous[index].id, character: character - ranges[index].location,
                        offset: origin.y - (line.minY + transcript.textContainerOrigin.y), fallbackY: origin.y)
@@ -1287,6 +1336,7 @@ public struct NativeTranscript: NSViewRepresentable {
     }
 
     private func updateHover(at point: NSPoint?) {
+        guard !liveScrolling else { return }
         var id: String?
         if let point, let manager = transcript.layoutManager, let container = transcript.textContainer,
            let storage = transcript.textStorage, storage.length > 0 {
@@ -1296,7 +1346,7 @@ public struct NativeTranscript: NSViewRepresentable {
             let line = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
             if line.minY - 8 <= local.y, local.y <= line.maxY + 8 {
                 let character = manager.characterIndexForGlyph(at: glyph)
-                if let index = ranges.firstIndex(where: { NSLocationInRange(character, $0) }), index < previous.count,
+                if let index = Self.rangeIndex(containing: character, in: ranges), index < previous.count,
                    previous[index].showsCopyControl {
                     id = previous[index].id
                 }
@@ -1934,7 +1984,7 @@ public struct NativeTranscript: NSViewRepresentable {
         if value == "contextdesk-block-copy" || value.hasPrefix("contextdesk-table:") {
             guard let storage = transcript.textStorage, charIndex >= 0, charIndex < storage.length,
                   let block = storage.attribute(.quoteIndex, at: charIndex, effectiveRange: nil) as? Int,
-                  let index = ranges.firstIndex(where: { NSLocationInRange(charIndex, $0) }) else { return true }
+                  let index = Self.rangeIndex(containing: charIndex, in: ranges) else { return true }
             let body: String
             if value == "contextdesk-block-copy" {
                 if let text = storage.attribute(.blockCopy, at: charIndex, effectiveRange: nil) as? String {
@@ -1973,7 +2023,7 @@ public struct NativeTranscript: NSViewRepresentable {
             // Only Terminal with zsh can hold the command at the prompt; elsewhere it is copied, so say so on the copy button.
             if EditorLauncher.openTerminal(projectPath, command: text, pasteboard: pasteboard) == .copied,
                let block = storage.attribute(.quoteIndex, at: charIndex, effectiveRange: nil) as? Int,
-               let index = ranges.firstIndex(where: { NSLocationInRange(charIndex, $0) }) {
+               let index = Self.rangeIndex(containing: charIndex, in: ranges) {
                 showCopyFeedback(id: previous[index].id, succeeded: true, block: block)
             }
             return true
@@ -1985,7 +2035,7 @@ public struct NativeTranscript: NSViewRepresentable {
         }
         if value.hasPrefix("contextdesk-toggle:") {
             let key = String(value.dropFirst("contextdesk-toggle:".count))
-            guard let index = ranges.firstIndex(where: { NSLocationInRange(charIndex, $0) }) else { return true }
+            guard let index = Self.rangeIndex(containing: charIndex, in: ranges) else { return true }
             if expandedBlocks.contains(key) { expandedBlocks.remove(key) } else { expandedBlocks.insert(key) }
             rerenderItem(id: previous[index].id)
             return true
@@ -1994,7 +2044,7 @@ public struct NativeTranscript: NSViewRepresentable {
             guard let storage = transcript.textStorage, charIndex >= 0, charIndex < storage.length,
                   let body = storage.attribute(.quoteCopy, at: charIndex, effectiveRange: nil) as? String,
                   let block = storage.attribute(.quoteIndex, at: charIndex, effectiveRange: nil) as? Int,
-                  let index = ranges.firstIndex(where: { NSLocationInRange(charIndex, $0) }) else { return true }
+                  let index = Self.rangeIndex(containing: charIndex, in: ranges) else { return true }
             let id = previous[index].id
             pasteboard.clearContents()
             showCopyFeedback(id: id, succeeded: pasteboard.setString(body, forType: .string), block: block)
@@ -2350,9 +2400,11 @@ final class BubbleLayoutManager: NSLayoutManager {
     static var diffRemoved: NSColor { DeskPalette.ns.diffDelWash }
     static var lineNumberColor: NSColor { DeskPalette.ns.muted.withAlphaComponent(0.75) }
     nonisolated(unsafe) static let numberFont = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
-    /// Full runs of the card attributes found while drawing; a long card's run is merged from many attribute runs
-    /// (syntax colours), so finding it again on every scroll frame cost as much as the card is long.
+    /// Full runs of the card attributes found while drawing, kept sorted by `location` for O(log N) lookup.
     private var cardRanges: [NSAttributedString.Key: [NSRange]] = [:]
+    /// Cached line-number attributed labels and widths so 120 Hz scrolling allocates zero `NSAttributedString`s.
+    private var lineNumberCache: [Int: (NSAttributedString, CGFloat)] = [:]
+    private var lineNumberCacheDark: Bool = DeskPalette.ns.isDark
 
     override func processEditing(for textStorage: NSTextStorage, edited editMask: NSTextStorageEditActions, range newCharRange: NSRange,
                                  changeInLength delta: Int, invalidatedRange invalidatedCharRange: NSRange) {
@@ -2362,11 +2414,34 @@ final class BubbleLayoutManager: NSLayoutManager {
 
     /// The whole run of `key` around `location`.
     func cardRange(_ key: NSAttributedString.Key, at location: Int, in storage: NSTextStorage) -> NSRange {
-        if let known = cardRanges[key]?.first(where: { NSLocationInRange(location, $0) }) { return known }
+        if let known = cardRanges[key], let index = TranscriptScrollView.rangeIndex(containing: location, in: known) {
+            return known[index]
+        }
         var full = NSRange()
         _ = storage.attribute(key, at: location, longestEffectiveRange: &full, in: NSRange(location: 0, length: storage.length))
-        cardRanges[key, default: []].append(full)
+        var list = cardRanges[key] ?? []
+        var low = 0, high = list.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if list[mid].location < full.location { low = mid + 1 } else { high = mid }
+        }
+        list.insert(full, at: low)
+        cardRanges[key] = list
         return full
+    }
+
+    private func cachedLineNumber(_ number: Int) -> (NSAttributedString, CGFloat) {
+        let isDark = DeskPalette.ns.isDark
+        if isDark != lineNumberCacheDark {
+            lineNumberCache.removeAll(keepingCapacity: true)
+            lineNumberCacheDark = isDark
+        }
+        if let cached = lineNumberCache[number] { return cached }
+        if lineNumberCache.count >= 4_096 { lineNumberCache.removeAll(keepingCapacity: true) }
+        let label = NSAttributedString(string: "\(number)", attributes: [.font: Self.numberFont, .foregroundColor: Self.lineNumberColor])
+        let entry = (label, label.size().width)
+        lineNumberCache[number] = entry
+        return entry
     }
     static func calloutWash(_ kind: String) -> NSColor {
         switch kind {
@@ -2505,20 +2580,6 @@ final class BubbleLayoutManager: NSLayoutManager {
             return
         }
         let characters = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
-        TranscriptCompactionDivider.drawRules(self, storage: storage, characters: characters, container: container, origin: origin)
-        storage.enumerateAttribute(.noticeBadge, in: characters) { value, range, _ in
-            guard value != nil else { return }
-            var fullRange = NSRange()
-            _ = storage.attribute(.noticeBadge, at: range.location, longestEffectiveRange: &fullRange,
-                                  in: NSRange(location: 0, length: storage.length))
-            let glyphs = glyphRange(forCharacterRange: fullRange, actualCharacterRange: nil)
-            let bounds = boundingRect(forGlyphRange: glyphs, in: container)
-            let rect = bounds.offsetBy(dx: origin.x, dy: origin.y).insetBy(dx: -10, dy: -6)
-            let wash = storage.attribute(.badgeTint, at: range.location, effectiveRange: nil) as? NSColor
-            (wash ?? DeskPalette.ns.subtle).setFill()
-            NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10).fill()
-        }
-        let whole = NSRange(location: 0, length: storage.length)
         let padding = container.lineFragmentPadding
         // Only the part of a long card near the drawn area is filled; its rounded ends lie beyond the clip.
         let clip = NSGraphicsContext.current.map { $0.cgContext.boundingBoxOfClipPath.insetBy(dx: 0, dy: -24) }
@@ -2538,11 +2599,33 @@ final class BubbleLayoutManager: NSLayoutManager {
             }
             return (rect, full)
         }
-        var drawn = Set<String>()
-        storage.enumerateAttribute(.changesCard, in: characters) { value, range, _ in
-            guard let id = value as? String, drawn.insert("c" + id).inserted else { return }
-            var full = NSRange()
-            _ = storage.attribute(.changesCard, at: range.location, longestEffectiveRange: &full, in: whole)
+        // Use singular `enumerateAttribute(..., options: .longestEffectiveRangeNotRequired)` rather than
+        // `enumerateAttributes` (plural) so AppKit never bridges full NSDictionary attribute maps on every syntax run.
+        let fast: NSAttributedString.EnumerationOptions = .longestEffectiveRangeNotRequired
+        var lastEnd = -1
+        storage.enumerateAttribute(.compactionDivider, in: characters, options: fast) { value, range, _ in
+            guard let active = value as? Bool, range.location >= lastEnd else { return }
+            let full = cardRange(.compactionDivider, at: range.location, in: storage)
+            lastEnd = NSMaxRange(full)
+            TranscriptCompactionDivider.drawRule(for: full, active: active, manager: self, container: container, origin: origin)
+        }
+        lastEnd = -1
+        storage.enumerateAttribute(.noticeBadge, in: characters, options: fast) { value, range, _ in
+            guard value != nil, range.location >= lastEnd else { return }
+            let fullRange = cardRange(.noticeBadge, at: range.location, in: storage)
+            lastEnd = NSMaxRange(fullRange)
+            let glyphs = glyphRange(forCharacterRange: fullRange, actualCharacterRange: nil)
+            let bounds = boundingRect(forGlyphRange: glyphs, in: container)
+            let rect = bounds.offsetBy(dx: origin.x, dy: origin.y).insetBy(dx: -10, dy: -6)
+            let wash = storage.attribute(.badgeTint, at: range.location, effectiveRange: nil) as? NSColor
+            (wash ?? DeskPalette.ns.subtle).setFill()
+            NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10).fill()
+        }
+        lastEnd = -1
+        storage.enumerateAttribute(.changesCard, in: characters, options: fast) { value, range, _ in
+            guard value is String, range.location >= lastEnd else { return }
+            let full = cardRange(.changesCard, at: range.location, in: storage)
+            lastEnd = NSMaxRange(full)
             let lines = glyphRange(forCharacterRange: full, actualCharacterRange: nil)
             let first = lineFragmentRect(forGlyphAt: lines.location, effectiveRange: nil)
             let last = lineFragmentRect(forGlyphAt: max(lines.location, NSMaxRange(lines) - 1), effectiveRange: nil)
@@ -2558,10 +2641,11 @@ final class BubbleLayoutManager: NSLayoutManager {
                 NSRect(x: left + 12, y: origin.y + top, width: width - 24, height: 1).fill()
             }
         }
-        storage.enumerateAttribute(.activityCard, in: characters) { value, range, _ in
-            guard let id = value as? String, drawn.insert("a" + id).inserted else { return }
-            var full = NSRange()
-            _ = storage.attribute(.activityCard, at: range.location, longestEffectiveRange: &full, in: whole)
+        lastEnd = -1
+        storage.enumerateAttribute(.activityCard, in: characters, options: fast) { value, range, _ in
+            guard value is String, range.location >= lastEnd else { return }
+            let full = cardRange(.activityCard, at: range.location, in: storage)
+            lastEnd = NSMaxRange(full)
             let extent = textExtent(from: full.location, to: lastVisible(in: full, of: storage), in: storage)
             let left = origin.x + padding, width = max(1, container.containerSize.width - 2 * padding)
             let rect = NSRect(x: left, y: origin.y + extent.top - 7, width: width, height: extent.bottom - extent.top + 14).insetBy(dx: 0.5, dy: 0.5)
@@ -2575,10 +2659,11 @@ final class BubbleLayoutManager: NSLayoutManager {
                 NSRect(x: left + 1, y: origin.y + top - 5, width: width - 2, height: 1).fill()
             }
         }
-        storage.enumerateAttribute(.quoteCard, in: characters) { value, range, _ in
-            guard let index = value as? Int, drawn.insert("q\(index)@\(range.location)").inserted else { return }
-            var full = NSRange()
-            _ = storage.attribute(.quoteCard, at: range.location, longestEffectiveRange: &full, in: whole)
+        lastEnd = -1
+        storage.enumerateAttribute(.quoteCard, in: characters, options: fast) { value, range, _ in
+            guard value is Int, range.location >= lastEnd else { return }
+            let full = cardRange(.quoteCard, at: range.location, in: storage)
+            lastEnd = NSMaxRange(full)
             // A bar along the quoted text only, not the spacer and copy rows above it.
             var text = full.location
             let string = storage.string as NSString
@@ -2590,21 +2675,25 @@ final class BubbleLayoutManager: NSLayoutManager {
             NSBezierPath(roundedRect: NSRect(x: origin.x + padding + (style?.firstLineHeadIndent ?? 16) - 16, y: origin.y + extent.top - 2,
                                              width: 3, height: extent.bottom - extent.top + 4), xRadius: 1.5, yRadius: 1.5).fill()
         }
-        storage.enumerateAttribute(.calloutCard, in: characters) { value, range, _ in
-            guard let value = value as? String else { return }
-            let (rect, _) = card(.calloutCard, at: range.location, inset: 16, bottomPad: 12)
+        lastEnd = -1
+        storage.enumerateAttribute(.calloutCard, in: characters, options: fast) { value, range, _ in
+            guard let value = value as? String, range.location >= lastEnd else { return }
+            let (rect, full) = card(.calloutCard, at: range.location, inset: 16, bottomPad: 12)
+            lastEnd = NSMaxRange(full)
             let kind = value.split(separator: "|").first.map(String.init) ?? ""
             Self.calloutWash(kind).setFill()
             NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10).fill()
         }
-        storage.enumerateAttribute(.codeCard, in: characters) { value, range, _ in
-            guard value != nil else { return }
+        lastEnd = -1
+        storage.enumerateAttribute(.codeCard, in: characters, options: fast) { value, range, _ in
+            guard value != nil, range.location >= lastEnd else { return }
             let (rect, full) = card(.codeCard, at: range.location, inset: 14)
+            lastEnd = NSMaxRange(full)
             let path = NSBezierPath(roundedRect: rect, xRadius: 12, yRadius: 12)
             DeskPalette.ns.code.setFill(); path.fill()
             NSGraphicsContext.saveGraphicsState()
             path.addClip()
-            storage.enumerateAttribute(.diffLine, in: NSIntersectionRange(full, characters)) { value, lineRange, _ in
+            storage.enumerateAttribute(.diffLine, in: NSIntersectionRange(full, characters), options: fast) { value, lineRange, _ in
                 guard let sign = value as? String else { return }
                 (sign == "+" ? Self.diffAdded : Self.diffRemoved).setFill()
                 let glyphs = glyphRange(forCharacterRange: lineRange, actualCharacterRange: nil)
@@ -2614,19 +2703,19 @@ final class BubbleLayoutManager: NSLayoutManager {
             }
             NSGraphicsContext.restoreGraphicsState()
         }
-        let numberFont = Self.numberFont
-        storage.enumerateAttribute(.codeLineNumber, in: characters) { value, range, _ in
+        let ascender = Self.numberFont.ascender
+        storage.enumerateAttribute(.codeLineNumber, in: characters, options: fast) { value, range, _ in
             guard let number = value as? Int else { return }
             let glyph = glyphIndexForCharacter(at: range.location)
             guard glyph < numberOfGlyphs else { return }
             let line = lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
             let baseline = location(forGlyphAt: glyph).y
             let style = storage.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle
-            let label = NSAttributedString(string: "\(number)", attributes: [.font: numberFont, .foregroundColor: Self.lineNumberColor])
+            let (label, width) = cachedLineNumber(number)
             let right = origin.x + padding + (style?.headIndent ?? 0) - 10
-            label.draw(at: NSPoint(x: right - label.size().width, y: origin.y + line.minY + baseline - numberFont.ascender))
+            label.draw(at: NSPoint(x: right - width, y: origin.y + line.minY + baseline - ascender))
         }
-        storage.enumerateAttribute(.horizontalRule, in: characters) { value, range, _ in
+        storage.enumerateAttribute(.horizontalRule, in: characters, options: fast) { value, range, _ in
             guard value != nil else { return }
             let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
             let bounds = boundingRect(forGlyphRange: glyphs, in: container)

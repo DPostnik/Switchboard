@@ -542,7 +542,7 @@ private struct SubagentDetail: View {
     private static let stepsSpace = "subagentSteps"
 
     var body: some View {
-        let blocks = SubagentTimeline.blocks(for: agent)
+        let blocks = SubagentBlockCache.timeline(for: agent)
         VStack(alignment: .leading, spacing: 10) {
             headerSection
             statusBanners
@@ -809,12 +809,54 @@ private struct SubagentStopButton: View {
     }
 }
 
+/// Bounded `@MainActor` cache for sub-agent timeline blocks and parsed Markdown blocks so unrelated
+/// `DeskModel` ticks and hover/expand state toggles do not re-parse unchanged sub-agent content.
+@MainActor private enum SubagentBlockCache {
+    private static var timelines: [String: (agent: AgentSubagent, blocks: [SubagentTimeline.Block])] = [:]
+    private static var timelineOrder: [String] = []
+    private static let maxTimelines = 24
+
+    private static var markdown: [String: [MarkdownBlock]] = [:]
+    private static var markdownOrder: [String] = []
+    private static let maxMarkdownEntries = 256
+    private static let maxMarkdownBytes = 64 * 1024
+
+    static func timeline(for agent: AgentSubagent) -> [SubagentTimeline.Block] {
+        if let cached = timelines[agent.id], cached.agent == agent {
+            return cached.blocks
+        }
+        let blocks = SubagentTimeline.blocks(for: agent)
+        if timelines[agent.id] == nil {
+            if timelineOrder.count >= maxTimelines, let evicted = timelineOrder.first {
+                timelineOrder.removeFirst()
+                timelines.removeValue(forKey: evicted)
+            }
+            timelineOrder.append(agent.id)
+        }
+        timelines[agent.id] = (agent, blocks)
+        return blocks
+    }
+
+    static func markdownBlocks(for text: String) -> [MarkdownBlock] {
+        guard text.utf8.count <= maxMarkdownBytes else { return MarkdownBlocks.parse(text) }
+        if let cached = markdown[text] { return cached }
+        let parsed = MarkdownBlocks.parse(text)
+        if markdownOrder.count >= maxMarkdownEntries, let evicted = markdownOrder.first {
+            markdownOrder.removeFirst()
+            markdown.removeValue(forKey: evicted)
+        }
+        markdownOrder.append(text)
+        markdown[text] = parsed
+        return parsed
+    }
+}
+
 /// Block-level + inline Markdown renderer for sub-agent messages and final reports using `MarkdownBlocks`.
-private struct SubagentMarkdownText: View {
+private struct SubagentMarkdownText: View, Equatable {
     let text: String
 
     var body: some View {
-        let blocks = MarkdownBlocks.parse(text)
+        let blocks = SubagentBlockCache.markdownBlocks(for: text)
         VStack(alignment: .leading, spacing: 6) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
                 blockView(block, isFirst: index == 0)

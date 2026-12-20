@@ -174,7 +174,7 @@ struct ProjectSettingsView: View {
         .frame(width: 780, height: 560)
         .deskSheetSurface()
         .disclosureGroupStyle(PointerDisclosureStyle())
-        .onAppear(perform: loadBrowserProfiles)
+        .task(id: project.path) { await loadBrowserProfiles() }
         .onDisappear { highlightTask?.cancel() }
     }
 
@@ -774,14 +774,28 @@ struct ProjectSettingsView: View {
         var id: UUID { profile.id }
     }
 
-    private func loadBrowserProfiles() {
-        let store = BrowserProfileStore()
-        do {
-            browserProfiles = try model.agentIDs.flatMap { connection in
-                try store.profiles(project: project.path, connection: connection).map { SavedProfile(profile: $0, agent: model.agentName(connection)) }
+    private func loadBrowserProfiles() async {
+        let projectPath = project.path
+        let agents = model.agentIDs.map { (id: $0, name: model.agentName($0)) }
+        let outcome: Result<[SavedProfile], Error> = await Task.detached(priority: .userInitiated) {
+            let store = BrowserProfileStore()
+            return Result {
+                try agents.flatMap { agent in
+                    try store.profiles(project: projectPath, connection: agent.id).map {
+                        SavedProfile(profile: $0, agent: agent.name)
+                    }
+                }
             }
+        }.value
+        guard !Task.isCancelled else { return }
+        switch outcome {
+        case .success(let loaded):
+            browserProfiles = loaded
             browserProfilesIssue = nil
-        } catch { browserProfiles = []; browserProfilesIssue = error.localizedDescription }
+        case .failure(let error):
+            browserProfiles = []
+            browserProfilesIssue = error.localizedDescription
+        }
     }
 
     private func profileStatus(_ profile: BrowserProfile) -> String {

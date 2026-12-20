@@ -47,44 +47,46 @@ struct JobsView: View {
         }
     }
 
-    private var enabledVisibleJobs: [ManagedJob] { visibleJobs.filter(\.enabled) }
-    private var pausedVisibleJobs: [ManagedJob] { visibleJobs.filter { !$0.enabled } }
-
     private var routineProjects: [Project] {
         let ids = Set(model.jobLedger.jobs.compactMap(\.projectID))
         return model.state.projects.filter { ids.contains($0.id) }
     }
 
-    private var visibleIDs: [String] {
+    private func orderedVisibleIDs(visible: [ManagedJob], enabled: [ManagedJob], paused: [ManagedJob]) -> [String] {
         if statusFilter == .all {
-            return (enabledVisibleJobs + pausedVisibleJobs).map { $0.id.uuidString }
+            return (enabled + paused).map { $0.id.uuidString }
         }
-        return visibleJobs.map { $0.id.uuidString }
+        return visible.map { $0.id.uuidString }
     }
 
-    private func reconcileSelection() {
+    private func reconcileSelection(visibleIDs: [String]) {
         if !visibleIDs.contains(selection ?? "") { model.selectedScheduledJobID = visibleIDs.first }
     }
 
     var body: some View {
+        let visible = visibleJobs
+        let enabled = statusFilter == .all ? visible.filter(\.enabled) : []
+        let paused = statusFilter == .all ? visible.filter { !$0.enabled } : []
+        let ids = orderedVisibleIDs(visible: visible, enabled: enabled, paused: paused)
         let projectsByID = Dictionary(uniqueKeysWithValues: model.state.projects.map { ($0.id, $0) })
-        let effectiveSelection = selection.flatMap { visibleIDs.contains($0) ? $0 : nil } ?? visibleIDs.first
+        let effectiveSelection = selection.flatMap { ids.contains($0) ? $0 : nil } ?? ids.first
         let selectedJob = model.jobLedger.jobs.first { $0.id.uuidString == effectiveSelection }
-        let runIndex = RoutineRunIndex(runs: model.jobLedger.runs, selectedJobID: selectedJob?.id)
+        let runIndex = RoutineRunIndexCache.index(runs: model.jobLedger.runs, selectedJobID: selectedJob?.id)
 
         VStack(spacing: 0) {
             topBar
             DeskPalette.border.frame(height: 1)
             HSplitView {
-                sidebar(effectiveSelection: effectiveSelection, projectsByID: projectsByID, runIndex: runIndex)
+                sidebar(visible: visible, enabled: enabled, paused: paused, isEmpty: ids.isEmpty,
+                        effectiveSelection: effectiveSelection, projectsByID: projectsByID, runIndex: runIndex)
                     .background(DeskPalette.sidebar)
                     .frame(minWidth: 230, idealWidth: 270, maxWidth: 340)
                 detailArea(selectedJob: selectedJob, effectiveSelection: effectiveSelection, projectsByID: projectsByID, runIndex: runIndex)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .onAppear { reconcileSelection() }
-        .onChange(of: visibleIDs) { _, _ in reconcileSelection() }
+        .onAppear { reconcileSelection(visibleIDs: ids) }
+        .onChange(of: ids) { _, newIDs in reconcileSelection(visibleIDs: newIDs) }
         .onChange(of: routineProjects.map(\.id)) { _, ids in
             if let projectFilter, !ids.contains(projectFilter) { self.projectFilter = nil }
         }
@@ -147,8 +149,10 @@ struct JobsView: View {
 
     // MARK: Sidebar
 
-    private func sidebar(effectiveSelection: String?, projectsByID: [UUID: Project], runIndex: RoutineRunIndex) -> some View {
-        VStack(spacing: 0) {
+    private func sidebar(visible: [ManagedJob], enabled: [ManagedJob], paused: [ManagedJob], isEmpty: Bool,
+                         effectiveSelection: String?, projectsByID: [UUID: Project], runIndex: RoutineRunIndex) -> some View {
+        let projects = routineProjects
+        return VStack(spacing: 0) {
             VStack(spacing: .ui(8)) {
                 DeskSearchField(
                     prompt: L10n.text("Найти рутину", "Find a routine"),
@@ -160,12 +164,12 @@ struct JobsView: View {
                     selection: $statusFilter,
                     options: StatusFilter.allCases.map { DeskSelectOption(value: $0, title: $0.title) }
                 )
-                if routineProjects.count > 1 {
+                if projects.count > 1 {
                     DeskSelect(
                         title: L10n.text("Проект", "Project"),
                         selection: $projectFilter,
                         options: [DeskSelectOption(value: nil as UUID?, title: L10n.text("Все проекты", "All projects"))]
-                            + routineProjects.map { DeskSelectOption(value: Optional($0.id), title: $0.name) },
+                            + projects.map { DeskSelectOption(value: Optional($0.id), title: $0.name) },
                         fullWidth: true
                     )
                 }
@@ -175,28 +179,28 @@ struct JobsView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: .ui(6)) {
                     if statusFilter == .all {
-                        if !enabledVisibleJobs.isEmpty {
+                        if !enabled.isEmpty {
                             RoutineSidebarSection(
-                                title: L10n.text("Активные (\(enabledVisibleJobs.count))", "Active (\(enabledVisibleJobs.count))"),
+                                title: L10n.text("Активные (\(enabled.count))", "Active (\(enabled.count))"),
                                 expanded: $activeSectionExpanded
                             ) {
-                                ForEach(enabledVisibleJobs) { job in
+                                ForEach(enabled) { job in
                                     routineRowButton(job, selected: effectiveSelection == job.id.uuidString, projectsByID: projectsByID, runIndex: runIndex)
                                 }
                             }
                         }
-                        if !pausedVisibleJobs.isEmpty {
+                        if !paused.isEmpty {
                             RoutineSidebarSection(
-                                title: L10n.text("На паузе (\(pausedVisibleJobs.count))", "Paused (\(pausedVisibleJobs.count))"),
+                                title: L10n.text("На паузе (\(paused.count))", "Paused (\(paused.count))"),
                                 expanded: $pausedSectionExpanded
                             ) {
-                                ForEach(pausedVisibleJobs) { job in
+                                ForEach(paused) { job in
                                     routineRowButton(job, selected: effectiveSelection == job.id.uuidString, projectsByID: projectsByID, runIndex: runIndex)
                                 }
                             }
                         }
                     } else {
-                        ForEach(visibleJobs) { job in
+                        ForEach(visible) { job in
                             routineRowButton(job, selected: effectiveSelection == job.id.uuidString, projectsByID: projectsByID, runIndex: runIndex)
                         }
                     }
@@ -205,7 +209,7 @@ struct JobsView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .overlay {
-                if visibleIDs.isEmpty {
+                if isEmpty {
                     Text(emptyListText)
                         .font(.ui(.callout))
                         .foregroundStyle(DeskPalette.muted)
@@ -309,7 +313,7 @@ struct JobsView: View {
     private func shortSchedule(_ job: ManagedJob) -> String {
         if let once = job.schedule.once { return jobDate(once, zone: job.schedule.timeZone) }
         if job.schedule.rule.isEmpty { return L10n.text("Вручную", "Manual") }
-        return JobSchedule.readable(job.schedule.rule)
+        return RoutineScheduleCache.readable(job.schedule.rule)
     }
 
     private func jobDate(_ date: Date, zone: String) -> String {
@@ -335,7 +339,7 @@ struct JobsView: View {
         let waiting = runIndex.waitingByJob[job.id]
         let project = job.projectID.flatMap { projectsByID[$0] }
         let jobRuns = runIndex.selectedRuns
-        let entries = RunHistoryEntry.group(jobRuns)
+        let entries = runIndex.groupedEntries
         let visibleEntries = Array(entries.prefix(historyLimit))
         let neededThreadIDs = Set(visibleEntries.compactMap { entry -> String? in
             if case .run(let run) = entry { return run.threadID }
@@ -685,7 +689,7 @@ struct JobsView: View {
     }
 }
 
-/// Single-pass O(runs) index built once per render instead of scanning `jobLedger.runs` per sidebar row.
+/// Single-pass O(runs) index built once per ledger/selection change instead of scanning `jobLedger.runs` per render.
 private struct RoutineRunIndex {
     var activeByJob: [UUID: JobRun] = [:]
     var waitingByJob: [UUID: JobRun] = [:]
@@ -693,6 +697,7 @@ private struct RoutineRunIndex {
     var blockingJobIDs: Set<UUID> = []
     var activeCount = 0
     var selectedRuns: [JobRun] = []
+    var groupedEntries: [RunHistoryEntry] = []
 
     init(runs: [JobRun], selectedJobID: UUID?) {
         for run in runs {
@@ -718,6 +723,55 @@ private struct RoutineRunIndex {
         if selectedRuns.count > 1 {
             selectedRuns.sort { $0.started > $1.started }
         }
+        groupedEntries = RunHistoryEntry.group(selectedRuns)
+    }
+}
+
+/// Memoizes `RoutineRunIndex` across SwiftUI body re-evaluations when `runs` and `selectedJobID` are unchanged.
+@MainActor private enum RoutineRunIndexCache {
+    private static var lastRuns: [JobRun] = []
+    private static var lastSelectedJobID: UUID?
+    private static var cached = RoutineRunIndex(runs: [], selectedJobID: nil)
+    private static var hasValue = false
+
+    static func index(runs: [JobRun], selectedJobID: UUID?) -> RoutineRunIndex {
+        if hasValue && selectedJobID == lastSelectedJobID && runsMatch(runs, lastRuns) {
+            return cached
+        }
+        let built = RoutineRunIndex(runs: runs, selectedJobID: selectedJobID)
+        lastRuns = runs
+        lastSelectedJobID = selectedJobID
+        cached = built
+        hasValue = true
+        return built
+    }
+
+    private static func runsMatch(_ lhs: [JobRun], _ rhs: [JobRun]) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        for (a, b) in zip(lhs, rhs) {
+            if a.id != b.id || a.jobID != b.jobID || a.status != b.status
+                || a.started != b.started || a.finished != b.finished
+                || a.threadID != b.threadID || a.output != b.output
+                || a.quotaWait?.nextCheckAt != b.quotaWait?.nextCheckAt
+                || a.quotaWait?.resetAt != b.quotaWait?.resetAt {
+                return false
+            }
+        }
+        return true
+    }
+}
+
+/// Caches localized human-readable RRULE labels for `JobsView` and `JobEditor`.
+@MainActor enum RoutineScheduleCache {
+    private static var cache: [String: String] = [:]
+
+    static func readable(_ rule: String) -> String {
+        let key = L10n.locale.identifier + "|" + rule
+        if let hit = cache[key] { return hit }
+        if cache.count >= 128 { cache.removeAll(keepingCapacity: true) }
+        let formatted = JobSchedule.readable(rule)
+        cache[key] = formatted
+        return formatted
     }
 }
 

@@ -316,3 +316,83 @@ private final class StretchableClipView: NSClipView {
     once.renderHistory()
     #expect(once.transcript.string == view.transcript.string)
 }
+
+@Test func rangeIndexBinarySearchMatchesSortedRanges() {
+    #expect(TranscriptScrollView.rangeIndex(containing: 0, in: []) == nil)
+    let ranges = [
+        NSRange(location: 0, length: 10),
+        NSRange(location: 10, length: 5),
+        NSRange(location: 20, length: 8),
+        NSRange(location: 28, length: 1),
+    ]
+    #expect(TranscriptScrollView.rangeIndex(containing: -1, in: ranges) == nil)
+    #expect(TranscriptScrollView.rangeIndex(containing: 0, in: ranges) == 0)
+    #expect(TranscriptScrollView.rangeIndex(containing: 9, in: ranges) == 0)
+    #expect(TranscriptScrollView.rangeIndex(containing: 10, in: ranges) == 1)
+    #expect(TranscriptScrollView.rangeIndex(containing: 14, in: ranges) == 1)
+    #expect(TranscriptScrollView.rangeIndex(containing: 15, in: ranges) == nil)
+    #expect(TranscriptScrollView.rangeIndex(containing: 20, in: ranges) == 2)
+    #expect(TranscriptScrollView.rangeIndex(containing: 28, in: ranges) == 3)
+    #expect(TranscriptScrollView.rangeIndex(containing: 29, in: ranges) == nil)
+}
+
+@Test @MainActor func liveScrollDebouncesRememberPositionAndFlushesOnEnd() throws {
+    let positions = TranscriptReadingPositions()
+    let items = readingItems()
+    let view = readingView(positions)
+    view.update(items: items, conversationID: "a", followOutput: true)
+    view.layoutSubtreeIfNeeded()
+    if case .end = positions.values["a"] { } else { Issue.record("Expected initial .end position"); return }
+
+    // During live scroll, viewportChanged defers rememberPosition instead of computing on every frame.
+    NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: view)
+    view.contentView.scroll(to: NSPoint(x: 0, y: 900))
+    view.reflectScrolledClipView(view.contentView)
+    if case .end = positions.values["a"] { } else { Issue.record("Expected deferred .end during live scroll"); return }
+
+    // Ending live scroll flushes the anchor immediately.
+    NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: view)
+    guard case .anchor = try #require(positions.values["a"]) else {
+        Issue.record("Expected anchor flushed on liveScrollEnded"); return
+    }
+}
+
+@Test @MainActor func bubbleLayoutManagerSinglePassDrawsCodeLineNumbersAndChips() throws {
+    let positions = TranscriptReadingPositions()
+    let items = [
+        TranscriptItem(id: "c1", kind: "compaction", text: "compacted"),
+        TranscriptItem(id: "u1", kind: "user", text: "Check `inline` code"),
+        TranscriptItem(id: "a1", kind: "assistant", text: """
+            > [!NOTE]
+            > Callout with `chip`
+
+            ---
+
+            ```swift
+            let a = 1
+            let b = 2
+            let c = a + b
+            ```
+            """),
+    ]
+    let view = readingView(positions)
+    view.update(items: items, conversationID: "draw-test", followOutput: false)
+    view.layoutSubtreeIfNeeded()
+    let manager = try #require(view.transcript.layoutManager)
+    let container = try #require(view.transcript.textContainer)
+    manager.ensureLayout(for: container)
+    let glyphs = NSRange(location: 0, length: manager.numberOfGlyphs)
+    #expect(glyphs.length > 0)
+
+    let rep = try #require(NSBitmapImageRep(
+        bitmapDataPlanes: nil, pixelsWide: 700, pixelsHigh: 400, bitsPerSample: 8, samplesPerPixel: 4,
+        hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+    ))
+    let context = try #require(NSGraphicsContext(bitmapImageRep: rep))
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = context
+    // Draw twice to exercise both cold and cached line-number/card paths.
+    manager.drawBackground(forGlyphRange: glyphs, at: view.transcript.textContainerOrigin)
+    manager.drawBackground(forGlyphRange: glyphs, at: view.transcript.textContainerOrigin)
+    NSGraphicsContext.restoreGraphicsState()
+}

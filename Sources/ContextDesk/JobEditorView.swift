@@ -208,23 +208,27 @@ struct JobEditor: View {
                 )
                 .environment(\.timeZone, TimeZone(identifier: job.schedule.timeZone) ?? .current)
             } else if mode == .rule {
+                let fields = ruleFields
+                let intervalFreq = intervalFrequency(in: fields)
+                let simpleDaily = simpleDailyTime(in: fields)
+                let weekdays = activeWeekdays(in: fields)
                 HStack(spacing: .ui(6)) {
-                    presetButton(L10n.text("Каждый час", "Hourly"), active: isHourlyPreset) {
+                    presetButton(L10n.text("Каждый час", "Hourly"), active: intervalFreq == "HOURLY") {
                         job.schedule.rule = "FREQ=HOURLY;INTERVAL=1"
                     }
-                    presetButton(L10n.text("Ежедневно", "Daily"), active: isDailyPreset) {
+                    presetButton(L10n.text("Ежедневно", "Daily"), active: simpleDaily && weekdays.count == 7) {
                         applyDailyOrWeekly(days: nil)
                     }
-                    presetButton(L10n.text("По будням", "Weekdays"), active: isWeekdaysPreset) {
+                    presetButton(L10n.text("По будням", "Weekdays"), active: simpleDaily && weekdays == ["MO", "TU", "WE", "TH", "FR"]) {
                         applyDailyOrWeekly(days: ["MO", "TU", "WE", "TH", "FR"])
                     }
                     Spacer(minLength: 0)
                 }
 
-                if simpleDailyTime {
+                if simpleDaily {
                     HStack(spacing: .ui(4)) {
                         ForEach(Self.weekdays) { day in
-                            let selected = activeWeekdays.contains(day.code)
+                            let selected = weekdays.contains(day.code)
                             Button(day.shortTitle) {
                                 withAnimation(reduceMotion ? nil : .snappy(duration: 0.2, extraBounce: 0)) {
                                     toggleWeekday(day.code)
@@ -250,15 +254,15 @@ struct JobEditor: View {
                     .environment(\.timeZone, TimeZone(identifier: job.schedule.timeZone) ?? .current)
                 }
 
-                if intervalFrequency != nil {
+                if let intervalFreq {
                     Stepper(value: scheduleInterval, in: 1...1440) {
-                        Text(intervalFrequency == "HOURLY"
+                        Text(intervalFreq == "HOURLY"
                              ? L10n.text("Каждые \(scheduleInterval.wrappedValue) ч.", "Every \(scheduleInterval.wrappedValue) hr")
                              : L10n.text("Каждые \(scheduleInterval.wrappedValue) мин.", "Every \(scheduleInterval.wrappedValue) min"))
                     }
                 }
 
-                Text(JobSchedule.readable(job.schedule.rule))
+                Text(RoutineScheduleCache.readable(job.schedule.rule))
                     .font(.ui(.caption))
                     .foregroundStyle(DeskPalette.muted)
             }
@@ -508,28 +512,23 @@ struct JobEditor: View {
         }
     }
 
-    private var simpleDailyTime: Bool {
-        ["DAILY", "WEEKLY"].contains(ruleFields["FREQ"] ?? "")
-            && Int(ruleFields["BYHOUR"] ?? "") != nil
-            && Int(ruleFields["BYMINUTE"] ?? "") != nil
+    private func simpleDailyTime(in fields: [String: String]) -> Bool {
+        ["DAILY", "WEEKLY"].contains(fields["FREQ"] ?? "")
+            && Int(fields["BYHOUR"] ?? "") != nil
+            && Int(fields["BYMINUTE"] ?? "") != nil
     }
 
-    private var activeWeekdays: Set<String> {
+    private func activeWeekdays(in fields: [String: String]) -> Set<String> {
         let all = Set(Self.weekdays.map(\.code))
-        guard let byDay = ruleFields["BYDAY"], !byDay.isEmpty else { return all }
+        guard let byDay = fields["BYDAY"], !byDay.isEmpty else { return all }
         return Set(byDay.split(separator: ",").map(String.init)).intersection(all)
     }
 
-    private var isHourlyPreset: Bool {
-        intervalFrequency == "HOURLY"
-    }
+    private var activeWeekdays: Set<String> { activeWeekdays(in: ruleFields) }
 
-    private var isDailyPreset: Bool {
-        simpleDailyTime && activeWeekdays.count == 7
-    }
-
-    private var isWeekdaysPreset: Bool {
-        simpleDailyTime && activeWeekdays == ["MO", "TU", "WE", "TH", "FR"]
+    private func intervalFrequency(in fields: [String: String]) -> String? {
+        let freq = fields["FREQ"] ?? ""
+        return (freq == "HOURLY" || freq == "MINUTELY") ? freq : nil
     }
 
     private func applyDailyOrWeekly(days: [String]?) {

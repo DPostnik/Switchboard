@@ -86,13 +86,14 @@ final class EscapeClosingWindow: NSWindow {
     @Published private(set) var loadIssue: String?
     @Published private(set) var loading = true
     @Published var selection: String? {
-        didSet { if selection != oldValue { lineSelection = nil; commentText = ""; loadPatch() } }
+        didSet { if selection != oldValue { lineSelection = nil; loadPatch() } }
     }
     /// Diff line indices picked for a comment: a click on a line number, Shift-click extends from the first one.
     @Published private(set) var lineSelection: ClosedRange<Int>?
     private var selectionAnchor: Int?
-    @Published var commentText = ""
     @Published private(set) var comments: [LineComment] = []
+    /// Indexed by file path -> ending diff line ID so diff rendering looks up comments in O(1) per line.
+    private var commentsByFileAndLine: [String: [Int: [LineComment]]] = [:]
     @Published private(set) var patch: PatchState = .loading
     @Published private(set) var preparing = false
     @Published private(set) var restoring = false
@@ -151,19 +152,28 @@ final class EscapeClosingWindow: NSWindow {
         }
     }
 
-    func clearLineSelection() { lineSelection = nil; selectionAnchor = nil; commentText = "" }
+    func clearLineSelection() { lineSelection = nil; selectionAnchor = nil }
+
+    func commentsByLine(for file: String?) -> [Int: [LineComment]] {
+        guard let file else { return [:] }
+        return commentsByFileAndLine[file] ?? [:]
+    }
 
     /// Writes the selected lines and the comment into the chat draft; the comment stays visible under the lines.
-    func addComment(lines: [DiffLine], model: DeskModel) {
-        guard let file = selection, let range = lineSelection, lines.indices.contains(range.upperBound) else { return }
-        let text = commentText.trimmingCharacters(in: .whitespacesAndNewlines)
+    @discardableResult
+    func addComment(text rawText: String, lines: [DiffLine], model: DeskModel) -> Bool {
+        guard let file = selection, let range = lineSelection, lines.indices.contains(range.upperBound) else { return false }
+        let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         let picked = DiffComment.codeLines(lines[range])
-        guard !text.isEmpty, !picked.isEmpty else { return }
+        guard !text.isEmpty, !picked.isEmpty else { return false }
         let absolute = absolutePath(file)
         let path = chatID.flatMap(model.workingDirectory(forChat:)).flatMap { TranscriptScrollView.relativePath(absolute, project: $0) } ?? absolute
         model.updateDraft(chatID: chatID) { DiffComment.draft(path: path, lines: picked, comment: text, appendingTo: $0) }
-        comments.append(LineComment(file: file, lines: range, text: text))
+        let comment = LineComment(file: file, lines: range, text: text)
+        comments.append(comment)
+        commentsByFileAndLine[file, default: [:]][range.upperBound, default: []].append(comment)
         clearLineSelection()
+        return true
     }
 
     /// Checks which files were edited after the turn, then asks for confirmation.
@@ -407,6 +417,7 @@ struct TurnChangesView: View {
         case .loaded(let lines, let truncated):
             // Looked up once for the diff, not in every row's menu.
             let editable = selectedFile.flatMap { $0.status == .deleted ? nil : viewer.absolutePath($0.path) }
+            let commentsByLine = viewer.commentsByLine(for: viewer.selection)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if lines.isEmpty {
@@ -421,8 +432,10 @@ struct TurnChangesView: View {
                         if viewer.lineSelection?.upperBound == line.id {
                             DiffCommentEditor(viewer: viewer, lines: lines, model: model)
                         }
-                        ForEach(viewer.comments.filter { $0.file == viewer.selection && $0.lines.upperBound == line.id }) { comment in
-                            DiffCommentNote(text: comment.text)
+                        if let lineComments = commentsByLine[line.id] {
+                            ForEach(lineComments) { comment in
+                                DiffCommentNote(text: comment.text)
+                            }
                         }
                     }
                     if truncated {
@@ -613,6 +626,8 @@ private struct DiffCommentEditor: View {
     @ObservedObject var viewer: TurnChangesViewer
     let lines: [DiffLine]
     let model: DeskModel
+    /// Kept local so typing never publishes `viewer.objectWillChange` or re-renders the diff list.
+    @State private var commentText = ""
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -622,7 +637,7 @@ private struct DiffCommentEditor: View {
                     .font(.system(size: 11, design: .monospaced)).foregroundStyle(DeskPalette.muted)
             }
             TextField(L10n.text("Что изменить или проверить в этих строках?", "What should change or be checked in these lines?"),
-                      text: $viewer.commentText, axis: .vertical)
+                      text: $commentText, axis: .vertical)
                 .textFieldStyle(.plain).font(.system(size: 13)).lineLimit(2...10)
                 .focused($focused)
                 .padding(8)
@@ -632,13 +647,20 @@ private struct DiffCommentEditor: View {
                 Text(L10n.text("Комментарий попадёт в сообщение чата; отправите его вы.", "The comment goes into the chat's message; you send it."))
                     .font(.system(size: 11)).foregroundStyle(DeskPalette.muted)
                 Spacer()
-                Button(L10n.text("Отмена", "Cancel")) { viewer.clearLineSelection() }
+                Button(L10n.text("Отмена", "Cancel")) {
+                    commentText = ""
+                    viewer.clearLineSelection()
+                }
                     .buttonStyle(DeskButtonStyle(kind: .secondary, compact: true))
                     .keyboardShortcut(.cancelAction)
-                Button(L10n.text("Добавить в сообщение", "Add to message")) { viewer.addComment(lines: lines, model: model) }
+                Button(L10n.text("Добавить в сообщение", "Add to message")) {
+                    if viewer.addComment(text: commentText, lines: lines, model: model) {
+                        commentText = ""
+                    }
+                }
                     .buttonStyle(DeskButtonStyle(kind: .primary, compact: true))
                     .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(viewer.commentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(commentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .help("⌘↩")
             }
         }
