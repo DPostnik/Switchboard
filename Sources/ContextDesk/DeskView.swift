@@ -2065,9 +2065,6 @@ struct SettingsView: View {
                     .buttonStyle(DeskButtonStyle(compact: true))
             }
             .settingsAnchor("notifications.macos", highlighted: highlightedAnchor)
-
-            TelegramSettings(bridge: model.telegram)
-                .settingsAnchor("notifications.telegram", highlighted: highlightedAnchor)
         }
     }
 

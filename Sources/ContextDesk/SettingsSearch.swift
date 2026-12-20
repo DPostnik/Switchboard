@@ -282,15 +282,6 @@ enum AppSettingsCatalog {
                 keywords: ["уведомления", "notifications", "macos", "баннеры", "alerts", "оповещения", "разрешить"]
             ),
             .init(
-                id: "notifications.telegram",
-                target: .init(tab: .notifications, anchor: "notifications.telegram"),
-                title: L10n.text("Уведомления в Telegram", "Telegram notifications"),
-                subtitle: L10n.text("Сообщать через бота, если чат ждёт дольше задержки", "Send a bot message when a chat waits longer than the delay"),
-                location: notifications,
-                icon: "paperplane",
-                keywords: ["telegram", "телеграм", "бот", "bot", "уведомления", "задержка", "reply", "скрипт", "notifier"]
-            ),
-            .init(
                 id: "accounts.signin",
                 target: .init(tab: .accounts, anchor: "accounts.signin"),
                 title: L10n.text("Аккаунты агентов (Codex, Claude, Antigravity)", "Agent accounts (Codex, Claude, Antigravity)"),
@@ -620,10 +611,10 @@ enum ProjectSettingsCatalog {
                 id: "app.notifications",
                 target: nil,
                 title: L10n.text("Уведомления", "Notifications"),
-                subtitle: L10n.text("Уведомления macOS и Telegram", "macOS banners and Telegram"),
+                subtitle: L10n.text("Уведомления macOS", "macOS banners"),
                 location: L10n.text("Настройки приложения → Уведомления", "App Settings → Notifications"),
                 icon: "bell.badge",
-                keywords: ["уведомления", "notifications", "macos", "telegram", "телеграм", "баннеры", "alerts"],
+                keywords: ["уведомления", "notifications", "macos", "баннеры", "alerts"],
                 otherWindowHint: appHint
             ),
             .init(

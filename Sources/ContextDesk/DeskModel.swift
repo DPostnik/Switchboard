@@ -159,8 +159,6 @@ struct ChatRunState: Equatable {
         revokedReviewArguments[id] = review.arguments
     }
 
-    /// Sends "needs you" waits to the user's Telegram notifier and brings Reply answers back.
-    let telegram = TelegramBridge()
     /// Branch and changes per project folder (`GitStatusStore`).
     let gitStatus = GitStatusStore()
     /// The ACP agent catalog and the agents installed from it (`<root>/agents`); no I/O until Settings asks.
@@ -2271,55 +2269,6 @@ struct ChatRunState: Equatable {
         }
         do { try ChatDirectory.write(.init(generatedAt: now, chats: entries, projects: projectEntries), to: file) }
         catch { AppLog.delivery.error("Chat directory snapshot failed: \(error.localizedDescription, privacy: .public)") }
-    }
-    /// What waits for the user in a form the Telegram notifier accepts: requests and failed unread turns.
-    /// Request details are cut short; the transcript itself never leaves the Mac.
-    func telegramWaits() -> [TelegramAlerts.Waiting] {
-        var result: [TelegramAlerts.Waiting] = []
-        for action in pending {
-            guard let chat = state.chats.first(where: { $0.id == action.threadID }), !chat.isArchived else { continue }
-            var question = action.title
-            if case .questions(let fields) = action.interaction.kind {
-                question += "\n" + fields.map { field in
-                    field.text + (field.options.isEmpty ? "" : "\n" + field.options.map { "• " + $0.label }.joined(separator: "\n"))
-                }.joined(separator: "\n\n")
-            } else {
-                if let reason = action.interaction.reason, !reason.isEmpty { question += ": " + reason }
-                question += "\n" + String(action.interaction.details.prefix(600))
-                question += "\n\n" + L10n.text("Одобрить можно только в Switchboard или в приложении на iPhone. Ответ через Reply встанет в очередь чата.",
-                                                 "Approve only in Switchboard or the iPhone app. A Reply answer is queued in the chat.")
-            }
-            result.append(.init(key: TelegramAlerts.key(chatID: chat.id, wait: action.id), chatID: chat.id, job: chat.title, question: question))
-        }
-        for chat in state.chats where chat.lastTurnFailed == true && chat.hasUnreadResponse && !chat.isArchived && chat.limitResume?.isArmed != true {
-            let question = L10n.text("Ход завершился ошибкой.", "The turn ended with an error.") + (chat.recap.map { "\n" + $0 } ?? "")
-            result.append(.init(key: TelegramAlerts.key(chatID: chat.id, wait: "failed-" + (chat.unreadCompletionID ?? "")),
-                                chatID: chat.id, job: chat.title, question: question))
-        }
-        return result
-    }
-    /// A Reply from Telegram: answers a single open question it fits, otherwise waits in the chat's queue.
-    /// Approvals are never answered from Telegram. Returns false when the reply was not placed.
-    func acceptTelegramReply(_ reply: TelegramNotifier.Reply) async -> Bool {
-        let text = reply.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, let chat = state.chats.first(where: { $0.id == reply.thread }), !chat.isArchived, chatIsAvailable(chat.id) else { return false }
-        if let action = pending.first(where: { $0.threadID == chat.id }), case .questions(let fields) = action.interaction.kind,
-           fields.count == 1, let field = fields.first, !field.secret,
-           let value = field.options.isEmpty ? text : field.options.first(where: { $0.label.caseInsensitiveCompare(text) == .orderedSame })?.label {
-            return await answer(action, result: .answers([field.id: value])) == nil
-        }
-        let message = QueuedMessage(id: "local-user:telegram:" + String(reply.id), threadID: chat.id, projectID: chat.projectID,
-            text: L10n.text("Ответ пользователя из Telegram:", "The user's reply from Telegram:") + "\n\n" + text,
-            model: dispatchModel(chat), effort: dispatchEffort(chat))
-        guard !queuedMessages.contains(where: { $0.id == message.id }) else { return true }
-        state.queuedMessages = queuedMessages + [message]
-        do { try await store.save(state) } catch {
-            state.queuedMessages = queuedMessages.filter { $0.id != message.id }
-            return false
-        }
-        runs[chat.id, default: ChatRunState()].queuePaused = false
-        scheduleQueue(threadID: chat.id)
-        return true
     }
     /// A chat whose unpaused queue will send next; a restart in that gap would leave it paused.
     var hasDeliverableQueue: Bool {

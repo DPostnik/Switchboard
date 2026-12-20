@@ -121,7 +121,7 @@ extension DeskModel {
         let setting = projectModelChoice(agent, project: project).effort ?? defaultEffortSetting(agent)
         return modelCatalog(agent)?.resolveEffort(setting) ?? setting ?? draftEffort
     }
-    /// Model and effort a queued app message (continuation, Telegram reply) is sent with on the chat's own agent.
+    /// Model and effort a queued app message (continuation) is sent with on the chat's own agent.
     func dispatchModel(_ chat: Chat) -> String {
         modelCatalog(chat.nativeSession?.connection)?.resolveModel(chat.model) ?? chat.model
     }

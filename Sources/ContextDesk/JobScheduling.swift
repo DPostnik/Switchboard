@@ -24,7 +24,7 @@ import ContextCore
             while !Task.isCancelled {
                 await self?.watchScheduler()
                 await self?.tickJobs()
-                if let self { await self.telegram.tick(model: self); await self.refreshChatDirectory(); self.refreshChatSearchIndex() }
+                if let self { await self.refreshChatDirectory(); self.refreshChatSearchIndex() }
                 do { try await Task.sleep(for: .seconds(15)) } catch { return }
             }
         }
