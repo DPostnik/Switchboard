@@ -20,7 +20,20 @@ import type { RemoteChat, RemoteCommand, RemoteDevice, WebMessage } from '../pro
 import { dismissChatTurnNotifications } from '../pwa'
 import { DictationCapture, DictationCaptureError } from './dictationCapture'
 import { describeError } from './errors'
-import { bootTranscriptCache, haltTranscriptCacheWrites, purgeDeviceTranscripts, purgeTranscriptCache } from './transcriptCache'
+import {
+  CACHE_BROADCAST_CHANNEL,
+  allocateFetchSeq,
+  areTranscriptCacheWritesHalted,
+  bootTranscriptCache,
+  haltTranscriptCacheWrites,
+  isTranscriptCacheEnabled,
+  pruneRemovedTranscripts,
+  purgeDeviceTranscripts,
+  purgeTranscriptCache,
+  readCachedTranscript,
+  writeCachedTranscript,
+  type CachePurgeBroadcast,
+} from './transcriptCache'
 
 export type Connection = 'connecting' | 'syncing' | 'connected' | 'retrying' | 'offline' | 'signedOut' | 'failed' | 'stopped'
 
@@ -115,11 +128,22 @@ const deltaOverlapMs = 5_000
 const activeChatWindowMs = 120_000
 const probeBackoffMs = [30_000, 60_000, 120_000] as const
 const maxSelectiveFetchIDs = 200
+const maxPrefetchQueue = 8
 
 interface WebSyncMeta {
   cursor: string | null
   reconciledLatch: string | null
   needsReconcile: boolean
+  fetchSeq: number | null
+  authoritative: boolean
+}
+
+interface WebFetchResult {
+  messages: WebMessage[]
+  authoritative: boolean
+  fetchSeq: number | null
+  baseFetchSeq: number | null
+  expectedEpoch: number
 }
 
 function normalizeTimestamp(value: string): string {
@@ -222,6 +246,12 @@ export class Engine {
   private webLoading = new Set<string>()
   private webAgain = new Set<string>()
   private webMeta = new Map<string, WebSyncMeta>()
+  private cacheEnabled = false
+  private cacheEpoch = 0
+  private cacheBootPromise: Promise<void> | null = null
+  private cacheChannel: BroadcastChannel | null = null
+  private prefetchQueue: Array<{ device: string; chat: string; key: string }> = []
+  private prefetchActiveKey: string | null = null
   private probeTimer: ReturnType<typeof setTimeout> | null = null
   private probeStep = 0
   private probeInFlight = false
@@ -269,7 +299,27 @@ export class Engine {
   start(): void {
     if (!this.stopped) return
     this.stopped = false
-    void bootTranscriptCache(this.owner)
+    this.cacheEnabled = isTranscriptCacheEnabled()
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        const channel = new BroadcastChannel(CACHE_BROADCAST_CHANNEL)
+        channel.onmessage = (event: MessageEvent<CachePurgeBroadcast>) => this.handleCacheBroadcast(event.data)
+        this.cacheChannel = channel
+      } catch {
+        this.cacheChannel = null
+      }
+    }
+    this.cacheBootPromise = bootTranscriptCache(this.owner).then(
+      (res) => {
+        if (!this.stopped) {
+          this.cacheEnabled = res.enabled
+          this.cacheEpoch = res.epoch
+        }
+      },
+      () => {
+        if (!this.stopped) this.cacheEnabled = false
+      },
+    )
     const online = () => {
       if (this.state.connection === 'offline') this.set({ connection: 'retrying' })
       this.requestFullSync()
@@ -297,6 +347,16 @@ export class Engine {
     this.webTimers.clear()
     this.activeTimers.clear()
     this.sentReads.clear()
+    this.prefetchQueue.length = 0
+    this.prefetchActiveKey = null
+    if (this.cacheChannel) {
+      try {
+        this.cacheChannel.close()
+      } catch {
+        // Ignore close errors.
+      }
+      this.cacheChannel = null
+    }
     if (this.retryTimer) clearTimeout(this.retryTimer)
     if (this.hiddenTimer) clearTimeout(this.hiddenTimer)
     this.clearProbeTimer()
@@ -509,12 +569,46 @@ export class Engine {
     }
   }
 
+  private handleCacheBroadcast(message: CachePurgeBroadcast | undefined): void {
+    if (!message || this.stopped) return
+    if (message.type === 'purge') {
+      if (typeof message.epoch === 'number' && message.epoch > this.cacheEpoch) {
+        this.cacheEpoch = message.epoch
+      }
+      this.cacheEnabled = false
+      haltTranscriptCacheWrites()
+      this.prefetchQueue.length = 0
+    } else if (message.type === 'purge-device') {
+      if (typeof message.epoch === 'number' && message.epoch > this.cacheEpoch) {
+        this.cacheEpoch = message.epoch
+      }
+      if (message.deviceID) {
+        const prefix = message.deviceID.toLowerCase() + '|'
+        for (const key of [...this.webMeta.keys()]) {
+          if (key.toLowerCase().startsWith(prefix)) this.webMeta.delete(key)
+        }
+        this.prefetchQueue = this.prefetchQueue.filter((item) => !item.key.toLowerCase().startsWith(prefix))
+      }
+    }
+  }
+
   private handleDeviceUnpaired(deviceID: string): void {
     const prefix = deviceID.toLowerCase() + '|'
     for (const key of [...this.webMeta.keys()]) {
       if (key.toLowerCase().startsWith(prefix)) this.webMeta.delete(key)
     }
-    void purgeDeviceTranscripts(deviceID)
+    this.prefetchQueue = this.prefetchQueue.filter((item) => !item.key.toLowerCase().startsWith(prefix))
+    void purgeDeviceTranscripts(deviceID).then((res) => {
+      if (!this.stopped && res.purged && res.epoch > this.cacheEpoch) {
+        this.cacheEpoch = res.epoch
+      }
+    })
+  }
+
+  private async pruneCacheAfterFullSync(validKeys: ReadonlySet<string>): Promise<void> {
+    if (this.cacheBootPromise) await this.cacheBootPromise
+    if (this.stopped || !this.cacheEnabled || areTranscriptCacheWritesHalted()) return
+    await pruneRemovedTranscripts(this.owner, this.cacheEpoch, validKeys)
   }
 
   private async synchronize(): Promise<void> {
@@ -574,6 +668,15 @@ export class Engine {
     this.set({ devices, commands: [...updated, ...kept], lastActive, webTables, web, readCompletions, synced: true, error: null, connection: 'connected' })
     this.retryAttempt = 0
     this.resolveDelivery()
+    if (this.cacheEnabled && !areTranscriptCacheWritesHalted()) {
+      const validKeys = new Set<string>()
+      for (const device of devices) {
+        for (const chat of device.snapshot.chats) {
+          validKeys.add(chatKey(device.id, chat.id))
+        }
+      }
+      void this.pruneCacheAfterFullSync(validKeys)
+    }
     if (this.watched) this.loadWeb(this.watched.device, this.watched.chat)
   }
 
@@ -601,6 +704,20 @@ export class Engine {
         commands: delta ? this.state.commands : this.state.commands.filter((command) => command.device !== id),
       })
       for (const chat of changedChats(previous, next)) this.snapshotChatChanged(id, chat)
+      if (next) {
+        const previousByID = new Map((previous?.snapshot.chats ?? []).map((chat) => [chat.id, chat]))
+        for (const chat of next.snapshot.chats) {
+          const prevChat = previousByID.get(chat.id)
+          if (
+            prevChat?.running === true &&
+            chat.running === false &&
+            !this.isWatched(id, chat.id) &&
+            (chat.web === true || (chat.webMessages != null && chat.webMessages > 0))
+          ) {
+            this.enqueuePrefetch(id, chat.id)
+          }
+        }
+      }
       this.scheduleProbeIfEligible()
     }
     for (const id of commandIDs) {
@@ -624,7 +741,7 @@ export class Engine {
   private getWebMeta(key: string): WebSyncMeta {
     let meta = this.webMeta.get(key)
     if (!meta) {
-      meta = { cursor: null, reconciledLatch: null, needsReconcile: false }
+      meta = { cursor: null, reconciledLatch: null, needsReconcile: false, fetchSeq: null, authoritative: false }
       this.webMeta.set(key, meta)
     }
     return meta
@@ -646,9 +763,63 @@ export class Engine {
       this.probeStep = 0
     }
     if (this.watched) {
-      const entry = this.state.web[chatKey(this.watched.device, this.watched.chat)]
-      if (!entry || entry.stale) this.loadWeb(this.watched.device, this.watched.chat)
-      else this.scheduleProbeIfEligible()
+      const key = chatKey(this.watched.device, this.watched.chat)
+      const queuedIdx = this.prefetchQueue.findIndex((item) => item.key === key)
+      if (queuedIdx >= 0) this.prefetchQueue.splice(queuedIdx, 1)
+
+      const entry = this.state.web[key]
+      if (!entry) {
+        if (this.cacheEnabled && !areTranscriptCacheWritesHalted()) {
+          void this.hydrateAndLoadWeb(this.watched.device, this.watched.chat)
+        } else {
+          this.loadWeb(this.watched.device, this.watched.chat)
+        }
+      } else if (entry.stale) {
+        this.loadWeb(this.watched.device, this.watched.chat)
+      } else {
+        this.scheduleProbeIfEligible()
+      }
+    }
+  }
+
+  private async hydrateAndLoadWeb(device: string, chat: string): Promise<void> {
+    const key = chatKey(device, chat)
+    const ticket = this.generation
+    if (this.cacheBootPromise) {
+      await this.cacheBootPromise
+    }
+    if (ticket !== this.generation || this.stopped) return
+    if (!this.cacheEnabled || areTranscriptCacheWritesHalted()) {
+      if (this.isWatched(device, chat) && !this.webLoading.has(key)) this.loadWeb(device, chat)
+      return
+    }
+    const cached = await readCachedTranscript(this.owner, this.cacheEpoch, key)
+    if (ticket !== this.generation || this.stopped) return
+
+    const existing = this.state.web[key]
+    // Never overwrite an already-arrived network response.
+    if (existing && existing.messages !== null) return
+
+    if (cached) {
+      const meta = this.getWebMeta(key)
+      meta.cursor = cached.cursor ?? maxUpdatedCursor(cached.messages)
+      meta.needsReconcile = true
+      meta.fetchSeq = cached.fetchSeq
+      meta.authoritative = false
+      this.set({
+        web: {
+          ...this.state.web,
+          [key]: {
+            messages: cached.messages,
+            loading: true,
+            stale: true,
+            error: null,
+          },
+        },
+      })
+    }
+    if (this.isWatched(device, chat) && !this.webLoading.has(key)) {
+      this.loadWeb(device, chat)
     }
   }
 
@@ -818,14 +989,63 @@ export class Engine {
     return normalizeWebMessages([...kept, ...fetched])
   }
 
+  private async allocateCacheFetchSeq(): Promise<{ fetchSeq: number | null; expectedEpoch: number }> {
+    if (this.cacheBootPromise) await this.cacheBootPromise
+    if (!this.cacheEnabled || areTranscriptCacheWritesHalted()) {
+      return { fetchSeq: null, expectedEpoch: this.cacheEpoch }
+    }
+    const expectedEpoch = this.cacheEpoch
+    const allocated = await allocateFetchSeq(this.owner, expectedEpoch)
+    if (allocated.epochMismatch) {
+      this.cacheEnabled = false
+      return { fetchSeq: null, expectedEpoch }
+    }
+    return { fetchSeq: allocated.fetchSeq, expectedEpoch }
+  }
+
+  private async persistWebTranscript(
+    device: string,
+    chat: string,
+    key: string,
+    result: WebFetchResult,
+    ticket: number,
+  ): Promise<void> {
+    if (ticket !== this.generation || this.stopped) return
+    if (!this.cacheEnabled || areTranscriptCacheWritesHalted() || result.fetchSeq === null) return
+    const meta = this.getWebMeta(key)
+    const writeRes = await writeCachedTranscript({
+      owner: this.owner,
+      expectedEpoch: result.expectedEpoch,
+      key,
+      messages: result.messages,
+      cursor: meta.cursor,
+      authoritative: result.authoritative,
+      fetchSeq: result.fetchSeq,
+      baseFetchSeq: result.baseFetchSeq,
+    })
+    if (ticket !== this.generation || this.stopped) return
+    if (writeRes.epochMismatch) {
+      this.cacheEnabled = false
+      return
+    }
+    if (writeRes.needsReconcile) {
+      meta.needsReconcile = true
+      if (this.isWatched(device, chat)) {
+        this.loadWeb(device, chat)
+      }
+    }
+  }
+
   private async fetchWebTranscript(
     device: string,
     chat: string,
     key: string,
     previousMessages: WebMessage[] | null,
     chatValue: RemoteChat | undefined,
-  ): Promise<WebMessage[]> {
+  ): Promise<WebFetchResult> {
     const meta = this.getWebMeta(key)
+    const baseFetchSeq = meta.fetchSeq
+    const { fetchSeq, expectedEpoch } = await this.allocateCacheFetchSeq()
 
     // Full initial load when we have no local messages or no `updated` cursor yet.
     if (!previousMessages || !meta.cursor) {
@@ -833,7 +1053,9 @@ export class Engine {
       meta.cursor = maxUpdatedCursor(messages)
       meta.needsReconcile = false
       meta.reconciledLatch = makeReconciledLatch(chatValue?.webMessages, meta.cursor)
-      return messages
+      meta.fetchSeq = fetchSeq
+      meta.authoritative = true
+      return { messages, authoritative: true, fetchSeq, baseFetchSeq, expectedEpoch }
     }
 
     // Trigger (a) reconnect / synchronize, (b) IDB hydration, or (d) safety probe escalation.
@@ -842,7 +1064,9 @@ export class Engine {
       meta.cursor = maxUpdatedCursor(messages)
       meta.needsReconcile = false
       meta.reconciledLatch = makeReconciledLatch(chatValue?.webMessages, meta.cursor)
-      return messages
+      meta.fetchSeq = fetchSeq
+      meta.authoritative = true
+      return { messages, authoritative: true, fetchSeq, baseFetchSeq, expectedEpoch }
     }
 
     // Incremental fetch with 5s overlap window to cover Postgres tx-start `now()` skew and same-timestamp writes.
@@ -851,11 +1075,14 @@ export class Engine {
       const messages = await this.api.webMessages(device, chat)
       meta.cursor = maxUpdatedCursor(messages)
       meta.reconciledLatch = makeReconciledLatch(chatValue?.webMessages, meta.cursor)
-      return messages
+      meta.fetchSeq = fetchSeq
+      meta.authoritative = true
+      return { messages, authoritative: true, fetchSeq, baseFetchSeq, expectedEpoch }
     }
     const sinceISO = new Date(cursorMs - deltaOverlapMs).toISOString()
     const delta = await this.api.webMessages(device, chat, sinceISO)
     let messages = delta.length > 0 ? normalizeWebMessages([...previousMessages, ...delta]) : previousMessages
+    let authoritative = false
     meta.cursor = maxUpdatedCursor(messages)
 
     // Trigger (c): snapshot message count mismatch (including 500-window eviction after delta merge),
@@ -866,8 +1093,11 @@ export class Engine {
       messages = await this.reconcileWebMessages(device, chat, messages)
       meta.cursor = maxUpdatedCursor(messages)
       meta.reconciledLatch = makeReconciledLatch(remoteCount, meta.cursor)
+      authoritative = true
     }
-    return messages
+    meta.fetchSeq = fetchSeq
+    meta.authoritative = authoritative
+    return { messages, authoritative, fetchSeq, baseFetchSeq, expectedEpoch }
   }
 
   private loadWeb(device: string, chat: string): void {
@@ -884,10 +1114,11 @@ export class Engine {
     const previous = this.state.web[key]
     this.set({ web: { ...this.state.web, [key]: { messages: previous?.messages ?? null, loading: true, stale: false, error: null } } })
     void this.fetchWebTranscript(device, chat, key, previous?.messages ?? null, chatValue).then(
-      (messages) => {
+      (result) => {
         if (ticket !== this.generation || this.stopped) return
         const current = this.state.web[key]
-        this.set({ web: { ...this.state.web, [key]: { messages, loading: false, stale: current?.stale ?? false, error: null } } })
+        this.set({ web: { ...this.state.web, [key]: { messages: result.messages, loading: false, stale: current?.stale ?? false, error: null } } })
+        void this.persistWebTranscript(device, chat, key, result, ticket)
         if (this.isWatched(device, chat)) {
           this.clearProbeTimer()
           this.probeStep = 0
@@ -909,7 +1140,72 @@ export class Engine {
     ).finally(() => {
       this.webLoading.delete(key)
       if (this.webAgain.delete(key)) this.loadWeb(device, chat)
+      else if (this.webLoading.size === 0) this.drainPrefetchQueue()
     })
+  }
+
+  private isPrefetchAllowed(): boolean {
+    if (this.stopped || this.state.webTables === false) return false
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return false
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return false
+    return true
+  }
+
+  private enqueuePrefetch(device: string, chat: string): void {
+    if (!this.isPrefetchAllowed()) return
+    const normalizedDevice = device.toLowerCase()
+    const key = chatKey(normalizedDevice, chat)
+    if (this.isWatched(normalizedDevice, chat)) return
+    if (this.webLoading.has(key) || this.prefetchActiveKey === key) return
+    if (this.prefetchQueue.some((item) => item.key === key)) return
+    if (this.prefetchQueue.length >= maxPrefetchQueue) {
+      this.prefetchQueue.shift()
+    }
+    this.prefetchQueue.push({ device: normalizedDevice, chat, key })
+    this.drainPrefetchQueue()
+  }
+
+  private drainPrefetchQueue(): void {
+    if (this.prefetchActiveKey !== null) return
+    if (this.webLoading.size > 0) return
+    if (!this.isPrefetchAllowed()) return
+
+    while (this.prefetchQueue.length > 0) {
+      const next = this.prefetchQueue.shift()!
+      if (this.isWatched(next.device, next.chat) || this.webLoading.has(next.key)) continue
+      const chatValue = this.findRemoteChat(next.device, next.chat)
+      if (chatValue && chatValue.web !== true && !(chatValue.webMessages && chatValue.webMessages > 0)) continue
+
+      this.prefetchActiveKey = next.key
+      const ticket = this.generation
+      const previous = this.state.web[next.key]
+      void this.fetchWebTranscript(next.device, next.chat, next.key, previous?.messages ?? null, chatValue).then(
+        (result) => {
+          if (ticket !== this.generation || this.stopped) return
+          if (!this.webLoading.has(next.key)) {
+            this.set({
+              web: {
+                ...this.state.web,
+                [next.key]: { messages: result.messages, loading: false, stale: false, error: null },
+              },
+            })
+          }
+          void this.persistWebTranscript(next.device, next.chat, next.key, result, ticket)
+        },
+        (error: unknown) => {
+          if (ticket !== this.generation || this.stopped) return
+          if (error instanceof RemoteError && error.status === 401) {
+            void this.handleUnauthorized()
+          }
+        },
+      ).finally(() => {
+        if (this.prefetchActiveKey === next.key) {
+          this.prefetchActiveKey = null
+        }
+        this.drainPrefetchQueue()
+      })
+      return
+    }
   }
 
   // MARK: Delivery receipts

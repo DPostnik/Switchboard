@@ -1,25 +1,33 @@
-// Wave 4A-1 verification suite: incremental web transcript sync, reconciliation, safety probe,
-// and frozen IndexedDB v1 schema + kill-switch + purge triggers.
+// Wave 4A-1 / 4A-2 verification suite: incremental web transcript sync, reconciliation, safety probe,
+// frozen IndexedDB v1 schema + kill-switch + purge triggers, IndexedDB persistence, and bounded prefetch.
 import 'fake-indexeddb/auto'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { chatKey } from '../protocol/receipts'
-import type { RemoteDevice, WebMessage } from '../protocol/types'
+import type { RemoteChat, RemoteDevice, WebMessage } from '../protocol/types'
 import { Engine } from './engine'
 import {
+  CACHE_MAX_BYTES,
+  CACHE_MAX_CHATS,
+  CACHE_TTL_MS,
   DB_NAME,
   DB_VERSION,
   DISABLE_CACHE_STORAGE_KEY,
   META_KEY,
   META_STORE,
   TRANSCRIPTS_STORE,
+  allocateFetchSeq,
   areTranscriptCacheWritesHalted,
   bootTranscriptCache,
+  decideTranscriptCacheWrite,
   isTranscriptCacheEnabled,
   purgeTranscriptCache,
+  readCachedTranscript,
   readTranscriptCacheMeta,
   resetTranscriptCacheWritesHalted,
   shouldPurgeOnAuthChange,
+  writeCachedTranscript,
+  type CachedTranscriptRecord,
 } from './transcriptCache'
 
 const OWNER = '11111111-1111-4111-8111-111111111111'
@@ -370,13 +378,22 @@ async function readAllTranscriptKeys(): Promise<string[]> {
   })
 }
 
+async function flushIDB(turns = 12): Promise<void> {
+  for (let i = 0; i < turns; i += 1) {
+    await new Promise<void>((resolve) => setImmediate(resolve))
+  }
+}
+
 async function runStreamingFixture(name: string, initial: WebMessage[], evictOnFirstTick: boolean) {
   const harness = createMockSupabase(initial, { running: true })
   const engine = new Engine(harness.client, OWNER)
   engine.start()
   await vi.advanceTimersByTimeAsync(100)
+  await flushIDB()
   engine.watch(DEVICE, CHAT)
+  await flushIDB()
   await vi.advanceTimersByTimeAsync(50)
+  await flushIDB()
 
   const initialBytes = harness.getWebBytes()
   harness.resetCounters()
@@ -409,6 +426,7 @@ async function runStreamingFixture(name: string, initial: WebMessage[], evictOnF
     harness.setMessages(current)
     harness.broadcastWebChanged()
     await vi.advanceTimersByTimeAsync(400)
+    await flushIDB()
   }
 
   const deltaBytes = harness.getWebBytes()
@@ -503,12 +521,16 @@ describe('Engine Wave 4A-1 incremental web sync & IndexedDB purge', () => {
     const engine = new Engine(harness.client, OWNER)
     engine.start()
     await vi.advanceTimersByTimeAsync(100)
+    await flushIDB()
     engine.watch(DEVICE, CHAT)
+    await flushIDB()
     await vi.advanceTimersByTimeAsync(50)
+    await flushIDB()
     harness.resetCounters()
 
     // 2 minutes of quiet running chat: probes at t=30s and t=90s (next at t=210s).
     await vi.advanceTimersByTimeAsync(120_000)
+    await flushIDB()
     expect(harness.getProbeCalls()).toBe(2)
     expect(harness.getReconcileCalls()).toBe(0)
     expect(harness.getWebBytes()).toBeLessThanOrEqual(1024)
@@ -518,6 +540,7 @@ describe('Engine Wave 4A-1 incremental web sync & IndexedDB purge', () => {
     docState.visibilityState = 'hidden'
     for (const fn of docState.listeners.get('visibilitychange') ?? []) fn()
     await vi.advanceTimersByTimeAsync(300_000)
+    await flushIDB()
     expect(harness.getProbeCalls()).toBe(0)
     expect(harness.getWebBytes()).toBe(0)
     engine.stop()
@@ -528,11 +551,15 @@ describe('Engine Wave 4A-1 incremental web sync & IndexedDB purge', () => {
     const engine = new Engine(harness.client, OWNER)
     engine.start()
     await vi.advanceTimersByTimeAsync(100)
+    await flushIDB()
     engine.watch(DEVICE, CHAT)
+    await flushIDB()
     await vi.advanceTimersByTimeAsync(50)
+    await flushIDB()
     harness.resetCounters()
 
     await vi.advanceTimersByTimeAsync(120_000)
+    await flushIDB()
     expect(harness.getWebBytes()).toBe(0)
     expect(harness.getWebCalls()).toBe(0)
     engine.stop()
@@ -545,8 +572,11 @@ describe('Engine Wave 4A-1 incremental web sync & IndexedDB purge', () => {
     const engine = new Engine(harness.client, OWNER)
     engine.start()
     await vi.advanceTimersByTimeAsync(100)
+    await flushIDB()
     engine.watch(DEVICE, CHAT)
+    await flushIDB()
     await vi.advanceTimersByTimeAsync(50)
+    await flushIDB()
 
     // Same-timestamp append + late-commit row whose updated is 3 seconds BEFORE cursor.
     const sameTsRow: WebMessage = { id: 'msg-11', seq: 11, role: 'assistant', text: 'same-ts', updated: lastUpdated }
@@ -560,6 +590,7 @@ describe('Engine Wave 4A-1 incremental web sync & IndexedDB purge', () => {
     harness.setMessages([...initial, sameTsRow, lateCommitRow])
     harness.broadcastWebChanged()
     await vi.advanceTimersByTimeAsync(400)
+    await flushIDB()
 
     const ids = (engine.getState().web[chatKey(DEVICE, CHAT)]?.messages ?? []).map((m) => m.id)
     expect(ids).toContain('msg-11')
@@ -574,8 +605,11 @@ describe('Engine Wave 4A-1 incremental web sync & IndexedDB purge', () => {
     const engine = new Engine(harness.client, OWNER)
     engine.start()
     await vi.advanceTimersByTimeAsync(100)
+    await flushIDB()
     engine.watch(DEVICE, CHAT)
+    await flushIDB()
     await vi.advanceTimersByTimeAsync(50)
+    await flushIDB()
     harness.resetCounters()
 
     // Server deletes msg-5 and updates snapshot webMessages to 19.
@@ -584,6 +618,7 @@ describe('Engine Wave 4A-1 incremental web sync & IndexedDB purge', () => {
     harness.setDevices([makeDevice(19, true, isoAt(1_000), DEVICE, 2)])
     harness.broadcastDeviceChanged(DEVICE)
     await vi.advanceTimersByTimeAsync(500)
+    await flushIDB()
 
     const local = engine.getState().web[chatKey(DEVICE, CHAT)]?.messages ?? []
     expect(local).toHaveLength(19)
@@ -598,8 +633,11 @@ describe('Engine Wave 4A-1 incremental web sync & IndexedDB purge', () => {
     const engine = new Engine(harness.client, OWNER)
     engine.start()
     await vi.advanceTimersByTimeAsync(100)
+    await flushIDB()
     engine.watch(DEVICE, CHAT)
+    await flushIDB()
     await vi.advanceTimersByTimeAsync(50)
+    await flushIDB()
     harness.resetCounters()
 
     // Server appends a message WITHOUT sending a Realtime broadcast.
@@ -614,6 +652,7 @@ describe('Engine Wave 4A-1 incremental web sync & IndexedDB purge', () => {
 
     // Advance 30s -> safety probe detects count/maxUpdated mismatch -> reconciles + fetches msg-11.
     await vi.advanceTimersByTimeAsync(30_100)
+    await flushIDB()
     const local = engine.getState().web[chatKey(DEVICE, CHAT)]?.messages ?? []
     expect(harness.getProbeCalls()).toBe(1)
     expect(harness.getReconcileCalls()).toBe(1)
@@ -622,13 +661,14 @@ describe('Engine Wave 4A-1 incremental web sync & IndexedDB purge', () => {
     engine.stop()
   })
 
-  it('4A-2 data present + 4A-1 boots with same owner -> store empty & epoch bumped', async () => {
+  it('4A-2 data present + kill-switch/4A-1 rollback boots with same owner -> store empty & epoch bumped', async () => {
     await seed4A2Database(OWNER, 3, 42, [
       { key: chatKey(DEVICE, CHAT), messages: makeMessages(5) },
       { key: chatKey(DEVICE, 'chat-2'), messages: makeMessages(3) },
     ])
 
-    // 4A-1 defaults to disabled persistence; boot with the SAME owner must still purge and bump epoch.
+    // Emergency kill-switch (or 4A-1 rollback where cache is disabled) must still purge and bump epoch.
+    storageMap.set(DISABLE_CACHE_STORAGE_KEY, '1')
     const harness = createMockSupabase(makeMessages(5), { running: false })
     const engine = new Engine(harness.client, OWNER)
     engine.start()
@@ -639,14 +679,22 @@ describe('Engine Wave 4A-1 incremental web sync & IndexedDB purge', () => {
     expect(keys).toEqual([])
     expect(meta).toEqual({ owner: null, epoch: 4, nextFetchSeq: 42 })
     engine.stop()
+
+    // Explicit disabled bootTranscriptCache also purges and bumps epoch.
+    await seed4A2Database(OWNER, 4, 42, [{ key: chatKey(DEVICE, CHAT), messages: makeMessages(2) }])
+    const res = await bootTranscriptCache(OWNER, { enabled: false })
+    expect(res).toEqual({ enabled: false, purged: true, epoch: 5 })
+    expect(await readAllTranscriptKeys()).toEqual([])
   })
 
   it('respects kill-switch env and localStorage emergency override', () => {
-    expect(isTranscriptCacheEnabled(undefined)).toBe(false)
+    // In 4A-2, default (undefined) is enabled unless explicitly disabled via env or localStorage kill-switch.
+    expect(isTranscriptCacheEnabled(undefined)).toBe(true)
     expect(isTranscriptCacheEnabled('false')).toBe(false)
     expect(isTranscriptCacheEnabled('true')).toBe(true)
     storageMap.set(DISABLE_CACHE_STORAGE_KEY, '1')
     expect(isTranscriptCacheEnabled('true')).toBe(false)
+    expect(isTranscriptCacheEnabled(undefined)).toBe(false)
   })
 
   it('does NOT purge on TOKEN_REFRESHED, SIGNED_IN(same), INITIAL_SESSION(same), USER_UPDATED; purges on SIGNED_OUT and user mismatch', () => {
@@ -702,7 +750,9 @@ describe('Engine Wave 4A-1 incremental web sync & IndexedDB purge', () => {
     harness.setSessionPresent(true)
     harness.setNextWebStatus(401)
     engine.watch(DEVICE, CHAT)
+    await flushIDB()
     await vi.advanceTimersByTimeAsync(100)
+    await flushIDB()
 
     expect(areTranscriptCacheWritesHalted()).toBe(true)
     expect(await readAllTranscriptKeys()).toEqual([chatKey(DEVICE, CHAT)])
@@ -711,7 +761,9 @@ describe('Engine Wave 4A-1 incremental web sync & IndexedDB purge', () => {
     harness.setSessionPresent(false)
     harness.setNextWebStatus(401)
     engine.watch(DEVICE, CHAT)
+    await flushIDB()
     await vi.advanceTimersByTimeAsync(100)
+    await flushIDB()
 
     expect(await readAllTranscriptKeys()).toEqual([])
     expect((await readTranscriptCacheMeta())?.epoch).toBe(3)
@@ -731,5 +783,787 @@ describe('Engine Wave 4A-1 incremental web sync & IndexedDB purge', () => {
 
     const explicitPurge = await purgeTranscriptCache('sign-out')
     expect(explicitPurge.epoch).toBe(4)
+  })
+})
+
+class MockBroadcastChannel {
+  static channels = new Map<string, Set<MockBroadcastChannel>>()
+  readonly name: string
+  onmessage: ((event: MessageEvent) => void) | null = null
+  private closed = false
+
+  constructor(name: string) {
+    this.name = name
+    let set = MockBroadcastChannel.channels.get(name)
+    if (!set) {
+      set = new Set()
+      MockBroadcastChannel.channels.set(name, set)
+    }
+    set.add(this)
+  }
+
+  postMessage(data: unknown): void {
+    if (this.closed) return
+    for (const peer of MockBroadcastChannel.channels.get(this.name) ?? []) {
+      if (peer !== this && !peer.closed) {
+        peer.onmessage?.({ data } as MessageEvent)
+      }
+    }
+  }
+
+  close(): void {
+    this.closed = true
+    MockBroadcastChannel.channels.get(this.name)?.delete(this)
+  }
+
+  static reset(): void {
+    MockBroadcastChannel.channels.clear()
+  }
+}
+
+async function readRecordDirect(key: string): Promise<CachedTranscriptRecord | undefined> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, DB_VERSION)
+    req.onsuccess = () => {
+      const db = req.result
+      const tx = db.transaction([TRANSCRIPTS_STORE], 'readonly')
+      const getReq = tx.objectStore(TRANSCRIPTS_STORE).get(key)
+      getReq.onsuccess = () => {
+        const res = getReq.result as CachedTranscriptRecord | undefined
+        db.close()
+        resolve(res)
+      }
+      getReq.onerror = () => { db.close(); reject(getReq.error) }
+    }
+    req.onerror = () => reject(req.error)
+  })
+}
+
+function makeMultiChatDevice(
+  chats: Array<{ id: string; running: boolean; webMessages?: number; web?: boolean; updated?: string }>,
+  revision = 1,
+): RemoteDevice {
+  return {
+    id: DEVICE,
+    owner: OWNER,
+    name: 'Test Mac',
+    seen: isoAt(0),
+    revision,
+    projects: [PROJECT],
+    snapshot: {
+      version: 1,
+      projects: [{ id: PROJECT, name: 'switchboard' }],
+      chats: chats.map((c): RemoteChat => ({
+        id: c.id,
+        project: PROJECT,
+        title: `Chat ${c.id}`,
+        running: c.running,
+        updated: c.updated ?? isoAt(0),
+        web: c.web ?? true,
+        webMessages: c.webMessages ?? 2,
+        messages: [],
+        approvals: [],
+        interactions: [],
+      })),
+    },
+  }
+}
+
+describe('Engine Wave 4A-2 IndexedDB transcript cache & bounded prefetch', () => {
+  let storageMap: Map<string, string>
+  let docState: { visibilityState: string; listeners: Map<string, Set<() => void>> }
+  let onlineState: boolean
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    vi.setSystemTime(BASE_TIME_MS)
+    resetTranscriptCacheWritesHalted()
+    MockBroadcastChannel.reset()
+    storageMap = new Map<string, string>()
+    onlineState = true
+    const listeners = new Map<string, Set<() => void>>()
+    const localStorageStub = {
+      getItem: (k: string) => storageMap.get(k) ?? null,
+      setItem: (k: string, v: string) => { storageMap.set(k, v) },
+      removeItem: (k: string) => { storageMap.delete(k) },
+    }
+    const stubWindow = {
+      addEventListener: (k: string, fn: () => void) => {
+        (listeners.get(k) ?? listeners.set(k, new Set()).get(k)!).add(fn)
+      },
+      removeEventListener: (k: string, fn: () => void) => {
+        listeners.get(k)?.delete(fn)
+      },
+      localStorage: localStorageStub,
+    }
+    docState = { visibilityState: 'visible', listeners: new Map() }
+    vi.stubGlobal('window', stubWindow)
+    vi.stubGlobal('localStorage', localStorageStub)
+    vi.stubGlobal('BroadcastChannel', MockBroadcastChannel)
+    vi.stubGlobal('document', {
+      get visibilityState() { return docState.visibilityState },
+      addEventListener: (k: string, fn: () => void) => {
+        (docState.listeners.get(k) ?? docState.listeners.set(k, new Set()).get(k)!).add(fn)
+      },
+      removeEventListener: (k: string, fn: () => void) => {
+        docState.listeners.get(k)?.delete(fn)
+      },
+    })
+    vi.stubGlobal('navigator', {
+      get onLine() { return onlineState },
+    })
+  })
+
+  afterEach(async () => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    MockBroadcastChannel.reset()
+    await new Promise<void>((resolve) => {
+      const req = indexedDB.deleteDatabase(DB_NAME)
+      req.onsuccess = () => resolve()
+      req.onerror = () => resolve()
+      req.onblocked = () => resolve()
+    })
+  })
+
+  it('persists transcripts across page reload with monotonic fetchSeq, hydrates as stale:true, and always reconciles', async () => {
+    const initial = makeMessages(10)
+    const harness1 = createMockSupabase(initial, { running: false })
+    const engine1 = new Engine(harness1.client, OWNER)
+    engine1.start()
+    await vi.advanceTimersByTimeAsync(100)
+    await flushIDB()
+    engine1.watch(DEVICE, CHAT)
+    await flushIDB()
+    await vi.advanceTimersByTimeAsync(100)
+    await flushIDB()
+
+    const metaAfterFirst = await readTranscriptCacheMeta()
+    expect(metaAfterFirst).toEqual({ owner: OWNER, epoch: 0, nextFetchSeq: 1 })
+    const storedAfterFirst = await readRecordDirect(chatKey(DEVICE, CHAT))
+    expect(storedAfterFirst?.fetchSeq).toBe(1)
+    expect(storedAfterFirst?.authoritative).toBe(true)
+    expect(storedAfterFirst?.messages).toHaveLength(10)
+    engine1.stop()
+
+    // Simulate page reload: new Engine instance, server has 1 additional message.
+    const updatedServer = [
+      ...initial,
+      { id: 'msg-11', seq: 11, role: 'assistant' as const, text: 'after reload', updated: isoAt(10_000) },
+    ]
+    const harness2 = createMockSupabase(updatedServer, { running: false })
+    const engine2 = new Engine(harness2.client, OWNER)
+
+    const observedStates: Array<{ count: number | null; stale: boolean; loading: boolean }> = []
+    engine2.subscribe(() => {
+      const entry = engine2.getState().web[chatKey(DEVICE, CHAT)]
+      if (entry) observedStates.push({ count: entry.messages?.length ?? null, stale: entry.stale, loading: entry.loading })
+    })
+
+    engine2.start()
+    await vi.advanceTimersByTimeAsync(100)
+    await flushIDB()
+    harness2.resetCounters()
+    engine2.watch(DEVICE, CHAT)
+    await flushIDB()
+    await vi.advanceTimersByTimeAsync(100)
+    await flushIDB()
+
+    // Must have hydrated cached 10 messages with stale: true before reconciliation completed.
+    expect(observedStates.some((s) => s.count === 10 && s.stale === true)).toBe(true)
+    // Must ALWAYS trigger select('id,updated') reconciliation on cold-open hydration.
+    expect(harness2.getReconcileCalls()).toBe(1)
+    // Final state has all 11 messages and fetchSeq monotonically increased past 1 (never reset on reload).
+    const finalEntry = engine2.getState().web[chatKey(DEVICE, CHAT)]
+    expect(finalEntry?.messages).toHaveLength(11)
+    expect(finalEntry?.stale).toBe(false)
+    const metaAfterReload = await readTranscriptCacheMeta()
+    expect(metaAfterReload?.nextFetchSeq).toBeGreaterThan(1)
+    const storedAfterReload = await readRecordDirect(chatKey(DEVICE, CHAT))
+    expect(storedAfterReload?.fetchSeq).toBe(2)
+    expect(storedAfterReload?.authoritative).toBe(true)
+    engine2.stop()
+  })
+
+  it('cold-open hydration never overwrites an already-arrived network response', async () => {
+    const staleCached = makeMessages(3)
+    const freshNetwork = makeMessages(8)
+    await bootTranscriptCache(OWNER, { enabled: true })
+    await writeCachedTranscript({
+      owner: OWNER,
+      expectedEpoch: 0,
+      key: chatKey(DEVICE, CHAT),
+      messages: staleCached,
+      cursor: staleCached[2]!.updated!,
+      authoritative: true,
+      fetchSeq: 1,
+    })
+
+    // Hold the 2nd indexedDB.open (hydration read) BEFORE calling real open so no IDBDatabase leaks.
+    const originalOpen = indexedDB.open.bind(indexedDB)
+    const releaseRef: { fn: (() => void) | null } = { fn: null }
+    let openCalls = 0
+    const openSpy = vi.spyOn(indexedDB, 'open').mockImplementation((...args: Parameters<typeof indexedDB.open>) => {
+      openCalls += 1
+      if (openCalls === 2) {
+        const fakeReq: Record<string, unknown> = {
+          onupgradeneeded: null,
+          onblocked: null,
+          onsuccess: null,
+          onerror: null,
+          result: null,
+          error: null,
+        }
+        releaseRef.fn = () => {
+          const realReq = originalOpen(...args)
+          realReq.onsuccess = (ev) => {
+            fakeReq.result = realReq.result
+            if (typeof fakeReq.onsuccess === 'function') (fakeReq.onsuccess as (e: Event) => void)(ev)
+          }
+          realReq.onerror = (ev) => {
+            fakeReq.error = realReq.error
+            if (typeof fakeReq.onerror === 'function') (fakeReq.onerror as (e: Event) => void)(ev)
+          }
+        }
+        return fakeReq as unknown as IDBOpenDBRequest
+      }
+      return originalOpen(...args)
+    })
+
+    const harness = createMockSupabase(freshNetwork, { running: false })
+    const engine = new Engine(harness.client, OWNER)
+    try {
+      engine.start()
+      // Call watch BEFORE synchronize finishes, so hydrateAndLoadWeb blocks on IDB while synchronize() triggers loadWeb.
+      engine.watch(DEVICE, CHAT)
+      await vi.advanceTimersByTimeAsync(100)
+      await flushIDB()
+
+      // Network response already arrived with 8 messages!
+      expect(engine.getState().web[chatKey(DEVICE, CHAT)]?.messages).toHaveLength(8)
+
+      // Now release the delayed IDB hydration read returning stale 3 messages.
+      openSpy.mockRestore()
+      releaseRef.fn?.()
+      await flushIDB()
+
+      // Must NOT have overwritten the 8 fresh network messages with the 3 stale cached messages!
+      expect(engine.getState().web[chatKey(DEVICE, CHAT)]?.messages).toHaveLength(8)
+    } finally {
+      openSpy.mockRestore()
+      engine.stop()
+    }
+  })
+
+  it('handles 2-tab fetchSeq race and BroadcastChannel epoch purge cleanly', async () => {
+    await bootTranscriptCache(OWNER, { enabled: true })
+
+    // Two tabs allocate fetchSeq concurrently from the same IndexedDB _meta.nextFetchSeq.
+    const [alloc1, alloc2] = await Promise.all([
+      allocateFetchSeq(OWNER, 0),
+      allocateFetchSeq(OWNER, 0),
+    ])
+    expect(alloc1.epochMismatch).toBe(false)
+    expect(alloc2.epochMismatch).toBe(false)
+    expect(alloc1.fetchSeq).not.toBe(alloc2.fetchSeq)
+    const olderSeq = Math.min(alloc1.fetchSeq!, alloc2.fetchSeq!)
+    const newerSeq = Math.max(alloc1.fetchSeq!, alloc2.fetchSeq!)
+
+    const key = chatKey(DEVICE, CHAT)
+    // Tab 2 (newerSeq) finishes and writes first.
+    const tab2Write = await writeCachedTranscript({
+      owner: OWNER,
+      expectedEpoch: 0,
+      key,
+      messages: makeMessages(5),
+      cursor: isoAt(5_000),
+      authoritative: true,
+      fetchSeq: newerSeq,
+    })
+    expect(tab2Write.written).toBe(true)
+
+    // Tab 1 (olderSeq) finishes late -> rejected, does NOT overwrite Tab 2's fresher data.
+    const tab1Write = await writeCachedTranscript({
+      owner: OWNER,
+      expectedEpoch: 0,
+      key,
+      messages: makeMessages(2),
+      cursor: isoAt(1_000),
+      authoritative: true,
+      fetchSeq: olderSeq,
+    })
+    expect(tab1Write.written).toBe(false)
+    expect((await readRecordDirect(key))?.messages).toHaveLength(5)
+
+    // Start Tab 1 Engine (listening on BroadcastChannel) and trigger purge from Tab 2.
+    const harness = createMockSupabase(makeMessages(5), { running: false })
+    const tab1Engine = new Engine(harness.client, OWNER)
+    tab1Engine.start()
+    await vi.advanceTimersByTimeAsync(100)
+
+    // Tab 2 purges (e.g. sign-out) -> bumps epoch and broadcasts on CACHE_BROADCAST_CHANNEL.
+    const purgeRes = await purgeTranscriptCache('sign-out')
+    expect(purgeRes.epoch).toBe(1)
+    expect(areTranscriptCacheWritesHalted()).toBe(true)
+
+    // Even if Tab 1 had an in-flight write with old expectedEpoch=0 (resetting in-memory halt to test DB guard):
+    resetTranscriptCacheWritesHalted()
+    const staleEpochWrite = await writeCachedTranscript({
+      owner: OWNER,
+      expectedEpoch: 0,
+      key,
+      messages: makeMessages(5),
+      cursor: isoAt(5_000),
+      authoritative: true,
+      fetchSeq: 99,
+    })
+    expect(staleEpochWrite.written).toBe(false)
+    expect(staleEpochWrite.epochMismatch).toBe(true)
+    expect(await readAllTranscriptKeys()).toEqual([])
+    tab1Engine.stop()
+  })
+
+  it('enforces all 4 (existing.authoritative, incoming.authoritative) vs fetchSeq merge combinations', async () => {
+    // Pure decision table checks:
+    // Row 1: auth + auth -> higher fetchSeq wins.
+    expect(decideTranscriptCacheWrite({ authoritative: true, fetchSeq: 5 }, { authoritative: true, fetchSeq: 6 })).toBe('accept')
+    expect(decideTranscriptCacheWrite({ authoritative: true, fetchSeq: 5 }, { authoritative: true, fetchSeq: 5 })).toBe('reject')
+    expect(decideTranscriptCacheWrite({ authoritative: true, fetchSeq: 5 }, { authoritative: true, fetchSeq: 4 })).toBe('reject')
+
+    // Row 2: auth + delta -> accept only if incoming.fetchSeq > existing.fetchSeq AND baseFetchSeq === existing.fetchSeq.
+    expect(decideTranscriptCacheWrite({ authoritative: true, fetchSeq: 5 }, { authoritative: false, fetchSeq: 6, baseFetchSeq: 5 })).toBe('accept')
+    expect(decideTranscriptCacheWrite({ authoritative: true, fetchSeq: 5 }, { authoritative: false, fetchSeq: 6, baseFetchSeq: 4 })).toBe('reject')
+    expect(decideTranscriptCacheWrite({ authoritative: true, fetchSeq: 5 }, { authoritative: false, fetchSeq: 5, baseFetchSeq: 5 })).toBe('reject')
+
+    // Row 3: non-auth + auth -> accept if incoming.fetchSeq >= existing.fetchSeq; else reject-and-reconcile.
+    expect(decideTranscriptCacheWrite({ authoritative: false, fetchSeq: 6 }, { authoritative: true, fetchSeq: 6 })).toBe('accept')
+    expect(decideTranscriptCacheWrite({ authoritative: false, fetchSeq: 6 }, { authoritative: true, fetchSeq: 7 })).toBe('accept')
+    expect(decideTranscriptCacheWrite({ authoritative: false, fetchSeq: 6 }, { authoritative: true, fetchSeq: 5 })).toBe('reject-and-reconcile')
+
+    // Row 4: non-auth + non-auth -> higher fetchSeq wins.
+    expect(decideTranscriptCacheWrite({ authoritative: false, fetchSeq: 6 }, { authoritative: false, fetchSeq: 7 })).toBe('accept')
+    expect(decideTranscriptCacheWrite({ authoritative: false, fetchSeq: 6 }, { authoritative: false, fetchSeq: 6 })).toBe('reject')
+
+    // End-to-end IndexedDB verification of all 4 rows:
+    await bootTranscriptCache(OWNER, { enabled: true })
+    const key = chatKey(DEVICE, CHAT)
+
+    // Initial auth write (seq 5).
+    expect((await writeCachedTranscript({
+      owner: OWNER, expectedEpoch: 0, key, messages: makeMessages(5), cursor: isoAt(1_000), authoritative: true, fetchSeq: 5,
+    })).written).toBe(true)
+
+    // Row 1: older auth (seq 4) rejected.
+    expect((await writeCachedTranscript({
+      owner: OWNER, expectedEpoch: 0, key, messages: makeMessages(2), cursor: isoAt(500), authoritative: true, fetchSeq: 4,
+    })).written).toBe(false)
+
+    // Row 2: delta with wrong base (baseFetchSeq=3) rejected; delta merged on baseFetchSeq=5 (seq 6) accepted.
+    expect((await writeCachedTranscript({
+      owner: OWNER, expectedEpoch: 0, key, messages: makeMessages(6), cursor: isoAt(2_000), authoritative: false, fetchSeq: 6, baseFetchSeq: 3,
+    })).written).toBe(false)
+    expect((await writeCachedTranscript({
+      owner: OWNER, expectedEpoch: 0, key, messages: makeMessages(6), cursor: isoAt(2_000), authoritative: false, fetchSeq: 6, baseFetchSeq: 5,
+    })).written).toBe(true)
+
+    // Row 4: non-auth (seq 7) beats non-auth (seq 6); older non-auth (seq 5) rejected.
+    expect((await writeCachedTranscript({
+      owner: OWNER, expectedEpoch: 0, key, messages: makeMessages(7), cursor: isoAt(3_000), authoritative: false, fetchSeq: 7, baseFetchSeq: 6,
+    })).written).toBe(true)
+    expect((await writeCachedTranscript({
+      owner: OWNER, expectedEpoch: 0, key, messages: makeMessages(3), cursor: isoAt(1_500), authoritative: false, fetchSeq: 5,
+    })).written).toBe(false)
+
+    // Row 3: stale auth (seq 6 < existing non-auth seq 7) rejected AND returns needsReconcile: true.
+    const staleAuth = await writeCachedTranscript({
+      owner: OWNER, expectedEpoch: 0, key, messages: makeMessages(4), cursor: isoAt(1_000), authoritative: true, fetchSeq: 6,
+    })
+    expect(staleAuth.written).toBe(false)
+    expect(staleAuth.needsReconcile).toBe(true)
+    expect((await readRecordDirect(key))?.messages).toHaveLength(7)
+
+    // Row 3: fresh auth (seq 8 >= existing non-auth seq 7) accepted and upgrades record to authoritative: true.
+    const freshAuth = await writeCachedTranscript({
+      owner: OWNER, expectedEpoch: 0, key, messages: makeMessages(8), cursor: isoAt(4_000), authoritative: true, fetchSeq: 8,
+    })
+    expect(freshAuth.written).toBe(true)
+    expect(freshAuth.needsReconcile).toBe(false)
+    const finalRec = await readRecordDirect(key)
+    expect(finalRec?.authoritative).toBe(true)
+    expect(finalRec?.fetchSeq).toBe(8)
+  })
+
+  it('enforces TTL (7 days), LRU (50 chats), 15 MiB byte cap, and prunes removed chats on full sync', async () => {
+    await bootTranscriptCache(OWNER, { enabled: true })
+
+    // 1. TTL 7 days: expired record returns null on read and is deleted.
+    const expiredKey = chatKey(DEVICE, 'chat-expired')
+    await writeCachedTranscript({
+      owner: OWNER,
+      expectedEpoch: 0,
+      key: expiredKey,
+      messages: makeMessages(2),
+      cursor: isoAt(0),
+      authoritative: true,
+      fetchSeq: 1,
+      now: BASE_TIME_MS,
+    })
+    const expiredRead = await readCachedTranscript(OWNER, 0, expiredKey, { now: BASE_TIME_MS + CACHE_TTL_MS + 1 })
+    expect(expiredRead).toBeNull()
+    expect(await readRecordDirect(expiredKey)).toBeUndefined()
+
+    // 2. LRU 50 chats: write 55 chats, touch chat-0 so it becomes newest-accessed -> chats 1..5 evicted.
+    for (let i = 0; i < 55; i += 1) {
+      if (i === 50) {
+        // Touch chat-0 before exceeding 50 so it stays hot in LRU.
+        const touched = await readCachedTranscript(OWNER, 0, chatKey(DEVICE, 'chat-0'), { now: BASE_TIME_MS + 100_000 })
+        expect(touched).not.toBeNull()
+      }
+      await writeCachedTranscript({
+        owner: OWNER,
+        expectedEpoch: 0,
+        key: chatKey(DEVICE, `chat-${i}`),
+        messages: makeMessages(1),
+        cursor: isoAt(i * 1000),
+        authoritative: true,
+        fetchSeq: i + 2,
+        now: BASE_TIME_MS + i * 1000,
+      })
+    }
+    const lruKeys = await readAllTranscriptKeys()
+    expect(lruKeys).toHaveLength(CACHE_MAX_CHATS)
+    expect(lruKeys).toContain(chatKey(DEVICE, 'chat-0'))
+    expect(lruKeys).not.toContain(chatKey(DEVICE, 'chat-1'))
+    expect(lruKeys).not.toContain(chatKey(DEVICE, 'chat-5'))
+    expect(lruKeys).toContain(chatKey(DEVICE, 'chat-54'))
+
+    // 3. 15 MiB byte cap: reset store and write 4 large chats (~4.5 MiB each -> 18 MiB > 15 MiB).
+    await purgeTranscriptCache('test-reset')
+    const bootRes = await bootTranscriptCache(OWNER, { enabled: true })
+    const bigPayload = 'a'.repeat(4_500_000)
+    for (let i = 0; i < 4; i += 1) {
+      const msg: WebMessage = { id: `big-${i}`, seq: 1, role: 'assistant', text: bigPayload, updated: isoAt(i * 1000) }
+      const res = await writeCachedTranscript({
+        owner: OWNER,
+        expectedEpoch: bootRes.epoch,
+        key: chatKey(DEVICE, `big-chat-${i}`),
+        messages: [msg],
+        cursor: msg.updated!,
+        authoritative: true,
+        fetchSeq: i + 1,
+        now: BASE_TIME_MS + i * 1000,
+      })
+      expect(res.written).toBe(true)
+    }
+    const bigKeys = await readAllTranscriptKeys()
+    expect(bigKeys).toHaveLength(3) // 3 * ~4.5 MiB = ~13.5 MiB <= 15 MiB; oldest (big-chat-0) evicted.
+    expect(bigKeys).not.toContain(chatKey(DEVICE, 'big-chat-0'))
+    expect(CACHE_MAX_BYTES).toBe(15 * 1024 * 1024)
+
+    // 4. Prune removed chats on full sync: synchronize() only lists CHAT, so big-chat-1..3 are pruned.
+    const harness = createMockSupabase(makeMessages(2), { running: false })
+    const engine = new Engine(harness.client, OWNER)
+    engine.start()
+    await vi.advanceTimersByTimeAsync(100)
+    await flushIDB()
+    expect(await readAllTranscriptKeys()).toEqual([])
+    engine.stop()
+  })
+
+  it('runs bounded background prefetch on running true->false with concurrency=1, maxQueue=8 overflow, pause during loadWeb, hidden/offline skip, and stop() cancel', async () => {
+    const requestedChats: string[] = []
+    let inFlightCount = 0
+    let maxConcurrent = 0
+    const pendingResolvers: Array<{ chat: string; resolve: () => void }> = []
+
+    const chatIDs = Array.from({ length: 11 }, (_, i) => `pf-chat-${i}`)
+    let currentDevices: RemoteDevice[] = [
+      makeMultiChatDevice(
+        [
+          { id: 'watched-chat', running: false, webMessages: 2 },
+          ...chatIDs.map((id) => ({ id, running: true, webMessages: 2 })),
+        ],
+        1,
+      ),
+    ]
+
+    const handlers: {
+      broadcast: ((msg: { payload?: unknown }) => void) | null
+      system: ((payload: Record<string, unknown>) => void) | null
+    } = { broadcast: null, system: null }
+
+    const client = {
+      auth: { getSession: async () => ({ data: { session: { user: { id: OWNER } } } }) },
+      realtime: { setAuth: async () => {} },
+      channel: (name: string) => {
+        const isMain = name.startsWith('remote:')
+        const stub = {
+          on(type: string, _filter: unknown, cb: (arg: unknown) => void) {
+            if (isMain && type === 'broadcast') handlers.broadcast = cb as (msg: { payload?: unknown }) => void
+            if (isMain && type === 'system') handlers.system = cb as (payload: Record<string, unknown>) => void
+            return stub
+          },
+          subscribe(cb: (status: string) => void) {
+            queueMicrotask(() => {
+              if (isMain) handlers.system?.({ extension: 'system', status: 'ok' })
+              cb('SUBSCRIBED')
+            })
+            return stub
+          },
+          track: async () => 'ok',
+          untrack: async () => 'ok',
+          presenceState: () => ({}),
+        }
+        return stub
+      },
+      removeChannel: async () => 'ok',
+      rpc: (name: string) => ({
+        abortSignal: async () => {
+          if (name === 'remote_protocol_version') return { data: 2, error: null, status: 200 }
+          if (name === 'read_remote_changes') {
+            const d = currentDevices[0]!
+            return {
+              data: { device: { ...d, snapshot: { ...d.snapshot, chats: [] } }, chats: d.snapshot.chats, order: d.snapshot.chats.map((c) => c.id) },
+              error: null,
+              status: 200,
+            }
+          }
+          return { data: null, error: null, status: 200 }
+        },
+      }),
+      from: (table: string) => {
+        let chatFilter = ''
+        const builder: Record<string, (...args: unknown[]) => unknown> = {
+          select() { return builder },
+          eq(col: unknown, val: unknown) {
+            if (col === 'chat') chatFilter = String(val)
+            return builder
+          },
+          gte() { return builder },
+          in() { return builder },
+          order() { return builder },
+          limit() { return builder },
+          range() { return builder },
+          abortSignal() {
+            if (table === 'remote_devices') return Promise.resolve({ data: currentDevices, error: null, status: 200 })
+            if (table === 'remote_commands') return Promise.resolve({ data: [], error: null, status: 200 })
+            if (table === 'remote_web_chats') return Promise.resolve({ data: [], error: null, status: 200 })
+            if (table === 'remote_web_messages') {
+              requestedChats.push(chatFilter)
+              inFlightCount += 1
+              maxConcurrent = Math.max(maxConcurrent, inFlightCount)
+              return new Promise((resolve) => {
+                pendingResolvers.push({
+                  chat: chatFilter,
+                  resolve: () => {
+                    inFlightCount -= 1
+                    resolve({ data: makeMessages(2), error: null, status: 200 })
+                  },
+                })
+              })
+            }
+            return Promise.resolve({ data: [], error: null, status: 200 })
+          },
+        }
+        return builder
+      },
+    } as unknown as SupabaseClient
+
+    const engine = new Engine(client, OWNER)
+    engine.start()
+    await vi.advanceTimersByTimeAsync(100)
+    await flushIDB()
+
+    // Start foreground loadWeb on watched-chat so prefetch is paused while loadWeb is active.
+    engine.watch(DEVICE, 'watched-chat')
+    await flushIDB()
+    await vi.advanceTimersByTimeAsync(50)
+    await flushIDB()
+    expect(requestedChats).toEqual(['watched-chat'])
+
+    // Transition 10 non-watched chats from running:true -> false while watched-chat loadWeb is still in flight.
+    // Max queue = 8, so oldest 2 unstarted (pf-chat-0, pf-chat-1) must be dropped; pf-chat-2..9 queued.
+    currentDevices = [
+      makeMultiChatDevice(
+        [
+          { id: 'watched-chat', running: false, webMessages: 2 },
+          ...chatIDs.slice(0, 10).map((id) => ({ id, running: false, webMessages: 2 })),
+          { id: 'pf-chat-10', running: true, webMessages: 2 },
+        ],
+        2,
+      ),
+    ]
+    handlers.broadcast?.({ payload: { entity: 'device', device: DEVICE } })
+    await vi.advanceTimersByTimeAsync(60)
+    await flushIDB()
+
+    // Still paused during active loadWeb!
+    expect(requestedChats).toEqual(['watched-chat'])
+
+    // Resolve watched-chat -> prefetch drains one at a time (concurrency = 1).
+    pendingResolvers.shift()!.resolve()
+    await flushIDB()
+    await vi.advanceTimersByTimeAsync(50)
+    await flushIDB()
+    expect(maxConcurrent).toBe(1)
+    expect(requestedChats).toEqual(['watched-chat', 'pf-chat-2'])
+
+    // Drain remaining 7 queued items one by one.
+    while (pendingResolvers.length > 0) {
+      pendingResolvers.shift()!.resolve()
+      await flushIDB()
+      await vi.advanceTimersByTimeAsync(50)
+      await flushIDB()
+    }
+    expect(maxConcurrent).toBe(1)
+    expect(requestedChats).toEqual([
+      'watched-chat',
+      'pf-chat-2',
+      'pf-chat-3',
+      'pf-chat-4',
+      'pf-chat-5',
+      'pf-chat-6',
+      'pf-chat-7',
+      'pf-chat-8',
+      'pf-chat-9',
+    ])
+    // Verify prefetched transcript landed in IndexedDB.
+    expect(await readRecordDirect(chatKey(DEVICE, 'pf-chat-9'))).toBeDefined()
+
+    // Hidden tab -> skip prefetch.
+    docState.visibilityState = 'hidden'
+    currentDevices = [
+      makeMultiChatDevice(
+        [
+          { id: 'watched-chat', running: false, webMessages: 2 },
+          ...chatIDs.map((id) => ({ id, running: false, webMessages: 2 })),
+        ],
+        3,
+      ),
+    ]
+    handlers.broadcast?.({ payload: { entity: 'device', device: DEVICE } })
+    await vi.advanceTimersByTimeAsync(60)
+    expect(requestedChats).not.toContain('pf-chat-10')
+
+    // Offline -> skip prefetch.
+    docState.visibilityState = 'visible'
+    onlineState = false
+    currentDevices = [
+      makeMultiChatDevice(
+        [
+          { id: 'watched-chat', running: false, webMessages: 2 },
+          ...chatIDs.map((id) => ({ id, running: true, webMessages: 2 })),
+        ],
+        4,
+      ),
+    ]
+    handlers.broadcast?.({ payload: { entity: 'device', device: DEVICE } })
+    await vi.advanceTimersByTimeAsync(60)
+    currentDevices = [
+      makeMultiChatDevice(
+        [
+          { id: 'watched-chat', running: false, webMessages: 2 },
+          ...chatIDs.map((id) => ({ id, running: false, webMessages: 2 })),
+        ],
+        5,
+      ),
+    ]
+    handlers.broadcast?.({ payload: { entity: 'device', device: DEVICE } })
+    await vi.advanceTimersByTimeAsync(60)
+    expect(requestedChats).toHaveLength(9)
+
+    // stop() cancels queue cleanly.
+    engine.stop()
+    expect(engine.getState().connection).toBe('stopped')
+  })
+
+  it('falls back gracefully on SecurityError, InvalidStateError, and QuotaExceededError (Safari Private Mode)', async () => {
+    const originalOpen = indexedDB.open.bind(indexedDB)
+
+    // 1. SecurityError on indexedDB.open -> Engine still loads transcripts in memory without throwing.
+    const openSpy = vi.spyOn(indexedDB, 'open').mockImplementation(() => {
+      throw new DOMException('The operation is insecure.', 'SecurityError')
+    })
+    const harness1 = createMockSupabase(makeMessages(4), { running: false })
+    const engine1 = new Engine(harness1.client, OWNER)
+    engine1.start()
+    await vi.advanceTimersByTimeAsync(100)
+    engine1.watch(DEVICE, CHAT)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(engine1.getState().web[chatKey(DEVICE, CHAT)]?.messages).toHaveLength(4)
+    engine1.stop()
+
+    // 2. InvalidStateError via IDBOpenDBRequest.onerror -> Engine continues normally.
+    openSpy.mockImplementation(() => {
+      const fakeReq: Record<string, unknown> = {
+        error: new DOMException('Database closing', 'InvalidStateError'),
+        onupgradeneeded: null,
+        onblocked: null,
+        onsuccess: null,
+        onerror: null,
+      }
+      queueMicrotask(() => {
+        if (typeof fakeReq.onerror === 'function') (fakeReq.onerror as () => void)()
+      })
+      return fakeReq as unknown as IDBOpenDBRequest
+    })
+    const harness2 = createMockSupabase(makeMessages(3), { running: false })
+    const engine2 = new Engine(harness2.client, OWNER)
+    engine2.start()
+    await vi.advanceTimersByTimeAsync(100)
+    engine2.watch(DEVICE, CHAT)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(engine2.getState().web[chatKey(DEVICE, CHAT)]?.messages).toHaveLength(3)
+    engine2.stop()
+    openSpy.mockRestore()
+
+    // 3. QuotaExceededError during writeCachedTranscript -> returns quotaExceeded: true without throwing.
+    await bootTranscriptCache(OWNER, { enabled: true })
+    const quotaSpy = vi.spyOn(indexedDB, 'open').mockImplementation((...args: Parameters<typeof indexedDB.open>) => {
+      const req = originalOpen(...args)
+      const origSuccess = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(req), 'onsuccess')
+      void origSuccess
+      const wrapped = new Proxy(req, {
+        set(target, prop, value) {
+          if (prop === 'onsuccess' && typeof value === 'function') {
+            target.onsuccess = (ev) => {
+              const db = target.result
+              const origTx = db.transaction.bind(db)
+              db.transaction = ((...txArgs: Parameters<IDBDatabase['transaction']>) => {
+                const tx = origTx(...txArgs)
+                const origStore = tx.objectStore.bind(tx)
+                tx.objectStore = ((storeName: string) => {
+                  const store = origStore(storeName)
+                  if (storeName === TRANSCRIPTS_STORE) {
+                    store.put = () => {
+                      throw new DOMException('Quota exceeded', 'QuotaExceededError')
+                    }
+                  }
+                  return store
+                }) as IDBTransaction['objectStore']
+                return tx
+              }) as IDBDatabase['transaction']
+              value.call(target, ev)
+            }
+            return true
+          }
+          ;(target as unknown as Record<PropertyKey, unknown>)[prop] = value
+          return true
+        },
+      })
+      return wrapped
+    })
+    const quotaRes = await writeCachedTranscript({
+      owner: OWNER,
+      expectedEpoch: 0,
+      key: chatKey(DEVICE, CHAT),
+      messages: makeMessages(2),
+      cursor: isoAt(0),
+      authoritative: true,
+      fetchSeq: 1,
+    })
+    expect(quotaRes.written).toBe(false)
+    expect(quotaRes.quotaExceeded).toBe(true)
+    quotaSpy.mockRestore()
   })
 })
