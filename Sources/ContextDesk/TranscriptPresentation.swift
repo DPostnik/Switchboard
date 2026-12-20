@@ -50,6 +50,33 @@ import ContextCore
         items = value
     }
 
+    /// Merges one completed or updated item without scanning the full prefix or bumping `prefixVersion` on tail updates.
+    func merge(_ item: TranscriptItem) {
+        let split = items.lastIndex { $0.kind == "user" } ?? 0
+        if let index = items.lastIndex(where: { $0.id == item.id }) {
+            var updated = item
+            updated.timing = item.timing ?? items[index].timing
+            updated.turnID = item.turnID ?? items[index].turnID
+            guard items[index] != updated else { return }
+            if index < split || updated.kind == "user" { prefixVersion &+= 1 }
+            if updated.kind == "user", updated.text.contains("/remote-inbox/") { hasRemoteReceipts = true }
+            items[index] = updated
+        } else if item.kind == "user", let index = items.firstIndex(where: {
+            $0.kind == "user" && $0.id.hasPrefix("local-user:") && $0.text == item.text
+        }) {
+            guard items[index] != item else { return }
+            prefixVersion &+= 1
+            if item.text.contains("/remote-inbox/") { hasRemoteReceipts = true }
+            items[index] = item
+        } else {
+            if item.kind == "user" {
+                prefixVersion &+= 1
+                if item.text.contains("/remote-inbox/") { hasRemoteReceipts = true }
+            }
+            items.append(item)
+        }
+    }
+
     func enqueue(id: String, text: String, turn: String?, decorate: @escaping (inout TranscriptItem) -> Void = { _ in }) {
         guard !text.isEmpty else { return }
         if pending[id] == nil {

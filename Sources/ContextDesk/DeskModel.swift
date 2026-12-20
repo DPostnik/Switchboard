@@ -2656,7 +2656,7 @@ struct ChatRunState: Equatable {
             }
             guard thread == chatID else { return }
             flushDeltas()
-            TranscriptItem.merge(item, into: &items)
+            transcript.merge(item)
         case .delta(let turn, let id, let text):
             if let thread {
                 historyEventRevisions[thread, default: 0] += 1

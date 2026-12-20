@@ -94,7 +94,10 @@ public enum MarkdownBlocks {
     public static func parse(_ source: String) -> [MarkdownBlock] { nodes(source).map(\.block) }
 
     public static func nodes(_ source: String) -> [MarkdownNode] {
-        let lines = source.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        nodes(from: lines(source))
+    }
+
+    public static func nodes(from lines: [String]) -> [MarkdownNode] {
         var result: [MarkdownNode] = []
         var index = 0
         var listIndents: [Int] = []

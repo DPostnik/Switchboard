@@ -155,8 +155,27 @@ $ swift test
     let texts = controls.map(\.1)
     #expect(texts.contains("import AppKit\n\n/// Пример\nstruct Card: View {\n    let title = \"Hello\" // comment\n    var count = 42\n}"))
     #expect(texts.contains("swift build\nswift test"))
-    #expect(texts.contains { $0.hasPrefix("## Шаги\n\n1. Подготовить") && $0.contains("10. Десятый пункт") })
-    let console = try #require(controls.first { $0.1 == "swift build\nswift test" })
+    var sectionCount = 0
+    storage.enumerateAttribute(.sectionCopyIndex, in: NSRange(location: 0, length: storage.length)) { value, _, _ in
+        if value is Int { sectionCount += 1 }
+    }
+    #expect(sectionCount > 0)
+    var copiedSections: [String] = []
+    for nth in 0..<sectionCount {
+        var locations: [Int] = []
+        storage.enumerateAttribute(.sectionCopyIndex, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+            if value is Int { locations.append(range.location) }
+        }
+        _ = view.textView(view.transcript, clickedOnLink: "contextdesk-block-copy", at: locations[nth])
+        if let text = pasteboard.string(forType: .string) { copiedSections.append(text) }
+    }
+    #expect(copiedSections.contains { $0.hasPrefix("## Шаги\n\n1. Подготовить") && $0.contains("10. Десятый пункт") })
+    // Re-locate after copy feedback shifted character offsets.
+    var updatedControls: [(Int, String)] = []
+    storage.enumerateAttribute(.blockCopy, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+        if let text = value as? String { updatedControls.append((range.location, text)) }
+    }
+    let console = try #require(updatedControls.first { $0.1 == "swift build\nswift test" })
     _ = view.textView(view.transcript, clickedOnLink: "contextdesk-block-copy", at: console.0)
     #expect(pasteboard.string(forType: .string) == "swift build\nswift test")
     #expect(view.transcript.string.contains(L10n.text("Скопировано", "Copied")))
@@ -488,7 +507,7 @@ private let cacheFixture = sampleAnswer + """
     #expect(view.renderCache.itemCount == TranscriptRenderCache.itemLimit)
 }
 
-@Test @MainActor func localImagesEmbedAndRemoteImagesStayLinks() throws {
+@Test @MainActor func localImagesEmbedAndRemoteImagesStayLinks() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("md-image-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -497,7 +516,9 @@ private let cacheFixture = sampleAnswer + """
     }
     let tiff = try #require(image.tiffRepresentation)
     let png = try #require(NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]))
-    try png.write(to: directory.appendingPathComponent("chart.png"))
+    let chartURL = directory.appendingPathComponent("chart.png")
+    try png.write(to: chartURL)
+    _ = await TranscriptMarkdown.loadImage(at: chartURL)
     let view = renderedView("![График](chart.png)\n\n![Remote](https://example.com/x.png)", project: directory.path)
     let storage = try #require(view.transcript.textStorage)
     var sizes: [NSSize] = []
@@ -544,4 +565,200 @@ private let cacheFixture = sampleAnswer + """
         #expect(manager.usedRect(for: container).maxX <= container.containerSize.width + 1)
         try writeRender(view, name: "quote-\(Int(width))")
     }
+}
+
+@MainActor private func attachmentSignature(_ view: TranscriptScrollView) -> [String] {
+    guard let storage = view.transcript.textStorage else { return [] }
+    var result: [String] = []
+    storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+        guard let attachment = value as? NSTextAttachment else { return }
+        let b = attachment.bounds
+        let hasImage = attachment.image != nil || attachment.attachmentCell != nil
+        result.append("\(range.location):\(range.length):\(Int(b.width.rounded()))x\(Int(b.height.rounded())):\(hasImage)")
+    }
+    return result
+}
+
+@MainActor private func cardRangesSignature(_ view: TranscriptScrollView) -> [String] {
+    guard let storage = view.transcript.textStorage,
+          let manager = view.transcript.layoutManager as? BubbleLayoutManager else { return [] }
+    let keys: [NSAttributedString.Key] = [.codeCard, .calloutCard, .messageBubble]
+    var result: [String] = []
+    for key in keys {
+        storage.enumerateAttribute(key, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+            guard value != nil else { return }
+            let full = manager.cardRange(key, at: range.location, in: storage)
+            result.append("\(key.rawValue)@\(range.location)=\(full.location):\(full.length)")
+        }
+    }
+    return result
+}
+
+@Test @MainActor func incrementalBlockStreamingMatchesFreshRenderAcrossAllPrefixes() throws {
+    let corpus = """
+    # Architecture Overview
+
+    Intro paragraph with **bold**, `inlineCode`, and a link to [docs](https://example.com/a).
+
+    ## Step One: Data Flow
+
+    1. First ordered step
+    2. Second ordered step
+    3. Third ordered step
+
+    ```swift
+    struct Streamer {
+        let count: Int
+        func next() -> Int { count + 1 }
+    }
+    ```
+
+    > [!NOTE]
+    > Callout body with details.
+
+    ### Sub-section: Metrics Table
+
+    | Metric | Before | After |
+    | --- | ---: | ---: |
+    | Tick | 12 ms | 2 ms |
+    | Copy | 8 ms | 0.5 ms |
+
+    ---
+
+    <details><summary>Extra details</summary>
+    Hidden section body.
+    </details>
+
+    Final closing paragraph after all blocks.
+    """
+    let userItem = TranscriptItem(id: "u1", kind: "user", text: "Explain the architecture")
+    let positions = TranscriptReadingPositions()
+    let incremental = TranscriptScrollView(positions: positions)
+    incremental.incrementalTranscriptOverride = true
+    incremental.frame = NSRect(x: 0, y: 0, width: 760, height: 400)
+    incremental.layoutSubtreeIfNeeded()
+
+    // Stream line-by-line while working (`isWorking: true`, including the working row).
+    let lines = corpus.components(separatedBy: "\n")
+    var savedSelection: NSRange?
+    var savedSelectedText: String?
+    for cut in 1...lines.count {
+        let prefix = lines.prefix(cut).joined(separator: "\n")
+        let answer = TranscriptItem(id: "a1", kind: "assistant", text: prefix)
+        incremental.update(items: [userItem, answer], conversationID: "prop-stream", followOutput: false, isWorking: true)
+        if cut == 5 {
+            // Select text inside the first paragraph (block 1) and verify it survives later incremental deltas.
+            let ns = incremental.transcript.string as NSString
+            let found = ns.range(of: "Intro paragraph")
+            try #require(found.location != NSNotFound)
+            incremental.transcript.setSelectedRange(found)
+            savedSelection = found
+            savedSelectedText = ns.substring(with: found)
+        } else if let expected = savedSelection, let expectedText = savedSelectedText {
+            let current = incremental.transcript.selectedRange()
+            #expect(current == expected)
+            #expect((incremental.transcript.string as NSString).substring(with: current) == expectedText)
+        }
+        // Check full equivalence against a fresh non-incremental render at every 4th line and at the end.
+        if cut % 4 == 0 || cut == lines.count {
+            let fresh = TranscriptScrollView()
+            fresh.incrementalTranscriptOverride = false
+            fresh.renderCache.isEnabled = false
+            fresh.frame = NSRect(x: 0, y: 0, width: 760, height: 400)
+            fresh.layoutSubtreeIfNeeded()
+            fresh.update(items: [userItem, answer], conversationID: "prop-stream", followOutput: false, isWorking: true)
+            #expect(renderSignature(incremental) == renderSignature(fresh))
+            #expect(cardRangesSignature(incremental) == cardRangesSignature(fresh))
+            #expect(attachmentSignature(incremental) == attachmentSignature(fresh))
+            // Transcript search equivalence on both early and newly streamed text.
+            let incNS = incremental.transcript.string as NSString
+            let freshNS = fresh.transcript.string as NSString
+            #expect(incNS.range(of: "Architecture Overview") == freshNS.range(of: "Architecture Overview"))
+            if prefix.contains("Metrics Table") {
+                #expect(incNS.range(of: "Metrics Table") == freshNS.range(of: "Metrics Table"))
+            }
+        }
+    }
+    #expect(incremental.incrementalEditCount > 0)
+    #expect(incremental.renderCache.hits > 0)
+    // Reading position remains recorded and valid for the conversation.
+    #expect(positions.values["prop-stream"] != nil)
+
+    // Character-chunk streaming (25-char chunks) across mid-word/mid-fence boundaries.
+    let chunked = TranscriptScrollView()
+    chunked.incrementalTranscriptOverride = true
+    chunked.frame = NSRect(x: 0, y: 0, width: 760, height: 400)
+    chunked.layoutSubtreeIfNeeded()
+    let scalars = Array(corpus)
+    var pos = 25
+    while pos < scalars.count {
+        let prefix = String(scalars[0..<pos])
+        chunked.update(items: [userItem, TranscriptItem(id: "a1", kind: "assistant", text: prefix)],
+                       conversationID: "prop-chunks", followOutput: false, isWorking: true)
+        pos += 25
+    }
+    chunked.update(items: [userItem, TranscriptItem(id: "a1", kind: "assistant", text: corpus)],
+                   conversationID: "prop-chunks", followOutput: false, isWorking: false)
+    let freshFinal = TranscriptScrollView()
+    freshFinal.incrementalTranscriptOverride = false
+    freshFinal.renderCache.isEnabled = false
+    freshFinal.frame = NSRect(x: 0, y: 0, width: 760, height: 400)
+    freshFinal.layoutSubtreeIfNeeded()
+    freshFinal.update(items: [userItem, TranscriptItem(id: "a1", kind: "assistant", text: corpus)],
+                      conversationID: "prop-chunks", followOutput: false, isWorking: false)
+    #expect(chunked.incrementalEditCount > 0)
+    #expect(renderSignature(chunked) == renderSignature(freshFinal))
+    #expect(cardRangesSignature(chunked) == cardRangesSignature(freshFinal))
+    #expect(attachmentSignature(chunked) == attachmentSignature(freshFinal))
+}
+
+@Test @MainActor func openHeadingsStayCachedWhileStreamingSectionContent() {
+    let view = TranscriptScrollView()
+    view.incrementalTranscriptOverride = true
+    view.frame = NSRect(x: 0, y: 0, width: 760, height: 600)
+    view.layoutSubtreeIfNeeded()
+    var text = "# Top Heading\n\n## Section Heading\n\nFirst paragraph.\n\nSecond paragraph"
+    view.update(items: [TranscriptItem(id: "a", kind: "assistant", text: text)],
+                conversationID: "headings", followOutput: false, isWorking: true)
+    let missesBefore = view.renderCache.misses
+    let editsBefore = view.incrementalEditCount
+    for tick in 1...10 {
+        text += " word\(tick)"
+        view.update(items: [TranscriptItem(id: "a", kind: "assistant", text: text)],
+                    conversationID: "headings", followOutput: false, isWorking: true)
+    }
+    // Only the single growing tail paragraph should miss on each tick (10 misses total), never the open headings.
+    #expect(view.renderCache.misses - missesBefore == 10)
+    #expect(view.incrementalEditCount - editsBefore == 10)
+}
+
+@Test @MainActor func incrementalTranscriptFeatureFlagDefaultsTrueAndAllowsRollback() {
+    let key = TranscriptScrollView.incrementalTranscriptKey
+    let prior = UserDefaults.standard.object(forKey: key)
+    defer {
+        if let prior { UserDefaults.standard.set(prior, forKey: key) }
+        else { UserDefaults.standard.removeObject(forKey: key) }
+    }
+    UserDefaults.standard.removeObject(forKey: key)
+    let defaultView = TranscriptScrollView()
+    defaultView.frame = NSRect(x: 0, y: 0, width: 760, height: 600)
+    defaultView.layoutSubtreeIfNeeded()
+    #expect(defaultView.isIncrementalTranscriptEnabled == true)
+    defaultView.update(items: [TranscriptItem(id: "a", kind: "assistant", text: "# H\n\nPara 1\n\nPara 2")],
+                       conversationID: "flag", followOutput: false, isWorking: true)
+    defaultView.update(items: [TranscriptItem(id: "a", kind: "assistant", text: "# H\n\nPara 1\n\nPara 2 more")],
+                       conversationID: "flag", followOutput: false, isWorking: true)
+    #expect(defaultView.incrementalEditCount == 1)
+
+    UserDefaults.standard.set(false, forKey: key)
+    let rollbackView = TranscriptScrollView()
+    rollbackView.frame = NSRect(x: 0, y: 0, width: 760, height: 600)
+    rollbackView.layoutSubtreeIfNeeded()
+    #expect(rollbackView.isIncrementalTranscriptEnabled == false)
+    rollbackView.update(items: [TranscriptItem(id: "a", kind: "assistant", text: "# H\n\nPara 1\n\nPara 2")],
+                        conversationID: "flag", followOutput: false, isWorking: true)
+    rollbackView.update(items: [TranscriptItem(id: "a", kind: "assistant", text: "# H\n\nPara 1\n\nPara 2 more")],
+                        conversationID: "flag", followOutput: false, isWorking: true)
+    #expect(rollbackView.incrementalEditCount == 0)
+    #expect(renderSignature(defaultView) == renderSignature(rollbackView))
 }

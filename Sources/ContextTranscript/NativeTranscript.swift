@@ -93,6 +93,32 @@ public struct NativeTranscript: NSViewRepresentable {
     private var openReused = false
     /// Rendered answer blocks reused across the re-renders of a streamed message.
     let renderCache = TranscriptRenderCache()
+    /// Rollback feature flag for incremental block-level `NSTextStorage` streaming updates (default `true`).
+    // shortcut: rollback flag for Wave 3A incremental block streaming; remove after Wave 4C final AC report confirms stability.
+    public static let incrementalTranscriptKey = "switchboard.incrementalTranscript"
+    var incrementalTranscriptOverride: Bool?
+    var isIncrementalTranscriptEnabled: Bool {
+        if let override = incrementalTranscriptOverride { return override }
+        if UserDefaults.standard.object(forKey: Self.incrementalTranscriptKey) == nil { return true }
+        return UserDefaults.standard.bool(forKey: Self.incrementalTranscriptKey)
+    }
+    /// Number of incremental block-level `NSTextStorage` updates performed (diagnostic / tests).
+    public private(set) var incrementalEditCount = 0
+    private struct IncrementalItemState {
+        var itemID: String
+        var headerLength: Int
+        var headerIsAtBodyStart: Bool
+        var blocks: [TranscriptMarkdown.RenderedBlockSpan]
+        var trimmedContentEnd: Int
+        var totalLength: Int
+        var width: CGFloat
+        var styledWidth: CGFloat
+        var styleGeneration: Int
+        var baseDirectory: String?
+        var source: String?
+        var hasSources: Bool
+    }
+    private var incrementalState: IncrementalItemState?
     fileprivate struct GroupingMemo {
         var conversationID: String?
         var isWorking: Bool
@@ -161,6 +187,7 @@ public struct NativeTranscript: NSViewRepresentable {
             guard abs(zoom - oldValue) > 0.001 else { return }
             magnification = zoom
             renderCache.invalidateStyles()
+            incrementalState = nil
             releaseRenderedChats()
             needsLayout = true
         }
@@ -173,6 +200,7 @@ public struct NativeTranscript: NSViewRepresentable {
         didSet {
             guard theme != oldValue else { return }
             renderCache.invalidateStyles()
+            incrementalState = nil
             releaseRenderedChats()
             jumpToLatest.applyTheme()
             workingIndicator.updateColor()
@@ -185,6 +213,7 @@ public struct NativeTranscript: NSViewRepresentable {
         super.viewDidChangeEffectiveAppearance()
         // Diff line colors are blended at render time, so cached blocks and kept chats belong to the old appearance.
         renderCache.invalidateStyles()
+        incrementalState = nil
         releaseRenderedChats()
     }
 
@@ -273,7 +302,7 @@ public struct NativeTranscript: NSViewRepresentable {
         workingTimer?.invalidate(); workingTimer = nil
         afterClick.removeAll()
         clearHistoryBacklog(); previous = []; ranges = []
-        groupingMemo = nil; actionGroups = [:]; renderCache.removeAll()
+        groupingMemo = nil; actionGroups = [:]; renderCache.removeAll(); incrementalState = nil
         releaseRenderedChats()
         transcript.textStorage?.setAttributedString(NSAttributedString())
     }
@@ -342,7 +371,7 @@ public struct NativeTranscript: NSViewRepresentable {
     private func switchRenderedChat(to next: String?, isWorking: Bool) -> Bool {
         if let id = conversationID, let position = pendingPosition ?? capturePosition() { positions.values[id] = position }
         pendingPosition = nil; needsEndScroll = false; deferredEndScroll = nil
-        hoveredItemID = nil
+        hoveredItemID = nil; incrementalState = nil
         // Swapping the text resizes the text view and moves the viewport while `previous` and `ranges` still describe the
         // chat being left: saved as its reading place, that move reopened it near the top.
         let wasChanging = changingLayout
@@ -467,7 +496,7 @@ public struct NativeTranscript: NSViewRepresentable {
         if (switched && !reused) || finished { expandedActions.removeAll() }
         if switched && !reused { expandedMetrics.removeAll(); expandedBlocks.removeAll(); expandedDetails.removeAll(); sourcesDeferred.removeAll() }
         // A finished answer is rendered once more from scratch: file chips and images it mentioned may exist by now.
-        if switched || finished || projectChanged || themeChanged { renderCache.removeAll() }
+        if switched || finished || projectChanged || themeChanged { renderCache.removeAll(); incrementalState = nil }
         if let feedback = copyFeedback,
            switched || previous.first(where: { $0.id == feedback.id })?.text != items.first(where: { $0.id == feedback.id })?.text {
             copyFeedbackTask?.cancel()
@@ -547,45 +576,59 @@ public struct NativeTranscript: NSViewRepresentable {
             ranges[index].length = rendered.length
             for next in (index + 1)..<ranges.count { ranges[next].location += delta }
         }
-        let start = common < ranges.count ? ranges[common].location : storage.length
-        let keptStart = suffix > 0 ? ranges[ranges.count - suffix].location : storage.length
-        let keptRanges = ranges.suffix(suffix)
-        storage.deleteCharacters(in: NSRange(location: start, length: keptStart - start))
-        ranges = Array(ranges.prefix(common))
-        // A chat rendered anew shows its end first; the rows above it follow in parts (`renderHistoryChunk`).
-        var first = common
-        if restart, !isDocument {
-            // The source length stands in for the rendered one; rows render oldest first, as the block cache expects.
-            first = items.count
-            var length = 0
-            while first > 0, length < Self.firstScreenCharacters { first -= 1; length += items[first].text.utf16.count }
+        let incrementalApplied = tryIncrementalUpdate(
+            items: items, common: common, restart: restart, switched: switched,
+            projectChanged: projectChanged, themeChanged: themeChanged,
+            finished: finished, closingRows: closingRows, storage: storage)
+        if incrementalApplied {
+            common += 1
+            let limit = min(previous.count, items.count) - suffix
+            while common < limit, previous[common] == items[common] { common += 1 }
         }
-        if suffix == 0 {
-            for item in items.dropFirst(first) {
-                let rendered = render(item, expanded: expandedActions.contains(item.id))
-                ranges.append(NSRange(location: storage.length, length: rendered.length))
-                storage.append(rendered)
+        if common < previous.count - suffix || common < items.count - suffix {
+            if !incrementalApplied { incrementalState = nil }
+            let start = common < ranges.count ? ranges[common].location : storage.length
+            let keptStart = suffix > 0 ? ranges[ranges.count - suffix].location : storage.length
+            let keptRanges = ranges.suffix(suffix)
+            storage.deleteCharacters(in: NSRange(location: start, length: keptStart - start))
+            ranges = Array(ranges.prefix(common))
+            // A chat rendered anew shows its end first; the rows above it follow in parts (`renderHistoryChunk`).
+            var first = common
+            if restart, !isDocument {
+                // The source length stands in for the rendered one; rows render oldest first, as the block cache expects.
+                first = items.count
+                var length = 0
+                while first > 0, length < Self.firstScreenCharacters { first -= 1; length += items[first].text.utf16.count }
             }
+            if suffix == 0 {
+                for item in items.dropFirst(first) {
+                    let rendered = render(item, expanded: expandedActions.contains(item.id))
+                    ranges.append(NSRange(location: storage.length, length: rendered.length))
+                    storage.append(rendered)
+                }
+            } else {
+                let middle = NSMutableAttributedString()
+                for item in items[first..<(items.count - suffix)] {
+                    let rendered = render(item, expanded: expandedActions.contains(item.id))
+                    ranges.append(NSRange(location: start + middle.length, length: rendered.length))
+                    middle.append(rendered)
+                }
+                storage.insert(middle, at: start)
+                let delta = start + middle.length - keptStart
+                ranges += keptRanges.map { NSRange(location: $0.location + delta, length: $0.length) }
+            }
+            if restart, !isDocument {
+                historyBacklog = Array(items[..<first])
+                previous = Array(items[first...])
+            } else { previous = items }
         } else {
-            let middle = NSMutableAttributedString()
-            for item in items[first..<(items.count - suffix)] {
-                let rendered = render(item, expanded: expandedActions.contains(item.id))
-                ranges.append(NSRange(location: start + middle.length, length: rendered.length))
-                middle.append(rendered)
-            }
-            storage.insert(middle, at: start)
-            let delta = start + middle.length - keptStart
-            ranges += keptRanges.map { NSRange(location: $0.location + delta, length: $0.length) }
+            previous = items
         }
         storage.endEditing()
         if Perf.enabled, !switched, renderCount > rendersBefore, ProcessInfo.processInfo.systemUptime - openedAt < 30, !isWorking {
             // Rows rendered again soon after an open: the engine's history replacing the stored transcript (fix I).
             Perf.event("chat.rerender", "\(conversationID ?? "") \(renderCount - rendersBefore) of \(items.count) rows, from row \(common), kept \(suffix) at the end")
         }
-        if restart, !isDocument {
-            historyBacklog = Array(items[..<first])
-            previous = Array(items[first...])
-        } else { previous = items }
         self.conversationID = conversationID; editCount += 1
         needsLayout = true
         if switched {
@@ -847,6 +890,7 @@ public struct NativeTranscript: NSViewRepresentable {
             restyleAfterLiveResize = true
         } else if width > 0, abs(width - styledWidth) > 0.5 {
             styledWidth = width
+            incrementalState = nil
             if let storage = transcript.textStorage {
                 storage.beginEditing()
                 for (item, range) in zip(previous, ranges) {
@@ -1461,10 +1505,15 @@ public struct NativeTranscript: NSViewRepresentable {
                 }
             }
         }
+        var assistantMarkdownSummary: (headerLength: Int, headerIsAtBodyStart: Bool, width: CGFloat, summary: TranscriptMarkdown.RenderSummary)?
         if item.kind == "assistant" {
-            var markdown = TranscriptMarkdown(view: self, item: item, options: linkOptions,
-                                              width: transcript.textContainer?.containerSize.width ?? 600)
-            markdown.render(into: result)
+            let headerLength = result.length
+            let headerIsAtBodyStart = headerLength == 0
+                || result.attribute(.responseHeader, at: headerLength - 1, effectiveRange: nil) != nil
+            let width = transcript.textContainer?.containerSize.width ?? 600
+            var markdown = TranscriptMarkdown(view: self, item: item, options: linkOptions, width: width)
+            let summary = markdown.render(into: result)
+            assistantMarkdownSummary = (headerLength, headerIsAtBodyStart, width, summary)
         } else if item.kind != "activity" && item.kind != ActivityDetail.thinkingKind && !(item.kind == AgentPlan.itemKind && item.plan != nil) {
             for (index, block) in item.text.components(separatedBy: "```").enumerated() {
                 let isCode = index % 2 == 1
@@ -1478,6 +1527,21 @@ public struct NativeTranscript: NSViewRepresentable {
                               : TranscriptLinks.render(block, attributes: attributes))
             }
         }
+        let trimmedContentEnd = finalizeMessage(item, into: result)
+        if let info = assistantMarkdownSummary, isIncrementalTranscriptEnabled, renderCache.isEnabled {
+            incrementalState = IncrementalItemState(
+                itemID: item.id, headerLength: info.headerLength, headerIsAtBodyStart: info.headerIsAtBodyStart,
+                blocks: info.summary.blocks, trimmedContentEnd: trimmedContentEnd, totalLength: result.length,
+                width: info.width, styledWidth: styledWidth, styleGeneration: renderCache.styleGeneration,
+                baseDirectory: linkOptions.baseDirectory?.path, source: linkOptions.source?.path,
+                hasSources: info.summary.hasSources)
+        }
+        return result
+    }
+
+    /// Appends the optional copy control/timestamp, normalizes trailing newlines, and applies message styling.
+    /// Returns the UTF-16 offset (including `prefixLength`) where trailing-newline trimming stopped.
+    private func finalizeMessage(_ item: TranscriptItem, into result: NSMutableAttributedString, prefixLength: Int = 0) -> Int {
         if (item.kind == "user" || item.kind == "assistant"), item.showsCopyControl, !item.text.isEmpty {
             if !result.string.hasSuffix("\n") { result.append(NSAttributedString(string: "\n")) }
             let feedback = copyFeedback.flatMap { $0.id == item.id && $0.block == nil ? $0.succeeded : nil }
@@ -1501,12 +1565,120 @@ public struct NativeTranscript: NSViewRepresentable {
         }
         // Exactly one blank line between messages: rendered Markdown already ends its last paragraph.
         while result.string.hasSuffix("\n") { result.deleteCharacters(in: NSRange(location: result.length - 1, length: 1)) }
+        let trimmedContentEnd = prefixLength + result.length
         // Document parts continue on the next line; messages are separated by a gap.
         result.append(NSAttributedString(string: isDocument ? "\n" : "\n\n", attributes: [.font: NSFont.systemFont(ofSize: 14)]))
         // Before the first layout the column width is unknown and `layout()` styles every message once it is;
         // styling here as well did that work twice for every message of a newly opened chat.
-        if styledWidth > 0 { applyMessageStyle(item, to: result, range: NSRange(location: 0, length: result.length)) }
-        return result
+        if styledWidth > 0 {
+            applyMessageStyle(item, to: result, range: NSRange(location: 0, length: result.length),
+                              totalLength: prefixLength + result.length)
+        }
+        return trimmedContentEnd
+    }
+
+    /// Patches only the diverged trailing blocks of the active assistant message directly in `NSTextStorage`,
+    /// avoiding O(N) string copies, full-message restyling, and full-message TextKit layout invalidation.
+    private func tryIncrementalUpdate(items: [TranscriptItem], common: Int, restart: Bool, switched: Bool,
+                                      projectChanged: Bool, themeChanged: Bool, finished: Bool,
+                                      closingRows: [Int], storage: NSTextStorage) -> Bool {
+        guard isIncrementalTranscriptEnabled, renderCache.isEnabled,
+              !restart, !switched, !projectChanged, !themeChanged, !finished, closingRows.isEmpty,
+              common < previous.count, common < items.count, ranges.indices.contains(common),
+              let oldState = incrementalState else { return false }
+        let oldItem = previous[common], newItem = items[common]
+        guard oldItem.id == newItem.id, oldItem.kind == "assistant", newItem.kind == "assistant",
+              oldState.itemID == newItem.id,
+              oldItem.showsAuthor == newItem.showsAuthor,
+              oldItem.timing == newItem.timing,
+              oldItem.showsCopyControl == newItem.showsCopyControl,
+              !oldItem.text.isEmpty, !newItem.text.isEmpty,
+              !oldState.blocks.isEmpty, oldState.totalLength > 2,
+              ranges[common].length == oldState.totalLength,
+              ranges[common].location + ranges[common].length <= storage.length else { return false }
+        let width = transcript.textContainer?.containerSize.width ?? 600
+        let options = linkOptions
+        guard abs(oldState.width - width) <= 0.5,
+              abs(oldState.styledWidth - styledWidth) <= 0.5,
+              oldState.styleGeneration == renderCache.styleGeneration,
+              oldState.baseDirectory == options.baseDirectory?.path,
+              oldState.source == options.source?.path,
+              !oldState.hasSources else { return false }
+        let lines = MarkdownBlocks.lines(newItem.text)
+        let nodes = MarkdownBlocks.nodes(from: lines)
+        guard !nodes.isEmpty else { return false }
+        // Non-streaming updates that gain a web sources list fall back to full render so sources append cleanly.
+        if !isDocument {
+            if streamingItemID != newItem.id {
+                if TranscriptMarkdown.mayHaveSources(newItem.text),
+                   TranscriptMarkdown.webSources(in: newItem.text, nodes: nodes, lines: lines).count >= TranscriptMarkdown.sourcesThreshold {
+                    return false
+                }
+                sourcesDeferred.remove(newItem.id)
+            } else if !sourcesDeferred.contains(newItem.id), TranscriptMarkdown.mayHaveSources(newItem.text) {
+                sourcesDeferred.insert(newItem.id)
+            }
+        }
+        var copyIndex = 0
+        var blockCounter = 0
+        var firstDiverged = 0
+        let sharedCount = min(oldState.blocks.count, nodes.count)
+        for index in 0..<sharedCount {
+            let oldSpan = oldState.blocks[index]
+            guard oldSpan.cacheable else { break }
+            let next = index + 1 < nodes.count ? nodes[index + 1].block : nil
+            let nextIsListItem = TranscriptMarkdown.isListItem(next)
+            let first = (index == 0 || oldSpan.offset == oldState.headerLength) ? oldState.headerIsAtBodyStart : false
+            let dependencies = TranscriptRenderCache.Dependencies(
+                block: nodes[index].block, first: first, nextIsListItem: nextIsListItem, width: width,
+                copyIndex: copyIndex, blockCounter: blockCounter,
+                baseDirectory: options.baseDirectory?.path, source: options.source?.path)
+            guard dependencies == oldSpan.dependencies,
+                  oldSpan.expanded == TranscriptMarkdown.expandedKeys(in: self, itemID: newItem.id, from: blockCounter, count: oldSpan.blockCount),
+                  oldSpan.feedback == TranscriptMarkdown.copyFeedback(in: self, itemID: newItem.id, from: copyIndex, count: oldSpan.copyCount) else {
+                break
+            }
+            copyIndex += oldSpan.copyCount
+            blockCounter += oldSpan.blockCount
+            firstDiverged = index + 1
+        }
+        guard firstDiverged > 0 else { return false }
+        // Keep the previous last block inside the replaced tail whenever a new block appends or blocks shrink,
+        // so its trimmed trailing newline and paragraph style are restored cleanly.
+        var replaceFrom = min(firstDiverged, min(oldState.blocks.count, nodes.count) - 1)
+        while replaceFrom > 0 && oldState.blocks[replaceFrom].offset > oldState.trimmedContentEnd { replaceFrom -= 1 }
+        guard replaceFrom > 0 else { return false }
+        let replaceSpan = oldState.blocks[replaceFrom]
+        let replaceOffset = replaceSpan.offset
+        guard replaceOffset >= oldState.headerLength, replaceOffset <= ranges[common].length else { return false }
+        let tailResult = NSMutableAttributedString()
+        var markdown = TranscriptMarkdown(view: self, item: newItem, options: options, width: width)
+        let bodyAlreadyStarted = (replaceOffset > oldState.headerLength) || !oldState.headerIsAtBodyStart
+        let newSpans = markdown.renderTail(
+            nodes: nodes, from: replaceFrom, baseOffset: replaceOffset,
+            initialCopyIndex: replaceSpan.dependencies.copyIndex,
+            initialBlockCounter: replaceSpan.dependencies.blockCounter,
+            bodyAlreadyStarted: bodyAlreadyStarted, into: tailResult)
+        guard tailResult.length > 0 else { return false }
+        let newTrimmedContentEnd = finalizeMessage(newItem, into: tailResult, prefixLength: replaceOffset)
+        let itemStart = ranges[common].location
+        let oldTailRange = NSRange(location: itemStart + replaceOffset, length: ranges[common].length - replaceOffset)
+        let delta = tailResult.length - oldTailRange.length
+        storage.replaceCharacters(in: oldTailRange, with: tailResult)
+        ranges[common].length += delta
+        for next in (common + 1)..<ranges.count { ranges[next].location += delta }
+        renderCount += 1
+        incrementalEditCount += 1
+        // Preserved blocks in `NSTextStorage` were reused without rendering, matching block-cache hit accounting.
+        renderCache.hits += replaceFrom
+        var updatedBlocks = Array(oldState.blocks.prefix(replaceFrom))
+        updatedBlocks.append(contentsOf: newSpans)
+        incrementalState = IncrementalItemState(
+            itemID: newItem.id, headerLength: oldState.headerLength, headerIsAtBodyStart: oldState.headerIsAtBodyStart,
+            blocks: updatedBlocks, trimmedContentEnd: newTrimmedContentEnd, totalLength: replaceOffset + tailResult.length,
+            width: width, styledWidth: styledWidth, styleGeneration: renderCache.styleGeneration,
+            baseDirectory: options.baseDirectory?.path, source: options.source?.path, hasSources: false)
+        return true
     }
 
     /// A tool-call group: quiet single line without a background when collapsed; a bordered surface card when expanded.
@@ -1628,12 +1800,12 @@ public struct NativeTranscript: NSViewRepresentable {
         return result
     }
 
-    private func applyMessageStyle(_ item: TranscriptItem, to text: NSMutableAttributedString, range: NSRange) {
+    private func applyMessageStyle(_ item: TranscriptItem, to text: NSMutableAttributedString, range: NSRange, totalLength: Int? = nil) {
         if item.kind == TranscriptChangesCard.itemKind, let container = transcript.textContainer {
             TranscriptChangesCard.restyle(text, range: range, width: container.containerSize.width, padding: container.lineFragmentPadding)
             return
         }
-        guard item.kind == "user" || item.kind == "assistant", range.length > 2 else { return }
+        guard item.kind == "user" || item.kind == "assistant", (totalLength ?? range.length) > 2 else { return }
         let width = max(1, transcript.textContainer?.containerSize.width ?? 600)
         let outgoing = item.kind == "user"
         let inset = outgoing ? Self.outgoingInset(item, width: width) : 0
@@ -1725,6 +1897,7 @@ public struct NativeTranscript: NSViewRepresentable {
     func rerenderItem(id: String) {
         guard let index = previous.firstIndex(where: { $0.id == id }), ranges.indices.contains(index),
               let storage = transcript.textStorage else { return }
+        if incrementalState?.itemID == id { incrementalState = nil }
         let origin = contentView.bounds.origin
         let rendered = render(previous[index], expanded: expandedActions.contains(id))
         let oldRange = ranges[index], delta = rendered.length - oldRange.length
@@ -1764,8 +1937,15 @@ public struct NativeTranscript: NSViewRepresentable {
                   let index = ranges.firstIndex(where: { NSLocationInRange(charIndex, $0) }) else { return true }
             let body: String
             if value == "contextdesk-block-copy" {
-                guard let text = storage.attribute(.blockCopy, at: charIndex, effectiveRange: nil) as? String else { return true }
-                body = text
+                if let text = storage.attribute(.blockCopy, at: charIndex, effectiveRange: nil) as? String {
+                    body = text
+                } else if let sectionIndex = storage.attribute(.sectionCopyIndex, at: charIndex, effectiveRange: nil) as? Int {
+                    let lines = MarkdownBlocks.lines(previous[index].text)
+                    let nodes = MarkdownBlocks.nodes(from: lines)
+                    let text = MarkdownBlocks.section(of: nodes, at: sectionIndex, lines: lines)
+                    guard !text.isEmpty else { return true }
+                    body = text
+                } else { return true }
             } else {
                 guard let table = (storage.attribute(.tableData, at: charIndex, effectiveRange: nil) as? TableBox)?.table else { return true }
                 switch value {

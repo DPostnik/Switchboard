@@ -12,6 +12,8 @@ extension NSAttributedString.Key {
     static let calloutCard = NSAttributedString.Key("ContextDeskCalloutCard")
     static let horizontalRule = NSAttributedString.Key("ContextDeskHorizontalRule")
     static let blockCopy = NSAttributedString.Key("ContextDeskBlockCopy")
+    /// Top-level block index of a heading whose Markdown section is computed lazily on click.
+    static let sectionCopyIndex = NSAttributedString.Key("ContextDeskSectionCopyIndex")
     static let tableData = NSAttributedString.Key("ContextDeskTableData")
     /// Slug of a heading, the target of `#anchor` links.
     static let headingSlug = NSAttributedString.Key("ContextDeskHeadingSlug")
@@ -44,63 +46,127 @@ final class TableBox: NSObject {
         self.view = view; self.item = item; self.options = options; self.width = width
     }
 
+    struct RenderedBlockSpan {
+        var dependencies: TranscriptRenderCache.Dependencies
+        /// UTF-16 offset from the start of the item's rendered attributed string.
+        var offset: Int
+        /// UTF-16 length of this block before trailing-newline normalization.
+        var length: Int
+        var copyCount: Int
+        var blockCount: Int
+        var expanded: Set<String>
+        var feedback: Bool?
+        var cacheable: Bool
+    }
+
+    struct RenderSummary {
+        var blocks: [RenderedBlockSpan]
+        var hasSources: Bool
+    }
+
     /// Top-level blocks come from the view's render cache when nothing they depend on changed; a streamed
     /// answer then renders only its growing last block and new blocks on every tick.
-    mutating func render(into result: NSMutableAttributedString) {
-        let nodes = MarkdownBlocks.nodes(item.text)
+    @discardableResult
+    mutating func render(into result: NSMutableAttributedString) -> RenderSummary {
         let lines = MarkdownBlocks.lines(item.text)
-        let cache = view.renderCache
-        for (index, node) in nodes.enumerated() {
-            let start = result.length
-            var sectionCopy: (String, String)?
-            if case .heading = node.block {
-                sectionCopy = ("\(item.id)#s\(index)", MarkdownBlocks.section(of: nodes, at: index, lines: lines))
-            }
-            let next = index + 1 < nodes.count ? nodes[index + 1].block : nil
-            let nextIsListItem: Bool = { if case .listItem = next { return true }; return false }()
-            let dependencies = TranscriptRenderCache.Dependencies(
-                block: node.block, first: isAtBodyStart(result), nextIsListItem: nextIsListItem, width: width,
-                copyIndex: copyIndex, blockCounter: blockCounter, sectionSource: sectionCopy?.1,
-                baseDirectory: options.baseDirectory?.path, source: options.source?.path)
-            if let entry = cache.entry(item: item.id, block: index, dependencies: dependencies),
-               entry.expanded == expandedKeys(from: blockCounter, count: entry.blockCount),
-               entry.feedback == copyFeedback(from: copyIndex, count: entry.copyCount) {
-                result.append(entry.text)
-                copyIndex += entry.copyCount; blockCounter += entry.blockCount
-                cache.hits += 1
-            } else {
-                let copyStart = copyIndex, blockStart = blockCounter
-                renderBlock(node.block, next: next, into: result, indent: 0, tail: -4, sectionCopy: sectionCopy)
-                cache.misses += 1
-                if cache.isEnabled, Self.isCacheable(node.block) {
-                    let text = result.attributedSubstring(from: NSRange(location: start, length: result.length - start))
-                    cache.store(TranscriptRenderCache.Entry(
-                        dependencies: dependencies, text: text, copyCount: copyIndex - copyStart, blockCount: blockCounter - blockStart,
-                        expanded: expandedKeys(from: blockStart, count: blockCounter - blockStart),
-                        feedback: copyFeedback(from: copyStart, count: copyIndex - copyStart)), item: item.id, block: index)
-                }
-            }
-        }
-        cache.trim(item: item.id, blockCount: nodes.count)
+        let nodes = MarkdownBlocks.nodes(from: lines)
+        let spans = renderRange(nodes: nodes, range: 0..<nodes.count, baseOffset: 0,
+                                initialBodyStarted: !isAtBodyStart(result), into: result)
+        view.renderCache.trim(item: item.id, blockCount: nodes.count)
         // A streaming answer gets its sources when it finishes: scanning the growing text every tick was wasted work.
+        var hasSources = false
         if !view.isDocument {
             if view.streamingItemID != item.id {
                 view.sourcesDeferred.remove(item.id)
+                let beforeSources = result.length
                 appendSources(into: result, nodes: nodes, lines: lines)
+                hasSources = result.length > beforeSources
             } else if Self.mayHaveSources(item.text) { view.sourcesDeferred.insert(item.id) }
         }
+        return RenderSummary(blocks: spans, hasSources: hasSources)
+    }
+
+    /// Renders top-level blocks from `startIndex` onward into `result` for incremental `NSTextStorage` updates.
+    mutating func renderTail(nodes: [MarkdownNode], from startIndex: Int, baseOffset: Int,
+                             initialCopyIndex: Int, initialBlockCounter: Int, bodyAlreadyStarted: Bool,
+                             into result: NSMutableAttributedString) -> [RenderedBlockSpan] {
+        copyIndex = initialCopyIndex
+        blockCounter = initialBlockCounter
+        let spans = renderRange(nodes: nodes, range: startIndex..<nodes.count, baseOffset: baseOffset,
+                                initialBodyStarted: bodyAlreadyStarted, into: result)
+        view.renderCache.trim(item: item.id, blockCount: nodes.count)
+        return spans
+    }
+
+    private mutating func renderRange(nodes: [MarkdownNode], range: Range<Int>, baseOffset: Int,
+                                      initialBodyStarted: Bool, into result: NSMutableAttributedString) -> [RenderedBlockSpan] {
+        let cache = view.renderCache
+        var spans: [RenderedBlockSpan] = []
+        spans.reserveCapacity(range.count)
+        var bodyStarted = initialBodyStarted
+        for index in range {
+            let node = nodes[index]
+            let start = result.length
+            let sectionCopyIndex: Int?
+            if case .heading = node.block { sectionCopyIndex = index } else { sectionCopyIndex = nil }
+            let next = index + 1 < nodes.count ? nodes[index + 1].block : nil
+            let nextIsListItem = Self.isListItem(next)
+            let first = !bodyStarted
+            let dependencies = TranscriptRenderCache.Dependencies(
+                block: node.block, first: first, nextIsListItem: nextIsListItem, width: width,
+                copyIndex: copyIndex, blockCounter: blockCounter,
+                baseDirectory: options.baseDirectory?.path, source: options.source?.path)
+            let copyStart = copyIndex, blockStart = blockCounter
+            let cacheable = Self.isCacheable(node.block)
+            if let entry = cache.entry(item: item.id, block: index, dependencies: dependencies),
+               entry.expanded == Self.expandedKeys(in: view, itemID: item.id, from: blockCounter, count: entry.blockCount),
+               entry.feedback == Self.copyFeedback(in: view, itemID: item.id, from: copyIndex, count: entry.copyCount) {
+                result.append(entry.text)
+                copyIndex += entry.copyCount; blockCounter += entry.blockCount
+                cache.hits += 1
+                spans.append(RenderedBlockSpan(
+                    dependencies: dependencies, offset: baseOffset + start, length: result.length - start,
+                    copyCount: entry.copyCount, blockCount: entry.blockCount,
+                    expanded: entry.expanded, feedback: entry.feedback, cacheable: cacheable))
+            } else {
+                renderBlock(node.block, next: next, into: result, indent: 0, tail: -4,
+                            sectionCopyIndex: sectionCopyIndex, firstOverride: first)
+                cache.misses += 1
+                let copyCount = copyIndex - copyStart
+                let blockCount = blockCounter - blockStart
+                let expanded = Self.expandedKeys(in: view, itemID: item.id, from: blockStart, count: blockCount)
+                let feedback = Self.copyFeedback(in: view, itemID: item.id, from: copyStart, count: copyCount)
+                if cache.isEnabled, cacheable {
+                    let text = result.attributedSubstring(from: NSRange(location: start, length: result.length - start))
+                    cache.store(TranscriptRenderCache.Entry(
+                        dependencies: dependencies, text: text, copyCount: copyCount, blockCount: blockCount,
+                        expanded: expanded, feedback: feedback), item: item.id, block: index)
+                }
+                spans.append(RenderedBlockSpan(
+                    dependencies: dependencies, offset: baseOffset + start, length: result.length - start,
+                    copyCount: copyCount, blockCount: blockCount,
+                    expanded: expanded, feedback: feedback, cacheable: cacheable))
+            }
+            if result.length > start { bodyStarted = true }
+        }
+        return spans
+    }
+
+    static func isListItem(_ block: MarkdownBlock?) -> Bool {
+        if case .listItem = block { return true }
+        return false
     }
 
     /// Images are looked up on disk at render time (the file may appear or change later), so they are always rendered.
-    private static func isCacheable(_ block: MarkdownBlock) -> Bool {
+    static func isCacheable(_ block: MarkdownBlock) -> Bool {
         if case .image = block { return false }
         return true
     }
 
     /// The open blocks of this item whose keys were numbered from `start`; nested blocks consume numbers too.
-    private func expandedKeys(from start: Int, count: Int) -> Set<String> {
+    static func expandedKeys(in view: TranscriptScrollView, itemID: String, from start: Int, count: Int) -> Set<String> {
         guard count > 0 else { return [] }
-        let prefix = item.id + "#"
+        let prefix = itemID + "#"
         return view.expandedBlocks.filter { key in
             guard key.hasPrefix(prefix), let number = Int(key.dropFirst(prefix.count).dropFirst()) else { return false }
             return number >= start && number < start + count
@@ -108,8 +174,8 @@ final class TableBox: NSObject {
     }
 
     /// Copy feedback shown on one of the `count` controls numbered from `start`.
-    private func copyFeedback(from start: Int, count: Int) -> Bool? {
-        guard count > 0, let feedback = view.copyFeedback, feedback.id == item.id, let block = feedback.block,
+    static func copyFeedback(in view: TranscriptScrollView, itemID: String, from start: Int, count: Int) -> Bool? {
+        guard count > 0, let feedback = view.copyFeedback, feedback.id == itemID, let block = feedback.block,
               block >= start, block < start + count else { return nil }
         return feedback.succeeded
     }
@@ -120,18 +186,18 @@ final class TableBox: NSObject {
         let blocks = MarkdownBlocks.parse(source)
         for (index, block) in blocks.enumerated() {
             renderBlock(block, next: index + 1 < blocks.count ? blocks[index + 1] : nil, into: result,
-                        indent: indent, tail: tail, sectionCopy: nil)
+                        indent: indent, tail: tail, sectionCopyIndex: nil, firstOverride: nil)
         }
     }
 
     private mutating func renderBlock(_ block: MarkdownBlock, next: MarkdownBlock?, into result: NSMutableAttributedString,
-                                      indent: CGFloat, tail: CGFloat, sectionCopy: (String, String)?) {
-        let first = isAtBodyStart(result)
+                                      indent: CGFloat, tail: CGFloat, sectionCopyIndex: Int?, firstOverride: Bool?) {
+        let first = firstOverride ?? isAtBodyStart(result)
         switch block {
         case .paragraph(let text):
             append(inline(text), to: result, style: paragraph(indent, tail), after: 10)
         case .heading(let level, let text):
-            renderHeading(level: level, text: text, into: result, indent: indent, tail: tail, sectionCopy: sectionCopy, first: first)
+            renderHeading(level: level, text: text, into: result, indent: indent, tail: tail, sectionCopyIndex: sectionCopyIndex, first: first)
         case .listItem(let listItem):
             renderListItem(listItem, isLast: { if case .listItem = next { return false }; return true }(),
                            into: result, indent: indent, tail: tail)
@@ -182,20 +248,20 @@ final class TableBox: NSObject {
     }
 
     private mutating func renderHeading(level: Int, text: String, into result: NSMutableAttributedString,
-                                        indent: CGFloat, tail: CGFloat, sectionCopy: (String, String)?, first: Bool) {
+                                        indent: CGFloat, tail: CGFloat, sectionCopyIndex: Int?, first: Bool) {
         let sizes: [CGFloat] = [21, 18, 15.5, 14, 14, 14]
         let font = NSFont.systemFont(ofSize: sizes[min(level, 6) - 1], weight: level <= 1 ? .bold : .semibold)
         let line = NSMutableAttributedString(attributedString: inline(text, font: font,
                                                                       color: level >= 4 ? DeskPalette.ns.muted : .labelColor))
         // Always shown, like a table's copy buttons: tied to the pointer, it blinked as sections moved under a still
-        // pointer while scrolling.
-        if let (_, source) = sectionCopy, !source.isEmpty {
+        // pointer while scrolling. Section source is resolved lazily on click so streaming under a heading keeps it cached.
+        if let sectionIndex = sectionCopyIndex {
             let index = copyIndex; copyIndex += 1
             let feedback = view.copyFeedback.flatMap { $0.id == item.id && $0.block == index ? $0.succeeded : nil }
             line.append(NSAttributedString(string: "  ", attributes: [.font: font]))
             line.append(view.copyControl(feedback: feedback,
                                          description: L10n.text("Скопировать раздел в Markdown", "Copy this section as Markdown"),
-                                         attributes: [.link: "contextdesk-block-copy", .blockCopy: source, .quoteIndex: index]))
+                                         attributes: [.link: "contextdesk-block-copy", .sectionCopyIndex: sectionIndex, .quoteIndex: index]))
         }
         let before: CGFloat = first ? 2 : [18, 16, 12, 10, 10, 10][min(level, 6) - 1]
         let range = append(line, to: result, style: paragraph(indent, tail) { $0.lineSpacing = 2 }, after: level <= 2 ? 8 : 6, before: before)
@@ -972,8 +1038,6 @@ private enum WebSourceScan {
         var width: CGFloat
         var copyIndex: Int
         var blockCounter: Int
-        /// Markdown of the section a heading opens, placed on its copy control.
-        var sectionSource: String?
         var baseDirectory: String?
         var source: String?
     }

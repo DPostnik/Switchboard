@@ -125,3 +125,49 @@ import Testing
     presentation.flush()
     #expect(presentation.prefixVersion != baseline)
 }
+
+@Test @MainActor func transcriptPresentationMergePreservesPrefixVersionOnTailAndBumpsOnPrefix() {
+    let presentation = TranscriptPresentation(interval: .milliseconds(5))
+    let timing = ResponseTiming(startedAt: nil, completedAt: Date(timeIntervalSince1970: 1_700_000_000), durationSeconds: 1.5)
+    var partial = TranscriptItem(id: "a2", kind: "assistant", text: "Partial")
+    partial.turnID = "t2"
+    partial.timing = timing
+    presentation.replace([
+        TranscriptItem(id: "u1", kind: "user", text: "First"),
+        TranscriptItem(id: "a1", kind: "assistant", text: "Reply 1"),
+        TranscriptItem(id: "u2", kind: "user", text: "Second"),
+        partial,
+    ])
+    let baseline = presentation.prefixVersion
+    var publishes = 0
+    let sub = presentation.objectWillChange.sink { publishes += 1 }
+    defer { sub.cancel() }
+
+    // Updating the active tail item keeps prefixVersion stable and preserves timing/turnID when omitted.
+    presentation.merge(TranscriptItem(id: "a2", kind: "assistant", text: "Partial + more"))
+    #expect(presentation.prefixVersion == baseline)
+    #expect(presentation.items.last?.text == "Partial + more")
+    #expect(presentation.items.last?.turnID == "t2")
+    #expect(presentation.items.last?.timing == timing)
+    #expect(publishes == 1)
+
+    // Identical merge does not publish.
+    presentation.merge(TranscriptItem(id: "a2", kind: "assistant", text: "Partial + more"))
+    #expect(publishes == 1)
+
+    // Appending a new active-turn tool item keeps prefixVersion stable.
+    var tool = TranscriptItem(id: "tool-1", kind: "activity", text: "Ran ls")
+    tool.turnID = "t2"
+    presentation.merge(tool)
+    #expect(presentation.prefixVersion == baseline)
+    #expect(presentation.items.count == 5)
+
+    // Updating an item before the last user message bumps prefixVersion.
+    presentation.merge(TranscriptItem(id: "a1", kind: "assistant", text: "Reply 1 edited"))
+    #expect(presentation.prefixVersion == baseline &+ 1)
+
+    // Appending a user message bumps prefixVersion.
+    let beforeUser = presentation.prefixVersion
+    presentation.merge(TranscriptItem(id: "u3", kind: "user", text: "Third"))
+    #expect(presentation.prefixVersion == beforeUser &+ 1)
+}
