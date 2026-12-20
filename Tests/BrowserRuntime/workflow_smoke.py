@@ -11,6 +11,11 @@ import time
 from urllib.parse import parse_qs, urlparse
 
 sys.dont_write_bytecode = True
+import os as _os, sys as _sys
+from pathlib import Path as _Path
+_RUNTIME = _Path(_os.environ.get('BROWSER_RUNTIME_UNDER_TEST', _Path(__file__).resolve().parents[2] / 'BrowserRuntime')).resolve()
+if str(_RUNTIME) not in _sys.path:
+    _sys.path.insert(0, str(_RUNTIME))
 from install import ROOT, LOCK
 from server import Browser, Rejected
 

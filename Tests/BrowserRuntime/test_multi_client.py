@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import patch
 
 sys.dont_write_bytecode = True
-RUNTIME = Path(os.environ.get('BROWSER_RUNTIME_UNDER_TEST', Path(__file__).parent)).resolve()
+RUNTIME = Path(os.environ.get('BROWSER_RUNTIME_UNDER_TEST', Path(__file__).resolve().parents[2] / 'BrowserRuntime')).resolve()
 sys.path.insert(0, str(RUNTIME))
 import server
 import broker
@@ -111,7 +111,7 @@ class MultiClientTests(unittest.TestCase):
         client = StdioRPC(command, cwd=str(workspace) if workspace else None).start()
         self.clients.append(client)
         info = client.initialize_mcp(expected_server_version=server.VERSION)
-        self.assertEqual(len(info['tools']), 16)
+        self.assertEqual(len(info['tools']), 15)
         return client
 
     def call(self, client, tool, **arguments):

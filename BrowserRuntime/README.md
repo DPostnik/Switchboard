@@ -249,8 +249,8 @@ of attributes and bounded properties. It does not cross frame or shadow boundari
 - No interception of normal Chrome, automatic login inheritance, remote debugging
   attachment to arbitrary browsers, or browsing of other tasks' tabs is exposed.
 
-Run `python3 -m unittest discover -s BrowserRuntime -p 'test_*.py'` for offline
-checks. Run `python3 BrowserRuntime/smoke.py` after installing for the real Chrome
+Run `python3 -B -m unittest discover -s Tests/BrowserRuntime -p 'test_*.py'` for offline
+checks. Run `python3 Tests/BrowserRuntime/smoke.py` after installing for the real Chrome
 fixture checks. App build and Swift checks use the repository's usual scripts.
 See `BrowserRuntime/PLAN.md` in the repository for the delivery sequence.
 
@@ -282,7 +282,7 @@ This does not change scheduled jobs or establish model-token savings.
 При несовпадении выполняется обычная прокрутка. Расписания не меняются; экономия
 модельных токенов пока не измерена.
 
-Development: `python3 -B BrowserRuntime/workflow_smoke.py` compares generic and
+Development: `python3 -B Tests/BrowserRuntime/workflow_smoke.py` compares generic and
 static traversal against an isolated two-page local fixture.
 
 ## Parallel chat browsers / Параллельные браузеры чатов

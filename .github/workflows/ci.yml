@@ -121,7 +121,7 @@ jobs:
 
           run_browser_tests="false"
           if [[ "$test_mode" == "full" ]] \
-             || git diff --name-only "$base_rev" HEAD -- BrowserRuntime/ | grep -q .; then
+             || git diff --name-only "$base_rev" HEAD -- BrowserRuntime/ Tests/BrowserRuntime/ | grep -q .; then
             run_browser_tests="true"
           fi
           echo "run_browser_tests=$run_browser_tests" >> "$GITHUB_OUTPUT"
@@ -243,7 +243,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 -B -m unittest discover -s BrowserRuntime -p 'test_*.py'
+          python3 -B -m unittest discover -s Tests/BrowserRuntime -p 'test_*.py'
 
       - name: Build and ad-hoc sign Switchboard.app
         shell: bash

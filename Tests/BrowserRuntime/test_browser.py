@@ -10,6 +10,11 @@ from unittest.mock import patch, Mock
 import time
 import unittest
 
+import os as _os, sys as _sys
+from pathlib import Path as _Path
+_RUNTIME = _Path(_os.environ.get('BROWSER_RUNTIME_UNDER_TEST', _Path(__file__).resolve().parents[2] / 'BrowserRuntime')).resolve()
+if str(_RUNTIME) not in _sys.path:
+    _sys.path.insert(0, str(_RUNTIME))
 import server
 from server import Browser, Rejected, dispatch
 from transport import StdioRPC, TransportError
@@ -665,7 +670,7 @@ class TransportTests(unittest.TestCase):
 
     def test_packaged_server_handshake_and_unknown_request(self):
         with tempfile.TemporaryDirectory() as directory:
-            command = [sys.executable, str(Path(__file__).with_name('server.py')), '--root', directory, '--language', 'ru']
+            command = [sys.executable, str(Path(server.__file__)), '--root', directory, '--language', 'ru']
             transport = StdioRPC(command).start()
             try:
                 info = transport.initialize_mcp(expected_server_version=server.VERSION)

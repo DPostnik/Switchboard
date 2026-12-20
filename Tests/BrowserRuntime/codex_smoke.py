@@ -13,7 +13,7 @@ import time
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('codex', type=Path)
-    parser.add_argument('--resources', type=Path, default=Path(__file__).parent)
+    parser.add_argument('--resources', type=Path, default=Path(__file__).resolve().parents[2] / 'BrowserRuntime')
     parser.add_argument('--disabled', action='store_true')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='context-desk-codex-browser-check-') as temporary:
