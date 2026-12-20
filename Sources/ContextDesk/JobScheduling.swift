@@ -9,11 +9,18 @@ import ContextCore
             if let resources = Bundle.main.resourceURL {
                 let source = resources.appendingPathComponent("Skills/schedule-control")
                 let destination = Locations.root.appendingPathComponent("workflows/schedule-control")
-                if FileManager.default.fileExists(atPath: source.path), !FileManager.default.fileExists(atPath: destination.path) {
-                    try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-                    try FileManager.default.copyItem(at: source, to: destination)
+                let copied = await Task.detached(priority: .utility) { () -> Bool in
+                    guard FileManager.default.fileExists(atPath: source.path),
+                          !FileManager.default.fileExists(atPath: destination.path) else { return false }
+                    do {
+                        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                        try FileManager.default.copyItem(at: source, to: destination)
+                        return true
+                    } catch { return false }
+                }.value
+                if copied {
                     for id in agentIDs where agentState(id).connected && agentState(id).descriptor?.capabilities.contains(.workflowRegistration) == true {
-                        try await client(id)?.registerWorkflows(at: summarySkillsDirectory)
+                        try? await client(id)?.registerWorkflows(at: summarySkillsDirectory)
                     }
                 }
             }
@@ -71,16 +78,19 @@ import ContextCore
         }
     }
     func saveJob(_ job: ManagedJob) async -> Bool {
+        await ensureSchedulerReady()
         do { jobLedger = try await jobStore.save(job); await reconcileQuotaAttention(); return true }
         catch { self.error = error.localizedDescription; return false }
     }
     func deleteJob(_ id: UUID) async {
+        await ensureSchedulerReady()
         do { jobLedger = try await jobStore.remove(id); await reconcileQuotaAttention() } catch { self.error = error.localizedDescription }
     }
     func toggleJob(_ job: ManagedJob) async {
         var updated = job; updated.enabled.toggle(); _ = await saveJob(updated)
     }
     func launchJob(_ id: UUID, manual: Bool = true, now: Date = Date()) async {
+        await ensureSchedulerReady()
         guard schedulerReady, !schedulerStopping, scheduledQuota.launching.insert(id).inserted else { return }
         defer { scheduledQuota.launching.remove(id) }
         guard let job = jobLedger.jobs.first(where: { $0.id == id }) else { return }

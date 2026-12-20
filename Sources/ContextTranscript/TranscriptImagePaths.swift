@@ -85,7 +85,7 @@ extension NSAttributedString.Key {
     /// that cannot be decoded stay text.
     public static func render(_ text: String, attributes: [NSAttributedString.Key: Any],
                               isFile: (String) -> Bool = { ChatFiles.cachedIsFile($0) }) -> NSAttributedString {
-        let images = find(in: text, isFile: isFile).filter { thumbnail($0.url) != nil }
+        let images = find(in: text, isFile: isFile).filter { isDisplayable($0.url) }
         guard !images.isEmpty else { return TranscriptLinks.render(text, attributes: attributes) }
         let string = text as NSString
         let result = NSMutableAttributedString()
@@ -105,11 +105,19 @@ extension NSAttributedString.Key {
 
     /// The message as `render` lays it out, for sizing a hugging bubble; nil when it names no image.
     static func measuringText(_ text: String, attributes: [NSAttributedString.Key: Any]) -> NSAttributedString? {
-        guard text.contains("/"), !find(in: text).filter({ thumbnail($0.url) != nil }).isEmpty else { return nil }
+        guard text.contains("/"), !find(in: text).filter({ isDisplayable($0.url) }).isEmpty else { return nil }
         return render(text, attributes: attributes)
     }
 
+    /// Warms the thumbnail off-main if needed and returns true unless an off-main decode already rejected the file.
+    public static func isDisplayable(_ url: URL) -> Bool {
+        guard isImage(url) else { return false }
+        if thumbnail(url) != nil { return true }
+        return !TranscriptMarkdown.isKnownUnreadableImage(at: url)
+    }
+
     public static func thumbnail(_ url: URL) -> NSImage? { TranscriptMarkdown.image(at: url) }
+    public static func loadThumbnail(_ url: URL) async -> NSImage? { await TranscriptMarkdown.loadImage(at: url) }
 
     private static func chip(_ url: URL, number: Int, attributes: [NSAttributedString.Key: Any]) -> NSAttributedString {
         let label = ComposerImages.label(number)

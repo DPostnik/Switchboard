@@ -27,7 +27,7 @@ import SwiftUI
     static func images(in text: String) -> [URL] {
         var seen = Set<URL>()
         return TranscriptImagePaths.find(in: text).map(\.url.standardizedFileURL)
-            .filter { TranscriptImagePaths.thumbnail($0) != nil && seen.insert($0).inserted }
+            .filter { TranscriptImagePaths.isDisplayable($0) && seen.insert($0).inserted }
     }
 
     /// Removes every mention of the image from the text, with one space beside each so no gap stays.

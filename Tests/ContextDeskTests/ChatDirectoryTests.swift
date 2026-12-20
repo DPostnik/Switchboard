@@ -153,6 +153,7 @@ private func writeState(_ rows: [String: Any], to url: URL) throws {
         .write(to: folder.appendingPathComponent(session + ".jsonl"), atomically: true, encoding: .utf8)
     ChatEventLog.append(chat: target, kind: "turn", text: "Turn \(turn) finished: completed", root: root)
     ChatEventLog.append(chat: session, kind: "process", text: "Process terminated (chat ended): pid 1", root: root)
+    #expect(ChatEventLog.flushSync(timeout: 1.0))
     let references = try #require(ChatReferences.file(chat: caller, root: root))
     func call(_ id: String, events: Int = 10, before: Int = 0) -> [String: Any] {
         ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["name": "inspect_chat", "arguments": ["id": id, "events": events, "before": before]]]
@@ -1499,4 +1500,74 @@ private actor HandoffTestAgent: AgentIntegration {
     #expect(totals["input_tokens"] as? Int == 1200)
     #expect(totals["cached_tokens"] as? Int == 300)
     #expect(totals["output_tokens"] as? Int == 400)
+}
+
+@Test @MainActor func refreshChatDirectoryUsesRecentMessagesSkipsUnchangedAndMatchesPythonChats() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("chatdir-2c-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = AppStore(file: root.appendingPathComponent("metadata.sqlite"))
+    let project = Project(path: root.path)
+    let caller = Chat(session: .init(connection: .appClaude, nativeID: "caller-s"), projectID: project.id, title: "Caller", model: "claude")
+    let target = Chat(session: .init(connection: .originalCodex, nativeID: "target-s"), projectID: project.id, title: "Target Chat", model: "codex")
+    var state = SavedState(); state.projects = [project]; state.chats = [caller, target]
+    try await store.save(state)
+    let source = try #require(target.nativeSession)
+    var transcriptItems: [TranscriptItem] = []
+    for index in 1...10 {
+        transcriptItems.append(TranscriptItem(id: "u-\(index)", kind: "user", text: "User message \(index)"))
+        transcriptItems.append(TranscriptItem(id: "t-\(index)", kind: "tool", text: "Bash ls"))
+        transcriptItems.append(TranscriptItem(id: "a-\(index)", kind: "assistant", text: "Assistant reply \(index)"))
+    }
+    try await store.saveTranscript(try LocalHistory.snapshot(conversation: ConversationID(target.id), source: source, items: transcriptItems))
+
+    let model = DeskModel(store: store, summaryResources: nil)
+    model.state = state
+    let snapshotFile = root.appendingPathComponent(ChatDirectory.fileName)
+
+    await model.refreshChatDirectory(now: Date(timeIntervalSince1970: 1_700_000_000), file: snapshotFile)
+    #expect(await ChatDirectory.flush(timeout: 1.0))
+    let firstAttrs = try FileManager.default.attributesOfItem(atPath: snapshotFile.path)
+    let firstInode = firstAttrs[.systemFileNumber] as? NSNumber
+
+    // Second refresh with identical state skips rewriting the file (same inode).
+    await model.refreshChatDirectory(now: Date(timeIntervalSince1970: 1_700_000_060), file: snapshotFile)
+    let secondAttrs = try FileManager.default.attributesOfItem(atPath: snapshotFile.path)
+    #expect((secondAttrs[.systemFileNumber] as? NSNumber) == firstInode)
+
+    // Golden-output check against ChatDirectoryRuntime/chats.py (`list_chats` + `read_chat`).
+    let replies = try serve([
+        ["jsonrpc": "2.0", "id": 1, "method": "initialize", "params": ["protocolVersion": "2025-06-18"]],
+        ["jsonrpc": "2.0", "method": "notifications/initialized"],
+        ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["name": "list_chats", "arguments": ["filter": "all"]]],
+        ["jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": ["name": "read_chat", "arguments": ["chat_id": target.id, "last_n": 8]]],
+    ], snapshot: snapshotFile, chat: caller.id)
+    let listed = try #require(text(replies[2])["chats"] as? [[String: Any]])
+    #expect(listed.count == 1 && listed[0]["id"] as? String == target.id && listed[0]["title"] as? String == "Target Chat")
+    let read = text(replies[3])
+    let readMessages = try #require(read["messages"] as? [[String: Any]])
+    #expect(readMessages.count == ChatDirectory.messageCount)
+    #expect(readMessages.map { $0["role"] as? String } == ["user", "assistant", "user", "assistant", "user", "assistant", "user", "assistant"])
+    #expect(readMessages.first?["text"] as? String == "User message 7")
+    #expect(readMessages.last?["text"] as? String == "Assistant reply 10")
+}
+
+@Test @MainActor func chatEventLogAppendsOffMainFlushesBoundedAndRecoversFromCorruptLine() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("eventlog-2c-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let chat = "recovery-chat"
+    ChatEventLog.append(chat: chat, kind: "turn", text: "first", root: root)
+    #expect(await ChatEventLog.flush(timeout: 1.0))
+    let logFile = try #require(ChatEventLog.file(chat: chat, root: root))
+    // Simulate a torn/corrupt line left by an abrupt power loss.
+    let handle = try FileHandle(forWritingTo: logFile)
+    _ = try handle.seekToEnd()
+    try handle.write(contentsOf: Data("{corrupt-json-line\n".utf8))
+    try handle.close()
+    // Recovery: subsequent append + flush succeeds and events() skips the corrupt line while keeping valid entries.
+    ChatEventLog.append(chat: chat, kind: "turn", text: "recovered", root: root)
+    #expect(await ChatEventLog.flush(timeout: 1.0))
+    let events = ChatEventLog.events(chat: chat, root: root)
+    #expect(events.map(\.text) == ["first", "recovered"])
 }

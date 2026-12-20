@@ -91,8 +91,10 @@ public enum DocumentPreview {
     let readingPositions = TranscriptReadingPositions()
     var appliedFocusToken = -1
     var hasBeenShown = false
+    private static let ioQueue = DispatchQueue(label: "local.daniil.switchboard.document-preview", qos: .userInitiated)
     private var stamp: [String]?
     private var splitting: Task<Void, Never>?
+    private var initialLoad: Task<Void, Never>?
     /// Follows the file with a vnode source; nil when the file could not be opened (missing), then the
     /// view's 1 s poll re-arms it.
     private var watcher: FileChangeWatcher?
@@ -103,10 +105,13 @@ public enum DocumentPreview {
         self.url = URL(fileURLWithPath: url.standardizedFileURL.path)
         self.line = line
         anchor = url.fragment.flatMap { $0.removingPercentEncoding ?? $0 }
-        kind = DocumentPreview.kind(for: self.url)
-        // The first read is synchronous so the pane opens with content; later reads leave the main thread.
-        checkForChanges()
-        startWatching()
+        // Infer initial kind from extension only (no synchronous file-size stat on @MainActor).
+        kind = DocumentPreview.kind(for: self.url, size: 0)
+        initialLoad = Task { [weak self] in
+            guard let self else { return }
+            await self.refresh()
+            self.startWatching()
+        }
     }
 
     func focus(line: Int?, anchor: String?) {
@@ -126,15 +131,28 @@ public enum DocumentPreview {
         if let reading = Self.read(url, since: stamp, force: isUnread) { apply(reading) }
     }
 
-    /// Reads the file off the main thread and applies the result on the main actor.
+    /// Reads the file off the main thread on the dedicated serial `DispatchQueue` and applies the result on `@MainActor`.
     public func refresh() async {
         readGeneration += 1
         let generation = readGeneration
         let url = url, stamp = stamp, force = isUnread
-        let reading = await Task.detached(priority: .userInitiated) { Self.read(url, since: stamp, force: force) }.value
+        let reading: Reading? = await withCheckedContinuation { continuation in
+            Self.ioQueue.async {
+                let result = Self.read(url, since: stamp, force: force)
+                if result?.kind == .markdown {
+                    _ = WikiIndex.shared(for: url)
+                }
+                continuation.resume(returning: result)
+            }
+        }
         // A newer read is in flight, or the same state was already applied by a synchronous check.
         guard let reading, generation == readGeneration, reading.stamp != self.stamp || isUnread else { return }
         apply(reading)
+    }
+
+    /// Waits for the initial off-main load and watcher setup triggered by `init`.
+    public func awaitInitialLoad() async {
+        await initialLoad?.value
     }
 
     /// Fallback for a file the watcher could not follow: re-read it and try to arm the watcher again.

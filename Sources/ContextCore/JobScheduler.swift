@@ -277,10 +277,18 @@ public struct JobLedger: Codable, Sendable {
 
 /// Single process owner plus write-before-dispatch ledger. A failed write never authorizes execution.
 public actor JobStore {
+    /// Completed (terminal) runs kept inline in `scheduled-jobs.json`; older ones archive to `scheduled-jobs-archive.jsonl` (Decision #3).
+    public static let defaultMaxRetainedCompletedRuns = 200
     public nonisolated let file: URL
+    public nonisolated let archiveFile: URL
+    private let maxRetainedCompletedRuns: Int
     private var lock: Int32 = -1
     private var ledger: JobLedger?
-    public init(file: URL) { self.file = file }
+    public init(file: URL, maxRetainedCompletedRuns: Int = JobStore.defaultMaxRetainedCompletedRuns) {
+        self.file = file
+        self.archiveFile = file.deletingLastPathComponent().appendingPathComponent("scheduled-jobs-archive.jsonl")
+        self.maxRetainedCompletedRuns = max(0, maxRetainedCompletedRuns)
+    }
     deinit { Self.unlock(lock) }
     private static func unlock(_ descriptor: Int32) {
         guard descriptor >= 0 else { return }
@@ -311,17 +319,66 @@ public actor JobStore {
                 // The occurrence was consumed before dispatch. Keep the user's schedule
                 // and its next occurrence; recovering this run must not replay it.
             }
-            if changed { try commit(value) } else { ledger = value }
+            if value.runs.lazy.filter({ !$0.status.blocksDuplicate }).count > maxRetainedCompletedRuns {
+                changed = true
+            }
+            if changed { value = try commit(value) } else { ledger = value }
             return value
         } catch { Self.unlock(lock); lock = -1; throw error }
     }
-    private func commit(_ value: JobLedger) throws {
+    @discardableResult
+    private func commit(_ value: JobLedger) throws -> JobLedger {
         Perf.recordMainThreadIO("JobLedger.commit")
-        let data = try JSONEncoder().encode(value)
+        var pruned = value
+        let (retained, archived) = Self.partitionRuns(value.runs, keepCompleted: maxRetainedCompletedRuns)
+        if !archived.isEmpty {
+            // Append archived runs before atomically replacing scheduled-jobs.json so a crash never loses history.
+            try appendArchivedRuns(archived)
+            pruned.runs = retained
+        }
+        let data = try JSONEncoder().encode(pruned)
         // No data-protection class: scheduled runs read this file while the Mac is locked; 0600 keeps it private.
         try data.write(to: file, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
-        ledger = value
+        ledger = pruned
+        return pruned
+    }
+    /// Keeps all active/waiting runs plus the newest `keepCompleted` completed runs; returns overflow for archiving.
+    static func partitionRuns(_ runs: [JobRun], keepCompleted: Int) -> (retained: [JobRun], archived: [JobRun]) {
+        let completedIndices = runs.indices.filter { !runs[$0].status.blocksDuplicate }
+        guard completedIndices.count > keepCompleted else { return (runs, []) }
+        let sortedCompleted = completedIndices.sorted { lhs, rhs in
+            if runs[lhs].started != runs[rhs].started { return runs[lhs].started > runs[rhs].started }
+            return lhs < rhs
+        }
+        let archiveSet = Set(sortedCompleted.dropFirst(keepCompleted))
+        var retained: [JobRun] = []
+        retained.reserveCapacity(runs.count - archiveSet.count)
+        var archived: [JobRun] = []
+        archived.reserveCapacity(archiveSet.count)
+        for index in runs.indices {
+            if archiveSet.contains(index) { archived.append(runs[index]) } else { retained.append(runs[index]) }
+        }
+        return (retained, archived)
+    }
+    private func appendArchivedRuns(_ runs: [JobRun]) throws {
+        guard !runs.isEmpty else { return }
+        let encoder = JSONEncoder()
+        var payload = Data()
+        for run in runs {
+            payload.append(try encoder.encode(run))
+            payload.append(0x0A)
+        }
+        try FileManager.default.createDirectory(at: archiveFile.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        if !FileManager.default.fileExists(atPath: archiveFile.path) {
+            guard FileManager.default.createFile(atPath: archiveFile.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+        }
+        let handle = try FileHandle(forWritingTo: archiveFile)
+        defer { try? handle.close() }
+        _ = try handle.seekToEnd()
+        try handle.write(contentsOf: payload)
     }
     public func save(_ job: ManagedJob, now: Date = Date(), expected: ManagedJob? = nil) throws -> JobLedger {
         try job.validate()
@@ -337,12 +394,11 @@ public actor JobStore {
         job.nextRun = job.enabled ? try job.schedule.next(after: now) : nil
         if job.enabled && job.nextRun == nil { job.enabled = false }
         if let index = value.jobs.firstIndex(where: { $0.id == job.id }) { value.jobs[index] = job } else { value.jobs.append(job) }
-        do { try commit(value) }
+        do { return try commit(value) }
         catch {
             if expected != nil { throw ScheduleControlUncertain() }
             throw error
         }
-        return value
     }
     public func insertImported(_ job: ManagedJob) throws -> JobLedger {
         try job.validate()
@@ -372,7 +428,7 @@ public actor JobStore {
         var value = try load()
         guard !value.runs.contains(where: { $0.jobID == id && $0.status.active }) else { throw Self.busy }
         value.jobs.removeAll { $0.id == id }; value.runs.removeAll { $0.jobID == id }
-        try commit(value); return value
+        return try commit(value)
     }
     public func claim(_ id: UUID, manual: Bool, now: Date = Date(), accountID: String? = nil) throws -> (ManagedJob, JobRun)? {
         var value = try load()
@@ -509,7 +565,7 @@ public actor JobStore {
         if let i = value.runs.firstIndex(where: { $0.id == id && $0.status == .waitingForQuota }) {
             value.runs[i].status = .interrupted; value.runs[i].finished = Date()
         }
-        try commit(value); return value
+        return try commit(value)
     }
     /// Persist the resolved execution settings before a request can leave the process.
     public func bindExecution(_ id: UUID, model: String, permissions: AgentPermissionProfile,
@@ -534,7 +590,7 @@ public actor JobStore {
             value.runs[i].status = status; value.runs[i].output = output; value.runs[i].finished = Date()
             // A run's outcome does not change the user's recurring schedule.
         }
-        try commit(value); return value
+        return try commit(value)
     }
     public func release() { ledger = nil; Self.unlock(lock); lock = -1 }
     public static var busy: ClientFailure { ClientFailure(L10n.text("Дождись завершения задания или останови его.", "Wait for the task to finish or stop it.")) }

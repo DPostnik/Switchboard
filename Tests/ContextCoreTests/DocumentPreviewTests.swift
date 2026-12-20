@@ -25,33 +25,35 @@ private func temporaryDirectory() throws -> URL {
     #expect(DocumentPreview.transcriptText("# Title", kind: .markdown) == "# Title")
 }
 
-@Test @MainActor func documentPreviewModelFollowsFileChanges() throws {
+@Test @MainActor func documentPreviewModelFollowsFileChanges() async throws {
     let directory = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let file = directory.appendingPathComponent("NOTES.md")
     try "# First".write(to: file, atomically: true, encoding: .utf8)
     let model = DocumentPreviewModel(url: file)
+    await model.awaitInitialLoad()
     #expect(model.kind == .markdown)
     #expect(model.text == "# First")
     let revision = model.revision
-    model.checkForChanges()
+    await model.refresh()
     #expect(model.revision == revision)
     // Atomic replacement (as editors and agents save) is picked up.
     try "# Second\n\nBody".write(to: file, atomically: true, encoding: .utf8)
-    model.checkForChanges()
+    await model.refresh()
     #expect(model.text == "# Second\n\nBody")
     #expect(model.revision == revision + 1)
     try FileManager.default.removeItem(at: file)
-    model.checkForChanges()
+    await model.refresh()
     #expect(model.text == nil)
     #expect(model.failure == L10n.text("Файл не найден или недоступен.", "The file is missing or not readable."))
     try "back".write(to: file, atomically: true, encoding: .utf8)
-    model.checkForChanges()
+    await model.refresh()
     #expect(model.failure == nil && model.text == "back")
     // Binary content under a text extension falls back to Quick Look.
     let binary = directory.appendingPathComponent("blob.json")
     try Data([0xFF, 0xFE, 0x00, 0xD8, 0x00]).write(to: binary)
     let fallback = DocumentPreviewModel(url: binary)
+    await fallback.awaitInitialLoad()
     #expect(fallback.kind == .quickLook || fallback.text != nil)
 }
 
@@ -61,6 +63,7 @@ private func temporaryDirectory() throws -> URL {
     let file = directory.appendingPathComponent("WATCHED.md")
     try "# First".write(to: file, atomically: true, encoding: .utf8)
     let model = DocumentPreviewModel(url: file)
+    await model.awaitInitialLoad()
     #expect(model.text == "# First")
     #expect(model.isWatching)
     func settle(until condition: @escaping @MainActor () -> Bool) async throws {
@@ -93,6 +96,7 @@ private func temporaryDirectory() throws -> URL {
     #expect(model.isWatching)
     // Missing files give no watcher; the model still reports the failure.
     let missing = DocumentPreviewModel(url: directory.appendingPathComponent("absent.md"))
+    await missing.awaitInitialLoad()
     #expect(!missing.isWatching && missing.failure != nil)
 }
 
@@ -154,7 +158,7 @@ private func temporaryDirectory() throws -> URL {
     #expect(opened.count == 2 && opened.last?.1 == 12)
 }
 
-@Test @MainActor func previewPaneRendersMarkdownDocument() throws {
+@Test @MainActor func previewPaneRendersMarkdownDocument() async throws {
     let directory = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let file = directory.appendingPathComponent("GUIDE.md")
@@ -163,6 +167,7 @@ private func temporaryDirectory() throws -> URL {
     let session = DocumentPreviewSession()
     session.open(file)
     let model = try #require(session.current)
+    await model.awaitInitialLoad()
     let host = NSHostingView(rootView: DocumentPreviewView(session: session, model: model)
         .frame(width: 520, height: 560))
     host.frame = NSRect(x: 0, y: 0, width: 520, height: 560)
@@ -219,7 +224,7 @@ private func temporaryDirectory() throws -> URL {
     #expect(WikiIndex.parse("#Local") == ("", "Local", nil))
 }
 
-@Test @MainActor func wikiLinksAnchorsAndInlineHTMLRenderInDocuments() throws {
+@Test @MainActor func wikiLinksAnchorsAndInlineHTMLRenderInDocuments() async throws {
     let vault = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(at: vault) }
     try FileManager.default.createDirectory(at: vault.appendingPathComponent(".obsidian"), withIntermediateDirectories: true)
@@ -245,6 +250,7 @@ private func temporaryDirectory() throws -> URL {
     Конец.
     """
     try text.write(to: document, atomically: true, encoding: .utf8)
+    _ = await WikiIndex.loadShared(for: document)
     let view = TranscriptScrollView()
     view.isDocument = true
     view.documentURL = document
@@ -419,4 +425,45 @@ private func temporaryDirectory() throws -> URL {
     #expect(menu.items.first?.title == L10n.text("Попросить агента изменить", "Ask Agent to Edit"))
     menu.items.first.map { item in _ = (item.target as AnyObject?)?.perform(item.action, with: item) }
     #expect(quoted.count == 1 && quoted.first?.0 == "value45 = 45\nlet value46" && quoted.first?.1 == 45...46)
+}
+
+@Test @MainActor func wikiIndexIgnoresBuildAndHiddenDirsAndRunsOffMain() async throws {
+    let vault = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: vault) }
+    try FileManager.default.createDirectory(at: vault.appendingPathComponent(".obsidian"), withIntermediateDirectories: true)
+    let ignored = [
+        ".hidden/secret.md",
+        "node_modules/pkg/readme.md",
+        ".build/checkouts/lib.md",
+        "DerivedData/app/notes.md",
+        "Pods/spec/doc.md",
+    ]
+    for path in ignored + ["docs/visible.md"] {
+        let url = vault.appendingPathComponent(path)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "# \(path)".write(to: url, atomically: true, encoding: .utf8)
+    }
+    let anchor = vault.appendingPathComponent("docs/visible.md")
+    // Cold call on @MainActor must never do synchronous disk I/O (safe under SWITCHBOARD_ASSERT_OFF_MAIN=1).
+    _ = WikiIndex.shared(for: anchor)
+    let index = try #require(await WikiIndex.loadShared(for: anchor))
+    #expect(index.resolve("visible", from: anchor)?.lastPathComponent == "visible.md")
+    for skipped in ["secret", "readme", "lib", "notes", "doc"] {
+        #expect(index.resolve(skipped, from: anchor) == nil)
+    }
+    // Warm lookup on @MainActor returns cached index immediately with 0 I/O.
+    #expect(WikiIndex.shared(for: anchor)?.resolve("visible", from: anchor)?.lastPathComponent == "visible.md")
+}
+
+@Test @MainActor func documentPreviewModelLoadsOffMainWithoutMainThreadIO() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let file = directory.appendingPathComponent("OFFMAIN.md")
+    try "# Off Main".write(to: file, atomically: true, encoding: .utf8)
+    let model = DocumentPreviewModel(url: file)
+    await model.awaitInitialLoad()
+    #expect(model.text == "# Off Main")
+    try "# Updated".write(to: file, atomically: true, encoding: .utf8)
+    await model.refresh()
+    #expect(model.text == "# Updated")
 }

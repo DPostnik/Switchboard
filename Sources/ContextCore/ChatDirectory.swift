@@ -65,6 +65,11 @@ public enum ChatDirectory {
         }
     }
 
+    private enum IO {
+        /// Lazily initialized serial queue for off-main snapshot writes and removals.
+        static let queue = DispatchQueue(label: "local.daniil.switchboard.chat-directory", qos: .utility)
+    }
+
     /// Writes the snapshot owner-only and atomically; never leaves a world-readable copy behind.
     public static func write(_ snapshot: Snapshot, to url: URL) throws {
         let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601; encoder.outputFormatting = [.sortedKeys]
@@ -76,6 +81,53 @@ public enum ChatDirectory {
         guard rename(temporary.path, url.path) == 0 else {
             try? FileManager.default.removeItem(at: temporary)
             throw CocoaError(.fileWriteUnknown)
+        }
+    }
+
+    /// Writes the snapshot off the main actor on the dedicated serial `DispatchQueue`.
+    public static func writeAsync(_ snapshot: Snapshot, to url: URL) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            IO.queue.async {
+                Perf.recordMainThreadIO("DeskModel.refreshChatDirectory")
+                do {
+                    try write(snapshot, to: url)
+                    continuation.resume()
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    /// Removes the snapshot file off the main actor on the dedicated serial `DispatchQueue`.
+    public static func removeAsync(at url: URL) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            IO.queue.async {
+                try? FileManager.default.removeItem(at: url)
+                continuation.resume()
+            }
+        }
+    }
+
+    /// Waits for enqueued directory I/O to finish, bounded by `timeout` (default 1 s) so shutdown never hangs.
+    @discardableResult public static func flush(timeout: TimeInterval = 1.0) async -> Bool {
+        let bounded = max(0, timeout)
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            let state = NSLock()
+            nonisolated(unsafe) var resumed = false
+            let finish: @Sendable (Bool) -> Void = { completed in
+                state.lock()
+                let shouldResume = !resumed
+                resumed = true
+                state.unlock()
+                if shouldResume { continuation.resume(returning: completed) }
+            }
+            let timer = DispatchWorkItem { finish(false) }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + bounded, execute: timer)
+            IO.queue.async {
+                timer.cancel()
+                finish(true)
+            }
         }
     }
 

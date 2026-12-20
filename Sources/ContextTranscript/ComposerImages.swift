@@ -30,7 +30,7 @@ extension NSAttributedString.Key {
 
     /// Marks the image paths of the text; true when the marks changed.
     @discardableResult func refresh(_ storage: NSTextStorage, layoutManager: NSLayoutManager?) -> Bool {
-        let found = TranscriptImagePaths.find(in: storage.string, isFile: isFile).filter { TranscriptImagePaths.thumbnail($0.url) != nil }
+        let found = TranscriptImagePaths.find(in: storage.string, isFile: isFile).filter { TranscriptImagePaths.isDisplayable($0.url) }
         // AppKit can extend a chip's attributes into pasted text at its boundary.
         // Compare the actual marked spans, even when all detected image paths stayed put.
         var marked: [(range: NSRange, url: URL)] = []

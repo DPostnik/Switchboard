@@ -11,7 +11,7 @@ private func writePNG(width: Int, height: Int, dpi: Double = 72, to url: URL) th
     try #require(rep.representation(using: .png, properties: [:])).write(to: url)
 }
 
-@Test @MainActor func largeTranscriptImagesAreDecodedDownsampledAtTheirOriginalPointSize() throws {
+@Test @MainActor func largeTranscriptImagesAreDecodedDownsampledAtTheirOriginalPointSize() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
@@ -24,12 +24,15 @@ private func writePNG(width: Int, height: Int, dpi: Double = 72, to url: URL) th
     let thumbnail = try #require(TranscriptMarkdown.downsampled(large))
     let decoded = try #require(thumbnail.image.cgImage(forProposedRect: nil, context: nil, hints: nil))
     #expect(max(decoded.width, decoded.height) == TranscriptMarkdown.imagePixels && thumbnail.pixels == decoded.width * decoded.height)
-    let image = try #require(TranscriptMarkdown.image(at: large))
+    // Off-main decode populates the cache without @MainActor disk I/O (safe under SWITCHBOARD_ASSERT_OFF_MAIN=1).
+    let image = try #require(await TranscriptMarkdown.loadImage(at: large))
     #expect(abs(image.size.width - original.size.width) < 1 && abs(image.size.height - original.size.height) < 1)
-    // Small images load as they are; a second read is served from the cache.
+    // Small images load as they are; a subsequent read on @MainActor is served from the cache with 0 I/O.
     #expect(TranscriptMarkdown.downsampled(small) == nil)
-    #expect(TranscriptMarkdown.image(at: small)?.size == NSSize(width: 400, height: 300))
+    #expect(await TranscriptMarkdown.loadImage(at: small)?.size == NSSize(width: 400, height: 300))
     #expect(TranscriptMarkdown.image(at: large) === image)
     TranscriptCaches.release()
-    #expect(TranscriptMarkdown.image(at: large) !== image)
+    #expect(TranscriptMarkdown.image(at: large) == nil)
+    let reloaded = try #require(await TranscriptMarkdown.loadImage(at: large))
+    #expect(reloaded !== image)
 }

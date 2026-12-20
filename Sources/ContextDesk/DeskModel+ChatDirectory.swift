@@ -84,11 +84,12 @@ import AgentContract
     var chatDirectoryFile: URL { Locations.root.appendingPathComponent(ChatDirectory.fileName) }
     /// Chats named while the chat's CLI ran background work; recorded with its next message.
     /// Rewrites the snapshot the chat directory server reads; removes it when no active chat exists.
-    func refreshChatDirectory(now: Date = Date()) async {
-        let file = chatDirectoryFile
+    func refreshChatDirectory(now: Date = Date(), file customFile: URL? = nil) async {
+        let file = customFile ?? chatDirectoryFile
         guard state.chats.contains(where: { !$0.isArchived && !$0.isScheduledRecord }) else {
             directoryHistoryCache.removeAll()
-            try? FileManager.default.removeItem(at: file); return
+            lastChatDirectoryContent = nil
+            await ChatDirectory.removeAsync(at: file); return
         }
         let activeIDs = Set(state.chats.lazy.filter { !$0.isArchived && !$0.isScheduledRecord }.map(\.id))
         directoryHistoryCache = directoryHistoryCache.filter { activeIDs.contains($0.key) }
@@ -98,8 +99,7 @@ import AgentContract
             let messages: [TranscriptItem]
             if let cached = directoryHistoryCache[chat.id], cached.updated == chat.updated { messages = cached.messages }
             else {
-                let history = try? await store.loadTranscript(conversationID: chat.id)
-                messages = Array((history.map(LocalHistory.items) ?? []).filter { ["user", "assistant"].contains($0.kind) }.suffix(ChatDirectory.messageCount))
+                messages = (try? await store.recentMessages(conversationID: chat.id, limit: ChatDirectory.messageCount)) ?? []
                 directoryHistoryCache[chat.id] = (chat.updated, messages)
             }
             let running = isBusy(threadID: chat.id)
@@ -112,9 +112,13 @@ import AgentContract
         let projectEntries = state.projects.filter { !$0.isRemoved }.map {
             ChatDirectory.ProjectEntry(id: $0.id.uuidString, name: $0.name, hidden: $0.isHidden ? true : nil)
         }
+        if let last = lastChatDirectoryContent,
+           last.file == file, last.chats == entries, last.projects == projectEntries {
+            return
+        }
         do {
-            Perf.recordMainThreadIO("DeskModel.refreshChatDirectory")
-            try ChatDirectory.write(.init(generatedAt: now, chats: entries, projects: projectEntries), to: file)
+            try await ChatDirectory.writeAsync(.init(generatedAt: now, chats: entries, projects: projectEntries), to: file)
+            lastChatDirectoryContent = (file, entries, projectEntries)
         }
         catch { AppLog.delivery.error("Chat directory snapshot failed: \(error.localizedDescription, privacy: .public)") }
     }

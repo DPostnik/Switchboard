@@ -16,6 +16,7 @@ private actor SlowBootAgent: AgentIntegration {
     private(set) var connects = 0
     private(set) var limitsCalls = 0
     private var releaseConnect: CheckedContinuation<Void, Never>?
+    private var unblocked = false
     private let gated: Bool
 
     init(connection: AgentConnectionID, connectDelay: Duration = .zero, limitsDelay: Duration = .zero, gated: Bool = false) {
@@ -27,6 +28,7 @@ private actor SlowBootAgent: AgentIntegration {
     }
 
     func unblockConnect() {
+        unblocked = true
         releaseConnect?.resume()
         releaseConnect = nil
     }
@@ -38,7 +40,7 @@ private actor SlowBootAgent: AgentIntegration {
 
     func connect(_ configuration: AgentConnectionConfiguration) async -> AgentResult<AgentDescriptor> {
         connects += 1
-        if gated { await withCheckedContinuation { releaseConnect = $0 } }
+        if gated && !unblocked { await withCheckedContinuation { releaseConnect = $0 } }
         if connectDelay > .zero { try? await Task.sleep(for: connectDelay) }
         return .success(descriptorValue)
     }
@@ -184,8 +186,13 @@ private actor SlowBootAgent: AgentIntegration {
     #expect(model.isLaunchConnecting)
     #expect(!model.readyForRestart)
 
-    // Wait briefly so both parallel connect tasks reach their gate, then release both.
-    try await Task.sleep(for: .milliseconds(50))
+    // Wait for both parallel connect tasks to reach their gate, then release both.
+    for _ in 0..<200 {
+        let codexCount = await slowCodex.connects
+        let claudeCount = await slowClaude.connects
+        if codexCount >= 1 && claudeCount >= 1 { break }
+        try await Task.sleep(for: .milliseconds(10))
+    }
     #expect(await slowCodex.connects == 1)
     #expect(await slowClaude.connects == 1)
     await slowCodex.unblockConnect()
@@ -327,4 +334,51 @@ private actor SlowBootAgent: AgentIntegration {
     } catch is CancellationError {
         // Expected
     }
+}
+
+@Test @MainActor func bootReadinessGatesUnblockUIAndAwaitOnFirstUse() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("boot-gates-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = AppStore(file: root.appendingPathComponent("metadata.sqlite"))
+    let project = Project(path: root.path)
+    var state = SavedState()
+    state.projects = [project]
+    try await store.save(state)
+
+    let model = DeskModel(
+        agents: [],
+        store: store,
+        capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
+        summaryResources: nil,
+        summaryHome: root.appendingPathComponent("codex"),
+        jobStore: JobStore(file: root.appendingPathComponent("jobs.json"))
+    )
+
+    await model.boot()
+    #expect(!model.isBootstrapping)
+    // Explicit readiness gates exist for boot subsystems.
+    #expect(model.handoffReadyTask != nil)
+    #expect(model.schedulerReadyTask != nil)
+    #expect(model.installationsReadyTask != nil)
+    #expect(model.attentionReadyTask != nil)
+    #expect(model.pullRequestsReadyTask != nil)
+    #expect(model.mailBrokerReadyTask != nil)
+    #expect(model.chromePolicyReadyTask != nil)
+
+    // First-use consumer (`saveJob`) awaits scheduler readiness cleanly even immediately after boot().
+    var job = ManagedJob()
+    job.name = "Gate Test Job"
+    job.prompt = "Check readiness"
+    job.projectID = project.id
+    job.enabled = false
+    let saved = await model.saveJob(job)
+    #expect(saved)
+    #expect(model.schedulerReady)
+    #expect(model.jobLedger.jobs.contains { $0.id == job.id })
+
+    await model.awaitBootReadiness()
+    await model.launchConnectTask?.value
+    #expect(model.readyForRestart)
+    await model.shutdown()
 }

@@ -45,7 +45,7 @@ public enum ChatReferences {
 public enum ChatEventLog {
     public static let directoryName = "chat-events"
     static let keep = 200, trimBytes = 96 * 1024
-    private static let lock = NSLock()
+    private static let ioQueue = DispatchQueue(label: "local.daniil.switchboard.chat-event-log", qos: .utility)
 
     public struct Event: Codable, Equatable, Sendable {
         public var date: Date
@@ -57,12 +57,13 @@ public enum ChatEventLog {
         return root.appendingPathComponent(directoryName, isDirectory: true).appendingPathComponent(chat + ".jsonl")
     }
     public static func append(chat: String, kind: String, text: String, date: Date = Date(), root: URL = Locations.root) {
-        Perf.recordMainThreadIO("ChatEventLog.append")
         guard let url = file(chat: chat, root: root) else { return }
-        let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
-        guard var line = try? encoder.encode(Event(date: date, kind: kind, text: String(text.prefix(2000)))) else { return }
-        line.append(0x0A)
-        lock.withLock {
+        let clipped = String(text.prefix(2000))
+        ioQueue.async {
+            Perf.recordMainThreadIO("ChatEventLog.append")
+            let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
+            guard var line = try? encoder.encode(Event(date: date, kind: kind, text: clipped)) else { return }
+            line.append(0x0A)
             do {
                 try makeDirectory(url.deletingLastPathComponent())
                 if !FileManager.default.fileExists(atPath: url.path) {
@@ -77,12 +78,43 @@ public enum ChatEventLog {
         }
     }
     public static func events(chat: String, root: URL = Locations.root) -> [Event] {
-        guard let url = file(chat: chat, root: root), let data = try? Data(contentsOf: url) else { return [] }
-        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
-        return data.split(separator: 0x0A).compactMap { try? decoder.decode(Event.self, from: Data($0)) }
+        guard let url = file(chat: chat, root: root) else { return [] }
+        return ioQueue.sync {
+            guard let data = try? Data(contentsOf: url) else { return [] }
+            let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
+            return data.split(separator: 0x0A).compactMap { try? decoder.decode(Event.self, from: Data($0)) }
+        }
     }
     public static func remove(chat: String, root: URL = Locations.root) {
-        if let url = file(chat: chat, root: root) { lock.withLock { try? FileManager.default.removeItem(at: url) } }
+        guard let url = file(chat: chat, root: root) else { return }
+        ioQueue.async { try? FileManager.default.removeItem(at: url) }
+    }
+    /// Drains pending event-log writes with a bounded timeout (default 1 s) for clean quit/restart.
+    @discardableResult public static func flush(timeout: TimeInterval = 1.0) async -> Bool {
+        let bounded = max(0, timeout)
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            let state = NSLock()
+            nonisolated(unsafe) var resumed = false
+            let finish: @Sendable (Bool) -> Void = { completed in
+                state.lock()
+                let shouldResume = !resumed
+                resumed = true
+                state.unlock()
+                if shouldResume { continuation.resume(returning: completed) }
+            }
+            let timer = DispatchWorkItem { finish(false) }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + bounded, execute: timer)
+            ioQueue.async {
+                timer.cancel()
+                finish(true)
+            }
+        }
+    }
+    /// Synchronous bounded flush for non-async tests or exit hooks.
+    @discardableResult public static func flushSync(timeout: TimeInterval = 1.0) -> Bool {
+        let semaphore = DispatchSemaphore(value: 0)
+        ioQueue.async { semaphore.signal() }
+        return semaphore.wait(timeout: .now() + max(0, timeout)) == .success
     }
     private static func trim(_ url: URL) throws {
         let lines = try Data(contentsOf: url).split(separator: 0x0A).suffix(keep)

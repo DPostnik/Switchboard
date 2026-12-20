@@ -514,9 +514,21 @@ public actor AppStore {
         }
     }
     public func saveTiming(threadID: String, turnID: String, timing: ResponseTiming) throws {
-        var timings = try loadTimings(threadID: threadID)
-        timings[turnID] = timing
-        try put(key: "timing:" + threadID, bytes: JSONEncoder().encode(timings))
+        try withDatabase { conn in
+            var timings: [String: ResponseTiming]
+            if let data = try bytes(conn: conn, key: "timing:" + threadID) {
+                timings = try JSONDecoder().decode([String: ResponseTiming].self, from: data)
+            } else {
+                timings = [:]
+            }
+            var stored = timing
+            // Keep split `turnChanges:<id>` out of `timing:<id>` while preserving legacy embedded changes.
+            if stored.changes != nil, try turnChanges(conn, threadID)[turnID] != nil {
+                stored.changes = nil
+            }
+            timings[turnID] = stored
+            try putRaw(conn, key: "timing:" + threadID, bytes: JSONEncoder().encode(timings))
+        }
     }
     /// Timings with each turn's checkpoint changes attached; a turn with changes but no timing gets none.
     public func loadTimings(threadID: String) throws -> [String: ResponseTiming] {

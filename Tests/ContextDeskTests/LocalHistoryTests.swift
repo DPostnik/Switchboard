@@ -1,8 +1,9 @@
 import Foundation
+import SQLite3
 import Testing
 import TestSupport
 import AgentContract
-import ContextCore
+@testable import ContextCore
 @_spi(NativeProtocol) @testable import CodexAdapter
 @testable import ContextDesk
 
@@ -210,4 +211,76 @@ import ContextCore
     reads = try await wire.request("test/calls").array.compactMap(\.string).filter { $0 == "thread/read" }
     #expect(reads.count == 2)
     await model.connection.stop()
+}
+
+@Test func saveTimingWritesRawRowAndRoundTripsLegacyAndSplitTurnChanges() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("timing-2c-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let dbURL = root.appendingPathComponent("metadata.sqlite")
+    let store = AppStore(file: dbURL)
+
+    let splitChanges = TurnChanges(repository: "/repo", start: "aaa", end: "bbb", files: 1, added: 4, removed: 1)
+    let legacyChanges = TurnChanges(repository: "/repo", start: "ccc", end: "ddd", files: 1, added: 10, removed: 0)
+
+    // 1. Split turn: timing saved without changes, then turnChanges saved separately, then timing re-saved with merged changes.
+    let splitTiming = ResponseTiming(startedAt: Date(timeIntervalSince1970: 100), completedAt: Date(timeIntervalSince1970: 105), tokens: nil)
+    try await store.saveTiming(threadID: "t1", turnID: "split-turn", timing: splitTiming)
+    try await store.saveTurnChanges(threadID: "t1", turnID: "split-turn", changes: splitChanges)
+    var loaded = try await store.loadTimings(threadID: "t1")
+    #expect(loaded["split-turn"]?.changes == splitChanges)
+
+    // Re-saving the loaded timing (as late token updates do) must NOT duplicate split turnChanges into raw `timing:t1`.
+    var updated = try #require(loaded["split-turn"])
+    updated.tokens = ResponseTokens(counts: TokenCounters(input: 100, cached: 20, output: 50), isPartial: false)
+    try await store.saveTiming(threadID: "t1", turnID: "split-turn", timing: updated)
+
+    // 2. Legacy turn: changes embedded in timing without a split `turnChanges:t1` entry must round-trip intact.
+    var legacyTiming = ResponseTiming(startedAt: Date(timeIntervalSince1970: 200), completedAt: Date(timeIntervalSince1970: 210), tokens: nil)
+    legacyTiming.changes = legacyChanges
+    try await store.saveTiming(threadID: "t1", turnID: "legacy-turn", timing: legacyTiming)
+
+    // Verify both round-trip through loadTimings.
+    loaded = try await store.loadTimings(threadID: "t1")
+    #expect(loaded["split-turn"]?.changes == splitChanges)
+    #expect(loaded["split-turn"]?.tokens?.counts.output == 50)
+    #expect(loaded["legacy-turn"]?.changes == legacyChanges)
+
+    // Inspect raw `timing:t1` row in SQLite: split-turn has nil changes, legacy-turn preserves its embedded changes.
+    var db: OpaquePointer?
+    #expect(sqlite3_open(dbURL.path, &db) == SQLITE_OK)
+    defer { sqlite3_close(db) }
+    var stmt: OpaquePointer?
+    #expect(sqlite3_prepare_v2(db, "SELECT value FROM state WHERE key = 'timing:t1'", -1, &stmt, nil) == SQLITE_OK)
+    defer { sqlite3_finalize(stmt) }
+    #expect(sqlite3_step(stmt) == SQLITE_ROW)
+    let rawData = Data(bytes: try #require(sqlite3_column_blob(stmt, 0)), count: Int(sqlite3_column_bytes(stmt, 0)))
+    let rawTimings = try JSONDecoder().decode([String: ResponseTiming].self, from: rawData)
+    #expect(rawTimings["split-turn"]?.changes == nil)
+    #expect(rawTimings["legacy-turn"]?.changes == legacyChanges)
+}
+
+@Test @MainActor func saveUsageGateSkipsUnchangedSnapshot() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("usage-gate-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = AppStore(file: root.appendingPathComponent("metadata.sqlite"))
+    let model = DeskModel(store: store, summaryResources: nil, jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
+    let project = Project(path: root.path)
+    let chat = Chat(session: .init(connection: .originalCodex, nativeID: "u-1"), projectID: project.id, title: "Usage", model: "m")
+    var saved = SavedState(); saved.projects = [project]; saved.chats = [chat]
+    model.state = saved
+    let source = try #require(chat.nativeSession)
+    let snap = UsageSnapshot(last: 700, window: 128_000, input: 500, cached: 100, output: 200, measuredAt: Date(timeIntervalSince1970: 1_700_000_000))
+
+    await model.receive(.init(session: source, payload: .usage(turn: nil, total: nil, snapshot: snap)))
+    await store.flushUsage()
+    let writesAfterFirst = await store.usageWriteCount
+    #expect(writesAfterFirst == 1)
+
+    // Identical usage snapshot is gated on DeskModel and triggers zero additional AppStore writes.
+    await model.receive(.init(session: source, payload: .usage(turn: nil, total: nil, snapshot: snap)))
+    await store.flushUsage()
+    #expect(await store.usageWriteCount == writesAfterFirst)
+    await model.shutdown()
 }

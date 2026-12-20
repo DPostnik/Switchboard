@@ -567,3 +567,75 @@ private actor HangingExecutorFixture: AgentScheduledExecutor {
     #expect(try await store.claim(job.id, manual: false, now: resumeAt.addingTimeInterval(3600)) != nil)
     await store.release()
 }
+
+@Test func jobStoreArchivesCompletedRunsBeyond200AndStaysCompatibleWithPythonJobs() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("job-archive-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("scheduled-jobs.json")
+    let job = jobFixture()
+    let base = instant("2026-12-01T00:00:00Z")
+
+    // Seed 215 completed runs plus 1 waitingForQuota run directly into scheduled-jobs.json.
+    var seed = JobLedger()
+    seed.jobs = [job]
+    var waiting = JobRun(jobID: job.id, engine: job.engine, name: job.name, started: base.addingTimeInterval(-100))
+    waiting.status = .waitingForQuota
+    seed.runs.append(waiting)
+    for i in 0..<215 {
+        var run = JobRun(jobID: job.id, engine: job.engine, name: job.name, started: base.addingTimeInterval(Double(i) * 60))
+        run.status = .completed
+        run.finished = run.started.addingTimeInterval(30)
+        run.output = "run-\(i)"
+        seed.runs.append(run)
+    }
+    try JSONEncoder().encode(seed).write(to: file, options: .atomic)
+
+    // Loading through JobStore archives the oldest 15 completed runs while keeping the waiting run + latest 200 completed runs.
+    let store = JobStore(file: file)
+    let loaded = try await store.load()
+    #expect(loaded.runs.count == 201)
+    #expect(loaded.runs.contains { $0.id == waiting.id && $0.status == .waitingForQuota })
+    let keptCompleted = loaded.runs.filter { !$0.status.blocksDuplicate }
+    #expect(keptCompleted.count == 200)
+    #expect(keptCompleted.contains { $0.output == "run-214" })
+    #expect(!keptCompleted.contains { $0.output == "run-0" })
+
+    // Archived JSONL exists with 0600 permissions and holds all 15 oldest runs.
+    let archiveURL = store.archiveFile
+    #expect(archiveURL.lastPathComponent == "scheduled-jobs-archive.jsonl")
+    let mode = try FileManager.default.attributesOfItem(atPath: archiveURL.path)[.posixPermissions] as? Int
+    #expect(mode == 0o600)
+    let archiveLines = try Data(contentsOf: archiveURL).split(separator: 0x0A)
+    #expect(archiveLines.count == 15)
+    let archivedRuns = try archiveLines.map { try JSONDecoder().decode(JobRun.self, from: Data($0)) }
+    #expect(archivedRuns.contains { $0.output == "run-0" })
+    #expect(archivedRuns.contains { $0.output == "run-14" })
+    #expect(!archivedRuns.contains { $0.output == "run-15" })
+
+    // ChatDirectoryRuntime/jobs.py reads the pruned scheduled-jobs.json cleanly.
+    let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("ChatDirectoryRuntime/server.py")
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+    process.arguments = ["-I", script.path, "--chat", "c1", "--root", root.path, "--app-state"]
+    let input = Pipe(), output = Pipe()
+    process.standardInput = input; process.standardOutput = output
+    try process.run()
+    let reqs: [[String: Any]] = [
+        ["jsonrpc": "2.0", "id": 1, "method": "initialize", "params": ["protocolVersion": "2025-06-18"]],
+        ["jsonrpc": "2.0", "method": "notifications/initialized"],
+        ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["name": "list_scheduled_jobs", "arguments": ["include_recent_runs": 2]]],
+    ]
+    for req in reqs { input.fileHandleForWriting.write(try JSONSerialization.data(withJSONObject: req) + Data("\n".utf8)) }
+    try input.fileHandleForWriting.close()
+    process.waitUntilExit()
+    let lines = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).split(separator: "\n")
+    let reply = try #require(lines.compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }.first { $0["id"] as? Int == 2 })
+    let textContent = try #require((((reply["result"] as? [String: Any])?["content"] as? [[String: Any]])?.first?["text"] as? String))
+    let payload = try #require(try JSONSerialization.jsonObject(with: Data(textContent.utf8)) as? [String: Any])
+    #expect(payload["status"] as? String == "ok")
+    let jobsList = try #require(payload["jobs"] as? [[String: Any]])
+    #expect(jobsList.count == 1 && jobsList[0]["total_runs"] as? Int == 201)
+    await store.release()
+}

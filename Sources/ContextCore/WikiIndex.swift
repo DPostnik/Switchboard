@@ -11,15 +11,19 @@ public final class WikiIndex: @unchecked Sendable {
     /// Last path component → indexes into `files`, so suffix matching never scans the whole vault.
     private let byName: [String: [Int]]
     public static let fileLimit = 50_000
+    public static let didUpdateNotification = Notification.Name("local.daniil.switchboard.wiki-index-updated")
+    private static let ignoredDirectories: Set<String> = ["node_modules", ".build", "DerivedData", "Pods"]
+    private static let ioQueue = DispatchQueue(label: "local.daniil.switchboard.wiki-index", qos: .utility)
 
     public init(root: URL) {
         self.root = root.standardizedFileURL
         var files: [(String, URL)] = []
         let manager = FileManager.default
-        if let walker = manager.enumerator(at: self.root, includingPropertiesForKeys: [.isRegularFileKey],
+        if let walker = manager.enumerator(at: self.root, includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey],
                                            options: [.skipsHiddenFiles, .skipsPackageDescendants]) {
             for case let url as URL in walker {
-                if url.lastPathComponent == "node_modules" { walker.skipDescendants(); continue }
+                let name = url.lastPathComponent
+                if name.hasPrefix(".") || Self.ignoredDirectories.contains(name) { walker.skipDescendants(); continue }
                 guard ["md", "markdown", "mdx"].contains(url.pathExtension.lowercased()) else { continue }
                 let relative = url.standardizedFileURL.path.dropFirst(self.root.path.count).drop(while: { $0 == "/" })
                 files.append((String(relative.dropLast(url.pathExtension.count + 1)).lowercased(), url.standardizedFileURL))
@@ -112,11 +116,58 @@ public final class WikiIndex: @unchecked Sendable {
 
     /// A cached index for the vault around `file`; refreshed after 30 seconds so new pages appear.
     nonisolated(unsafe) private static var roots: [String: (URL?, Date)] = [:]
+    nonisolated(unsafe) private static var inFlight: Set<String> = []
 
+    /// Builds or refreshes the vault index off the main actor on the dedicated serial `DispatchQueue`.
+    public static func loadShared(for file: URL) async -> WikiIndex? {
+        await withCheckedContinuation { continuation in
+            ioQueue.async {
+                continuation.resume(returning: buildOrReuseOffMain(for: file))
+            }
+        }
+    }
+
+    /// Returns a cached vault index immediately without blocking `@MainActor`. On a cold or stale entry from the
+    /// main thread, schedules an off-main build on `ioQueue` (and posts `didUpdateNotification` once ready).
     public static func shared(for file: URL) -> WikiIndex? {
         let directory = (file.hasDirectoryPath ? file : file.deletingLastPathComponent()).path
+        let now = Date()
         lock.lock()
-        let known = roots[directory].flatMap { Date().timeIntervalSince($0.1) < 30 ? $0 : nil }
+        let rootEntry = roots[directory]
+        let rootFresh = rootEntry.map { now.timeIntervalSince($0.1) < 30 } ?? false
+        let cachedRoot = rootEntry?.0
+        let indexEntry = cachedRoot.flatMap { cache[$0.path] }
+        let indexFresh = indexEntry.map { now.timeIntervalSince($0.1) < 30 } ?? false
+        if rootFresh {
+            if cachedRoot == nil { lock.unlock(); return nil }
+            if indexFresh, let index = indexEntry?.0 { lock.unlock(); return index }
+        }
+        if Thread.isMainThread {
+            let staleIndex = indexEntry?.0
+            let shouldSchedule = inFlight.insert(directory).inserted
+            lock.unlock()
+            if shouldSchedule {
+                ioQueue.async {
+                    let built = buildOrReuseOffMain(for: file)
+                    lock.lock(); inFlight.remove(directory); lock.unlock()
+                    if built != nil {
+                        DispatchQueue.main.async {
+                            NotificationCenter.default.post(name: didUpdateNotification, object: nil)
+                        }
+                    }
+                }
+            }
+            return staleIndex
+        }
+        lock.unlock()
+        return buildOrReuseOffMain(for: file)
+    }
+
+    private static func buildOrReuseOffMain(for file: URL) -> WikiIndex? {
+        let directory = (file.hasDirectoryPath ? file : file.deletingLastPathComponent()).path
+        let now = Date()
+        lock.lock()
+        let known = roots[directory].flatMap { now.timeIntervalSince($0.1) < 30 ? $0 : nil }
         lock.unlock()
         let root: URL?
         if let known { root = known.0 } else {
@@ -125,11 +176,15 @@ public final class WikiIndex: @unchecked Sendable {
             lock.lock(); roots[directory] = (root, Date()); lock.unlock()
         }
         guard let root else { return nil }
-        lock.lock(); defer { lock.unlock() }
-        if let (index, built) = cache[root.path], Date().timeIntervalSince(built) < 30 { return index }
+        lock.lock()
+        if let (index, built) = cache[root.path], Date().timeIntervalSince(built) < 30 {
+            lock.unlock()
+            return index
+        }
+        lock.unlock()
         Perf.recordMainThreadIO("WikiIndex.build")
         let index = WikiIndex(root: root)
-        cache[root.path] = (index, Date())
+        lock.lock(); cache[root.path] = (index, Date()); lock.unlock()
         return index
     }
 }

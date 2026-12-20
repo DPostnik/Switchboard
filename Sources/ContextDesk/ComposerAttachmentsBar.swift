@@ -31,16 +31,20 @@ private struct ComposerAttachmentTile: View {
     let open: () -> Void
     let remove: () -> Void
     @State private var hovering = false
+    @State private var thumbnail: NSImage?
 
     var body: some View {
         let label = L10n.text("Фото \(number)", "Image \(number)")
         Button(action: open) {
             Group {
-                if let image = TranscriptImagePaths.thumbnail(url) {
+                if let image = thumbnail ?? TranscriptImagePaths.thumbnail(url) {
                     Image(nsImage: image).resizable().aspectRatio(contentMode: .fill)
                 } else {
                     Image(systemName: "photo").foregroundStyle(.secondary)
                 }
+            }
+            .task(id: url) {
+                thumbnail = await TranscriptImagePaths.loadThumbnail(url)
             }
             .frame(width: 56, height: 56).clipShape(RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(DeskPalette.border, lineWidth: 1))

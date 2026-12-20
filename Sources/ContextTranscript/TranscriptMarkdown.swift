@@ -807,42 +807,108 @@ final class TableBox: NSObject {
         return "строк"
     }
 
-    private static let images = NSCache<NSString, NSImage>()
+    nonisolated(unsafe) private static let images = NSCache<NSString, NSImage>()
+    nonisolated private static let imageQueue = DispatchQueue(label: "local.daniil.switchboard.transcript-image", qos: .userInitiated)
+    nonisolated private static let imageLock = NSLock()
+    /// Posted on `@MainActor` when an off-main image decode finishes populating the cache.
+    public nonisolated static let didLoadImageNotification = Notification.Name("local.daniil.switchboard.transcript-image-loaded")
     /// Short TTL cache of file modification times so `drawChip` and streaming renders do not stat the same path on every frame.
-    private static var imageModCache: [String: (modified: TimeInterval, checkedAt: ContinuousClock.Instant)] = [:]
-    private static let imageModTTL: Duration = .seconds(2)
+    nonisolated(unsafe) private static var imageModCache: [String: (modified: TimeInterval, checkedAt: ContinuousClock.Instant)] = [:]
+    nonisolated(unsafe) private static var inFlightImages: Set<String> = []
+    nonisolated(unsafe) private static var unreadableImages: Set<String> = []
+    nonisolated private static let imageModTTL: Duration = .seconds(2)
     /// Memory pressure (`TranscriptCaches.release`).
-    static func releaseImages() { images.removeAllObjects(); imageModCache.removeAll() }
+    static func releaseImages() {
+        images.removeAllObjects()
+        imageLock.withLock {
+            imageModCache.removeAll()
+            inFlightImages.removeAll()
+            unreadableImages.removeAll()
+        }
+    }
 
+    /// True if an off-main decode attempt has already confirmed the file cannot be decoded as an image.
+    static func isKnownUnreadableImage(at url: URL) -> Bool {
+        imageLock.withLock { unreadableImages.contains(url.path) }
+    }
+
+    /// Decodes and caches the image off the main actor on the dedicated serial `DispatchQueue`.
+    public nonisolated static func loadImage(at url: URL) async -> NSImage? {
+        await withCheckedContinuation { continuation in
+            imageQueue.async {
+                let decoded = decodeAndCacheOffMain(at: url)
+                continuation.resume(returning: decoded)
+            }
+        }
+    }
+
+    /// Non-blocking cache lookup on `@MainActor`. On a cache miss or expired mtime TTL, schedules an off-main decode
+    /// on `imageQueue` and posts `didLoadImageNotification` once ready so `@MainActor` never performs disk I/O.
     static func image(at url: URL) -> NSImage? {
         let path = url.path
         let now = ContinuousClock.now
+        let (cached, needsLoad): (NSImage?, Bool) = imageLock.withLock {
+            if let entry = imageModCache[path] {
+                let key = "\(path)#\(entry.modified)" as NSString
+                let hit = images.object(forKey: key)
+                let fresh = entry.checkedAt.duration(to: now) < imageModTTL
+                if hit != nil && fresh { return (hit, false) }
+                let schedule = inFlightImages.insert(path).inserted
+                return (hit, schedule)
+            }
+            let schedule = inFlightImages.insert(path).inserted
+            return (nil, schedule)
+        }
+        if needsLoad {
+            imageQueue.async {
+                let decoded = decodeAndCacheOffMain(at: url)
+                imageLock.withLock { _ = inFlightImages.remove(path) }
+                if decoded != nil {
+                    DispatchQueue.main.async {
+                        NotificationCenter.default.post(name: didLoadImageNotification, object: url)
+                    }
+                }
+            }
+        }
+        return cached
+    }
+
+    private nonisolated static func decodeAndCacheOffMain(at url: URL) -> NSImage? {
+        let path = url.path
+        let now = ContinuousClock.now
         let modified: TimeInterval
-        if let entry = imageModCache[path], entry.checkedAt.duration(to: now) < imageModTTL {
+        let cachedEntry: (modified: TimeInterval, checkedAt: ContinuousClock.Instant)? = imageLock.withLock { imageModCache[path] }
+        if let entry = cachedEntry, entry.checkedAt.duration(to: now) < imageModTTL {
             modified = entry.modified
         } else {
             Perf.recordMainThreadIO("TranscriptMarkdown.image")
             modified = (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-            if imageModCache.count > 256 { imageModCache.removeAll(keepingCapacity: true) }
-            imageModCache[path] = (modified, now)
+            imageLock.withLock {
+                if imageModCache.count > 256 { imageModCache.removeAll(keepingCapacity: true) }
+                imageModCache[path] = (modified, now)
+            }
         }
         let key = "\(path)#\(modified)" as NSString
         if let cached = images.object(forKey: key) { return cached }
         guard ["png", "jpg", "jpeg", "gif", "heic", "tiff", "tif", "bmp", "webp", "pdf"].contains(url.pathExtension.lowercased()),
               let (image, pixels) = downsampled(url) ?? NSImage(contentsOf: url).map({ image in
                   (image, image.representations.map { $0.pixelsWide * $0.pixelsHigh }.max() ?? 0) }),
-              image.size.width > 0, image.size.height > 0 else { return nil }
+              image.size.width > 0, image.size.height > 0 else {
+            imageLock.withLock { _ = unreadableImages.insert(path) }
+            return nil
+        }
+        imageLock.withLock { _ = unreadableImages.remove(path) }
         images.totalCostLimit = imageCacheBytes
         images.setObject(image, forKey: key, cost: max(pixels, Int(image.size.width * image.size.height)) * 4)
         return image
     }
     /// Decoded bitmap bytes the image cache keeps; older images are re-read from their files.
-    static let imageCacheBytes = 64 << 20
+    nonisolated static let imageCacheBytes = 64 << 20
     /// Raster images are decoded at most at this many pixels on the long side: twice the widest inline image (520 pt).
-    static let imagePixels = 1040
+    nonisolated static let imagePixels = 1040
     /// A raster image larger than `imagePixels` as a thumbnail of that size with the original point size (so the layout
     /// is unchanged), with its pixel count; nil for PDFs, small images and unreadable files, which load as they are.
-    static func downsampled(_ url: URL) -> (image: NSImage, pixels: Int)? {
+    nonisolated static func downsampled(_ url: URL) -> (image: NSImage, pixels: Int)? {
         guard url.pathExtension.lowercased() != "pdf", let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
               let width = properties[kCGImagePropertyPixelWidth as String] as? Int,

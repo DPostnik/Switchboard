@@ -169,6 +169,36 @@ struct ChatRunState: Equatable {
     let pullRequests: PullRequestStore
     /// Latest messages per chat for the chat directory, reloaded when the chat changes.
     var directoryHistoryCache: [String: (updated: Date, messages: [TranscriptItem])] = [:]
+    /// Last written chat-directory payload so unchanged ticks skip disk writes.
+    var lastChatDirectoryContent: (file: URL, chats: [ChatDirectory.Entry], projects: [ChatDirectory.ProjectEntry]?)?
+    /// Explicit boot readiness gates (Wave 2C) so `boot()` unblocks UI immediately while consumers await-on-first-use.
+    var handoffReadyTask: Task<[String], Never>?
+    var schedulerReadyTask: Task<Void, Never>?
+    var remoteReadyTask: Task<Void, Never>?
+    var installationsReadyTask: Task<Void, Never>?
+    var attentionReadyTask: Task<Void, Never>?
+    var pullRequestsReadyTask: Task<Void, Never>?
+    var mailBrokerReadyTask: Task<Void, Never>?
+    var chromePolicyReadyTask: Task<Void, Never>?
+
+    func ensureHandoffReady() async -> [String] { await handoffReadyTask?.value ?? [] }
+    func ensureSchedulerReady() async { await schedulerReadyTask?.value }
+    func ensureRemoteReady() async { await remoteReadyTask?.value }
+    func ensureInstallationsReady() async { await installationsReadyTask?.value }
+    func ensureAttentionReady() async { await attentionReadyTask?.value }
+    func ensurePullRequestsReady() async { await pullRequestsReadyTask?.value }
+    func ensureMailBrokerReady() async { await mailBrokerReadyTask?.value }
+    func ensureChromeSessionImportPolicyReady() async { await chromePolicyReadyTask?.value }
+    func awaitBootReadiness() async {
+        _ = await ensureHandoffReady()
+        await ensureSchedulerReady()
+        await ensureRemoteReady()
+        await ensureInstallationsReady()
+        await ensureAttentionReady()
+        await ensurePullRequestsReady()
+        await ensureMailBrokerReady()
+        await ensureChromeSessionImportPolicyReady()
+    }
     @Published var state = SavedState() {
         // Any state change may add, remove or re-key a chat; the next event rebuilds the map.
         didSet { nativeSessionMap = nil; lookup = nil; sidebarChats = nil; syncMenu(); syncBrowsersMenu() }
@@ -346,6 +376,7 @@ struct ChatRunState: Equatable {
         remoteChatCache.removeAll()
         webHistoryCache.removeAll()
         directoryHistoryCache.removeAll()
+        lastChatDirectoryContent = nil
     }
 
     private func rememberOpenTranscript(chatID id: String, items: [TranscriptItem], notice: String?, completeness: AgentTranscriptSnapshot.Completeness?) {
@@ -696,16 +727,21 @@ struct ChatRunState: Equatable {
         if state.applyCodexSolDefault() { persist() }
         if state.applyCodexSol62Default() { persist() }
         normalizeInterruptedCrossReviewsOnLaunch()
-        await MailBroker.shared.configure(account: state.mailAccount)
-        await MailBroker.shared.setWriteApprover { [weak self] request in
-            guard let self else { return false }
-            return await self.approveMailWrite(request)
+        mailBrokerReadyTask = Task { [weak self] in
+            guard let self else { return }
+            await MailBroker.shared.configure(account: self.state.mailAccount)
+            await MailBroker.shared.setWriteApprover { [weak self] request in
+                guard let self else { return false }
+                return await self.approveMailWrite(request)
+            }
         }
-        // Sign the cookie-import consent files once, when the signing key is first created (audit H2).
-        do {
-            let signed = try ChromeSessionImportPolicy.adoptExistingPolicies()
-            if !signed.isEmpty { AppLog.browser.notice("Signed \(signed.count, privacy: .public) existing cookie-import permission files") }
-        } catch { AppLog.browser.error("Could not sign cookie-import permission files: \(error.localizedDescription, privacy: .public)") }
+        // Sign the cookie-import consent files off-main once, when the signing key is first created (audit H2).
+        chromePolicyReadyTask = Task.detached(priority: .utility) {
+            do {
+                let signed = try ChromeSessionImportPolicy.adoptExistingPolicies()
+                if !signed.isEmpty { AppLog.browser.notice("Signed \(signed.count, privacy: .public) existing cookie-import permission files") }
+            } catch { AppLog.browser.error("Could not sign cookie-import permission files: \(error.localizedDescription, privacy: .public)") }
+        }
         Task { [capabilityLedger] in try? await capabilityLedger.sweep() }
         refreshProjectFolderCache()
         if Bundle.main.bundleURL.pathExtension == "app" {
@@ -714,10 +750,17 @@ struct ChatRunState: Equatable {
             }
         }
         watchSettingsProposals()
-        let continuations = recoverHandoffPlansForBoot()
-        if Bundle.main.bundleURL.pathExtension == "app" {
+        let isAppBundle = Bundle.main.bundleURL.pathExtension == "app"
+        handoffReadyTask = Task { @MainActor [weak self] in
+            guard let self else { return [] }
+            let continuations = self.recoverHandoffPlansForBoot()
+            if isAppBundle {
+                Task { await self.sweepExpiredHandoffPlans() }
+            }
+            return continuations
+        }
+        if isAppBundle {
             verificationObserver.start(model: self)
-            Task { await self.sweepExpiredHandoffPlans() }
         }
         photoCleanupTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -726,7 +769,7 @@ struct ChatRunState: Equatable {
             }
         }
         step("state"); startBrowserActivityMonitor()
-        if Bundle.main.bundleURL.pathExtension == "app" {
+        if isAppBundle {
             orphanProcesses.start()
             Task.detached(priority: .utility) {
                 let dropped = DroppedFiles.sweep()
@@ -737,21 +780,33 @@ struct ChatRunState: Equatable {
                 }
             }
         }
-        await restoreSummaryQueue(); step("summary queue")
-        restoreUnreadNoticesOnLaunch()
-        step("jobs")
-        await loadAttention()
-        await startPullRequests()
         await startEventLoops()
-        refreshInstallations()
-        await startScheduler(); step("scheduler")
+        restoreUnreadNoticesOnLaunch()
+        Task { @MainActor [weak self] in
+            await self?.restoreSummaryQueue()
+        }
+        attentionReadyTask = Task { @MainActor [weak self] in
+            await self?.loadAttention()
+        }
+        pullRequestsReadyTask = Task { @MainActor [weak self] in
+            await self?.startPullRequests()
+        }
+        installationsReadyTask = Task { @MainActor [weak self] in
+            self?.refreshInstallations()
+        }
+        schedulerReadyTask = Task { @MainActor [weak self] in
+            await self?.startScheduler()
+        }
         startActivityCleanup()
-        if Bundle.main.bundleURL.pathExtension == "app" {
+        if isAppBundle {
             startAutoArchiveClock()
-            Task { await mobileRemote.restoreOnLaunch(model: self) } // Network sign-in must not hold up boot.
+            remoteReadyTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.mobileRemote.restoreOnLaunch(model: self)
+            }
         }
         startLimitResumeClock()
-        if Bundle.main.bundleURL.pathExtension == "app" {
+        if isAppBundle {
             Task { [weak self] in
                 let settings = await UNUserNotificationCenter.current().notificationSettings()
                 guard let self else { return }
@@ -759,16 +814,19 @@ struct ChatRunState: Equatable {
                 self.notificationStatus = settings.authorizationStatus == .authorized ? L10n.text("Уведомления включены", "Notifications are on") : L10n.text("Уведомления не включены", "Notifications are off")
             }
         }
-        // Scheduled tasks run as chats of their agent's connection, so enabled ones need it connected too.
-        let jobEngines = Set((try? await jobStore.load())?.jobs.filter(\.enabled).map(\.engine) ?? [])
-        let toConnect = launchAgentIDs(jobEngines: jobEngines, continuations: continuations)
-        if toConnect.isEmpty {
-            continueAfterRestart(continuations)
-            releaseQueueHeldForRestart()
-        } else {
-            // Connect agents concurrently in the background so the window opens immediately with local history.
-            launchConnectTask = Task { [weak self] in
-                guard let self else { return }
+        step("gates")
+        // Wait for handoff + scheduler readiness inside launchConnectTask so boot() unblocks UI immediately.
+        launchConnectTask = Task { [weak self] in
+            guard let self else { return }
+            let continuations = await self.ensureHandoffReady()
+            await self.ensureSchedulerReady()
+            let jobEngines = Set(self.jobLedger.jobs.filter(\.enabled).map(\.engine))
+            let toConnect = self.launchAgentIDs(jobEngines: jobEngines, continuations: continuations)
+            if toConnect.isEmpty {
+                self.continueAfterRestart(continuations)
+                self.releaseQueueHeldForRestart()
+                self.launchConnectTask = nil
+            } else {
                 await self.awaitBootConnectionsAndContinue(toConnect: toConnect, continuations: continuations)
             }
         }
@@ -2244,6 +2302,14 @@ struct ChatRunState: Equatable {
         func step(_ name: String) { log.notice("Shutdown step: \(name, privacy: .public)") }
         flushDeltas()
         launchConnectTask?.cancel(); launchConnectTask = nil
+        handoffReadyTask?.cancel(); handoffReadyTask = nil
+        schedulerReadyTask?.cancel(); schedulerReadyTask = nil
+        remoteReadyTask?.cancel(); remoteReadyTask = nil
+        installationsReadyTask?.cancel(); installationsReadyTask = nil
+        attentionReadyTask?.cancel(); attentionReadyTask = nil
+        pullRequestsReadyTask?.cancel(); pullRequestsReadyTask = nil
+        mailBrokerReadyTask?.cancel(); mailBrokerReadyTask = nil
+        chromePolicyReadyTask?.cancel(); chromePolicyReadyTask = nil
         photoCleanupTask?.cancel(); photoCleanupTask = nil
         step("mobile remote"); await mobileRemote.disable()
         for slot in slots.values { slot.historyBackfillTask?.cancel() }
@@ -2286,6 +2352,11 @@ struct ChatRunState: Equatable {
                 group.addTask { await client.stop() }
                 slot.eventTask?.cancel()
             }
+        }
+        step("chat directory & event log")
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { _ = await ChatDirectory.flush(timeout: 1.0) }
+            group.addTask { _ = await ChatEventLog.flush(timeout: 1.0) }
         }
         step("capability ledger"); await capabilityLedger.flush()
         step("orphan processes"); await orphanProcesses.shutdown()
@@ -2496,9 +2567,11 @@ struct ChatRunState: Equatable {
                     snapshot.lastRequestAt = previous.lastRequestAt
                     snapshot.cacheTTL = snapshot.cacheTTL ?? previous.cacheTTL
                 }
-                // Message deltas often repeat the previous values; an identical snapshot must not redraw the window.
-                if usage[id] != snapshot { usage[id] = snapshot }
-                try? await store.saveUsage(threadID: id, snapshot: snapshot)
+                // Message deltas often repeat the previous values; an identical snapshot must not redraw the window or write to SQLite.
+                if usage[id] != snapshot {
+                    usage[id] = snapshot
+                    try? await store.saveUsage(threadID: id, snapshot: snapshot)
+                }
             }
         case .started(let turn):
             if let thread,
