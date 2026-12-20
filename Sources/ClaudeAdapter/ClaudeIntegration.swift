@@ -127,12 +127,47 @@ public actor ClaudeIntegration: AgentIntegration {
     private var sessionEpochs: [String: UUID] = [:]
     /// One-shot account result captured by `connect()`, consumed by the caller's immediate `account()` check so launch does not spawn `claude auth status` twice.
     private var connectAccount: (context: AgentContext, info: AgentAccountInfo)?
+    private struct CredentialFileStamp: Equatable, Sendable {
+        let exists: Bool
+        let dev: Int32
+        let ino: UInt64
+        let size: Int64
+        let mtimeSec: Int64
+        let mtimeNsec: Int64
+
+        static func capture(_ url: URL) -> Self {
+            var st = stat()
+            guard lstat(url.path, &st) == 0 else {
+                return Self(exists: false, dev: 0, ino: 0, size: 0, mtimeSec: 0, mtimeNsec: 0)
+            }
+            return Self(exists: true, dev: st.st_dev, ino: st.st_ino, size: st.st_size,
+                        mtimeSec: Int64(st.st_mtimespec.tv_sec), mtimeNsec: Int64(st.st_mtimespec.tv_nsec))
+        }
+    }
+    private struct AccountProbeKey: Equatable, Sendable {
+        let homePath: String
+        let executablePath: String
+        let homeStamp: CredentialFileStamp
+        let files: [CredentialFileStamp]
+        let externalStamp: String
+    }
+    private struct AccountProbeCache: Sendable {
+        let context: AgentContext
+        let key: AccountProbeKey
+        let info: AgentAccountInfo
+        let expiresAt: Date
+    }
+    private var accountProbeCache: AccountProbeCache?
+    private let accountProbeTTL: TimeInterval
+    private let credentialStamp: (@Sendable (URL) -> String)?
     public init(browserRoot: URL = BrowserEnvironmentStore.directory, backgroundWaitLimit: Duration = .seconds(3600),
                 backgroundSettleDelay: Duration = .seconds(30), warmTimeout: Duration = .seconds(480), saveDelay: Duration = .seconds(10),
-                userSkills: URL? = nil, boundary: ClaudeBoundaryRuntime? = nil) {
+                userSkills: URL? = nil, boundary: ClaudeBoundaryRuntime? = nil, accountProbeTTL: TimeInterval = 60,
+                credentialStamp: (@Sendable (URL) -> String)? = nil) {
         let stream = AsyncStream<AgentEvent>.makeStream(); events = stream.stream; sink = stream.continuation
         self.browserRoot = browserRoot; self.backgroundWaitLimit = backgroundWaitLimit; self.backgroundSettleDelay = backgroundSettleDelay
         self.warmTimeout = warmTimeout; self.saveDelay = saveDelay; self.userSkills = userSkills; self.boundaryRuntime = boundary
+        self.accountProbeTTL = accountProbeTTL; self.credentialStamp = credentialStamp
     }
     public func connect(_ configuration: AgentConnectionConfiguration) async -> AgentResult<AgentDescriptor> {
         await disconnect()
@@ -185,7 +220,7 @@ public actor ClaudeIntegration: AgentIntegration {
         for id in subagents.keys { sink.yield(.init(session: reference(id), payload: .subagents([]))) }
         for id in tasks.keys { sink.yield(.init(session: reference(id), payload: .backgroundTasks([]))) }
         subagents.removeAll(); tasks.removeAll()
-        home = nil; executable = nil; engine = nil; signedIn = false; accountIdentity = nil; connectAccount = nil; browserResources = nil; userChrome = false; wireGrants.removeAll()
+        home = nil; executable = nil; engine = nil; signedIn = false; accountIdentity = nil; connectAccount = nil; accountProbeCache = nil; browserResources = nil; userChrome = false; wireGrants.removeAll()
         resources = nil; boundaries.removeAll(); sessionEpochs.removeAll()
         context = .init(connection: .appClaude, accountRevision: UUID())
     }
@@ -195,10 +230,23 @@ public actor ClaudeIntegration: AgentIntegration {
             connectAccount = nil
             return .success(cached.info)
         }
-        return await probeAccount()
+        return await probeAccount(allowCache: false)
     }
-    private func probeAccount() async -> AgentResult<AgentAccountInfo> {
+    private func credentialSourceKey(home: URL, executable: URL) -> AccountProbeKey {
+        let homeStamp = CredentialFileStamp.capture(home)
+        let files = [".credentials.json", ".claude.json", "settings.json"].map {
+            CredentialFileStamp.capture(home.appendingPathComponent($0))
+        }
+        let externalStamp = credentialStamp?(home) ?? ""
+        return AccountProbeKey(homePath: home.path, executablePath: executable.path, homeStamp: homeStamp, files: files, externalStamp: externalStamp)
+    }
+    func probeAccount(allowCache: Bool = false) async -> AgentResult<AgentAccountInfo> {
         guard let home, let executable else { return .unavailable }
+        let key = credentialSourceKey(home: home, executable: executable)
+        if allowCache, let cached = accountProbeCache,
+           cached.context == context, cached.key == key, cached.info.authenticated, Date() < cached.expiresAt {
+            return .success(cached.info)
+        }
         connectAccount = nil
         let epoch = context
         // The last confirmed state stays visible while the probe runs: actor reentrancy would otherwise
@@ -207,7 +255,7 @@ public actor ClaudeIntegration: AgentIntegration {
             let (_, data) = try await ClaudeProfile.command(executable: executable, home: home, arguments: ["auth", "status", "--json"])
             guard context == epoch else { return .rejected(.staleContext) }
             let value = try JSONDecoder().decode(JSONValue.self, from: data)
-            guard let loggedIn = value["loggedIn"].bool else { signedIn = false; return .rejected(.invalidResponse) }
+            guard let loggedIn = value["loggedIn"].bool else { signedIn = false; accountProbeCache = nil; return .rejected(.invalidResponse) }
             // Only the isolated first-party account is supported; never inherit alternate API routes.
             signedIn = loggedIn && value["apiProvider"].string == "firstParty"
             let identity = signedIn ? [value["email"].string ?? "", value["orgId"].string ?? "", value["authMethod"].string ?? ""].joined(separator: "|") : "signed-out"
@@ -223,13 +271,22 @@ public actor ClaudeIntegration: AgentIntegration {
             let fingerprint = signedIn ? ScheduledAccountIdentity.fingerprint(
                 provider: "claude-code:firstParty", accountType: value["authMethod"].string ?? "",
                 accountID: value["email"].string, organizationID: value["orgId"].string) : nil
-            return .success(.init(authenticated: signedIn, plan: nil, identityFingerprint: fingerprint))
-        } catch { signedIn = false; return failed(error) }
+            let info = AgentAccountInfo(authenticated: signedIn, plan: nil, identityFingerprint: fingerprint)
+            if signedIn, accountProbeTTL > 0 {
+                // Capture after `ClaudeProfile.command` removes its temporary `probe-*` folder inside `home`.
+                let settledKey = credentialSourceKey(home: home, executable: executable)
+                accountProbeCache = AccountProbeCache(context: context, key: settledKey, info: info, expiresAt: Date().addingTimeInterval(accountProbeTTL))
+            } else {
+                accountProbeCache = nil
+            }
+            return .success(info)
+        } catch { signedIn = false; accountProbeCache = nil; return failed(error) }
     }
     public func authenticate(_ action: AgentAuthenticationAction) async -> AgentResult<AgentAuthenticationStep> {
         guard let home, let executable, submitting.isEmpty, sessions.values.allSatisfy({ $0.active == nil }) else { return .unavailable }
         do {
             connectAccount = nil
+            accountProbeCache = nil
             switch action {
             case .beginSignIn:
                 // Warm processes are idle here; the next turn starts cold and re-checks the account.
@@ -410,7 +467,7 @@ public actor ClaudeIntegration: AgentIntegration {
             else {
                 // The account is verified whenever a process starts; a live process keeps its signed-in identity.
                 modelContextCache.invalidate(id)
-                _ = try await probeAccount().value()
+                _ = try await probeAccount(allowCache: true).value()
                 guard request.model.context == context, signedIn else { return .rejected(.staleContext) }
                 wire = ClaudeWire()
                 let profiles = BrowserProfileStore(root: browserRoot)
@@ -909,6 +966,7 @@ public actor ClaudeIntegration: AgentIntegration {
             if let command = commands[id], !command.started, !interrupted.contains(id),
                command.queued || value["origin"]["kind"].string != nil { return }
             let outcome: AgentExecutionOutcome = interrupted.contains(id) ? .cancelled : value["is_error"].bool == true ? .failed : .completed
+            if value["is_error"].bool == true { accountProbeCache = nil }
             // Background tasks live in this CLI and can outlive an interrupted main turn; keep the CLI alive
             // whenever background tasks remain so running sub-agents continue while the user interrupts or
             // sends a new message in the main chat.
@@ -1123,6 +1181,7 @@ public actor ClaudeIntegration: AgentIntegration {
         // `CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH` lets the CLI ask its host for a token. The app has no refresh path: it refuses,
         // and the worker is replaced with a fresh token at the next turn boundary (B1 never saw this request).
         if request["subtype"].string == "oauth_token_refresh", boundaries[id] != nil {
+            accountProbeCache = nil
             try? await wire.send(.object(["type": .string("control_response"), "response": .object([
                 "subtype": .string("error"), "request_id": .string(requestID),
                 "error": .string("Switchboard renews the sign-in by restarting this process at the next turn")])]))
@@ -1767,7 +1826,7 @@ public actor ClaudeIntegration: AgentIntegration {
                 schema = AutoArchiveTriage.schema
             }
             // Re-read the account so a changed login never receives another account's history.
-            guard try await account().value().authenticated, request.model.context == context else { return .rejected(.staleContext) }
+            guard try await probeAccount(allowCache: true).value().authenticated, request.model.context == context else { return .rejected(.staleContext) }
             if let source = request.source {
                 _ = try peek(source.nativeID)
             } else if request.recipe != .planReviewV1 && request.recipe != .archiveSummaryV1 && request.recipe != .autoArchiveTriageV1 { return .rejected(.wrongConnection) }

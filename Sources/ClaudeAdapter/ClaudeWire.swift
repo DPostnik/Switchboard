@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import os
 import ContextCore
 
 /// Ordered, bounded JSONL transport. A dropped/invalid frame closes the stream; no request is replayed.
@@ -212,7 +213,37 @@ enum ClaudeProfile {
         let kept = attribution.filter { ["commit", "pr"].contains($0.key) && $0.value.string != nil }
         return kept.isEmpty ? nil : .object(kept)
     }
-    static func command(executable: URL, home: URL, arguments: [String]) async throws -> (Int32, Data) {
+    private final class CommandExitGate: Sendable {
+        private struct State {
+            var status: Int32?
+            var continuation: CheckedContinuation<Int32, Never>?
+        }
+        private let state = OSAllocatedUnfairLock(initialState: State())
+
+        func finish(_ status: Int32) {
+            let continuation: CheckedContinuation<Int32, Never>? = state.withLock { s in
+                guard s.status == nil else { return nil }
+                s.status = status
+                let c = s.continuation
+                s.continuation = nil
+                return c
+            }
+            continuation?.resume(returning: status)
+        }
+
+        func wait() async -> Int32 {
+            await withCheckedContinuation { continuation in
+                let immediate: Int32? = state.withLock { s in
+                    if let status = s.status { return status }
+                    s.continuation = continuation
+                    return nil
+                }
+                if let immediate { continuation.resume(returning: immediate) }
+            }
+        }
+    }
+
+    static func command(executable: URL, home: URL, arguments: [String], timeout: TimeInterval = 15) async throws -> (Int32, Data) {
         let folder = home.appendingPathComponent("probe-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -222,16 +253,43 @@ enum ClaudeProfile {
         let child = Process(); child.executableURL = executable; child.arguments = arguments
         child.environment = environment(home: home); child.currentDirectoryURL = home
         child.standardInput = FileHandle.nullDevice; child.standardOutput = handle; child.standardError = FileHandle.nullDevice
-        try child.run()
-        defer { if child.isRunning { child.terminate(); kill(child.processIdentifier, SIGKILL) } }
-        let deadline = Date().addingTimeInterval(15)
-        while child.isRunning {
-            if Task.isCancelled || Date() > deadline || ((try? output.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) > 1_048_576 {
-                child.terminate(); try? await Task.sleep(for: .milliseconds(200))
-                if child.isRunning { kill(child.processIdentifier, SIGKILL) }; throw CancellationError()
-            }
-            try await Task.sleep(for: .milliseconds(25))
+        let gate = CommandExitGate()
+        let aborted = OSAllocatedUnfairLock(initialState: false)
+        child.terminationHandler = { process in
+            gate.finish(process.terminationStatus)
         }
-        return (child.terminationStatus, try Data(contentsOf: output))
+        try child.run()
+        defer {
+            child.terminationHandler = nil
+            if child.isRunning {
+                child.terminate()
+                kill(child.processIdentifier, SIGKILL)
+            }
+        }
+        let watchdog = Task.detached {
+            let deadline = Date().addingTimeInterval(timeout)
+            while !Task.isCancelled && child.isRunning {
+                let oversize = ((try? output.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) > 1_048_576
+                if Date() > deadline || oversize {
+                    aborted.withLock { $0 = true }
+                    child.terminate()
+                    try? await Task.sleep(for: .milliseconds(200))
+                    if child.isRunning { kill(child.processIdentifier, SIGKILL) }
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+        }
+        defer { watchdog.cancel() }
+        let status = await withTaskCancellationHandler {
+            await gate.wait()
+        } onCancel: {
+            aborted.withLock { $0 = true }
+            if child.isRunning { child.terminate() }
+        }
+        if Task.isCancelled || aborted.withLock({ $0 }) {
+            throw CancellationError()
+        }
+        return (status, try Data(contentsOf: output))
     }
 }

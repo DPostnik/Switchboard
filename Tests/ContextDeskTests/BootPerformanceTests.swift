@@ -1,8 +1,9 @@
 import Foundation
+import os
 import Testing
 import TestSupport
 import AgentContract
-import ClaudeAdapter
+@testable import ClaudeAdapter
 @testable import ContextCore
 @testable import ContextDesk
 
@@ -227,4 +228,103 @@ private actor SlowBootAgent: AgentIntegration {
     }
     #expect(model.projectFolderMissing(project))
     await model.shutdown()
+}
+
+@Test func claudeProbeAccountCacheReusesWithinTTLAndInvalidatesOnCredentialSourceSwitch() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let log = root.appendingPathComponent("calls.log")
+    let accountFile = root.appendingPathComponent("account.json")
+    try Data(#"{"loggedIn":true,"apiProvider":"firstParty","email":"one@example.com","orgId":"org-1","authMethod":"oauth"}"#.utf8).write(to: accountFile)
+    let binary = root.appendingPathComponent("claude")
+    let script = """
+    #!\(fixturePython)
+    import json, sys
+    with open(\(String(reflecting: log.path)), "a", encoding="utf-8") as f:
+        f.write(" ".join(sys.argv[1:]) + "\\n")
+    if sys.argv[1:] == ["--version"]:
+        print("\(ClaudeRuntime.pinnedVersion) (Claude Code)")
+    elif sys.argv[1:] == ["auth", "status", "--json"]:
+        with open(\(String(reflecting: accountFile.path)), "r", encoding="utf-8") as af:
+            print(af.read())
+    elif "-p" in sys.argv[1:]:
+        print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "ok"}))
+    else:
+        sys.exit(1)
+    """
+    try Data(script.utf8).write(to: binary)
+    try installFixtureExecutable(at: binary)
+
+    let activeSource = OSAllocatedUnfairLock(initialState: "keychain-v1")
+    let adapter = ClaudeIntegration(accountProbeTTL: 60, credentialStamp: { _ in activeSource.withLock { $0 } })
+    let home = root.appendingPathComponent("home")
+    let descriptor = try await adapter.connect(.init(executable: binary, home: home)).value()
+
+    func authStatusCalls() throws -> Int {
+        try String(contentsOf: log, encoding: .utf8)
+            .split(separator: "\n")
+            .filter { $0 == "auth status --json" }
+            .count
+    }
+
+    #expect(try authStatusCalls() == 1)
+
+    // Cached probeAccount(allowCache: true) reuses connect()'s result while credential source and TTL are unchanged.
+    let cached1 = try await adapter.probeAccount(allowCache: true).value()
+    #expect(cached1.authenticated)
+    #expect(try authStatusCalls() == 1)
+
+    // Negative test: switching the credential source invalidates cache immediately
+    // and detects the new account identity (bumping context).
+    activeSource.withLock { $0 = "keychain-v2" }
+    try Data(#"{"loggedIn":true,"apiProvider":"firstParty","email":"two@example.com","orgId":"org-2","authMethod":"oauth"}"#.utf8).write(to: accountFile)
+    let afterTokenSwitch = try await adapter.probeAccount(allowCache: true).value()
+    #expect(afterTokenSwitch.authenticated)
+    #expect(try authStatusCalls() == 2)
+    let newContext = try await adapter.descriptor().value().context
+    #expect(newContext != descriptor.context)
+
+    // Negative test: modifying .credentials.json in home also invalidates cache.
+    try Data(#"{"rev":1}"#.utf8).write(to: home.appendingPathComponent(".credentials.json"))
+    let afterFileChange = try await adapter.probeAccount(allowCache: true).value()
+    #expect(afterFileChange.authenticated)
+    #expect(try authStatusCalls() == 3)
+
+    // Unchanged credential source reuses the refreshed cache entry.
+    _ = try await adapter.probeAccount(allowCache: true).value()
+    #expect(try authStatusCalls() == 3)
+    await adapter.disconnect()
+}
+
+@Test func claudeProfileCommandUsesTerminationHandlerAndEnforcesCancellation() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let home = root.appendingPathComponent("home")
+    try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+
+    let fast = root.appendingPathComponent("fast")
+    try Data("#!\(fixturePython)\nprint('hello')\n".utf8).write(to: fast)
+    try installFixtureExecutable(at: fast)
+
+    let (code, data) = try await ClaudeProfile.command(executable: fast, home: home, arguments: [])
+    #expect(code == 0)
+    #expect(String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == "hello")
+
+    let slow = root.appendingPathComponent("slow")
+    try Data("#!\(fixturePython)\nimport time\ntime.sleep(30)\n".utf8).write(to: slow)
+    try installFixtureExecutable(at: slow)
+
+    let task = Task {
+        try await ClaudeProfile.command(executable: slow, home: home, arguments: [], timeout: 10)
+    }
+    try await Task.sleep(for: .milliseconds(100))
+    task.cancel()
+    do {
+        _ = try await task.value
+        Issue.record("Expected CancellationError")
+    } catch is CancellationError {
+        // Expected
+    }
 }

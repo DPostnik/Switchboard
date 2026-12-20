@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Optimized `ClaudeIntegration` account probing and CLI probe execution (Wave 1D-3): cached positive `probeAccount()` results for cold launches keyed by profile home directory, credential/config file stamps (`.credentials.json`, `.claude.json`, `settings.json`), and optional external credential stamp with a 60 s backstop TTL and immediate invalidation on auth/turn errors, `oauth_token_refresh`, `authenticate()`, and `disconnect()`, and replaced 25 ms polling in `ClaudeProfile.command` with event-driven `terminationHandler` wakeups.
+
 - Prevent long approval cards (`ActionView`) and branch-switch errors (`BranchChangeBanner`) from inflating `NavigationSplitView` and hiding the sidebar/composer/transcript scroll, and show the matched role `askList` pattern (for example `git reset --hard`) directly on approval cards across Claude, Codex, and Antigravity.
 
 - Hardened and optimized `CapabilityLedger` (Wave 1D-2): explicitly set `PRAGMA synchronous=FULL` (fixing macOS SQLite's `NORMAL` WAL default per Decision #2) and `PRAGMA temp_store=MEMORY`, wrapped `sweep()` deletes in a single `BEGIN IMMEDIATE` transaction, added partial index `decisions_presented` for `interruptions(days:)`, and cached the `DateFormatter` in `CapabilityLedger.day(_:)`.
