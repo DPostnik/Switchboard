@@ -50,7 +50,7 @@ public struct MarkdownTable: Equatable, Sendable {
     public static func parse(_ lines: [String], at index: Int) -> (MarkdownTable, Int)? {
         guard index + 1 < lines.count, let header = cells(lines[index]), let delimiters = cells(lines[index + 1]),
               header.count == delimiters.count,
-              delimiters.allSatisfy({ $0.range(of: #"^:?-{3,}:?$"#, options: .regularExpression) != nil }) else { return nil }
+              delimiters.allSatisfy(isDelimiterCell) else { return nil }
         let alignments: [Alignment] = delimiters.map {
             $0.hasSuffix(":") ? ($0.hasPrefix(":") ? .center : .right) : .left
         }
@@ -68,11 +68,16 @@ public struct MarkdownTable: Equatable, Sendable {
     public var displayAlignments: [Alignment] {
         alignments.enumerated().map { column, alignment in
             guard alignment == .left, rows.count > 1 else { return alignment }
-            let values = rows.dropFirst().map { $0[column].trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-            let numeric = !values.isEmpty && values.allSatisfy {
-                $0.range(of: #"^[-+−≈~]?[$€₽£]?\d[\d\s.,]*(%|[kKMB]|[$€₽£])?$"#, options: .regularExpression) != nil
+            var sawNonEmpty = false
+            for rowIndex in 1..<rows.count {
+                let row = rows[rowIndex]
+                guard column < row.count else { continue }
+                let trimmed = Self.trimmedWhitespace(row[column])
+                guard !trimmed.isEmpty else { continue }
+                sawNonEmpty = true
+                if !Self.isNumericCell(trimmed) { return alignment }
             }
-            return numeric ? .right : alignment
+            return sawNonEmpty ? .right : alignment
         }
     }
 
@@ -85,16 +90,95 @@ public struct MarkdownTable: Equatable, Sendable {
         return ([header, delimiter] + rows.dropFirst()).map { "| " + $0.joined(separator: " | ") + " |" }.joined(separator: "\n")
     }
 
+    /// Plain cell text with inline Markdown marks and link targets removed.
+    public var plainRows: [[String]] {
+        rows.map { $0.map(Self.plainCell) }
+    }
+
     /// Tab-separated values for spreadsheets. Inline Markdown is reduced to its text.
     public var tabSeparated: String {
-        rows.map { row in
-            row.map { cell in
-                var value = cell.replacingOccurrences(of: "\\|", with: "|")
-                value = value.replacingOccurrences(of: #"\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
-                for mark in ["**", "__", "`", "~~"] { value = value.replacingOccurrences(of: mark, with: "") }
-                return value.replacingOccurrences(of: "\t", with: " ")
-            }.joined(separator: "\t")
-        }.joined(separator: "\n")
+        plainRows.map { $0.joined(separator: "\t") }.joined(separator: "\n")
+    }
+
+    private static let markdownLinkRegex = try! NSRegularExpression(pattern: #"\[([^\]]*)\]\([^)]*\)"#)
+
+    private static func plainCell(_ cell: String) -> String {
+        var value = cell
+        if value.contains("\\|") { value = value.replacingOccurrences(of: "\\|", with: "|") }
+        if value.contains("["), value.contains("](") {
+            let range = NSRange(value.startIndex..<value.endIndex, in: value)
+            value = markdownLinkRegex.stringByReplacingMatches(in: value, range: range, withTemplate: "$1")
+        }
+        for mark in ["**", "__", "`", "~~"] where value.contains(mark) {
+            value = value.replacingOccurrences(of: mark, with: "")
+        }
+        if value.contains("\t") { value = value.replacingOccurrences(of: "\t", with: " ") }
+        return value
+    }
+
+    private static func isDelimiterCell(_ cell: String) -> Bool {
+        var slice = cell[...]
+        if slice.first == ":" { slice = slice.dropFirst() }
+        if slice.last == ":" { slice = slice.dropLast() }
+        return slice.count >= 3 && slice.allSatisfy { $0 == "-" }
+    }
+
+    private static func trimmedWhitespace(_ value: String) -> Substring {
+        var start = value.startIndex
+        var end = value.endIndex
+        while start < end, isHorizontalWhitespace(value[start]) { value.formIndex(after: &start) }
+        while end > start {
+            let prev = value.index(before: end)
+            if isHorizontalWhitespace(value[prev]) { end = prev } else { break }
+        }
+        return value[start..<end]
+    }
+
+    private static func isHorizontalWhitespace(_ character: Character) -> Bool {
+        if character == " " || character == "\t" { return true }
+        if character.isASCII { return false }
+        return character.unicodeScalars.allSatisfy { CharacterSet.whitespaces.contains($0) }
+    }
+
+    private static func isNumericCell(_ slice: Substring) -> Bool {
+        // Equivalent to ^[-+−≈~]?[$€₽£]?\d[\d\s.,]*(%|[kKMB]|[$€₽£])?$ on a trimmed cell.
+        let scalars = slice.unicodeScalars
+        var index = scalars.startIndex
+        let end = scalars.endIndex
+        guard index < end else { return false }
+        switch scalars[index] {
+        case "-", "+", "\u{2212}", "\u{2248}", "~":
+            scalars.formIndex(after: &index)
+        default: break
+        }
+        guard index < end else { return false }
+        switch scalars[index] {
+        case "$", "€", "₽", "£":
+            scalars.formIndex(after: &index)
+        default: break
+        }
+        guard index < end, isDecimalDigit(scalars[index]) else { return false }
+        scalars.formIndex(after: &index)
+        while index < end {
+            let scalar = scalars[index]
+            if isDecimalDigit(scalar) || scalar == "." || scalar == "," || scalar.properties.isWhitespace {
+                scalars.formIndex(after: &index)
+            } else {
+                break
+            }
+        }
+        if index == end { return true }
+        switch scalars[index] {
+        case "%", "k", "K", "M", "B", "$", "€", "₽", "£":
+            scalars.formIndex(after: &index)
+            return index == end
+        default:
+            return false
+        }
+    }
+
+    private static func isDecimalDigit(_ scalar: UnicodeScalar) -> Bool {
+        (scalar.value >= 0x30 && scalar.value <= 0x39) || scalar.properties.generalCategory == .decimalNumber
     }
 
     // MARK: Drawn tables
@@ -111,7 +195,7 @@ public struct MarkdownTable: Equatable, Sendable {
         while lines.first?.isEmpty == true { lines.removeFirst() }
         while lines.last?.isEmpty == true { lines.removeLast() }
         // psql prints a row count after the table.
-        if let last = lines.last, last.range(of: #"^\s*\(\d+ rows?\)$"#, options: .regularExpression) != nil {
+        if let last = lines.last, isPsqlRowCount(last) {
             lines.removeLast()
             while lines.last?.isEmpty == true { lines.removeLast() }
         }
@@ -162,11 +246,38 @@ public struct MarkdownTable: Equatable, Sendable {
 
     /// psql aligned output: a header, a `----+----` rule and rows split by bars.
     private static func psql(_ lines: [String]) -> [[String]]? {
-        guard lines[1].trimmingCharacters(in: .whitespaces).range(of: #"^-+(\+-+)+$"#, options: .regularExpression) != nil else { return nil }
+        guard isPsqlRule(trimmedWhitespace(lines[1])) else { return nil }
         let rows = ([lines[0]] + lines.dropFirst(2)).map {
             $0.split(separator: "|", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
         }
         return rows
+    }
+
+    private static func isPsqlRowCount(_ line: String) -> Bool {
+        let trimmed = trimmedWhitespace(line)
+        guard trimmed.hasPrefix("("), trimmed.hasSuffix(")") else { return false }
+        let inner = trimmed.dropFirst().dropLast()
+        let digits = inner.prefix(while: { $0.isASCII && $0.isNumber })
+        guard !digits.isEmpty else { return false }
+        let suffix = inner[digits.endIndex...]
+        return suffix == " row" || suffix == " rows"
+    }
+
+    private static func isPsqlRule(_ slice: Substring) -> Bool {
+        var sawPlus = false
+        var dashesInSegment = 0
+        for character in slice {
+            if character == "-" {
+                dashesInSegment += 1
+            } else if character == "+" {
+                guard dashesInSegment > 0 else { return false }
+                sawPlus = true
+                dashesInSegment = 0
+            } else {
+                return false
+            }
+        }
+        return sawPlus && dashesInSegment > 0
     }
 
     /// Columns under a dash ruler (`--  -----`): each cell is the text under its run of dashes.
@@ -198,8 +309,8 @@ public struct MarkdownTable: Equatable, Sendable {
     }
 
     private static func cells(_ line: String) -> [String]? {
-        guard !line.hasPrefix("    "), !line.hasPrefix("\t") else { return nil }
-        let characters = Array(line.trimmingCharacters(in: .whitespaces))
+        guard !line.hasPrefix("    "), !line.hasPrefix("\t"), line.utf8.contains(UInt8(ascii: "|")) else { return nil }
+        let characters = Array(trimmedWhitespace(line))
         var cells: [String] = [], cell = "", index = 0, hasPipe = false
         var codeRun = 0
         while index < characters.count {
@@ -212,9 +323,8 @@ public struct MarkdownTable: Equatable, Sendable {
                 while index < characters.count, characters[index] == "`" { index += 1 }
                 let count = index - start
                 if codeRun == count { codeRun = 0 }
-                else if codeRun == 0,
-                        String(characters[index...]).contains(String(repeating: "`", count: count)) { codeRun = count }
-                cell += String(repeating: "`", count: count)
+                else if codeRun == 0, containsBacktickRun(in: characters, from: index, length: count) { codeRun = count }
+                for _ in 0..<count { cell.append("`") }
                 continue
             }
             if character == "|", codeRun == 0 {
@@ -226,6 +336,19 @@ public struct MarkdownTable: Equatable, Sendable {
         cells.append(cell)
         if characters.first == "|" { cells.removeFirst() }
         if cells.last == "", characters.last == "|" { cells.removeLast() }
-        return cells.isEmpty ? nil : cells.map { $0.trimmingCharacters(in: .whitespaces) }
+        return cells.isEmpty ? nil : cells.map { String(trimmedWhitespace($0)) }
+    }
+
+    private static func containsBacktickRun(in characters: [Character], from start: Int, length: Int) -> Bool {
+        var run = 0
+        for index in start..<characters.count {
+            if characters[index] == "`" {
+                run += 1
+                if run == length { return true }
+            } else {
+                run = 0
+            }
+        }
+        return false
     }
 }

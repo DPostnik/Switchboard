@@ -1,7 +1,7 @@
 import AppKit
 import Testing
 import ContextCore
-import ContextTranscript
+@testable import ContextTranscript
 
 @Test func markdownTablesRequireDelimiterAndPreserveSurroundingText() {
     let source = "Before\n\n| Task | Result |\n| :--- | ---: |\n| Linux | VPS |\n| Mac | Dedicated host |\n\nAfter"
@@ -157,4 +157,78 @@ import ContextTranscript
     let container = try #require(view.transcript.textContainer)
     manager.ensureLayout(for: container)
     #expect(manager.usedRect(for: container).maxX + view.transcript.textContainerOrigin.x <= view.contentSize.width + 1)
+}
+
+@Test func markdownTableDisplayAlignmentsAndPlainRows() {
+    let table = MarkdownTable(
+        rows: [
+            ["Name", "Amount", "Delta", "Centered", "Empty"],
+            ["**Alpha** \\| 1", "$1 200.50", "-3.5%", "100", ""],
+            ["[Docs](https://example.com)", "≈42k", "−0.25", "200", "   "],
+            ["`code` ~~old~~", "99₽", "+12.0M", "300", ""],
+        ],
+        alignments: [.left, .left, .left, .center, .left]
+    )
+    #expect(table.displayAlignments == [.left, .right, .right, .center, .left])
+    #expect(table.plainRows == [
+        ["Name", "Amount", "Delta", "Centered", "Empty"],
+        ["Alpha | 1", "$1 200.50", "-3.5%", "100", ""],
+        ["Docs", "≈42k", "−0.25", "200", "   "],
+        ["code old", "99₽", "+12.0M", "300", ""],
+    ])
+    #expect(table.tabSeparated == table.plainRows.map { $0.joined(separator: "\t") }.joined(separator: "\n"))
+}
+
+private final class ReusingTableView: NSTableView {
+    var reusableCell: NSTextField?
+    var reuseLookups = 0
+
+    override func makeView(withIdentifier identifier: NSUserInterfaceItemIdentifier, owner: Any?) -> NSView? {
+        reuseLookups += 1
+        if let cell = reusableCell, cell.identifier == identifier { return cell }
+        return nil
+    }
+}
+
+@Test @MainActor func transcriptTableWindowCachesAlignmentsAndReusesCells() throws {
+    let rows = [["Item", "Count", "Ratio", "Note"]] + (1...20).map { ["Row \($0)", "\($0 * 10)", "\($0)%", "note \($0)"] }
+    let table = MarkdownTable(rows: rows, alignments: [.left, .left, .left, .left])
+    var alignmentCalls = 0
+    let controller = TranscriptTableWindow(table) { model in
+        alignmentCalls += 1
+        return model.displayAlignments
+    }
+    #expect(alignmentCalls == 1)
+    #expect(controller.alignments == [.left, .right, .right, .left])
+
+    let tableView = controller.makeTableView()
+    #expect(alignmentCalls == 1)
+    #expect(controller.numberOfRows(in: tableView) == 20)
+    #expect(tableView.tableColumns.count == 4)
+    #expect(tableView.tableColumns[1].headerCell.alignment == .right)
+
+    for row in 0..<20 {
+        for column in tableView.tableColumns {
+            let cell = try #require(controller.tableView(tableView, viewFor: column, row: row) as? NSTextField)
+            #expect(cell.identifier == TranscriptTableWindow.cellIdentifier)
+        }
+    }
+    #expect(alignmentCalls == 1)
+
+    // Verify cell reuse resets alignment and font when switching from numeric (.right) to text (.left).
+    let reusingTable = ReusingTableView()
+    for column in tableView.tableColumns {
+        reusingTable.addTableColumn(NSTableColumn(identifier: column.identifier))
+    }
+    let numericCell = try #require(controller.tableView(reusingTable, viewFor: reusingTable.tableColumns[1], row: 0) as? NSTextField)
+    #expect(numericCell.alignment == .right)
+    reusingTable.reusableCell = numericCell
+
+    let reusedTextCell = try #require(controller.tableView(reusingTable, viewFor: reusingTable.tableColumns[0], row: 1) as? NSTextField)
+    #expect(reusedTextCell === numericCell)
+    #expect(reusedTextCell.stringValue == "Row 2")
+    #expect(reusedTextCell.alignment == .left)
+    #expect(reusedTextCell.font == NSFont.systemFont(ofSize: 13))
+    #expect(reusingTable.reuseLookups == 2)
+    #expect(alignmentCalls == 1)
 }

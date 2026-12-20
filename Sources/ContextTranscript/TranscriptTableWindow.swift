@@ -4,9 +4,12 @@ import ContextCore
 /// A wide table from an answer in its own window: native columns with horizontal
 /// scrolling and resizable widths. Cells show text only; links stay in the chat.
 @MainActor final class TranscriptTableWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate {
+    static let cellIdentifier = NSUserInterfaceItemIdentifier("TranscriptTableCell")
+    private static let regularFont = NSFont.systemFont(ofSize: 13)
+    private static let monospacedDigitFont = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)
     private static var open: [TranscriptTableWindow] = []
-    private let table: MarkdownTable
     private let rows: [[String]]
+    let alignments: [MarkdownTable.Alignment]
     private var window: NSWindow?
     private weak var tableView: NSTableView?
     private weak var scrollView: NSScrollView?
@@ -18,13 +21,13 @@ import ContextCore
         controller.present(relativeTo: parent)
     }
 
-    init(_ table: MarkdownTable) {
-        self.table = table
+    init(_ table: MarkdownTable, computeAlignments: (MarkdownTable) -> [MarkdownTable.Alignment] = { $0.displayAlignments }) {
         // Reuse the spreadsheet text: Markdown marks and link targets removed.
-        rows = table.tabSeparated.components(separatedBy: "\n").map { $0.components(separatedBy: "\t") }
+        rows = table.plainRows
+        alignments = computeAlignments(table)
     }
 
-    private func present(relativeTo parent: NSWindow?) {
+    func makeTableView() -> NSTableView {
         let tableView = NSTableView()
         tableView.usesAlternatingRowBackgroundColors = false
         tableView.columnAutoresizingStyle = .noColumnAutoresizing
@@ -33,11 +36,10 @@ import ContextCore
         tableView.gridStyleMask = [.solidVerticalGridLineMask, .solidHorizontalGridLineMask]
         tableView.usesAutomaticRowHeights = true
         let header = rows.first ?? []
-        let alignments = table.displayAlignments
         for (index, title) in header.enumerated() {
             let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("\(index)"))
             column.title = title
-            let longest = rows.map { index < $0.count ? $0[index].count : 0 }.max() ?? 0
+            let longest = rows.reduce(0) { max($0, index < $1.count ? $1[index].count : 0) }
             column.width = min(420, max(80, CGFloat(longest) * 7.5 + 16))
             column.minWidth = 40
             if alignments.indices.contains(index), alignments[index] == .right { column.headerCell.alignment = .right }
@@ -45,6 +47,11 @@ import ContextCore
         }
         tableView.dataSource = self
         tableView.delegate = self
+        return tableView
+    }
+
+    private func present(relativeTo parent: NSWindow?) {
+        let tableView = makeTableView()
         let scroll = NSScrollView()
         scroll.documentView = tableView
         scroll.hasVerticalScroller = true
@@ -88,17 +95,27 @@ import ContextCore
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard let tableColumn, let column = Int(tableColumn.identifier.rawValue) else { return nil }
         let values = rows[row + 1]
-        let field = NSTextField(wrappingLabelWithString: column < values.count ? values[column] : "")
-        field.isSelectable = true
-        field.font = .systemFont(ofSize: 13)
+        let field: NSTextField
+        if let reused = tableView.makeView(withIdentifier: Self.cellIdentifier, owner: self) as? NSTextField {
+            field = reused
+        } else {
+            field = NSTextField(wrappingLabelWithString: "")
+            field.identifier = Self.cellIdentifier
+            field.isSelectable = true
+        }
+        field.stringValue = column < values.count ? values[column] : ""
         field.textColor = DeskPalette.ns.ink
-        let alignments = table.displayAlignments
-        if alignments.indices.contains(column) {
-            switch alignments[column] {
-            case .left: field.alignment = .left
-            case .center: field.alignment = .center
-            case .right: field.alignment = .right; field.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
-            }
+        let alignment: MarkdownTable.Alignment = alignments.indices.contains(column) ? alignments[column] : .left
+        switch alignment {
+        case .left:
+            field.alignment = .left
+            field.font = Self.regularFont
+        case .center:
+            field.alignment = .center
+            field.font = Self.regularFont
+        case .right:
+            field.alignment = .right
+            field.font = Self.monospacedDigitFont
         }
         return field
     }
