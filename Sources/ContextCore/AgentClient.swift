@@ -21,8 +21,8 @@ public struct AgentOperationFailure: LocalizedError, Sendable {
     }
     public static func versionMessage(_ version: String?, language: AppLanguage = L10n.language) -> String {
         let suffix = version.map { " " + $0 } ?? ""
-        return L10n.text("Версия Codex\(suffix) не проверена. Подключение остановлено до проверки аккаунта. Повторный вход не поможет. Используй проверенную версию Codex и нажми «Переподключить».",
-                         "Codex version\(suffix) is unverified. Connection stopped before checking your account. Signing in again will not help. Use a verified Codex version, then reconnect.", language: language)
+        return L10n.text("Версия агента\(suffix) не проверена. Подключение остановлено до проверки аккаунта. Повторный вход не поможет. Используй проверенную версию и нажми «Переподключить».",
+                         "Agent version\(suffix) is unverified. Connection stopped before checking your account. Signing in again will not help. Use a verified version, then reconnect.", language: language)
     }
     public func result<T: Sendable>() -> AgentResult<T> {
         if let rejection { return .rejected(rejection) }

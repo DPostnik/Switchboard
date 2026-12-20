@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Made the unverified engine version warning (`AgentOperationFailure.versionMessage`) provider-agnostic in Russian and English, and consolidated shared MCP descriptor building (`SwitchboardMCPServers`), line buffering (`JSONLineBuffer`), generated-image scanning (`GeneratedImageScanner`), and history summary normalization (`AgentSummarySource.from(turns:)`) into `ContextCore` across Claude, Codex, and ACP adapters (Wave 6A).
+
 - Removed approved niche features (Wave 5C, D6): the composer `GitActions` popover and commit/PR draft generation (`GitActions*`, `GitGeneration`), `TelegramBridge` / `TelegramNotifier` settings and polling, `ChromeIndexedDB*` / `browser_import_indexeddb` whole-origin IndexedDB transfer (keeping cookie + Local Storage `browser_import_session`, `switchboard_user_chrome`, and `switchboard_mail`), and obsolete demo/validation docs and scripts (`guides/validation.md`, `guides/demo.md`, `scripts/capture-demo.sh`, `scripts/check-demo-browser.py`), while keeping `ArchiveSummaries` routine-mining intact.
 
 - Removed the built-in notch island UI and DeskBuddy (`NotchIslandView.swift`, `DeskBuddy.swift`, `NotchIslandController.swift`, and Settings → General/Notifications notch toggles), extracting `FringeSnapshotSource` so the standalone Fringe app continues receiving identical live chat, approval, sub-agent, and background-task snapshots.
