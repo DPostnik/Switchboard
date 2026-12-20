@@ -17,6 +17,7 @@ sys.dont_write_bytecode = True
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--resources', type=Path, required=True)
+    parser.add_argument('--workload', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     os.umask(0o077)
@@ -24,7 +25,7 @@ def main():
     sys.path.insert(0, str(args.resources.resolve()))
     from server import Browser
     from install import ROOT, LOCK
-    workload = json.loads(Path(__file__).with_name('englishjobs-workflow.json').read_text())
+    workload = json.loads(args.workload.read_text())
     config, url = workload['selectors'], workload['url']
     report = {'startedAt': datetime.datetime.now(datetime.timezone.utc).isoformat(),
               'workload': workload, 'runs': [], 'modelTokens': None,

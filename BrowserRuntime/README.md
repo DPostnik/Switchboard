@@ -252,7 +252,7 @@ of attributes and bounded properties. It does not cross frame or shadow boundari
 Run `python3 -B -m unittest discover -s Tests/BrowserRuntime -p 'test_*.py'` for offline
 checks. Run `python3 Tests/BrowserRuntime/smoke.py` after installing for the real Chrome
 fixture checks. App build and Swift checks use the repository's usual scripts.
-See `BrowserRuntime/PLAN.md` in the repository for the delivery sequence.
+See `guides/archive/browser-runtime/PLAN.md` in the repository for the delivery sequence.
 
 The host records the dedicated Chrome PID, process birth, exact launch command and
 browser endpoint ID. Attachment requires a matching process and an exclusively
