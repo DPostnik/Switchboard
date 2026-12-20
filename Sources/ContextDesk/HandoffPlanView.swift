@@ -326,25 +326,38 @@ private struct HandoffPlanPopover: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(DeskPalette.attentionWash, in: RoundedRectangle(cornerRadius: 8))
                     } else if control.autoAdvanceEnabled {
-                        let activeApproved = remainingSteps.first.flatMap { step in
+                        let approvedList = remainingSteps.compactMap { step in
                             control.approvedSteps[step.id.lowercased()] ?? control.approvedSteps[step.id]
                         }
-                        if let activeApproved {
-                            let targetProjectID = remainingSteps.first?.targetProjectID
-                            let modelLabel = activeApproved.model.map { model.handoffModelTitle($0, for: activeApproved.agent) }
-                                ?? L10n.text("По умолчанию (", "Default (") + model.handoffModelTitle(model.resolvedDefaultModel(activeApproved.agent, project: targetProjectID), for: activeApproved.agent) + ")"
-                            let effortLabel: String? = {
-                                if let e = activeApproved.effort {
-                                    return model.handoffEffortTitle(e, for: activeApproved.agent)
-                                }
-                                let opts = model.handoffEffortOptions(for: activeApproved.agent, model: activeApproved.model, project: targetProjectID)
-                                guard !opts.isEmpty else { return nil }
-                                return model.handoffEffortTitle(model.resolvedDefaultEffort(activeApproved.agent, project: targetProjectID), for: activeApproved.agent)
-                            }()
-                            let summary = [model.agentName(activeApproved.agent), modelLabel, effortLabel].compactMap { $0 }.joined(separator: " · ")
-                            Text(L10n.text("Модель: ", "Model: ") + summary)
-                                .font(.ui(.caption).weight(.medium))
-                                .foregroundStyle(DeskPalette.inkSoft)
+                        if let firstApproved = approvedList.first {
+                            let allSame = approvedList.allSatisfy {
+                                $0.agent == firstApproved.agent
+                                    && $0.model == firstApproved.model
+                                    && $0.effort == firstApproved.effort
+                                    && $0.roleAddOns == firstApproved.roleAddOns
+                            }
+                            if allSame {
+                                let targetProjectID = remainingSteps.first?.targetProjectID
+                                let modelLabel = firstApproved.model.map { model.handoffModelTitle($0, for: firstApproved.agent) }
+                                    ?? L10n.text("По умолчанию (", "Default (") + model.handoffModelTitle(model.resolvedDefaultModel(firstApproved.agent, project: targetProjectID), for: firstApproved.agent) + ")"
+                                let effortLabel: String? = {
+                                    if let e = firstApproved.effort {
+                                        return model.handoffEffortTitle(e, for: firstApproved.agent)
+                                    }
+                                    let opts = model.handoffEffortOptions(for: firstApproved.agent, model: firstApproved.model, project: targetProjectID)
+                                    guard !opts.isEmpty else { return nil }
+                                    return model.handoffEffortTitle(model.resolvedDefaultEffort(firstApproved.agent, project: targetProjectID), for: firstApproved.agent)
+                                }()
+                                let addOnLabels = (firstApproved.roleAddOns ?? []).compactMap(RoleAddOn.init(rawValue:)).map { $0.title }
+                                let summary = ([model.agentName(firstApproved.agent), modelLabel, effortLabel].compactMap { $0 } + addOnLabels).joined(separator: " · ")
+                                Text(L10n.text("Модель: ", "Model: ") + summary)
+                                    .font(.ui(.caption).weight(.medium))
+                                    .foregroundStyle(DeskPalette.inkSoft)
+                            } else {
+                                Text(L10n.text("Параметры шагов: настроены по шагам", "Step settings: configured per step"))
+                                    .font(.ui(.caption).weight(.medium))
+                                    .foregroundStyle(DeskPalette.inkSoft)
+                            }
                         }
                         Text(L10n.text(
                             "После чистого завершения шага начнётся 5-секундный отсчёт перед запуском следующего шага в том же проекте и роли.",
@@ -370,6 +383,15 @@ private struct HandoffPlanPopover: View {
                         let isDismissed = control.dismissedStepIDs.contains(stepKey)
                         let hasNextPending = plan.nextPendingStep(after: step.id, control: control) != nil
                         let canManualFallback = !cancelled && status != .completed && status != .skipped && status != .pending && hasNextPending
+                        let resolvedConfig = model.resolvedHandoffStepConfig(for: step, control: control)
+                        let concrete = model.resolveValidatedHandoffModelAndEffort(
+                            agent: resolvedConfig.agent,
+                            model: resolvedConfig.model,
+                            effort: resolvedConfig.effort,
+                            project: step.targetProjectID
+                        )
+                        let stepModelLabel = model.handoffModelTitle(concrete.model, for: resolvedConfig.agent)
+                        let stepEffortLabel = concrete.effort.isEmpty ? nil : model.handoffEffortTitle(concrete.effort, for: resolvedConfig.agent)
 
                         VStack(alignment: .leading, spacing: .ui(4)) {
                             HStack(alignment: .firstTextBaseline, spacing: .ui(6)) {
@@ -381,7 +403,7 @@ private struct HandoffPlanPopover: View {
                                     .font(.ui(.caption2).weight(.medium))
                                     .foregroundStyle(DeskPalette.muted)
                             }
-                            HStack(spacing: .ui(8)) {
+                            HStack(spacing: .ui(6)) {
                                 Text(step.targetProjectName)
                                     .font(.ui(.caption))
                                     .foregroundStyle(DeskPalette.muted)
@@ -393,11 +415,35 @@ private struct HandoffPlanPopover: View {
                                         .padding(.vertical, .ui(1))
                                         .background(DeskPalette.accentWash, in: Capsule())
                                 }
+                                if status != .pending || cancelled {
+                                    if !stepModelLabel.isEmpty {
+                                        Text(stepEffortLabel.map { "\(stepModelLabel) (\($0))" } ?? stepModelLabel)
+                                            .font(.ui(.caption2))
+                                            .foregroundStyle(DeskPalette.muted)
+                                            .lineLimit(1)
+                                    }
+                                    ForEach(RoleAddOn.allCases.filter { resolvedConfig.effectiveRoleAddOns.contains($0) }) { addOn in
+                                        Label(addOn.title, systemImage: addOn.symbol)
+                                            .font(.ui(.caption2))
+                                            .foregroundStyle(DeskPalette.accentDeep)
+                                            .padding(.horizontal, .ui(5))
+                                            .padding(.vertical, .ui(1))
+                                            .background(DeskPalette.accentWash, in: Capsule())
+                                    }
+                                }
                                 if let sha = step.commitSHA, !sha.isEmpty {
                                     Text(sha)
                                         .font(.ui(.caption2).monospaced())
                                         .foregroundStyle(DeskPalette.muted)
                                 }
+                            }
+                            if !cancelled && status == .pending {
+                                HandoffPlanStepInlineControls(
+                                    model: model,
+                                    planID: plan.id,
+                                    step: step,
+                                    resolved: resolvedConfig
+                                )
                             }
                             if let summary = step.summary ?? control.manualStepCompletions[stepKey]?.summary, !summary.isEmpty {
                                 Text(summary)
@@ -517,9 +563,120 @@ private struct HandoffPlanPopover: View {
     }
 }
 
+/// Compact inline per-step model, reasoning effort, and add-on controls for a `pending` step in `HandoffPlanPopover`.
+private struct HandoffPlanStepInlineControls: View {
+    @ObservedObject var model: DeskModel
+    let planID: String
+    let step: HandoffPlanStep
+    let resolved: ResolvedHandoffStepConfig
+
+    var body: some View {
+        let modelOpts = model.handoffModelOptions(for: resolved.agent)
+        let defaultModelName = model.handoffModelTitle(model.resolvedDefaultModel(resolved.agent, project: step.targetProjectID), for: resolved.agent)
+        let modelSelectOptions: [DeskSelectOption<String>] = [
+            DeskSelectOption(
+                value: "",
+                title: defaultModelName.isEmpty
+                    ? L10n.text("По умолчанию", "Default")
+                    : L10n.text("По умолч. (\(defaultModelName))", "Default (\(defaultModelName))")
+            )
+        ] + modelOpts.map { DeskSelectOption(value: $0.id, title: $0.title) }
+
+        let effortOpts = model.handoffEffortOptions(for: resolved.agent, model: resolved.model, project: step.targetProjectID)
+        let defaultEffortName = model.handoffEffortTitle(
+            model.resolveValidatedHandoffModelAndEffort(
+                agent: resolved.agent,
+                model: resolved.model,
+                effort: nil,
+                project: step.targetProjectID
+            ).effort,
+            for: resolved.agent
+        )
+        let effortSelectOptions: [DeskSelectOption<String>] = [
+            DeskSelectOption(
+                value: "",
+                title: defaultEffortName.isEmpty
+                    ? L10n.text("По умолчанию", "Default")
+                    : L10n.text("По умолч. (\(defaultEffortName))", "Default (\(defaultEffortName))")
+            )
+        ] + effortOpts.map { DeskSelectOption(value: $0.id, title: $0.title) }
+
+        VStack(alignment: .leading, spacing: .ui(4)) {
+            HStack(spacing: .ui(6)) {
+                DeskSelect(
+                    title: L10n.text("Модель", "Model"),
+                    selection: Binding(
+                        get: { resolved.model ?? "" },
+                        set: { next in
+                            model.updatePendingHandoffPlanStepConfig(
+                                planID: planID,
+                                stepID: step.id,
+                                model: next.isEmpty ? nil : next,
+                                updateModel: true
+                            )
+                        }
+                    ),
+                    options: modelSelectOptions
+                )
+                if !effortOpts.isEmpty {
+                    DeskSelect(
+                        title: L10n.text("Рассуждение", "Reasoning"),
+                        selection: Binding(
+                            get: { resolved.effort ?? "" },
+                            set: { next in
+                                model.updatePendingHandoffPlanStepConfig(
+                                    planID: planID,
+                                    stepID: step.id,
+                                    effort: next.isEmpty ? nil : next,
+                                    updateEffort: true
+                                )
+                            }
+                        ),
+                        options: effortSelectOptions
+                    )
+                }
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: .ui(10)) {
+                ForEach(RoleAddOn.allCases) { addOn in
+                    Toggle(isOn: Binding(
+                        get: { resolved.effectiveRoleAddOns.contains(addOn) },
+                        set: { enabled in
+                            var next = resolved.effectiveRoleAddOns
+                            if enabled { next.insert(addOn) } else { next.remove(addOn) }
+                            let canonical = RoleAddOn.allCases.filter(next.contains).map(\.rawValue)
+                            model.updatePendingHandoffPlanStepConfig(
+                                planID: planID,
+                                stepID: step.id,
+                                roleAddOns: canonical,
+                                updateRoleAddOns: true
+                            )
+                        }
+                    )) {
+                        Label(addOn.title, systemImage: addOn.symbol)
+                            .font(.ui(.caption))
+                            .foregroundStyle(DeskPalette.inkSoft)
+                    }
+                    .toggleStyle(.checkbox)
+                    .controlSize(.small)
+                }
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(.top, .ui(2))
+    }
+}
+
+private struct HandoffPlanStepReviewDraft: Equatable {
+    var model: String
+    var effort: String
+    var roleAddOns: Set<RoleAddOn>
+    var hasExplicitAddOns: Bool
+}
+
 /// Read-only review sheet required on macOS before opting into `autoAdvance` or re-approving after
 /// `planModified`, `proposalMismatch`, or `roleChanged`. Shows full prompts, acceptance criteria,
-/// target project, agent, effective role, and worktree setting for every remaining step.
+/// target project, agent, effective role, per-step model/effort/add-ons, and worktree setting for every remaining step.
 private struct HandoffPlanAutoAdvanceReviewSheet: View {
     @ObservedObject var model: DeskModel
     let plan: HandoffPlan
@@ -530,6 +687,7 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
     @State private var selectedAgent: AgentConnectionID
     @State private var selectedModel: String
     @State private var selectedEffort: String
+    @State private var stepDrafts: [String: HandoffPlanStepReviewDraft]
     @State private var openChatAfterAutoLaunch: Bool
 
     init(model: DeskModel, plan: HandoffPlan, chat: Chat, isReapproving: Bool) {
@@ -540,35 +698,53 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
         let control = model.handoffPlanControl(for: plan.id)
         let remaining = model.remainingStepsForAutoAdvanceReview(plan: plan)
         let firstProjectID = remaining.first?.targetProjectID ?? chat.projectID
-        let existingApproved = remaining.first.flatMap { step in
-            control.approvedSteps[step.id.lowercased()] ?? control.approvedSteps[step.id]
-        }
-        let initialAgent = existingApproved?.agent ?? model.defaultHandoffAgent()
-        let initialModel: String
-        let initialEffort: String
-        if let existingApproved {
-            initialModel = existingApproved.model ?? ""
-            initialEffort = existingApproved.effort ?? ""
+        let firstResolved = remaining.first.map { model.resolvedHandoffStepConfig(for: $0, control: control) }
+        let initialAgent = firstResolved?.agent ?? model.defaultHandoffAgent()
+
+        let fallbackModel: String
+        let fallbackEffort: String
+        if let firstResolved, (firstResolved.model != nil || firstResolved.effort != nil || firstResolved.hasManualModelOverride || firstResolved.hasManualEffortOverride) {
+            fallbackModel = firstResolved.model ?? ""
+            fallbackEffort = firstResolved.effort ?? ""
         } else if chat.nativeSession?.connection == initialAgent {
             let modelOpts = model.handoffModelOptions(for: initialAgent)
             let chatModel = HandoffPlanAutoAdvance.normalizedSelection(chat.model)
             let validChatModel = chatModel.flatMap { candidate in modelOpts.contains(where: { $0.id == candidate }) ? candidate : nil }
-            initialModel = validChatModel ?? ""
+            fallbackModel = validChatModel ?? ""
             let effectiveModel = validChatModel ?? model.resolvedDefaultModel(initialAgent, project: firstProjectID)
             let allowedEfforts = model.allowedHandoffEfforts(for: initialAgent, modelID: effectiveModel)
             let chatEffort = HandoffPlanAutoAdvance.normalizedSelection(chat.effort)
-            initialEffort = chatEffort.flatMap { allowedEfforts.contains($0) ? $0 : nil } ?? ""
+            fallbackEffort = chatEffort.flatMap { allowedEfforts.contains($0) ? $0 : nil } ?? ""
         } else {
-            initialModel = ""
-            initialEffort = ""
+            fallbackModel = ""
+            fallbackEffort = ""
         }
+
+        var drafts: [String: HandoffPlanStepReviewDraft] = [:]
+        for step in remaining {
+            let key = step.id.lowercased()
+            let resolved = model.resolvedHandoffStepConfig(for: step, control: control, fallbackAgent: initialAgent)
+            let hasStepPreference = resolved.hasManualModelOverride
+                || resolved.hasManualEffortOverride
+                || control.approvedSteps[key] != nil
+                || step.model != nil
+                || step.effort != nil
+            drafts[key] = HandoffPlanStepReviewDraft(
+                model: hasStepPreference ? (resolved.model ?? "") : fallbackModel,
+                effort: hasStepPreference ? (resolved.effort ?? "") : fallbackEffort,
+                roleAddOns: resolved.effectiveRoleAddOns,
+                hasExplicitAddOns: resolved.roleAddOns != nil
+            )
+        }
+
         _selectedAgent = State(initialValue: initialAgent)
-        _selectedModel = State(initialValue: initialModel)
-        _selectedEffort = State(initialValue: initialEffort)
+        _selectedModel = State(initialValue: fallbackModel)
+        _selectedEffort = State(initialValue: fallbackEffort)
+        _stepDrafts = State(initialValue: drafts)
         _openChatAfterAutoLaunch = State(initialValue: control.autoAdvanceOpenChat)
     }
 
-    private func reconcileSelection(projectID: UUID?) {
+    private func reconcileSelection(projectID: UUID?, remaining: [HandoffPlanStep]) {
         let modelOpts = model.handoffModelOptions(for: selectedAgent)
         if !selectedModel.isEmpty && !modelOpts.contains(where: { $0.id == selectedModel }) {
             selectedModel = ""
@@ -580,6 +756,57 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
         )
         if !selectedEffort.isEmpty && !effortOpts.contains(where: { $0.id == selectedEffort }) {
             selectedEffort = ""
+        }
+        for step in remaining {
+            let key = step.id.lowercased()
+            guard var draft = stepDrafts[key] else { continue }
+            if !draft.model.isEmpty && !modelOpts.contains(where: { $0.id == draft.model }) {
+                draft.model = ""
+            }
+            let stepEffortOpts = model.handoffEffortOptions(
+                for: selectedAgent,
+                model: draft.model.isEmpty ? nil : draft.model,
+                project: step.targetProjectID
+            )
+            if !draft.effort.isEmpty && !stepEffortOpts.contains(where: { $0.id == draft.effort }) {
+                draft.effort = ""
+            }
+            stepDrafts[key] = draft
+        }
+    }
+
+    private func applyModelToAll(_ newModel: String, remaining: [HandoffPlanStep]) {
+        for step in remaining {
+            let key = step.id.lowercased()
+            var draft = stepDrafts[key] ?? HandoffPlanStepReviewDraft(model: "", effort: "", roleAddOns: [], hasExplicitAddOns: false)
+            draft.model = newModel
+            let opts = model.handoffEffortOptions(for: selectedAgent, model: newModel.isEmpty ? nil : newModel, project: step.targetProjectID)
+            if !draft.effort.isEmpty && !opts.contains(where: { $0.id == draft.effort }) {
+                draft.effort = ""
+            }
+            stepDrafts[key] = draft
+        }
+    }
+
+    private func applyEffortToAll(_ newEffort: String, remaining: [HandoffPlanStep]) {
+        for step in remaining {
+            let key = step.id.lowercased()
+            var draft = stepDrafts[key] ?? HandoffPlanStepReviewDraft(model: "", effort: "", roleAddOns: [], hasExplicitAddOns: false)
+            let opts = model.handoffEffortOptions(for: selectedAgent, model: draft.model.isEmpty ? nil : draft.model, project: step.targetProjectID)
+            if newEffort.isEmpty || opts.contains(where: { $0.id == newEffort }) {
+                draft.effort = newEffort
+                stepDrafts[key] = draft
+            }
+        }
+    }
+
+    private func applyAddOnToAll(_ addOn: RoleAddOn, enabled: Bool, remaining: [HandoffPlanStep]) {
+        for step in remaining {
+            let key = step.id.lowercased()
+            var draft = stepDrafts[key] ?? HandoffPlanStepReviewDraft(model: "", effort: "", roleAddOns: [], hasExplicitAddOns: true)
+            if enabled { draft.roleAddOns.insert(addOn) } else { draft.roleAddOns.remove(addOn) }
+            draft.hasExplicitAddOns = true
+            stepDrafts[key] = draft
         }
     }
 
@@ -628,8 +855,8 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
                 .foregroundStyle(DeskPalette.ink)
 
             Text(L10n.text(
-                "Проверь промпты, проекты, роли и ветки всех оставшихся шагов. Уже выставленная карточка запускается вручную; автозапуск начнёт действовать со следующего перехода и остановится при смене проекта или роли.",
-                "Review the prompts, projects, roles, and worktrees of all remaining steps. Any already staged card still launches manually; auto-advance begins on the next transition and pauses on project or role changes."
+                "Проверь промпты, проекты, роли, модели, рассуждение и доступы всех оставшихся шагов. Настройки ниже можно задать для всех шагов сразу или по отдельности для каждого шага.",
+                "Review the prompts, projects, roles, models, reasoning, and add-ons of all remaining steps. You can apply defaults to all steps below or customize each step individually."
             ))
             .font(.ui(.caption))
             .foregroundStyle(DeskPalette.muted)
@@ -642,29 +869,58 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
                         options: model.selectableAgentIDs.map { DeskSelectOption(value: $0, title: model.agentName($0)) }
                     )
                     DeskSelect(
-                        title: L10n.text("Модель", "Model"),
-                        selection: $selectedModel,
+                        title: L10n.text("Модель (всем)", "Model (all)"),
+                        selection: Binding(
+                            get: { selectedModel },
+                            set: { next in
+                                selectedModel = next
+                                applyModelToAll(next, remaining: remaining)
+                            }
+                        ),
                         options: modelSelectOptions
                     )
                     if !effortOpts.isEmpty {
                         DeskSelect(
-                            title: L10n.text("Рассуждение", "Reasoning"),
-                            selection: $selectedEffort,
+                            title: L10n.text("Рассуждение (всем)", "Reasoning (all)"),
+                            selection: Binding(
+                                get: { selectedEffort },
+                                set: { next in
+                                    selectedEffort = next
+                                    applyEffortToAll(next, remaining: remaining)
+                                }
+                            ),
                             options: effortSelectOptions
                         )
                     }
                     Spacer(minLength: 0)
                 }
-                Toggle(L10n.text("Открывать чат после автозапуска", "Open chat after auto-launch"), isOn: $openChatAfterAutoLaunch)
-                    .toggleStyle(.checkbox)
-                    .font(.ui(.callout))
-                    .foregroundStyle(DeskPalette.ink)
+                HStack(spacing: .ui(12)) {
+                    ForEach(RoleAddOn.allCases) { addOn in
+                        let allEnabled = !remaining.isEmpty && remaining.allSatisfy { step in
+                            stepDrafts[step.id.lowercased()]?.roleAddOns.contains(addOn) == true
+                        }
+                        Toggle(isOn: Binding(
+                            get: { allEnabled },
+                            set: { enabled in applyAddOnToAll(addOn, enabled: enabled, remaining: remaining) }
+                        )) {
+                            Label(addOn.title + L10n.text(" (всем)", " (all)"), systemImage: addOn.symbol)
+                                .font(.ui(.caption))
+                                .foregroundStyle(DeskPalette.ink)
+                        }
+                        .toggleStyle(.checkbox)
+                    }
+                    Spacer(minLength: 0)
+                    Toggle(L10n.text("Открывать чат после автозапуска", "Open chat after auto-launch"), isOn: $openChatAfterAutoLaunch)
+                        .toggleStyle(.checkbox)
+                        .font(.ui(.caption))
+                        .foregroundStyle(DeskPalette.ink)
+                }
             }
             .onChange(of: selectedAgent) { _, _ in
-                reconcileSelection(projectID: firstProjectID)
+                reconcileSelection(projectID: firstProjectID, remaining: remaining)
             }
             .onChange(of: selectedModel) { _, _ in
-                reconcileSelection(projectID: firstProjectID)
+                reconcileSelection(projectID: firstProjectID, remaining: remaining)
             }
 
             if operatorBlocked {
@@ -683,18 +939,48 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: .ui(10)) {
                     ForEach(remaining) { step in
+                        let stepKey = step.id.lowercased()
                         let position = (plan.stepIndex(id: step.id) ?? 0) + 1
                         let targetProject = model.state.projects.first { $0.id == step.targetProjectID && !$0.isRemoved }
                         let effectiveRole = targetProject?.chatRole(model.roleCatalog)
                         let isOperator = effectiveRole?.id == AgentRoleID.fullOperator || effectiveRole?.profile.effective.isUnrestricted == true
-                        let resolvedForStep = model.resolveValidatedHandoffModelAndEffort(
-                            agent: selectedAgent,
-                            model: selectedModel.isEmpty ? nil : selectedModel,
-                            effort: selectedEffort.isEmpty ? nil : selectedEffort,
+                        let draft = stepDrafts[stepKey] ?? HandoffPlanStepReviewDraft(
+                            model: selectedModel,
+                            effort: selectedEffort,
+                            roleAddOns: targetProject.map(DeskModel.projectAddOns) ?? [],
+                            hasExplicitAddOns: false
+                        )
+                        let stepDefaultModelName = model.handoffModelTitle(model.resolvedDefaultModel(selectedAgent, project: step.targetProjectID), for: selectedAgent)
+                        let stepModelSelectOptions: [DeskSelectOption<String>] = [
+                            DeskSelectOption(
+                                value: "",
+                                title: stepDefaultModelName.isEmpty
+                                    ? L10n.text("По умолчанию", "Default")
+                                    : L10n.text("По умолч. (\(stepDefaultModelName))", "Default (\(stepDefaultModelName))")
+                            )
+                        ] + modelOpts.map { DeskSelectOption(value: $0.id, title: $0.title) }
+                        let stepEffortOpts = model.handoffEffortOptions(
+                            for: selectedAgent,
+                            model: draft.model.isEmpty ? nil : draft.model,
                             project: step.targetProjectID
                         )
-                        let stepModelTitle = model.handoffModelTitle(resolvedForStep.model, for: selectedAgent)
-                        let stepEffortTitle = resolvedForStep.effort.isEmpty ? nil : model.handoffEffortTitle(resolvedForStep.effort, for: selectedAgent)
+                        let stepDefaultEffortName = model.handoffEffortTitle(
+                            model.resolveValidatedHandoffModelAndEffort(
+                                agent: selectedAgent,
+                                model: draft.model.isEmpty ? nil : draft.model,
+                                effort: nil,
+                                project: step.targetProjectID
+                            ).effort,
+                            for: selectedAgent
+                        )
+                        let stepEffortSelectOptions: [DeskSelectOption<String>] = [
+                            DeskSelectOption(
+                                value: "",
+                                title: stepDefaultEffortName.isEmpty
+                                    ? L10n.text("По умолчанию", "Default")
+                                    : L10n.text("По умолч. (\(stepDefaultEffortName))", "Default (\(stepDefaultEffortName))")
+                            )
+                        ] + stepEffortOpts.map { DeskSelectOption(value: $0.id, title: $0.title) }
 
                         VStack(alignment: .leading, spacing: .ui(6)) {
                             HStack(spacing: .ui(6)) {
@@ -716,13 +1002,70 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
                                 Text("·")
                                 Text(L10n.text("Агент: ", "Agent: ") + model.agentName(selectedAgent))
                                 Text("·")
-                                Text(L10n.text("Модель: ", "Model: ") + (stepEffortTitle.map { "\(stepModelTitle) (\($0))" } ?? stepModelTitle))
-                                Text("·")
                                 Text(L10n.text("Роль: ", "Role: ") + (effectiveRole?.title ?? L10n.text("неизвестна", "unknown")))
                                     .foregroundStyle(isOperator ? DeskPalette.attentionInk : DeskPalette.muted)
                             }
                             .font(.ui(.caption))
                             .foregroundStyle(DeskPalette.muted)
+
+                            HStack(spacing: .ui(8)) {
+                                DeskSelect(
+                                    title: L10n.text("Модель", "Model"),
+                                    selection: Binding(
+                                        get: { draft.model },
+                                        set: { next in
+                                            var updated = draft
+                                            updated.model = next
+                                            let nextEfforts = model.handoffEffortOptions(
+                                                for: selectedAgent,
+                                                model: next.isEmpty ? nil : next,
+                                                project: step.targetProjectID
+                                            )
+                                            if !updated.effort.isEmpty && !nextEfforts.contains(where: { $0.id == updated.effort }) {
+                                                updated.effort = ""
+                                            }
+                                            stepDrafts[stepKey] = updated
+                                        }
+                                    ),
+                                    options: stepModelSelectOptions
+                                )
+                                if !stepEffortOpts.isEmpty {
+                                    DeskSelect(
+                                        title: L10n.text("Рассуждение", "Reasoning"),
+                                        selection: Binding(
+                                            get: { draft.effort },
+                                            set: { next in
+                                                var updated = draft
+                                                updated.effort = next
+                                                stepDrafts[stepKey] = updated
+                                            }
+                                        ),
+                                        options: stepEffortSelectOptions
+                                    )
+                                }
+                                Spacer(minLength: 0)
+                            }
+
+                            HStack(spacing: .ui(10)) {
+                                ForEach(RoleAddOn.allCases) { addOn in
+                                    Toggle(isOn: Binding(
+                                        get: { draft.roleAddOns.contains(addOn) },
+                                        set: { enabled in
+                                            var updated = draft
+                                            if enabled { updated.roleAddOns.insert(addOn) } else { updated.roleAddOns.remove(addOn) }
+                                            updated.hasExplicitAddOns = true
+                                            stepDrafts[stepKey] = updated
+                                        }
+                                    )) {
+                                        Label(addOn.title, systemImage: addOn.symbol)
+                                            .font(.ui(.caption))
+                                            .foregroundStyle(DeskPalette.inkSoft)
+                                    }
+                                    .toggleStyle(.checkbox)
+                                    .controlSize(.small)
+                                }
+                                Spacer(minLength: 0)
+                            }
 
                             Text(step.prompt)
                                 .font(.ui(.caption))
@@ -746,7 +1089,7 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
                     }
                 }
             }
-            .frame(maxHeight: 360)
+            .frame(maxHeight: 380)
 
             HStack {
                 Spacer(minLength: 0)
@@ -760,6 +1103,21 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
                        : L10n.text("Включить автозапуск", "Enable auto-advance")) {
                     let chosenModel = selectedModel.isEmpty ? nil : selectedModel
                     let chosenEffort = selectedEffort.isEmpty ? nil : selectedEffort
+                    var perStep: [String: HandoffPlanStepSelectionInput] = [:]
+                    for step in remaining {
+                        let key = step.id.lowercased()
+                        if let draft = stepDrafts[key] {
+                            let canonicalAddOns: [String]? = draft.hasExplicitAddOns
+                                ? RoleAddOn.allCases.filter(draft.roleAddOns.contains).map(\.rawValue)
+                                : nil
+                            perStep[key] = HandoffPlanStepSelectionInput(
+                                agent: selectedAgent,
+                                model: draft.model.isEmpty ? nil : draft.model,
+                                effort: draft.effort.isEmpty ? nil : draft.effort,
+                                roleAddOns: canonicalAddOns
+                            )
+                        }
+                    }
                     let failure: HandoffPlanPauseReason?
                     if isReapproving {
                         failure = model.reapproveAndResumeHandoffPlanAutoAdvance(
@@ -767,6 +1125,7 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
                             agent: selectedAgent,
                             model: chosenModel,
                             effort: chosenEffort,
+                            stepSelections: perStep,
                             openChat: openChatAfterAutoLaunch,
                             currentChatID: chat.id
                         )
@@ -776,6 +1135,7 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
                             agent: selectedAgent,
                             model: chosenModel,
                             effort: chosenEffort,
+                            stepSelections: perStep,
                             openChat: openChatAfterAutoLaunch,
                             currentChatID: chat.id
                         )
@@ -789,7 +1149,7 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
             }
         }
         .padding(16)
-        .frame(width: 580)
+        .frame(width: 620)
     }
 }
 
@@ -805,16 +1165,27 @@ private struct HandoffPlanStepEditSheet: View {
     @State private var prompt: String
     @State private var acceptanceCriteria: String
     @State private var useWorktree: Bool
+    @State private var selectedAgent: AgentConnectionID
+    @State private var selectedModel: String
+    @State private var selectedEffort: String
+    @State private var selectedAddOns: Set<RoleAddOn>
+    @State private var didChangeConfig: Bool = false
 
     init(model: DeskModel, plan: HandoffPlan, step: HandoffPlanStep) {
         self.model = model
         self.plan = plan
         self.step = step
+        let control = model.handoffPlanControl(for: plan.id)
+        let resolved = model.resolvedHandoffStepConfig(for: step, control: control)
         _title = State(initialValue: step.title)
         _targetProjectID = State(initialValue: step.targetProjectID)
         _prompt = State(initialValue: step.prompt)
         _acceptanceCriteria = State(initialValue: step.acceptanceCriteria ?? "")
         _useWorktree = State(initialValue: step.useWorktree)
+        _selectedAgent = State(initialValue: resolved.agent)
+        _selectedModel = State(initialValue: resolved.model ?? "")
+        _selectedEffort = State(initialValue: resolved.effort ?? "")
+        _selectedAddOns = State(initialValue: resolved.effectiveRoleAddOns)
     }
 
     var body: some View {
@@ -826,6 +1197,39 @@ private struct HandoffPlanStepEditSheet: View {
             || HandoffPlan.sanitizeMultiLine(acceptanceCriteria, maxBytes: HandoffPlan.maximumAcceptanceCriteriaBytes) != nil
         let projectValid = projects.contains { $0.id == targetProjectID }
         let canSave = titleValid && promptValid && criteriaValid && projectValid
+
+        let modelOpts = model.handoffModelOptions(for: selectedAgent)
+        let defaultModelName = model.handoffModelTitle(model.resolvedDefaultModel(selectedAgent, project: targetProjectID), for: selectedAgent)
+        let modelSelectOptions: [DeskSelectOption<String>] = [
+            DeskSelectOption(
+                value: "",
+                title: defaultModelName.isEmpty
+                    ? L10n.text("По умолчанию проекта", "Project default")
+                    : L10n.text("По умолчанию (\(defaultModelName))", "Default (\(defaultModelName))")
+            )
+        ] + modelOpts.map { DeskSelectOption(value: $0.id, title: $0.title) }
+        let effortOpts = model.handoffEffortOptions(
+            for: selectedAgent,
+            model: selectedModel.isEmpty ? nil : selectedModel,
+            project: targetProjectID
+        )
+        let defaultEffortName = model.handoffEffortTitle(
+            model.resolveValidatedHandoffModelAndEffort(
+                agent: selectedAgent,
+                model: selectedModel.isEmpty ? nil : selectedModel,
+                effort: nil,
+                project: targetProjectID
+            ).effort,
+            for: selectedAgent
+        )
+        let effortSelectOptions: [DeskSelectOption<String>] = [
+            DeskSelectOption(
+                value: "",
+                title: defaultEffortName.isEmpty
+                    ? L10n.text("По умолчанию", "Default")
+                    : L10n.text("По умолчанию (\(defaultEffortName))", "Default (\(defaultEffortName))")
+            )
+        ] + effortOpts.map { DeskSelectOption(value: $0.id, title: $0.title) }
 
         VStack(alignment: .leading, spacing: .ui(12)) {
             Text(L10n.text("Редактировать шаг плана", "Edit plan step"))
@@ -859,6 +1263,56 @@ private struct HandoffPlanStepEditSheet: View {
                     .toggleStyle(.checkbox)
                     .font(.ui(.callout))
                     .foregroundStyle(DeskPalette.ink)
+                Spacer(minLength: 0)
+            }
+
+            HStack(spacing: .ui(10)) {
+                DeskSelect(
+                    title: L10n.text("Модель", "Model"),
+                    selection: Binding(
+                        get: { selectedModel },
+                        set: { next in
+                            selectedModel = next
+                            didChangeConfig = true
+                            let nextEfforts = model.handoffEffortOptions(for: selectedAgent, model: next.isEmpty ? nil : next, project: targetProjectID)
+                            if !selectedEffort.isEmpty && !nextEfforts.contains(where: { $0.id == selectedEffort }) {
+                                selectedEffort = ""
+                            }
+                        }
+                    ),
+                    options: modelSelectOptions
+                )
+                if !effortOpts.isEmpty {
+                    DeskSelect(
+                        title: L10n.text("Рассуждение", "Reasoning"),
+                        selection: Binding(
+                            get: { selectedEffort },
+                            set: { next in
+                                selectedEffort = next
+                                didChangeConfig = true
+                            }
+                        ),
+                        options: effortSelectOptions
+                    )
+                }
+                Spacer(minLength: 0)
+            }
+
+            HStack(spacing: .ui(12)) {
+                ForEach(RoleAddOn.allCases) { addOn in
+                    Toggle(isOn: Binding(
+                        get: { selectedAddOns.contains(addOn) },
+                        set: { enabled in
+                            if enabled { selectedAddOns.insert(addOn) } else { selectedAddOns.remove(addOn) }
+                            didChangeConfig = true
+                        }
+                    )) {
+                        Label(addOn.title, systemImage: addOn.symbol)
+                            .font(.ui(.callout))
+                            .foregroundStyle(DeskPalette.ink)
+                    }
+                    .toggleStyle(.checkbox)
+                }
                 Spacer(minLength: 0)
             }
 
@@ -909,6 +1363,19 @@ private struct HandoffPlanStepEditSheet: View {
                         useWorktree: useWorktree
                     )
                     if saved {
+                        if didChangeConfig {
+                            let canonicalAddOns = RoleAddOn.allCases.filter(selectedAddOns.contains).map(\.rawValue)
+                            _ = model.updatePendingHandoffPlanStepConfig(
+                                planID: plan.id,
+                                stepID: step.id,
+                                model: selectedModel.isEmpty ? nil : selectedModel,
+                                updateModel: true,
+                                effort: selectedEffort.isEmpty ? nil : selectedEffort,
+                                updateEffort: true,
+                                roleAddOns: canonicalAddOns,
+                                updateRoleAddOns: true
+                            )
+                        }
                         dismiss()
                     }
                 }

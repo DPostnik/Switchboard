@@ -338,4 +338,59 @@ import AgentContract
     var tamperedEffort = control
     tamperedEffort.approvedSteps[step2.id]?.effort = "medium"
     #expect(HandoffPlanAutoAdvance.evaluate(input: .init(plan: plan, currentStepID: step1.id, control: tamperedEffort, matchingProposal: prop2)) == .pause(.planModified))
+
+    // 3. Explicit roleAddOns produce v3 digest, propagate into LaunchConfig, canonicalize order, and detect tampering.
+    let approvedV3 = HandoffPlanAutoAdvance.approvedStep(
+        for: step2, agent: agent, roleID: nil, effectiveRoleID: AgentRoleID.developer,
+        model: "gemini-4-neon", effort: "high", roleAddOns: ["userChrome", "mail", "userChrome"]
+    )
+    #expect(approvedV3.roleAddOns == ["mail", "userChrome"])
+    #expect(approvedV3.digest != approvedV2.digest)
+    #expect(approvedV3.digest != v1Digest)
+
+    let approvedV3Empty = HandoffPlanAutoAdvance.approvedStep(
+        for: step2, agent: agent, roleID: nil, effectiveRoleID: AgentRoleID.developer,
+        model: "gemini-4-neon", effort: "high", roleAddOns: []
+    )
+    #expect(approvedV3Empty.roleAddOns == [])
+    #expect(approvedV3Empty.digest != approvedV2.digest)
+    #expect(approvedV3Empty.digest != approvedV3.digest)
+
+    let controlV3 = HandoffPlanControl(
+        autoAdvanceEnabled: true,
+        autoAdvanceOpenChat: false,
+        planImmutableDigest: HandoffPlanAutoAdvance.planImmutableDigest(for: plan),
+        approvedSteps: [step2.id: approvedV3]
+    )
+    let decisionV3 = HandoffPlanAutoAdvance.evaluate(input: .init(plan: plan, currentStepID: step1.id, control: controlV3, matchingProposal: prop2))
+    guard case .startCountdown(_, _, let cfgV3) = decisionV3 else {
+        Issue.record("Expected startCountdown with v3 roleAddOns, got \(decisionV3)")
+        return
+    }
+    #expect(cfgV3.roleAddOns == ["mail", "userChrome"])
+
+    var tamperedAddOns = controlV3
+    tamperedAddOns.approvedSteps[step2.id]?.roleAddOns = ["mail"]
+    #expect(HandoffPlanAutoAdvance.evaluate(input: .init(plan: plan, currentStepID: step1.id, control: tamperedAddOns, matchingProposal: prop2)) == .pause(.planModified))
+
+    // 4. RemoteHandoffPlanStepConfig & RemoteHandoffLaunch fail closed on unknown add-ons.
+    let validConfig = try RemoteCommand.handoffPlanStepConfig(
+        owner: UUID().uuidString, device: UUID().uuidString, project: project.uuidString, chat: "chat-1",
+        payload: RemoteHandoffPlanStepConfig(planID: plan.id, stepID: step2.id, model: "gemini-4-neon", effort: "high", roleAddOns: ["mail", "userChrome"])
+    )
+    try validConfig.validate()
+    #expect(RemoteCommand.isQueueControlText(validConfig.text))
+
+    #expect(throws: Error.self) {
+        _ = try RemoteCommand.handoffPlanStepConfig(
+            owner: UUID().uuidString, device: UUID().uuidString, project: project.uuidString, chat: "chat-1",
+            payload: RemoteHandoffPlanStepConfig(planID: plan.id, stepID: step2.id, roleAddOns: ["unknownAddOn"])
+        )
+    }
+    #expect(throws: Error.self) {
+        _ = try RemoteCommand.launchHandoff(
+            owner: UUID().uuidString, device: UUID().uuidString, project: project.uuidString, chat: "chat-1",
+            payload: RemoteHandoffLaunch(id: det2, project: project.uuidString, agent: "claude", roleAddOns: ["bogus"], title: "T", prompt: "P")
+        )
+    }
 }

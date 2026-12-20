@@ -14,6 +14,8 @@ public struct HandoffPlanApprovedStep: Codable, Equatable, Sendable {
     public var model: String?
     /// `nil` means inherit the target project's default reasoning effort.
     public var effort: String?
+    /// Canonical sorted `RoleAddOn` raw values; `nil` means inherit the target project's `chatRoleAddOns`.
+    public var roleAddOns: [String]?
     public var digest: String
 
     public init(
@@ -22,6 +24,7 @@ public struct HandoffPlanApprovedStep: Codable, Equatable, Sendable {
         effectiveRoleID: String,
         model: String?,
         effort: String?,
+        roleAddOns: [String]? = nil,
         digest: String
     ) {
         self.agent = agent
@@ -29,11 +32,12 @@ public struct HandoffPlanApprovedStep: Codable, Equatable, Sendable {
         self.effectiveRoleID = effectiveRoleID
         self.model = HandoffPlanAutoAdvance.normalizedSelection(model)
         self.effort = HandoffPlanAutoAdvance.normalizedSelection(effort)
+        self.roleAddOns = HandoffPlanAutoAdvance.normalizedRoleAddOns(roleAddOns)
         self.digest = digest
     }
 
     private enum CodingKeys: String, CodingKey {
-        case agent, roleID, effectiveRoleID, model, effort, digest
+        case agent, roleID, effectiveRoleID, model, effort, roleAddOns, digest
     }
 
     public init(from decoder: Decoder) throws {
@@ -43,6 +47,7 @@ public struct HandoffPlanApprovedStep: Codable, Equatable, Sendable {
         effectiveRoleID = try container.decode(String.self, forKey: .effectiveRoleID)
         model = HandoffPlanAutoAdvance.normalizedSelection(try container.decodeIfPresent(String.self, forKey: .model))
         effort = HandoffPlanAutoAdvance.normalizedSelection(try container.decodeIfPresent(String.self, forKey: .effort))
+        roleAddOns = HandoffPlanAutoAdvance.normalizedRoleAddOns(try container.decodeIfPresent([String].self, forKey: .roleAddOns))
         digest = try container.decode(String.self, forKey: .digest)
     }
 }
@@ -173,6 +178,7 @@ public enum HandoffPlanAutoAdvance {
         public let effectiveRoleID: String
         public let model: String?
         public let effort: String?
+        public let roleAddOns: [String]?
         public let openChat: Bool
 
         public init(
@@ -186,6 +192,7 @@ public enum HandoffPlanAutoAdvance {
             effectiveRoleID: String,
             model: String?,
             effort: String?,
+            roleAddOns: [String]? = nil,
             openChat: Bool
         ) {
             self.planID = planID
@@ -198,6 +205,7 @@ public enum HandoffPlanAutoAdvance {
             self.effectiveRoleID = effectiveRoleID
             self.model = HandoffPlanAutoAdvance.normalizedSelection(model)
             self.effort = HandoffPlanAutoAdvance.normalizedSelection(effort)
+            self.roleAddOns = HandoffPlanAutoAdvance.normalizedRoleAddOns(roleAddOns)
             self.openChat = openChat
         }
     }
@@ -290,6 +298,14 @@ public enum HandoffPlanAutoAdvance {
         return trimmed.isEmpty ? nil : trimmed
     }
 
+    /// Normalizes an optional add-on list into canonical `RoleAddOn.allCases` order (deduped), dropping unknown IDs.
+    /// `nil` stays `nil` (inherit project default); an empty array stays `[]` (explicitly no add-ons).
+    public static func normalizedRoleAddOns(_ raw: [String]?) -> [String]? {
+        guard let raw else { return nil }
+        let valid = Set(raw.compactMap(RoleAddOn.init(rawValue:)))
+        return RoleAddOn.allCases.filter(valid.contains).map(\.rawValue)
+    }
+
     /// SHA-256 over immutable plan metadata (`title`, `documentPath`, `documentProjectID`, `sharedContext`, ordered `[step.id]`).
     public static func planImmutableDigest(for plan: HandoffPlan) -> String {
         var fields: [String] = [
@@ -305,22 +321,31 @@ public enum HandoffPlanAutoAdvance {
     }
 
     /// SHA-256 over immutable step intent and target (`stepID`, `title`, `targetProjectID`, `useWorktree`,
-    /// `prompt`, `acceptanceCriteria`, `agent`, `roleID`, `effectiveRoleID`, plus optional `model` and `effort`).
-    /// Preserves the exact `v1` payload when both `model` and `effort` are `nil` so already-approved plans
-    /// remain valid across upgrades; binds explicit `model`/`effort` under `v2` (length-prefixed in `sha256Hex`).
+    /// `prompt`, `acceptanceCriteria`, `agent`, `roleID`, `effectiveRoleID`, plus optional `model`, `effort`, and `roleAddOns`).
+    /// Preserves `v1` when `model`, `effort`, and `roleAddOns` are `nil`, `v2` when only `model`/`effort` are set,
+    /// and uses `v3` when explicit `roleAddOns` are present so already-approved plans remain valid across upgrades.
     public static func stepDigest(
         for step: HandoffPlanStep,
         agent: AgentConnectionID,
         roleID: String?,
         effectiveRoleID: String,
         model: String?,
-        effort: String?
+        effort: String?,
+        roleAddOns: [String]? = nil
     ) -> String {
         let normalizedModel = normalizedSelection(model)
         let normalizedEffort = normalizedSelection(effort)
-        let isV2 = normalizedModel != nil || normalizedEffort != nil
+        let normalizedAddOns = normalizedRoleAddOns(roleAddOns)
+        let version: String
+        if normalizedAddOns != nil {
+            version = "v3"
+        } else if normalizedModel != nil || normalizedEffort != nil {
+            version = "v2"
+        } else {
+            version = "v1"
+        }
         var fields: [String] = [
-            isV2 ? "v2" : "v1",
+            version,
             step.id.lowercased(),
             step.title,
             step.targetProjectID.uuidString.lowercased(),
@@ -332,9 +357,12 @@ public enum HandoffPlanAutoAdvance {
             roleID ?? "",
             effectiveRoleID
         ]
-        if isV2 {
+        if version == "v2" || version == "v3" {
             fields.append(normalizedModel ?? "")
             fields.append(normalizedEffort ?? "")
+        }
+        if let normalizedAddOns {
+            fields.append(normalizedAddOns.joined(separator: ","))
         }
         return sha256Hex(fields)
     }
@@ -345,23 +373,27 @@ public enum HandoffPlanAutoAdvance {
         roleID: String?,
         effectiveRoleID: String,
         model: String?,
-        effort: String?
+        effort: String?,
+        roleAddOns: [String]? = nil
     ) -> HandoffPlanApprovedStep {
         let normalizedModel = normalizedSelection(model)
         let normalizedEffort = normalizedSelection(effort)
+        let normalizedAddOns = normalizedRoleAddOns(roleAddOns)
         return HandoffPlanApprovedStep(
             agent: agent,
             roleID: roleID,
             effectiveRoleID: effectiveRoleID,
             model: normalizedModel,
             effort: normalizedEffort,
+            roleAddOns: normalizedAddOns,
             digest: stepDigest(
                 for: step,
                 agent: agent,
                 roleID: roleID,
                 effectiveRoleID: effectiveRoleID,
                 model: normalizedModel,
-                effort: normalizedEffort
+                effort: normalizedEffort,
+                roleAddOns: normalizedAddOns
             )
         )
     }
@@ -491,7 +523,8 @@ public enum HandoffPlanAutoAdvance {
             roleID: approved.roleID,
             effectiveRoleID: nextEffectiveRoleID,
             model: approved.model,
-            effort: approved.effort
+            effort: approved.effort,
+            roleAddOns: approved.roleAddOns
         )
         guard approved.digest == expectedStepDigest else {
             return .pause(.planModified)
@@ -527,6 +560,7 @@ public enum HandoffPlanAutoAdvance {
             effectiveRoleID: nextEffectiveRoleID,
             model: approved.model,
             effort: approved.effort,
+            roleAddOns: approved.roleAddOns,
             openChat: control.autoAdvanceOpenChat
         )
         return .startCountdown(proposal: proposal, nextStep: nextStep, config: config)

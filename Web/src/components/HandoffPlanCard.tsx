@@ -73,6 +73,30 @@ function localizedStepStatus(status: string): string {
   }
 }
 
+interface StepReviewDraft {
+  model: string
+  effort: string
+  roleAddOns: string[]
+  hasExplicitAddOns: boolean
+}
+
+const HANDOFF_ADD_ONS: readonly { id: 'mail' | 'userChrome'; labelKey: StringKey }[] = [
+  { id: 'mail', labelKey: 'handoffAddOnMail' },
+  { id: 'userChrome', labelKey: 'handoffAddOnUserChrome' },
+]
+
+function canonicalRoleAddOns(ids: Iterable<string>): string[] {
+  const set = new Set(ids)
+  return HANDOFF_ADD_ONS.map((item) => item.id).filter((id) => set.has(id))
+}
+
+function toggleAddOnList(current: string[], id: string, enabled: boolean): string[] {
+  const next = new Set(current)
+  if (enabled) next.add(id)
+  else next.delete(id)
+  return canonicalRoleAddOns(next)
+}
+
 /** Multi-step `/handoff-plan` tracker synced from the Mac with auto-advance review, 5s countdown, and controls. */
 export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
   const [open, setOpen] = useState(Boolean(!plan.finished && (plan.countdown || plan.pausedReason)))
@@ -101,6 +125,7 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
     savedEffort: plan.autoAdvanceEffort,
     hasSavedApproval: plan.autoAdvanceEnabled === true,
   }))
+  const [stepDrafts, setStepDrafts] = useState<Record<string, StepReviewDraft>>({})
   const [openChatAfterAuto, setOpenChatAfterAuto] = useState(plan.autoAdvanceOpenChat === true)
 
   const reconciledSelection = useMemo(
@@ -124,8 +149,24 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
     [efforts, defaultEffort],
   )
 
+  const buildInitialDrafts = (baseSelection: HandoffModelSelection): Record<string, StepReviewDraft> => {
+    const drafts: Record<string, StepReviewDraft> = {}
+    for (const step of remainingSteps) {
+      const hasStepPref = Boolean(
+        step.hasModelOverride || step.hasEffortOverride || step.model || step.effort || plan.autoAdvanceEnabled,
+      )
+      drafts[step.id.toLowerCase()] = {
+        model: hasStepPref ? (step.model ?? '') : baseSelection.model,
+        effort: hasStepPref ? (step.effort ?? '') : baseSelection.effort,
+        roleAddOns: canonicalRoleAddOns(step.effectiveRoleAddOns ?? step.roleAddOns ?? []),
+        hasExplicitAddOns: step.roleAddOns != null,
+      }
+    }
+    return drafts
+  }
+
   const openReview = (mode: 'enable' | 'reapprove') => {
-    setSelection(initialHandoffSelection({
+    const initial = initialHandoffSelection({
       targetProject,
       fallbackProject: sourceProject,
       chat,
@@ -133,7 +174,9 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
       savedModel: plan.autoAdvanceModel,
       savedEffort: plan.autoAdvanceEffort,
       hasSavedApproval: plan.autoAdvanceEnabled === true,
-    }))
+    })
+    setSelection(initial)
+    setStepDrafts(buildInitialDrafts(initial))
     setOpenChatAfterAuto(plan.autoAdvanceOpenChat === true)
     setLastAutoCommandID(null)
     setReviewMode(mode)
@@ -141,16 +184,72 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
 
   const updateAgent = (nextAgent: string) => {
     setSelection((current) => reconcileHandoffSelection({ ...current, agent: nextAgent }, targetProject, sourceProject, agentOptions))
+    setStepDrafts((prev) => {
+      const next: Record<string, StepReviewDraft> = {}
+      for (const step of remainingSteps) {
+        const key = step.id.toLowerCase()
+        const draft = prev[key]
+        if (!draft) continue
+        const stepProject = findProject(device, step.targetProjectID) ?? sourceProject
+        const reconciled = reconcileHandoffSelection({ agent: nextAgent, model: draft.model, effort: draft.effort }, stepProject, sourceProject, agentOptions)
+        next[key] = { ...draft, model: reconciled.model, effort: reconciled.effort }
+      }
+      return next
+    })
   }
   const updateModel = (nextModel: string) => {
     setSelection((current) => reconcileHandoffSelection({ ...current, model: nextModel }, targetProject, sourceProject, agentOptions))
+    setStepDrafts((prev) => {
+      const next: Record<string, StepReviewDraft> = { ...prev }
+      for (const step of remainingSteps) {
+        const key = step.id.toLowerCase()
+        const draft = prev[key] ?? { model: '', effort: '', roleAddOns: canonicalRoleAddOns(step.effectiveRoleAddOns ?? []), hasExplicitAddOns: step.roleAddOns != null }
+        const stepProject = findProject(device, step.targetProjectID) ?? sourceProject
+        const reconciled = reconcileHandoffSelection({ agent: reconciledSelection.agent, model: nextModel, effort: draft.effort }, stepProject, sourceProject, agentOptions)
+        next[key] = { ...draft, model: reconciled.model, effort: reconciled.effort }
+      }
+      return next
+    })
   }
   const updateEffort = (nextEffort: string) => {
     setSelection((current) => reconcileHandoffSelection({ ...current, effort: nextEffort }, targetProject, sourceProject, agentOptions))
+    setStepDrafts((prev) => {
+      const next: Record<string, StepReviewDraft> = { ...prev }
+      for (const step of remainingSteps) {
+        const key = step.id.toLowerCase()
+        const draft = prev[key] ?? { model: '', effort: '', roleAddOns: canonicalRoleAddOns(step.effectiveRoleAddOns ?? []), hasExplicitAddOns: step.roleAddOns != null }
+        const stepProject = findProject(device, step.targetProjectID) ?? sourceProject
+        const reconciled = reconcileHandoffSelection({ agent: reconciledSelection.agent, model: draft.model, effort: nextEffort }, stepProject, sourceProject, agentOptions)
+        next[key] = { ...draft, effort: reconciled.effort }
+      }
+      return next
+    })
+  }
+  const applyAddOnToAll = (addOnID: string, enabled: boolean) => {
+    setStepDrafts((prev) => {
+      const next: Record<string, StepReviewDraft> = { ...prev }
+      for (const step of remainingSteps) {
+        const key = step.id.toLowerCase()
+        const draft = prev[key] ?? { model: reconciledSelection.model, effort: reconciledSelection.effort, roleAddOns: canonicalRoleAddOns(step.effectiveRoleAddOns ?? []), hasExplicitAddOns: true }
+        next[key] = {
+          ...draft,
+          roleAddOns: toggleAddOnList(draft.roleAddOns, addOnID, enabled),
+          hasExplicitAddOns: true,
+        }
+      }
+      return next
+    })
   }
 
   const activeAutoSummary = useMemo(() => {
     if (!plan.autoAdvanceEnabled) return null
+    const first = remainingSteps[0]
+    const allSame = remainingSteps.length <= 1 || remainingSteps.every((step) =>
+      (step.model ?? '') === (first?.model ?? '')
+      && (step.effort ?? '') === (first?.effort ?? '')
+      && (step.roleAddOns ?? []).join(',') === (first?.roleAddOns ?? []).join(','),
+    )
+    if (!allSame) return s('handoffPlanStepPerStepSummary')
     return formatHandoffModelSummary({
       agent: (plan.autoAdvanceAgent || reconciledSelection.agent).toLowerCase(),
       model: plan.autoAdvanceModel ?? '',
@@ -158,7 +257,7 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
       targetProject,
       fallbackProject: sourceProject,
     })
-  }, [plan.autoAdvanceEnabled, plan.autoAdvanceAgent, plan.autoAdvanceModel, plan.autoAdvanceEffort, reconciledSelection.agent, targetProject, sourceProject])
+  }, [plan.autoAdvanceEnabled, plan.autoAdvanceAgent, plan.autoAdvanceModel, plan.autoAdvanceEffort, remainingSteps, reconciledSelection.agent, targetProject, sourceProject])
 
   const lastAutoCommand = lastAutoCommandID
     ? engine.getState().commands.find((item) => item.id === lastAutoCommandID)
@@ -203,14 +302,49 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
     if (!reviewMode || operatorBlocked || remainingSteps.length === 0) return
     const action = reviewMode
     setReviewMode(null)
+    const stepSelections = remainingSteps.map((step) => {
+      const draft = stepDrafts[step.id.toLowerCase()]
+      const modelFields = handoffCommandModelFields({
+        model: draft?.model ?? reconciledSelection.model,
+        effort: draft?.effort ?? reconciledSelection.effort,
+      })
+      return {
+        stepID: step.id,
+        agent: reconciledSelection.agent,
+        ...modelFields,
+        ...(draft?.hasExplicitAddOns ? { roleAddOns: canonicalRoleAddOns(draft.roleAddOns) } : {}),
+      }
+    })
     runAction(() => commands.handoffPlanAuto(base, chat.id, {
       planID: plan.id,
       action,
       planDigest: plan.planImmutableDigest,
       agent: reconciledSelection.agent,
       ...handoffCommandModelFields(reconciledSelection),
+      stepSelections,
       openChat: openChatAfterAuto,
     }), true)
+  }
+  const updatePendingStepConfig = (
+    step: RemoteHandoffPlanStep,
+    patch: { model?: string; effort?: string; roleAddOns?: string[] },
+  ) => {
+    const payload: Parameters<typeof commands.handoffPlanStepConfig>[2] = {
+      planID: plan.id,
+      stepID: step.id,
+    }
+    if (patch.model !== undefined) {
+      if (patch.model === '') payload.useDefaultModel = true
+      else payload.model = patch.model
+    }
+    if (patch.effort !== undefined) {
+      if (patch.effort === '') payload.useDefaultEffort = true
+      else payload.effort = patch.effort
+    }
+    if (patch.roleAddOns !== undefined) {
+      payload.roleAddOns = canonicalRoleAddOns(patch.roleAddOns)
+    }
+    runAction(() => commands.handoffPlanStepConfig(base, chat.id, payload))
   }
   const cancelPlan = () => {
     setConfirmCancel(false)
@@ -402,6 +536,22 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
                         direction="up"
                       />
                     )}
+                    {HANDOFF_ADD_ONS.map((addOn) => {
+                      const allChecked = remainingSteps.length > 0 && remainingSteps.every((step) =>
+                        (stepDrafts[step.id.toLowerCase()]?.roleAddOns ?? step.effectiveRoleAddOns ?? []).includes(addOn.id),
+                      )
+                      return (
+                        <label key={addOn.id} className="handoff-checkbox">
+                          <input
+                            type="checkbox"
+                            checked={allChecked}
+                            disabled={blocked}
+                            onChange={(event) => applyAddOnToAll(addOn.id, event.target.checked)}
+                          />
+                          <span>{s(addOn.labelKey)}</span>
+                        </label>
+                      )
+                    })}
                     <label className="handoff-checkbox">
                       <input
                         type="checkbox"
@@ -415,11 +565,22 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
 
                   <div className="handoff-plan-review-list">
                     {remainingSteps.map((step) => {
+                      const stepKey = step.id.toLowerCase()
                       const stepProject = findProject(device, step.targetProjectID) ?? sourceProject
-                      const stepModelSummary = formatHandoffModelSummary({
-                        agent: reconciledSelection.agent,
+                      const draft = stepDrafts[stepKey] ?? {
                         model: reconciledSelection.model,
                         effort: reconciledSelection.effort,
+                        roleAddOns: canonicalRoleAddOns(step.effectiveRoleAddOns ?? []),
+                        hasExplicitAddOns: step.roleAddOns != null,
+                      }
+                      const stepAgentModels = modelsForHandoffAgent(stepProject, sourceProject, reconciledSelection.agent)
+                      const stepModelOptions = modelMenuOptions(stepProject, stepAgentModels)
+                      const stepEffortInfo = effortsForHandoffModel(stepProject, stepAgentModels, draft.model)
+                      const stepEffortOptions = effortMenuOptions(stepEffortInfo.efforts, stepEffortInfo.defaultEffort)
+                      const stepModelSummary = formatHandoffModelSummary({
+                        agent: reconciledSelection.agent,
+                        model: draft.model,
+                        effort: draft.effort,
                         targetProject: stepProject,
                         fallbackProject: sourceProject,
                       })
@@ -437,6 +598,59 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
                                 · {step.effectiveRoleName}
                               </span>
                             )}
+                          </div>
+                          <div className="handoff-plan-review-controls">
+                            <ChoiceMenu
+                              icon="sparkle"
+                              label={s('model')}
+                              options={stepModelOptions}
+                              value={draft.model}
+                              onChange={(nextModel) => {
+                                const reconciled = reconcileHandoffSelection({ agent: reconciledSelection.agent, model: nextModel, effort: draft.effort }, stepProject, sourceProject, agentOptions)
+                                setStepDrafts((prev) => ({
+                                  ...prev,
+                                  [stepKey]: { ...draft, model: reconciled.model, effort: reconciled.effort },
+                                }))
+                              }}
+                              disabled={blocked}
+                              direction="up"
+                            />
+                            {stepEffortOptions.length > 0 && (
+                              <ChoiceMenu
+                                icon="diamond"
+                                label={s('reasoning')}
+                                options={stepEffortOptions}
+                                value={draft.effort}
+                                onChange={(nextEffort) => {
+                                  setStepDrafts((prev) => ({
+                                    ...prev,
+                                    [stepKey]: { ...draft, effort: nextEffort },
+                                  }))
+                                }}
+                                disabled={blocked}
+                                direction="up"
+                              />
+                            )}
+                            {HANDOFF_ADD_ONS.map((addOn) => (
+                              <label key={addOn.id} className="handoff-checkbox">
+                                <input
+                                  type="checkbox"
+                                  checked={draft.roleAddOns.includes(addOn.id)}
+                                  disabled={blocked}
+                                  onChange={(event) => {
+                                    setStepDrafts((prev) => ({
+                                      ...prev,
+                                      [stepKey]: {
+                                        ...draft,
+                                        roleAddOns: toggleAddOnList(draft.roleAddOns, addOn.id, event.target.checked),
+                                        hasExplicitAddOns: true,
+                                      },
+                                    }))
+                                  }}
+                                />
+                                <span>{s(addOn.labelKey)}</span>
+                              </label>
+                            ))}
                           </div>
                           <pre className="handoff-plan-review-prompt">{step.prompt}</pre>
                           {step.acceptanceCriteria && (
@@ -468,32 +682,96 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
           )}
 
           <div className="handoff-plan-steps">
-            {plan.steps.map((step) => (
-              <div key={step.id} className={'handoff-plan-step status-' + step.status}>
-                <div className="handoff-plan-step-head">
-                  <strong>{step.position}. {step.title}</strong>
-                  <span className="handoff-plan-step-status">{localizedStepStatus(step.status)}</span>
-                </div>
-                <div className="handoff-plan-step-meta">
-                  <span>{step.targetProjectName}</span>
-                  {step.useWorktree && <span className="handoff-plan-pill">worktree</span>}
-                  {step.commitSHA && <code>{step.commitSHA}</code>}
-                </div>
-                {step.summary && <p className="handoff-plan-step-summary">{step.summary}</p>}
-                {step.canStageNext && !cancelled && (
-                  <div className="handoff-plan-step-actions">
-                    <button
-                      type="button"
-                      className="button small"
-                      disabled={blocked}
-                      onClick={() => stageNext(step.id)}
-                    >
-                      {t(`Подготовить шаг ${step.position + 1}`, `Stage step ${step.position + 1}`)}
-                    </button>
+            {plan.steps.map((step) => {
+              const stepProject = findProject(device, step.targetProjectID) ?? sourceProject
+              const stepAgent = (step.agent || plan.autoAdvanceAgent || reconciledSelection.agent).toLowerCase()
+              const stepModels = modelsForHandoffAgent(stepProject, sourceProject, stepAgent)
+              const stepModelOpts = modelMenuOptions(stepProject, stepModels)
+              const stepModelValue = step.model ?? ''
+              const stepEffortInfo = effortsForHandoffModel(stepProject, stepModels, stepModelValue)
+              const stepEffortOpts = effortMenuOptions(stepEffortInfo.efforts, stepEffortInfo.defaultEffort)
+              const stepEffortValue = step.effort ?? ''
+              const stepEffectiveAddOns = canonicalRoleAddOns(step.effectiveRoleAddOns ?? step.roleAddOns ?? [])
+              const editablePending = !cancelled && step.status === 'pending'
+              return (
+                <div key={step.id} className={'handoff-plan-step status-' + step.status}>
+                  <div className="handoff-plan-step-head">
+                    <strong>{step.position}. {step.title}</strong>
+                    <span className="handoff-plan-step-status">{localizedStepStatus(step.status)}</span>
                   </div>
-                )}
-              </div>
-            ))}
+                  <div className="handoff-plan-step-meta">
+                    <span>{step.targetProjectName}</span>
+                    {step.useWorktree && <span className="handoff-plan-pill">worktree</span>}
+                    {!editablePending && (step.model || step.effort) && (
+                      <span>
+                        · {formatHandoffModelSummary({
+                          agent: stepAgent,
+                          model: stepModelValue,
+                          effort: stepEffortValue,
+                          targetProject: stepProject,
+                          fallbackProject: sourceProject,
+                        })}
+                      </span>
+                    )}
+                    {!editablePending && stepEffectiveAddOns.map((id) => {
+                      const entry = HANDOFF_ADD_ONS.find((item) => item.id === id)
+                      return entry ? <span key={id} className="handoff-plan-pill">{s(entry.labelKey)}</span> : null
+                    })}
+                    {step.commitSHA && <code>{step.commitSHA}</code>}
+                  </div>
+                  {editablePending && (
+                    <div className="handoff-plan-review-controls">
+                      <ChoiceMenu
+                        icon="sparkle"
+                        label={s('model')}
+                        options={stepModelOpts}
+                        value={stepModelValue}
+                        onChange={(nextModel) => updatePendingStepConfig(step, { model: nextModel })}
+                        disabled={blocked}
+                        direction="up"
+                      />
+                      {stepEffortOpts.length > 0 && (
+                        <ChoiceMenu
+                          icon="diamond"
+                          label={s('reasoning')}
+                          options={stepEffortOpts}
+                          value={stepEffortValue}
+                          onChange={(nextEffort) => updatePendingStepConfig(step, { effort: nextEffort })}
+                          disabled={blocked}
+                          direction="up"
+                        />
+                      )}
+                      {HANDOFF_ADD_ONS.map((addOn) => (
+                        <label key={addOn.id} className="handoff-checkbox">
+                          <input
+                            type="checkbox"
+                            checked={stepEffectiveAddOns.includes(addOn.id)}
+                            disabled={blocked}
+                            onChange={(event) => updatePendingStepConfig(step, {
+                              roleAddOns: toggleAddOnList(stepEffectiveAddOns, addOn.id, event.target.checked),
+                            })}
+                          />
+                          <span>{s(addOn.labelKey)}</span>
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                  {step.summary && <p className="handoff-plan-step-summary">{step.summary}</p>}
+                  {step.canStageNext && !cancelled && (
+                    <div className="handoff-plan-step-actions">
+                      <button
+                        type="button"
+                        className="button small"
+                        disabled={blocked}
+                        onClick={() => stageNext(step.id)}
+                      >
+                        {t(`Подготовить шаг ${step.position + 1}`, `Stage step ${step.position + 1}`)}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )
+            })}
           </div>
 
           {!cancelled && !finished && (

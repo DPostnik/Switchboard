@@ -223,11 +223,15 @@ Do not reopen these without the user.
   `.env.sample`, `.env.template` stay open). Developer reads (never writes) `.env`, `.env.local`,
   `.env.development*`, and `.env.test*` in its own project folder by default unless turned off in
   Project Settings (no settings proposal).
-- **Remote role choice & approval scopes (2026-12-01):** from Switchboard Web (single authenticated
-  owner), the user may assign any desktop composer role (Operator included) to a chat from its next
-  message, and may choose desktop approval scopes (`Allow for this turn`, `Allow in this chat`) only
-  when the provider offered them (re-verified on the Mac). Add-ons stay within project defaults;
-  scheduled jobs stay within the project's job role; unknown role IDs fail closed.
+- **Remote role choice & approval scopes (2026-12-01, extended 2026-12-20):** from Switchboard Web
+  (single authenticated owner), the user may assign any desktop composer role (Operator included) to
+  a chat from its next message, and may choose desktop approval scopes (`Allow for this turn`,
+  `Allow in this chat`) only when the provider offered them (re-verified on the Mac). Regular chat
+  composer add-ons stay within project defaults; for `/handoff-plan` steps and staged handoff cards,
+  the authenticated owner on Switchboard Web may freely toggle `My Chrome` (`userChrome`) and
+  `Mail and connectors` (`mail`) just like on macOS (user decision 2026-12-20; validated against
+  `RoleAddOn.allCases`, unknown IDs fail closed). Scheduled jobs stay within the project's job role;
+  unknown role IDs fail closed.
 - **Voice dictation with Claude sign-in (2026-12-01):** the Mac app may pass its profile's Claude
   access token in memory only to Anthropic's speech-service upgrade request (`ClaudeDictation`,
   `User-Agent: Switchboard/<version>`, no `x-app: cli`, never logged/retried/refreshed). App UI
@@ -253,16 +257,20 @@ Do not reopen these without the user.
   (`--handoff-inbox`, outside every agent sandbox). Staging creates no chat, executes nothing, and
   grants no cross-project access (invariants 1 and 5); the user reviews and explicitly clicks Launch
   or Dismiss on `HandoffProposalCard`, consuming the staged file once durably saved (invariant 13).
-- **Multi-step handoff plans & opt-in `autoAdvance` (2026-12-19, Stages 1a/1b/2):** regular
-  interactive chats with `.chatDirectory` receive `create_handoff_plan` and `complete_handoff_step`
-  through channel 3 (`--handoff-plans` + `--handoff-inbox` + `--root`; `additionalProperties: False`
-  rejects `auto_advance` or unknown fields; `steps_json` accepted as an exclusive alternative to
-  `steps`). Plan files (`0600` inside `0700`, `<= 1 MiB`) live outside every sandbox under `flock`;
-  app-owned control state stays in `metadata.sqlite`. Previous step reports are wrapped in a random
-  nonce tag `<previous-step-report-<12hex> untrusted-data="true">`. Every step launch passes one
-  `@MainActor` launch gate without auto-retry (invariant 13). Only the user can opt into
-  `autoAdvance` (macOS or Web) after read-only review of remaining steps, binding SHA-256
-  `planImmutableDigest` and per-step digests; `Operator` is blocked from opting in or auto-launching.
+- **Multi-step handoff plans & opt-in `autoAdvance` (2026-12-19, Stages 1a/1b/2; extended 2026-12-20):**
+  regular interactive chats with `.chatDirectory` receive `create_handoff_plan` and
+  `complete_handoff_step` through channel 3 (`--handoff-plans` + `--handoff-inbox` + `--root`;
+  `additionalProperties: False` rejects `auto_advance`, add-on/permission grants, or unknown fields;
+  `steps_json` accepted as an exclusive alternative to `steps`; optional per-step `model` and `effort`
+  suggestions are sanitized and overridden by manual UI selection). Plan files (`0600` inside `0700`,
+  `<= 1 MiB`) live outside every sandbox under `flock`; app-owned control state (including per-step
+  `stepOverrides` for `model`, `effort`, and user-chosen `roleAddOns`) stays in `metadata.sqlite`.
+  Previous step reports are wrapped in a random nonce tag
+  `<previous-step-report-<12hex> untrusted-data="true">`. Every step launch passes one `@MainActor`
+  launch gate without auto-retry (invariant 13). Only the user can opt into `autoAdvance` or grant
+  per-step `My Chrome` (`userChrome`) / `Mail and connectors` (`mail`) add-ons (macOS or Web) after
+  read-only review of remaining steps, binding SHA-256 `planImmutableDigest` and per-step digests
+  (`v3` when explicit `roleAddOns` are set); `Operator` is blocked from opting in or auto-launching.
   Any security-change pause (`planModified`, `proposalMismatch`, `roleChanged`) requires re-approval,
   and `boundaryCrossing` pauses for manual launch before resuming in the new `(project, role)`
   boundary. Editing or skipping a `pending` step writes atomically under `flock` and pauses

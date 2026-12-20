@@ -53,6 +53,57 @@ public struct HandoffPlanManualCompletion: Codable, Equatable, Sendable {
     }
 }
 
+/// User-configured per-step overrides stored in `HandoffPlanControl.stepOverrides` (`metadata.sqlite`).
+/// Takes precedence over `HandoffPlanStep.model`/`effort` suggestions from `plan.json` and persists across restarts
+/// even when `autoAdvance` is disabled. `roleAddOns` is user-only (never written by `create_handoff_plan`).
+public struct HandoffPlanStepOverride: Codable, Equatable, Sendable {
+    public var agent: AgentConnectionID?
+    /// True when the user explicitly chose a model (or explicit project default when `model == nil`).
+    public var hasModelOverride: Bool
+    public var model: String?
+    /// True when the user explicitly chose a reasoning effort (or explicit project default when `effort == nil`).
+    public var hasEffortOverride: Bool
+    public var effort: String?
+    /// Canonical sorted `RoleAddOn` raw values; `nil` means inherit the target project's `chatRoleAddOns`.
+    public var roleAddOns: [String]?
+
+    public init(
+        agent: AgentConnectionID? = nil,
+        hasModelOverride: Bool = false,
+        model: String? = nil,
+        hasEffortOverride: Bool = false,
+        effort: String? = nil,
+        roleAddOns: [String]? = nil
+    ) {
+        self.agent = agent
+        self.hasModelOverride = hasModelOverride
+        self.model = hasModelOverride ? HandoffPlanAutoAdvance.normalizedSelection(model) : nil
+        self.hasEffortOverride = hasEffortOverride
+        self.effort = hasEffortOverride ? HandoffPlanAutoAdvance.normalizedSelection(effort) : nil
+        self.roleAddOns = HandoffPlanAutoAdvance.normalizedRoleAddOns(roleAddOns)
+    }
+
+    public var isEmpty: Bool {
+        agent == nil && !hasModelOverride && !hasEffortOverride && roleAddOns == nil
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case agent, hasModelOverride, model, hasEffortOverride, effort, roleAddOns
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        agent = try container.decodeIfPresent(AgentConnectionID.self, forKey: .agent)
+        let decodedModel = HandoffPlanAutoAdvance.normalizedSelection(try container.decodeIfPresent(String.self, forKey: .model))
+        let decodedEffort = HandoffPlanAutoAdvance.normalizedSelection(try container.decodeIfPresent(String.self, forKey: .effort))
+        hasModelOverride = try container.decodeIfPresent(Bool.self, forKey: .hasModelOverride) ?? (decodedModel != nil)
+        model = hasModelOverride ? decodedModel : nil
+        hasEffortOverride = try container.decodeIfPresent(Bool.self, forKey: .hasEffortOverride) ?? (decodedEffort != nil)
+        effort = hasEffortOverride ? decodedEffort : nil
+        roleAddOns = HandoffPlanAutoAdvance.normalizedRoleAddOns(try container.decodeIfPresent([String].self, forKey: .roleAddOns))
+    }
+}
+
 /// App-owned control state for one handoff plan, stored in `SavedState.handoffPlanControls` (written only by Swift;
 /// read-only from `metadata.sqlite` by `ChatDirectoryRuntime/server.py`).
 public struct HandoffPlanControl: Codable, Equatable, Sendable {
@@ -67,6 +118,7 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
     public var autoAdvanceOpenChat: Bool
     public var planImmutableDigest: String?
     public var approvedSteps: [String: HandoffPlanApprovedStep]
+    public var stepOverrides: [String: HandoffPlanStepOverride]
     public var pausedReason: HandoffPlanPauseReason?
     public var evaluatedAutoAdvanceStepIDs: Set<String>
 
@@ -82,6 +134,7 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         autoAdvanceOpenChat: Bool = false,
         planImmutableDigest: String? = nil,
         approvedSteps: [String: HandoffPlanApprovedStep] = [:],
+        stepOverrides: [String: HandoffPlanStepOverride] = [:],
         pausedReason: HandoffPlanPauseReason? = nil,
         evaluatedAutoAdvanceStepIDs: Set<String> = []
     ) {
@@ -96,13 +149,14 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         self.autoAdvanceOpenChat = autoAdvanceOpenChat
         self.planImmutableDigest = planImmutableDigest
         self.approvedSteps = approvedSteps
+        self.stepOverrides = stepOverrides
         self.pausedReason = pausedReason
         self.evaluatedAutoAdvanceStepIDs = evaluatedAutoAdvanceStepIDs
     }
 
     private enum CodingKeys: String, CodingKey {
         case stepChatIDs, stepLaunchStates, dismissedStepIDs, skippedStepIDs, manualStepCompletions, cancelledAt, finishedAt
-        case autoAdvanceEnabled, autoAdvanceOpenChat, planImmutableDigest, approvedSteps, pausedReason, evaluatedAutoAdvanceStepIDs
+        case autoAdvanceEnabled, autoAdvanceOpenChat, planImmutableDigest, approvedSteps, stepOverrides, pausedReason, evaluatedAutoAdvanceStepIDs
     }
 
     public init(from decoder: Decoder) throws {
@@ -118,6 +172,7 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         autoAdvanceOpenChat = try container.decodeIfPresent(Bool.self, forKey: .autoAdvanceOpenChat) ?? false
         planImmutableDigest = try container.decodeIfPresent(String.self, forKey: .planImmutableDigest)
         approvedSteps = try container.decodeIfPresent([String: HandoffPlanApprovedStep].self, forKey: .approvedSteps) ?? [:]
+        stepOverrides = try container.decodeIfPresent([String: HandoffPlanStepOverride].self, forKey: .stepOverrides) ?? [:]
         pausedReason = try container.decodeIfPresent(HandoffPlanPauseReason.self, forKey: .pausedReason)
         evaluatedAutoAdvanceStepIDs = try container.decodeIfPresent(Set<String>.self, forKey: .evaluatedAutoAdvanceStepIDs) ?? []
     }
@@ -132,6 +187,10 @@ public struct HandoffPlanStep: Codable, Identifiable, Equatable, Sendable {
     public var prompt: String
     public var useWorktree: Bool
     public var acceptanceCriteria: String?
+    /// Optional agent-suggested model ID from `create_handoff_plan` (overridden by manual UI selection).
+    public var model: String?
+    /// Optional agent-suggested reasoning effort from `create_handoff_plan` (overridden by manual UI selection).
+    public var effort: String?
     public var status: HandoffPlanStepStatus
     public var proposalID: String?
     public var summary: String?
@@ -148,6 +207,8 @@ public struct HandoffPlanStep: Codable, Identifiable, Equatable, Sendable {
         prompt: String,
         useWorktree: Bool = false,
         acceptanceCriteria: String? = nil,
+        model: String? = nil,
+        effort: String? = nil,
         status: HandoffPlanStepStatus = .pending,
         proposalID: String? = nil,
         summary: String? = nil,
@@ -163,6 +224,8 @@ public struct HandoffPlanStep: Codable, Identifiable, Equatable, Sendable {
         self.prompt = prompt
         self.useWorktree = useWorktree
         self.acceptanceCriteria = acceptanceCriteria
+        self.model = HandoffPlanAutoAdvance.normalizedSelection(model)
+        self.effort = HandoffPlanAutoAdvance.normalizedSelection(effort)
         self.status = status
         self.proposalID = proposalID
         self.summary = summary

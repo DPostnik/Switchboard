@@ -125,12 +125,13 @@ struct RemoteChatCacheKey: Equatable {
             }
             let chatHandoffs: [RemoteHandoffProposal] = (handoffsByChat[chat.id] ?? []).prefix(RemoteHandoffProposal.chatLimit).map { proposal in
                 let countdown = handoffPlanCountdown(forProposalID: proposal.id)
-                let approvedStep: HandoffPlanApprovedStep? = {
-                    guard let planID = proposal.planID, let stepID = proposal.stepID else { return nil }
-                    let control = handoffPlanControl(for: planID)
-                    return control.approvedSteps[stepID.lowercased()] ?? control.approvedSteps[stepID]
+                let resolvedStep: ResolvedHandoffStepConfig? = {
+                    guard let planID = proposal.planID, let stepID = proposal.stepID,
+                          let plan = handoffPlan(id: planID),
+                          let step = plan.step(id: stepID) else { return nil }
+                    return resolvedHandoffStepConfig(for: step, control: handoffPlanControl(for: planID))
                 }()
-                let proposalDefaultAgent = approvedStep.flatMap { profile($0.agent)?.remoteAgent } ?? defaultHandoffAgentTag
+                let proposalDefaultAgent = resolvedStep.flatMap { profile($0.agent)?.remoteAgent } ?? defaultHandoffAgentTag
                 return RemoteHandoffProposal(
                     id: proposal.id,
                     targetProjectID: proposal.targetProjectID.uuidString,
@@ -140,8 +141,9 @@ struct RemoteChatCacheKey: Equatable {
                     useWorktree: proposal.wantsWorktree ? true : nil,
                     createdAt: Self.remoteTimestampFormatter.string(from: proposal.createdAt),
                     defaultAgent: proposalDefaultAgent,
-                    defaultModel: approvedStep?.model,
-                    defaultEffort: approvedStep?.effort,
+                    defaultModel: resolvedStep?.model,
+                    defaultEffort: resolvedStep?.effort,
+                    defaultRoleAddOns: resolvedStep?.roleAddOns,
                     launching: launchingHandoffProposalIDs.contains(proposal.id) ? true : nil,
                     planID: proposal.planID?.lowercased(),
                     stepID: proposal.stepID?.lowercased(),

@@ -102,10 +102,10 @@ import ContextCore
     /// intact while a post-creation crash can never launch the same handoff twice.
     @discardableResult
     func launchHandoffProposal(_ id: String, projectID: UUID, agent: AgentConnectionID, roleID: String? = nil,
-                               model: String? = nil, effort: String? = nil,
+                               model: String? = nil, effort: String? = nil, roleAddOns: [String]? = nil,
                                title: String, prompt: String, useWorktree: Bool, openAfterLaunch: Bool) async -> Chat? {
         if case .launched(let chat) = await launchHandoffProposalOutcome(
-            id, projectID: projectID, agent: agent, roleID: roleID, model: model, effort: effort,
+            id, projectID: projectID, agent: agent, roleID: roleID, model: model, effort: effort, roleAddOns: roleAddOns,
             title: title, prompt: prompt, useWorktree: useWorktree, openAfterLaunch: openAfterLaunch, markWebVisible: false
         ) {
             return chat
@@ -115,6 +115,7 @@ import ContextCore
 
     func launchHandoffProposalOutcome(_ id: String, projectID: UUID, agent: AgentConnectionID, roleID: String? = nil,
                                       model requestedModel: String?, effort requestedEffort: String?,
+                                      roleAddOns requestedRoleAddOns: [String]? = nil,
                                       title: String, prompt: String, useWorktree: Bool, openAfterLaunch: Bool,
                                       markWebVisible: Bool, isAutoAdvance: Bool = false,
                                       reportUIError: Bool = true) async -> HandoffLaunchOutcome {
@@ -137,6 +138,7 @@ import ContextCore
         }
         let normalizedModel = HandoffPlanAutoAdvance.normalizedSelection(requestedModel)
         let normalizedEffort = HandoffPlanAutoAdvance.normalizedSelection(requestedEffort)
+        let normalizedRoleAddOns = HandoffPlanAutoAdvance.normalizedRoleAddOns(requestedRoleAddOns)
 
         // Unified synchronous launch gate for handoff plan steps (no await between checks and `.preparing`).
         var planSnapshot: (plan: HandoffPlan, step: HandoffPlanStep, position: Int)?
@@ -209,7 +211,9 @@ import ContextCore
                     pauseHandoffPlanAutoAdvance(planID: planKey, reason: .roleChanged)
                     return .rejected
                 }
-                guard approved.model == normalizedModel && approved.effort == normalizedEffort else {
+                guard approved.model == normalizedModel
+                    && approved.effort == normalizedEffort
+                    && approved.roleAddOns == normalizedRoleAddOns else {
                     pauseHandoffPlanAutoAdvance(planID: planKey, reason: .planModified)
                     return .rejected
                 }
@@ -219,7 +223,8 @@ import ContextCore
                     roleID: roleID,
                     effectiveRoleID: gateResolvedRole.id,
                     model: normalizedModel,
-                    effort: normalizedEffort
+                    effort: normalizedEffort,
+                    roleAddOns: normalizedRoleAddOns
                 )
                 guard approved.digest == expectedDigest else {
                     pauseHandoffPlanAutoAdvance(planID: planKey, reason: .planModified)
@@ -296,7 +301,8 @@ import ContextCore
         var effort = initialResolved.effort
         let explicitRole = roleID.flatMap { roleCatalog.role($0) }
         let resolvedRole = explicitRole ?? targetProject.chatRole(roleCatalog)
-        let addOns = Self.projectAddOns(targetProject)
+        let addOns: Set<RoleAddOn> = normalizedRoleAddOns.map { Set($0.compactMap(RoleAddOn.init(rawValue:))) }
+            ?? Self.projectAddOns(targetProject)
         let permissions = resolvedRole.profile(for: targetProject, addOns: addOns, sharedRoots: sharedRoots)
         if let support = agentState(agent).descriptor?.permissions, !support.unmet(permissions).isEmpty {
             await rollbackPreparing()
@@ -432,6 +438,7 @@ import ContextCore
             chat.route = route
             chat.worktree = worktree
             chat.roleID = explicitRole?.id
+            chat.roleAddOns = normalizedRoleAddOns
             chat.accessMode = explicitRole?.legacyAccessMode
             chat.inheritsProjectAccess = explicitRole == nil
             chat.handoffParentChatID = proposal.sourceChatID

@@ -248,14 +248,20 @@ import AgentContract
                 }
                 var launchModel = payload.model
                 var launchEffort = payload.effort
-                if payload.useDefaultModel != true && launchModel == nil && launchEffort == nil,
-                   let planID = proposal.planID, let stepID = proposal.stepID {
+                var launchRoleAddOns = payload.roleAddOns
+                if let planID = proposal.planID, let stepID = proposal.stepID,
+                   let plan = handoffPlan(id: planID) ?? HandoffPlanStore.load(id: planID, projects: state.projects, directory: handoffPlansDirectory),
+                   let step = plan.step(id: stepID) {
                     let control = handoffPlanControl(for: planID)
-                    if let approved = control.approvedSteps[stepID.lowercased()] ?? control.approvedSteps[stepID],
-                       approved.agent == agentID,
-                       approved.model != nil || approved.effort != nil {
-                        launchModel = approved.model
-                        launchEffort = approved.effort
+                    let resolved = resolvedHandoffStepConfig(for: step, control: control, fallbackAgent: agentID)
+                    if payload.useDefaultModel != true && launchModel == nil && launchEffort == nil,
+                       resolved.agent == agentID,
+                       resolved.model != nil || resolved.effort != nil {
+                        launchModel = resolved.model
+                        launchEffort = resolved.effort
+                    }
+                    if launchRoleAddOns == nil {
+                        launchRoleAddOns = resolved.roleAddOns
                     }
                 }
                 let outcome = await launchHandoffProposalOutcome(
@@ -265,6 +271,7 @@ import AgentContract
                     roleID: payload.role,
                     model: launchModel,
                     effort: launchEffort,
+                    roleAddOns: launchRoleAddOns,
                     title: payload.title,
                     prompt: payload.prompt,
                     useWorktree: payload.worktree == true,
@@ -303,6 +310,7 @@ import AgentContract
                         throw RemoteFailure.invalidCommand
                     }
                     if payload.action == "reapprove",
+                       payload.stepSelections == nil,
                        payload.useDefaultModel != true,
                        payload.model == nil,
                        payload.effort == nil {
@@ -315,12 +323,34 @@ import AgentContract
                             throw RemoteFailure.invalidCommand
                         }
                     }
+                    var perStepSelections: [String: HandoffPlanStepSelectionInput] = [:]
+                    if let rawSteps = payload.stepSelections {
+                        for item in rawSteps {
+                            let stepAgentID: AgentConnectionID?
+                            if let tag = item.agent {
+                                guard let resolved = agentIDs.first(where: { profile($0)?.remoteAgent == tag }) else {
+                                    throw RemoteFailure.invalidCommand
+                                }
+                                stepAgentID = resolved
+                            } else {
+                                stepAgentID = nil
+                            }
+                            perStepSelections[item.stepID.lowercased()] = HandoffPlanStepSelectionInput(
+                                agent: stepAgentID,
+                                model: item.useDefaultModel == true ? nil : item.model,
+                                effort: item.useDefaultModel == true ? nil : item.effort,
+                                roleAddOns: item.roleAddOns
+                            )
+                        }
+                    }
                     let failure = payload.action == "reapprove"
                         ? reapproveAndResumeHandoffPlanAutoAdvance(
                             planID: payload.planID,
                             agent: agentID,
                             model: payload.model,
                             effort: payload.effort,
+                            roleAddOns: payload.roleAddOns,
+                            stepSelections: perStepSelections,
                             openChat: payload.openChat == true,
                             currentChatID: chat.id,
                             reportUIError: false
@@ -330,6 +360,8 @@ import AgentContract
                             agent: agentID,
                             model: payload.model,
                             effort: payload.effort,
+                            roleAddOns: payload.roleAddOns,
+                            stepSelections: perStepSelections,
                             openChat: payload.openChat == true,
                             currentChatID: chat.id,
                             reportUIError: false
@@ -388,6 +420,42 @@ import AgentContract
                     throw RemoteFailure.invalidCommand
                 }
                 AppLog.lifecycle.notice("Remote client staged next handoff plan step for \(payload.planID, privacy: .public)")
+                return "submitted"
+            }
+            if command.text.hasPrefix(RemoteCommand.handoffPlanStepConfigPrefix) {
+                let payload = try command.handoffPlanStepConfigPayload()
+                await refreshHandoffPlansAsync()
+                guard let chat = state.chats.first(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived }),
+                      let plan = handoffPlans(forChat: chat).first(where: { $0.id.lowercased() == payload.planID }),
+                      plan.step(id: payload.stepID) != nil else {
+                    throw RemoteFailure.invalidCommand
+                }
+                let stepAgentID: AgentConnectionID?
+                if let tag = payload.agent {
+                    guard let resolved = agentIDs.first(where: { profile($0)?.remoteAgent == tag }) else {
+                        throw RemoteFailure.invalidCommand
+                    }
+                    stepAgentID = resolved
+                } else {
+                    stepAgentID = nil
+                }
+                let updateModel = payload.model != nil || payload.useDefaultModel == true
+                let updateEffort = payload.effort != nil || payload.useDefaultEffort == true
+                let updateRoleAddOns = payload.roleAddOns != nil || payload.inheritProjectAddOns == true
+                let updated = updatePendingHandoffPlanStepConfig(
+                    planID: payload.planID,
+                    stepID: payload.stepID,
+                    agent: stepAgentID,
+                    model: payload.useDefaultModel == true ? nil : payload.model,
+                    updateModel: updateModel,
+                    effort: payload.useDefaultEffort == true ? nil : payload.effort,
+                    updateEffort: updateEffort,
+                    roleAddOns: payload.inheritProjectAddOns == true ? nil : payload.roleAddOns,
+                    updateRoleAddOns: updateRoleAddOns,
+                    reportUIError: false
+                )
+                guard updated else { throw RemoteFailure.invalidCommand }
+                AppLog.lifecycle.notice("Remote client updated handoff plan step config \(payload.stepID, privacy: .public) in \(payload.planID, privacy: .public)")
                 return "submitted"
             }
         }

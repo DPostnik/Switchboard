@@ -222,6 +222,7 @@ export interface RemoteHandoffProposal {
   defaultAgent?: string | null
   defaultModel?: string | null
   defaultEffort?: string | null
+  defaultRoleAddOns?: string[] | null
   launching?: boolean | null
   planID?: string | null
   stepID?: string | null
@@ -249,6 +250,15 @@ export interface RemoteHandoffPlanStep {
   isOperatorRole?: boolean | null
   canStageNext?: boolean | null
   isDismissed?: boolean | null
+  agent?: string | null
+  suggestedModel?: string | null
+  suggestedEffort?: string | null
+  model?: string | null
+  effort?: string | null
+  hasModelOverride?: boolean | null
+  hasEffortOverride?: boolean | null
+  roleAddOns?: string[] | null
+  effectiveRoleAddOns?: string[] | null
 }
 
 export interface RemoteHandoffPlanCountdown {
@@ -290,6 +300,27 @@ export interface RemoteHandoffPlan {
 
 export type RemoteHandoffPlanAutoAction = 'enable' | 'disable' | 'resume' | 'reapprove'
 
+export interface RemoteHandoffPlanAutoStep {
+  stepID: string
+  agent?: string | null
+  model?: string | null
+  effort?: string | null
+  useDefaultModel?: boolean | null
+  roleAddOns?: string[] | null
+}
+
+export interface RemoteHandoffPlanStepConfig {
+  planID: string
+  stepID: string
+  agent?: string | null
+  model?: string | null
+  effort?: string | null
+  useDefaultModel?: boolean | null
+  useDefaultEffort?: boolean | null
+  roleAddOns?: string[] | null
+  inheritProjectAddOns?: boolean | null
+}
+
 export interface RemoteHandoffPlanAuto {
   planID: string
   action: RemoteHandoffPlanAutoAction
@@ -298,6 +329,8 @@ export interface RemoteHandoffPlanAuto {
   model?: string | null
   effort?: string | null
   useDefaultModel?: boolean | null
+  roleAddOns?: string[] | null
+  stepSelections?: RemoteHandoffPlanAutoStep[] | null
   openChat?: boolean | null
 }
 
@@ -315,6 +348,7 @@ export interface RemoteHandoffLaunch {
   model?: string | null
   effort?: string | null
   useDefaultModel?: boolean | null
+  roleAddOns?: string[] | null
   title: string
   prompt: string
   worktree?: boolean | null

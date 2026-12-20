@@ -390,8 +390,20 @@ describe('handoff plan commands', () => {
     const pause = commands.handoffPlanPause(base, 'chat-1', planID)
     const cancel = commands.handoffPlanCancel(base, 'chat-1', planID)
     const stageNext = commands.handoffPlanStageNext(base, 'chat-1', { planID, stepID, summary: 'Done manually' })
+    const stepConfig = commands.handoffPlanStepConfig(base, 'chat-1', {
+      planID, stepID, model: 'gemini-4-neon', effort: 'high', roleAddOns: ['mail', 'userChrome'],
+    })
+    const perStepEnable = commands.handoffPlanAuto(base, 'chat-1', {
+      planID, action: 'enable', planDigest: digest, agent: 'antigravity', useDefaultModel: true,
+      stepSelections: [
+        { stepID, agent: 'antigravity', model: 'gemini-4-neon', effort: 'high', roleAddOns: ['userChrome'] },
+      ],
+    })
+    const launchWithAddOns = commands.launchHandoff(base, 'chat-1', {
+      id: 'hp-123', project: planID, agent: 'claude', title: 'Step 1', prompt: 'Do 1', roleAddOns: ['mail', 'userChrome'],
+    })
 
-    for (const command of [enable, reapproveDefault, resume, disable, pause, cancel, stageNext]) {
+    for (const command of [enable, reapproveDefault, resume, disable, pause, cancel, stageNext, stepConfig, perStepEnable, launchWithAddOns]) {
       validateCommand(command)
       expect(isQueueControlText(command.text)).toBe(true)
     }
@@ -405,6 +417,17 @@ describe('handoff plan commands', () => {
     invalid(commands.handoffPlanAuto(base, 'chat-1', { planID, action: 'enable', planDigest: digest, agent: 'claude', effort: 'high', useDefaultModel: true }))
     invalid(commands.handoffPlanAuto(base, 'chat-1', { planID, action: 'enable', planDigest: digest, agent: 'claude', model: 'bad\0model' }))
     invalid(commands.handoffPlanAuto(base, 'chat-1', { planID, action: 'enable', planDigest: digest, agent: 'claude', effort: 'x'.repeat(65) }))
+    invalid(commands.handoffPlanAuto(base, 'chat-1', { planID, action: 'enable', planDigest: digest, agent: 'claude', roleAddOns: ['unknown'] }))
+    invalid(commands.handoffPlanAuto(base, 'chat-1', {
+      planID, action: 'enable', planDigest: digest, agent: 'claude',
+      stepSelections: [{ stepID, roleAddOns: ['bad'] }],
+    }))
+    invalid(commands.handoffPlanStepConfig(base, 'chat-1', { planID, stepID, model: 'm', useDefaultModel: true }))
+    invalid(commands.handoffPlanStepConfig(base, 'chat-1', { planID, stepID, roleAddOns: ['mail'], inheritProjectAddOns: true }))
+    invalid(commands.handoffPlanStepConfig(base, 'chat-1', { planID, stepID, roleAddOns: ['bogus'] }))
+    invalid(commands.launchHandoff(base, 'chat-1', {
+      id: 'hp-123', project: planID, agent: 'claude', title: 'Step 1', prompt: 'Do 1', roleAddOns: ['invalid'],
+    }))
     invalid(commands.handoffPlanAuto(base, 'chat-1', { planID, action: 'resume' }))
     invalid(commands.handoffPlanAuto(base, 'chat-1', { planID, action: 'resume', planDigest: digest, model: 'm' }))
     invalid(commands.handoffPlanAuto(base, 'chat-1', { planID, action: 'disable', useDefaultModel: true }))

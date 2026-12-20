@@ -19,6 +19,8 @@ struct HandoffProposalCard: View {
     @State private var selectedModel: String
     /// "" inherits the target project's default reasoning effort.
     @State private var selectedEffort: String
+    @State private var selectedAddOns: Set<RoleAddOn>
+    @State private var hasExplicitAddOns: Bool
     @State private var title: String
     @State private var prompt: String
     @State private var useWorktree: Bool
@@ -30,17 +32,24 @@ struct HandoffProposalCard: View {
         self.model = model
         self.proposal = proposal
         self.remainingCount = remainingCount
+        let targetProject = model.state.projects.first { $0.id == proposal.targetProjectID && !$0.isRemoved }
         let approvedStep: HandoffPlanApprovedStep? = {
             guard let planID = proposal.planID, let stepID = proposal.stepID else { return nil }
             let control = model.handoffPlanControl(for: planID)
             return control.approvedSteps[stepID.lowercased()] ?? control.approvedSteps[stepID]
         }()
-        let initialAgent = approvedStep?.agent ?? model.defaultHandoffAgent()
+        let resolvedStep: ResolvedHandoffStepConfig? = {
+            guard let planID = proposal.planID, let stepID = proposal.stepID,
+                  let plan = model.handoffPlan(id: planID),
+                  let step = plan.step(id: stepID) else { return nil }
+            return model.resolvedHandoffStepConfig(for: step, control: model.handoffPlanControl(for: planID))
+        }()
+        let initialAgent = resolvedStep?.agent ?? approvedStep?.agent ?? model.defaultHandoffAgent()
         let initialModel: String
         let initialEffort: String
-        if let approvedStep {
-            initialModel = approvedStep.model ?? ""
-            initialEffort = approvedStep.effort ?? ""
+        if let resolvedStep, (resolvedStep.model != nil || resolvedStep.effort != nil || resolvedStep.hasManualModelOverride || resolvedStep.hasManualEffortOverride || approvedStep != nil) {
+            initialModel = resolvedStep.model ?? ""
+            initialEffort = resolvedStep.effort ?? ""
         } else if let sourceChat = model.state.chats.first(where: { $0.id == proposal.sourceChatID }),
                   sourceChat.nativeSession?.connection == initialAgent {
             let modelOpts = model.handoffModelOptions(for: initialAgent)
@@ -55,11 +64,14 @@ struct HandoffProposalCard: View {
             initialModel = ""
             initialEffort = ""
         }
+        let initialAddOns = resolvedStep?.effectiveRoleAddOns ?? targetProject.map(DeskModel.projectAddOns) ?? []
         _projectID = State(initialValue: proposal.targetProjectID)
         _agent = State(initialValue: initialAgent)
         _roleID = State(initialValue: approvedStep?.roleID)
         _selectedModel = State(initialValue: initialModel)
         _selectedEffort = State(initialValue: initialEffort)
+        _selectedAddOns = State(initialValue: initialAddOns)
+        _hasExplicitAddOns = State(initialValue: resolvedStep?.roleAddOns != nil)
         _title = State(initialValue: proposal.title)
         _prompt = State(initialValue: proposal.prompt)
         _useWorktree = State(initialValue: proposal.wantsWorktree)
@@ -331,11 +343,21 @@ struct HandoffProposalCard: View {
                     .toggleStyle(.checkbox)
                     .font(.ui(.callout))
                     .foregroundStyle(DeskPalette.ink)
+                ForEach(RoleAddOn.allCases) { addOn in
+                    Toggle(isOn: Binding(
+                        get: { selectedAddOns.contains(addOn) },
+                        set: { enabled in
+                            if enabled { selectedAddOns.insert(addOn) } else { selectedAddOns.remove(addOn) }
+                            hasExplicitAddOns = true
+                        }
+                    )) {
+                        Label(addOn.title, systemImage: addOn.symbol)
+                            .font(.ui(.callout))
+                            .foregroundStyle(DeskPalette.ink)
+                    }
+                    .toggleStyle(.checkbox)
+                }
                 Spacer(minLength: 0)
-                Text(L10n.text("Ссылка на этот чат добавится автоматически", "Parent chat link added automatically"))
-                    .font(.ui(.caption))
-                    .foregroundStyle(DeskPalette.muted)
-                    .lineLimit(1)
             }
 
             HStack(spacing: .ui(8)) {
@@ -364,6 +386,9 @@ struct HandoffProposalCard: View {
                             roleID: roleID,
                             model: selectedModel.isEmpty ? nil : selectedModel,
                             effort: selectedEffort.isEmpty ? nil : selectedEffort,
+                            roleAddOns: hasExplicitAddOns
+                                ? RoleAddOn.allCases.filter(selectedAddOns.contains).map(\.rawValue)
+                                : nil,
                             title: title,
                             prompt: prompt,
                             useWorktree: useWorktree,

@@ -73,6 +73,8 @@ def state_value(root, key):
 HANDOFF_MAX_TITLE = 160
 HANDOFF_MAX_PROMPT_BYTES = 65536
 HANDOFF_MAX_PENDING_PER_CHAT = 10
+HANDOFF_PLAN_MAX_MODEL_BYTES = 128
+HANDOFF_PLAN_MAX_EFFORT_BYTES = 32
 HANDOFF_LAST_NS = 0
 
 def handoff_available(options):
@@ -248,6 +250,19 @@ def _sanitize_single_line(raw, max_bytes, field_name):
     cleaned = raw.strip()
     if not cleaned or len(cleaned.encode("utf-8")) > max_bytes:
         raise ValueError(f"Invalid {field_name} (1..{max_bytes} UTF-8 bytes) / Недопустимое поле {field_name}")
+    return cleaned
+
+
+def _sanitize_optional_single_line(raw, max_bytes, field_name):
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        raise ValueError(f"Invalid {field_name} / Недопустимое поле {field_name}")
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    if len(cleaned.encode("utf-8")) > max_bytes:
+        raise ValueError(f"Invalid {field_name} (<= {max_bytes} UTF-8 bytes) / Недопустимое поле {field_name}")
     return cleaned
 
 
@@ -524,7 +539,7 @@ def create_handoff_plan(options, arguments):
                 f"Step {idx + 1} must be an object (got {actual}; if your tool wrapper drops nested objects inside steps, pass steps_json as a JSON string instead) "
                 f"/ Шаг {idx + 1} должен быть объектом (получено: {actual}; если обёртка инструмента сбрасывает вложенные объекты в steps, передайте steps_json как JSON-строку)"
             )
-        if raw_step.keys() - {"project", "title", "prompt", "worktree", "acceptance_criteria"}:
+        if raw_step.keys() - {"project", "title", "prompt", "worktree", "acceptance_criteria", "model", "effort"}:
             raise ValueError(f"Unexpected fields in step {idx + 1} / Недопустимые поля в шаге {idx + 1}")
         matched = _resolve_project(raw_step.get("project"), projects)
         step_title = _sanitize_single_line(raw_step.get("title"), HANDOFF_PLAN_MAX_TITLE_BYTES, f"steps[{idx}].title")
@@ -533,6 +548,8 @@ def create_handoff_plan(options, arguments):
         if not isinstance(worktree, bool):
             raise ValueError(f"steps[{idx}].worktree must be boolean / worktree должен быть boolean")
         criteria = _sanitize_multi_line(raw_step.get("acceptance_criteria"), HANDOFF_PLAN_MAX_ACCEPTANCE_BYTES, f"steps[{idx}].acceptance_criteria", required=False)
+        step_model = _sanitize_optional_single_line(raw_step.get("model"), HANDOFF_PLAN_MAX_MODEL_BYTES, f"steps[{idx}].model")
+        step_effort = _sanitize_optional_single_line(raw_step.get("effort"), HANDOFF_PLAN_MAX_EFFORT_BYTES, f"steps[{idx}].effort")
         step_id = str(uuid.uuid4()).lower()
         step_obj = {
             "id": step_id,
@@ -545,6 +562,10 @@ def create_handoff_plan(options, arguments):
         }
         if criteria is not None:
             step_obj["acceptanceCriteria"] = criteria
+        if step_model is not None:
+            step_obj["model"] = step_model
+        if step_effort is not None:
+            step_obj["effort"] = step_effort
         if idx == 0:
             step_obj["proposalID"] = _deterministic_proposal_id(plan_id, step_id)
         steps.append(step_obj)

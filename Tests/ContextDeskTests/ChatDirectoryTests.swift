@@ -968,6 +968,18 @@ private actor HandoffTestAgent: AgentIntegration {
             "title": "Extra Field JSON Plan",
             "steps_json": "[{\"project\":\"\(pA.name)\",\"title\":\"S1\",\"prompt\":\"Do\",\"auto_advance\":true}]",
         ]]],
+        ["jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": ["name": "create_handoff_plan", "arguments": [
+            "title": "Model Effort Plan",
+            "steps_json": "[{\"project\":\"\(pA.name)\",\"title\":\"S1\",\"prompt\":\"Do 1\",\"model\":\"gemini-4-neon\",\"effort\":\"high\"},{\"project\":\"\(pB.name)\",\"title\":\"S2\",\"prompt\":\"Do 2\",\"effort\":\"low\"}]",
+        ]]],
+        ["jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": ["name": "create_handoff_plan", "arguments": [
+            "title": "Forbidden AddOns Plan",
+            "steps_json": "[{\"project\":\"\(pA.name)\",\"title\":\"S1\",\"prompt\":\"Do\",\"role_add_ons\":[\"mail\"]}]",
+        ]]],
+        ["jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": ["name": "create_handoff_plan", "arguments": [
+            "title": "Control Char Effort Plan",
+            "steps_json": "[{\"project\":\"\(pA.name)\",\"title\":\"S1\",\"prompt\":\"Do\",\"effort\":\"high\\nlow\"}]",
+        ]]],
     ], arguments: ["--root", root.path, "--chat", sourceChat.id, "--handoff-inbox", inbox.path, "--handoff-plans", plansDir.path])
 
     let jsonCreated = text(stepsJSONReplies[1])
@@ -979,13 +991,21 @@ private actor HandoffTestAgent: AgentIntegration {
     #expect(loadedJSONPlan.steps[0].acceptanceCriteria == "Tests pass")
     #expect(loadedJSONPlan.steps[1].useWorktree == true)
 
+    let modelEffortCreated = text(stepsJSONReplies[8])
+    let modelEffortPlanID = try #require(modelEffortCreated["plan_id"] as? String)
+    let loadedModelEffortPlan = try #require(HandoffPlanStore.load(id: modelEffortPlanID, projects: [pA, pB], directory: plansDir))
+    #expect(loadedModelEffortPlan.steps[0].model == "gemini-4-neon")
+    #expect(loadedModelEffortPlan.steps[0].effort == "high")
+    #expect(loadedModelEffortPlan.steps[1].model == nil)
+    #expect(loadedModelEffortPlan.steps[1].effort == "low")
+
     let nullStepResult = try #require(stepsJSONReplies[2]?["result"] as? [String: Any])
     #expect(nullStepResult["isError"] as? Bool == true)
     let nullStepMsg = ((nullStepResult["content"] as? [[String: Any]])?.first?["text"] as? String) ?? ""
     #expect(nullStepMsg.contains("got null"))
     #expect(nullStepMsg.contains("steps_json"))
 
-    for id in 3...7 {
+    for id in [3, 4, 5, 6, 7, 9, 10] {
         #expect((stepsJSONReplies[id]?["result"] as? [String: Any])?["isError"] as? Bool == true)
     }
 }

@@ -7,6 +7,7 @@ import type {
   RemoteHandoffLaunch,
   RemoteHandoffPlanAuto,
   RemoteHandoffPlanStageNext,
+  RemoteHandoffPlanStepConfig,
   RemoteInteraction,
 } from './types'
 
@@ -108,11 +109,23 @@ export const handoffPlanAutoPrefix = 'handoff-plan-auto:'
 export const handoffPlanPausePrefix = 'handoff-plan-pause:'
 export const handoffPlanCancelPrefix = 'handoff-plan-cancel:'
 export const handoffPlanStageNextPrefix = 'handoff-plan-stage-next:'
+export const handoffPlanStepConfigPrefix = 'handoff-plan-step-config:'
 
 const handoffIDPattern = /^[A-Za-z0-9_-]{1,80}$/
 const sha256HexPattern = /^[0-9a-f]{64}$/i
 const handoffPlanAutoActions = new Set(['enable', 'disable', 'resume', 'reapprove'])
+const validHandoffRoleAddOns = new Set(['mail', 'userChrome'])
 const asciiControlPattern = /[\u0000-\u001f\u007f]/
+
+function isValidRoleAddOns(value: unknown): value is string[] {
+  if (!Array.isArray(value) || value.length > validHandoffRoleAddOns.size) return false
+  const seen = new Set<string>()
+  for (const item of value) {
+    if (typeof item !== 'string' || !validHandoffRoleAddOns.has(item) || seen.has(item)) return false
+    seen.add(item)
+  }
+  return true
+}
 
 function isValidSelectionField(value: unknown, maxBytes: number): value is string {
   return typeof value === 'string'
@@ -164,6 +177,7 @@ export function isHandoffControlText(text: string | null | undefined): boolean {
       || text.startsWith(handoffPlanPausePrefix)
       || text.startsWith(handoffPlanCancelPrefix)
       || text.startsWith(handoffPlanStageNextPrefix)
+      || text.startsWith(handoffPlanStepConfigPrefix)
     ))
 }
 
@@ -268,6 +282,7 @@ export const commands = {
     if (payload.model) clean.model = payload.model
     if (payload.effort) clean.effort = payload.effort
     if (payload.useDefaultModel != null) clean.useDefaultModel = payload.useDefaultModel
+    if (payload.roleAddOns != null) clean.roleAddOns = payload.roleAddOns
     if (payload.worktree) clean.worktree = true
     return make(base, chat, 'queue', { text: handoffLaunchPrefix + JSON.stringify(clean) })
   },
@@ -282,8 +297,37 @@ export const commands = {
     if (payload.model) clean.model = payload.model
     if (payload.effort) clean.effort = payload.effort
     if (payload.useDefaultModel != null) clean.useDefaultModel = payload.useDefaultModel
+    if (payload.roleAddOns != null) clean.roleAddOns = payload.roleAddOns
+    if (payload.stepSelections && payload.stepSelections.length > 0) {
+      clean.stepSelections = payload.stepSelections.map((item) => {
+        const entry: NonNullable<RemoteHandoffPlanAuto['stepSelections']>[number] = {
+          stepID: item.stepID.toLowerCase(),
+        }
+        if (item.agent) entry.agent = item.agent
+        if (item.model) entry.model = item.model
+        if (item.effort) entry.effort = item.effort
+        if (item.useDefaultModel != null) entry.useDefaultModel = item.useDefaultModel
+        if (item.roleAddOns != null) entry.roleAddOns = item.roleAddOns
+        return entry
+      })
+    }
     if (payload.openChat != null) clean.openChat = payload.openChat
     return make(base, chat, 'queue', { text: handoffPlanAutoPrefix + JSON.stringify(clean) })
+  },
+  /** Updates a pending step's model, reasoning effort, and/or add-ons on the Mac. */
+  handoffPlanStepConfig(base: Base, chat: string, payload: RemoteHandoffPlanStepConfig): RemoteCommand {
+    const clean: RemoteHandoffPlanStepConfig = {
+      planID: payload.planID.toLowerCase(),
+      stepID: payload.stepID.toLowerCase(),
+    }
+    if (payload.agent) clean.agent = payload.agent
+    if (payload.model) clean.model = payload.model
+    if (payload.effort) clean.effort = payload.effort
+    if (payload.useDefaultModel != null) clean.useDefaultModel = payload.useDefaultModel
+    if (payload.useDefaultEffort != null) clean.useDefaultEffort = payload.useDefaultEffort
+    if (payload.roleAddOns != null) clean.roleAddOns = payload.roleAddOns
+    if (payload.inheritProjectAddOns != null) clean.inheritProjectAddOns = payload.inheritProjectAddOns
+    return make(base, chat, 'queue', { text: handoffPlanStepConfigPrefix + JSON.stringify(clean) })
   },
   /** Pauses `/handoff-plan` auto-advance and cancels any active 5-second countdown on the Mac. */
   handoffPlanPause(base: Base, chat: string, planID: string): RemoteCommand {
@@ -457,6 +501,7 @@ export function validateCommand(command: RemoteCommand): void {
       || (parsed.useDefaultModel === true && (parsed.model != null || parsed.effort != null))
       || (parsed.model != null && !isValidSelectionField(parsed.model, limits.modelBytes))
       || (parsed.effort != null && !isValidSelectionField(parsed.effort, limits.effortBytes))
+      || (parsed.roleAddOns != null && !isValidRoleAddOns(parsed.roleAddOns))
       || typeof parsed.title !== 'string' || parsed.title.trim() === '' || [...parsed.title.trim()].length > limits.handoffTitleLength
       || typeof parsed.prompt !== 'string' || parsed.prompt.trim() === '' || utf8Length(parsed.prompt.trim()) > limits.handoffPromptBytes
       || (parsed.worktree != null && typeof parsed.worktree !== 'boolean')) {
@@ -485,17 +530,40 @@ export function validateCommand(command: RemoteCommand): void {
         || typeof parsed.agent !== 'string' || !parsed.agent || utf8Length(parsed.agent) > limits.handoffAgentBytes
         || (parsed.useDefaultModel === true && (parsed.model != null || parsed.effort != null))
         || (parsed.model != null && !isValidSelectionField(parsed.model, limits.modelBytes))
-        || (parsed.effort != null && !isValidSelectionField(parsed.effort, limits.effortBytes))) {
+        || (parsed.effort != null && !isValidSelectionField(parsed.effort, limits.effortBytes))
+        || (parsed.roleAddOns != null && !isValidRoleAddOns(parsed.roleAddOns))) {
         fail('handoff plan auto payload')
+      }
+      if (parsed.stepSelections != null) {
+        if (!Array.isArray(parsed.stepSelections) || parsed.stepSelections.length > 15) {
+          fail('handoff plan auto stepSelections')
+        }
+        const seen = new Set<string>()
+        for (const item of parsed.stepSelections) {
+          if (!item || typeof item !== 'object'
+            || !isUUID(item.stepID)
+            || seen.has(item.stepID.toLowerCase())
+            || (item.agent != null && (typeof item.agent !== 'string' || !item.agent || utf8Length(item.agent) > limits.handoffAgentBytes))
+            || (item.useDefaultModel != null && typeof item.useDefaultModel !== 'boolean')
+            || (item.useDefaultModel === true && (item.model != null || item.effort != null))
+            || (item.model != null && !isValidSelectionField(item.model, limits.modelBytes))
+            || (item.effort != null && !isValidSelectionField(item.effort, limits.effortBytes))
+            || (item.roleAddOns != null && !isValidRoleAddOns(item.roleAddOns))) {
+            fail('handoff plan auto step selection')
+          }
+          seen.add(item.stepID.toLowerCase())
+        }
       }
     } else if (parsed.action === 'resume') {
       if (!isValidSHA256Hex(parsed.planDigest)
-        || parsed.model != null || parsed.effort != null || parsed.useDefaultModel != null) {
+        || parsed.model != null || parsed.effort != null || parsed.useDefaultModel != null
+        || parsed.roleAddOns != null || parsed.stepSelections != null) {
         fail('handoff plan auto payload')
       }
     } else {
       if ((parsed.planDigest != null && !isValidSHA256Hex(parsed.planDigest))
-        || parsed.model != null || parsed.effort != null || parsed.useDefaultModel != null) {
+        || parsed.model != null || parsed.effort != null || parsed.useDefaultModel != null
+        || parsed.roleAddOns != null || parsed.stepSelections != null) {
         fail('handoff plan auto payload')
       }
     }
@@ -530,6 +598,32 @@ export function validateCommand(command: RemoteCommand): void {
       || !isUUID(parsed.stepID)
       || (parsed.summary != null && (typeof parsed.summary !== 'string' || utf8Length(parsed.summary) > limits.handoffPlanSummaryBytes || parsed.summary.includes('\0')))) {
       fail('handoff plan stage next payload')
+    }
+  }
+  if (kind === 'queue' && text.startsWith(handoffPlanStepConfigPrefix)) {
+    if (turn != null || photos.length > 0 || (command.attachment_ids?.length ?? 0) > 0 || settings != null) {
+      fail('handoff plan step config')
+    }
+    let parsed: Partial<RemoteHandoffPlanStepConfig>
+    try {
+      parsed = JSON.parse(text.slice(handoffPlanStepConfigPrefix.length)) as Partial<RemoteHandoffPlanStepConfig>
+    } catch {
+      fail('handoff plan step config json')
+    }
+    if (!parsed || typeof parsed !== 'object'
+      || !isUUID(parsed.planID)
+      || !isUUID(parsed.stepID)
+      || (parsed.agent != null && (typeof parsed.agent !== 'string' || !parsed.agent || utf8Length(parsed.agent) > limits.handoffAgentBytes))
+      || (parsed.useDefaultModel != null && typeof parsed.useDefaultModel !== 'boolean')
+      || (parsed.useDefaultEffort != null && typeof parsed.useDefaultEffort !== 'boolean')
+      || (parsed.inheritProjectAddOns != null && typeof parsed.inheritProjectAddOns !== 'boolean')
+      || (parsed.useDefaultModel === true && parsed.model != null)
+      || (parsed.useDefaultEffort === true && parsed.effort != null)
+      || (parsed.inheritProjectAddOns === true && parsed.roleAddOns != null)
+      || (parsed.model != null && !isValidSelectionField(parsed.model, limits.modelBytes))
+      || (parsed.effort != null && !isValidSelectionField(parsed.effort, limits.effortBytes))
+      || (parsed.roleAddOns != null && !isValidRoleAddOns(parsed.roleAddOns))) {
+      fail('handoff plan step config payload')
     }
   }
   if (kind === 'file') {

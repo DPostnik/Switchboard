@@ -17,6 +17,7 @@ Create a structured multi-step handoff plan so each stage runs in a fresh chat w
    - Each step must have a clear scope, concrete files/symbols, and testable `acceptance_criteria`.
    - Keep `title` concise (`<= 240` UTF-8 bytes), `prompt` self-contained (`<= 16 KiB`), `acceptance_criteria` concise (`<= 4 KiB`), and `shared_context` focused (`<= 8 KiB`).
    - If the plan references a spec file in the current repository, pass its repository-relative path in `document_path` (no leading `/`, `~`, `\`, or `..`).
+   - Optionally suggest per-step `model` (`<= 128` UTF-8 bytes) and/or `effort` (`<= 32` UTF-8 bytes, e.g. `low`, `medium`, `high`, `xhigh`) when different steps benefit from different reasoning budgets. User selection in the UI always takes precedence; never pass permission/add-on fields.
 3. **Choose `worktree` deliberately.**
    - Set `worktree: false` when steps work sequentially on the main checkout.
    - Set `worktree: true` when a step should run on an isolated git branch. If consecutive steps in the same project both use `worktree: true`, Switchboard automatically bases step `k+1` on step `k`'s worktree branch.

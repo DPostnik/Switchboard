@@ -744,6 +744,8 @@ public struct RemoteHandoffProposal: Codable, Identifiable, Sendable, Equatable 
     public var defaultModel: String?
     /// Optional default reasoning effort (e.g. approved plan step effort) for pre-filling Web handoff cards.
     public var defaultEffort: String?
+    /// Optional default add-on IDs (`mail`, `userChrome`) for pre-filling Web handoff cards; nil inherits project defaults.
+    public var defaultRoleAddOns: [String]?
     /// True while the Mac is currently launching this handoff.
     public var launching: Bool?
     /// Optional `/handoff-plan` metadata when this proposal represents a plan step; nil for standalone handoffs or older hosts.
@@ -756,7 +758,8 @@ public struct RemoteHandoffProposal: Codable, Identifiable, Sendable, Equatable 
     public var countdownFireAt: String?
     public init(id: String, targetProjectID: String, targetProjectName: String, title: String, prompt: String,
                 useWorktree: Bool? = nil, createdAt: String, defaultAgent: String? = nil,
-                defaultModel: String? = nil, defaultEffort: String? = nil, launching: Bool? = nil,
+                defaultModel: String? = nil, defaultEffort: String? = nil, defaultRoleAddOns: [String]? = nil,
+                launching: Bool? = nil,
                 planID: String? = nil, stepID: String? = nil, stepPosition: Int? = nil, totalSteps: Int? = nil,
                 countdownSeconds: Int? = nil, countdownFireAt: String? = nil) {
         self.id = id
@@ -769,6 +772,7 @@ public struct RemoteHandoffProposal: Codable, Identifiable, Sendable, Equatable 
         self.defaultAgent = defaultAgent
         self.defaultModel = defaultModel
         self.defaultEffort = defaultEffort
+        self.defaultRoleAddOns = defaultRoleAddOns
         self.launching = launching
         self.planID = planID
         self.stepID = stepID
@@ -795,11 +799,14 @@ public struct RemoteHandoffLaunch: Codable, Sendable, Equatable {
     public var effort: String?
     /// True when the client explicitly confirmed "Project default" (mutually exclusive with `model`/`effort`).
     public var useDefaultModel: Bool?
+    /// Optional explicit add-on IDs (`mail`, `userChrome`); nil inherits project/step defaults.
+    public var roleAddOns: [String]?
     public var title: String
     public var prompt: String
     public var worktree: Bool?
     public init(id: String, project: String, agent: String, role: String? = nil,
                 model: String? = nil, effort: String? = nil, useDefaultModel: Bool? = nil,
+                roleAddOns: [String]? = nil,
                 title: String, prompt: String, worktree: Bool? = nil) {
         self.id = id
         self.project = project
@@ -808,9 +815,15 @@ public struct RemoteHandoffLaunch: Codable, Sendable, Equatable {
         self.model = model
         self.effort = effort
         self.useDefaultModel = useDefaultModel
+        self.roleAddOns = roleAddOns
         self.title = title
         self.prompt = prompt
         self.worktree = worktree
+    }
+    static let validRoleAddOnIDs = Set(["mail", "userChrome"])
+    static func isValidRoleAddOns(_ addOns: [String]) -> Bool {
+        guard addOns.count <= validRoleAddOnIDs.count, Set(addOns).count == addOns.count else { return false }
+        return addOns.allSatisfy { validRoleAddOnIDs.contains($0) }
     }
     static func isValidSelectionField(_ value: String, maxBytes: Int) -> Bool {
         guard !value.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) else { return false }
@@ -834,6 +847,11 @@ public struct RemoteHandoffLaunch: Codable, Sendable, Equatable {
         }
         if let effort {
             guard Self.isValidSelectionField(effort, maxBytes: RemoteCommand.effortBytes) else {
+                throw RemoteFailure.invalidCommand
+            }
+        }
+        if let roleAddOns {
+            guard Self.isValidRoleAddOns(roleAddOns) else {
                 throw RemoteFailure.invalidCommand
             }
         }
@@ -866,6 +884,24 @@ public struct RemoteHandoffPlanStep: Codable, Identifiable, Sendable, Equatable 
     public var isOperatorRole: Bool?
     public var canStageNext: Bool?
     public var isDismissed: Bool?
+    /// Resolved/configured agent tag (`codex`, `claude`, `antigravity`) for this step.
+    public var agent: String?
+    /// Optional agent-suggested model from `create_handoff_plan`.
+    public var suggestedModel: String?
+    /// Optional agent-suggested reasoning effort from `create_handoff_plan`.
+    public var suggestedEffort: String?
+    /// Effective configured model for this step (manual override > approved > valid suggestion; nil = project default).
+    public var model: String?
+    /// Effective configured reasoning effort for this step (manual override > approved > valid suggestion; nil = project default).
+    public var effort: String?
+    /// True when the user explicitly overrode the step's model (even if set to project default).
+    public var hasModelOverride: Bool?
+    /// True when the user explicitly overrode the step's effort (even if set to project default).
+    public var hasEffortOverride: Bool?
+    /// Explicit user-configured add-ons (`mail`, `userChrome`); nil means inherit the target project's `chatRoleAddOns`.
+    public var roleAddOns: [String]?
+    /// Effective resolved add-ons (`roleAddOns ?? targetProject.chatRoleAddOns`).
+    public var effectiveRoleAddOns: [String]?
     public init(
         id: String,
         position: Int,
@@ -883,7 +919,16 @@ public struct RemoteHandoffPlanStep: Codable, Identifiable, Sendable, Equatable 
         effectiveRoleName: String? = nil,
         isOperatorRole: Bool? = nil,
         canStageNext: Bool? = nil,
-        isDismissed: Bool? = nil
+        isDismissed: Bool? = nil,
+        agent: String? = nil,
+        suggestedModel: String? = nil,
+        suggestedEffort: String? = nil,
+        model: String? = nil,
+        effort: String? = nil,
+        hasModelOverride: Bool? = nil,
+        hasEffortOverride: Bool? = nil,
+        roleAddOns: [String]? = nil,
+        effectiveRoleAddOns: [String]? = nil
     ) {
         self.id = id
         self.position = position
@@ -902,6 +947,15 @@ public struct RemoteHandoffPlanStep: Codable, Identifiable, Sendable, Equatable 
         self.isOperatorRole = isOperatorRole
         self.canStageNext = canStageNext
         self.isDismissed = isDismissed
+        self.agent = agent
+        self.suggestedModel = suggestedModel
+        self.suggestedEffort = suggestedEffort
+        self.model = model
+        self.effort = effort
+        self.hasModelOverride = hasModelOverride
+        self.hasEffortOverride = hasEffortOverride
+        self.roleAddOns = roleAddOns
+        self.effectiveRoleAddOns = effectiveRoleAddOns
     }
 }
 /// Active 5-second auto-advance countdown published in `RemoteHandoffPlan.countdown`.
@@ -1011,6 +1065,119 @@ public struct RemoteHandoffPlan: Codable, Identifiable, Sendable, Equatable {
         self.steps = steps
     }
 }
+/// Per-step selection inside `RemoteHandoffPlanAuto` (`enable` / `reapprove`).
+public struct RemoteHandoffPlanAutoStep: Codable, Sendable, Equatable {
+    public var stepID: String
+    public var agent: String?
+    public var model: String?
+    public var effort: String?
+    public var useDefaultModel: Bool?
+    public var roleAddOns: [String]?
+    public init(
+        stepID: String,
+        agent: String? = nil,
+        model: String? = nil,
+        effort: String? = nil,
+        useDefaultModel: Bool? = nil,
+        roleAddOns: [String]? = nil
+    ) {
+        self.stepID = stepID.lowercased()
+        self.agent = agent
+        self.model = model
+        self.effort = effort
+        self.useDefaultModel = useDefaultModel
+        self.roleAddOns = roleAddOns
+    }
+    public func validate() throws {
+        guard UUID(uuidString: stepID) != nil else { throw RemoteFailure.invalidCommand }
+        if let agent {
+            guard !agent.isEmpty, agent.utf8.count <= 64 else { throw RemoteFailure.invalidCommand }
+        }
+        if useDefaultModel == true && (model != nil || effort != nil) {
+            throw RemoteFailure.invalidCommand
+        }
+        if let model {
+            guard RemoteHandoffLaunch.isValidSelectionField(model, maxBytes: RemoteCommand.modelBytes) else {
+                throw RemoteFailure.invalidCommand
+            }
+        }
+        if let effort {
+            guard RemoteHandoffLaunch.isValidSelectionField(effort, maxBytes: RemoteCommand.effortBytes) else {
+                throw RemoteFailure.invalidCommand
+            }
+        }
+        if let roleAddOns {
+            guard RemoteHandoffLaunch.isValidRoleAddOns(roleAddOns) else {
+                throw RemoteFailure.invalidCommand
+            }
+        }
+    }
+}
+/// User-confirmed per-step configuration payload sent in a `handoff-plan-step-config:` queue command.
+public struct RemoteHandoffPlanStepConfig: Codable, Sendable, Equatable {
+    public var planID: String
+    public var stepID: String
+    public var agent: String?
+    public var model: String?
+    public var effort: String?
+    public var useDefaultModel: Bool?
+    public var useDefaultEffort: Bool?
+    public var roleAddOns: [String]?
+    public var inheritProjectAddOns: Bool?
+    public init(
+        planID: String,
+        stepID: String,
+        agent: String? = nil,
+        model: String? = nil,
+        effort: String? = nil,
+        useDefaultModel: Bool? = nil,
+        useDefaultEffort: Bool? = nil,
+        roleAddOns: [String]? = nil,
+        inheritProjectAddOns: Bool? = nil
+    ) {
+        self.planID = planID.lowercased()
+        self.stepID = stepID.lowercased()
+        self.agent = agent
+        self.model = model
+        self.effort = effort
+        self.useDefaultModel = useDefaultModel
+        self.useDefaultEffort = useDefaultEffort
+        self.roleAddOns = roleAddOns
+        self.inheritProjectAddOns = inheritProjectAddOns
+    }
+    public func validate() throws {
+        guard UUID(uuidString: planID) != nil, UUID(uuidString: stepID) != nil else {
+            throw RemoteFailure.invalidCommand
+        }
+        if let agent {
+            guard !agent.isEmpty, agent.utf8.count <= 64 else { throw RemoteFailure.invalidCommand }
+        }
+        if useDefaultModel == true && model != nil {
+            throw RemoteFailure.invalidCommand
+        }
+        if useDefaultEffort == true && effort != nil {
+            throw RemoteFailure.invalidCommand
+        }
+        if inheritProjectAddOns == true && roleAddOns != nil {
+            throw RemoteFailure.invalidCommand
+        }
+        if let model {
+            guard RemoteHandoffLaunch.isValidSelectionField(model, maxBytes: RemoteCommand.modelBytes) else {
+                throw RemoteFailure.invalidCommand
+            }
+        }
+        if let effort {
+            guard RemoteHandoffLaunch.isValidSelectionField(effort, maxBytes: RemoteCommand.effortBytes) else {
+                throw RemoteFailure.invalidCommand
+            }
+        }
+        if let roleAddOns {
+            guard RemoteHandoffLaunch.isValidRoleAddOns(roleAddOns) else {
+                throw RemoteFailure.invalidCommand
+            }
+        }
+    }
+}
 /// User-confirmed auto-advance control payload sent in a `handoff-plan-auto:` queue command.
 public struct RemoteHandoffPlanAuto: Codable, Sendable, Equatable {
     public static let validActions = Set(["enable", "disable", "resume", "reapprove"])
@@ -1022,6 +1189,9 @@ public struct RemoteHandoffPlanAuto: Codable, Sendable, Equatable {
     public var effort: String?
     /// True when the client explicitly confirmed "Project default" (mutually exclusive with `model`/`effort`).
     public var useDefaultModel: Bool?
+    public var roleAddOns: [String]?
+    /// Optional per-step overrides confirmed in the auto-advance review panel.
+    public var stepSelections: [RemoteHandoffPlanAutoStep]?
     public var openChat: Bool?
     public init(
         planID: String,
@@ -1031,6 +1201,8 @@ public struct RemoteHandoffPlanAuto: Codable, Sendable, Equatable {
         model: String? = nil,
         effort: String? = nil,
         useDefaultModel: Bool? = nil,
+        roleAddOns: [String]? = nil,
+        stepSelections: [RemoteHandoffPlanAutoStep]? = nil,
         openChat: Bool? = nil
     ) {
         self.planID = planID.lowercased()
@@ -1040,6 +1212,8 @@ public struct RemoteHandoffPlanAuto: Codable, Sendable, Equatable {
         self.model = model
         self.effort = effort
         self.useDefaultModel = useDefaultModel
+        self.roleAddOns = roleAddOns
+        self.stepSelections = stepSelections
         self.openChat = openChat
     }
     public static func isValidSHA256Hex(_ value: String) -> Bool {
@@ -1071,16 +1245,33 @@ public struct RemoteHandoffPlanAuto: Codable, Sendable, Equatable {
                     throw RemoteFailure.invalidCommand
                 }
             }
+            if let roleAddOns {
+                guard RemoteHandoffLaunch.isValidRoleAddOns(roleAddOns) else {
+                    throw RemoteFailure.invalidCommand
+                }
+            }
+            if let stepSelections {
+                guard stepSelections.count <= RemoteHandoffPlan.maximumSteps else {
+                    throw RemoteFailure.invalidCommand
+                }
+                var seen: Set<String> = []
+                for step in stepSelections {
+                    try step.validate()
+                    guard seen.insert(step.stepID.lowercased()).inserted else {
+                        throw RemoteFailure.invalidCommand
+                    }
+                }
+            }
         } else if action == "resume" {
             guard let planDigest, Self.isValidSHA256Hex(planDigest),
-                  model == nil, effort == nil, useDefaultModel == nil else {
+                  model == nil, effort == nil, useDefaultModel == nil, roleAddOns == nil, stepSelections == nil else {
                 throw RemoteFailure.invalidCommand
             }
         } else {
             if let planDigest {
                 guard Self.isValidSHA256Hex(planDigest) else { throw RemoteFailure.invalidCommand }
             }
-            guard model == nil, effort == nil, useDefaultModel == nil else {
+            guard model == nil, effort == nil, useDefaultModel == nil, roleAddOns == nil, stepSelections == nil else {
                 throw RemoteFailure.invalidCommand
             }
         }
@@ -1307,6 +1498,8 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
     public static let handoffPlanCancelPrefix = "handoff-plan-cancel:"
     /// Prefix of a `queue` command's `text` that manually stages the next step of a `/handoff-plan` (`handoff-plan-stage-next:<json>`).
     public static let handoffPlanStageNextPrefix = "handoff-plan-stage-next:"
+    /// Prefix of a `queue` command's `text` that updates a pending step's model/effort/add-ons (`handoff-plan-step-config:<json>`).
+    public static let handoffPlanStepConfigPrefix = "handoff-plan-step-config:"
     /// True when a `queue` or `interrupt` command's `text` is a control directive rather than a new queued message.
     public static func isQueueControlText(_ text: String) -> Bool {
         text.hasPrefix(queuePromotePrefix) || text.hasPrefix(queueEditPrefix) || text.hasPrefix(queueRemovePrefix)
@@ -1316,6 +1509,7 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
             || text.hasPrefix(handoffDismissPrefix) || text.hasPrefix(handoffLaunchPrefix)
             || text.hasPrefix(handoffPlanAutoPrefix) || text.hasPrefix(handoffPlanPausePrefix)
             || text.hasPrefix(handoffPlanCancelPrefix) || text.hasPrefix(handoffPlanStageNextPrefix)
+            || text.hasPrefix(handoffPlanStepConfigPrefix)
     }
     public static let kinds = Set(["send", "stop", "allow", "deny", "create", "configure", "file", "restart"]).union(interactionKinds).union(webKinds)
     /// `restart` belongs to no chat: its chat column holds this prefix and the command ID, and its project is any project the
@@ -1472,6 +1666,12 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
         guard let encoded = String(data: data, encoding: .utf8) else { throw RemoteFailure.invalidCommand }
         return Self(owner: owner, device: device, project: project, chat: chat, kind: "queue", text: handoffPlanStageNextPrefix + encoded)
     }
+    public static func handoffPlanStepConfig(owner: String, device: String, project: String, chat: String, payload: RemoteHandoffPlanStepConfig) throws -> Self {
+        try payload.validate()
+        let data = try JSONEncoder().encode(payload)
+        guard let encoded = String(data: data, encoding: .utf8) else { throw RemoteFailure.invalidCommand }
+        return Self(owner: owner, device: device, project: project, chat: chat, kind: "queue", text: handoffPlanStepConfigPrefix + encoded)
+    }
     public func handoffPlanAutoPayload() throws -> RemoteHandoffPlanAuto {
         guard kind == "queue", text.hasPrefix(Self.handoffPlanAutoPrefix) else { throw RemoteFailure.invalidCommand }
         let raw = String(text.dropFirst(Self.handoffPlanAutoPrefix.count))
@@ -1499,6 +1699,16 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
         let raw = String(text.dropFirst(Self.handoffPlanStageNextPrefix.count))
         guard let data = raw.data(using: .utf8),
               let payload = try? JSONDecoder().decode(RemoteHandoffPlanStageNext.self, from: data) else {
+            throw RemoteFailure.invalidCommand
+        }
+        try payload.validate()
+        return payload
+    }
+    public func handoffPlanStepConfigPayload() throws -> RemoteHandoffPlanStepConfig {
+        guard kind == "queue", text.hasPrefix(Self.handoffPlanStepConfigPrefix) else { throw RemoteFailure.invalidCommand }
+        let raw = String(text.dropFirst(Self.handoffPlanStepConfigPrefix.count))
+        guard let data = raw.data(using: .utf8),
+              let payload = try? JSONDecoder().decode(RemoteHandoffPlanStepConfig.self, from: data) else {
             throw RemoteFailure.invalidCommand
         }
         try payload.validate()
@@ -1592,6 +1802,12 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
         }
         if kind == "queue", text.hasPrefix(Self.handoffPlanStageNextPrefix) {
             _ = try handoffPlanStageNextPayload()
+            guard turn == nil, (photos ?? []).isEmpty, (attachment_ids ?? []).isEmpty, settings == nil else {
+                throw RemoteFailure.invalidCommand
+            }
+        }
+        if kind == "queue", text.hasPrefix(Self.handoffPlanStepConfigPrefix) {
+            _ = try handoffPlanStepConfigPayload()
             guard turn == nil, (photos ?? []).isEmpty, (attachment_ids ?? []).isEmpty, settings == nil else {
                 throw RemoteFailure.invalidCommand
             }

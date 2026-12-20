@@ -530,6 +530,8 @@ CREATE_HANDOFF_PLAN_TOOL = {
                         "prompt": {"type": "string", "minLength": 1, "description": "Self-contained step prompt (<= 16 KiB)"},
                         "worktree": {"type": "boolean", "default": False, "description": "Run step in a separate git worktree branch"},
                         "acceptance_criteria": {"type": "string", "description": "Optional verification criteria (<= 4 KiB)"},
+                        "model": {"type": "string", "description": "Optional suggested model ID (<= 128 UTF-8 bytes); user UI selection takes precedence"},
+                        "effort": {"type": "string", "description": "Optional suggested reasoning effort (e.g. low, medium, high, xhigh; <= 32 UTF-8 bytes); user UI selection takes precedence"},
                     },
                     "required": ["project", "title", "prompt"],
                     "additionalProperties": False,

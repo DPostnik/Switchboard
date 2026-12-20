@@ -72,6 +72,12 @@ export function HandoffCard({ engine, state, device, chat, proposal, position, t
     savedEffort: proposal.defaultEffort,
     hasSavedApproval: Boolean(proposal.defaultModel || proposal.defaultEffort),
   }))
+  const [roleAddOns, setRoleAddOns] = useState<string[]>(() => {
+    if (proposal.defaultRoleAddOns != null) return [...proposal.defaultRoleAddOns]
+    const initialProject = findProject(device, proposal.targetProjectID)
+    return [...(initialProject?.settings?.projectAddOns ?? [])]
+  })
+  const [hasExplicitAddOns, setHasExplicitAddOns] = useState(() => proposal.defaultRoleAddOns != null)
   const reconciledSelection = useMemo(
     () => reconcileHandoffSelection(selection, selectedProject, sourceProject, agentOptions),
     [selection, selectedProject, sourceProject, agentOptions],
@@ -161,6 +167,7 @@ export function HandoffCard({ engine, state, device, chat, proposal, position, t
       agent: reconciledSelection.agent,
       role: activeRole || null,
       ...handoffCommandModelFields(reconciledSelection),
+      ...(hasExplicitAddOns ? { roleAddOns: ['mail', 'userChrome'].filter((id) => roleAddOns.includes(id)) } : {}),
       title: [...trimmedTitle].slice(0, limits.handoffTitleLength).join(''),
       prompt: trimmedPrompt,
       worktree: useWorktree || undefined,
@@ -274,6 +281,34 @@ export function HandoffCard({ engine, state, device, chat, proposal, position, t
             onChange={(event) => setUseWorktree(event.target.checked)}
           />
           <span>{s('handoffWorktree')}</span>
+        </label>
+        <label className="handoff-checkbox">
+          <input
+            type="checkbox"
+            checked={roleAddOns.includes('mail')}
+            disabled={locked}
+            onChange={(event) => {
+              setRoleAddOns((prev) => event.target.checked
+                ? Array.from(new Set([...prev, 'mail']))
+                : prev.filter((id) => id !== 'mail'))
+              setHasExplicitAddOns(true)
+            }}
+          />
+          <span>{s('handoffAddOnMail')}</span>
+        </label>
+        <label className="handoff-checkbox">
+          <input
+            type="checkbox"
+            checked={roleAddOns.includes('userChrome')}
+            disabled={locked}
+            onChange={(event) => {
+              setRoleAddOns((prev) => event.target.checked
+                ? Array.from(new Set([...prev, 'userChrome']))
+                : prev.filter((id) => id !== 'userChrome'))
+              setHasExplicitAddOns(true)
+            }}
+          />
+          <span>{s('handoffAddOnUserChrome')}</span>
         </label>
         <span className="handoff-hint">{s('handoffParentLinkHint')}</span>
       </div>

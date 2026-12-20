@@ -1002,3 +1002,153 @@ private actor PlanModelTestAgent: AgentIntegration {
     #expect(lastSubmitted.model.model == "gemini-4-neon")
     #expect(lastSubmitted.model.effort == "high")
 }
+
+@MainActor
+@Test func handoffPlanPerStepEffortModelAddOnsOverridePrecedenceAndRemoteSync() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("hp-perstep-\(UUID().uuidString)", isDirectory: true)
+    let plansDir = root.appendingPathComponent("plans", isDirectory: true)
+    let inboxDir = root.appendingPathComponent("inbox", isDirectory: true)
+    try FileManager.default.createDirectory(at: plansDir, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: inboxDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    var testProfile = AgentIntegrationFactory.antigravityProfile
+    testProfile.installation = nil
+    testProfile.hiddenComposerEfforts = ["max"]
+    let connection = testProfile.connection
+    let neon = AgentModelInfo(id: "gemini-4-neon", displayName: "Gemini 4 Neon", defaultEffort: "medium", efforts: ["low", "medium", "high", "xhigh", "max"])
+    let flash = AgentModelInfo(id: "gemini-4-flash", displayName: "Gemini 4 Flash", defaultEffort: "medium", efforts: ["low", "medium"])
+    let agent = PlanModelTestAgent(connection: connection, models: [neon, flash])
+    let registration = AgentRegistration(
+        profile: testProfile,
+        integration: agent,
+        home: root.appendingPathComponent("antigravity"),
+        generationHome: root.appendingPathComponent("antigravity"),
+        generationExecutable: nil
+    )
+
+    var project = Project(path: root.appendingPathComponent("Repo").path)
+    project.chatRoleID = AgentRoleID.developer
+    try FileManager.default.createDirectory(atPath: project.path, withIntermediateDirectories: true)
+
+    let creator = Chat(session: .init(connection: connection, nativeID: "creator-native"), projectID: project.id, title: "Creator", model: "gemini-4-neon")
+    let step1 = HandoffPlanStep(
+        title: "Step 1", targetProjectID: project.id, targetProjectName: project.name, prompt: "Do 1",
+        model: "gemini-4-neon", effort: "high", status: .staged
+    )
+    let step2 = HandoffPlanStep(
+        title: "Step 2", targetProjectID: project.id, targetProjectName: project.name, prompt: "Do 2",
+        model: "gemini-4-flash", effort: "low", status: .pending
+    )
+    let plan = HandoffPlan(sourceChatID: creator.id, title: "Per-Step Plan", steps: [step1, step2])
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .iso8601
+    try encoder.encode(plan).write(to: HandoffPlanStore.planURL(id: plan.id, directory: plansDir))
+
+    let det1 = HandoffPlan.deterministicProposalID(planID: plan.id, stepID: step1.id)
+    try HandoffProposalInbox.write(
+        HandoffProposal(id: det1, sourceChatID: creator.id, targetProjectID: project.id, targetProjectName: project.name,
+                        title: step1.title, prompt: step1.prompt, useWorktree: false,
+                        planID: plan.id, stepID: step1.id, stepPosition: 1, totalSteps: 2),
+        directory: inboxDir
+    )
+
+    let model = DeskModel(
+        agents: [registration],
+        store: AppStore(file: root.appendingPathComponent("meta.sqlite")),
+        capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
+        summaryResources: nil,
+        summaryHome: root.appendingPathComponent("claude"),
+        jobStore: JobStore(file: root.appendingPathComponent("jobs.json"))
+    )
+    model.handoffPlansDirectory = plansDir
+    model.handoffProposalDirectory = inboxDir
+    model.state.projects = [project]
+    model.state.chats = [creator]
+    await model.connect(connection)
+    model.refreshHandoffPlans()
+    model.refreshHandoffProposals()
+
+    // 1. Agent-suggested model/effort from plan.json are resolved before any manual override.
+    let initialControl = model.handoffPlanControl(for: plan.id)
+    let resolved1 = model.resolvedHandoffStepConfig(for: step1, control: initialControl)
+    let resolved2 = model.resolvedHandoffStepConfig(for: step2, control: initialControl)
+    #expect(resolved1.model == "gemini-4-neon")
+    #expect(resolved1.effort == "high")
+    #expect(resolved2.model == "gemini-4-flash")
+    #expect(resolved2.effort == "low")
+    #expect(resolved2.roleAddOns == nil)
+
+    // 2. Manual UI override takes precedence over plan.json suggestion (including explicit project default = nil) and persists while autoAdvance is off.
+    #expect(model.updatePendingHandoffPlanStepConfig(
+        planID: plan.id, stepID: step2.id,
+        model: nil, updateModel: true,
+        effort: "medium", updateEffort: true,
+        roleAddOns: ["userChrome", "mail"], updateRoleAddOns: true
+    ))
+    let overridden2 = model.resolvedHandoffStepConfig(for: step2, control: model.handoffPlanControl(for: plan.id))
+    #expect(overridden2.hasManualModelOverride)
+    #expect(overridden2.model == nil)
+    #expect(overridden2.effort == "medium")
+    #expect(overridden2.roleAddOns == ["mail", "userChrome"])
+    #expect(overridden2.effectiveRoleAddOns == [.mail, .userChrome])
+
+    // 3. Per-step autoAdvance binds distinct model/effort/add-ons per step and publishes them in remoteHandoffPlan.
+    let enableFailure = model.enableHandoffPlanAutoAdvance(
+        planID: plan.id,
+        agent: connection,
+        model: nil,
+        effort: nil,
+        stepSelections: [
+            step1.id: HandoffPlanStepSelectionInput(agent: connection, model: "gemini-4-neon", effort: "xhigh", roleAddOns: ["mail"]),
+            step2.id: HandoffPlanStepSelectionInput(agent: connection, model: "gemini-4-flash", effort: "low", roleAddOns: ["userChrome"]),
+        ],
+        openChat: false,
+        currentChatID: creator.id
+    )
+    #expect(enableFailure == nil)
+    let approvedControl = model.handoffPlanControl(for: plan.id)
+    #expect(approvedControl.approvedSteps[step1.id]?.effort == "xhigh")
+    #expect(approvedControl.approvedSteps[step1.id]?.roleAddOns == ["mail"])
+    #expect(approvedControl.approvedSteps[step2.id]?.model == "gemini-4-flash")
+    #expect(approvedControl.approvedSteps[step2.id]?.effort == "low")
+    #expect(approvedControl.approvedSteps[step2.id]?.roleAddOns == ["userChrome"])
+
+    let remotePlan = try #require(model.remoteHandoffPlan(for: creator))
+    #expect(remotePlan.steps[0].effort == "xhigh")
+    #expect(remotePlan.steps[0].roleAddOns == ["mail"])
+    #expect(remotePlan.steps[1].model == "gemini-4-flash")
+    #expect(remotePlan.steps[1].effort == "low")
+    #expect(remotePlan.steps[1].roleAddOns == ["userChrome"])
+
+    // 4. Remote handoff-plan-step-config updates pending step 2 while autoAdvance is ON and re-binds its stepDigest.
+    let stepConfigCmd = try RemoteCommand.handoffPlanStepConfig(
+        owner: UUID().uuidString, device: UUID().uuidString, project: project.id.uuidString, chat: creator.id,
+        payload: RemoteHandoffPlanStepConfig(
+            planID: plan.id, stepID: step2.id,
+            model: "gemini-4-neon", effort: "high", roleAddOns: ["mail", "userChrome"]
+        )
+    )
+    #expect(try await model.executeRemote(stepConfigCmd) == "submitted")
+    let updatedApproved2 = try #require(model.handoffPlanControl(for: plan.id).approvedSteps[step2.id])
+    #expect(updatedApproved2.model == "gemini-4-neon")
+    #expect(updatedApproved2.effort == "high")
+    #expect(updatedApproved2.roleAddOns == ["mail", "userChrome"])
+    #expect(updatedApproved2.digest == HandoffPlanAutoAdvance.stepDigest(
+        for: step2, agent: connection, roleID: nil, effectiveRoleID: AgentRoleID.developer,
+        model: "gemini-4-neon", effort: "high", roleAddOns: ["mail", "userChrome"]
+    ))
+
+    // 5. Launching step 1 with explicit roleAddOns persists chat.roleAddOns on the created chat.
+    let launchCmd = try RemoteCommand.launchHandoff(
+        owner: UUID().uuidString, device: UUID().uuidString, project: project.id.uuidString, chat: creator.id,
+        payload: RemoteHandoffLaunch(
+            id: det1, project: project.id.uuidString, agent: RemoteModelOption.antigravityAgent,
+            model: "gemini-4-neon", effort: "xhigh", roleAddOns: ["mail", "userChrome"],
+            title: step1.title, prompt: step1.prompt
+        )
+    )
+    #expect(try await model.executeRemote(launchCmd) == "submitted")
+    let launchedChat = try #require(model.state.chats.first { $0.handoffPlanRef == HandoffPlanRef(planID: plan.id, stepID: step1.id) })
+    #expect(launchedChat.roleAddOns == ["mail", "userChrome"])
+}

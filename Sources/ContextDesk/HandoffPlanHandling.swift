@@ -30,6 +30,25 @@ struct HandoffSelectionOption: Identifiable, Equatable {
     let title: String
 }
 
+struct HandoffPlanStepSelectionInput: Equatable {
+    var agent: AgentConnectionID?
+    var model: String?
+    var effort: String?
+    /// Canonical `RoleAddOn` raw values; `nil` inherits the target project's `chatRoleAddOns`.
+    var roleAddOns: [String]?
+}
+
+struct ResolvedHandoffStepConfig: Equatable {
+    let agent: AgentConnectionID
+    let model: String?
+    let effort: String?
+    /// Explicit user-configured add-ons (`nil` = inherit project default).
+    let roleAddOns: [String]?
+    let effectiveRoleAddOns: Set<RoleAddOn>
+    let hasManualModelOverride: Bool
+    let hasManualEffortOverride: Bool
+}
+
 enum HandoffModelSelectionFailure: Error, Equatable {
     case invalidFormat
     case modelUnavailable(agentName: String)
@@ -363,6 +382,170 @@ enum HandoffModelValidationOutcome: Equatable {
             return (resolvedModel, allowed.first ?? "")
         }
         return (resolvedModel, resolvedDefaultEffort(agent, project: project))
+    }
+
+    /// Resolves effective per-step configuration with strict precedence:
+    /// UI manual override (`control.stepOverrides`) > `control.approvedSteps` > validated `step.model`/`step.effort` from `plan.json` > default.
+    func resolvedHandoffStepConfig(
+        for step: HandoffPlanStep,
+        control: HandoffPlanControl,
+        fallbackAgent: AgentConnectionID? = nil
+    ) -> ResolvedHandoffStepConfig {
+        let stepKey = step.id.lowercased()
+        let override = control.stepOverrides[stepKey] ?? control.stepOverrides[step.id]
+        let approved = control.approvedSteps[stepKey] ?? control.approvedSteps[step.id]
+        let agent = override?.agent ?? approved?.agent ?? fallbackAgent ?? defaultHandoffAgent()
+        let targetProject = state.projects.first { $0.id == step.targetProjectID && !$0.isRemoved }
+
+        let resolvedModel: String?
+        if override?.hasModelOverride == true {
+            resolvedModel = override?.model
+        } else if let approved {
+            resolvedModel = approved.model
+        } else if let suggestedModel = HandoffPlanAutoAdvance.normalizedSelection(step.model),
+                  handoffModelOptions(for: agent).contains(where: { $0.id == suggestedModel }) {
+            resolvedModel = suggestedModel
+        } else {
+            resolvedModel = nil
+        }
+
+        let resolvedEffort: String?
+        if override?.hasEffortOverride == true {
+            resolvedEffort = override?.effort
+        } else if let approved {
+            resolvedEffort = approved.effort
+        } else if let suggestedEffort = HandoffPlanAutoAdvance.normalizedSelection(step.effort) {
+            let effectiveModel = resolvedModel ?? resolvedDefaultModel(agent, project: step.targetProjectID)
+            resolvedEffort = allowedHandoffEfforts(for: agent, modelID: effectiveModel).contains(suggestedEffort) ? suggestedEffort : nil
+        } else {
+            resolvedEffort = nil
+        }
+
+        let explicitAddOns = override?.roleAddOns ?? approved?.roleAddOns
+        let effectiveAddOns: Set<RoleAddOn> = explicitAddOns.map { Set($0.compactMap(RoleAddOn.init(rawValue:))) }
+            ?? targetProject.map(Self.projectAddOns) ?? []
+
+        return ResolvedHandoffStepConfig(
+            agent: agent,
+            model: resolvedModel,
+            effort: resolvedEffort,
+            roleAddOns: explicitAddOns,
+            effectiveRoleAddOns: effectiveAddOns,
+            hasManualModelOverride: override?.hasModelOverride == true,
+            hasManualEffortOverride: override?.hasEffortOverride == true
+        )
+    }
+
+    /// Updates a `pending` (or `staged` unlaunched) step's model, reasoning effort, and/or user-chosen add-ons.
+    /// Persists in `HandoffPlanControl.stepOverrides` across restarts even when `autoAdvance` is disabled;
+    /// when `autoAdvance` is enabled, re-binds `approvedSteps[stepKey]` and its `stepDigest` immediately.
+    @discardableResult
+    func updatePendingHandoffPlanStepConfig(
+        planID: String,
+        stepID: String,
+        agent: AgentConnectionID? = nil,
+        model: String? = nil,
+        updateModel: Bool = false,
+        effort: String? = nil,
+        updateEffort: Bool = false,
+        roleAddOns: [String]? = nil,
+        updateRoleAddOns: Bool = false,
+        reportUIError: Bool = true
+    ) -> Bool {
+        let planKey = planID.lowercased()
+        let stepKey = stepID.lowercased()
+        guard let plan = HandoffPlanStore.load(id: planKey, projects: state.projects, directory: handoffPlansDirectory)
+                ?? handoffPlan(id: planKey),
+              let step = plan.step(id: stepKey) else {
+            return false
+        }
+        let existingControl = handoffPlanControl(for: planKey)
+        guard existingControl.cancelledAt == nil else { return false }
+        let activeChatIDs = Set(state.chats.filter { !$0.isArchived && !$0.isScheduledRecord }.map(\.id))
+        let status = plan.effectiveStatus(for: step, control: existingControl, activeChatIDs: activeChatIDs)
+        guard status == .pending || status == .staged else { return false }
+        guard let targetProject = state.projects.first(where: { $0.id == step.targetProjectID && !$0.isRemoved }) else {
+            if reportUIError { self.error = HandoffPlanPauseReason.targetUnavailable.localizedDescription() }
+            return false
+        }
+
+        let currentResolved = resolvedHandoffStepConfig(for: step, control: existingControl)
+        var override = existingControl.stepOverrides[stepKey] ?? existingControl.stepOverrides[step.id] ?? HandoffPlanStepOverride()
+        if let agent {
+            override.agent = agent
+        }
+        let effectiveAgent = override.agent ?? currentResolved.agent
+
+        var nextModel = currentResolved.model
+        if updateModel {
+            let normalizedModel = HandoffPlanAutoAdvance.normalizedSelection(model)
+            override.hasModelOverride = true
+            override.model = normalizedModel
+            nextModel = normalizedModel
+        }
+        var nextEffort = currentResolved.effort
+        if updateEffort {
+            let normalizedEffort = HandoffPlanAutoAdvance.normalizedSelection(effort)
+            override.hasEffortOverride = true
+            override.effort = normalizedEffort
+            nextEffort = normalizedEffort
+        }
+        if updateModel && !updateEffort, let eff = nextEffort {
+            let effectiveModel = nextModel ?? resolvedDefaultModel(effectiveAgent, project: targetProject.id)
+            if !allowedHandoffEfforts(for: effectiveAgent, modelID: effectiveModel).contains(eff) {
+                override.hasEffortOverride = true
+                override.effort = nil
+                nextEffort = nil
+            }
+        }
+        if updateRoleAddOns {
+            override.roleAddOns = HandoffPlanAutoAdvance.normalizedRoleAddOns(roleAddOns)
+        }
+        let finalRoleAddOns = updateRoleAddOns ? override.roleAddOns : currentResolved.roleAddOns
+
+        if updateModel || updateEffort || agent != nil {
+            switch validateHandoffModelSelection(agent: effectiveAgent, model: nextModel, effort: nextEffort, project: targetProject.id) {
+            case .valid(let validModel, let validEffort):
+                nextModel = validModel
+                nextEffort = validEffort
+                if override.hasModelOverride { override.model = validModel }
+                if override.hasEffortOverride { override.effort = validEffort }
+            case .deferredToSession:
+                if reportUIError {
+                    self.error = HandoffModelSelectionFailure.modelsNotLoaded(agentName: agentName(effectiveAgent)).localizedDescription
+                }
+                return false
+            case .invalid(let failure):
+                if reportUIError { self.error = failure.localizedDescription }
+                return false
+            }
+        }
+
+        let effectiveRole = targetProject.chatRole(roleCatalog)
+        mutateHandoffPlanControl(for: planKey) { control in
+            if override.isEmpty {
+                control.stepOverrides.removeValue(forKey: stepKey)
+            } else {
+                control.stepOverrides[stepKey] = override
+            }
+            if control.autoAdvanceEnabled,
+               let existingApproved = control.approvedSteps[stepKey] ?? control.approvedSteps[step.id] {
+                let approvedRoleID = existingApproved.roleID
+                let resolvedRole = approvedRoleID.flatMap { roleCatalog.role($0) } ?? effectiveRole
+                control.approvedSteps[stepKey] = HandoffPlanAutoAdvance.approvedStep(
+                    for: step,
+                    agent: effectiveAgent,
+                    roleID: approvedRoleID,
+                    effectiveRoleID: resolvedRole.id,
+                    model: nextModel,
+                    effort: nextEffort,
+                    roleAddOns: finalRoleAddOns
+                )
+            }
+        }
+        persist()
+        mobileRemote.requestPublication(immediate: true)
+        return true
     }
 
     private struct HandoffPlanReconciliationActions {
@@ -934,6 +1117,8 @@ enum HandoffModelValidationOutcome: Equatable {
         agent: AgentConnectionID,
         model: String?,
         effort: String?,
+        roleAddOns: [String]? = nil,
+        stepSelections: [String: HandoffPlanStepSelectionInput] = [:],
         openChat: Bool,
         currentChatID: String? = nil,
         reportUIError: Bool = true
@@ -953,7 +1138,10 @@ enum HandoffModelValidationOutcome: Equatable {
         }
         let remaining = remainingStepsForAutoAdvanceReview(plan: plan)
         var approved: [String: HandoffPlanApprovedStep] = [:]
+        var updatedOverrides = existingControl.stepOverrides
+        let normalizedPlanAddOns = HandoffPlanAutoAdvance.normalizedRoleAddOns(roleAddOns)
         for step in remaining {
+            let stepKey = step.id.lowercased()
             guard let targetProject = state.projects.first(where: { $0.id == step.targetProjectID && !$0.isRemoved }) else {
                 if reportUIError {
                     self.error = HandoffPlanPauseReason.targetUnavailable.localizedDescription()
@@ -967,19 +1155,37 @@ enum HandoffModelValidationOutcome: Equatable {
                 }
                 return .operatorRoleNotAutoLaunched
             }
-            switch validateHandoffModelSelection(agent: agent, model: model, effort: effort, project: targetProject.id) {
+            let perStep = stepSelections[stepKey] ?? stepSelections[step.id]
+            let stepAgent = perStep?.agent ?? agent
+            let stepModel = perStep != nil ? perStep?.model : model
+            let stepEffort = perStep != nil ? perStep?.effort : effort
+            let stepAddOns = perStep != nil
+                ? HandoffPlanAutoAdvance.normalizedRoleAddOns(perStep?.roleAddOns)
+                : normalizedPlanAddOns
+            switch validateHandoffModelSelection(agent: stepAgent, model: stepModel, effort: stepEffort, project: targetProject.id) {
             case .valid(let validModel, let validEffort):
-                approved[step.id.lowercased()] = HandoffPlanAutoAdvance.approvedStep(
+                approved[stepKey] = HandoffPlanAutoAdvance.approvedStep(
                     for: step,
-                    agent: agent,
+                    agent: stepAgent,
                     roleID: nil,
                     effectiveRoleID: effectiveRole.id,
                     model: validModel,
-                    effort: validEffort
+                    effort: validEffort,
+                    roleAddOns: stepAddOns
                 )
+                if perStep != nil || stepAddOns != nil {
+                    updatedOverrides[stepKey] = HandoffPlanStepOverride(
+                        agent: stepAgent,
+                        hasModelOverride: true,
+                        model: validModel,
+                        hasEffortOverride: true,
+                        effort: validEffort,
+                        roleAddOns: stepAddOns
+                    )
+                }
             case .deferredToSession:
                 if reportUIError {
-                    self.error = HandoffModelSelectionFailure.modelsNotLoaded(agentName: agentName(agent)).localizedDescription
+                    self.error = HandoffModelSelectionFailure.modelsNotLoaded(agentName: agentName(stepAgent)).localizedDescription
                 }
                 return .targetUnavailable
             case .invalid(let failure):
@@ -995,9 +1201,11 @@ enum HandoffModelValidationOutcome: Equatable {
             control.autoAdvanceOpenChat = openChat
             control.planImmutableDigest = planDigest
             control.approvedSteps = approved
+            control.stepOverrides = updatedOverrides
             control.pausedReason = nil
         }
         persist()
+        mobileRemote.requestPublication(immediate: true)
         return nil
     }
 
@@ -1065,7 +1273,8 @@ enum HandoffModelValidationOutcome: Equatable {
                 roleID: approved.roleID,
                 effectiveRoleID: effectiveRole.id,
                 model: approved.model,
-                effort: approved.effort
+                effort: approved.effort,
+                roleAddOns: approved.roleAddOns
             )
             guard approved.digest == expectedDigest else {
                 pauseHandoffPlanAutoAdvance(planID: planKey, reason: .planModified)
@@ -1084,6 +1293,8 @@ enum HandoffModelValidationOutcome: Equatable {
         agent: AgentConnectionID,
         model: String?,
         effort: String?,
+        roleAddOns: [String]? = nil,
+        stepSelections: [String: HandoffPlanStepSelectionInput] = [:],
         openChat: Bool,
         currentChatID: String? = nil,
         reportUIError: Bool = true
@@ -1093,6 +1304,8 @@ enum HandoffModelValidationOutcome: Equatable {
             agent: agent,
             model: model,
             effort: effort,
+            roleAddOns: roleAddOns,
+            stepSelections: stepSelections,
             openChat: openChat,
             currentChatID: currentChatID,
             reportUIError: reportUIError
@@ -1146,7 +1359,8 @@ enum HandoffModelValidationOutcome: Equatable {
                 let agentStateValue = agentState(targetAgent)
                 targetAgentAvailable = (agentStateValue.connected && agentStateValue.authenticated)
                     || (!traits(targetAgent).contains(.connectsAtLaunch) && client(targetAgent) != nil)
-                let addOns = Self.projectAddOns(targetProject)
+                let addOns: Set<RoleAddOn> = approved?.roleAddOns.map { Set($0.compactMap(RoleAddOn.init(rawValue:))) }
+                    ?? Self.projectAddOns(targetProject)
                 let permissions = resolvedNextRole.profile(for: targetProject, addOns: addOns, sharedRoots: sharedRoots)
                 if let support = agentStateValue.descriptor?.permissions {
                     targetRoleSupported = support.unmet(permissions).isEmpty
@@ -1304,6 +1518,7 @@ enum HandoffModelValidationOutcome: Equatable {
                 roleID: fired.config.roleID,
                 model: fired.config.model,
                 effort: fired.config.effort,
+                roleAddOns: fired.config.roleAddOns,
                 title: String(fired.nextStepTitle.prefix(HandoffProposal.maximumTitleLength)),
                 prompt: proposal.prompt,
                 useWorktree: nextStep.useWorktree,
@@ -1381,6 +1596,8 @@ enum HandoffModelValidationOutcome: Equatable {
             let isOp = role.map { $0.id == AgentRoleID.fullOperator || $0.profile.effective.isUnrestricted } ?? false
             let hasNextPending = plan.nextPendingStep(after: step.id, control: control) != nil
             let canStageNext = !cancelled && status != .completed && status != .skipped && status != .pending && hasNextPending
+            let resolvedConfig = resolvedHandoffStepConfig(for: step, control: control)
+            let stepAgentTag = profile(resolvedConfig.agent)?.remoteAgent
             return RemoteHandoffPlanStep(
                 id: stepKey,
                 position: index + 1,
@@ -1398,7 +1615,16 @@ enum HandoffModelValidationOutcome: Equatable {
                 effectiveRoleName: role?.title,
                 isOperatorRole: isOp ? true : nil,
                 canStageNext: canStageNext ? true : nil,
-                isDismissed: control.dismissedStepIDs.contains(stepKey) ? true : nil
+                isDismissed: control.dismissedStepIDs.contains(stepKey) ? true : nil,
+                agent: stepAgentTag,
+                suggestedModel: step.model,
+                suggestedEffort: step.effort,
+                model: resolvedConfig.model,
+                effort: resolvedConfig.effort,
+                hasModelOverride: resolvedConfig.hasManualModelOverride ? true : nil,
+                hasEffortOverride: resolvedConfig.hasManualEffortOverride ? true : nil,
+                roleAddOns: resolvedConfig.roleAddOns,
+                effectiveRoleAddOns: Self.remoteAddOnIDs(resolvedConfig.effectiveRoleAddOns)
             )
         }
 

@@ -348,6 +348,9 @@ export const strings = {
     'Could not apply auto-advance settings (check model availability and agent connection).',
   ],
   handoffEffortDefault: ['По умолчанию', 'Default'],
+  handoffAddOnUserChrome: ['Мой Chrome', 'My Chrome'],
+  handoffAddOnMail: ['Почта и коннекторы', 'Mail and connectors'],
+  handoffPlanStepPerStepSummary: ['Настроены по шагам', 'Configured per step'],
   handoffPlanAutoReviewTitle: ['Просмотр шагов перед автозапуском', 'Review steps before enabling auto-advance'],
   handoffPlanAutoReapproveTitle: ['Подтвердить обновлённые шаги плана', 'Confirm updated plan steps'],
   handoffPlanAutoReviewHint: [
