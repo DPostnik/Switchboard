@@ -146,7 +146,7 @@ public struct GitCheckpoints: Sendable {
         guard changes.otherChats != true, changes.list?.contains(where: { $0.path == path && ["added", "modified"].contains($0.status) }) == true,
               changes.end.range(of: "^[a-f0-9]{40,64}$", options: .regularExpression) != nil,
               !path.hasPrefix("/"), !path.split(separator: "/").contains(where: { $0.hasPrefix(".") || $0.lowercased() == "clients" }),
-              !RemoteFileReader.isProtected(path) else { return nil }
+              !Self.isProtectedPath(path) else { return nil }
         let root = URL(fileURLWithPath: changes.repository)
         let file = root.appendingPathComponent(path)
         guard file.standardizedFileURL.path == file.resolvingSymlinksInPath().path,
@@ -157,6 +157,16 @@ public struct GitCheckpoints: Sendable {
               let size = Int(fields[3]), (1...40 * 1024 * 1024).contains(size) else { return nil }
         let bytes = try await checked(["cat-file","blob",String(fields[2])], in: changes.repository).output
         return bytes.count == size ? bytes : nil
+    }
+
+    /// Credentials and repository internals never leave the Mac, even inside the project.
+    static func isProtectedPath(_ path: String) -> Bool {
+        let parts = path.lowercased().split(separator: "/").map(String.init)
+        if parts.first == "clients" { return true }
+        if parts.dropLast().contains(where: { [".git", ".ssh", ".gnupg", ".aws", ".netrc"].contains($0) }) { return true }
+        guard let name = parts.last else { return true }
+        if name == ".env" || name.hasPrefix(".env.") || [".netrc", ".npmrc", ".pypirc", "credentials", "id_rsa", "id_ed25519", "id_ecdsa"].contains(name) { return true }
+        return ["pem", "key", "p12", "pfx", "keychain", "keychain-db", "mobileprovision", "jks", "keystore"].contains((name as NSString).pathExtension)
     }
 
     static func parse(nameStatus: Data, numstat: Data) -> [FileChange] {

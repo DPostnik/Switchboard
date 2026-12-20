@@ -206,7 +206,6 @@ jobs:
         run: |
           set -euo pipefail
           python3 -B scripts/test-prepare-nono.py
-          python3 -B scripts/test-mobile-install-tool.py
           python3 -B scripts/test-verification.py
           python3 -B scripts/test-mail-runtime.py
 

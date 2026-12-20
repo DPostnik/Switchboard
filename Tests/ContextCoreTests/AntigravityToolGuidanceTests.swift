@@ -142,11 +142,11 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
             ChatDirectory.Capabilities(coreChats: true, search: true, inspect: true)
         ),
         (
-            "host-mobile-handoff",
+            "host-handoff",
             ChatDirectory.serverArguments(script: script.path, snapshot: root.appendingPathComponent("snap.json").path,
                                           chat: "c1", diagnosticsProject: root.path, host: host,
-                                          mobileInstall: true, handoffInbox: root.appendingPathComponent("inbox").path),
-            ChatDirectory.Capabilities(coreChats: true, diagnostics: true, hostTools: true, mobileInstall: true, handoff: true)
+                                          handoffInbox: root.appendingPathComponent("inbox").path),
+            ChatDirectory.Capabilities(coreChats: true, diagnostics: true, hostTools: true, handoff: true)
         ),
         (
             "backlog-read-only",
@@ -167,13 +167,13 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
             ChatDirectory.serverArguments(script: script.path, snapshot: root.appendingPathComponent("snap.json").path,
                                           chat: "c1", index: root.appendingPathComponent("idx.sqlite").path,
                                           root: root.path, diagnosticsProject: root.path, host: host,
-                                          mobileInstall: true, handoffInbox: root.appendingPathComponent("inbox").path,
+                                          handoffInbox: root.appendingPathComponent("inbox").path,
                                           handoffPlans: root.appendingPathComponent("plans").path,
                                           backlog: .init(projectPath: root.path, projectName: "demo", allowWrites: true),
                                           appState: false)
                 + [ChatDirectory.Flag.planReview, planReviewDir.path],
             ChatDirectory.Capabilities(coreChats: true, search: true, inspect: true,
-                                       diagnostics: true, hostTools: true, mobileInstall: true,
+                                       diagnostics: true, hostTools: true,
                                        handoff: true, handoffPlan: true, planReview: true,
                                        backlogRead: true, backlogWrite: true, appState: false)
         ),
@@ -182,7 +182,7 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
             ChatDirectory.serverArguments(script: script.path, snapshot: root.appendingPathComponent("snap.json").path,
                                           chat: "c1", index: root.appendingPathComponent("idx.sqlite").path,
                                           root: root.path, diagnosticsProject: root.path, host: host,
-                                          mobileInstall: true, handoffInbox: root.appendingPathComponent("inbox").path,
+                                          handoffInbox: root.appendingPathComponent("inbox").path,
                                           handoffPlans: root.appendingPathComponent("plans").path,
                                           backlog: .init(projectPath: root.path, projectName: "demo", allowWrites: true),
                                           appState: true)

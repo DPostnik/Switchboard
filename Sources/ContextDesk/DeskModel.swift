@@ -2172,7 +2172,6 @@ struct ChatRunState: Equatable {
         let diagnostics = permissions?.shell != nil && permissions?.shell != .off ? workingDirectory(forChat: id) : nil
         // `app_log` and `request_app_restart` only where the running app bundle lies inside the diagnostics project.
         let host = diagnostics.flatMap { ChatDirectory.hostApplication(bundle: hostBundle.bundle, executable: hostBundle.executable, project: $0) }
-        let mobile = permissions.map(ChatDirectory.mobileInstallationAllowed) ?? false
         if !hasReviewBackgroundWork(id) { revokedReviewArguments[id] = nil }
         let review = crossReviews[id]?.arguments ?? revokedReviewArguments[id] ?? []
         let isInteractive = !scheduled && chat.chatSearch != true
@@ -2188,7 +2187,6 @@ struct ChatRunState: Equatable {
         let appState = isInteractive && ChatDirectory.appStateAllowed(roleID: resolvedRole?.id)
         return ChatDirectory.serverArguments(script: script.path, snapshot: chatDirectoryFile.path, chat: id, index: chatSearchIndexFile.path,
                                              recipe: chat.chatSearch == true ? chatSearchRecipe.path : nil, root: root, diagnosticsProject: diagnostics, host: host,
-                                             mobileInstall: mobile,
                                              handoffInbox: isInteractive ? handoffProposalDirectory.path : nil,
                                              handoffPlans: isInteractive ? handoffPlansDirectory.path : nil,
                                              backlog: backlog,
@@ -2215,7 +2213,6 @@ struct ChatRunState: Equatable {
         let appState = !scheduled && ChatDirectory.appStateAllowed(roleID: roleID)
         return ChatDirectory.serverArguments(script: script.path, snapshot: chatDirectoryFile.path, chat: id, index: chatSearchIndexFile.path,
                                              root: Locations.root.path, diagnosticsProject: diagnostics, host: host,
-                                             mobileInstall: ChatDirectory.mobileInstallationAllowed(permissions),
                                              handoffInbox: scheduled ? nil : handoffProposalDirectory.path,
                                              handoffPlans: scheduled ? nil : handoffPlansDirectory.path,
                                              backlog: backlog,

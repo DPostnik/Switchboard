@@ -274,6 +274,7 @@ Do not reopen these without the user.
 - Grants are reviewed about twice a week (section 7). Accumulated grants are not trusted forever.
 - Claude `AskUserQuestion` removed from restricted roles (user decision D5, 2026-12-19): `ClaudeLaunchPolicy.toolList(_:)` omits `AskUserQuestion` for all restricted roles (interactive `Reader`, `Editor`, `Developer`, and headless/scheduled `Routine operator`), so `--tools` never exposes it and `can_use_tool` denies it with `unsupportedTool`. Clarifying questions use plain text in chat per `AgentAutonomy`.
 - Legacy `AccessMode` adapter overloads removed (Wave 4A-3, 2026-12-19): `AgentClient`, `CodexClient`, and `ClaudeIntegration` accept only resolved `AgentPermissionProfile` (`permissions:`), and `BrowserProfileRouting` resumes sessions with the chat's resolved role profile; `AccessMode` remains only in `Models.swift`/`AgentRoles.swift` for backward-compatible decoding of persisted state.
+- Native iOS app (`Mobile/`), APNs, `remote_files`, and `install_mobile_app` retired (user decision D2, Wave 5A, 2026-12-20): removed the `Mobile/` iOS target, `APNs.swift`, `RemoteFileReader.swift`, APNs/iOS paths in `MobilePush.swift`/`MobilePushCenter.swift`/`MobileRemoteHost.swift`, `remote_files` RPC/table methods in `MobileRemote.swift`, iOS build/install scripts, and the channel 3 `install_mobile_app` tool (`ChatDirectoryRuntime/server.py`, `ChatDirectory.swift`, `AntigravityToolGuidance.swift`, `CodexClient.swift`, `DeskModel.swift`). `Switchboard.APNs` remains in `KeychainItemRule.reserved` so any pre-existing Keychain item stays closed to agents until post-soak revocation (`5A-SQL`). Switchboard Web sync, `original:` slide downloads (`remote_attachments`), and Web Push (VAPID) remain active.
 - Sub-agents inherit the parent's rights. The role cap limits their tool names only; there is no
   read-only promise for them.
 - A project whose trusted commands nono cannot mediate is ineligible for the boundary until those
@@ -1025,7 +1026,7 @@ per file, and are recorded in `docs/access-reviews.md`.
 | Relay for app-owned MCP servers | `SandboxRuntime/` |
 | Codex wiring | `Sources/CodexAdapter/CodexIntegration.swift` (`boundary`), `CodexClient.swift`, `CodexConnection.swift`, `CodexConfiguration.swift` |
 | Claude wiring | `Sources/ClaudeAdapter/ClaudePermissions.swift` (`ClaudeLaunchPolicy`), `ClaudeIntegration.swift` (`permission()`, `hook()`) |
-| App-owned tools | `ChatDirectoryRuntime/` (`server.py`, `_common.py`, `chats.py`, `jobs.py`, `projects.py`, `usage.py`, `ledger.py`: chat tools, `--app-state` read-only state tools, `project_diagnostics`, `app_log`, `request_app_restart`, `install_mobile_app`, handoff/plan/backlog tools; gates `ChatDirectory.appStateAllowed` and `ChatDirectory.hostApplication`, restart continuation `AppRestart.swift`, Antigravity cheat sheet `AntigravityToolGuidance.swift`), `BrowserRuntime/`, `UserChromeRuntime/`, `MailRuntime/` |
+| App-owned tools | `ChatDirectoryRuntime/` (`server.py`, `_common.py`, `chats.py`, `jobs.py`, `projects.py`, `usage.py`, `ledger.py`: chat tools, `--app-state` read-only state tools, `project_diagnostics`, `app_log`, `request_app_restart`, handoff/plan/backlog tools; gates `ChatDirectory.appStateAllowed` and `ChatDirectory.hostApplication`, restart continuation `AppRestart.swift`, Antigravity cheat sheet `AntigravityToolGuidance.swift`), `BrowserRuntime/`, `UserChromeRuntime/`, `MailRuntime/` |
 | Settings proposals | `Sources/ContextCore/SettingsProposals.swift` (inbox, shared instructions, `SettingsProposalOutcome`), `Sources/ContextDesk/SettingsProposalView.swift` (card and sheet), `DeskModel.swift` (apply, reject, continuation) |
 | Settings UI | `Sources/ContextDesk/ProjectSettingsView.swift`, `ProjectPermissionsView.swift`, `SharedRootsSettings.swift` |
 | Ledger and review | `Sources/ContextCore/CapabilityLedger.swift`, `Sources/AgentContract/AgentRuntimeEvents.swift`, `.agents/skills/access-review/` |
@@ -1283,7 +1284,7 @@ Antigravity (`AntigravityProfile`, updated 2026-12-08, user decision: external b
   `switchboard_user_chrome` (paired Switchboard Chrome extension, when `userChromeEnabled`, `browser == .appAndUserChrome`,
   interactive turn, and valid `AgentUserChromeGrant`), and `switchboard_chats` (`ChatDirectoryRuntime/server.py`:
   always-on chat tools, interactive `Developer`/`Operator`-only `--app-state` read-only state tools, `project_diagnostics`,
-  `app_log`, `request_app_restart`, `install_mobile_app`, handoff/plan and backlog tools under the same per-project and
+  `app_log`, `request_app_restart`, handoff/plan and backlog tools under the same per-project and
   role gates as Claude and Codex, plus `--max-observation-bytes 9000` inline budget shaping in
   `ACPIntegration.chatDirectoryServer`; `antigravityProfile.traits` includes `.chatDirectory`). Under the external boundary
   (`nono`), each worker runs `ExternalSandboxHost` outside the sandbox, writes the real commands to `servers.json`, and

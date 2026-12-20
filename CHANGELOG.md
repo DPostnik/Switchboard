@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Retired the native iOS app (`Mobile/`), APNs delivery (`APNs.swift`, APNs UI/Keychain paths in `MobilePush.swift`, `MobilePushCenter.swift`, and `MobileRemoteHost.swift`), `remote_files` project-file reader (`RemoteFileReader.swift`, `RemoteFile`, `supportsFiles`/`publishFile`/`takeFile`), iOS build/install scripts, and the `install_mobile_app` MCP tool in favor of Switchboard Web (`Web/`) and Web Push (VAPID), while keeping Web sync, generated-image `original:` downloads, and historical `mobile:` chat reading intact.
+
 - Hardened `AgentCommandPolicy` with an explicit fail-closed shell decision matrix (`AgentCommandPolicy.decideBash`) across `nono` external boundary, Claude 5-minute OAuth renewal fallback, and no-boundary modes, enforcing fail-closed execution for headless jobs and `Routine operator` during OAuth fallback, removing dead policy helpers, and adding an injectable `ClaudeBoundaryToken` test seam.
 
 - Removed `AskUserQuestion` from the built-in tool allow-list for restricted Claude Code roles (`ClaudeLaunchPolicy.toolList(_:)`, D5): interactive (`Reader`, `Editor`, `Developer`) and headless/scheduled (`Routine operator`) Claude sessions no longer expose interactive question cards and instead ask clarifying questions as plain text in chat per `AgentAutonomy`.

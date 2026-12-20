@@ -173,17 +173,17 @@ public struct WebPushRequest: Sendable, Equatable {
         detail: Bool
     ) -> WebPushRequest {
         let language = subscription.language
-        var title = APNsRequest.clip(event.subject.title(language: language), 200)
-        var body = APNsRequest.clip(event.project, 200)
+        var title = Self.clip(event.subject.title(language: language), 200)
+        var body = Self.clip(event.project, 200)
         if detail {
             var parts: [String] = []
             if let chatTitle = event.chatTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !chatTitle.isEmpty {
-                parts.append(APNsRequest.clip(event.project, 80) + " · " + APNsRequest.clip(chatTitle, 120))
+                parts.append(Self.clip(event.project, 80) + " · " + Self.clip(chatTitle, 120))
             } else {
-                parts.append(APNsRequest.clip(event.project, 120))
+                parts.append(Self.clip(event.project, 120))
             }
             if let text = event.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
-                parts.append(APNsRequest.clip(text, detailLimit))
+                parts.append(Self.clip(text, detailLimit))
             }
             body = parts.joined(separator: "\n")
         }
@@ -210,14 +210,14 @@ public struct WebPushRequest: Sendable, Equatable {
             ]
             if let tag { dict["tag"] = tag }
             if let badge { dict["badge"] = max(0, badge) }
-            return APNsRequest.json(dict)
+            return Self.json(dict)
         }
 
         var data = encode()
         while data.count > payloadLimit {
             let excess = data.count - payloadLimit + 3
-            if body.count > 1 { body = APNsRequest.shorten(body, by: excess) }
-            else if title.count > 1 { title = APNsRequest.shorten(title, by: excess) }
+            if body.count > 1 { body = Self.shorten(body, by: excess) }
+            else if title.count > 1 { title = Self.shorten(title, by: excess) }
             else { break }
             data = encode()
         }
@@ -236,6 +236,19 @@ public struct WebPushRequest: Sendable, Equatable {
     static func shortTopic(_ value: String) -> String {
         let digest = Data(SHA256.hash(data: Data(value.utf8)).prefix(24))
         return WebPushCrypto.base64URL(digest) // 24 bytes -> 32 base64url chars
+    }
+
+    static func json(_ value: [String: Any]) -> Data {
+        (try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data("{}".utf8)
+    }
+
+    static func clip(_ text: String, _ limit: Int) -> String {
+        text.count > limit ? String(text.prefix(limit - 1)) + "…" : text
+    }
+
+    static func shorten(_ text: String, by count: Int) -> String {
+        let keep = max(0, text.count - count - 1)
+        return keep == 0 ? "…" : String(text.prefix(keep)) + "…"
     }
 }
 

@@ -375,10 +375,10 @@ enum AppSettingsCatalog {
                 id: "advanced.mobile",
                 target: .init(tab: .advanced, advancedPanel: .mobile, anchor: "advanced.mobile"),
                 title: L10n.text("Телефон и веб (мобильный доступ)", "Phone & web (mobile access)"),
-                subtitle: L10n.text("Подключение iPhone, Supabase и push-уведомления", "iPhone access, Supabase sync, and push notifications"),
+                subtitle: L10n.text("Подключение веб-клиента, Supabase и Web Push", "Web client access, Supabase sync, and Web Push"),
                 location: "\(advanced) → \(AdvancedSettings.Panel.mobile.title)",
                 icon: "iphone",
-                keywords: ["телефон", "phone", "iphone", "мобильный", "mobile", "supabase", "облако", "cloud", "push", "пуши", "apns", "удаленный", "remote", "веб", "web"]
+                keywords: ["телефон", "phone", "мобильный", "mobile", "supabase", "облако", "cloud", "push", "пуши", "удаленный", "remote", "веб", "web"]
             ),
             .init(
                 id: "advanced.permissions",

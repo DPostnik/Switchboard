@@ -92,7 +92,6 @@ public enum ChatDirectory {
         public static let language = "--language"
         public static let hostApp = "--host-app"
         public static let logSubsystem = "--log-subsystem"
-        public static let mobileInstall = "--mobile-install"
         public static let handoffInbox = "--handoff-inbox"
         public static let handoffPlans = "--handoff-plans"
         public static let planReview = "--plan-review"
@@ -151,7 +150,6 @@ public enum ChatDirectory {
         public var inspect: Bool
         public var diagnostics: Bool
         public var hostTools: Bool
-        public var mobileInstall: Bool
         public var handoff: Bool
         public var handoffPlan: Bool
         public var planReview: Bool
@@ -160,7 +158,7 @@ public enum ChatDirectory {
         public var appState: Bool
 
         public init(coreChats: Bool = false, search: Bool = false, inspect: Bool = false,
-                    diagnostics: Bool = false, hostTools: Bool = false, mobileInstall: Bool = false,
+                    diagnostics: Bool = false, hostTools: Bool = false,
                     handoff: Bool = false, handoffPlan: Bool = false, planReview: Bool = false,
                     backlogRead: Bool = false, backlogWrite: Bool = false, appState: Bool = false) {
             self.coreChats = coreChats
@@ -168,7 +166,6 @@ public enum ChatDirectory {
             self.inspect = inspect
             self.diagnostics = diagnostics
             self.hostTools = hostTools
-            self.mobileInstall = mobileInstall
             self.handoff = handoff
             self.handoffPlan = handoffPlan
             self.planReview = planReview
@@ -178,12 +175,12 @@ public enum ChatDirectory {
         }
 
         public static let all = Capabilities(coreChats: true, search: true, inspect: true,
-                                             diagnostics: true, hostTools: true, mobileInstall: true,
+                                             diagnostics: true, hostTools: true,
                                              handoff: true, handoffPlan: true, planReview: true,
                                              backlogRead: true, backlogWrite: true, appState: true)
 
         public var isEmpty: Bool {
-            !(coreChats || search || inspect || diagnostics || hostTools || mobileInstall || handoff || handoffPlan || planReview || backlogRead || backlogWrite || appState)
+            !(coreChats || search || inspect || diagnostics || hostTools || handoff || handoffPlan || planReview || backlogRead || backlogWrite || appState)
         }
 
         /// Derives enabled capabilities from `ChatDirectoryRuntime/server.py` argv (including `--plan-review`).
@@ -200,7 +197,6 @@ public enum ChatDirectory {
             let hasChat = value(after: Flag.chat) != nil
             let hasDiagnostics = value(after: Flag.diagnosticsProject) != nil
             let hasHost = hasDiagnostics && value(after: Flag.hostApp) != nil && value(after: Flag.logSubsystem) != nil
-            let hasMobileInstall = hasDiagnostics && args.contains(Flag.mobileInstall)
             let hasHandoff = value(after: Flag.handoffInbox) != nil && hasChat && (hasSnapshot || hasRoot)
             let hasHandoffPlan = value(after: Flag.handoffPlans) != nil && hasHandoff && hasRoot
             let hasPlanReview = value(after: Flag.planReview) != nil
@@ -209,7 +205,7 @@ public enum ChatDirectory {
             let hasAppState = hasRoot && !hasReferences && args.contains(Flag.appState)
             return Capabilities(coreChats: hasSnapshot, search: hasIndex, inspect: hasRoot,
                                 diagnostics: hasDiagnostics, hostTools: hasHost,
-                                mobileInstall: hasMobileInstall, handoff: hasHandoff,
+                                handoff: hasHandoff,
                                 handoffPlan: hasHandoffPlan,
                                 planReview: hasPlanReview,
                                 backlogRead: hasBacklogRead,
@@ -224,13 +220,12 @@ public enum ChatDirectory {
     /// `handoffInbox` adds `list_projects` and `prepare_handoff` (confirmation card only, never auto-launches).
     public static func serverArguments(script: String, snapshot: String?, chat: String, index: String? = nil, recipe: String? = nil,
                                        root: String? = nil, references: String? = nil, diagnosticsProject: String? = nil,
-                                       host: HostApplication? = nil, mobileInstall: Bool = false, handoffInbox: String? = nil,
+                                       host: HostApplication? = nil, handoffInbox: String? = nil,
                                        handoffPlans: String? = nil, backlog: BacklogConfiguration? = nil,
                                        appState: Bool = false, maxObservationBytes: Int? = nil) -> [String] {
         var diagnostics: [String] = []
         if let diagnosticsProject {
             diagnostics = [Flag.diagnosticsProject, diagnosticsProject, Flag.language, L10n.language.rawValue] + (host?.arguments ?? [])
-                + (mobileInstall ? [Flag.mobileInstall] : [])
         }
         let includeAppState = appState && root != nil && references == nil
         return [script] + (snapshot.map { [Flag.snapshot, $0] } ?? []) + [Flag.chat, chat] + (index.map { [Flag.index, $0] } ?? []) + diagnostics
@@ -307,14 +302,5 @@ public enum ChatDirectory {
         }
         guard commonDir.lastPathComponent == ".git" else { return nil }
         return commonDir.deletingLastPathComponent().path
-    }
-    /// Whether a chat's diagnostics server offers `install_mobile_app` (any project, user decision 2026-11-14): a shell and
-    /// network role that signs with the Apple signing set (`codesign`), or an unrestricted one. The server still decides the
-    /// artifact, team, device and bundle pinning itself; nothing comes from the agent.
-    public static func mobileInstallationAllowed(_ profile: AgentPermissionProfile) -> Bool {
-        guard profile.shell == .on, profile.network else { return false }
-        if case .unrestricted = profile.effective.filesystem { return true }
-        guard case .project = profile.filesystem else { return false }
-        return profile.commandSandbox?.unsandboxed.contains("codesign") == true
     }
 }

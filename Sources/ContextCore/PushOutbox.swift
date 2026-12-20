@@ -78,7 +78,7 @@ public struct PushOutbox: Sendable, Equatable {
     }
 
     /// Events to send now; each is marked as sending and counts one attempt. Expired events are dropped first:
-    /// past their APNs lifetime, or (while the user is at the Mac) turn and attention events older than 10 minutes.
+    /// past their push lifetime, or (while the user is at the Mac) turn and attention events older than 10 minutes.
     /// `test` ignores the away rule; so does a retry of an event that was already released once.
     public mutating func due(now: Date, away: Bool) -> [PushEvent] {
         held.removeAll { entry in
@@ -110,7 +110,7 @@ public struct PushOutbox: Sendable, Equatable {
     }
 
     /// No device accepted the event. `retryAfter` nil = transport failure (30 seconds, then 2 minutes); otherwise
-    /// APNs' delay (429: 60 seconds, 5xx: 15 minutes). After `maximumAttempts` attempts the event is dropped.
+    /// the push service's retry delay. After `maximumAttempts` attempts the event is dropped.
     public mutating func failed(_ id: String, retryAfter: TimeInterval?, now: Date) {
         guard let index = held.firstIndex(where: { $0.event.id == id }) else { return }
         let attempts = held[index].attempts

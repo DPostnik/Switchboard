@@ -21,28 +21,28 @@ private enum PromptBudgetMeasurement {
 
     static let developerNormalChatCaps = ChatDirectory.Capabilities(
         coreChats: true, search: true, inspect: true,
-        diagnostics: true, hostTools: true, mobileInstall: true,
+        diagnostics: true, hostTools: true,
         handoff: true, handoffPlan: true, planReview: false,
         backlogRead: true, backlogWrite: true, appState: true
     )
 
     static let readerChatCaps = ChatDirectory.Capabilities(
         coreChats: true, search: true, inspect: true,
-        diagnostics: false, hostTools: false, mobileInstall: false,
+        diagnostics: false, hostTools: false,
         handoff: true, handoffPlan: true, planReview: false,
         backlogRead: true, backlogWrite: false, appState: false
     )
 
     static let routineOperatorChatCaps = ChatDirectory.Capabilities(
         coreChats: true, search: true, inspect: true,
-        diagnostics: true, hostTools: false, mobileInstall: false,
+        diagnostics: true, hostTools: false,
         handoff: false, handoffPlan: false, planReview: false,
         backlogRead: false, backlogWrite: false, appState: false
     )
 
     static let editorChatCaps = ChatDirectory.Capabilities(
         coreChats: true, search: true, inspect: true,
-        diagnostics: false, hostTools: false, mobileInstall: false,
+        diagnostics: false, hostTools: false,
         handoff: true, handoffPlan: true, planReview: false,
         backlogRead: true, backlogWrite: true, appState: false
     )

@@ -13,8 +13,6 @@ import UniformTypeIdentifiers
     @Published var pushEnabled = false { didSet { pushConfigChanged() } }
     @Published var pushDetail = false { didSet { push.detail = pushDetail; saveConfig() } }
     @Published var pushOnlyAway = true { didSet { push.onlyAway = pushOnlyAway; saveConfig() } }
-    @Published var pushKeyID = "" { didSet { pushConfigChanged() } }
-    @Published var pushTeamID = "4M74WJDNSW" { didSet { pushConfigChanged() } }
     private var pushSetup: Task<Void, Never>?
     @Published var url = ""
     @Published var key = ""
@@ -128,8 +126,6 @@ import UniformTypeIdentifiers
     private var workspaceObservers: [NSObjectProtocol] = []
     private var powerSource: CFRunLoopSource?
     private var sleeping = false
-    /// The cloud schema has the short-lived file table; checked on every subscription.
-    private var filesReady = false
     /// The cloud schema accepts answers, queued and interrupt-and-send messages; checked on every subscription.
     private var interactionsReady = false
     /// The cloud schema carries web chats (`WebChats`); checked on every subscription.
@@ -167,7 +163,7 @@ import UniformTypeIdentifiers
         var attachmentsEnabled: Bool?
         var autoEnable: Bool?; var active: Bool?
         var quietPublishing: Bool?; var quietIntervalMinutes: Int?
-        var pushEnabled: Bool?; var pushDetail: Bool?; var pushOnlyAway: Bool?; var pushKeyID: String?; var pushTeamID: String?
+        var pushEnabled: Bool?; var pushDetail: Bool?; var pushOnlyAway: Bool?
     }
     init(setupFile: URL = Locations.root.appendingPathComponent("mobile-setup.json"),
          configFile: URL = Locations.root.appendingPathComponent("mobile-remote.json"),
@@ -180,8 +176,7 @@ import UniformTypeIdentifiers
             attachmentsEnabled = config.attachmentsEnabled ?? false
             autoEnable = config.autoEnable ?? true; active = config.active ?? true
             pushEnabled = config.pushEnabled ?? false; pushDetail = config.pushDetail ?? false
-            pushOnlyAway = config.pushOnlyAway ?? true; pushKeyID = config.pushKeyID ?? ""
-            pushTeamID = config.pushTeamID ?? "4M74WJDNSW"
+            pushOnlyAway = config.pushOnlyAway ?? true
             push.detail = pushDetail; push.onlyAway = pushOnlyAway
             quietPublishing = config.quietPublishing ?? true
             quietIntervalMinutes = Self.quietIntervalChoices.contains(config.quietIntervalMinutes ?? 0)
@@ -197,8 +192,7 @@ import UniformTypeIdentifiers
     private func currentConfig() -> Config {
         Config(url: url, key: key, device: device, projects: projects, attachmentsEnabled: attachmentsEnabled, autoEnable: autoEnable, active: active,
                quietPublishing: quietPublishing, quietIntervalMinutes: quietIntervalMinutes,
-               pushEnabled: pushEnabled, pushDetail: pushDetail, pushOnlyAway: pushOnlyAway,
-               pushKeyID: pushKeyID, pushTeamID: pushTeamID)
+               pushEnabled: pushEnabled, pushDetail: pushDetail, pushOnlyAway: pushOnlyAway)
     }
     /// A Supabase connection is entered; without it a project cannot be shown on the phone.
     var configured: Bool { !url.isEmpty && !key.isEmpty }
@@ -259,12 +253,10 @@ import UniformTypeIdentifiers
                 guard let self, self.enabled, !self.sleeping else { throw CancellationError() }
                 self.lastPublished = nil // A new subscription always reconciles current local state.
                 async let attachments = client.attachmentSchemaReady()
-                async let files = (try? await client.supportsFiles()) ?? false
                 async let interactions = (try? await client.supportsInteractions()) ?? false
                 async let web = (try? await client.supportsWeb()) ?? false
                 async let webImages = (try? await client.supportsWebImages()) ?? false
                 self.attachmentsReady = await attachments
-                self.filesReady = await files
                 self.interactionsReady = await interactions
                 self.webReady = await web
                 self.webImagesReady = await webImages
@@ -325,7 +317,7 @@ import UniformTypeIdentifiers
                 + model.handoffProposals.filter { shared.contains($0.sourceChatID) }.count
         }
         push.detail = pushDetail; push.onlyAway = pushOnlyAway
-        pushSetup = Task { guard !Task.isCancelled else { return }; await push.enable(api: api, mac: device, keyID: pushKeyID, teamID: pushTeamID) }
+        pushSetup = Task { guard !Task.isCancelled else { return }; await push.enable(api: api, mac: device) }
     }
     func postPush(thread: String, id: String, subject: PushSubject, text: String? = nil) {
         guard enabled, pushEnabled, let model,
@@ -392,7 +384,6 @@ import UniformTypeIdentifiers
         }
         for index in snapshot.projects.indices {
             snapshot.projects[index].attachmentVersion = attachmentsReady && attachmentsEnabled ? 1 : nil
-            snapshot.projects[index].canReadFiles = filesReady ? true : nil
             snapshot.projects[index].canUseWeb = webReady ? true : nil
             if !webReady { snapshot.projects[index].canSearchChats = nil }
         }
@@ -628,20 +619,16 @@ import UniformTypeIdentifiers
             self?.realtime?.recover(from: error)
         })
     }
-    /// Reads only from the chat's own folder (its project folder or worktree) and answers once; the agent is not involved.
+    /// Publishes an archived generated-image original for Switchboard Web (`original:<id>`); the agent is not involved.
     private func answerFile(_ command: RemoteCommand, model: DeskModel, api: RemoteAPI) async throws -> String {
-        guard filesReady,
-              let project = model.state.projects.first(where: { $0.id.uuidString == command.project }),
+        guard let project = model.state.projects.first(where: { $0.id.uuidString == command.project }),
               let chat = model.state.chats.first(where: { $0.id == command.chat && $0.projectID == project.id }) else { throw RemoteFailure.invalidCommand }
-        let path = command.text, root = chat.workingDirectory(in: project)
-        if path.hasPrefix("original:") {
-            guard attachmentsEnabled, attachmentsReady,
-                  let file = await RemoteSlideArchive.shared.original(scope: project.id.uuidString + "/" + chat.id, id: String(path.dropFirst(9))) else { throw RemoteFailure.invalidCommand }
-            try await api.publishOriginal(file, command: command)
-            return "submitted"
+        let path = command.text
+        guard path.hasPrefix("original:"), attachmentsEnabled, attachmentsReady,
+              let file = await RemoteSlideArchive.shared.original(scope: project.id.uuidString + "/" + chat.id, id: String(path.dropFirst(9))) else {
+            throw RemoteFailure.invalidCommand
         }
-        let file = await Task.detached(priority: .userInitiated) { RemoteFileReader.read(path, root: root) }.value
-        try await api.publishFile(file, command: command.id)
+        try await api.publishOriginal(file, command: command)
         return "submitted"
     }
     /// User-initiated off: unlike quitting, it also stops access from returning on the next launch.
@@ -786,49 +773,20 @@ struct MobileRemoteSettings: View {
 struct MobilePushSettings: View {
     @ObservedObject var host: MobileRemoteHost
     @ObservedObject var push: MobilePushCenter
-    @State private var choosingKey = false
-    @State private var showAPNs = false
     var body: some View {
         Group {
-            Text(L10n.text("Push-уведомления (Web и iPhone)", "Push notifications (Web & iPhone)")).font(.ui(.headline))
+            Text(L10n.text("Web Push-уведомления", "Web Push notifications")).font(.ui(.headline))
             Toggle(L10n.text("Отправлять уведомления", "Send notifications"), isOn: $host.pushEnabled)
                 .toggleStyle(.switch)
-            Text(L10n.text("Web Push работает без ключей Apple — ключ VAPID создаётся на Mac автоматически.", "Web Push works without Apple keys — a VAPID key is generated on your Mac automatically."))
+            Text(L10n.text("Ключ VAPID создаётся на Mac автоматически.", "A VAPID key is generated on your Mac automatically."))
                 .font(.ui(.caption)).foregroundStyle(.secondary)
             Toggle(L10n.text("Только пока я отошёл от Mac", "Only while I am away from the Mac"), isOn: $host.pushOnlyAway)
             Toggle(L10n.text("Включать название чата и текст", "Include chat title and text"), isOn: $host.pushDetail)
-            Text(L10n.text("Web Push шифруется до браузера; для APNs Apple может читать текст уведомлений. По умолчанию передаются только тип события и название проекта.", "Web Push is end-to-end encrypted to the browser; Apple can read APNs text. By default, only the event type and project name are sent."))
+            Text(L10n.text("Web Push шифруется до браузера. По умолчанию передаются только тип события и название проекта.", "Web Push is end-to-end encrypted to the browser. By default, only the event type and project name are sent."))
                 .font(.ui(.caption)).foregroundStyle(.secondary)
             Button(L10n.text("Отправить тестовое уведомление", "Send test notification")) { push.test() }
                 .disabled(!host.enabled || !host.pushEnabled)
             if !push.status.isEmpty { Text(push.status).font(.ui(.caption)).textSelection(.enabled) }
-            DisclosureGroup(L10n.text("Ключ APNs для iOS-приложения (необязательно)", "APNs key for iOS app (optional)"), isExpanded: $showAPNs) {
-                VStack(alignment: .leading, spacing: .ui(8)) {
-                    TextField("Key ID", text: $host.pushKeyID).textFieldStyle(.roundedBorder)
-                    TextField("Team ID", text: $host.pushTeamID).textFieldStyle(.roundedBorder)
-                    HStack(spacing: .ui(8)) {
-                        Button(L10n.text("Выбрать файл .p8…", "Choose .p8 file…")) { choosingKey = true }
-                            .buttonStyle(DeskButtonStyle(compact: true))
-                            .fileImporter(isPresented: $choosingKey, allowedContentTypes: [UTType(filenameExtension: "p8") ?? .data]) { result in
-                                do {
-                                    let url = try result.get()
-                                    if let id = APNsCredentials.keyID(fileName: url.lastPathComponent) { host.pushKeyID = id }
-                                    try push.importKey(url, keyID: host.pushKeyID, teamID: host.pushTeamID)
-                                    host.configurePush()
-                                } catch { push.report(error) }
-                            }
-                        if push.hasKey {
-                            Button(L10n.text("Удалить ключ", "Remove key"), role: .destructive) { push.removeKey() }
-                                .buttonStyle(DeskButtonStyle(compact: true))
-                                .foregroundStyle(DeskPalette.problem)
-                        }
-                    }
-                    if push.hasKey {
-                        Text(L10n.text("Ключ хранится в Связке ключей Mac.", "Key is stored in the Mac Keychain.")).font(.ui(.caption)).foregroundStyle(.secondary)
-                    }
-                }
-                .padding(.top, .ui(4))
-            }
         }
     }
 }

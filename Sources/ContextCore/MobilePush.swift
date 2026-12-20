@@ -1,43 +1,65 @@
 import Foundation
 
-// Shared push contract of the Mac and the iPhone app (compiled by both targets: Foundation only, no AppKit or CryptoKit).
-// The cloud stores device tokens only; notification text travels through APNs and is never stored in Supabase.
+// Shared push contract of the Mac and Switchboard Web.
+// The cloud stores browser push subscriptions only; notification text is end-to-end encrypted via Web Push.
 
-/// One registered app installation (`public.remote_push_devices`). Values mirror the database checks.
-public struct RemotePushDevice: Codable, Sendable, Equatable, Identifiable {
-    public static let environments = ["development", "production"]
-    /// App installation ID kept by the phone (UUID, lowercase in the cloud).
+/// What a notification is about. Text is produced per subscriber language from the subject, never from Mac-localized titles.
+public enum PushSubject: Sendable, Hashable {
+    case approval, question, accessRequest
+    case turnReady, turnStopped, turnFailed
+    case blocker(job: String), taskProblem(job: String), quotaWait(job: String)
+    case test
+    public var kind: PushMarker.Kind {
+        switch self {
+        case .approval, .question, .accessRequest: .action
+        case .turnReady, .turnStopped, .turnFailed: .turn
+        case .blocker, .taskProblem, .quotaWait: .attention
+        case .test: .test
+        }
+    }
+    /// Notification title in `language`. A job name is cut to 60 characters and kept on one line.
+    public func title(language: AppLanguage) -> String {
+        func name(_ job: String) -> String {
+            let line = job.components(separatedBy: .newlines).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+            return line.count > 60 ? String(line.prefix(59)) + "…" : line
+        }
+        return switch self {
+        case .approval: L10n.text("Нужно разрешение", "Approval needed", language: language)
+        case .question: L10n.text("Нужен ваш ответ", "Your answer is needed", language: language)
+        case .accessRequest: L10n.text("Запрос доступа к проекту", "Project access request", language: language)
+        case .turnReady: L10n.text("Ответ готов", "Reply ready", language: language)
+        case .turnStopped: L10n.text("Ход остановлен", "Turn stopped", language: language)
+        case .turnFailed: L10n.text("Ход завершился ошибкой", "Turn failed", language: language)
+        case .blocker(let job): L10n.text("Задача «\(name(job))» заблокирована", "Task “\(name(job))” is blocked", language: language)
+        case .taskProblem(let job): L10n.text("Проблема в задаче «\(name(job))»", "Problem in task “\(name(job))”", language: language)
+        case .quotaWait(let job): L10n.text("Задача «\(name(job))» ждёт лимита", "Task “\(name(job))” is waiting for usage limits", language: language)
+        case .test: L10n.text("Тестовое уведомление Switchboard", "Switchboard test notification", language: language)
+        }
+    }
+}
+
+/// One notification-worthy event on the Mac. `chatTitle` and `text` are used only with the "include chat title and
+/// text" setting; the default payload has title = subject and body = project name.
+public struct PushEvent: Sendable, Equatable, Identifiable {
     public var id: String
-    /// APNs device token as lowercase hexadecimal.
-    public var token: String
-    /// `development` (sandbox host) or `production`.
-    public var environment: String
-    /// The app's bundle ID, sent as `apns-topic`.
-    public var topic: String
-    /// Notification language of this device: `ru` or `en`.
-    public var locale: String
-    public init(id: String, token: String, environment: String, topic: String, locale: String) {
-        self.id = id; self.token = token; self.environment = environment; self.topic = topic; self.locale = locale
+    public var subject: PushSubject
+    /// Chat ID; nil only for `test`.
+    public var chat: String?
+    public var project: String
+    public var chatTitle: String?
+    public var text: String?
+    public var created: Date
+    public init(id: String, subject: PushSubject, chat: String?, project: String, chatTitle: String? = nil, text: String? = nil, created: Date) {
+        self.id = id; self.subject = subject; self.chat = chat; self.project = project
+        self.chatTitle = chatTitle; self.text = text; self.created = created
     }
-    /// The device's notification language (`en` for an unknown value; `validate()` rejects those).
-    public var language: AppLanguage { AppLanguage(rawValue: locale) ?? .english }
-    /// Throws `RemoteFailure.invalidCommand` unless every field passes the same checks as the database.
-    public func validate() throws {
-        let hex = Set("0123456789abcdef")
-        let topicCharacters = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-")
-        guard UUID(uuidString: id) != nil,
-              (64...400).contains(token.count), token.allSatisfy({ hex.contains($0) }),
-              Self.environments.contains(environment),
-              (1...155).contains(topic.count), topic.allSatisfy({ topicCharacters.contains($0) }),
-              AppLanguage(rawValue: locale) != nil else { throw RemoteFailure.invalidCommand }
+    public var kind: PushMarker.Kind { subject.kind }
+    /// Push TTL lifetime: actions 1 hour, turns and attention 15 minutes, test 0 (one attempt, not stored).
+    public var lifetime: TimeInterval {
+        switch kind { case .action: 3600; case .turn, .attention: 900; case .test, .withdraw: 0 }
     }
-    /// Lowercase hexadecimal of an APNs device token as delivered by `didRegisterForRemoteNotificationsWithDeviceToken`.
-    public static func hex(_ data: Data) -> String {
-        let digits = Array("0123456789abcdef")
-        var result = ""; result.reserveCapacity(data.count * 2)
-        for byte in data { result.append(digits[Int(byte >> 4)]); result.append(digits[Int(byte & 0x0f)]) }
-        return result
-    }
+    public static func turnID(chat: String, turn: String) -> String { "turn:\(chat):\(turn)" }
+    public static func attentionID(_ id: UUID) -> String { "attention:\(id.uuidString.lowercased())" }
 }
 
 /// The `sb` object of a push payload: identifiers only, never text. The single parser of these keys on both sides;
@@ -176,12 +198,6 @@ public struct RemoteWebPushSubscription: Codable, Sendable, Equatable, Identifia
 }
 
 extension RemoteAPI {
-    /// False when the cloud schema predates push notifications (`remote_push_version` missing or not 1).
-    public func supportsPush() async throws -> Bool {
-        do {
-            return try JSONDecoder().decode(Int.self, from: await request("rest/v1/rpc/remote_push_version", method: "POST", body: Data("{}".utf8))) == 1
-        } catch RemoteFailure.request(404) { return false }
-    }
     /// False when the cloud schema predates Web Push (`remote_web_push_version` missing or not 1).
     public func supportsWebPush() async throws -> Bool {
         do {
@@ -220,35 +236,5 @@ extension RemoteAPI {
         _ = try await request(
             "rest/v1/remote_web_push_subscriptions?id=eq.\(subscription.id.lowercased())&endpoint=eq.\(encodedEndpoint)&updated=lt.\(formatter.string(from: invalidSince))",
             method: "DELETE")
-    }
-    /// Phone side: registers or refreshes this installation. The cloud moves the token to this installation and keeps
-    /// at most 8 installations per owner. Idempotent.
-    public func registerPush(_ device: RemotePushDevice) async throws {
-        struct Body: Encodable { let device_id, device_token, apns_environment, apns_topic, language: String }
-        try device.validate()
-        _ = try await request("rest/v1/rpc/register_remote_push", method: "POST", body: JSONEncoder().encode(Body(
-            device_id: device.id.lowercased(), device_token: device.token, apns_environment: device.environment,
-            apns_topic: device.topic, language: device.locale)))
-    }
-    /// Phone side: removes this installation's row (notifications off, sign-out).
-    public func unregisterPush(id: String) async throws {
-        guard UUID(uuidString: id) != nil else { throw RemoteFailure.invalidCommand }
-        _ = try await request("rest/v1/remote_push_devices?id=eq.\(id.lowercased())", method: "DELETE")
-    }
-    /// Mac side: the owner's registered installations, newest first. Rows that fail validation are skipped.
-    public func pushDevices() async throws -> [RemotePushDevice] {
-        try JSONDecoder().decode([RemotePushDevice].self, from: await request(
-            "rest/v1/remote_push_devices?select=id,token,environment,topic,locale&order=updated.desc&limit=16"))
-            .filter { (try? $0.validate()) != nil }
-    }
-    /// Mac side, after APNs reported the token gone: deletes the row only if it still has this token and was last
-    /// registered before `invalidSince` (APNs' timestamp). The comparison runs in the database.
-    public func removePushDevice(_ device: RemotePushDevice, invalidSince: Date) async throws {
-        try device.validate()
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        formatter.timeZone = TimeZone(identifier: "UTC")
-        _ = try await request("rest/v1/remote_push_devices?id=eq.\(device.id.lowercased())&token=eq.\(device.token)&updated=lt.\(formatter.string(from: invalidSince))",
-                              method: "DELETE")
     }
 }

@@ -24,7 +24,6 @@ import json
 import os
 import plistlib
 import re
-import shutil
 import sqlite3
 import stat
 import subprocess
@@ -188,151 +187,6 @@ REDACTIONS = [
                 r"|AKIA[0-9A-Z]{16}|glpat-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})"),
      "[redacted]"),
 ]
-
-
-MOBILE_INSTALL_TOOL = {
-    "name": "install_mobile_app",
-    "description": "Install this project's signed iPhone app on the configured iPhone. The app finds the newest build in "
-                   ".build/<folder>/Build/Products/Debug-iphoneos (or Release-iphoneos); build it unsigned and sign it with codesign first. "
-                   "No paths, device IDs or commands accepted. Verifies the Apple signature and team; an app ID stays with the first "
-                   "project that installed it. One attempt per artifact; never retry an uncertain result. / "
-                   "Установить подписанное iPhone-приложение этого проекта на настроенный iPhone. Приложение берёт самую новую сборку в "
-                   ".build/<папка>/Build/Products/Debug-iphoneos (или Release-iphoneos); сначала собери без подписи и подпиши через codesign. "
-                   "Без путей, команд и ID устройств. Проверяет подпись Apple и команду; ID приложения закрепляется за первым "
-                   "проектом, который его установил. Одна попытка на сборку; не повторяй при неопределённом результате.",
-    "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
-    "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True},
-}
-MOBILE_DEVICE = "00008140-0016658A0E13001C"
-MOBILE_TEAM = "4M74WJDNSW"
-MOBILE_INSTALL_ROOT = Path.home() / "Library/Application Support/Switchboard-sandbox/mobile-installs"
-# The only places an artifact is taken from: one derived-data folder under the project's .build, device products only.
-MOBILE_ARTIFACT_PATTERNS = (".build/*/Build/Products/Debug-iphoneos/*.app", ".build/*/Build/Products/Release-iphoneos/*.app")
-MOBILE_BUNDLE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,154}")
-
-
-def mobile_install_available(options):
-    return bool(getattr(options, "mobile_install", False) and getattr(options, "diagnostics_project", None))
-
-
-def mobile_artifact(project):
-    """The newest device build under the fixed patterns; links anywhere on its path are refused."""
-    candidates = []
-    for pattern in MOBILE_ARTIFACT_PATTERNS:
-        for source in project.glob(pattern):
-            cursor = source
-            while cursor != project:
-                if cursor.is_symlink():
-                    raise ValueError("Linked artifact paths are refused / Ссылки в пути сборки запрещены")
-                cursor = cursor.parent
-            if source.is_dir() and (source / "Info.plist").is_file() and source.resolve().is_relative_to(project):
-                candidates.append((os.stat(source / "Info.plist").st_mtime, str(source), source))
-    if not candidates:
-        raise ValueError("Build and sign the iPhone app first: no .app in .build/<folder>/Build/Products/Debug-iphoneos / "
-                         "Сначала собери и подпиши iPhone-приложение: нет .app в .build/<папка>/Build/Products/Debug-iphoneos")
-    return max(candidates)[2]
-
-
-def pin_mobile_bundle(project, bundle):
-    """Bind an app ID to the first project that installs it, so another project cannot replace that app on the iPhone."""
-    pin = MOBILE_INSTALL_ROOT / ("bundle-" + hashlib.sha256(bundle.encode()).hexdigest() + ".json")
-    try:
-        descriptor = os.open(pin, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        owner = json.loads(pin.read_text()).get("project")
-        if owner != str(project):
-            raise ValueError("This app ID belongs to another project / Этот ID приложения закреплён за другим проектом: " + bundle)
-        return
-    with os.fdopen(descriptor, "w") as stream:
-        json.dump({"bundle": bundle, "project": str(project)}, stream)
-        stream.flush()
-        os.fsync(stream.fileno())
-
-
-def mobile_bundle_digest(bundle):
-    """Hash staged bytes; never follow links from an agent-writable artifact."""
-    digest = hashlib.sha256()
-    total = 0
-    for path in sorted(bundle.rglob("*")):
-        if path.is_symlink():
-            raise ValueError("Linked bundle entries are refused / Ссылки внутри пакета запрещены")
-        if path.is_dir():
-            continue
-        if not path.is_file():
-            raise ValueError("Unsupported bundle entry / Недопустимый файл пакета")
-        digest.update(str(path.relative_to(bundle)).encode() + b"\0")
-        with path.open("rb") as stream:
-            while True:
-                chunk = stream.read(1024 * 1024)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > 256 * 1024 * 1024:
-                    raise ValueError("Bundle exceeds 256 MiB / Пакет больше 256 МиБ")
-                digest.update(chunk)
-    return digest.hexdigest()
-
-
-def install_mobile_app(options, arguments):
-    if arguments:
-        raise ValueError("No arguments accepted / Аргументы не принимаются")
-    if not mobile_install_available(options):
-        raise ValueError("Mobile installation is not granted / Установка на iPhone не разрешена")
-    project = Path(options.diagnostics_project).resolve(strict=True)
-    source = mobile_artifact(project)
-    MOBILE_INSTALL_ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
-    # This staging root is app-owned, outside every provider's writable roots. Copy links as links,
-    # then reject them; copying must not read a link's target, even during a source mutation.
-    with tempfile.TemporaryDirectory(prefix="stage-", dir=MOBILE_INSTALL_ROOT) as temporary:
-        staged = Path(temporary) / source.name
-        shutil.copytree(source, staged, symlinks=True)
-        artifact = mobile_bundle_digest(staged)
-        info = plistlib.loads((staged / "Info.plist").read_bytes())
-        bundle = info.get("CFBundleIdentifier")
-        if not isinstance(bundle, str) or not MOBILE_BUNDLE_ID.fullmatch(bundle) or "iPhoneOS" not in info.get("CFBundleSupportedPlatforms", []):
-            raise ValueError("Not an iPhone application / Это не iPhone-приложение")
-        environment = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(Path.home()),
-                       "DEVELOPER_DIR": "/Applications/Xcode.app/Contents/Developer"}
-        requirement = '=anchor apple generic and certificate leaf[subject.OU] = "' + MOBILE_TEAM + '" and identifier "' + bundle + '"'
-        integrity = subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(staged)],
-                                   stdin=subprocess.DEVNULL, capture_output=True, timeout=5, env=environment, check=False)
-        if integrity.returncode:
-            raise ValueError("Bundle signature integrity failed / Целостность подписи пакета нарушена")
-        verified = subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "-R", requirement, str(staged)],
-                                  stdin=subprocess.DEVNULL, capture_output=True, timeout=5, env=environment, check=False)
-        if verified.returncode:
-            detail = redact(verified.stderr.decode("utf-8", "replace"))[0][:400]
-            raise ValueError("Apple signature/team verification failed / Подпись Apple или команда не прошла проверку: " + detail)
-        pin_mobile_bundle(project, bundle)
-        key = hashlib.sha256((str(project) + MOBILE_DEVICE + artifact).encode()).hexdigest()
-        receipt = MOBILE_INSTALL_ROOT / (key + ".json")
-        record = {"artifact": artifact, "device": MOBILE_DEVICE, "bundle": bundle, "source": str(source.relative_to(project)),
-                  "status": "uncertain", "message": "Installation attempted; do not retry / Установка начата; не повторять"}
-        try:
-            descriptor = os.open(receipt, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        except FileExistsError:
-            previous = json.loads(receipt.read_text())
-            return {"alreadyAttempted": True, **previous}
-        # Persist BEFORE dispatch. A crash, timeout or lost reply can never trigger a second installation.
-        with os.fdopen(descriptor, "w") as stream:
-            json.dump(record, stream)
-            stream.flush()
-            os.fsync(stream.fileno())
-        try:
-            result = subprocess.run(["/usr/bin/xcrun", "devicectl", "device", "install", "app", "--device", MOBILE_DEVICE, str(staged)],
-                                    stdin=subprocess.DEVNULL, capture_output=True, timeout=15, env=environment, check=False)
-            if result.returncode == 0:
-                record.update(status="installed", message="iPhone app installed / Приложение установлено на iPhone")
-            else:
-                record.update(status="uncertain", message="Device installation did not confirm success; do not retry / Устройство не подтвердило установку; не повторять")
-            output = (result.stdout + result.stderr).decode("utf-8", "replace")[-1200:]
-            record["deviceOutput"] = redact(output)[0]
-        except (OSError, subprocess.SubprocessError):
-            record.update(message="Device installation outcome unknown; do not retry / Результат установки неизвестен; не повторять")
-        temporary_receipt = receipt.with_suffix(".tmp")
-        temporary_receipt.write_text(json.dumps(record, ensure_ascii=False))
-        os.replace(temporary_receipt, receipt)
-        return record
 
 
 def worktree_main_root(project_root):
@@ -2698,7 +2552,6 @@ def handle(request, options):
                 + (search_tools_for(options) if getattr(options, "index", None) else [])
                 + ([INSPECT_TOOL] if getattr(options, "root", None) else [])
                 + ([DIAGNOSTICS_TOOL] if getattr(options, "diagnostics_project", None) else []) + ([APP_LOG_TOOL, RESTART_TOOL] if host else [])
-                + ([MOBILE_INSTALL_TOOL] if mobile_install_available(options) else [])
                 + ([LIST_PROJECTS_TOOL, PREPARE_HANDOFF_TOOL] if handoff_available(options) else [])
                 + ([CREATE_HANDOFF_PLAN_TOOL, COMPLETE_HANDOFF_STEP_TOOL] if handoff_plans_available(options) else [])
                 + ([PLAN_REVIEW_TOOL] if getattr(options, "plan_review", None) and Path(options.plan_review).is_dir() else [])
@@ -2741,8 +2594,6 @@ def handle(request, options):
                 if not backlog_write_available(options):
                     raise ValueError("Unknown tool")
                 result = close_backlog_item(options, arguments)
-            elif name == "install_mobile_app":
-                result = install_mobile_app(options, arguments)
             elif name in ("app_log", "request_app_restart"):
                 host = getattr(options, "host", None)
                 if not host:
@@ -2838,7 +2689,6 @@ def main():
     parser.add_argument("--backlog-hub-file", help="relative backlog file path inside the central hub")
     parser.add_argument("--backlog-hub-inbox", help="optional relative inbox folder path inside the central hub")
     parser.add_argument("--backlog-allow-writes", action="store_true", help="allow add_backlog_item and close_backlog_item")
-    parser.add_argument("--mobile-install", action="store_true", help="app-granted fixed iPhone installer")
     parser.add_argument("--host-app", help="the running app's executable; offered tools need it inside the diagnostics project")
     parser.add_argument("--log-subsystem")
     parser.add_argument("--codex-thread", help="the Codex thread a restart request continues; given by the app")

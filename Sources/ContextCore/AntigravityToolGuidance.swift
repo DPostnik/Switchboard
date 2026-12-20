@@ -91,12 +91,6 @@ public enum AntigravityToolGuidance {
                 shape: "request_app_restart: {}"
             ))
         }
-        if capabilities.mobileInstall {
-            specs.append(ToolSpec(
-                tool: "install_mobile_app",
-                shape: "install_mobile_app: {}"
-            ))
-        }
         if capabilities.handoff {
             specs.append(ToolSpec(
                 tool: "list_projects",

@@ -1,28 +1,8 @@
 import Foundation
 import Testing
-import TestSupport
 @testable import ContextCore
 
 private let pushMac = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
-private func pushDevice(token: String = String(repeating: "ab", count: 32), environment: String = "development",
-                        topic: String = "com.contextdesk.mobile", locale: String = "ru") -> RemotePushDevice {
-    RemotePushDevice(id: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", token: token, environment: environment, topic: topic, locale: locale)
-}
-
-@Test func pushDeviceValidationMirrorsTheDatabase() throws {
-    try pushDevice().validate()
-    try pushDevice(token: String(repeating: "0", count: 400), environment: "production", topic: "a", locale: "en").validate()
-    for bad in [pushDevice(token: String(repeating: "a", count: 63)), pushDevice(token: String(repeating: "a", count: 401)),
-                pushDevice(token: String(repeating: "A", count: 64)), pushDevice(token: String(repeating: "g", count: 64)),
-                pushDevice(environment: "sandbox"), pushDevice(topic: ""), pushDevice(topic: "com/evil"),
-                pushDevice(topic: String(repeating: "a", count: 156)), pushDevice(topic: "com.app\n"), pushDevice(locale: "de"),
-                RemotePushDevice(id: "not-a-uuid", token: String(repeating: "a", count: 64), environment: "development", topic: "t", locale: "en")] {
-        #expect(throws: RemoteFailure.self) { try bad.validate() }
-    }
-    #expect(pushDevice(locale: "en").language == .english && pushDevice().language == .russian)
-    #expect(RemotePushDevice.hex(Data([0x00, 0x0f, 0xa5, 0xff])) == "000fa5ff")
-    #expect(RemotePushDevice.hex(Data()) == "")
-}
 
 @Test func pushMarkerRoundTripsThroughJSON() throws {
     let markers = [
@@ -34,7 +14,6 @@ private func pushDevice(token: String = String(repeating: "ab", count: 32), envi
     ]
     for marker in markers {
         #expect(marker.device == pushMac)
-        // As delivered on the phone: JSON parsed by the system into Foundation objects.
         let data = try JSONSerialization.data(withJSONObject: [PushMarker.key: marker.dictionary, "aps": ["alert": "x"]])
         let userInfo = try #require(try JSONSerialization.jsonObject(with: data) as? [AnyHashable: Any])
         #expect(PushMarker(userInfo: userInfo) == marker)
@@ -87,49 +66,4 @@ private func pushDevice(token: String = String(repeating: "ab", count: 32), envi
     #expect(!action.isWithdrawn(by: PushMarker(kind: .withdraw, device: "cccccccc-cccc-cccc-cccc-cccccccccccc", withdrawn: ["e1"])))
     #expect(!action.isWithdrawn(by: action))
     #expect(!byEvent.isWithdrawn(by: byEvent))
-}
-
-// MARK: - RemoteAPI push calls
-
-@Test func remoteAPIPushCallsUseTheMigrationContract() async throws {
-    let recorder = PushRecorder(); let host = UUID().uuidString.lowercased() + ".invalid"
-    let api = try pushAPI(recorder, host: host)
-    defer { PushURLProtocol.registry.set(host, nil) }
-    let device = pushDevice()
-    try await api.registerPush(device)
-    try await api.unregisterPush(id: device.id.uppercased())
-    try await api.removePushDevice(device, invalidSince: Date(timeIntervalSince1970: 1_800_000_000.25))
-    recorder.lock.withLock { recorder.response = try! JSONSerialization.data(withJSONObject: [
-        ["id": device.id, "token": device.token, "environment": "development", "topic": "com.contextdesk.mobile", "locale": "en"],
-        ["id": device.id, "token": "bad", "environment": "development", "topic": "com.contextdesk.mobile", "locale": "en"]]) }
-    let devices = try await api.pushDevices()
-    #expect(devices.count == 1 && devices.first?.locale == "en")
-    let requests = recorder.lock.withLock { recorder.requests }
-    #expect(requests.count == 4)
-    #expect(requests[0].method == "POST" && requests[0].url.hasSuffix("/rest/v1/rpc/register_remote_push"))
-    let body = try #require(try JSONSerialization.jsonObject(with: requests[0].body ?? Data()) as? [String: String])
-    #expect(body == ["device_id": device.id, "device_token": device.token, "apns_environment": "development",
-                     "apns_topic": "com.contextdesk.mobile", "language": "ru"])
-    #expect(requests[1].method == "DELETE" && requests[1].url.hasSuffix("/rest/v1/remote_push_devices?id=eq.\(device.id)"))
-    #expect(requests[2].method == "DELETE")
-    #expect(requests[2].url.hasSuffix("remote_push_devices?id=eq.\(device.id)&token=eq.\(device.token)&updated=lt.2027-01-15T08:00:00.250Z"))
-    #expect(requests[3].method == "GET" && requests[3].url.contains("remote_push_devices?select=id,token,environment,topic,locale"))
-    // Invalid input never reaches the network.
-    await #expect(throws: RemoteFailure.self) { try await api.registerPush(pushDevice(locale: "de")) }
-    await #expect(throws: RemoteFailure.self) { try await api.unregisterPush(id: "x&id=neq.0") }
-    #expect(recorder.lock.withLock { recorder.requests.count } == 4)
-}
-
-@Test func remoteAPIPushVersionGate() async throws {
-    let recorder = PushRecorder(); let host = UUID().uuidString.lowercased() + ".invalid"
-    let api = try pushAPI(recorder, host: host)
-    defer { PushURLProtocol.registry.set(host, nil) }
-    recorder.lock.withLock { recorder.status = 404 }
-    #expect(try await api.supportsPush() == false)
-    recorder.lock.withLock { recorder.status = 200; recorder.response = Data("1".utf8) }
-    #expect(try await api.supportsPush())
-    recorder.lock.withLock { recorder.response = Data("2".utf8) }
-    #expect(try await api.supportsPush() == false)
-    recorder.lock.withLock { recorder.status = 500 }
-    await #expect(throws: RemoteFailure.self) { try await api.supportsPush() }
 }
