@@ -1,0 +1,614 @@
+import Foundation
+import ContextCore
+import ContextTranscript
+import AgentContract
+
+@MainActor extension DeskModel {
+    private func createRemoteChat(_ command: RemoteCommand) async throws -> String {
+        guard !state.chats.contains(where: { $0.id == command.chat }),
+              let project = state.projects.first(where: { $0.id.uuidString == command.project }) else { throw RemoteFailure.invalidCommand }
+        let options = command.settings?.options
+        // The command carries only a model ID; the Mac resolves its agent (the first registered one that offers the model).
+        // Older phones without options mean the agent whose chats the phone configures.
+        let agent = options.map { option in agentIDs.first { remoteReady($0) && remoteNewChatModels($0).contains { $0.id == option.model } } } ?? remoteSettingsAgent
+        guard let agent, remoteReady(agent), let client = client(agent) else { throw RemoteFailure.invalidCommand }
+        let model: String, effort: String, route = RequestRoute.direct
+        if traits(agent).contains(.catalogModels), let options {
+            model = options.model
+            if let requestedEffort = options.effort {
+                guard modelCatalog(agent)?.isDispatchableEffort(requestedEffort) == true else { throw RemoteFailure.invalidCommand }
+                effort = requestedEffort
+            } else {
+                effort = resolvedDefaultEffort(agent, project: project.id)
+            }
+        } else {
+            let chosen = try options.map { try remoteModel($0, agent: agent) }
+            model = chosen?.id ?? resolvedDefaultModel(agent, project: project.id)
+            if let requestedEffort = options?.effort {
+                guard let chosen, chosen.efforts.contains(requestedEffort) || requestedEffort == chosen.defaultEffort else {
+                    throw RemoteFailure.invalidCommand
+                }
+                effort = requestedEffort
+            } else {
+                effort = chosen?.defaultEffort ?? resolvedDefaultEffort(agent, project: project.id)
+            }
+        }
+        let explicitRole = try remoteRole(options)
+        let role = explicitRole ?? project.chatRole(roleCatalog)
+        let explicitAddOns = try remoteAddOns(options, allowed: remoteAllowedAddOns(project: project))
+        // Persist the stable app ID before sending. Native identity never comes from the phone.
+        // Include staged remote attachment grants before session creation so `deliver` keeps the same worker scope.
+        let basePermissions = role.profile(for: project, addOns: explicitAddOns ?? Self.projectAddOns(project), sharedRoots: sharedRoots)
+        let permissions = RemoteAttachmentInbox.access(basePermissions, project: project.id, projectPath: project.path, chat: command.chat)
+        if let support = agentState(agent).descriptor?.permissions, !support.unmet(permissions).isEmpty {
+            throw RemoteFailure.invalidCommand
+        }
+        let chromeGrant = try await UserChromeControl.shared.grant(chat: command.chat, projectRoot: project.path,
+            allowed: state.userChromeEnabled != false && permissions.effective.browser == .appAndUserChrome)
+        let mailGrant = try await MailBroker.shared.grant(chat: command.chat, connectors: permissions.effective.connectors, scheduled: false)
+        noteChatReferences(chatID: command.chat, text: command.text)
+        let session = try await client.createSession(projectPath: project.path, permissions: permissions,
+                                                     model: model, route: route, userChromeGrant: chromeGrant, mailGrant: mailGrant,
+                                                     chatDirectory: initialChatDirectoryArguments(id: command.chat, agent: agent, projectPath: project.path, projectName: project.name, permissions: permissions, roleID: role.id))
+        guard !state.chats.contains(where: { $0.id == command.chat }),
+              ConversationIdentity.appID(for: session.nativeID, in: state, connection: session.connection) == nil else { throw RemoteFailure.invalidCommand }
+        var chat = Chat(session: session, projectID: project.id, title: ChatTitle.placeholder(), model: model)
+        chat.id = command.chat; chat.effort = effort; chat.route = route
+        chat.roleID = explicitRole?.id; chat.accessMode = explicitRole?.legacyAccessMode; chat.inheritsProjectAccess = explicitRole == nil
+        chat.roleAddOns = explicitAddOns.map(Self.remoteAddOnIDs)
+        if command.createsWebChat { chat.webSince = Date() }
+        state.chats.append(chat)
+        try await store.save(state)
+        loadedThreads.insert(chat.id)
+        let prompt = try command.photoPrompt(directory: Locations.root.appendingPathComponent("mobile-photos", isDirectory: true))
+        await deliver(text: prompt, project: project, threadID: chat.id, localID: "local-user:remote:" + command.id,
+                      selectedModel: model, selectedEffort: effort)
+        let submitted = remoteDeliveryResults.removeValue(forKey: "local-user:remote:" + command.id) == true
+        if submitted { generateChatTitle(chat.id, firstMessage: command.text, model: model, route: route) }
+        return submitted ? "submitted" : "uncertain"
+    }
+    func executeRemote(_ command: RemoteCommand) async throws -> String {
+        try command.validate()
+        if command.kind == "search" { return try await startRemoteChatSearch(command) }
+        if command.kind == "restore" { return try await restoreWebChat(command) }
+        if command.createsChat { return try await createRemoteChat(command) }
+        // Settings decisions belong to the user, not a provider connection. A stopped/disconnected
+        // agent must not prevent the phone from resolving a project access request.
+        if ["allow", "deny"].contains(command.kind) {
+            refreshSettingsProposals()
+            if let handle = command.approval,
+               state.chats.contains(where: { $0.id == command.chat && !$0.isArchived && $0.projectID.uuidString == command.project }),
+               command.kind == "deny" || command.text == RemoteCommand.projectSettingsDecision,
+               let review = remoteSettingsProposals.take(handle: handle, chat: command.chat, allow: command.kind == "allow",
+                                                         sharedProjects: mobileRemote.projects) {
+                guard let chat = state.chats.first(where: { $0.id == command.chat && !$0.isArchived }),
+                      chat.projectID.uuidString == command.project else { throw RemoteFailure.invalidCommand }
+                let outcome: SettingsProposalOutcome = command.kind == "allow"
+                    ? .afterApply(review, notes: proposalBoundaryNotes(review)) : .rejected
+                if command.kind == "allow" {
+                    guard state.apply(review) else { throw RemoteFailure.invalidCommand }
+                }
+                guard SettingsProposalInbox.remove(review.id, directory: settingsProposalDirectory) else {
+                    persist()
+                    return "uncertain"
+                }
+                refreshSettingsProposals()
+                if command.kind == "allow" {
+                    // A failed durable save is uncertain, never a false success or an invitation to resend.
+                    do { try await store.save(state) } catch {
+                        self.error = error.localizedDescription
+                        persist()
+                        return "uncertain"
+                    }
+                    persist()
+                }
+                // Use the same fixed continuation as a desktop decision, without proposal-supplied text.
+                if queueContinuation(chat.id, text: outcome.message()) {
+                    do { try await store.save(state) } catch {
+                        self.error = error.localizedDescription
+                        persist()
+                        return "uncertain"
+                    }
+                }
+                AppLog.lifecycle.notice("Phone resolved settings proposal \(review.id, privacy: .public): \(command.kind, privacy: .public)")
+                return "submitted"
+            }
+        }
+        // Pinning and auto-archive protection belong to chat metadata, not a live agent connection.
+        if command.kind == "queue", (command.photos ?? []).isEmpty, (command.attachment_ids ?? []).isEmpty {
+            if command.text.hasPrefix(RemoteCommand.chatKeepActivePrefix) {
+                let value = String(command.text.dropFirst(RemoteCommand.chatKeepActivePrefix.count))
+                guard value == "1" || value == "0",
+                      let index = state.chats.firstIndex(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived }) else {
+                    throw RemoteFailure.invalidCommand
+                }
+                let previous = state.chats[index].keepActive
+                state.chats[index].keepActive = value == "1" ? true : nil
+                do { try await store.save(state) }
+                catch {
+                    if let current = state.chats.firstIndex(where: { $0.id == command.chat }) { state.chats[current].keepActive = previous }
+                    throw error
+                }
+                return "submitted"
+            }
+            if command.text.hasPrefix(RemoteCommand.chatPinPrefix) {
+                let value = String(command.text.dropFirst(RemoteCommand.chatPinPrefix.count))
+                guard value == "1" || value == "0",
+                      let index = state.chats.firstIndex(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived }) else {
+                    throw RemoteFailure.invalidCommand
+                }
+                let previous = state.chats[index].pinned
+                state.chats[index].pinned = value == "1"
+                do { try await store.save(state) }
+                catch {
+                    if let current = state.chats.firstIndex(where: { $0.id == command.chat }) { state.chats[current].pinned = previous }
+                    throw error
+                }
+                return "submitted"
+            }
+            if command.text.hasPrefix(RemoteCommand.chatReadPrefix) {
+                let completionID = try command.chatReadCompletionID()
+                guard let index = state.chats.firstIndex(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived }) else {
+                    throw RemoteFailure.invalidCommand
+                }
+                // Only clear when the acknowledged completion matches the current unread one:
+                // an already-read chat or a stale ack from before a newer turn stays a safe no-op.
+                guard state.chats[index].unreadCompletionID == completionID else {
+                    return "submitted"
+                }
+                let previousCompletionID = state.chats[index].unreadCompletionID
+                let previousItemID = unreadResponseItems[command.chat]
+                state.chats[index].unreadCompletionID = nil
+                unreadResponseItems[command.chat] = nil
+                do { try await store.save(state) }
+                catch {
+                    if let current = state.chats.firstIndex(where: { $0.id == command.chat }),
+                       state.chats[current].unreadCompletionID == nil {
+                        state.chats[current].unreadCompletionID = previousCompletionID
+                        unreadResponseItems[command.chat] = previousItemID
+                    }
+                    throw error
+                }
+                finishClearingUnreadResponse(threadID: command.chat, completionID: completionID)
+                return "submitted"
+            }
+            if command.text.hasPrefix(RemoteCommand.progressRefreshPrefix) {
+                let requestedTurn = String(command.text.dropFirst(RemoteCommand.progressRefreshPrefix.count))
+                guard !requestedTurn.isEmpty,
+                      state.chats.contains(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived }),
+                      let run = runs[command.chat], run.running, run.turnID == requestedTurn,
+                      supportsLiveProgressSummary(for: command.chat) else {
+                    throw RemoteFailure.invalidCommand
+                }
+                refreshTurnProgress(chatID: command.chat, manual: true)
+                return "submitted"
+            }
+            if command.text.hasPrefix(RemoteCommand.crossReviewDismissPrefix) {
+                let requestedID = String(command.text.dropFirst(RemoteCommand.crossReviewDismissPrefix.count))
+                guard !requestedID.isEmpty,
+                      let chat = state.chats.first(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived }),
+                      let reviewState = chat.crossReview, reviewState.id == requestedID,
+                      !(isBusy(threadID: command.chat) && crossReviews[command.chat] != nil) else {
+                    throw RemoteFailure.invalidCommand
+                }
+                dismissCrossReview(chatID: command.chat)
+                return "submitted"
+            }
+            if command.text.hasPrefix(RemoteCommand.attentionResolvePrefix) {
+                let rawID = String(command.text.dropFirst(RemoteCommand.attentionResolvePrefix.count))
+                guard let attentionID = UUID(uuidString: rawID),
+                      command.chat == RemoteCommand.attentionChatPrefix + attentionID.uuidString.lowercased(),
+                      let item = attention.open.first(where: { $0.id == attentionID }),
+                      let projectID = attentionProjectID(for: item),
+                      projectID.uuidString.caseInsensitiveCompare(command.project) == .orderedSame else {
+                    throw RemoteFailure.invalidCommand
+                }
+                guard await resolveAttention(attentionID) else { throw RemoteFailure.uncertain }
+                AppLog.lifecycle.notice("Remote client resolved attention item \(attentionID.uuidString, privacy: .public)")
+                return "submitted"
+            }
+            if command.text.hasPrefix(RemoteCommand.handoffDismissPrefix) {
+                let proposalID = try command.handoffDismissID()
+                refreshHandoffProposals()
+                guard let proposal = handoffProposals.first(where: { $0.id == proposalID }),
+                      proposal.sourceChatID == command.chat,
+                      state.chats.contains(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived }) else {
+                    throw RemoteFailure.invalidCommand
+                }
+                if let planID = proposal.planID, let stepID = proposal.stepID {
+                    dismissHandoffPlanStep(planID: planID, stepID: stepID)
+                } else {
+                    guard HandoffProposalInbox.remove(proposalID, directory: handoffProposalDirectory) else {
+                        return "uncertain"
+                    }
+                    refreshHandoffProposals()
+                }
+                AppLog.lifecycle.notice("Remote client dismissed handoff proposal \(proposalID, privacy: .public)")
+                return "submitted"
+            }
+            if command.text.hasPrefix(RemoteCommand.handoffLaunchPrefix) {
+                let payload = try command.handoffLaunchPayload()
+                refreshHandoffProposals()
+                guard let proposal = handoffProposals.first(where: { $0.id == payload.id }),
+                      proposal.sourceChatID == command.chat,
+                      state.chats.contains(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived }),
+                      !launchingHandoffProposalIDs.contains(payload.id),
+                      let targetProjectID = UUID(uuidString: payload.project),
+                      state.projects.contains(where: { $0.id == targetProjectID && !$0.isRemoved }),
+                      let agentID = agentIDs.first(where: { profile($0)?.remoteAgent == payload.agent }) else {
+                    throw RemoteFailure.invalidCommand
+                }
+                if let roleID = payload.role, !roleCatalog.interactive.contains(where: { $0.id == roleID }) {
+                    throw RemoteFailure.invalidCommand
+                }
+                var launchModel = payload.model
+                var launchEffort = payload.effort
+                if payload.useDefaultModel != true && launchModel == nil && launchEffort == nil,
+                   let planID = proposal.planID, let stepID = proposal.stepID {
+                    let control = handoffPlanControl(for: planID)
+                    if let approved = control.approvedSteps[stepID.lowercased()] ?? control.approvedSteps[stepID],
+                       approved.agent == agentID,
+                       approved.model != nil || approved.effort != nil {
+                        launchModel = approved.model
+                        launchEffort = approved.effort
+                    }
+                }
+                let outcome = await launchHandoffProposalOutcome(
+                    payload.id,
+                    projectID: targetProjectID,
+                    agent: agentID,
+                    roleID: payload.role,
+                    model: launchModel,
+                    effort: launchEffort,
+                    title: payload.title,
+                    prompt: payload.prompt,
+                    useWorktree: payload.worktree == true,
+                    openAfterLaunch: false,
+                    markWebVisible: true,
+                    reportUIError: false
+                )
+                switch outcome {
+                case .launched:
+                    AppLog.lifecycle.notice("Remote client launched handoff proposal \(payload.id, privacy: .public)")
+                    return "submitted"
+                case .rejected:
+                    throw RemoteFailure.invalidCommand
+                case .uncertain:
+                    return "uncertain"
+                }
+            }
+            if command.text.hasPrefix(RemoteCommand.handoffPlanAutoPrefix) {
+                let payload = try command.handoffPlanAutoPayload()
+                refreshHandoffPlans()
+                guard let chat = state.chats.first(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived }),
+                      handoffPlans(forChat: chat).contains(where: { $0.id.lowercased() == payload.planID }),
+                      let plan = HandoffPlanStore.load(id: payload.planID, projects: state.projects, directory: handoffPlansDirectory)
+                        ?? handoffPlan(id: payload.planID) else {
+                    throw RemoteFailure.invalidCommand
+                }
+                switch payload.action {
+                case "disable":
+                    disableHandoffPlanAutoAdvance(planID: payload.planID)
+                case "enable", "reapprove":
+                    let currentDigest = HandoffPlanAutoAdvance.planImmutableDigest(for: plan)
+                    guard payload.planDigest?.lowercased() == currentDigest,
+                          let agentTag = payload.agent,
+                          let agentID = agentIDs.first(where: { profile($0)?.remoteAgent == agentTag }),
+                          !operatorBlockerForAutoAdvance(plan: plan, currentChatID: chat.id) else {
+                        throw RemoteFailure.invalidCommand
+                    }
+                    if payload.action == "reapprove",
+                       payload.useDefaultModel != true,
+                       payload.model == nil,
+                       payload.effort == nil {
+                        let control = handoffPlanControl(for: payload.planID)
+                        let hasExplicitApproved = remainingStepsForAutoAdvanceReview(plan: plan).contains { step in
+                            let approved = control.approvedSteps[step.id.lowercased()] ?? control.approvedSteps[step.id]
+                            return approved?.model != nil || approved?.effort != nil
+                        }
+                        if hasExplicitApproved {
+                            throw RemoteFailure.invalidCommand
+                        }
+                    }
+                    let failure = payload.action == "reapprove"
+                        ? reapproveAndResumeHandoffPlanAutoAdvance(
+                            planID: payload.planID,
+                            agent: agentID,
+                            model: payload.model,
+                            effort: payload.effort,
+                            openChat: payload.openChat == true,
+                            currentChatID: chat.id,
+                            reportUIError: false
+                        )
+                        : enableHandoffPlanAutoAdvance(
+                            planID: payload.planID,
+                            agent: agentID,
+                            model: payload.model,
+                            effort: payload.effort,
+                            openChat: payload.openChat == true,
+                            currentChatID: chat.id,
+                            reportUIError: false
+                        )
+                    guard failure == nil else { throw RemoteFailure.invalidCommand }
+                case "resume":
+                    let currentDigest = HandoffPlanAutoAdvance.planImmutableDigest(for: plan)
+                    guard payload.planDigest?.lowercased() == currentDigest,
+                          !operatorBlockerForAutoAdvance(plan: plan, currentChatID: chat.id),
+                          resumeHandoffPlanAutoAdvance(planID: payload.planID) else {
+                        throw RemoteFailure.invalidCommand
+                    }
+                default:
+                    throw RemoteFailure.invalidCommand
+                }
+                AppLog.lifecycle.notice("Remote client updated handoff plan auto-advance (\(payload.action, privacy: .public)) for \(payload.planID, privacy: .public)")
+                return "submitted"
+            }
+            if command.text.hasPrefix(RemoteCommand.handoffPlanPausePrefix) {
+                let planID = try command.handoffPlanPauseID()
+                refreshHandoffPlans()
+                guard let chat = state.chats.first(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived }),
+                      handoffPlans(forChat: chat).contains(where: { $0.id.lowercased() == planID }) else {
+                    throw RemoteFailure.invalidCommand
+                }
+                pauseHandoffPlanAutoAdvance(planID: planID, reason: .userPaused)
+                AppLog.lifecycle.notice("Remote client paused handoff plan \(planID, privacy: .public)")
+                return "submitted"
+            }
+            if command.text.hasPrefix(RemoteCommand.handoffPlanCancelPrefix) {
+                let planID = try command.handoffPlanCancelID()
+                refreshHandoffPlans()
+                guard let chat = state.chats.first(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived }),
+                      handoffPlans(forChat: chat).contains(where: { $0.id.lowercased() == planID }) else {
+                    throw RemoteFailure.invalidCommand
+                }
+                cancelHandoffPlan(planID)
+                AppLog.lifecycle.notice("Remote client cancelled handoff plan \(planID, privacy: .public)")
+                return "submitted"
+            }
+            if command.text.hasPrefix(RemoteCommand.handoffPlanStageNextPrefix) {
+                let payload = try command.handoffPlanStageNextPayload()
+                refreshHandoffPlans()
+                guard let chat = state.chats.first(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived }),
+                      let plan = handoffPlans(forChat: chat).first(where: { $0.id.lowercased() == payload.planID }),
+                      plan.step(id: payload.stepID) != nil else {
+                    throw RemoteFailure.invalidCommand
+                }
+                let staged = stageNextHandoffPlanStep(
+                    planID: payload.planID,
+                    currentStepID: payload.stepID,
+                    summary: payload.summary,
+                    sourceChatID: chat.id
+                )
+                guard staged != nil || plan.isFinished(control: handoffPlanControl(for: payload.planID)) else {
+                    throw RemoteFailure.invalidCommand
+                }
+                AppLog.lifecycle.notice("Remote client staged next handoff plan step for \(payload.planID, privacy: .public)")
+                return "submitted"
+            }
+        }
+        guard let chat = state.chats.first(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived }),
+              let project = state.projects.first(where: { $0.id == chat.projectID }),
+              !isChangingChat(chat.id), chatIsAvailable(chat.id), chatConnected(chat.id), chatAuthenticated(chat.id) else { throw RemoteFailure.invalidCommand }
+        switch command.kind {
+        case "configure":
+            let conn = chat.nativeSession?.connection
+            guard !chat.isScheduledRecord, traits(conn).contains(.remoteChatSettings), let change = command.settings else { throw RemoteFailure.invalidCommand }
+            let current = remoteSettings(chat, project: project)
+            guard current.canEdit, let expected = change.expected, expected.matches(current: current.options),
+                  change.expectedProjectAccess == current.projectAccess else { throw RemoteFailure.invalidCommand }
+            let selectedModelID: String
+            let defaultEffortForModel: String
+            let requestedEffort = change.options.effort
+            if traits(conn).contains(.catalogModels) {
+                guard let catalog = modelCatalog(conn),
+                      catalog.runnable.contains(where: { $0.id == change.options.model }) else { throw RemoteFailure.invalidCommand }
+                if let requestedEffort, !catalog.isDispatchableEffort(requestedEffort) {
+                    throw RemoteFailure.invalidCommand
+                }
+                selectedModelID = change.options.model
+                defaultEffortForModel = conn.map { resolvedDefaultEffort($0, project: project.id) } ?? catalog.defaultEffort.id
+            } else {
+                let selectedModel = try remoteModel(change.options, agent: conn)
+                if let requestedEffort {
+                    guard selectedModel.efforts.contains(requestedEffort) || requestedEffort == selectedModel.defaultEffort else {
+                        throw RemoteFailure.invalidCommand
+                    }
+                }
+                selectedModelID = selectedModel.id
+                defaultEffortForModel = selectedModel.defaultEffort
+            }
+            let role = try remoteRole(change.options)
+            let currentAddOns = chat.resolvedAddOns(in: project)
+            let addOns = try remoteAddOns(change.options, allowed: remoteAllowedAddOns(project: project).union(currentAddOns))
+            configuringRemoteChats.insert(chat.id)
+            defer { configuringRemoteChats.remove(chat.id); objectWillChange.send() }
+            guard let index = state.chats.firstIndex(where: { $0.id == chat.id }) else { throw RemoteFailure.invalidCommand }
+            state.chats[index].model = selectedModelID
+            if let requestedEffort { state.chats[index].effort = requestedEffort }
+            else if chat.model != selectedModelID { state.chats[index].effort = defaultEffortForModel }
+            state.chats[index].roleID = role?.id
+            state.chats[index].accessMode = role?.legacyAccessMode
+            state.chats[index].inheritsProjectAccess = role == nil
+            // Unchanged add-ons keep following the project; a change stores them for this chat, as the desktop chip does.
+            if let addOns, addOns != currentAddOns { state.chats[index].roleAddOns = Self.remoteAddOnIDs(addOns) }
+            do { try await store.save(state) }
+            catch {
+                if let index = state.chats.firstIndex(where: { $0.id == chat.id }) {
+                    state.chats[index].model = chat.model; state.chats[index].effort = chat.effort
+                    state.chats[index].accessMode = chat.accessMode; state.chats[index].inheritsProjectAccess = chat.inheritsProjectAccess
+                    state.chats[index].roleID = chat.roleID; state.chats[index].roleAddOns = chat.roleAddOns
+                }
+                throw error
+            }
+            if let updated = state.chats.first(where: { $0.id == chat.id }) { revokeUserChromeIfNeeded(updated) }
+            return "submitted"
+        case "send":
+            guard !isBusy(threadID: chat.id), runs[chat.id]?.sending != true,
+                  !queuedMessages.contains(where: { $0.threadID == chat.id }), !pending.contains(where: { $0.threadID == chat.id }) else { throw RemoteFailure.invalidCommand }
+            // Existing delivery preserves routing, project permissions and the desktop's selected chat.
+            let prompt = try command.photoPrompt(directory: Locations.root.appendingPathComponent("mobile-photos", isDirectory: true))
+            await deliver(text: prompt, project: project, threadID: chat.id,
+                          localID: "local-user:remote:" + command.id, selectedModel: chat.model, selectedEffort: chat.effort ?? "")
+            return remoteDeliveryResults.removeValue(forKey: "local-user:remote:" + command.id) == true ? "submitted" : "uncertain"
+        case "queue":
+            // The desktop queue: like a message typed while the chat works, it runs after the current turn, in queue order.
+            guard !chat.isScheduledRecord else { throw RemoteFailure.invalidCommand }
+            if command.text.hasPrefix(RemoteCommand.queueEditPrefix), (command.photos ?? []).isEmpty {
+                let payload = String(command.text.dropFirst(RemoteCommand.queueEditPrefix.count))
+                guard let split = payload.firstIndex(of: "\n") else { throw RemoteFailure.invalidCommand }
+                let targetID = String(payload[..<split])
+                let updatedText = String(payload[payload.index(after: split)...])
+                guard !targetID.isEmpty, !updatedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      queuedMessages.contains(where: { $0.id == targetID && $0.threadID == chat.id }),
+                      !queuedMessageIsClaimed(targetID) else { throw RemoteFailure.invalidCommand }
+                let change = editQueuedMessage(targetID, text: updatedText, threadID: chat.id)
+                guard change == .applied || change == .unchanged else { throw RemoteFailure.invalidCommand }
+                try await store.save(state)
+                return "submitted"
+            }
+            if command.text.hasPrefix(RemoteCommand.queueRemovePrefix), (command.photos ?? []).isEmpty {
+                let targetID = String(command.text.dropFirst(RemoteCommand.queueRemovePrefix.count))
+                guard !targetID.isEmpty,
+                      queuedMessages.contains(where: { $0.id == targetID && $0.threadID == chat.id }),
+                      !queuedMessageIsClaimed(targetID) else { throw RemoteFailure.invalidCommand }
+                removeQueuedMessage(targetID)
+                try await store.save(state)
+                return "submitted"
+            }
+            let id = Self.phoneQueuePrefix + command.id.lowercased()
+            guard !queuedMessages.contains(where: { $0.id == id }) else { throw RemoteFailure.invalidCommand }
+            let prompt = try command.photoPrompt(directory: Locations.root.appendingPathComponent("mobile-photos", isDirectory: true))
+            // As on the desktop: a message joining a waiting (paused) queue waits too; an empty queue starts moving.
+            if !queuedMessages.contains(where: { $0.threadID == chat.id }) { runs[chat.id, default: ChatRunState()].queuePaused = false }
+            state.queuedMessages = queuedMessages + [QueuedMessage(id: id, threadID: chat.id, projectID: chat.projectID, text: prompt,
+                                                                   model: dispatchModel(chat), effort: dispatchEffort(chat))]
+            // Saved before the phone is told "submitted": an acknowledged message survives a quit or crash.
+            try await saveRemoteQueued(id)
+            AppLog.delivery.notice("Phone message queued in chat \(chat.id, privacy: .public)")
+            scheduleQueue(threadID: chat.id)
+            return "submitted"
+        case "interrupt":
+            // The desktop's "Interrupt and send": only for the turn the phone saw running. Nothing is sent here; the
+            // message goes first in the queue and the drain sends it, with the interruption note, once that turn ends.
+            let run = runs[chat.id] ?? ChatRunState()
+            guard !chat.isScheduledRecord, run.running, let turn = run.turnID, command.turn == turn,
+                  !run.sending, run.priorityMessageID == nil else { throw RemoteFailure.invalidCommand }
+            let wasPaused = run.queuePaused
+            let id: String
+            let previousQueue = state.queuedMessages
+            let promotedExisting: Bool
+            if command.text.hasPrefix(RemoteCommand.queuePromotePrefix), (command.photos ?? []).isEmpty {
+                let targetID = String(command.text.dropFirst(RemoteCommand.queuePromotePrefix.count))
+                guard let existing = queuedMessages.first(where: { $0.id == targetID && $0.threadID == chat.id }),
+                      !claimedQueueIDs.contains(existing.id) else { throw RemoteFailure.invalidCommand }
+                id = existing.id
+                promotedExisting = true
+                state.queuedMessages = [existing] + queuedMessages.filter { $0.id != existing.id }
+            } else {
+                id = Self.phoneQueuePrefix + command.id.lowercased()
+                promotedExisting = false
+                guard !queuedMessages.contains(where: { $0.id == id }) else { throw RemoteFailure.invalidCommand }
+                let prompt = try command.photoPrompt(directory: Locations.root.appendingPathComponent("mobile-photos", isDirectory: true))
+                state.queuedMessages = [QueuedMessage(id: id, threadID: chat.id, projectID: chat.projectID, text: prompt,
+                                                      model: dispatchModel(chat), effort: dispatchEffort(chat))] + queuedMessages
+            }
+            // Claimed before the save suspends, so a turn that ends meanwhile releases the message as "Interrupt and send" would.
+            runs[chat.id, default: ChatRunState()].priorityMessageID = id
+            runs[chat.id, default: ChatRunState()].queuePaused = true
+            do {
+                if promotedExisting { try await store.save(state) } else { try await saveRemoteQueued(id) }
+            } catch {
+                if promotedExisting { state.queuedMessages = previousQueue }
+                if runs[chat.id]?.priorityMessageID == id {
+                    runs[chat.id, default: ChatRunState()].priorityMessageID = nil
+                    runs[chat.id, default: ChatRunState()].queuePaused = wasPaused
+                }
+                if runs[chat.id]?.interruptedFor == id { runs[chat.id, default: ChatRunState()].interruptedFor = nil }
+                throw error
+            }
+            // The turn ended during the save: the message is already released to go next; there is nothing to stop.
+            guard runs[chat.id]?.priorityMessageID == id, runs[chat.id]?.turnID == turn else {
+                AppLog.delivery.notice("Phone interrupt-and-send in chat \(chat.id, privacy: .public): turn \(turn, privacy: .public) ended before the stop; the message stays first in the queue")
+                return "submitted"
+            }
+            do {
+                try await clientForChat(chat.id).interrupt(sessionForChat(chat.id), turn: turn)
+            } catch {
+                // The message stays in the paused queue for the user on the Mac; it is never sent on its own.
+                if runs[chat.id]?.priorityMessageID == id {
+                    runs[chat.id, default: ChatRunState()].priorityMessageID = nil
+                    runs[chat.id, default: ChatRunState()].queuePaused = true
+                }
+                throw error
+            }
+            AppLog.delivery.notice("Phone interrupt-and-send in chat \(chat.id, privacy: .public) for turn \(turn, privacy: .public)")
+            return "submitted"
+        case "answer":
+            // Only the exact pending request, as the phone saw it: still answerable in full, with answers the desktop accepts.
+            guard let handle = command.approval.flatMap(UUID.init(uuidString:)), let answers = command.answers,
+                  let action = pending.first(where: { $0.threadID == chat.id && $0.interaction.id == handle }),
+                  let published = RemoteInteraction(action.interaction), published.canAnswer,
+                  (try? published.validate(answers: answers)) != nil else { throw RemoteFailure.invalidCommand }
+            try await answerRemote(action, response: .answers(answers))
+            return "submitted"
+        case "stop":
+            guard let turn = runs[chat.id]?.turnID, command.turn == turn else { throw RemoteFailure.invalidCommand }
+            runs[chat.id, default: ChatRunState()].queuePaused = true
+            runs[chat.id, default: ChatRunState()].stopRequested = true
+            try await clientForChat(chat.id).interrupt(sessionForChat(chat.id), turn: turn)
+            return "stop_requested"
+        case "deny" where remoteRequest(command, chat: chat.id).map({ if case .approval = $0.interaction.kind { false } else { true } }) == true:
+            // The desktop's Decline of a form, link or unsupported request. Questions have no Decline there, so none here.
+            guard let action = remoteRequest(command, chat: chat.id), RemoteInteraction(action.interaction)?.canDecline == true else { throw RemoteFailure.invalidCommand }
+            try await answerRemote(action, response: .deny)
+            return "submitted"
+        case "allow", "deny":
+            guard let approvalID = command.approval.flatMap(UUID.init(uuidString:)),
+                  let action = pending.first(where: { $0.threadID == chat.id && $0.interaction.id == approvalID }),
+                  case .approval(let canAllow) = action.interaction.kind else { throw RemoteFailure.invalidCommand }
+            // The published approval says what the phone could see and choose; anything else fails closed.
+            let offered = RemoteApproval(id: action.id, fullDetails: action.interaction.details, canAllow: canAllow,
+                                         canAllowTurn: action.interaction.canAllowTurn, canAllowChat: action.interaction.canAllowChat)
+            let response: AgentInteractionResponse
+            switch (command.kind, command.text) {
+            case ("deny", _): response = .deny
+            case ("allow", "") where offered.canAllow: response = .allowOnce
+            case ("allow", RemoteCommand.allowTurnDecision) where offered.canAllowTurn == true: response = .allowTurn
+            case ("allow", RemoteCommand.allowChatDecision) where offered.canAllowChat == true: response = .allowChat
+            default: throw RemoteFailure.invalidCommand
+            }
+            try await clientForChat(chat.id).answer(action.interaction.id, session: action.interaction.session, response: response)
+            pending.removeAll { $0.id == action.id }; removeActionNotices([action])
+            refreshDockBadge()
+            return "submitted"
+        default: throw RemoteFailure.invalidCommand
+        }
+    }
+    /// Writes the state with a phone message just put in the desktop queue, before the command is acknowledged. When the
+    /// write fails and the message still waits, it is taken out again and the command is rejected: nothing was queued or
+    /// sent. A message the drain already took has gone out, so its command stands.
+    private func saveRemoteQueued(_ id: String) async throws {
+        do { try await store.save(state) } catch {
+            guard queuedMessages.contains(where: { $0.id == id }) else { return }
+            state.queuedMessages = queuedMessages.filter { $0.id != id }
+            persist()
+            AppLog.delivery.error("Phone message not queued, the app state could not be saved: \(error.localizedDescription, privacy: .public)")
+            throw RemoteFailure.invalidCommand
+        }
+    }
+    /// The pending request a phone command names by its handle, in that chat only.
+    private func remoteRequest(_ command: RemoteCommand, chat: String) -> PendingAction? {
+        guard let id = command.approval.flatMap(UUID.init(uuidString:)) else { return nil }
+        return pending.first { $0.threadID == chat && $0.interaction.id == id }
+    }
+    /// Answers a pending request for the phone. A definite rejection sent nothing; any other failure stays uncertain.
+    private func answerRemote(_ action: PendingAction, response: AgentInteractionResponse) async throws {
+        do {
+            try await clientForChat(action.threadID).answer(action.interaction.id, session: action.interaction.session, response: response)
+        } catch let failure as AgentOperationFailure where failure.rejection != nil && !failure.uncertain {
+            throw RemoteFailure.invalidCommand
+        }
+        pending.removeAll { $0.id == action.id }; removeActionNotices([action])
+        refreshDockBadge()
+    }
+}

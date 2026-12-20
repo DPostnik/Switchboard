@@ -1,0 +1,119 @@
+import Foundation
+import ContextCore
+import ContextTranscript
+import AgentContract
+
+@MainActor extension DeskModel {
+    func chatDirectoryArguments(for id: String, scheduled: Bool = false, script: URL? = Bundle.main.resourceURL?.appendingPathComponent("ChatDirectoryRuntime/server.py")) -> [String]? {
+        guard let chat = state.chats.first(where: { $0.id == id }), traits(chat.nativeSession?.connection).contains(.chatDirectory),
+              let script, FileManager.default.fileExists(atPath: script.path) else { return nil }
+        let root = Locations.root.path
+        let project = state.projects.first { $0.id == chat.projectID }
+        let resolvedRole = project.map { chat.resolvedRole(in: $0, catalog: roleCatalog) }
+        let permissions = project.flatMap { proj in
+            resolvedRole?.profile(for: proj, addOns: chat.resolvedAddOns(in: proj), sharedRoots: sharedRoots)
+        }
+        let diagnostics = permissions?.shell != nil && permissions?.shell != .off ? workingDirectory(forChat: id) : nil
+        // `app_log` and `request_app_restart` only where the running app bundle lies inside the diagnostics project.
+        let host = diagnostics.flatMap { ChatDirectory.hostApplication(bundle: hostBundle.bundle, executable: hostBundle.executable, project: $0) }
+        if !hasReviewBackgroundWork(id) { revokedReviewArguments[id] = nil }
+        let review = crossReviews[id]?.arguments ?? revokedReviewArguments[id] ?? []
+        let isInteractive = !scheduled && chat.chatSearch != true
+        let backlog: ChatDirectory.BacklogConfiguration? = {
+            guard isInteractive, let project, let dir = workingDirectory(forChat: id) else { return nil }
+            return ChatDirectory.BacklogConfiguration(
+                projectPath: dir,
+                projectName: project.name,
+                hub: backlogHub,
+                allowWrites: permissions.map(BacklogHub.allowsWrites) ?? false
+            )
+        }()
+        let appState = isInteractive && ChatDirectory.appStateAllowed(roleID: resolvedRole?.id)
+        return ChatDirectory.serverArguments(script: script.path, snapshot: chatDirectoryFile.path, chat: id, index: chatSearchIndexFile.path,
+                                             recipe: chat.chatSearch == true ? chatSearchRecipe.path : nil, root: root, diagnosticsProject: diagnostics, host: host,
+                                             handoffInbox: isInteractive ? handoffProposalDirectory.path : nil,
+                                             handoffPlans: isInteractive ? handoffPlansDirectory.path : nil,
+                                             backlog: backlog,
+                                             appState: appState) + review
+    }
+    /// Reserve the final tool scope before Codex creates an in-memory-only empty thread.
+    func initialChatDirectoryArguments(id: String, agent: AgentConnectionID, projectPath: String,
+                                       projectName: String? = nil,
+                                       permissions: AgentPermissionProfile,
+                                       roleID: String? = nil,
+                                       scheduled: Bool = false,
+                                       script: URL? = Bundle.main.resourceURL?.appendingPathComponent("ChatDirectoryRuntime/server.py")) -> [String]? {
+        guard traits(agent).contains(.chatDirectory), let script,
+              FileManager.default.fileExists(atPath: script.path) else { return nil }
+        let diagnostics = permissions.shell == .off ? nil : projectPath
+        let host = diagnostics.flatMap { ChatDirectory.hostApplication(bundle: hostBundle.bundle, executable: hostBundle.executable, project: $0) }
+        let resolvedName = projectName ?? URL(fileURLWithPath: projectPath).lastPathComponent
+        let backlog = scheduled ? nil : ChatDirectory.BacklogConfiguration(
+            projectPath: projectPath,
+            projectName: resolvedName,
+            hub: backlogHub,
+            allowWrites: BacklogHub.allowsWrites(permissions)
+        )
+        let appState = !scheduled && ChatDirectory.appStateAllowed(roleID: roleID)
+        return ChatDirectory.serverArguments(script: script.path, snapshot: chatDirectoryFile.path, chat: id, index: chatSearchIndexFile.path,
+                                             root: Locations.root.path, diagnosticsProject: diagnostics, host: host,
+                                             handoffInbox: scheduled ? nil : handoffProposalDirectory.path,
+                                             handoffPlans: scheduled ? nil : handoffPlansDirectory.path,
+                                             backlog: backlog,
+                                             appState: appState) + (crossReviews[id]?.arguments ?? [])
+    }
+    /// Remembers the chats the user names in a message to this chat (`switchboard-chat:<ID>`, a chat ID or its agent
+    /// session ID), so this chat may inspect them. IDs of unknown chats are ignored.
+    func noteChatReferences(chatID: String, text: String) {
+        let found = ChatReferences.identifiers(in: text)
+        var named = found.compactMap { id in
+            state.chats.first { [id, WebChats.prefix + id].contains($0.id.lowercased()) || $0.nativeSession?.nativeID.lowercased() == id }?.id
+        }.filter { $0 != chatID }
+        // The first reference adds the server to the launch, which restarts a live CLI and would end its background
+        // tasks and sub-agents; it waits for a message sent while none run.
+        let backgroundWork = activity.hasBackgroundActivity(for: chatID)
+        if backgroundWork, ChatReferences.load(chat: chatID).isEmpty {
+            if !named.isEmpty { deferredChatReferences[chatID, default: []] += named }
+            return
+        }
+        named += deferredChatReferences.removeValue(forKey: chatID) ?? []
+        guard !named.isEmpty else { return }
+        do { try ChatReferences.record(named, chat: chatID) }
+        catch { AppLog.delivery.error("Chat references not saved: \(error.localizedDescription, privacy: .public)") }
+    }
+    var chatDirectoryFile: URL { Locations.root.appendingPathComponent(ChatDirectory.fileName) }
+    /// Chats named while the chat's CLI ran background work; recorded with its next message.
+    /// Rewrites the snapshot the chat directory server reads; removes it when no active chat exists.
+    func refreshChatDirectory(now: Date = Date()) async {
+        let file = chatDirectoryFile
+        guard state.chats.contains(where: { !$0.isArchived && !$0.isScheduledRecord }) else {
+            directoryHistoryCache.removeAll()
+            try? FileManager.default.removeItem(at: file); return
+        }
+        let activeIDs = Set(state.chats.lazy.filter { !$0.isArchived && !$0.isScheduledRecord }.map(\.id))
+        directoryHistoryCache = directoryHistoryCache.filter { activeIDs.contains($0.key) }
+        let attention = Dictionary(attentionChats.map { ($0.chat.id, $0.attention) }, uniquingKeysWith: { first, _ in first })
+        var entries: [ChatDirectory.Entry] = []
+        for chat in state.chats where !chat.isArchived && !chat.isScheduledRecord {
+            let messages: [TranscriptItem]
+            if let cached = directoryHistoryCache[chat.id], cached.updated == chat.updated { messages = cached.messages }
+            else {
+                let history = try? await store.loadTranscript(conversationID: chat.id)
+                messages = Array((history.map(LocalHistory.items) ?? []).filter { ["user", "assistant"].contains($0.kind) }.suffix(ChatDirectory.messageCount))
+                directoryHistoryCache[chat.id] = (chat.updated, messages)
+            }
+            let running = isBusy(threadID: chat.id)
+            entries.append(.init(id: chat.id, title: chat.title, project: state.projects.first { $0.id == chat.projectID }?.name ?? "",
+                                 agent: agentName(chat.nativeSession?.connection),
+                                 state: ChatDirectory.state(attention[chat.id], running: running), detail: attentionDetail(chat),
+                                 activity: running ? runActivity(threadID: chat.id).status : nil, updated: chat.updated,
+                                 messages: messages.map { .init(role: $0.kind, text: $0.text) }))
+        }
+        let projectEntries = state.projects.filter { !$0.isRemoved }.map {
+            ChatDirectory.ProjectEntry(id: $0.id.uuidString, name: $0.name, hidden: $0.isHidden ? true : nil)
+        }
+        do { try ChatDirectory.write(.init(generatedAt: now, chats: entries, projects: projectEntries), to: file) }
+        catch { AppLog.delivery.error("Chat directory snapshot failed: \(error.localizedDescription, privacy: .public)") }
+    }
+    /// A chat whose unpaused queue will send next; a restart in that gap would leave it paused.
+}
