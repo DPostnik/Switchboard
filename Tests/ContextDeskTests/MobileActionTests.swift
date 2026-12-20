@@ -281,7 +281,7 @@ import TestSupport
                 turn: "turn", kind: .approval(canAllow: canAllow), reason: nil, details: details), threadID: "chat-0")
             model.pending = [action]
             let snapshot = await model.remoteSnapshot(projects: [project.id.uuidString])
-            #expect(snapshot.chats.first?.id == "chat-0" && snapshot.chats.count == 20)
+            #expect(snapshot.chats.first?.id == "chat-0" && snapshot.chats.count == 25)
             #expect(snapshot.chats.first?.approvals.first?.canAllow == false)
             let command = RemoteCommand(owner: UUID().uuidString, device: UUID().uuidString, project: project.id.uuidString,
                                         chat: "chat-0", kind: "allow", approval: action.id.lowercased())
