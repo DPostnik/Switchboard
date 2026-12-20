@@ -264,15 +264,6 @@ enum AppSettingsCatalog {
                 keywords: ["окно", "window", "экран", "screen", "монитор", "monitor", "display", "дисплей"]
             ),
             .init(
-                id: "general.notch",
-                target: .init(tab: .general, anchor: "general.notch"),
-                title: L10n.text("Остров в нотче", "Notch island"),
-                subtitle: L10n.text("Статус агентов над вырезом экрана MacBook", "Agent status bar over the MacBook notch"),
-                location: general,
-                icon: "menubar.rectangle",
-                keywords: ["остров", "нотч", "notch", "island", "fringe", "челка", "вырез", "статус"]
-            ),
-            .init(
                 id: "general.sleep",
                 target: .init(tab: .general, anchor: "general.sleep"),
                 title: L10n.text("Сон Mac", "Mac sleep"),
@@ -289,15 +280,6 @@ enum AppSettingsCatalog {
                 location: notifications,
                 icon: "bell.badge",
                 keywords: ["уведомления", "notifications", "macos", "баннеры", "alerts", "оповещения", "разрешить"]
-            ),
-            .init(
-                id: "notifications.sound",
-                target: .init(tab: .notifications, anchor: "notifications.sound"),
-                title: L10n.text("Звук оповещений", "Notification sound"),
-                subtitle: L10n.text("Звуковой сигнал, когда агент закончил или ждёт ответа", "Sound chime when an agent finishes or waits for you"),
-                location: notifications,
-                icon: "speaker.wave.2",
-                keywords: ["звук", "sound", "audio", "аудио", "сигнал", "ping", "glass", "тихо", "mute", "оповещение", "нотч"]
             ),
             .init(
                 id: "notifications.telegram",
@@ -635,13 +617,13 @@ enum ProjectSettingsCatalog {
 
             // Cross-window pointers to App Settings
             .init(
-                id: "app.sound",
+                id: "app.notifications",
                 target: nil,
-                title: L10n.text("Звук и уведомления", "Sound & notifications"),
-                subtitle: L10n.text("Уведомления macOS, звук сигнала и Telegram", "macOS banners, chime sound, and Telegram"),
+                title: L10n.text("Уведомления", "Notifications"),
+                subtitle: L10n.text("Уведомления macOS и Telegram", "macOS banners and Telegram"),
                 location: L10n.text("Настройки приложения → Уведомления", "App Settings → Notifications"),
                 icon: "bell.badge",
-                keywords: ["звук", "sound", "уведомления", "notifications", "telegram", "телеграм", "audio"],
+                keywords: ["уведомления", "notifications", "macos", "telegram", "телеграм", "баннеры", "alerts"],
                 otherWindowHint: appHint
             ),
             .init(
@@ -651,7 +633,7 @@ enum ProjectSettingsCatalog {
                 subtitle: L10n.text("Общие настройки вида и поведения Switchboard", "General appearance and behavior settings"),
                 location: L10n.text("Настройки приложения → Основные", "App Settings → General"),
                 icon: "gearshape",
-                keywords: ["язык", "language", "тема", "theme", "масштаб", "zoom", "редактор", "editor", "голос", "диктовка", "нотч", "сон"],
+                keywords: ["язык", "language", "тема", "theme", "масштаб", "zoom", "редактор", "editor", "голос", "диктовка", "сон"],
                 otherWindowHint: appHint
             ),
             .init(

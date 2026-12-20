@@ -19,11 +19,11 @@ final class SettingsSearchTests: XCTestCase {
     func testAppSettingsSearchFindsSoundFoldersPhoneAndCrossWindowHints() {
         let entries = AppSettingsCatalog.entries()
 
-        let soundRU = SettingsSearch.match(entries, query: "звук")
-        XCTAssertEqual(soundRU.local.first?.target, AppSettingsTarget(tab: .notifications, anchor: "notifications.sound"))
+        let notificationsRU = SettingsSearch.match(entries, query: "уведомления")
+        XCTAssertEqual(notificationsRU.local.first?.target, AppSettingsTarget(tab: .notifications, anchor: "notifications.macos"))
 
-        let soundEN = SettingsSearch.match(entries, query: "sound")
-        XCTAssertEqual(soundEN.local.first?.target, AppSettingsTarget(tab: .notifications, anchor: "notifications.sound"))
+        let notificationsEN = SettingsSearch.match(entries, query: "notifications")
+        XCTAssertEqual(notificationsEN.local.first?.target, AppSettingsTarget(tab: .notifications, anchor: "notifications.macos"))
 
         let folders = SettingsSearch.match(entries, query: "папки")
         XCTAssertEqual(folders.local.first?.target, AppSettingsTarget(tab: .advanced, advancedPanel: .folders, anchor: "advanced.folders"))
@@ -75,9 +75,9 @@ final class SettingsSearchTests: XCTestCase {
         let mcp = SettingsSearch.match(entries, query: "mcp")
         XCTAssertEqual(mcp.local.first?.target, ProjectSettingsTarget(pane: .advanced, anchor: "mcp.servers"))
 
-        let sound = SettingsSearch.match(entries, query: "звук")
-        XCTAssertTrue(sound.local.isEmpty)
-        XCTAssertEqual(sound.otherWindow.first?.id, "app.sound")
+        let notifications = SettingsSearch.match(entries, query: "уведомления")
+        XCTAssertTrue(notifications.local.isEmpty)
+        XCTAssertEqual(notifications.otherWindow.first?.id, "app.notifications")
     }
 
     func testProjectSandboxMetricsCountAndBadges() {

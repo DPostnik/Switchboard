@@ -102,7 +102,7 @@ import ContextCore
     #expect(model.activity.runningSubagentsSummary(for: chat.id) == nil)
     #expect(model.backgroundWorkChatIDs == [chat.id])
 
-    let notchDuringTask = NotchIslandController.snapshot(model: model)
+    let notchDuringTask = FringeSnapshotSource.snapshot(model: model)
     #expect(!notchDuringTask.working.contains(chat.id))
     let notchChat = try #require(notchDuringTask.ordered.first(where: { $0.id == chat.id }))
     #expect(notchChat.phase == .background)
@@ -117,7 +117,7 @@ import ContextCore
     #expect(model.activity.earliestRunningBackgroundStart(for: chat.id) == agentStart)
     #expect(projectDuringTask.runningAgentChatTitles(activity: model.activity) == [chat.title])
     #expect(projectDuringTask.backgroundTaskChatTitles(activity: model.activity) == [chat.title])
-    let notchWithSubagent = NotchIslandController.snapshot(model: model)
+    let notchWithSubagent = FringeSnapshotSource.snapshot(model: model)
     #expect(notchWithSubagent.working.contains(chat.id))
     #expect(notchWithSubagent.ordered.first(where: { $0.id == chat.id })?.phase == .working)
 
@@ -136,8 +136,8 @@ import ContextCore
     #expect(projectDuringTask.backgroundTaskChatTitles(activity: model.activity) == [])
     #expect(model.activity.runningBackgroundSummary(for: chat.id) == nil)
     #expect(model.backgroundWorkChatIDs.isEmpty)
-    #expect(!NotchIslandController.snapshot(model: model).working.contains(chat.id))
-    #expect(NotchIslandController.snapshot(model: model).ordered.isEmpty)
+    #expect(!FringeSnapshotSource.snapshot(model: model).working.contains(chat.id))
+    #expect(FringeSnapshotSource.snapshot(model: model).ordered.isEmpty)
 
     // Active Antigravity turn alongside a running background task (case 79C030E4): both chat row and
     // expanded/collapsed project headers report both the running turn and the background task.

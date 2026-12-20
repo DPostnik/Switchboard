@@ -61,7 +61,7 @@ private func subagent(_ id: String, _ status: AgentSubagent.Status, background: 
     let now = Date()
     let chat = NotchChat(id: "chat", title: "T", project: "P", phase: .working, updated: now)
     let hidden = NotchChat(id: "hidden", title: "H", project: "P", phase: .working, updated: now)
-    let snapshot = NotchIslandController.Snapshot(chats: [chat, hidden], ordered: [chat], actions: [], working: ["chat"], waitingChats: [],
+    let snapshot = FringeSnapshotSource.Snapshot(chats: [chat, hidden], ordered: [chat], actions: [], working: ["chat"], waitingChats: [],
                                                   subagents: ["chat": [agents[1]], "hidden": [agents[3]]])
     #expect(FringeLinkMapping.snapshot(snapshot).subagents.map(\.id) == ["bg"])
 }
@@ -101,7 +101,7 @@ private func subagent(_ id: String, _ status: AgentSubagent.Status, background: 
     let now = Date(timeIntervalSince1970: 100)
     let chat = NotchChat(id: "chat", title: "Web", project: "P", phase: .background, activity: "Background tasks: 1 running", since: Date(timeIntervalSince1970: 30), updated: now)
     let hidden = NotchChat(id: "hidden", title: "H", project: "P", phase: .background, updated: now)
-    let snapshot = NotchIslandController.Snapshot(chats: [chat, hidden], ordered: [chat], actions: [], working: [], waitingChats: [],
+    let snapshot = FringeSnapshotSource.Snapshot(chats: [chat, hidden], ordered: [chat], actions: [], working: [], waitingChats: [],
                                                   backgroundTasks: ["chat": [tasks[1]], "hidden": [tasks[0]]])
     let wire = FringeLinkMapping.snapshot(snapshot, supportsBackgroundPhase: true)
     #expect(wire.chats.first?.phase == .background)
@@ -154,7 +154,7 @@ private func subagent(_ id: String, _ status: AgentSubagent.Status, background: 
     )
 
     let ordered = [waitingChat, workingChat, finishedChat, bgChat]
-    let snapshot = NotchIslandController.Snapshot(
+    let snapshot = FringeSnapshotSource.Snapshot(
         chats: ordered + [hiddenChat],
         ordered: ordered,
         actions: [approval],
@@ -224,7 +224,7 @@ private func subagent(_ id: String, _ status: AgentSubagent.Status, background: 
                             status: .running, activity: "Ready", startedAt: t0)
     ])))
 
-    let snapshot = NotchIslandController.snapshot(model: model)
+    let snapshot = FringeSnapshotSource.snapshot(model: model)
     #expect(snapshot.ordered.map(\.id) == ["c-wait", "c-work", "c-done", "c-bg"])
     #expect(snapshot.working == ["c-work"])
     #expect(snapshot.waitingChats == ["c-wait"])

@@ -85,7 +85,7 @@ enum FringeLinkMapping {
         return (running + done).prefix(limit).map { backgroundTask($0, chatID: chatID) }
     }
 
-    static func snapshot(_ snapshot: NotchIslandController.Snapshot, supportsBackgroundPhase: Bool = true) -> FringeSnapshot {
+    static func snapshot(_ snapshot: FringeSnapshotSource.Snapshot, supportsBackgroundPhase: Bool = true) -> FringeSnapshot {
         let subagents = snapshot.ordered.flatMap { chat in
             self.subagents(snapshot.subagents[chat.id] ?? [], chatID: chat.id)
         }
@@ -108,8 +108,7 @@ enum FringeLinkMapping {
 }
 
 /// Serves the Fringe notch app over `~/Library/Application Support/Switchboard/fringe.sock`.
-/// Only a peer signed as `local.daniil.fringe` by the same team is accepted. While Fringe is
-/// connected the built-in island steps aside; when the connection ends it returns.
+/// Only a peer signed as `local.daniil.fringe` by the same team is accepted.
 @MainActor final class FringeLinkServer {
     private static var running: FringeLinkServer?
     private static let log = Logger(subsystem: "local.daniil.switchboard", category: "fringe")
@@ -221,12 +220,11 @@ enum FringeLinkMapping {
             tracker = NotchTracker()
             lastSnapshot = nil
             answered = []
-            NotchIslandController.setHandedOff(true)
             observer = model.changes
                 .debounce(for: .milliseconds(150), scheduler: RunLoop.main)
                 .sink { [weak self] _ in self?.publish() }
             publish()
-            Self.log.info("Fringe connected; the island is handed off")
+            Self.log.info("Fringe connected")
         case .openChat(let chatID) where greeted:
             showMainWindow()
             Task { await model.focusAction(threadID: chatID) }
@@ -260,7 +258,7 @@ enum FringeLinkMapping {
 
     private func publish() {
         guard greeted else { return }
-        let snapshot = NotchIslandController.snapshot(model: model)
+        let snapshot = FringeSnapshotSource.snapshot(model: model)
         let wire = FringeLinkMapping.snapshot(snapshot, supportsBackgroundPhase: peerCapabilities.contains(.backgroundTasks))
         if wire != lastSnapshot {
             lastSnapshot = wire
@@ -293,8 +291,7 @@ enum FringeLinkMapping {
         peerCapabilities = []
         observer = nil
         lastSnapshot = nil
-        NotchIslandController.setHandedOff(false)
-        Self.log.info("Fringe disconnected; the island is back")
+        Self.log.info("Fringe disconnected")
     }
 }
 

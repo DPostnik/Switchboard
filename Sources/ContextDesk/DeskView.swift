@@ -2052,9 +2052,6 @@ struct SettingsView: View {
                 MainWindowScreenSettings()
                     .settingsAnchor("general.window", highlighted: highlightedAnchor, cornerRadius: 8)
                 Divider()
-                NotchIslandSettings()
-                    .settingsAnchor("general.notch", highlighted: highlightedAnchor, cornerRadius: 8)
-                Divider()
                 KeepAwakeSettings(controller: keepAwake)
                     .settingsAnchor("general.sleep", highlighted: highlightedAnchor, cornerRadius: 8)
             }
@@ -2069,9 +2066,6 @@ struct SettingsView: View {
                     .buttonStyle(DeskButtonStyle(compact: true))
             }
             .settingsAnchor("notifications.macos", highlighted: highlightedAnchor)
-
-            NotchSoundSettings()
-                .settingsAnchor("notifications.sound", highlighted: highlightedAnchor)
 
             TelegramSettings(bridge: model.telegram)
                 .settingsAnchor("notifications.telegram", highlighted: highlightedAnchor)

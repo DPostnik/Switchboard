@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Removed the built-in notch island UI and DeskBuddy (`NotchIslandView.swift`, `DeskBuddy.swift`, `NotchIslandController.swift`, and Settings → General/Notifications notch toggles), extracting `FringeSnapshotSource` so the standalone Fringe app continues receiving identical live chat, approval, sub-agent, and background-task snapshots.
+
 - Retired the native iOS app (`Mobile/`), APNs delivery (`APNs.swift`, APNs UI/Keychain paths in `MobilePush.swift`, `MobilePushCenter.swift`, and `MobileRemoteHost.swift`), `remote_files` project-file reader (`RemoteFileReader.swift`, `RemoteFile`, `supportsFiles`/`publishFile`/`takeFile`), iOS build/install scripts, and the `install_mobile_app` MCP tool in favor of Switchboard Web (`Web/`) and Web Push (VAPID), while keeping Web sync, generated-image `original:` downloads, and historical `mobile:` chat reading intact.
 
 - Hardened `AgentCommandPolicy` with an explicit fail-closed shell decision matrix (`AgentCommandPolicy.decideBash`) across `nono` external boundary, Claude 5-minute OAuth renewal fallback, and no-boundary modes, enforcing fail-closed execution for headless jobs and `Routine operator` during OAuth fallback, removing dead policy helpers, and adding an injectable `ClaudeBoundaryToken` test seam.
