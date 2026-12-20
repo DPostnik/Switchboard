@@ -10,8 +10,6 @@ struct SidebarChatRow: Equatable, Identifiable {
     let pending: Bool
     let restartWaiting: Bool
     let browserOpen: Bool
-    /// Remaining seconds for an active handoff-plan auto-advance countdown involving this chat (step or creator).
-    let handoffCountdownSeconds: Int?
     /// Being deleted, archived or reconfigured: the row is disabled.
     let changing: Bool
     /// The folder the chat works in, for the branch it left (`GitStatusStore.branchChange`).
@@ -52,9 +50,19 @@ struct SidebarProjectRow: Equatable, Identifiable {
         projectChats.filter { runningChatIDs.contains($0.id) || activity.hasRunningSubagents(for: $0.id) }.map(\.title)
     }
 
+    /// Allocation-free check for whether any chat in this project has a running turn or sub-agent.
+    @MainActor func hasRunningAgentActivity(activity: ChatActivityStore) -> Bool {
+        projectChats.contains(where: { runningChatIDs.contains($0.id) || activity.hasRunningSubagents(for: $0.id) })
+    }
+
     /// Titles of chats in this project running background tasks (dev servers, shell commands, watchers).
     @MainActor func backgroundTaskChatTitles(activity: ChatActivityStore) -> [String] {
         projectChats.filter { activity.hasBackgroundTaskActivity(for: $0.id) }.map(\.title)
+    }
+
+    /// Allocation-free check for whether any chat in this project has a running background task.
+    @MainActor func hasBackgroundTaskActivity(activity: ChatActivityStore) -> Bool {
+        projectChats.contains(where: { activity.hasBackgroundTaskActivity(for: $0.id) })
     }
 
     /// Titles of chats in this project that have any active work (agent turns, sub-agents, or background tasks).
@@ -104,25 +112,46 @@ struct SidebarRowsList<Content: View>: View, Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.snapshot == rhs.snapshot && lhs.state == rhs.state }
 }
 
+struct SidebarSnapshotMemoKey: Equatable {
+    let listing: SidebarListing
+    let stateRevision: UInt64
+    let pendingRevision: UInt64
+    let runsRevision: UInt64
+    let proposalsRevision: UInt64
+    let sidebarInputsRevision: UInt64
+    let chatID: String?
+    let projectID: UUID?
+    let pageOpen: Bool
+}
+
 extension DeskModel {
     /// Instrumentation counter incremented each time `sidebarSnapshot(_:)` constructs a `SidebarChatRow`.
     /// Used by `SidebarSnapshotTests` to track unaffected-row recomputations against the 0A-2 baseline.
     static var sidebarRowBuildCount = 0
 
     func sidebarSnapshot(_ listing: SidebarListing) -> SidebarSnapshot {
+        let pageOpen = showingJobs || showingAttention || showingArchive
+        let key = SidebarSnapshotMemoKey(
+            listing: listing,
+            stateRevision: stateRevision,
+            pendingRevision: pendingRevision,
+            runsRevision: runsRevision,
+            proposalsRevision: proposalsStore.attentionInputsRevision,
+            sidebarInputsRevision: sidebarInputsRevision,
+            chatID: chatID,
+            projectID: projectID,
+            pageOpen: pageOpen
+        )
+        if let cached = sidebarSnapshotCache, cached.key == key {
+            return cached.value
+        }
         // A chat with an access request card waits like one with an approval (amber dot).
         let pendingChats = Set(pending.map(\.threadID)).union(settingsProposalsByChat.keys).union(handoffProposalsByChat.keys), restartWaiting = Set(restartWaitingChatIDs)
-        var countdownByChat: [String: Int] = [:]
-        for countdown in handoffPlanCountdowns.values {
-            countdownByChat[countdown.sourceChatID] = min(countdownByChat[countdown.sourceChatID] ?? countdown.remainingSeconds, countdown.remainingSeconds)
-            countdownByChat[countdown.creatorChatID] = min(countdownByChat[countdown.creatorChatID] ?? countdown.remainingSeconds, countdown.remainingSeconds)
-        }
         func row(_ chat: Chat, favorite: Bool) -> SidebarChatRow {
             Self.sidebarRowBuildCount += 1
             let project = favorite ? project(chat.projectID) : nil
             return SidebarChatRow(chat: chat, busy: isBusy(threadID: chat.id), pending: pendingChats.contains(chat.id),
                                   restartWaiting: restartWaiting.contains(chat.id), browserOpen: runningBrowserChats[chat.id] != nil,
-                                  handoffCountdownSeconds: countdownByChat[chat.id],
                                   changing: isChangingChat(chat.id), workingDirectory: favorite ? nil : workingDirectory(forChat: chat.id),
                                   projectName: project?.name, projectPath: project?.path)
         }
@@ -146,7 +175,20 @@ extension DeskModel {
         }
         snapshot.hiddenProjects = state.hiddenProjects
         snapshot.chatID = chatID; snapshot.projectID = projectID
-        snapshot.pageOpen = showingJobs || showingAttention || showingArchive
+        snapshot.pageOpen = pageOpen
+        // Re-read `sidebarInputsRevision` after `projectFolderMissing` may have populated `projectFolderCache`.
+        let finalKey = SidebarSnapshotMemoKey(
+            listing: listing,
+            stateRevision: stateRevision,
+            pendingRevision: pendingRevision,
+            runsRevision: runsRevision,
+            proposalsRevision: proposalsStore.attentionInputsRevision,
+            sidebarInputsRevision: sidebarInputsRevision,
+            chatID: chatID,
+            projectID: projectID,
+            pageOpen: pageOpen
+        )
+        sidebarSnapshotCache = (finalKey, snapshot)
         return snapshot
     }
 

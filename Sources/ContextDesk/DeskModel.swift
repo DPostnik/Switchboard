@@ -94,14 +94,18 @@ struct ChatRunState: Equatable {
     let subagentWatch = SubagentWatchClock()
     var remoteDeliveryResults: [String: Bool] = [:]
     var handoffDeliveryResults: [String: Bool] = [:]
-    var configuringRemoteChats: Set<String> = []
+    var configuringRemoteChats: Set<String> = [] {
+        didSet { sidebarInputsRevision &+= 1 }
+    }
     /// Chat ID -> last stored messages sent to the phone, keyed by store revision and native session.
     var remoteHistoryCache: [String: (revision: Int, session: AgentSessionReference?, messages: [TranscriptItem])] = [:]
     /// Chat ID -> cached `RemoteChat` snapshot entry, keyed by every input field of `RemoteChat`.
     var remoteChatCache: [String: (key: RemoteChatCacheKey, value: RemoteChat)] = [:]
     /// Chat ID -> the latest stored messages of a web chat in full (`WebChats.messageLimit`), keyed the same way.
     var webHistoryCache: [String: (revision: Int, session: AgentSessionReference?, limit: Int, messages: [TranscriptItem])] = [:]
-    @Published var configuringBrowserChats: Set<String> = []
+    @Published var configuringBrowserChats: Set<String> = [] {
+        didSet { sidebarInputsRevision &+= 1 }
+    }
     @Published var newChatBrowserProfiles: [UUID: UUID] = [:]
     /// Project ID -> role picked in the composer for the project's next new chat; absent follows the project default.
     /// It applies to that chat only; the project default changes in the project settings.
@@ -122,7 +126,7 @@ struct ChatRunState: Equatable {
     var worktrees = GitWorktrees()
     /// Chat ID -> PID of its running Chrome for Testing; refreshed by `startBrowserActivityMonitor`.
     @Published var runningBrowserChats: [String: Int32] = [:] {
-        didSet { syncBrowsersMenu() }
+        didSet { sidebarInputsRevision &+= 1; syncBrowsersMenu() }
     }
     /// Observed by the Browsers menu instead of the model (`ContextDeskApp`).
     let browsersMenu = RunningBrowsersState()
@@ -219,8 +223,10 @@ struct ChatRunState: Equatable {
     private(set) var stateRevision: UInt64 = 0
     private(set) var pendingRevision: UInt64 = 0
     private(set) var runsRevision: UInt64 = 0
+    private(set) var sidebarInputsRevision: UInt64 = 0
     var attentionChatsCache: (key: AttentionChatsMemoKey, value: [(chat: Chat, attention: ChatAttention)])?
     var attentionNoticesCache: (key: AttentionNoticesMemoKey, value: [DeskNotice])?
+    var sidebarSnapshotCache: (key: SidebarSnapshotMemoKey, value: SidebarSnapshot)?
     /// Narrow `@Observable` slice read by `ChatHistoryView` instead of observing `DeskModel.objectWillChange`.
     let historyState = ChatHistoryState()
     /// Observed by the app menu instead of the model (`ContextDeskApp`).
@@ -324,7 +330,9 @@ struct ChatRunState: Equatable {
     var schedulerStopping = false
     @Published var archiveSummaries: [String: ArchiveSummaryRecord] = [:]
     @Published var archiveSummaryQueueUpdating = false
-    var archiveSummaryCancellationIDs: Set<String> = []
+    var archiveSummaryCancellationIDs: Set<String> = [] {
+        didSet { sidebarInputsRevision &+= 1 }
+    }
     enum SummaryWorker: Hashable { case primary, additional }
     struct ActiveArchiveSummary {
         let threadID: String
@@ -443,7 +451,9 @@ struct ChatRunState: Equatable {
     }
     var appApprovalContinuations: [UUID: CheckedContinuation<Bool, Never>] = [:]
     /// Chats that asked for the pending restart; mirrored from AppRestartController for the sidebar.
-    @Published var restartWaitingChatIDs: [String] = []
+    @Published var restartWaitingChatIDs: [String] = [] {
+        didSet { sidebarInputsRevision &+= 1 }
+    }
     /// Thread ID -> context usage; lives in `activity`, so a usage report does not publish the model.
     var usage: [String: UsageSnapshot] {
         get { activity.usage }
@@ -584,8 +594,12 @@ struct ChatRunState: Equatable {
     private(set) var sessionConfigOptions: [String: [AgentConfigOption]] = [:]
     /// Stop requests in flight, keyed by `stopKey`; their buttons stay disabled until the engine answers.
     @Published private(set) var stoppingTasks: Set<String> = []
-    @Published private(set) var deletingChatIDs: Set<String> = []
-    @Published private(set) var archivingChatIDs: Set<String> = []
+    @Published private(set) var deletingChatIDs: Set<String> = [] {
+        didSet { sidebarInputsRevision &+= 1 }
+    }
+    @Published private(set) var archivingChatIDs: Set<String> = [] {
+        didSet { sidebarInputsRevision &+= 1 }
+    }
     func isChangingChat(_ id: String) -> Bool { deletingChatIDs.contains(id) || archivingChatIDs.contains(id) || configuringRemoteChats.contains(id) || configuringBrowserChats.contains(id) || archiveSummaryCancellationIDs.contains(id) }
     func isArchived(_ id: String) -> Bool { chat(id)?.isArchived == true }
     var selectedChatIsArchived: Bool { selectedChat?.isArchived == true }
@@ -1251,7 +1265,9 @@ struct ChatRunState: Equatable {
     }
     /// Cached folder-existence results so `SidebarSnapshot` does not run synchronous `FileManager.fileExists`
     /// for every project on every `@Published` write. Refreshed off `@MainActor` at boot and on app activation.
-    var projectFolderCache: [String: (missing: Bool, checkedAt: ContinuousClock.Instant)] = [:]
+    var projectFolderCache: [String: (missing: Bool, checkedAt: ContinuousClock.Instant)] = [:] {
+        didSet { sidebarInputsRevision &+= 1 }
+    }
     var projectFolderRefreshScheduledAt: ContinuousClock.Instant?
     static let projectFolderCacheTTL: Duration = .seconds(10)
 

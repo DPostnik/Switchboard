@@ -56,14 +56,14 @@ import ContextCore
     /// Number of active background items (running sub-agents, running background tasks, or explicit background waits)
     /// for a chat. Shared by the sidebar, notch island, restart readiness, and background-work checks.
     func activeBackgroundCount(for chatID: String) -> Int {
-        let runningSubagents = subagents[chatID]?.filter { $0.status == .running }.count ?? 0
-        let runningTasks = backgroundTasks[chatID]?.filter { $0.status == .running }.count ?? 0
+        let runningSubagents = subagents[chatID]?.reduce(0) { $0 + ($1.status == .running ? 1 : 0) } ?? 0
+        let runningTasks = backgroundTasks[chatID]?.reduce(0) { $0 + ($1.status == .running ? 1 : 0) } ?? 0
         let explicitWait = backgroundWaits[chatID] ?? 0
         return max(explicitWait, runningSubagents + runningTasks)
     }
 
     func hasBackgroundActivity(for chatID: String) -> Bool {
-        activeBackgroundCount(for: chatID) > 0
+        hasRunningSubagents(for: chatID) || hasRunningBackgroundTasks(for: chatID) || (backgroundWaits[chatID] ?? 0) > 0
     }
 
     func runningSubagents(for chatID: String) -> [AgentSubagent] {
@@ -75,11 +75,11 @@ import ContextCore
     }
 
     func hasRunningSubagents(for chatID: String) -> Bool {
-        !runningSubagents(for: chatID).isEmpty
+        subagents[chatID]?.contains(where: { $0.status == .running }) == true
     }
 
     func hasRunningBackgroundTasks(for chatID: String) -> Bool {
-        !runningBackgroundTasks(for: chatID).isEmpty
+        backgroundTasks[chatID]?.contains(where: { $0.status == .running }) == true
     }
 
     func hasBackgroundTaskActivity(for chatID: String) -> Bool {

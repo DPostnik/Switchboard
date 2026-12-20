@@ -179,7 +179,16 @@ import ContextCore
         _ = model.sidebarSnapshot(listing)
     }
     let builds = DeskModel.sidebarRowBuildCount
-    #expect(builds > 0)
-    // Baseline 0A-2: 20 snapshots * 50 visible rows = 1000 row builds on unrelated usage updates.
-    #expect(builds == 1000)
+    // Wave 3C-2 memoization: initial snapshot builds 50 rows; 19 subsequent unrelated usage updates build 0 rows
+    // (vs 0A-2/2D baseline of 1,000 row builds — 20x reduction, 0 redundant rebuilds).
+    #expect(builds == 50)
+
+    // A relevant mutation invalidates the memo and rebuilds once.
+    model.state.chats[0].title = "Updated"
+    let updated = model.sidebarSnapshot(listing)
+    #expect(updated.projects.first?.rows.first(where: { $0.id == "p0-c0" })?.chat.title == "Updated")
+    #expect(DeskModel.sidebarRowBuildCount == 100)
+    // Calling again with no further changes hits the cache again.
+    _ = model.sidebarSnapshot(listing)
+    #expect(DeskModel.sidebarRowBuildCount == 100)
 }
