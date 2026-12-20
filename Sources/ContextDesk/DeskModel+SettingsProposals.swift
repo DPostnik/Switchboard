@@ -37,6 +37,7 @@ import AgentContract
     /// Re-derives the pending proposals from the inbox files. Cards and markers come only from the files, so a restart shows
     /// the same requests again and sends nothing by itself; a request that appears while the app runs is announced once.
     func refreshSettingsProposals() {
+        Perf.recordMainThreadIO("DeskModel.refreshSettingsProposals")
         var unusableAuthors: [(author: String, outcome: SettingsProposalOutcome)] = []
         let current = SettingsProposalInbox.load(state: state, directory: settingsProposalDirectory) { unusableAuthors.append(($0, $1)) }
         applySettingsProposals(current, unusableAuthors: unusableAuthors)

@@ -112,7 +112,10 @@ import AgentContract
         let projectEntries = state.projects.filter { !$0.isRemoved }.map {
             ChatDirectory.ProjectEntry(id: $0.id.uuidString, name: $0.name, hidden: $0.isHidden ? true : nil)
         }
-        do { try ChatDirectory.write(.init(generatedAt: now, chats: entries, projects: projectEntries), to: file) }
+        do {
+            Perf.recordMainThreadIO("DeskModel.refreshChatDirectory")
+            try ChatDirectory.write(.init(generatedAt: now, chats: entries, projects: projectEntries), to: file)
+        }
         catch { AppLog.delivery.error("Chat directory snapshot failed: \(error.localizedDescription, privacy: .public)") }
     }
     /// A chat whose unpaused queue will send next; a restart in that gap would leave it paused.

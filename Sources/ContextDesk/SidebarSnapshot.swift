@@ -105,6 +105,10 @@ struct SidebarRowsList<Content: View>: View, Equatable {
 }
 
 extension DeskModel {
+    /// Instrumentation counter incremented each time `sidebarSnapshot(_:)` constructs a `SidebarChatRow`.
+    /// Used by `SidebarSnapshotTests` to track unaffected-row recomputations against the 0A-2 baseline.
+    static var sidebarRowBuildCount = 0
+
     func sidebarSnapshot(_ listing: SidebarListing) -> SidebarSnapshot {
         // A chat with an access request card waits like one with an approval (amber dot).
         let pendingChats = Set(pending.map(\.threadID)).union(settingsProposalsByChat.keys).union(handoffProposalsByChat.keys), restartWaiting = Set(restartWaitingChatIDs)
@@ -114,6 +118,7 @@ extension DeskModel {
             countdownByChat[countdown.creatorChatID] = min(countdownByChat[countdown.creatorChatID] ?? countdown.remainingSeconds, countdown.remainingSeconds)
         }
         func row(_ chat: Chat, favorite: Bool) -> SidebarChatRow {
+            Self.sidebarRowBuildCount += 1
             let project = favorite ? project(chat.projectID) : nil
             return SidebarChatRow(chat: chat, busy: isBusy(threadID: chat.id), pending: pendingChats.contains(chat.id),
                                   restartWaiting: restartWaiting.contains(chat.id), browserOpen: runningBrowserChats[chat.id] != nil,

@@ -71,6 +71,8 @@ def main():
     parser.add_argument('--chats', type=int, default=500)
     parser.add_argument('--messages', type=int, default=200)
     parser.add_argument('--repeats', type=int, default=20)
+    parser.add_argument('--config', choices=['debug', 'release'], default='release')
+    parser.add_argument('--worktree', action='store_true', help='measure tracked working-tree files instead of HEAD')
     args = parser.parse_args()
     output = args.output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -79,18 +81,28 @@ def main():
     source = CACHE / 'src'
     shutil.rmtree(source, ignore_errors=True)
     source.mkdir()
-    archive = subprocess.run(['git', 'archive', 'HEAD'], cwd=ROOT, check=True, capture_output=True).stdout
-    subprocess.run(['tar', '-x', '-C', source], input=archive, check=True)
+    if args.worktree:
+        files = subprocess.check_output(['git', 'ls-files', '-z'], cwd=ROOT).split(b'\0')
+        for name in filter(None, files):
+            path = ROOT / name.decode()
+            if path.is_file():
+                target = source / name.decode()
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, target)
+    else:
+        archive = subprocess.run(['git', 'archive', 'HEAD'], cwd=ROOT, check=True, capture_output=True).stdout
+        subprocess.run(['tar', '-x', '-C', source], input=archive, check=True)
     (source / 'Probe').mkdir()
     # Not main.swift: that name may not hold @main.
     shutil.copyfile(ROOT / 'scripts/perf/SearchProbe.swift', source / 'Probe/SearchProbe.swift')
     with open(source / 'Package.swift', 'a') as package:
         package.write(PROBE_TARGET)
 
-    scratch = CACHE / 'scratch'
+    scratch = CACHE / f'scratch-{args.config}'
+    sandbox_flags = ['--disable-sandbox', '-Xswiftc', '-Xfrontend', '-Xswiftc', '-disable-sandbox'] if os.environ.get('SWITCHBOARD_EXTERNAL_SANDBOX') == '1' else []
     run(['xcrun', 'swift', 'build', '--package-path', source, '--scratch-path', scratch, '--sdk', sdk_path(),
-         '-c', 'release', '-Xswiftc', '-enable-testing', '--product', 'SearchProbe'])
-    binary = scratch / 'release/SearchProbe'
+         '-c', args.config, *sandbox_flags, '-Xswiftc', '-enable-testing', '--product', 'SearchProbe'])
+    binary = scratch / args.config / 'SearchProbe'
 
     with tempfile.TemporaryDirectory(prefix='switchboard-search-bench-') as directory:
         work = Path(directory)
@@ -110,6 +122,7 @@ def main():
             env['SEARCH_PROBE_REAL_DIR'] = str(real)
         run(['/usr/bin/time', '-l', binary], env=env)
     report = json.loads(output.read_text())
+    report['config'] = args.config
     report['revision'] = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
     output.write_text(json.dumps(report, indent=2, sort_keys=True) + '\n')
     print(output)

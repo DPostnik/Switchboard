@@ -244,6 +244,7 @@ public enum HandoffProposalInbox {
     }
 
     public static func load(state: SavedState, directory: URL = directory, manager: FileManager = .default) -> [HandoffProposal] {
+        Perf.recordMainThreadIO("HandoffProposalInbox.load")
         guard let entries = try? manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey],
                                                              options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]) else { return [] }
         let decoder = JSONDecoder()

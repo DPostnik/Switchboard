@@ -821,6 +821,7 @@ final class TableBox: NSObject {
         if let entry = imageModCache[path], entry.checkedAt.duration(to: now) < imageModTTL {
             modified = entry.modified
         } else {
+            Perf.recordMainThreadIO("TranscriptMarkdown.image")
             modified = (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
             if imageModCache.count > 256 { imageModCache.removeAll(keepingCapacity: true) }
             imageModCache[path] = (modified, now)

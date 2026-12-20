@@ -114,6 +114,7 @@ enum RemoteAttachmentInbox {
         return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/state/psy-wiki/" + RemoteSlideArchive.key(repo).prefix(16))
     }
     static func statuses(project: UUID, root: String, chat: String) -> [RemoteAudioJob] {
+        Perf.recordMainThreadIO("RemoteAttachmentInbox.statuses")
         let fm = FileManager.default
         let receipts = receiptFolder(project: project, chat: chat)
         guard let files = try? fm.contentsOfDirectory(at: receipts, includingPropertiesForKeys: [.contentModificationDateKey]) else { return [] }

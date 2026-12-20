@@ -404,6 +404,7 @@ import UniformTypeIdentifiers
     /// the phone's other chats: `phoneMessageLimit`): only changed messages, in bounded chunks, with the complete ID
     /// list when messages left the chat's window. Chats that left the snapshot leave the cloud.
     private func publishWeb(_ snapshot: inout RemoteSnapshot, model: DeskModel, api: RemoteAPI) async throws {
+        Perf.recordMainThreadIO("MobileRemoteHost.publishWeb")
         guard webReady else { return }
         var shown: Set<String> = []
         for index in snapshot.chats.indices {

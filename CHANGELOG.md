@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Added Wave 0A-1 performance instrumentation and baseline harnesses: non-fatal rate-limited main-thread I/O counters (`Perf.recordMainThreadIO`), passive main-runloop watchdog histogram (`>16 ms` / `>50 ms`), one-shot startup SQLite PRAGMA dumps for `AppStore`/`ChatSearchIndex`/`CapabilityLedger`, sidebar row-build test counter, restored/extended `scripts/perf/` probes (FTS phase breakdown, `wal_autocheckpoint` + `checkpoint_fullfsync` matrix, 100 KB JSONL, `git worktree add`, and Claude session `phys_footprint`), and pinned `fake-indexeddb`/`happy-dom` Web sync and React `Profiler` test harnesses.
+
 - Completed Deep Cleanup Wave 7: restructured `PERMISSIONS.md` (1,362 -> 597 lines, archiving 2026-11–2026-12 rollout diaries to `guides/archive/permissions-history.md`, validating invariants 1–16 and all cross-referenced anchors/paths, and triaging open known gaps) alongside modular splits of `DeskModel`/`DeskView`/`JobsView`/`ChatDirectoryRuntime` and `BrowserRuntime` test reorganization.
 
 - Pruned obsolete Codex `0.158`/`0.159` compatibility branches (`CodexProtocolCompatibility`, `CodexProtocolSurface`, and `scripts/install-codex-cli.sh` reading `currentVersion` dynamically) and added a live no-inference Antigravity handshake compatibility check (`AntigravityCompatibilityTests`, `scripts/compat-check.py`) with a clean skip when the binary is absent in CI (Wave 6B/6C).

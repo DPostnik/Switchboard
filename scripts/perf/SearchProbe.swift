@@ -160,9 +160,12 @@ final class RawDB {
 
 let queries: [String: [String]] = [
     "1-char": ["a", "s", "t", "п", "к"],
+    "2-char": ["ar", "bu", "in", "tr", "пр", "фа", "ин"],
     "3-char": ["arc", "bui", "ind", "про", "фай"],
+    "4-char": ["arch", "buil", "inde", "tran", "прои", "файл", "поис"],
     "10-char": ["background", "transcript", "performanc", "синхрониза", "приложение"],
-    "2-words": ["background index", "поиск архив"],
+    "cyrillic": ["по", "про", "поис", "приложение", "синхрониза", "поиск архив"],
+    "multi-word": ["background index", "search transcript", "поиск архив", "файл сборка тест"],
 ]
 let typed = "background index"
 func keystrokePrefixes(_ text: String) -> [String] {
@@ -170,99 +173,122 @@ func keystrokePrefixes(_ text: String) -> [String] {
     return (1...text.count).map { String(text.prefix($0)) }.filter { seen.insert($0.trimmingCharacters(in: .whitespaces)).inserted }
 }
 
-/// The index's own query plus variants that a fix could use, timed on a separate read-only connection.
+/// The index's own query plus phase breakdown (FTS MATCH / bm25 / message_rows / snippet), timed on a read-only connection.
 func ftsVariants(path: String, report: Report, prefix: String, repeats: Int) throws {
     let raw = try RawDB(path)
     var counts: [String: Int] = [:]
     var byVariant: [String: [String: Stats]] = [:]
+    let hasMessageRows = (try? raw.scalar("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='message_rows'")) ?? 0 > 0
     for (bucket, words) in queries.sorted(by: { $0.key < $1.key }) {
-        var current: [Double] = [], noSnippet: [Double] = [], twoPhase: [Double] = [], countOnly: [Double] = []
-        var extra: [String: [Double]] = [:]
+        var ftsMatchOnly: [Double] = [], ftsMatchBM25: [Double] = [], msgRowsLookup: [Double] = []
+        var snippetFetch: [Double] = [], snippetCut: [Double] = [], ftsSnippetSQL: [Double] = []
+        var recencyOnly: [Double] = [], countOnly: [Double] = []
         for word in words {
             guard let match = ChatSearchIndex.matchQuery(word) else { continue }
+            let terms = ChatSearchIndex.terms(word)
             counts[word] = try raw.scalar("SELECT count(*) FROM messages WHERE messages MATCH ?", [match])
             for _ in 0..<repeats {
+                // Phase 1: FTS MATCH only (no bm25 ranking)
                 var t = now()
-                try raw.rows("SELECT chat_id, snippet(messages, 4, '', '', '…', 12) FROM messages WHERE messages MATCH ? ORDER BY bm25(messages) LIMIT 3000", [match])
-                current.append(ms(t))
+                _ = try raw.rows("SELECT rowid, chat_id FROM messages WHERE messages MATCH ? LIMIT 3000", [match])
+                ftsMatchOnly.append(ms(t))
+
+                // Phase 2: FTS MATCH + bm25 ranking
                 t = now()
-                let ids = try raw.rows("SELECT rowid, chat_id FROM messages WHERE messages MATCH ? ORDER BY bm25(messages) LIMIT 3000", [match])
-                noSnippet.append(ms(t))
-                // Fix candidate: rank without snippets, keep the best row per chat, then snippet only those rows.
-                t = now()
-                var seen = Set<String>(), best: [String] = []
-                for row in try raw.rows("SELECT rowid, chat_id FROM messages WHERE messages MATCH ? ORDER BY bm25(messages) LIMIT 3000", [match])
-                    where best.count < 40 && seen.insert(row[1]).inserted { best.append(row[0]) }
-                if !best.isEmpty {
-                    try raw.rows("SELECT chat_id, snippet(messages, 4, '', '', '…', 12) FROM messages WHERE messages MATCH ? AND rowid IN (\(best.joined(separator: ",")))", [match])
-                }
-                twoPhase.append(ms(t))
-                // Fix candidate: rank without snippets, keep the best row per chat, fetch only their text by rowid
-                // (no MATCH) and cut the snippet in Swift around the first query word.
-                for (limit, bucketName) in [(40, "rank_then_text_40"), (300, "rank_then_text_300")] {
+                let ranked = try raw.rows("SELECT rowid, chat_id FROM messages WHERE messages MATCH ? ORDER BY bm25(messages) LIMIT 3000", [match])
+                ftsMatchBM25.append(ms(t))
+
+                var seen = Set<String>(), bestRowids: [String] = []
+                for row in ranked where bestRowids.count < 40 && seen.insert(row[1]).inserted { bestRowids.append(row[0]) }
+
+                // Phase 3: message_rows lookup for top rowids
+                if hasMessageRows, !bestRowids.isEmpty {
                     t = now()
-                    var seenChats = Set<String>(), rowids: [String] = []
-                    for row in try raw.rows("SELECT rowid, chat_id FROM messages WHERE messages MATCH ? ORDER BY bm25(messages) LIMIT 3000", [match])
-                        where rowids.count < limit && seenChats.insert(row[1]).inserted { rowids.append(row[0]) }
-                    if !rowids.isEmpty {
-                        let needle = word.split(separator: " ").first.map(String.init) ?? word
-                        for row in try raw.rows("SELECT text FROM messages WHERE rowid IN (\(rowids.joined(separator: ",")))") {
-                            let text = row[0]
-                            let hit = text.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive])?.lowerBound ?? text.startIndex
-                            let from = text.index(hit, offsetBy: -60, limitedBy: text.startIndex) ?? text.startIndex
-                            let to = text.index(hit, offsetBy: 80, limitedBy: text.endIndex) ?? text.endIndex
-                            _ = text[from..<to]
-                        }
-                    }
-                    extra[bucketName, default: []].append(ms(t))
+                    _ = try raw.rows("SELECT rowid, chat_id FROM message_rows WHERE rowid IN (\(bestRowids.joined(separator: ",")))")
+                    msgRowsLookup.append(ms(t))
                 }
-                // Fix candidate for 1-2 letter queries: newest rows first, no bm25 over every match.
+
+                // Phase 4: snippet text fetch + Swift snippet cut (matches ChatSearchIndex.Reader.search)
+                if !bestRowids.isEmpty {
+                    t = now()
+                    let textRows = try raw.rows("SELECT rowid, text FROM messages WHERE rowid IN (\(bestRowids.joined(separator: ",")))")
+                    snippetFetch.append(ms(t))
+                    t = now()
+                    for row in textRows { _ = ChatSearchIndex.snippet(row[1], terms: terms) }
+                    snippetCut.append(ms(t))
+                }
+
+                // Reference: SQLite FTS5 snippet() + recency + count
                 t = now()
-                try raw.rows("SELECT rowid, chat_id FROM messages WHERE messages MATCH ? ORDER BY rowid DESC LIMIT 3000", [match])
-                extra["recency_no_bm25_no_snippet", default: []].append(ms(t))
+                _ = try raw.rows("SELECT chat_id, snippet(messages, 4, '', '', '…', 12) FROM messages WHERE messages MATCH ? ORDER BY bm25(messages) LIMIT 3000", [match])
+                ftsSnippetSQL.append(ms(t))
+
+                t = now()
+                _ = try raw.rows("SELECT rowid, chat_id FROM messages WHERE messages MATCH ? ORDER BY rowid DESC LIMIT 3000", [match])
+                recencyOnly.append(ms(t))
+
                 t = now()
                 _ = try raw.scalar("SELECT count(*) FROM messages WHERE messages MATCH ?", [match])
                 countOnly.append(ms(t))
-                _ = ids
             }
         }
-        byVariant[bucket] = ["current_sql": Stats(current), "no_snippet": Stats(noSnippet), "two_phase_40": Stats(twoPhase),
-                             "match_count_only": Stats(countOnly)].merging(extra.mapValues(Stats.init)) { first, _ in first }
+        var bucketStats: [String: Stats] = [
+            "phase_fts_match": Stats(ftsMatchOnly),
+            "phase_bm25": Stats(ftsMatchBM25),
+            "phase_snippet_fetch": Stats(snippetFetch),
+            "phase_snippet_cut": Stats(snippetCut),
+            "fts_snippet_sql": Stats(ftsSnippetSQL),
+            "recency_no_bm25": Stats(recencyOnly),
+            "match_count_only": Stats(countOnly),
+        ]
+        if !msgRowsLookup.isEmpty { bucketStats["phase_message_rows"] = Stats(msgRowsLookup) }
+        byVariant[bucket] = bucketStats
     }
-    report.put(prefix + ".fts_variants", byVariant)
+    report.put(prefix + ".fts_phases", byVariant)
     report.put(prefix + ".match_rows_per_query", counts)
 }
 
-/// Rebuilds the FTS table with a prefix index into a scratch copy and times the same short queries there.
+/// Rebuilds the FTS table with prefix='2 3 4' into a scratch copy and times the same query buckets + file growth.
 func prefixIndexVariant(source: String, scratch: URL, report: Report, prefix: String, repeats: Int) throws {
     try? FileManager.default.removeItem(at: scratch)
+    let sourceSize = (try? FileManager.default.attributesOfItem(atPath: source)[.size] as? Int) ?? 0
     let raw = try RawDB(scratch.path, readOnly: false)
     try raw.exec("PRAGMA journal_mode=WAL")
     try raw.exec("ATTACH DATABASE 'file:\(source)?mode=ro' AS src")
     var t = now()
     try raw.exec("""
         CREATE VIRTUAL TABLE messages USING fts5(chat_id UNINDEXED, position UNINDEXED, role UNINDEXED, date UNINDEXED, text,
-            tokenize='unicode61 remove_diacritics 2', prefix='1 2 3');
+            tokenize='unicode61 remove_diacritics 2', prefix='2 3 4');
         INSERT INTO messages (rowid, chat_id, position, role, date, text) SELECT rowid, chat_id, position, role, date, text FROM src.messages;
         """)
     let build = ms(t)
     try raw.exec("DETACH DATABASE src")
     try raw.exec("PRAGMA wal_checkpoint(TRUNCATE)")
     let size = (try? FileManager.default.attributesOfItem(atPath: scratch.path)[.size] as? Int) ?? 0
-    var results: [String: Stats] = [:]
+    let growthPct = sourceSize > 0 ? (Double(size - sourceSize) / Double(sourceSize)) * 100.0 : 0.0
+    var results: [String: [String: Stats]] = [:]
     for (bucket, words) in queries.sorted(by: { $0.key < $1.key }) {
-        var samples: [Double] = []
+        var bm25Samples: [Double] = [], recencySamples: [Double] = []
         for word in words {
             guard let match = ChatSearchIndex.matchQuery(word) else { continue }
             for _ in 0..<repeats {
                 t = now()
-                try raw.rows("SELECT chat_id, snippet(messages, 4, '', '', '…', 12) FROM messages WHERE messages MATCH ? ORDER BY bm25(messages) LIMIT 3000", [match])
-                samples.append(ms(t))
+                _ = try raw.rows("SELECT rowid, chat_id FROM messages WHERE messages MATCH ? ORDER BY bm25(messages) LIMIT 3000", [match])
+                bm25Samples.append(ms(t))
+                t = now()
+                _ = try raw.rows("SELECT rowid, chat_id FROM messages WHERE messages MATCH ? ORDER BY rowid DESC LIMIT 3000", [match])
+                recencySamples.append(ms(t))
             }
         }
-        results[bucket] = Stats(samples)
+        results[bucket] = ["phase_bm25": Stats(bm25Samples), "recency_no_bm25": Stats(recencySamples)]
     }
-    report.put(prefix + ".prefix_index_variant", ["rebuild_fts_only_ms": build, "file_mb": Double(size) / 1_048_576, "current_sql": results])
+    report.put(prefix + ".prefix_2_3_4_variant", [
+        "rebuild_fts_only_ms": build,
+        "source_file_mb": Double(sourceSize) / 1_048_576,
+        "prefix_file_mb": Double(size) / 1_048_576,
+        "size_growth_pct": growthPct,
+        "queries": results,
+    ])
     try? FileManager.default.removeItem(at: scratch)
 }
 

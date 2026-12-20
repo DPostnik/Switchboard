@@ -167,6 +167,7 @@ public enum DocumentPreview {
 
     /// Nil when the file's modification date, size and identity are unchanged since `stamp` (unless `force`).
     nonisolated static func read(_ url: URL, since stamp: [String]?, force: Bool) -> Reading? {
+        Perf.recordMainThreadIO("DocumentPreviewModel.read")
         let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
         let current = attributes.map { [
             String(describing: $0[.modificationDate] ?? ""), String(describing: $0[.size] ?? ""),

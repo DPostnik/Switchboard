@@ -1,4 +1,5 @@
 import AppKit
+import CSQLite
 import Foundation
 import QuartzCore
 import os
@@ -94,12 +95,78 @@ public enum Perf {
         Perf.log.notice("stall: main thread blocked \(ms, privacy: .public) ms")
     }
 
-    /// Starts the main-thread heartbeat and the live-scroll hitch detector. Call once at launch; a no-op when disabled.
+    /// Starts the passive runloop watchdog, plus the main-thread heartbeat and hitch detector when `PerfSignposts` is on.
+    /// Call once at launch.
     @MainActor public static func start() {
+        RunLoopWatchdog.shared.start()
         guard enabled, !heartbeat.isRunning else { return }
         heartbeat.start()
         HitchDetector.shared.observeLiveScroll()
         log.notice("perf signposts on: heartbeat 250 ms, hitch detector during live scroll and after chat.open")
+    }
+
+    // MARK: Passive main-thread I/O counters & SQLite PRAGMA startup dump
+
+    private struct MainIOState {
+        var counts: [String: Int] = [:]
+        var lastLogged: [String: UInt64] = [:]
+    }
+    private static let mainIO = OSAllocatedUnfairLock(initialState: MainIOState())
+    private static let loggedPragmaDBs = OSAllocatedUnfairLock(initialState: Set<String>())
+
+    /// Records a synchronous disk I/O call executed on the main thread.
+    /// Non-fatal and rate-limited in normal/live runs; fatal only when `SWITCHBOARD_ASSERT_OFF_MAIN=1`.
+    public static func recordMainThreadIO(_ site: StaticString) {
+        guard Thread.isMainThread else { return }
+        if ProcessInfo.processInfo.environment["SWITCHBOARD_ASSERT_OFF_MAIN"] == "1" {
+            preconditionFailure("Synchronous disk I/O on main thread: \(site)")
+        }
+        let key = "\(site)"
+        let now = DispatchTime.now().uptimeNanoseconds
+        let logIntervalNs: UInt64 = 30_000_000_000
+        let countToLog: Int? = mainIO.withLock { state in
+            let next = state.counts[key, default: 0] + 1
+            state.counts[key] = next
+            let last = state.lastLogged[key] ?? 0
+            if last == 0 || now &- last >= logIntervalNs {
+                state.lastLogged[key] = now
+                return next
+            }
+            return nil
+        }
+        if let count = countToLog {
+            event("main.io", "\(key) count=\(count)")
+            log.notice("main.io[\(key, privacy: .public)]: count=\(count, privacy: .public)")
+        }
+    }
+
+    public static func mainThreadIOSnapshot() -> [String: Int] {
+        mainIO.withLock { $0.counts }
+    }
+
+    public static func resetMainThreadIOCounts() {
+        mainIO.withLock { $0 = MainIOState() }
+    }
+
+    /// One-shot per-process startup dump of live SQLite PRAGMAs into `app_log(category="perf")`.
+    public static func logSQLitePragmas(name: String, db: OpaquePointer) {
+        let shouldLog = loggedPragmaDBs.withLock { $0.insert(name).inserted }
+        guard shouldLog else { return }
+        func pragma(_ key: String) -> String {
+            var stmt: OpaquePointer?
+            defer { sqlite3_finalize(stmt) }
+            guard sqlite3_prepare_v2(db, "PRAGMA \(key)", -1, &stmt, nil) == SQLITE_OK,
+                  sqlite3_step(stmt) == SQLITE_ROW,
+                  let text = sqlite3_column_text(stmt, 0) else { return "?" }
+            return String(cString: text)
+        }
+        let pageSize = pragma("page_size")
+        let journalMode = pragma("journal_mode")
+        let synchronous = pragma("synchronous")
+        let cacheSize = pragma("cache_size")
+        let autocheckpoint = pragma("wal_autocheckpoint")
+        let journalSizeLimit = pragma("journal_size_limit")
+        log.notice("sqlite.pragma[\(name, privacy: .public)]: page_size=\(pageSize, privacy: .public) journal_mode=\(journalMode, privacy: .public) synchronous=\(synchronous, privacy: .public) cache_size=\(cacheSize, privacy: .public) wal_autocheckpoint=\(autocheckpoint, privacy: .public) journal_size_limit=\(journalSizeLimit, privacy: .public)")
     }
 
     static var heartbeatRunning: Bool { heartbeat.isRunning }
@@ -247,5 +314,52 @@ public final class StallDetector: @unchecked Sendable {
     nonisolated static func lateness(gap: CFTimeInterval, frame: CFTimeInterval) -> CFTimeInterval? {
         guard frame > 0, gap > frame * 1.5 else { return nil }
         return gap - frame
+    }
+}
+
+/// Passive main-runloop turn duration histogram (>16 ms / >50 ms) with zero idle wakeups.
+/// Logs rate-limited summaries to `Perf.log` (`category="perf"`).
+@MainActor final class RunLoopWatchdog {
+    static let shared = RunLoopWatchdog()
+    private var observer: CFRunLoopObserver?
+    private var turnStartNs: UInt64 = 0
+    private var turns = 0
+    private var over16ms = 0
+    private var over50ms = 0
+    private var maxMs: Double = 0
+    private var lastSummaryNs: UInt64 = 0
+
+    func start() {
+        guard observer == nil else { return }
+        let activities = CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue
+        let obs = CFRunLoopObserverCreateWithHandler(kCFAllocatorDefault, activities, true, 0) { [weak self] _, activity in
+            MainActor.assumeIsolated { self?.handle(activity) }
+        }
+        guard let obs else { return }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), obs, .commonModes)
+        observer = obs
+        lastSummaryNs = DispatchTime.now().uptimeNanoseconds
+    }
+
+    private func handle(_ activity: CFRunLoopActivity) {
+        let now = DispatchTime.now().uptimeNanoseconds
+        if activity.contains(.afterWaiting) {
+            turnStartNs = now
+            return
+        }
+        guard turnStartNs != 0 else { return }
+        let elapsedMs = Double(now &- turnStartNs) / 1_000_000.0
+        turnStartNs = 0
+        turns += 1
+        let firstOver50 = over50ms == 0 && elapsedMs > 50.0
+        if elapsedMs > 50.0 { over50ms += 1 }
+        else if elapsedMs > 16.0 { over16ms += 1 }
+        if elapsedMs > maxMs { maxMs = elapsedMs }
+        let intervalNs: UInt64 = 60_000_000_000
+        if firstOver50 || (now &- lastSummaryNs >= intervalNs && turns > 0) {
+            lastSummaryNs = now
+            let worst = String(format: "%.1f", maxMs)
+            Perf.log.notice("runloop.watchdog: turns=\(self.turns, privacy: .public) gt16ms=\(self.over16ms, privacy: .public) gt50ms=\(self.over50ms, privacy: .public) max_ms=\(worst, privacy: .public)")
+        }
     }
 }

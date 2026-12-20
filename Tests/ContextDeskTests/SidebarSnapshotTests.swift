@@ -159,3 +159,27 @@ import ContextCore
     #expect(clearedProject.runningAgentChatTitles(activity: model.activity) == [])
     #expect(clearedProject.backgroundTaskChatTitles(activity: model.activity) == [])
 }
+
+@MainActor @Test func sidebarRowBuildCounterBaseline() async throws {
+    let model = DeskModel()
+    let projects = (0..<10).map { Project(path: "/tmp/proj-\($0)") }
+    var chats: [Chat] = []
+    for p in 0..<10 {
+        for c in 0..<5 {
+            chats.append(Chat(id: "p\(p)-c\(c)", projectID: projects[p].id, title: "Chat \(p)-\(c)", model: ""))
+        }
+    }
+    model.state.projects = projects
+    model.state.chats = chats
+    let listing = SidebarListing(expanded: Set(projects.map(\.id)), pageSize: 10)
+
+    DeskModel.sidebarRowBuildCount = 0
+    for i in 0..<20 {
+        model.usage["p0-c0"] = UsageSnapshot(last: i, measuredAt: Date())
+        _ = model.sidebarSnapshot(listing)
+    }
+    let builds = DeskModel.sidebarRowBuildCount
+    #expect(builds > 0)
+    // Baseline 0A-2: 20 snapshots * 50 visible rows = 1000 row builds on unrelated usage updates.
+    #expect(builds == 1000)
+}

@@ -61,11 +61,13 @@ struct VerificationHostState: Codable, Equatable, Sendable {
     var projects: [String: VerificationHostProjectState] = [:]
     static var file: URL { Locations.root.appendingPathComponent("verification-host-state.json") }
     static func load(from url: URL = file) -> Self {
+        Perf.recordMainThreadIO("VerificationHostState.load")
         guard let data = try? Data(contentsOf: url),
               let decoded = try? JSONDecoder().decode(Self.self, from: data) else { return Self() }
         return decoded
     }
     func save(to url: URL = file) {
+        Perf.recordMainThreadIO("VerificationHostState.save")
         guard let data = try? JSONEncoder().encode(self) else { return }
         try? data.write(to: url, options: .atomic)
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
@@ -103,6 +105,7 @@ enum VerificationQueueIO {
     }
 
     static func readStatus(projectPath: String) -> (status: VerificationStatus?, issue: String?) {
+        Perf.recordMainThreadIO("VerificationQueueIO.readStatus")
         guard let dir = verificationDirectory(projectPath: projectPath) else {
             return (nil, L10n.text("Очередь ещё не создана. Она появится после первой заявки агента.",
                                    "The queue has not been created yet. It appears after the first agent submission."))

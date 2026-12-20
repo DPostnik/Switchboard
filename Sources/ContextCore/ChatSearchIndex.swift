@@ -227,6 +227,7 @@ public actor ChatSearchIndex {
             }
             let connection = Connection(db: db)
             sqlite3_busy_timeout(db, 5000)
+            Perf.logSQLitePragmas(name: "ChatSearchIndex.reader", db: db)
             self.connection = connection
             return connection
         }
@@ -443,6 +444,7 @@ public actor ChatSearchIndex {
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         // Readers in other processes (the chat tools) keep working while this process writes.
         try Self.exec(db, "PRAGMA journal_mode=WAL")
+        Perf.logSQLitePragmas(name: "ChatSearchIndex.writer", db: db)
         var version: String?
         if (try? Self.query(db, "SELECT value FROM meta WHERE key='schema'", [], { version = $0.text(0) })) == nil || version != Self.schemaVersion {
             let drop = """

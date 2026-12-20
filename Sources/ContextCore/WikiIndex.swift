@@ -120,12 +120,14 @@ public final class WikiIndex: @unchecked Sendable {
         lock.unlock()
         let root: URL?
         if let known { root = known.0 } else {
+            Perf.recordMainThreadIO("WikiIndex.root")
             root = Self.root(for: file)
             lock.lock(); roots[directory] = (root, Date()); lock.unlock()
         }
         guard let root else { return nil }
         lock.lock(); defer { lock.unlock() }
         if let (index, built) = cache[root.path], Date().timeIntervalSince(built) < 30 { return index }
+        Perf.recordMainThreadIO("WikiIndex.build")
         let index = WikiIndex(root: root)
         cache[root.path] = (index, Date())
         return index

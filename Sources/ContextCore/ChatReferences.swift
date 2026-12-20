@@ -57,6 +57,7 @@ public enum ChatEventLog {
         return root.appendingPathComponent(directoryName, isDirectory: true).appendingPathComponent(chat + ".jsonl")
     }
     public static func append(chat: String, kind: String, text: String, date: Date = Date(), root: URL = Locations.root) {
+        Perf.recordMainThreadIO("ChatEventLog.append")
         guard let url = file(chat: chat, root: root) else { return }
         let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
         guard var line = try? encoder.encode(Event(date: date, kind: kind, text: String(text.prefix(2000)))) else { return }

@@ -291,6 +291,7 @@ public actor JobStore {
     }
     public func load() throws -> JobLedger {
         if let ledger { return ledger }
+        Perf.recordMainThreadIO("JobLedger.load")
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let fd = open(file.path + ".lock", O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw ClientFailure(L10n.text("Не удалось открыть расписания", "Could not open schedules")) }
@@ -315,6 +316,7 @@ public actor JobStore {
         } catch { Self.unlock(lock); lock = -1; throw error }
     }
     private func commit(_ value: JobLedger) throws {
+        Perf.recordMainThreadIO("JobLedger.commit")
         let data = try JSONEncoder().encode(value)
         // No data-protection class: scheduled runs read this file while the Mac is locked; 0600 keeps it private.
         try data.write(to: file, options: .atomic)

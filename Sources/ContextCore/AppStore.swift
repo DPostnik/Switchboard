@@ -116,6 +116,7 @@ public actor AppStore {
             sqlite3_busy_timeout(db, 5000)
             // WAL keeps readers off the write lock and avoids rewriting the rollback journal for every blob.
             sqlite3_exec(db, "PRAGMA journal_mode=WAL", nil, nil, nil)
+            Perf.logSQLitePragmas(name: "AppStore", db: db)
             guard sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value BLOB NOT NULL)", nil, nil, nil) == SQLITE_OK else {
                 throw ClientFailure(L10n.text("Не удалось подготовить хранилище", "Could not prepare storage"))
             }

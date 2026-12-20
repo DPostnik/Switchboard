@@ -122,6 +122,7 @@ actor RemoteSlideArchive {
         return Slide(id: id, name: name)
     }
     func slides(scope: String, turn: String) -> [Slide] {
+        Perf.recordMainThreadIO("RemoteSlideArchive.slides")
         let file = archive(scope).appendingPathComponent(Self.key(turn) + ".json")
         guard let data = try? Data(contentsOf: file) else { return [] }
         return (try? JSONDecoder().decode([Slide].self, from: data)) ?? []

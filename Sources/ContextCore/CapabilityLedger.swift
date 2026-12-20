@@ -208,6 +208,7 @@ public actor CapabilityLedger {
         let opened = Connection(handle), db = handle
         sqlite3_busy_timeout(db, 2000)
         try Self.exec(db, "PRAGMA journal_mode=WAL")
+        Perf.logSQLitePragmas(name: "CapabilityLedger", db: db)
         try Self.exec(db, """
             CREATE TABLE IF NOT EXISTS decisions (id INTEGER PRIMARY KEY AUTOINCREMENT, date REAL NOT NULL, chat TEXT, run TEXT, project TEXT,
                 role TEXT NOT NULL, agent TEXT NOT NULL, tool TEXT NOT NULL, capability TEXT NOT NULL, target TEXT, decision TEXT NOT NULL, turn TEXT, audit INTEGER NOT NULL);

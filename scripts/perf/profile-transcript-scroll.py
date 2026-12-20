@@ -64,29 +64,32 @@ def main():
     parser.add_argument('--sample', action='store_true', help='attach /usr/bin/sample during --only')
     parser.add_argument('--skip-build', action='store_true')
     parser.add_argument('--revision', default='HEAD', help='revision to measure (default HEAD; ignored with --worktree)')
+    parser.add_argument('--config', choices=['debug', 'release'], default='release')
     args = parser.parse_args()
     info = json.loads((ROOT / '.build/local-build/build-info.json').read_text())
     sdk = info['sdk']
-    source, scratch = args.work / 'src', args.work / 'build'
-    executable = args.work / 'TranscriptScrollProbe'
+    source, scratch = args.work / 'src', args.work / f'build-{args.config}'
+    executable = args.work / f'TranscriptScrollProbe-{args.config}'
+    sandbox = ['--disable-sandbox', '-Xswiftc', '-Xfrontend', '-Xswiftc', '-disable-sandbox'] if os.environ.get('SWITCHBOARD_EXTERNAL_SANDBOX') == '1' else []
     if not args.skip_build:
         snapshot(source, args.worktree, args.revision)
         # The app's entry point is renamed so its objects link into the probe; the alias keeps the app's own
         # (unused) executable link working.
-        run(['xcrun', 'swift', 'build', '--sdk', sdk, '-c', 'release', '--scratch-path', scratch, '--force-resolved-versions',
+        run(['xcrun', 'swift', 'build', '--sdk', sdk, '-c', args.config, *sandbox, '--scratch-path', scratch, '--force-resolved-versions',
              '--product', 'ContextDesk', '-Xswiftc', '-enable-testing',
              '-Xswiftc', '-Xfrontend', '-Xswiftc', '-entry-point-function-name', '-Xswiftc', '-Xfrontend', '-Xswiftc', 'probe_app_main',
              '-Xlinker', '-alias', '-Xlinker', '_probe_app_main', '-Xlinker', '_main'],
             cwd=source)
-        release = Path(subprocess.check_output(['xcrun', 'swift', 'build', '--sdk', sdk, '-c', 'release', '--scratch-path', scratch,
+        release = Path(subprocess.check_output(['xcrun', 'swift', 'build', '--sdk', sdk, '-c', args.config, *sandbox, '--scratch-path', scratch,
                                                 '--show-bin-path'], cwd=source, text=True).strip())
+        cap = args.config.capitalize()
         if (release / 'ContextCore.o').is_file():
             if (release / 'ContextDesk.o').is_file():
                 objects = [release / (name + '.o') for name in MODULES]
                 includes = [release]
             else:
                 # Legacy layout when ContextDesk was an executable target.
-                app = scratch / 'out/Intermediates.noindex/ContextDesk.build/Release/ContextDesk-p.build/Objects-normal/arm64'
+                app = scratch / f'out/Intermediates.noindex/ContextDesk.build/{cap}/ContextDesk-p.build/Objects-normal/arm64'
                 objects = [release / (name + '.o') for name in MODULES if name != 'ContextDesk'] + sorted(app.glob('*.o'))
                 includes = [release, app]
         else:
@@ -95,7 +98,8 @@ def main():
         missing = [str(p) for p in objects if not p.is_file()]
         if missing or len(objects) < len(MODULES):
             raise RuntimeError(f'module objects missing {missing}; no measurement was made')
-        command = ['xcrun', 'swiftc', '-sdk', sdk, '-O', '-parse-as-library']
+        opt = ['-O'] if args.config == 'release' else ['-Onone']
+        command = ['xcrun', 'swiftc', '-sdk', sdk, *opt, '-parse-as-library']
         for include in includes:
             command += ['-I', include]
         run(command + ['-Xcc', '-fmodule-map-file=' + str(source / 'Sources/CSQLite/module.modulemap'),
@@ -118,7 +122,7 @@ def main():
     digest = hashlib.sha256()
     for path in sorted((source / 'Sources').rglob('*.swift')):
         digest.update(str(path.relative_to(source)).encode()); digest.update(path.read_bytes())
-    report.update(source_sha256=digest.hexdigest(), sdk=sdk, worktree=args.worktree,
+    report.update(config=args.config, source_sha256=digest.hexdigest(), sdk=sdk, worktree=args.worktree,
                   revision=subprocess.check_output(['git', 'rev-parse', 'HEAD' if args.worktree else args.revision], cwd=ROOT, text=True).strip(),
                   machine=subprocess.check_output(['sysctl', '-n', 'machdep.cpu.brand_string'], text=True).strip())
     output.write_text(json.dumps(report, indent=2, sort_keys=True) + '\n')
