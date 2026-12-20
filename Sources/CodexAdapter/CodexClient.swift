@@ -290,17 +290,7 @@ public actor CodexClient {
         return .object(config)
     }
     private func mailConfiguration(_ base: JSONValue, permissions: AgentPermissionProfile, grant: AgentMailGrant?) -> JSONValue {
-        var config = base.object
-        let args = permissions.effective.connectors != .off
-            ? MailBroker.serverArguments(resources: diagnosticsResources, grant: grant)
-            : nil
-        let enabled = args != nil
-        config["mcp_servers.\(MailBroker.serverName)"] = .object([
-            "command": .string(enabled ? "/usr/bin/python3" : "/usr/bin/false"),
-            "args": .array((args ?? []).map(JSONValue.string)),
-            "enabled": .bool(enabled), "required": .bool(false), "tool_timeout_sec": .number(60)
-        ])
-        return .object(config)
+        SwitchboardMCPServers.codexMailConfiguration(base, permissions: permissions, resources: diagnosticsResources, grant: grant)
     }
     /// A launch payload is not proof that Codex discovered the server. Fail before a model turn if missing.
     private func verifyUserChromeDiscovery(session: AgentSessionReference, permissions: AgentPermissionProfile,
@@ -322,21 +312,7 @@ public actor CodexClient {
     }
     /// Arguments are assembled by DeskModel from app-owned references, never from model output.
     static func chatDirectoryConfiguration(_ base: JSONValue, arguments: [String]?) -> JSONValue {
-        var config = base.object
-        let enabled = arguments != nil
-        config["mcp_servers.switchboard_chats"] = .object([
-            "command": .string(enabled ? "/usr/bin/python3" : "/usr/bin/false"),
-            "args": .array(arguments.map { (["-I"] + $0).map(JSONValue.string) } ?? []),
-            "enabled": .bool(enabled), "required": .bool(enabled), "tool_timeout_sec": .number(90)
-        ])
-        if enabled {
-            // Disabled MCP entries still need a valid transport when Codex parses configuration.
-            config["mcp_servers.switchboard_diagnostics"] = .object([
-                "command": .string("/usr/bin/false"), "args": .array([]),
-                "enabled": .bool(false), "required": .bool(false)
-            ])
-        }
-        return .object(config)
+        SwitchboardMCPServers.codexChatDirectoryConfiguration(base, arguments: arguments)
     }
     /// The diagnostics server for one thread; `thread` names the Codex thread a restart request continues.
     func diagnosticsConfiguration(_ base: JSONValue, project: String, permissions: AgentPermissionProfile, thread: String?) -> JSONValue {

@@ -225,17 +225,11 @@ extension ClaudeIntegration {
             """, language: language)
     }
     /// The app's own server for the user's Chrome (channel 3).
-    public static let userChromeServerName = "switchboard_user_chrome"
+    public static let userChromeServerName = SwitchboardMCPServers.userChrome
     /// The command line (after `/usr/bin/python3`) of the app's user Chrome adapter for one chat, from the grant the app
     /// issued for it; nil without a valid grant or the bundled runtime. The capability stays in its private file.
     static func userChromeServer(resources: URL?, grant: AgentUserChromeGrant?) -> [String]? {
-        guard let resources, let grant, !grant.chatID.isEmpty, UUID(uuidString: grant.profileID) != nil,
-              grant.stateDirectory.isFileURL, grant.capabilityFile.isFileURL,
-              grant.capabilityFile.standardizedFileURL.path.hasPrefix(grant.stateDirectory.standardizedFileURL.path + "/") else { return nil }
-        let script = resources.appendingPathComponent("UserChromeRuntime/server.py")
-        guard FileManager.default.fileExists(atPath: script.path) else { return nil }
-        return ["-I", script.path, "mcp", "--state-dir", grant.stateDirectory.path, "--chat-id", grant.chatID,
-                "--profile-id", grant.profileID, "--capability-file", grant.capabilityFile.path]
+        SwitchboardMCPServers.userChromeArgumentsIfValid(resources: resources, grant: grant)
     }
     /// The refusal of a file tool outside the boundary, naming the standard route. A path inside the settings proposal
     /// `inbox` (its root, another chat's folder, a subfolder) is a misplaced proposal, not a missing folder: the text

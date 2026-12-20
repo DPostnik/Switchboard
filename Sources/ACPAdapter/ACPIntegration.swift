@@ -876,44 +876,33 @@ public actor ACPIntegration: AgentIntegration {
 
     // MARK: app-owned MCP servers
 
-    public static let browserServerName = "switchboard_browser"
-    public static let userChromeServerName = "switchboard_user_chrome"
+    public static let browserServerName = SwitchboardMCPServers.browser
+    public static let userChromeServerName = SwitchboardMCPServers.userChrome
 
     static func browserServer(resources: URL?, root: URL, permissions: AgentPermissionProfile, scheduled: Bool,
                               grant: BrowserProfileGrant?) -> ExternalSandboxServer? {
-        guard let resources, let grant, permissions.effective.browser != .off else { return nil }
-        let args = BrowserEnvironmentStore.serverArguments(resources: resources, root: root, environment: grant.environment,
-                                                           grant: grant, policy: BrowserLaunchPolicy(permissions, scheduled: scheduled))
-        return ExternalSandboxServer(command: "/usr/bin/python3", arguments: args)
+        SwitchboardMCPServers.browserArguments(resources: resources, root: root, permissions: permissions,
+                                               scheduled: scheduled, grant: grant)
+            .map { ExternalSandboxServer(command: SwitchboardMCPServers.pythonExecutable, arguments: $0) }
     }
 
     static func userChromeServer(enabled: Bool, permissions: AgentPermissionProfile, scheduled: Bool,
                                  resources: URL?, grant: AgentUserChromeGrant?) -> ExternalSandboxServer? {
-        guard enabled, permissions.effective.browser == .appAndUserChrome, !scheduled, let resources, let grant,
-              !grant.chatID.isEmpty, UUID(uuidString: grant.profileID) != nil,
-              grant.stateDirectory.isFileURL, grant.capabilityFile.isFileURL,
-              grant.capabilityFile.standardizedFileURL.path.hasPrefix(grant.stateDirectory.standardizedFileURL.path + "/") else { return nil }
-        let script = resources.appendingPathComponent("UserChromeRuntime/server.py")
-        guard FileManager.default.fileExists(atPath: script.path) else { return nil }
-        let args = ["-I", script.path, "mcp", "--state-dir", grant.stateDirectory.path, "--chat-id", grant.chatID,
-                    "--profile-id", grant.profileID, "--capability-file", grant.capabilityFile.path,
-                    "--max-observation-bytes", String(BrowserGuidance.antigravityObservationBudgetBytes)]
-        return ExternalSandboxServer(command: "/usr/bin/python3", arguments: args)
+        guard SwitchboardMCPServers.userChromeAllowed(enabled: enabled, permissions: permissions, scheduled: scheduled, grant: grant),
+              let args = SwitchboardMCPServers.userChromeArgumentsIfValid(
+                resources: resources, grant: grant, maxObservationBytes: BrowserGuidance.antigravityObservationBudgetBytes
+              ) else { return nil }
+        return ExternalSandboxServer(command: SwitchboardMCPServers.pythonExecutable, arguments: args)
     }
 
     static func chatDirectoryServer(arguments: [String]?) -> ExternalSandboxServer? {
-        guard let arguments, !arguments.isEmpty else { return nil }
-        var args = ["-I"] + arguments
-        if !arguments.contains(ChatDirectory.Flag.maxObservationBytes) {
-            args += [ChatDirectory.Flag.maxObservationBytes, String(BrowserGuidance.antigravityObservationBudgetBytes)]
-        }
-        return ExternalSandboxServer(command: "/usr/bin/python3", arguments: args)
+        SwitchboardMCPServers.chatDirectoryArguments(arguments, maxObservationBytes: BrowserGuidance.antigravityObservationBudgetBytes)
+            .map { ExternalSandboxServer(command: SwitchboardMCPServers.pythonExecutable, arguments: $0) }
     }
 
     static func mailServer(permissions: AgentPermissionProfile, resources: URL?, grant: AgentMailGrant?) -> ExternalSandboxServer? {
-        guard permissions.effective.connectors != .off,
-              let args = MailBroker.serverArguments(resources: resources, grant: grant) else { return nil }
-        return ExternalSandboxServer(command: "/usr/bin/python3", arguments: args)
+        SwitchboardMCPServers.mailArguments(permissions: permissions, resources: resources, grant: grant)
+            .map { ExternalSandboxServer(command: SwitchboardMCPServers.pythonExecutable, arguments: $0) }
     }
 
     /// Approved project `.mcp.json` servers converted for ACP (channel 1, inside the boundary, never relayed).
@@ -966,24 +955,14 @@ public actor ACPIntegration: AgentIntegration {
     private func sessionServers(permissions: AgentPermissionIntent, scheduled: Bool,
                                 browserGrant: BrowserProfileGrant?, userChromeGrant: AgentUserChromeGrant?,
                                 mailGrant: AgentMailGrant?, chatDirectory: [String]?) -> [String: ExternalSandboxServer] {
-        var servers: [String: ExternalSandboxServer] = [:]
-        if case .profile(let roleProfile, _) = permissions {
-            if let browser = Self.browserServer(resources: browserResources, root: browserRoot, permissions: roleProfile,
-                                                scheduled: scheduled, grant: browserGrant) {
-                servers[Self.browserServerName] = browser
-            }
-            if let chrome = Self.userChromeServer(enabled: userChromeEnabled, permissions: roleProfile, scheduled: scheduled,
-                                                  resources: resources, grant: userChromeGrant) {
-                servers[Self.userChromeServerName] = chrome
-            }
-            if let mail = Self.mailServer(permissions: roleProfile, resources: resources, grant: mailGrant) {
-                servers[MailBroker.serverName] = mail
-            }
-        }
-        if let chats = Self.chatDirectoryServer(arguments: chatDirectory) {
-            servers[ChatDirectory.serverName] = chats
-        }
-        return servers
+        let roleProfile: AgentPermissionProfile?
+        if case .profile(let profile, _) = permissions { roleProfile = profile } else { roleProfile = nil }
+        return SwitchboardMCPServers.externalSandboxServers(
+            permissions: roleProfile, scheduled: scheduled,
+            browserResources: browserResources, browserRoot: browserRoot, browserGrant: browserGrant,
+            resources: resources, userChromeEnabled: userChromeEnabled, userChromeGrant: userChromeGrant,
+            mailGrant: mailGrant, chatDirectory: chatDirectory
+        )
     }
 
     // MARK: external boundary

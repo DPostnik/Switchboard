@@ -554,33 +554,7 @@ public actor ClaudeIntegration: AgentIntegration {
     /// Only the browser's tools are pre-allowed; project tools go through the app's `can_use_tool` answers.
     public static func mcpArguments(browser server: [String]?, project: [String: JSONValue] = [:], chats: [String]? = nil,
                                     userChrome: [String]? = nil, mail: [String]? = nil) throws -> [String] {
-        var servers = project
-        // The app's adapter for the user's Chrome (chats under the boundary). Not pre-allowed: the app answers each call.
-        if let userChrome {
-            servers[ClaudeIntegration.userChromeServerName] = .object([
-                "type": .string("stdio"), "command": .string("/usr/bin/python3"), "args": .array(userChrome.map(JSONValue.string))
-            ])
-        }
-        if let mail {
-            servers[MailBroker.serverName] = .object([
-                "type": .string("stdio"), "command": .string("/usr/bin/python3"), "args": .array(mail.map(JSONValue.string))
-            ])
-        }
-        if let server {
-            servers["switchboard_browser"] = .object([
-                "type": .string("stdio"), "command": .string("/usr/bin/python3"), "args": .array(server.map(JSONValue.string))
-            ])
-        }
-        // The read-only chat directory; `-I` keeps the script folder out of Python's import path.
-        if let chats {
-            servers[ChatDirectory.serverName] = .object([
-                "type": .string("stdio"), "command": .string("/usr/bin/python3"), "args": .array((["-I"] + chats).map(JSONValue.string))
-            ])
-        }
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.withoutEscapingSlashes, .sortedKeys]
-        let allowed = (server == nil ? [] : ["mcp__switchboard_browser"]) + (chats == nil ? [] : ["mcp__" + ChatDirectory.serverName])
-        return ["--mcp-config", String(decoding: try encoder.encode(JSONValue.object(["mcpServers": .object(servers)])), as: UTF8.self)]
-            + (allowed.isEmpty ? [] : ["--allowedTools", allowed.joined(separator: ",")])
+        try SwitchboardMCPServers.claudeMCPArguments(browser: server, project: project, chats: chats, userChrome: userChrome, mail: mail)
     }
     /// Flags for one launch. A scheduled turn runs unattended, so connector actions are never held for approval.
     static func arguments(id: String, resumed: Bool, permissions requested: AgentPermissionProfile, model: String, effort: String?, advisor: String? = nil, chatDirectory: [String]? = nil, scheduled: Bool = false,
@@ -1035,7 +1009,7 @@ public actor ClaudeIntegration: AgentIntegration {
         let host = ExternalSandboxHost(plan: plan, resources: resources)
         do { try await host.start() } catch { plan.removeWorkerFolder(); throw error }
         do {
-            let rewritten = try boundary.rewrite(arguments, appServers: ["switchboard_browser", ChatDirectory.serverName, Self.userChromeServerName, MailBroker.serverName])
+            let rewritten = try boundary.rewrite(arguments, appServers: SwitchboardMCPServers.allAppServers)
             // The real binary: nono resolves grants on canonical paths, and the versions folder is the one granted.
             let command = boundary.command(claude: boundaryRuntime?.binary(executable) ?? executable.resolvingSymlinksInPath(), arguments: rewritten)
             try await wire.start(executable: command.executable, arguments: command.arguments, environment: boundary.environment(base: environment, scopes: token.scopes),

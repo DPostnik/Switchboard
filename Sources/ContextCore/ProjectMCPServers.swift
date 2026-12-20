@@ -9,7 +9,7 @@ public enum ProjectMCPServers {
     static let file = ".mcp.json"
     static let limit = 64 * 1024
     /// Names the app itself uses for MCP tool prefixes.
-    static let reservedNames = ["switchboard_user_chrome", "switchboard_browser", "switchboard_chats", "switchboard_mail"]
+    static let reservedNames = [SwitchboardMCPServers.userChrome, SwitchboardMCPServers.browser, SwitchboardMCPServers.chats, SwitchboardMCPServers.mail]
     static let reservedPrefix = "claude_ai"
 
     public struct Server: Hashable, Sendable {

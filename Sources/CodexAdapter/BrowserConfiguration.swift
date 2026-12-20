@@ -45,18 +45,13 @@ public enum BrowserConfiguration {
         guard let resources, let environment else {
             // A disabled table still needs a valid transport. Override saved
             // thread configuration explicitly without launching any process.
-            return .object(["mcp_servers.switchboard_browser": .object([
-                "command": .string("/usr/bin/false"), "args": .array([]),
-                "enabled": .bool(false), "required": .bool(false)
-            ])])
+            return .object(["mcp_servers.\(SwitchboardMCPServers.browser)": SwitchboardMCPServers.codexDisabledEntry()])
         }
         _ = try arguments(enabled: true, resources: resources, root: root)
-        return .object(["mcp_servers.switchboard_browser": .object([
-            "command": .string("/usr/bin/python3"),
-            "args": .array(BrowserEnvironmentStore.serverArguments(resources: resources, root: root, environment: environment,
-                                                                   grant: grant, policy: policy).map(JSONValue.string)),
-            "enabled": .bool(true), "required": .bool(true),
-            "startup_timeout_sec": .number(30), "tool_timeout_sec": .number(90)
-        ])])
+        let args = BrowserEnvironmentStore.serverArguments(resources: resources, root: root, environment: environment,
+                                                           grant: grant, policy: policy)
+        return .object(["mcp_servers.\(SwitchboardMCPServers.browser)": SwitchboardMCPServers.codexEnabledEntry(
+            arguments: args, required: true, startupTimeoutSeconds: 30, toolTimeoutSeconds: 90
+        )])
     }
 }
