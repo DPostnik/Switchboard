@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SQLite3
 import AgentContract
 
@@ -95,9 +96,16 @@ public actor CapabilityLedger {
     public func sweep(now: Date = Date()) throws {
         flush()
         try withDatabase { db in
-            try Self.exec(db, "DELETE FROM decisions WHERE date < \(now.timeIntervalSince1970 - Self.rawRetention)")
-            try Self.exec(db, "DELETE FROM decisions WHERE id <= (SELECT id FROM decisions ORDER BY id DESC LIMIT 1 OFFSET \(Self.rawLimit))")
-            try Self.exec(db, "DELETE FROM daily WHERE day < '\(Self.day(now.addingTimeInterval(-Self.aggregateRetention)))'")
+            try Self.exec(db, "BEGIN IMMEDIATE")
+            do {
+                try Self.exec(db, "DELETE FROM decisions WHERE date < \(now.timeIntervalSince1970 - Self.rawRetention)")
+                try Self.exec(db, "DELETE FROM decisions WHERE id <= (SELECT id FROM decisions ORDER BY id DESC LIMIT 1 OFFSET \(Self.rawLimit))")
+                try Self.exec(db, "DELETE FROM daily WHERE day < '\(Self.day(now.addingTimeInterval(-Self.aggregateRetention)))'")
+                try Self.exec(db, "COMMIT")
+            } catch {
+                sqlite3_exec(db, "ROLLBACK", nil, nil, nil)
+                throw error
+            }
             let free = Self.pragma(db, "freelist_count"), pages = Self.pragma(db, "page_count")
             if pages > 0, Double(free) / Double(pages) > 0.25 {
                 try Self.exec(db, "VACUUM")
@@ -190,10 +198,37 @@ public actor CapabilityLedger {
     private static func text(_ statement: OpaquePointer?, _ index: Int32) -> String? {
         sqlite3_column_text(statement, index).map { String(cString: $0) }
     }
+    private static let dayFormatter = OSAllocatedUnfairLock<DateFormatter>(initialState: {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .iso8601)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .current
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }())
+
     static func day(_ date: Date) -> String {
-        let formatter = DateFormatter(); formatter.calendar = Calendar(identifier: .iso8601); formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = .current; formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: date)
+        dayFormatter.withLock { formatter in
+            let current = TimeZone.current
+            if formatter.timeZone != current { formatter.timeZone = current }
+            return formatter.string(from: date)
+        }
+    }
+
+    func connectionPragmasForTesting() throws -> (synchronous: Int64, tempStore: Int64, journalMode: String) {
+        try withDatabase { db in
+            let sync = Self.pragma(db, "synchronous")
+            let temp = Self.pragma(db, "temp_store")
+            var statement: OpaquePointer?; defer { sqlite3_finalize(statement) }
+            let mode: String
+            if sqlite3_prepare_v2(db, "PRAGMA journal_mode", -1, &statement, nil) == SQLITE_OK,
+               sqlite3_step(statement) == SQLITE_ROW {
+                mode = Self.text(statement, 0)?.lowercased() ?? ""
+            } else {
+                mode = ""
+            }
+            return (sync, temp, mode)
+        }
     }
     private func withDatabase<T>(_ operation: (OpaquePointer) throws -> T) throws -> T {
         let db = try open()
@@ -208,6 +243,9 @@ public actor CapabilityLedger {
         let opened = Connection(handle), db = handle
         sqlite3_busy_timeout(db, 2000)
         try Self.exec(db, "PRAGMA journal_mode=WAL")
+        // macOS SQLite defaults to synchronous=NORMAL in WAL mode; the audit ledger stays on FULL (Decision #2).
+        try Self.exec(db, "PRAGMA synchronous=FULL")
+        try Self.exec(db, "PRAGMA temp_store=MEMORY")
         Perf.logSQLitePragmas(name: "CapabilityLedger", db: db)
         try Self.exec(db, """
             CREATE TABLE IF NOT EXISTS decisions (id INTEGER PRIMARY KEY AUTOINCREMENT, date REAL NOT NULL, chat TEXT, run TEXT, project TEXT,
@@ -228,6 +266,11 @@ public actor CapabilityLedger {
             for name in ["request_id", "source", "stage", "outcome", "rule_id", "reason"] where !columns.contains(name) {
                 try Self.exec(db, "ALTER TABLE decisions ADD COLUMN \(name) TEXT")
             }
+            try Self.exec(db, """
+                CREATE INDEX IF NOT EXISTS decisions_presented
+                ON decisions(date, agent, chat, request_id)
+                WHERE stage = 'presented' AND request_id IS NOT NULL
+                """)
             try Self.exec(db, "COMMIT")
         } catch { sqlite3_exec(db, "ROLLBACK", nil, nil, nil); throw error }
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)

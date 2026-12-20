@@ -108,3 +108,61 @@ private func auditDatabase(_ file: URL, sql: String) throws {
     #expect(reasons == ["echo old": "-", "sandboxed": "sandboxed", "denyList": "denyList", "echo legacy": "-"])
     #expect(await ledger.lastError == nil)
 }
+
+@Test func capabilityLedgerEnforcesFullSyncTempStorePartialIndexAndAtomicSweep() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("ledger.sqlite")
+    let ledger = CapabilityLedger(file: file)
+
+    let pragmas = try await ledger.connectionPragmasForTesting()
+    #expect(pragmas.journalMode == "wal")
+    #expect(pragmas.synchronous == 2) // FULL
+    #expect(pragmas.tempStore == 2)   // MEMORY
+
+    let now = Date()
+    let staleRaw = now.addingTimeInterval(-(CapabilityLedger.rawRetention + 3_600))
+    let staleDaily = now.addingTimeInterval(-(CapabilityLedger.aggregateRetention + 2 * 86_400))
+    await ledger.record(.init(date: staleRaw, chatID: "chat-old", runID: nil, projectID: nil, roleID: "developer", agent: "codex",
+        record: .init(tool: "Bash", capability: .shell, target: "old", decision: .asked, requestID: "req-old", stage: .presented), audit: false))
+    await ledger.record(.init(date: staleDaily, chatID: "chat-ancient", runID: nil, projectID: nil, roleID: "developer", agent: "codex",
+        record: .init(tool: "Bash", capability: .shell, target: "ancient", decision: .allowed), audit: false))
+    await ledger.record(.init(date: now, chatID: "chat-new", runID: nil, projectID: nil, roleID: "developer", agent: "claude",
+        record: .init(tool: "Bash", capability: .shell, target: "fresh", decision: .asked, requestID: "req-new", stage: .presented), audit: false))
+    await ledger.flush()
+
+    // Verify partial index exists and is selected by SQLite query planner for interruptions().
+    var handle: OpaquePointer?
+    #expect(sqlite3_open(file.path, &handle) == SQLITE_OK)
+    defer { sqlite3_close(handle) }
+    var planStmt: OpaquePointer?
+    let planSQL = """
+        EXPLAIN QUERY PLAN
+        SELECT COUNT(*) FROM (SELECT agent, chat, request_id FROM decisions
+        WHERE date >= 0 AND stage = 'presented' AND request_id IS NOT NULL
+        GROUP BY agent, chat, request_id)
+        """
+    #expect(sqlite3_prepare_v2(handle, planSQL, -1, &planStmt, nil) == SQLITE_OK)
+    var planLines: [String] = []
+    while sqlite3_step(planStmt) == SQLITE_ROW {
+        if let text = sqlite3_column_text(planStmt, 3) {
+            planLines.append(String(cString: text))
+        }
+    }
+    sqlite3_finalize(planStmt)
+    #expect(planLines.contains { $0.contains("decisions_presented") })
+
+    // Single-tx sweep removes stale raw and aggregate rows while preserving recent rows.
+    try await ledger.sweep(now: now)
+    #expect(try await ledger.count() == 1)
+    #expect(try await ledger.interruptions(days: 7) == 1)
+    let daily = try await ledger.daily(days: 400)
+    #expect(daily.count == 2) // staleRaw (30d old) stays in daily (< 366d), staleDaily (> 366d) is swept
+
+    // Downgrade check: an older build inserting only legacy columns succeeds with partial index present.
+    let legacyCols = "date, chat, run, project, role, agent, tool, capability, target, decision, turn, audit"
+    let legacyVals = "\(now.timeIntervalSince1970), 'chat-legacy', NULL, NULL, 'developer', 'codex', 'Bash', 'shell', 'echo downgrade', 'allowed', 'turn-1', 0"
+    try auditDatabase(file, sql: "INSERT INTO decisions (\(legacyCols)) VALUES (\(legacyVals));")
+    #expect(try await ledger.count() == 2)
+}
