@@ -163,7 +163,7 @@ public actor CodexIntegration: AgentIntegration {
         let epoch = await client.transport.accountEpoch
         return .success(AgentDescriptor(context: .init(connection: .originalCodex, accountRevision: epoch), identityMode: .appOwnedHome,
             capabilities: Set<AgentCapability>([.interactiveSessions, .scheduledExecution, .isolatedGeneration, .history, .archive, .streaming,
-                           .approvals, .userQuestions, .interruption, .taskCancellation, .authenticationManagement, .modelDiscovery,
+                           .approvals, .userQuestions, .interruption, .taskCancellation, .contextCompaction, .authenticationManagement, .modelDiscovery,
                            .usage, .accountLimits, .workflowRegistration]).union(browserProfilesEnabled ? [.browserProfiles] : []), permissions: permissionSupport, routes: routes, engine: engine))
     }
     public func disconnect() async {
@@ -650,6 +650,9 @@ public actor CodexIntegration: AgentIntegration {
             await stopChromeWorker(session, releaseFirst: true)
         }
         return result
+    }
+    public func compact(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> {
+        await perform(context, session: session) { try await self.worker(for: session).compact(session) }
     }
     public func delete(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> {
         let result = await perform(context, session: session) { try await self.worker(for: session).delete(session) }

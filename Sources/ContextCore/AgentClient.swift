@@ -134,6 +134,9 @@ public actor AgentClient {
     public func reduceHistory(_ session: AgentSessionReference) async throws -> AgentHistoryReduction? {
         try await integration.reduceHistory(session, context: descriptor().context).value()
     }
+    public func compact(_ session: AgentSessionReference) async throws {
+        try await integration.compact(session, context: descriptor().context).value()
+    }
     public func rename(_ session: AgentSessionReference, title: String) async throws { try await integration.rename(session, title: title, context: descriptor().context).value() }
     public func setArchived(_ archived: Bool, session: AgentSessionReference) async throws { try await integration.setArchived(archived, session: session, context: descriptor().context).value() }
     public func delete(_ session: AgentSessionReference) async throws { try await integration.delete(session, context: descriptor().context).value() }

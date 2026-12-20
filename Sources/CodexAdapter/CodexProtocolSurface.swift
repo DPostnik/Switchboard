@@ -55,7 +55,7 @@ enum CodexProtocolSurface {
     static let requests: Set<String> = [
         "initialize", "account/read", "account/login/start", "account/logout", "model/list", "account/rateLimits/read",
         "skills/extraRoots/set", "thread/start", "thread/resume", "turn/start", "turn/interrupt", "thread/name/set",
-        "thread/archive", "thread/unarchive", "thread/delete", "thread/read", "config/read", "mcpServerStatus/list",
+        "thread/archive", "thread/unarchive", "thread/delete", "thread/read", "thread/compact/start", "config/read", "mcpServerStatus/list",
         "thread/unsubscribe", "thread/loaded/list", "thread/turns/list", "thread/items/list",
         "thread/backgroundTerminals/list", "thread/backgroundTerminals/terminate"
     ]

@@ -30,7 +30,12 @@ import AgentContract
                 }
                 effort = requestedEffort
             } else {
-                effort = chosen?.defaultEffort ?? resolvedDefaultEffort(agent, project: project.id)
+                let preferred = resolvedDefaultEffort(agent, project: project.id)
+                if let chosen, !chosen.efforts.isEmpty, !chosen.efforts.contains(preferred) {
+                    effort = chosen.defaultEffort
+                } else {
+                    effort = preferred
+                }
             }
         }
         let explicitRole = try remoteRole(options)

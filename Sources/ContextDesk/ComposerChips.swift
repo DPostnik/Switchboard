@@ -113,10 +113,19 @@ struct ContextRing: View {
     let usage: UsageSnapshot?
     /// The chat's agent, named until its first answer brings metrics.
     let agentName: String
+    /// One-click compaction action when the open chat can compact right now.
+    var onCompact: (() -> Void)? = nil
     @State private var showingDetails = false
 
     /// The indicator turns amber from this share of the context window.
     static let highFraction = 0.8
+    /// From this share of the window, offer a one-click compact shortcut beside the indicator.
+    static let suggestCompactFraction = 0.65
+
+    /// True once occupied context crosses the soft compaction suggestion threshold.
+    static func shouldSuggestCompact(_ usage: UsageSnapshot?) -> Bool {
+        (usage?.contextFraction ?? 0) >= suggestCompactFraction
+    }
 
     /// Short summary for the tooltip and VoiceOver: the context share (or "no data") and the cache time.
     static func summary(_ usage: UsageSnapshot?, cache: PromptCacheState?, language: AppLanguage = L10n.language) -> String {
@@ -132,17 +141,34 @@ struct ContextRing: View {
     }
 
     var body: some View {
-        // The cache state depends on the clock, so it is re-read every 30 seconds, as the footer badge did.
-        TimelineView(.periodic(from: .now, by: 30)) { context in
-            let cache = usage?.cacheState(now: context.date)
-            Button { showingDetails.toggle() } label: { label(cache: cache) }
+        HStack(spacing: .ui(6)) {
+            if Self.shouldSuggestCompact(usage), let onCompact {
+                let high = (usage?.contextFraction ?? 0) >= Self.highFraction
+                Button(action: onCompact) {
+                    HStack(spacing: .ui(3)) {
+                        Image(systemName: "arrow.down.right.and.arrow.up.left").font(.ui(.caption2))
+                        Text(L10n.text("Сжать", "Compact")).lineLimit(1)
+                    }.foregroundStyle(high ? DeskPalette.attention : DeskPalette.accent)
+                }
                 .buttonStyle(QuietFooterButtonStyle())
                 .pointingHandCursor()
-                .help(Self.help(usage, cache: cache))
-                .accessibilityLabel(Self.summary(usage, cache: cache))
-        }
-        .popover(isPresented: $showingDetails) {
-            UsageDetail(usage: usage, agentName: agentName).padding(20).frame(width: 330).deskPopoverSurface()
+                .help(L10n.text("Сжать контекст разговора (/compact)", "Compact conversation context (/compact)"))
+                .accessibilityLabel(L10n.text("Сжать контекст", "Compact context"))
+            }
+            // The cache state depends on the clock, so it is re-read every 30 seconds, as the footer badge did.
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+                let cache = usage?.cacheState(now: context.date)
+                Button { showingDetails.toggle() } label: { label(cache: cache) }
+                    .buttonStyle(QuietFooterButtonStyle())
+                    .pointingHandCursor()
+                    .help(Self.help(usage, cache: cache))
+                    .accessibilityLabel(Self.summary(usage, cache: cache))
+            }
+            .popover(isPresented: $showingDetails) {
+                UsageDetail(usage: usage, agentName: agentName, onCompact: onCompact.map { compact in
+                    { showingDetails = false; compact() }
+                }).padding(20).frame(width: 330).deskPopoverSurface()
+            }
         }
     }
 

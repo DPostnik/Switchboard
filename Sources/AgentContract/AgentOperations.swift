@@ -234,6 +234,8 @@ public protocol AgentIntegration: Sendable {
     /// Replaces the tool bodies in the adapter's own stored history of an idle, archived session with headlines and
     /// metadata. Returns nil when the history is already reduced. Adapters whose history lives with the engine do not support it.
     func reduceHistory(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<AgentHistoryReduction?>
+    /// Compacts the session's conversation context via an engine RPC (e.g. Codex `thread/compact/start`).
+    func compact(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void>
     func rename(_ session: AgentSessionReference, title: String, context: AgentContext) async -> AgentResult<Void>
     func setArchived(_ archived: Bool, session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void>
     func delete(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void>
@@ -260,6 +262,9 @@ extension AgentIntegration {
     }
     public func reduceHistory(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<AgentHistoryReduction?> {
         .rejected(.unsupported(.history))
+    }
+    public func compact(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> {
+        .rejected(.unsupported(.contextCompaction))
     }
     public func relocate(_ session: AgentSessionReference, to directory: String, context: AgentContext) async -> AgentResult<Void> {
         .rejected(.unsupported(.history))

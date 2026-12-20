@@ -1618,6 +1618,11 @@ func claudeBashUnderTheSandboxFollowsTheCLIFlag(_ command: String, _ flag: Bool,
     #expect(!ContextRing.help(half, cache: .warm(remaining: 2500)).contains(UsageDetail.cacheHelp))
     #expect(ModelChip.title(model: "Opus 5.5", effort: "High") == "Opus 5.5 · High")
     #expect(ModelChip.title(model: "Auto", effort: nil) == "Auto")
+    #expect(!ContextRing.shouldSuggestCompact(nil))
+    #expect(!ContextRing.shouldSuggestCompact(UsageSnapshot(last: 640_000)))
+    #expect(!ContextRing.shouldSuggestCompact(UsageSnapshot(last: 649, window: 1_000)))
+    #expect(ContextRing.shouldSuggestCompact(UsageSnapshot(last: 650, window: 1_000)))
+    #expect(ContextRing.shouldSuggestCompact(UsageSnapshot(last: 850, window: 1_000)))
 }
 
 private let claudeSkills = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Skills")

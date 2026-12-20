@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Added context-budget and early-clarification guidance in `AgentAutonomy`, fixed remote Antigravity/session-model chats to honor `medium` and project default reasoning effort instead of raw ACP `high`, and added a one-click context compaction shortcut at >=65% usage (using Codex `thread/compact/start` RPC or `/compact` on Claude and Antigravity).
+
 - Optimized `BrowserRuntime` CDP session reuse and process checks (Wave 1D-4): reused persistent `self.cdp` connections in `Browser.page_session()` for verified `(port, target, pid, birth)` identities (performing full `page_targets()` re-verification on any error, reconnect, target switch, or listener PID/start-time change) and collapsed `ChromeHost.process_gone()` from two `ps` spawns (`stat` + `lstart`) into a single `ps -o stat=,lstart=` invocation.
 
 - Optimized `ExternalSandboxPlanner` git resolution and `prepare -> submit` boundary handoff (Wave 1D-1): made `locate("git")` lazy in `ExternalSandboxPlanner.resolveGit` with a `(resolvedPath, symlink dev/ino/mtime, target dev/ino/mtime)` cache that invalidates immediately on symlink retargeting or binary changes, and passed single-use prepared boundary state from `prepare` to `submit` in `CodexIntegration` and `ACPIntegration` (discarding and recompiling on any grant, permission, project, route, or MCP change).

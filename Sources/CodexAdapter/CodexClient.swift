@@ -461,6 +461,11 @@ public actor CodexClient {
             "threadId": .string(try nativeID(session)), "name": .string(title)
         ]))
     }
+    public func compact(_ session: AgentSessionReference) async throws {
+        let id = try nativeID(session)
+        _ = try await transport.request("thread/compact/start", params: .object(["threadId": .string(id)]), timeout: 60)
+        modelContextCache.invalidate(session)
+    }
     public func setArchived(_ archived: Bool, session: AgentSessionReference) async throws {
         let id = try nativeID(session)
         do {

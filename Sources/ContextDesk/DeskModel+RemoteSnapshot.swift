@@ -303,7 +303,11 @@ import AgentContract
     private func remoteModelOption(_ info: AgentModelInfo, agent: AgentConnectionID, tag: String? = nil) -> RemoteModelOption {
         let hidden = profile(agent)?.hiddenComposerEfforts ?? []
         let efforts = info.efforts.filter { !hidden.contains($0) }
-        let defaultEffort: String? = efforts.isEmpty ? nil : (efforts.contains(info.defaultEffort) ? info.defaultEffort : efforts.first)
+        let preferred = profile(agent)?.sessionDefault?.effort
+        let defaultEffort: String? = efforts.isEmpty ? nil : (
+            preferred.flatMap { efforts.contains($0) ? $0 : nil }
+            ?? (efforts.contains(info.defaultEffort) ? info.defaultEffort : efforts.first)
+        )
         return RemoteModelOption(id: info.id, name: info.displayName, agent: tag,
                                  efforts: efforts.isEmpty ? nil : efforts, defaultEffort: defaultEffort)
     }

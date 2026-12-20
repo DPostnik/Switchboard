@@ -609,7 +609,8 @@ struct ChatView: View {
             Spacer(minLength: .ui(4))
             HStack(spacing: .ui(6)) {
                 if model.chatID != nil {
-                    ChatContextRing(activity: model.activity, chatID: model.chatID, agentName: model.currentAgentName)
+                    ChatContextRing(activity: model.activity, chatID: model.chatID, agentName: model.currentAgentName,
+                                    onCompact: model.canCompactCurrentChat ? { Task { await model.compactCurrentChat() } } : nil)
                 }
                 ComposerPullRequestChip(model: model)
             }
@@ -799,6 +800,7 @@ struct MessageRow: View {
 struct UsageDetail: View {
     let usage: UsageSnapshot?
     var agentName = TranscriptItem.legacyAgentName
+    var onCompact: (() -> Void)? = nil
     /// Until the window is reported, the occupied size alone is still a measurement.
     static func footer(_ usage: UsageSnapshot?, language: AppLanguage = L10n.language) -> String {
         if let percent = ContextRing.percent(usage) { return L10n.text("Контекст ≈\(percent)", "Context ≈\(percent)", language: language) }
@@ -886,6 +888,14 @@ struct UsageDetail: View {
                 }
                 Text(L10n.text("Обновлено в \(Self.time(usage.measuredAt))", "Updated at \(Self.time(usage.measuredAt))"))
                     .font(.ui(.caption)).foregroundStyle(.secondary)
+                if let onCompact {
+                    Button(action: onCompact) {
+                        Label(L10n.text("Сжать контекст", "Compact context"), systemImage: "arrow.down.right.and.arrow.up.left")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(DeskButtonStyle(kind: ContextRing.shouldSuggestCompact(usage) ? .wash : .secondary, compact: true))
+                    .pointingHandCursor()
+                }
             } else { Text(L10n.text("Показатели появятся после ответа \(agentName).", "Metrics will appear after \(agentName) responds.")) }
             Text(L10n.text("Процент — оценка, а не порог сжатия. Кэш входит во вход. Это не расход лимита подписки.", "The percentage is an estimate, not the compaction threshold. Cached tokens are part of input. This is not subscription usage."))
                 .font(.ui(.caption)).foregroundStyle(.tertiary)

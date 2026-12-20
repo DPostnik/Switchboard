@@ -210,3 +210,10 @@ import ContextCore
     #expect(devPrompt.contains("Heavy work in Switchboard") || devPrompt.contains("Тяжёлая работа в Switchboard"))
     #expect(!readerPrompt.contains("SWITCHBOARD_EXTERNAL_SANDBOX=1") && devPrompt.contains("SWITCHBOARD_EXTERNAL_SANDBOX=1"))
 }
+
+@Test func contextProtectionAndEarlyClarificationGuidanceReachesBothLanguages() {
+    let ru = AgentAutonomy.instructions(language: .russian)
+    let en = AgentAutonomy.instructions(language: .english)
+    #expect(ru.contains("Береги контекст") && ru.contains("подагенту чтения") && ru.contains("уточни симптом"))
+    #expect(en.contains("Protect context") && en.contains("read-only research subagent") && en.contains("clarifying question about the symptom"))
+}

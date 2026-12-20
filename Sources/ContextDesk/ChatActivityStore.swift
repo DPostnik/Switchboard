@@ -158,7 +158,8 @@ struct ChatContextRing: View {
     let activity: ChatActivityStore
     let chatID: String?
     let agentName: String
+    var onCompact: (() -> Void)? = nil
     var body: some View {
-        ContextRing(usage: chatID.flatMap { activity.usage[$0] }, agentName: agentName)
+        ContextRing(usage: chatID.flatMap { activity.usage[$0] }, agentName: agentName, onCompact: onCompact)
     }
 }

@@ -681,3 +681,34 @@ private func commandFixture() throws -> (URL, URL) {
         await client.stop()
     } catch { await client.stop(); throw error }
 }
+
+@Test func codexCompactStartsThreadCompactionAndInvalidatesModelContextCache() async throws {
+    let (root, executable) = try commandFixture()
+    defer { try? FileManager.default.removeItem(at: root) }
+    try Data("codex/0.160.0".utf8).write(to: root.appendingPathComponent("user-agent"))
+    let wire = CodexConnection()
+    let client = CodexClient(transport: wire)
+    try await client.start(executable: executable, home: root)
+    do {
+        let dev = AgentRoleCatalog.preset(AgentRoleID.developer).profile
+        let session = try await client.createSession(projectPath: root.path, permissions: dev, model: "gpt-6.2-sol", route: .direct)
+        _ = try await client.send("turn 1", to: session, projectPath: root.path, permissions: dev, model: "gpt-6.2-sol", effort: "")
+        _ = try await wire.request("test/notify", params: .object([
+            "method": .string("turn/completed"),
+            "params": .object(["threadId": .string(session.nativeID), "turn": .object(["id": .string("native-turn"), "status": .string("completed"), "items": .array([])])])
+        ]))
+        try await Task.sleep(for: .milliseconds(25))
+        try await client.compact(session)
+        _ = try await client.send("turn 2", to: session, projectPath: root.path, permissions: dev, model: "gpt-6.2-sol", effort: "")
+        let calls = try await wire.request("test/calls").array
+        let compactCalls = calls.filter { $0["method"].string == "thread/compact/start" }
+        #expect(compactCalls.count == 1)
+        #expect(compactCalls[0]["params"]["threadId"].string == session.nativeID)
+        let starts = calls.filter { $0["method"].string == "turn/start" }
+        #expect(starts.count == 2)
+        // Compact invalidated the cached model context, so turn 2 includes the context block again.
+        #expect(starts[0]["params"]["input"].array.count == 2)
+        #expect(starts[1]["params"]["input"].array.count == 2)
+        await client.stop()
+    } catch { await client.stop(); throw error }
+}

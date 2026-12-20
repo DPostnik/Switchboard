@@ -620,6 +620,18 @@ struct ChatRunState: Equatable {
     var currentAction: PendingAction? { pending.first { $0.threadID == chatID } }
     var currentUsage: UsageSnapshot? { chatID.flatMap { usage[$0] } }
     var canSend: Bool { selectedChat?.isScheduledRecord != true && (chatID.map { chatIsAvailable($0) } ?? isRegistered(currentAgent)) && !selectedChatIsArchived && !isChangingChat(currentRunKey) && currentAgentConnected && currentAgentAuthenticated && roleRefusal.isEmpty && selectedProject != nil && !sending && !creatingWorktree && !loadingChat && composer.hasMessage }
+    /// True when the open chat has a started session and is idle enough to compact its context.
+    var canCompactCurrentChat: Bool {
+        guard let thread = chatID, let chat = chat(thread), chat.nativeSession != nil else { return false }
+        return !chat.isScheduledRecord && chatIsAvailable(thread) && !selectedChatIsArchived
+            && !isChangingChat(thread) && currentAgentConnected && currentAgentAuthenticated
+            && roleRefusal.isEmpty && selectedProject != nil && !busy && !sending && !loadingChat
+            && !shuttingDown && visibleQueue.isEmpty && currentAction == nil
+    }
+    private func supportsRPCCompaction(_ thread: String) -> Bool {
+        guard let connection = connectionOfChat(thread) else { return false }
+        return agentState(connection).descriptor?.capabilities.contains(.contextCompaction) == true
+    }
     var supportedEfforts: [String] {
         models.first { $0.id == currentModel }?.efforts ?? []
     }
@@ -1574,6 +1586,11 @@ struct ChatRunState: Equatable {
             worktree = prepared.worktree
         }
         let text = composer.text; composer.text = ""
+        if text.trimmingCharacters(in: .whitespacesAndNewlines) == "/compact",
+           let thread = chatID, !busy, visibleQueue.isEmpty, !shuttingDown, supportsRPCCompaction(thread) {
+            await compactCurrentChat()
+            return
+        }
         let localID = "local-user:" + UUID().uuidString
         if shuttingDown, let thread = chatID {
             holdForRestart(QueuedMessage(id: localID, threadID: thread, projectID: project.id, text: text,
@@ -1590,6 +1607,45 @@ struct ChatRunState: Equatable {
         }
         await deliver(text: text, project: project, threadID: chatID, localID: localID,
                       selectedModel: currentModel, selectedEffort: currentEffort, worktree: worktree)
+    }
+    /// Compacts the open chat's context via RPC when the engine advertises `.contextCompaction`, or `/compact` otherwise.
+    func compactCurrentChat() async {
+        guard canCompactCurrentChat, let thread = chatID, let project = selectedProject else { return }
+        await cancelScheduledQuota(in: thread); dropLimitResume(thread)
+        noteUserActivityInChatForHandoffPlan(thread)
+        guard supportsRPCCompaction(thread) else {
+            let localID = "local-user:" + UUID().uuidString
+            await deliver(text: "/compact", project: project, threadID: thread, localID: localID,
+                          selectedModel: currentModel, selectedEffort: currentEffort)
+            return
+        }
+        runs[thread, default: ChatRunState()].sending = true
+        activity.setStatus(L10n.text("Сжимает контекст…", "Compacting context…"), for: thread)
+        defer {
+            runs[thread, default: ChatRunState()].sending = false
+            if runs[thread]?.running != true { activity.setStatus(nil, for: thread) }
+            scheduleQueue(threadID: thread)
+        }
+        do {
+            let client = try clientForChat(thread)
+            let session = try sessionForChat(thread)
+            if !loadedThreads.contains(thread) {
+                let workingDirectory = workingDirectory(forChat: thread) ?? project.path
+                let role = chat(thread)?.resolvedRole(in: project, catalog: roleCatalog) ?? project.chatRole(roleCatalog)
+                let addOns = chat(thread)?.resolvedAddOns(in: project) ?? []
+                let baseAccess = role.profile(for: project, addOns: addOns, sharedRoots: sharedRoots)
+                let access = RemoteAttachmentInbox.access(baseAccess, project: project.id, projectPath: workingDirectory, chat: thread)
+                let userChromeGrant = try await UserChromeControl.shared.grant(chat: thread, projectRoot: workingDirectory,
+                    allowed: state.userChromeEnabled != false && access.effective.browser == .appAndUserChrome)
+                let mailGrant = try await MailBroker.shared.grant(chat: thread, connectors: access.effective.connectors, scheduled: false)
+                try await client.resume(session, projectPath: workingDirectory, permissions: access, route: .direct,
+                                        kind: .interactive, userChromeGrant: userChromeGrant, mailGrant: mailGrant)
+                loadedThreads.insert(thread)
+            }
+            try await client.compact(session)
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
     /// `worktree` is the new chat's own worktree (only with `threadID == nil`); an existing chat keeps its own folder.
     func deliver(text: String, project: Project, threadID: String?, localID: String,

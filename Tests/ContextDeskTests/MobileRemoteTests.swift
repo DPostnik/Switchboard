@@ -737,3 +737,167 @@ import ContextCore
     #expect(try await model.executeRemote(validCmd) == "submitted")
     #expect(model.state.chats[0].unreadCompletionID == completion2)
 }
+
+private actor CompactionStubAgent: AgentIntegration {
+    let connection: AgentConnectionID
+    let capabilities: Set<AgentCapability>
+    let modelsList: [AgentModelInfo]
+    nonisolated let events: AsyncStream<AgentEvent>
+    private let continuation: AsyncStream<AgentEvent>.Continuation
+    private(set) var compactCalls: [AgentSessionReference] = []
+    private(set) var submittedPrompts: [String] = []
+
+    init(connection: AgentConnectionID, capabilities: Set<AgentCapability>, models: [AgentModelInfo] = []) {
+        self.connection = connection
+        self.capabilities = capabilities
+        self.modelsList = models
+        var streamCont: AsyncStream<AgentEvent>.Continuation!
+        self.events = AsyncStream { streamCont = $0 }
+        self.continuation = streamCont
+    }
+
+    private var descriptorValue: AgentDescriptor {
+        AgentDescriptor(
+            context: .init(connection: connection, accountRevision: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!),
+            identityMode: .appOwnedHome,
+            capabilities: capabilities,
+            permissions: AgentPermissionSupport(roleProfiles: true),
+            routes: [.direct]
+        )
+    }
+
+    func connect(_ configuration: AgentConnectionConfiguration) async -> AgentResult<AgentDescriptor> { .success(descriptorValue) }
+    func descriptor() async -> AgentResult<AgentDescriptor> { .success(descriptorValue) }
+    func disconnect() async {}
+    func observe(sessions: [AgentSessionReference]) async {}
+    func account() async -> AgentResult<AgentAccountInfo> { .success(.init(authenticated: true, plan: nil)) }
+    func authenticate(_ action: AgentAuthenticationAction) async -> AgentResult<AgentAuthenticationStep> { .success(.complete) }
+    func models() async -> AgentResult<[AgentModelInfo]> { .success(modelsList) }
+    func limits() async -> AgentResult<AccountLimits> { .rejected(.unsupported(.accountLimits)) }
+    func configure(_ tools: AgentToolConfiguration, context: AgentContext) async -> AgentResult<Void> { .success(()) }
+    func prepare(_ request: AgentExecutionRequest) async -> AgentResult<AgentSessionReference> {
+        .success(request.session ?? AgentSessionReference(connection: connection, nativeID: "native-" + UUID().uuidString))
+    }
+    func submit(_ request: AgentExecutionRequest) async -> AgentResult<AgentExecutionHandle> {
+        submittedPrompts.append(request.prompt)
+        let session = request.session ?? AgentSessionReference(connection: connection, nativeID: "native")
+        return .success(AgentExecutionHandle(context: request.model.context, requestID: request.id, session: session, turnID: "turn-1"))
+    }
+    func cancel(_ execution: AgentExecutionHandle) async -> AgentResult<AgentCancellation> { .success(.confirmed) }
+    func answer(_ id: UUID, session: AgentSessionReference, context: AgentContext, response: AgentInteractionResponse) async -> AgentResult<Void> { .success(()) }
+    func rejectInteraction(_ id: UUID) async {}
+    func history(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<[AgentHistoryTurn]> { .success([]) }
+    func summarySource(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<AgentSummarySource> { .rejected(.unsupported(.history)) }
+    func compact(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> {
+        guard capabilities.contains(.contextCompaction) else { return .rejected(.unsupported(.contextCompaction)) }
+        compactCalls.append(session)
+        return .success(())
+    }
+    func rename(_ session: AgentSessionReference, title: String, context: AgentContext) async -> AgentResult<Void> { .success(()) }
+    func setArchived(_ archived: Bool, session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> { .success(()) }
+    func delete(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> { .success(()) }
+    func generate(_ request: AgentGenerationRequest, environment: AgentGenerationEnvironment, willStart: @escaping @Sendable () async throws -> Void) async -> AgentResult<AgentGenerationOutput> {
+        .rejected(.unsupported(.isolatedGeneration))
+    }
+    func cancelGeneration(_ id: UUID) async {}
+}
+
+@Test @MainActor func remoteSessionDefaultEffortPrefersProfileMediumOverRawHigh() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("remote-effort-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    var agyProfile = AgentIntegrationFactory.antigravityProfile
+    agyProfile.installation = nil
+    let agy = agyProfile.connection
+    let neon = AgentModelInfo(id: "gemini-4-neon", displayName: "Gemini Neon", isDefault: false,
+                              defaultEffort: "high", efforts: ["low", "medium", "high", "xhigh"])
+    let stub = CompactionStubAgent(connection: agy, capabilities: [.interactiveSessions, .modelDiscovery], models: [neon])
+    let registration = AgentRegistration(profile: agyProfile, integration: stub,
+                                         home: folder.appendingPathComponent("agy"),
+                                         generationHome: folder.appendingPathComponent("agy"), generationExecutable: nil)
+    let model = DeskModel(agents: [registration],
+                          store: AppStore(file: folder.appendingPathComponent("state.sqlite")),
+                          capabilityLedger: CapabilityLedger(file: folder.appendingPathComponent("ledger.sqlite")),
+                          summaryResources: nil, summaryHome: folder.appendingPathComponent("codex"),
+                          jobStore: JobStore(file: folder.appendingPathComponent("jobs.json")))
+    let project = Project(path: folder.path)
+    model.state.projects = [project]
+    model.projectID = project.id
+    await model.connect(agy)
+
+    let options = model.remoteNewChatModels(agy)
+    #expect(options.first(where: { $0.id == "gemini-4-neon" })?.defaultEffort == "medium")
+
+    var cmd = RemoteCommand(
+        owner: UUID().uuidString.lowercased(),
+        device: UUID().uuidString.lowercased(),
+        project: project.id.uuidString,
+        chat: "",
+        kind: "create",
+        text: "hello"
+    )
+    let chatID = "mobile:" + cmd.id.lowercased()
+    cmd.chat = chatID
+    cmd.settings = RemoteSettingsChange(options: RemoteChatOptions(model: "gemini-4-neon", effort: nil))
+    #expect(try await model.executeRemote(cmd) == "submitted")
+    let created = try #require(model.state.chats.first { $0.id == chatID })
+    #expect(created.effort == "medium")
+    await model.shutdown()
+}
+
+@Test @MainActor func compactCurrentChatUsesRPCWhenSupportedAndSlashCommandOtherwise() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("compact-chat-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+
+    var slashProfile = AgentIntegrationFactory.antigravityProfile
+    slashProfile.installation = nil
+    let rpcConn = AgentConnectionID.originalCodex
+    let slashConn = slashProfile.connection
+    let rpcStub = CompactionStubAgent(connection: rpcConn, capabilities: [.interactiveSessions, .contextCompaction])
+    let slashStub = CompactionStubAgent(connection: slashConn, capabilities: [.interactiveSessions])
+    let registrations = [
+        AgentRegistration(profile: AgentIntegrationFactory.codexProfile, integration: rpcStub,
+                          home: folder.appendingPathComponent("codex"),
+                          generationHome: folder.appendingPathComponent("codex"), generationExecutable: nil),
+        AgentRegistration(profile: slashProfile, integration: slashStub,
+                          home: folder.appendingPathComponent("agy"),
+                          generationHome: folder.appendingPathComponent("agy"), generationExecutable: nil),
+    ]
+    let model = DeskModel(agents: registrations,
+                          store: AppStore(file: folder.appendingPathComponent("state.sqlite")),
+                          capabilityLedger: CapabilityLedger(file: folder.appendingPathComponent("ledger.sqlite")),
+                          summaryResources: nil, summaryHome: folder.appendingPathComponent("codex"),
+                          jobStore: JobStore(file: folder.appendingPathComponent("jobs.json")))
+    let project = Project(path: folder.path)
+    model.state.projects = [project]
+    model.projectID = project.id
+    await model.connect(rpcConn)
+    await model.connect(slashConn)
+
+    // 1. Codex (supports .contextCompaction RPC): both compactCurrentChat() and typing "/compact" call compact RPC.
+    let rpcSession = AgentSessionReference(connection: rpcConn, nativeID: "codex-native-1")
+    let rpcChat = Chat(session: rpcSession, projectID: project.id, title: "Codex", model: "gpt-6.2-sol")
+    model.state.chats = [rpcChat]
+    model.chatID = rpcChat.id
+    #expect(model.canCompactCurrentChat)
+    await model.compactCurrentChat()
+    #expect(await rpcStub.compactCalls == [rpcSession])
+    #expect(await rpcStub.submittedPrompts.isEmpty)
+
+    model.composer.text = "/compact"
+    await model.send()
+    #expect(await rpcStub.compactCalls == [rpcSession, rpcSession])
+    #expect(await rpcStub.submittedPrompts.isEmpty)
+
+    // 2. Antigravity (no .contextCompaction RPC): compactCurrentChat() sends "/compact" via submit.
+    let slashSession = AgentSessionReference(connection: slashConn, nativeID: "agy-native-1")
+    let slashChat = Chat(session: slashSession, projectID: project.id, title: "Agy", model: "gemini-4-neon")
+    model.state.chats.append(slashChat)
+    model.chatID = slashChat.id
+    #expect(model.canCompactCurrentChat)
+    await model.compactCurrentChat()
+    #expect(await slashStub.compactCalls.isEmpty)
+    #expect(await slashStub.submittedPrompts == ["/compact"])
+    await model.shutdown()
+}

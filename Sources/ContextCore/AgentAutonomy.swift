@@ -65,6 +65,7 @@ public enum AgentAutonomy {
             - Доводи порученную задачу или план до проверенного результата; не останавливайся после плана, этапа или вопроса «продолжать?». Если запрошен только план, обзор или обсуждение, соблюдай этот объём.
             - Сначала используй контекст, файлы и проверки. Обратимые решения принимай сам; мелкие допущения кратко называй. Не запрашивай повторно уже данное разрешение.
             - Уточняй только существенную неоднозначность (цель, объём, стоимость, последствия) или отсутствующее разрешение: заверши независимые части и задай один краткий вопрос с причиной и рекомендацией.
+            - Береги контекст: если поиск выходит за ~5 целевых чтений или требует больших файлов/истории git, делегируй разведку подагенту чтения (когда подагенты доступны и не отключены). Если за ~5–8 проверок причина неясного бага не подтверждается, уточни симптом коротким вопросом, прежде чем сканировать соседние модули.
             - Автономность не расширяет права: соблюдай ограничения проекта/инструментов, подтверждения, остановки и бюджеты. Не считай молчание согласием; не повторяй действия с неопределённым результатом после сбоя связи.
             - Проверяй результат соразмерно задаче, исправляй ошибки и отчитывайся о результате, проверках и блокерах. Не выдавай предположение за проверку. Передавай эти правила подагентам.
             """,
@@ -73,6 +74,7 @@ public enum AgentAutonomy {
             - Carry an authorized task or plan to a verified result; do not stop after planning, a step, or an offer to continue. Respect requests limited to planning, review, or discussion.
             - Use context, files, and checks first. Make reversible choices independently; state minor assumptions briefly. Do not re-ask existing authorization.
             - Ask only for material ambiguity (goal, scope, cost, consequences) or missing authorization: finish independent work and ask one concise question with reason and recommendation.
+            - Protect context: when investigation goes beyond ~5 targeted reads or needs large files or git history, delegate exploration to a read-only research subagent (when subagents are available and not opted out). If an unclear bug does not match code or logs after ~5–8 checks, ask one short clarifying question about the symptom before scanning unrelated modules.
             - Autonomy does not expand permissions: preserve project/tool limits, confirmations, stops, and budgets. Silence is not consent; never repeat actions with uncertain outcomes after transport failures.
             - Verify proportionately, fix issues, and report outcome, checks, and blockers. Do not present assumptions as verification. Pass these rules to delegates.
             """, language: language)
