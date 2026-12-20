@@ -119,7 +119,9 @@ import ContextCore
                                       markWebVisible: Bool, isAutoAdvance: Bool = false,
                                       reportUIError: Bool = true) async -> HandoffLaunchOutcome {
         guard !launchingHandoffProposalIDs.contains(id), !shuttingDown else { return .rejected }
-        refreshHandoffProposals()
+        launchingHandoffProposalIDs.insert(id)
+        defer { launchingHandoffProposalIDs.remove(id) }
+        await refreshHandoffProposalsAsync()
         guard let proposal = handoffProposals.first(where: { $0.id == id }) else { return .rejected }
         guard let targetProject = state.projects.first(where: { $0.id == projectID && !$0.isRemoved }) else {
             if reportUIError { self.error = L10n.text("Целевой проект не найден.", "Target project not found.") }
@@ -135,9 +137,6 @@ import ContextCore
         }
         let normalizedModel = HandoffPlanAutoAdvance.normalizedSelection(requestedModel)
         let normalizedEffort = HandoffPlanAutoAdvance.normalizedSelection(requestedEffort)
-
-        launchingHandoffProposalIDs.insert(id)
-        defer { launchingHandoffProposalIDs.remove(id) }
 
         // Unified synchronous launch gate for handoff plan steps (no await between checks and `.preparing`).
         var planSnapshot: (plan: HandoffPlan, step: HandoffPlanStep, position: Int)?
@@ -460,7 +459,7 @@ import ContextCore
 
             // Consume the proposal file once the new chat is durably saved so it can never launch twice.
             HandoffProposalInbox.remove(id, directory: handoffProposalDirectory)
-            refreshHandoffProposals()
+            await refreshHandoffProposalsAsync()
 
             ChatEventLog.append(chat: proposal.sourceChatID, kind: "handoff",
                                 text: "Launched handoff chat \(trimmedTitle) (switchboard-chat:\(reservedID)) in \(targetProject.name)")

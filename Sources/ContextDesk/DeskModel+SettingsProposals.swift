@@ -44,13 +44,14 @@ import AgentContract
     }
     private func applySettingsProposals(_ current: [SettingsProposalReview], unusableAuthors: [(author: String, outcome: SettingsProposalOutcome)]) {
         for item in unusableAuthors { reportUnusableSettingsProposal(author: item.author, outcome: item.outcome) }
-        remoteSettingsProposals.refresh(current, state: state, boundaryNotes: proposalBoundaryNotes)
         let announce = settingsProposalsLoaded
         settingsProposalsLoaded = true
         guard current != settingsProposals else { return }
+        let boundaryNotesByID = Dictionary(uniqueKeysWithValues: current.map { ($0.id, proposalBoundaryNotes($0)) })
+        remoteSettingsProposals.refresh(current, state: state) { boundaryNotesByID[$0.id] ?? [] }
         let known = Set(settingsProposals.map(\.id))
         settingsProposals = current
-        settingsProposalBoundaryNotes = Dictionary(uniqueKeysWithValues: current.map { ($0.id, proposalBoundaryNotes($0)) }.filter { !$0.1.isEmpty })
+        settingsProposalBoundaryNotes = boundaryNotesByID.filter { !$0.value.isEmpty }
         mobileRemote.requestPublication(immediate: true)
         if announce {
             for review in current where !known.contains(review.id) {

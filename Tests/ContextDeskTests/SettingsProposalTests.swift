@@ -793,3 +793,47 @@ private func keychainReview(_ project: Project, add: [AgentPermissionProfile.Key
     edited.reconcileGrantOrigins(previous: previous, source: "settings", now: t2)
     #expect(edited.grantOrigins == nil)
 }
+
+@Test @MainActor func settingsProposalAsyncRefreshSkipsRedundantRemoteRefreshWhenUnchanged() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("settings-unchanged-\(UUID().uuidString)")
+    let inbox = root.appendingPathComponent("inbox", isDirectory: true)
+    try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let model = DeskModel(
+        agents: [],
+        store: AppStore(file: root.appendingPathComponent("metadata.sqlite")),
+        capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
+        summaryResources: nil,
+        summaryHome: root.appendingPathComponent("claude"),
+        jobStore: JobStore(file: root.appendingPathComponent("jobs.json"))
+    )
+    let project = Project(path: root.path)
+    let chat = Chat(id: "c-settings", projectID: project.id, title: "S", model: "m")
+    model.state.projects = [project]
+    model.state.chats = [chat]
+    model.settingsProposalDirectory = inbox
+
+    // Empty initial load still marks settingsProposalsLoaded = true.
+    await model.refreshSettingsProposalsAsync()
+    #expect(model.settingsProposalsLoaded == true)
+    #expect(model.settingsProposals.isEmpty)
+
+    // Write one proposal, load it, and obtain its remote handle.
+    let folder = inbox.appendingPathComponent(chat.id, isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    var change = SettingsProposal.Change(project: project.path)
+    change.addPresets = ["node"]
+    try JSONEncoder().encode(SettingsProposal(chat: nil, reason: "need node", changes: [change]))
+        .write(to: folder.appendingPathComponent("p1.json"))
+
+    await model.refreshSettingsProposalsAsync()
+    #expect(model.settingsProposals.count == 1)
+    let firstApprovals = model.remoteSettingsProposals.approvals(chat: chat.id, sharedProjects: [project.id.uuidString])
+    #expect(firstApprovals.count == 1)
+
+    // Second refresh with identical proposals returns early before remoteSettingsProposals.refresh.
+    await model.refreshSettingsProposalsAsync()
+    let secondApprovals = model.remoteSettingsProposals.approvals(chat: chat.id, sharedProjects: [project.id.uuidString])
+    #expect(secondApprovals.map(\.id) == firstApprovals.map(\.id))
+}

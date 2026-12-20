@@ -1,4 +1,5 @@
 import Combine
+import CryptoKit
 import Darwin
 import Foundation
 import ContextCore
@@ -87,6 +88,20 @@ struct ProjectVerificationSnapshot: Equatable, Sendable {
 enum VerificationQueueIO {
     static let maxStatusBytes = 4_000_000
 
+    struct FileFingerprint: Equatable, Sendable {
+        let inode: UInt64
+        let mtimeSec: Int
+        let mtimeNsec: Int
+        let size: Int64
+    }
+
+    struct DirectivesWriteSignature: Equatable, Sendable {
+        let inode: UInt64
+        let mtimeSec: Int
+        let mtimeNsec: Int
+        let contentDigest: Data
+    }
+
     static func verificationDirectory(projectPath: String) -> URL? {
         let projectReal = realpathString(projectPath)
         guard !projectReal.isEmpty else { return nil }
@@ -102,6 +117,17 @@ enum VerificationQueueIO {
         var st = stat()
         guard lstat(url.path, &st) == 0 else { return nil }
         return UInt64(st.st_ino)
+    }
+
+    static func fileFingerprint(at url: URL) -> FileFingerprint? {
+        var st = stat()
+        guard lstat(url.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return nil }
+        return FileFingerprint(
+            inode: UInt64(st.st_ino),
+            mtimeSec: st.st_mtimespec.tv_sec,
+            mtimeNsec: st.st_mtimespec.tv_nsec,
+            size: Int64(st.st_size)
+        )
     }
 
     static func readStatus(projectPath: String) -> (status: VerificationStatus?, issue: String?) {
@@ -130,6 +156,7 @@ enum VerificationQueueIO {
 
     /// Non-blocking shared-lock probe on `.build/verification/executor.lock`.
     static func probeExecutorLocked(projectPath: String) -> Bool {
+        Perf.recordMainThreadIO("VerificationQueueIO.probeExecutorLocked")
         guard let dir = verificationDirectory(projectPath: projectPath) else { return false }
         let lockPath = dir.appendingPathComponent("executor.lock").path
         let fd = open(lockPath, O_RDONLY | O_NOFOLLOW)
@@ -145,16 +172,19 @@ enum VerificationQueueIO {
     }
 
     /// Writes `host-directives.json` atomically using O_CREAT|O_EXCL|O_NOFOLLOW temp file + rename.
-    static func writeHostDirectives(projectPath: String, directives: VerificationHostDirectives) {
-        guard let dir = verificationDirectory(projectPath: projectPath) else { return }
+    @discardableResult
+    static func writeHostDirectives(projectPath: String, directives: VerificationHostDirectives) -> DirectivesWriteSignature? {
+        Perf.recordMainThreadIO("VerificationQueueIO.writeHostDirectives")
+        guard let dir = verificationDirectory(projectPath: projectPath) else { return nil }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        guard let data = try? encoder.encode(directives) else { return }
+        guard let data = try? encoder.encode(directives) else { return nil }
+        let contentDigest = Data(SHA256.hash(data: data))
         let tempName = ".host-directives-\(UUID().uuidString).tmp"
         let tempPath = dir.appendingPathComponent(tempName).path
         let finalPath = dir.appendingPathComponent("host-directives.json").path
         let fd = open(tempPath, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o644)
-        guard fd >= 0 else { return }
+        guard fd >= 0 else { return nil }
         var wrote = false
         data.withUnsafeBytes { raw in
             guard let base = raw.baseAddress else { return }
@@ -169,14 +199,37 @@ enum VerificationQueueIO {
             wrote = true
         }
         close(fd)
-        guard wrote else { _ = unlink(tempPath); return }
+        guard wrote else { _ = unlink(tempPath); return nil }
         if rename(tempPath, finalPath) != 0 {
             _ = unlink(tempPath)
+            return nil
         }
+        var st = stat()
+        guard lstat(finalPath, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return nil }
+        return DirectivesWriteSignature(
+            inode: UInt64(st.st_ino),
+            mtimeSec: st.st_mtimespec.tv_sec,
+            mtimeNsec: st.st_mtimespec.tv_nsec,
+            contentDigest: contentDigest
+        )
+    }
+
+    /// Returns true only when `host-directives.json` still matches our own write by `(inode, mtime, contentDigest)`.
+    static func matchesSelfWrite(projectPath: String, signature: DirectivesWriteSignature) -> Bool {
+        guard let dir = verificationDirectory(projectPath: projectPath) else { return false }
+        let file = dir.appendingPathComponent("host-directives.json")
+        var st = stat()
+        guard lstat(file.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return false }
+        guard UInt64(st.st_ino) == signature.inode,
+              st.st_mtimespec.tv_sec == signature.mtimeSec,
+              st.st_mtimespec.tv_nsec == signature.mtimeNsec else { return false }
+        guard let data = try? Data(contentsOf: file) else { return false }
+        return Data(SHA256.hash(data: data)) == signature.contentDigest
     }
 
     /// Removes `<project>/build/.pending/Switchboard.app` safely when the user cancels an `awaiting_restart` slot.
     static func removePendingBundle(projectPath: String) {
+        Perf.recordMainThreadIO("VerificationQueueIO.removePendingBundle")
         let projectReal = realpathString(projectPath)
         guard !projectReal.isEmpty else { return }
         let pendingDir = URL(fileURLWithPath: projectPath).appendingPathComponent("build/.pending", isDirectory: true)
@@ -386,16 +439,164 @@ enum VerificationQueuePolicy {
 }
 
 @MainActor final class VerificationQueueObserver: ObservableObject {
+    struct ScanDiagnostics: Equatable, Sendable {
+        var statusReadCount: Int = 0
+        var filteredSelfWriteEvents: Int = 0
+        var skippedStaleHostStateWrites: Int = 0
+        var skippedStaleDirectiveWrites: Int = 0
+    }
+
+    private struct ScannedProject: Sendable {
+        let path: String
+        let dirExists: Bool
+        let status: VerificationStatus?
+        let issue: String?
+        let executorLocked: Bool
+    }
+
+    /// Confined exclusively to `ioQueue`.
+    private final class IOState: @unchecked Sendable {
+        var watchers: [String: (inode: UInt64, source: DispatchSourceFileSystemObject)] = [:]
+        var statusFingerprints: [String: VerificationQueueIO.FileFingerprint] = [:]
+        var cachedStatus: [String: (status: VerificationStatus?, issue: String?)] = [:]
+        var lastExecutorLocked: [String: Bool] = [:]
+        var lastSelfWrite: [String: VerificationQueueIO.DirectivesWriteSignature] = [:]
+        var lastHostStateRevision: UInt64 = 0
+        var lastDirectivesRevision: [String: UInt64] = [:]
+        var diagnostics = ScanDiagnostics()
+
+        func syncWatcher(
+            for projectPath: String,
+            ioQueue: DispatchQueue,
+            onExternalChange: @escaping @Sendable (String) -> Void
+        ) {
+            guard let dir = VerificationQueueIO.verificationDirectory(projectPath: projectPath),
+                  let inode = VerificationQueueIO.directoryInode(dir) else {
+                watchers.removeValue(forKey: projectPath)?.source.cancel()
+                return
+            }
+            if let existing = watchers[projectPath], existing.inode == inode { return }
+            watchers.removeValue(forKey: projectPath)?.source.cancel()
+            let fd = open(dir.path, O_EVTONLY)
+            guard fd >= 0 else { return }
+            let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .rename, .delete], queue: ioQueue)
+            source.setEventHandler { [weak self] in
+                guard let self else { return }
+                if self.shouldFilterDirectoryEvent(projectPath: projectPath, expectedDirInode: inode) {
+                    self.diagnostics.filteredSelfWriteEvents += 1
+                    return
+                }
+                onExternalChange(projectPath)
+            }
+            source.setCancelHandler { close(fd) }
+            source.resume()
+            watchers[projectPath] = (inode, source)
+        }
+
+        func shouldFilterDirectoryEvent(projectPath: String, expectedDirInode: UInt64) -> Bool {
+            guard let dir = VerificationQueueIO.verificationDirectory(projectPath: projectPath),
+                  let currentInode = VerificationQueueIO.directoryInode(dir),
+                  currentInode == expectedDirInode else { return false }
+            let statusFile = dir.appendingPathComponent("status.json")
+            let currentStatusFP = VerificationQueueIO.fileFingerprint(at: statusFile)
+            if currentStatusFP != statusFingerprints[projectPath] { return false }
+            let currentLocked = VerificationQueueIO.probeExecutorLocked(projectPath: projectPath)
+            if let prevLocked = lastExecutorLocked[projectPath], currentLocked != prevLocked { return false }
+            guard let signature = lastSelfWrite[projectPath] else { return false }
+            return VerificationQueueIO.matchesSelfWrite(projectPath: projectPath, signature: signature)
+        }
+
+        func scanProjects(
+            paths: [String],
+            ioQueue: DispatchQueue,
+            onExternalChange: @escaping @Sendable (String) -> Void
+        ) -> [ScannedProject] {
+            let validPaths = Set(paths)
+            for path in Array(watchers.keys) where !validPaths.contains(path) {
+                watchers.removeValue(forKey: path)?.source.cancel()
+            }
+            for path in Array(statusFingerprints.keys) where !validPaths.contains(path) {
+                statusFingerprints.removeValue(forKey: path)
+                cachedStatus.removeValue(forKey: path)
+                lastExecutorLocked.removeValue(forKey: path)
+                lastSelfWrite.removeValue(forKey: path)
+                lastDirectivesRevision.removeValue(forKey: path)
+            }
+
+            var results: [ScannedProject] = []
+            results.reserveCapacity(paths.count)
+            for path in paths {
+                syncWatcher(for: path, ioQueue: ioQueue, onExternalChange: onExternalChange)
+                guard let dir = VerificationQueueIO.verificationDirectory(projectPath: path) else {
+                    statusFingerprints.removeValue(forKey: path)
+                    cachedStatus.removeValue(forKey: path)
+                    lastExecutorLocked.removeValue(forKey: path)
+                    results.append(ScannedProject(
+                        path: path,
+                        dirExists: false,
+                        status: nil,
+                        issue: L10n.text("Очередь ещё не создана. Она появится после первой заявки агента.",
+                                         "The queue has not been created yet. It appears after the first agent submission."),
+                        executorLocked: false
+                    ))
+                    continue
+                }
+                let statusFile = dir.appendingPathComponent("status.json")
+                let fingerprint = VerificationQueueIO.fileFingerprint(at: statusFile)
+                let (status, issue): (VerificationStatus?, String?)
+                if let fingerprint, fingerprint == statusFingerprints[path], let cached = cachedStatus[path] {
+                    (status, issue) = cached
+                } else {
+                    let loaded = VerificationQueueIO.readStatus(projectPath: path)
+                    diagnostics.statusReadCount += 1
+                    if let fingerprint {
+                        statusFingerprints[path] = fingerprint
+                        cachedStatus[path] = loaded
+                    } else {
+                        statusFingerprints.removeValue(forKey: path)
+                        cachedStatus.removeValue(forKey: path)
+                    }
+                    (status, issue) = loaded
+                }
+                let executorLocked = VerificationQueueIO.probeExecutorLocked(projectPath: path)
+                lastExecutorLocked[path] = executorLocked
+                results.append(ScannedProject(
+                    path: path,
+                    dirExists: true,
+                    status: status,
+                    issue: issue,
+                    executorLocked: executorLocked
+                ))
+            }
+            return results
+        }
+    }
+
     @Published private(set) var snapshots: [String: ProjectVerificationSnapshot] = [:]
     private weak var model: DeskModel?
-    private var hostState: VerificationHostState = .load()
-    private var watchers: [String: (inode: UInt64, source: DispatchSourceFileSystemObject)] = [:]
+    private let hostStateURL: URL
+    private let ioQueue = DispatchQueue(label: "local.daniil.switchboard.verification-queue-io", qos: .utility)
+    private let ioState = IOState()
+    private var hostState = VerificationHostState()
+    private var hostStateLoaded = false
+    private var hostStateLoadTask: Task<VerificationHostState, Never>?
+    private var hostStateRevision: UInt64 = 0
+    private var directivesRevision: [String: UInt64] = [:]
     private var buildingFreeSince: [String: TimeInterval] = [:]
     private var lastHeartbeatAt: [String: TimeInterval] = [:]
     private var loopTask: Task<Void, Never>?
     private var reconciling = false
     private var pendingReconcile = false
+    private var pendingForceWritePaths: Set<String> = []
+    private var nextPassWaiters: [CheckedContinuation<Void, Never>] = []
+    private var pendingDirectiveWriteCount = 0
     var onCancelPendingRestart: (() -> Void)?
+
+    init(hostStateURL: URL = VerificationHostState.file) {
+        self.hostStateURL = hostStateURL
+    }
+
+    var hasPendingDirectivesWrite: Bool { pendingDirectiveWriteCount > 0 }
 
     func start(model: DeskModel) {
         self.model = model
@@ -403,7 +604,7 @@ enum VerificationQueuePolicy {
         loopTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                self.reconcileAll()
+                await self.reconcileAllAsync()
                 let active = self.hasAnyActiveQueue || (self.model?.restartRequested ?? false)
                 let delay: Duration = active ? .seconds(2) : .seconds(10)
                 try? await Task.sleep(for: delay)
@@ -414,8 +615,11 @@ enum VerificationQueuePolicy {
     func stop() {
         loopTask?.cancel()
         loopTask = nil
-        for (_, entry) in watchers { entry.source.cancel() }
-        watchers.removeAll()
+        let ioState = self.ioState
+        ioQueue.async {
+            for (_, entry) in ioState.watchers { entry.source.cancel() }
+            ioState.watchers.removeAll()
+        }
     }
 
     var hasAnyActiveQueue: Bool {
@@ -425,9 +629,10 @@ enum VerificationQueuePolicy {
     }
 
     /// Names of projects currently holding `.build/verification/executor.lock` (blocks app restart).
+    /// Reads the cached off-main scan snapshot so `@MainActor` restart checks never block on disk I/O.
     func activeExecutorProjects(in projects: [Project]) -> [String] {
         projects.compactMap { project in
-            VerificationQueueIO.probeExecutorLocked(projectPath: project.path) ? project.name : nil
+            snapshots[project.path]?.executorActive == true ? project.name : nil
         }
     }
 
@@ -436,39 +641,84 @@ enum VerificationQueuePolicy {
     }
 
     func reconcileAll(forceWritePaths: Set<String> = []) {
-        guard let model else { return }
-        if reconciling { pendingReconcile = true; return }
+        guard model != nil else { return }
+        let tracksDirectiveWrite = !forceWritePaths.isEmpty
+        if tracksDirectiveWrite { pendingDirectiveWriteCount += 1 }
+        Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if tracksDirectiveWrite {
+                    self.pendingDirectiveWriteCount = max(0, self.pendingDirectiveWriteCount - 1)
+                }
+            }
+            await self.reconcileAllAsync(forceWritePaths: forceWritePaths)
+        }
+    }
+
+    func reconcileAllAsync(forceWritePaths: Set<String> = []) async {
+        guard model != nil else { return }
+        if reconciling {
+            pendingReconcile = true
+            pendingForceWritePaths.formUnion(forceWritePaths)
+            await withCheckedContinuation { nextPassWaiters.append($0) }
+            return
+        }
         reconciling = true
-        defer {
-            reconciling = false
+        var currentForcePaths = forceWritePaths
+        var currentWaiters: [CheckedContinuation<Void, Never>] = []
+
+        while true {
+            await performReconcilePass(forceWritePaths: currentForcePaths)
+            for waiter in currentWaiters { waiter.resume() }
+            currentWaiters.removeAll(keepingCapacity: true)
             if pendingReconcile {
                 pendingReconcile = false
-                reconcileAll()
+                currentForcePaths = pendingForceWritePaths
+                pendingForceWritePaths.removeAll(keepingCapacity: true)
+                currentWaiters = nextPassWaiters
+                nextPassWaiters.removeAll(keepingCapacity: true)
+            } else {
+                break
             }
         }
+        reconciling = false
+    }
+
+    private func performReconcilePass(forceWritePaths: Set<String>) async {
+        await ensureHostStateLoaded()
+        guard let model else { return }
+        let projectPaths = model.state.projects.map(\.path)
+        let onExternalChange: @Sendable (String) -> Void = { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.reconcileAll()
+            }
+        }
+        let scannedProjects = await onIOQueue { [ioState, ioQueue] in
+            ioState.scanProjects(paths: projectPaths, ioQueue: ioQueue, onExternalChange: onExternalChange)
+        }
+        guard let model = self.model else { return }
         let now = Date().timeIntervalSince1970
         let canWake = !model.isBootstrapping && !model.isLaunchConnecting && !model.restartRequested
         let busyRequesters = activeBusyRequesters(in: model)
-        var stateDirty = false
 
         let validPaths = Set(model.state.projects.map(\.path))
-        for path in Array(watchers.keys) where !validPaths.contains(path) {
-            watchers.removeValue(forKey: path)?.source.cancel()
+        for path in Array(snapshots.keys) where !validPaths.contains(path) {
+            snapshots.removeValue(forKey: path)
         }
+        let scannedByPath = Dictionary(uniqueKeysWithValues: scannedProjects.map { ($0.path, $0) })
 
         for project in model.state.projects {
             let path = project.path
-            syncWatcher(for: path)
-            guard VerificationQueueIO.verificationDirectory(projectPath: path) != nil else {
-                snapshots[path] = ProjectVerificationSnapshot(
-                    status: nil, executorActive: false,
-                    issue: L10n.text("Очередь ещё не создана. Она появится после первой заявки агента.",
-                                     "The queue has not been created yet. It appears after the first agent submission.")
-                )
+            guard let scanned = scannedByPath[path] else { continue }
+            guard scanned.dirExists else {
+                let missing = ProjectVerificationSnapshot(status: nil, executorActive: false, issue: scanned.issue)
+                if snapshots[path] != missing { snapshots[path] = missing }
                 continue
             }
-            let (status, issue) = VerificationQueueIO.readStatus(projectPath: path)
-            let executorLocked = VerificationQueueIO.probeExecutorLocked(projectPath: path)
+
+            let status = scanned.status
+            let issue = scanned.issue
+            let executorLocked = scanned.executorLocked
             if status?.release_slot?.stage == "building" && !executorLocked {
                 if buildingFreeSince[path] == nil { buildingFreeSince[path] = now }
             } else {
@@ -477,6 +727,7 @@ enum VerificationQueuePolicy {
 
             let projectKey = project.id.uuidString
             var projectState = hostState.projects[projectKey] ?? VerificationHostProjectState()
+            var stateDirty = false
             var directivesChanged = forceWritePaths.contains(path) || (now - (lastHeartbeatAt[path] ?? 0)) >= 30
             var wakesToDeliver: [VerificationWakeDecision.Action] = []
 
@@ -509,9 +760,9 @@ enum VerificationQueuePolicy {
             }
 
             if stateDirty {
-                // Persist-before-send: commit wake tokens to private host state before waking chats.
-                hostState.save()
-                stateDirty = false
+                // Persist-before-send: durably commit wake tokens on ioQueue with await before waking chats.
+                hostStateRevision &+= 1
+                await persistHostState(hostState, revision: hostStateRevision)
             }
 
             if directivesChanged || !wakesToDeliver.isEmpty {
@@ -526,7 +777,8 @@ enum VerificationQueuePolicy {
                     demotedWaitlistIds: projectState.demotedWaitlistIds,
                     reservedWaitlist: projectState.reservedWaitlist
                 )
-                VerificationQueueIO.writeHostDirectives(projectPath: path, directives: directives)
+                let rev = nextDirectivesRevision(for: path)
+                await writeHostDirectives(projectPath: path, directives: directives, revision: rev)
                 lastHeartbeatAt[path] = now
             }
 
@@ -534,7 +786,7 @@ enum VerificationQueuePolicy {
                 deliverWake(wake, in: model)
             }
 
-            snapshots[path] = ProjectVerificationSnapshot(
+            let nextSnapshot = ProjectVerificationSnapshot(
                 status: status,
                 executorActive: executorLocked,
                 forceReleasedSlotIDs: Set(projectState.forceReleasedSlots.map { $0.slot_id }),
@@ -542,14 +794,23 @@ enum VerificationQueuePolicy {
                 deliveredWakeTokens: Set(projectState.deliveredWakes.keys),
                 issue: issue
             )
+            if snapshots[path] != nextSnapshot {
+                snapshots[path] = nextSnapshot
+            }
         }
     }
 
     // MARK: - User-initiated UI controls
 
     func forceReleaseSlot(projectPath: String) {
+        Task { [weak self] in await self?.forceReleaseSlotAsync(projectPath: projectPath) }
+    }
+
+    func forceReleaseSlotAsync(projectPath: String) async {
+        await ensureHostStateLoaded()
+        let locked = await onIOQueue { VerificationQueueIO.probeExecutorLocked(projectPath: projectPath) }
+        guard !locked else { return }
         guard let model, let project = model.state.projects.first(where: { $0.path == projectPath }) else { return }
-        guard !VerificationQueueIO.probeExecutorLocked(projectPath: projectPath) else { return }
         guard let slot = snapshots[projectPath]?.status?.release_slot,
               VerificationStatus.isValidUUID(slot.slot_id) else { return }
         let now = Date().timeIntervalSince1970
@@ -559,15 +820,21 @@ enum VerificationQueuePolicy {
             projectState.forceReleasedSlots.append(.init(slot_id: slot.slot_id, reason: "user_ui", at: now))
         }
         hostState.projects[projectKey] = projectState
-        hostState.save()
+        hostStateRevision &+= 1
+        await persistHostState(hostState, revision: hostStateRevision)
         if slot.stage == "awaiting_restart" {
             if model.restartRequested { onCancelPendingRestart?() }
-            VerificationQueueIO.removePendingBundle(projectPath: projectPath)
+            await onIOQueue { VerificationQueueIO.removePendingBundle(projectPath: projectPath) }
         }
-        reconcileAll(forceWritePaths: [projectPath])
+        await reconcileAllAsync(forceWritePaths: [projectPath])
     }
 
     func removeWaitlistEntry(projectPath: String, entryID: String) {
+        Task { [weak self] in await self?.removeWaitlistEntryAsync(projectPath: projectPath, entryID: entryID) }
+    }
+
+    func removeWaitlistEntryAsync(projectPath: String, entryID: String) async {
+        await ensureHostStateLoaded()
         guard let model, let project = model.state.projects.first(where: { $0.path == projectPath }),
               VerificationStatus.isValidUUID(entryID) else { return }
         let projectKey = project.id.uuidString
@@ -579,8 +846,9 @@ enum VerificationQueuePolicy {
             projectState.reservedWaitlist = nil
         }
         hostState.projects[projectKey] = projectState
-        hostState.save()
-        reconcileAll(forceWritePaths: [projectPath])
+        hostStateRevision &+= 1
+        await persistHostState(hostState, revision: hostStateRevision)
+        await reconcileAllAsync(forceWritePaths: [projectPath])
     }
 
     func canManualWake(projectPath: String, entry: VerificationStatus.WaitlistEntry) -> Bool {
@@ -600,6 +868,11 @@ enum VerificationQueuePolicy {
     }
 
     func wakeWaitlistEntryNow(projectPath: String, entry: VerificationStatus.WaitlistEntry) {
+        Task { [weak self] in await self?.wakeWaitlistEntryNowAsync(projectPath: projectPath, entry: entry) }
+    }
+
+    func wakeWaitlistEntryNowAsync(projectPath: String, entry: VerificationStatus.WaitlistEntry) async {
+        await ensureHostStateLoaded()
         guard canManualWake(projectPath: projectPath, entry: entry),
               let model, let project = model.state.projects.first(where: { $0.path == projectPath }) else { return }
         let now = Date().timeIntervalSince1970
@@ -617,11 +890,95 @@ enum VerificationQueuePolicy {
             )
         }
         hostState.projects[projectKey] = projectState
-        hostState.save()
-        reconcileAll(forceWritePaths: [projectPath])
+        hostStateRevision &+= 1
+        await persistHostState(hostState, revision: hostStateRevision)
+        await reconcileAllAsync(forceWritePaths: [projectPath])
+    }
+
+    // MARK: - Durability & Testing Helpers
+
+    func diagnosticsSnapshot() async -> ScanDiagnostics {
+        await onIOQueue { [ioState] in ioState.diagnostics }
+    }
+
+    /// Writes `hostState` with an explicit revision on `ioQueue` (stale revisions are skipped).
+    func persistHostState(_ state: VerificationHostState, revision: UInt64) async {
+        let url = hostStateURL
+        await onIOQueue { [ioState] in
+            guard revision > ioState.lastHostStateRevision else {
+                ioState.diagnostics.skippedStaleHostStateWrites += 1
+                return
+            }
+            ioState.lastHostStateRevision = revision
+            state.save(to: url)
+        }
+    }
+
+    /// Writes `host-directives.json` with an explicit revision on `ioQueue` (stale revisions are skipped).
+    func writeHostDirectives(projectPath: String, directives: VerificationHostDirectives, revision: UInt64) async {
+        await onIOQueue { [ioState] in
+            let last = ioState.lastDirectivesRevision[projectPath] ?? 0
+            guard revision > last else {
+                ioState.diagnostics.skippedStaleDirectiveWrites += 1
+                return
+            }
+            ioState.lastDirectivesRevision[projectPath] = revision
+            if let signature = VerificationQueueIO.writeHostDirectives(projectPath: projectPath, directives: directives) {
+                ioState.lastSelfWrite[projectPath] = signature
+            }
+        }
+    }
+
+    /// Evaluates the self-write filter on `ioQueue` for unit testing concurrent external writes.
+    func shouldFilterEventForTesting(projectPath: String) async -> Bool {
+        await onIOQueue { [ioState] in
+            guard let dir = VerificationQueueIO.verificationDirectory(projectPath: projectPath),
+                  let inode = VerificationQueueIO.directoryInode(dir) else { return false }
+            return ioState.shouldFilterDirectoryEvent(projectPath: projectPath, expectedDirInode: inode)
+        }
     }
 
     // MARK: - Internals
+
+    private func ensureHostStateLoaded() async {
+        guard !hostStateLoaded else { return }
+        if let existing = hostStateLoadTask {
+            let loaded = await existing.value
+            if !hostStateLoaded {
+                hostState = loaded
+                hostStateLoaded = true
+            }
+            return
+        }
+        let url = hostStateURL
+        let task = Task<VerificationHostState, Never> { [weak self] in
+            guard let self else { return VerificationHostState() }
+            return await self.onIOQueue {
+                VerificationHostState.load(from: url)
+            }
+        }
+        hostStateLoadTask = task
+        let loaded = await task.value
+        hostStateLoadTask = nil
+        if !hostStateLoaded {
+            hostState = loaded
+            hostStateLoaded = true
+        }
+    }
+
+    private func nextDirectivesRevision(for path: String) -> UInt64 {
+        let next = (directivesRevision[path] ?? 0) &+ 1
+        directivesRevision[path] = next
+        return next
+    }
+
+    private nonisolated func onIOQueue<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+        await withCheckedContinuation { continuation in
+            ioQueue.async {
+                continuation.resume(returning: work())
+            }
+        }
+    }
 
     private func deliverWake(_ wake: VerificationWakeDecision.Action, in model: DeskModel) {
         if let chat = model.state.chats.first(where: { $0.id == wake.chatID }),
@@ -646,24 +1003,5 @@ enum VerificationQueuePolicy {
             }
         }
         return result
-    }
-
-    private func syncWatcher(for projectPath: String) {
-        guard let dir = VerificationQueueIO.verificationDirectory(projectPath: projectPath),
-              let inode = VerificationQueueIO.directoryInode(dir) else {
-            watchers.removeValue(forKey: projectPath)?.source.cancel()
-            return
-        }
-        if let existing = watchers[projectPath], existing.inode == inode { return }
-        watchers.removeValue(forKey: projectPath)?.source.cancel()
-        let fd = open(dir.path, O_EVTONLY)
-        guard fd >= 0 else { return }
-        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .rename, .delete], queue: .main)
-        source.setEventHandler { [weak self] in
-            MainActor.assumeIsolated { self?.reconcileAll() }
-        }
-        source.setCancelHandler { close(fd) }
-        source.resume()
-        watchers[projectPath] = (inode, source)
     }
 }

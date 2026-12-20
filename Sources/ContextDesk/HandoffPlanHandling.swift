@@ -365,13 +365,40 @@ enum HandoffModelValidationOutcome: Equatable {
         return (resolvedModel, resolvedDefaultEffort(agent, project: project))
     }
 
+    private struct HandoffPlanReconciliationActions {
+        var removeIDs: [String] = []
+        var writeProposals: [HandoffProposal] = []
+    }
+
     func refreshHandoffPlansAsync() async {
-        let projects = state.projects
-        let directory = handoffPlansDirectory
-        let loaded = await Task.detached(priority: .utility) {
-            HandoffPlanStore.loadAll(projects: projects, directory: directory)
+        let snapshot = state
+        let projects = snapshot.projects
+        let plansDir = handoffPlansDirectory
+        let proposalsDir = handoffProposalDirectory
+        let (loaded, currentProposals) = await Task.detached(priority: .utility) {
+            let plans = HandoffPlanStore.loadAll(projects: projects, directory: plansDir)
+            let proposals = HandoffProposalInbox.load(state: snapshot, directory: proposalsDir)
+            return (plans, proposals)
         }.value
-        applyHandoffPlans(loaded)
+        handoffPlansLoaded = true
+        if loaded != handoffPlans {
+            handoffPlans = loaded
+        }
+        let actions = planHandoffPlanReconciliation(plans: loaded, currentProposals: currentProposals)
+        guard !actions.removeIDs.isEmpty || !actions.writeProposals.isEmpty else { return }
+        let changed = await Task.detached(priority: .utility) {
+            var didChange = false
+            for id in actions.removeIDs {
+                if HandoffProposalInbox.remove(id, directory: proposalsDir) { didChange = true }
+            }
+            for proposal in actions.writeProposals {
+                if (try? HandoffProposalInbox.write(proposal, directory: proposalsDir)) != nil { didChange = true }
+            }
+            return didChange
+        }.value
+        if changed {
+            await refreshHandoffProposalsAsync()
+        }
     }
 
     func refreshHandoffPlans() {
@@ -386,21 +413,25 @@ enum HandoffModelValidationOutcome: Equatable {
         reconcileHandoffPlanProposals(plans: loaded)
     }
 
-    /// Deterministic reconciliation pass:
-    /// 1. Removes orphaned plan-step proposal files for steps already launched/launching/uncertain/cancelled/skipped/dismissed.
-    /// 2. Restores missing deterministic proposal files for `staged` steps (e.g. after a crash between plan and card write).
-    func reconcileHandoffPlanProposals(plans: [HandoffPlan]) {
+    /// Deterministic reconciliation planner using a single proposal list and a `Set<String>` of active IDs.
+    /// 1. Marks orphaned plan-step proposal files for removal (launched/launching/uncertain/cancelled/skipped/dismissed).
+    /// 2. Stages missing deterministic proposal files for `staged` steps (e.g. after a crash between plan and card write).
+    private func planHandoffPlanReconciliation(
+        plans: [HandoffPlan],
+        currentProposals: [HandoffProposal]
+    ) -> HandoffPlanReconciliationActions {
         let plansByID = Dictionary(uniqueKeysWithValues: plans.map { ($0.id.lowercased(), $0) })
         let activeChats = Dictionary(uniqueKeysWithValues: state.chats.filter { !$0.isArchived && !$0.isScheduledRecord }.map { ($0.id, $0) })
         let launchedRefs: Set<HandoffPlanRef> = Set(state.chats.compactMap(\.handoffPlanRef))
-        var proposalsChanged = false
+        var activeProposalIDs: Set<String> = Set(currentProposals.map(\.id))
+        var actions = HandoffPlanReconciliationActions()
 
         // 1. Clean up orphaned plan-step proposals.
-        let currentProposals = HandoffProposalInbox.load(state: state, directory: handoffProposalDirectory)
         for proposal in currentProposals where proposal.isPlanStep {
             guard let planID = proposal.planID?.lowercased(), let stepID = proposal.stepID?.lowercased() else { continue }
             guard let plan = plansByID[planID], let step = plan.step(id: stepID) else {
-                if HandoffProposalInbox.remove(proposal.id, directory: handoffProposalDirectory) { proposalsChanged = true }
+                actions.removeIDs.append(proposal.id)
+                activeProposalIDs.remove(proposal.id)
                 continue
             }
             let control = handoffPlanControl(for: planID)
@@ -414,12 +445,12 @@ enum HandoffModelValidationOutcome: Equatable {
                 || control.manualStepCompletions[stepID] != nil
                 || alreadyLaunched
             if invalidated {
-                if HandoffProposalInbox.remove(proposal.id, directory: handoffProposalDirectory) { proposalsChanged = true }
+                actions.removeIDs.append(proposal.id)
+                activeProposalIDs.remove(proposal.id)
             }
         }
 
         // 2. Restore missing deterministic card for any staged, unlaunched, undismissed step.
-        let existingIDs = Set(HandoffProposalInbox.load(state: state, directory: handoffProposalDirectory).map(\.id))
         for plan in plans {
             let planID = plan.id.lowercased()
             let control = handoffPlanControl(for: planID)
@@ -433,7 +464,7 @@ enum HandoffModelValidationOutcome: Equatable {
                       control.stepLaunchStates[stepID] == nil,
                       !launchedRefs.contains(HandoffPlanRef(planID: planID, stepID: stepID)) else { continue }
                 let detID = HandoffPlan.deterministicProposalID(planID: planID, stepID: stepID)
-                guard !existingIDs.contains(detID) else { continue }
+                guard !activeProposalIDs.contains(detID) else { continue }
                 guard let hostChatID = preferredStagingChatID(for: plan, beforeIndex: index, activeChats: activeChats) else { continue }
                 let proposal = HandoffProposal(
                     id: detID,
@@ -449,12 +480,25 @@ enum HandoffModelValidationOutcome: Equatable {
                     stepPosition: index + 1,
                     totalSteps: plan.steps.count
                 )
-                if (try? HandoffProposalInbox.write(proposal, directory: handoffProposalDirectory)) != nil {
-                    proposalsChanged = true
-                }
+                actions.writeProposals.append(proposal)
+                activeProposalIDs.insert(detID)
             }
         }
 
+        return actions
+    }
+
+    /// Synchronous reconciliation pass used by synchronous `refreshHandoffPlans()`.
+    func reconcileHandoffPlanProposals(plans: [HandoffPlan]) {
+        let currentProposals = HandoffProposalInbox.load(state: state, directory: handoffProposalDirectory)
+        let actions = planHandoffPlanReconciliation(plans: plans, currentProposals: currentProposals)
+        var proposalsChanged = false
+        for id in actions.removeIDs {
+            if HandoffProposalInbox.remove(id, directory: handoffProposalDirectory) { proposalsChanged = true }
+        }
+        for proposal in actions.writeProposals {
+            if (try? HandoffProposalInbox.write(proposal, directory: handoffProposalDirectory)) != nil { proposalsChanged = true }
+        }
         if proposalsChanged {
             refreshHandoffProposals()
         }

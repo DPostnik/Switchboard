@@ -80,7 +80,7 @@ import AgentContract
         // Settings decisions belong to the user, not a provider connection. A stopped/disconnected
         // agent must not prevent the phone from resolving a project access request.
         if ["allow", "deny"].contains(command.kind) {
-            refreshSettingsProposals()
+            await refreshSettingsProposalsAsync()
             if let handle = command.approval,
                state.chats.contains(where: { $0.id == command.chat && !$0.isArchived && $0.projectID.uuidString == command.project }),
                command.kind == "deny" || command.text == RemoteCommand.projectSettingsDecision,
@@ -97,7 +97,7 @@ import AgentContract
                     persist()
                     return "uncertain"
                 }
-                refreshSettingsProposals()
+                await refreshSettingsProposalsAsync()
                 if command.kind == "allow" {
                     // A failed durable save is uncertain, never a false success or an invitation to resend.
                     do { try await store.save(state) } catch {
@@ -214,7 +214,7 @@ import AgentContract
             }
             if command.text.hasPrefix(RemoteCommand.handoffDismissPrefix) {
                 let proposalID = try command.handoffDismissID()
-                refreshHandoffProposals()
+                await refreshHandoffProposalsAsync()
                 guard let proposal = handoffProposals.first(where: { $0.id == proposalID }),
                       proposal.sourceChatID == command.chat,
                       state.chats.contains(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived }) else {
@@ -226,14 +226,14 @@ import AgentContract
                     guard HandoffProposalInbox.remove(proposalID, directory: handoffProposalDirectory) else {
                         return "uncertain"
                     }
-                    refreshHandoffProposals()
+                    await refreshHandoffProposalsAsync()
                 }
                 AppLog.lifecycle.notice("Remote client dismissed handoff proposal \(proposalID, privacy: .public)")
                 return "submitted"
             }
             if command.text.hasPrefix(RemoteCommand.handoffLaunchPrefix) {
                 let payload = try command.handoffLaunchPayload()
-                refreshHandoffProposals()
+                await refreshHandoffProposalsAsync()
                 guard let proposal = handoffProposals.first(where: { $0.id == payload.id }),
                       proposal.sourceChatID == command.chat,
                       state.chats.contains(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived }),
@@ -284,7 +284,7 @@ import AgentContract
             }
             if command.text.hasPrefix(RemoteCommand.handoffPlanAutoPrefix) {
                 let payload = try command.handoffPlanAutoPayload()
-                refreshHandoffPlans()
+                await refreshHandoffPlansAsync()
                 guard let chat = state.chats.first(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived }),
                       handoffPlans(forChat: chat).contains(where: { $0.id.lowercased() == payload.planID }),
                       let plan = HandoffPlanStore.load(id: payload.planID, projects: state.projects, directory: handoffPlansDirectory)
@@ -350,7 +350,7 @@ import AgentContract
             }
             if command.text.hasPrefix(RemoteCommand.handoffPlanPausePrefix) {
                 let planID = try command.handoffPlanPauseID()
-                refreshHandoffPlans()
+                await refreshHandoffPlansAsync()
                 guard let chat = state.chats.first(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived }),
                       handoffPlans(forChat: chat).contains(where: { $0.id.lowercased() == planID }) else {
                     throw RemoteFailure.invalidCommand
@@ -361,7 +361,7 @@ import AgentContract
             }
             if command.text.hasPrefix(RemoteCommand.handoffPlanCancelPrefix) {
                 let planID = try command.handoffPlanCancelID()
-                refreshHandoffPlans()
+                await refreshHandoffPlansAsync()
                 guard let chat = state.chats.first(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived }),
                       handoffPlans(forChat: chat).contains(where: { $0.id.lowercased() == planID }) else {
                     throw RemoteFailure.invalidCommand
@@ -372,7 +372,7 @@ import AgentContract
             }
             if command.text.hasPrefix(RemoteCommand.handoffPlanStageNextPrefix) {
                 let payload = try command.handoffPlanStageNextPayload()
-                refreshHandoffPlans()
+                await refreshHandoffPlansAsync()
                 guard let chat = state.chats.first(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived }),
                       let plan = handoffPlans(forChat: chat).first(where: { $0.id.lowercased() == payload.planID }),
                       plan.step(id: payload.stepID) != nil else {

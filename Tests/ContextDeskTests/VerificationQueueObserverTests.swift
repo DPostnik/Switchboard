@@ -184,3 +184,250 @@ private func decodeStatus(_ json: String) throws -> VerificationStatus {
     close(fd)
     #expect(VerificationQueueIO.probeExecutorLocked(projectPath: temp.path) == false)
 }
+
+@Test @MainActor func verificationObserverPerFileScanSkipsUnchangedAndUpdatesSnapshotOnlyWhenChanged() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("verif-scan-\(UUID().uuidString)")
+    let verifDir = root.appendingPathComponent(".build/verification", isDirectory: true)
+    try FileManager.default.createDirectory(at: verifDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let statusURL = verifDir.appendingPathComponent("status.json")
+    let statusV1 = """
+    {"schemaVersion":1,"tasks":[],"slot_generation":1,"release_slot":null,"waitlist":[]}
+    """
+    try Data(statusV1.utf8).write(to: statusURL)
+
+    let model = DeskModel(
+        agents: [],
+        store: AppStore(file: root.appendingPathComponent("metadata.sqlite")),
+        capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
+        summaryResources: nil,
+        summaryHome: root.appendingPathComponent("claude"),
+        jobStore: JobStore(file: root.appendingPathComponent("jobs.json"))
+    )
+    let project = Project(path: root.path)
+    model.state.projects = [project]
+
+    let observer = VerificationQueueObserver(hostStateURL: root.appendingPathComponent("host-state.json"))
+    observer.start(model: model)
+    defer { observer.stop() }
+
+    await observer.reconcileAllAsync()
+    let diag1 = await observer.diagnosticsSnapshot()
+    #expect(diag1.statusReadCount == 1)
+    #expect(observer.snapshots[root.path]?.status?.slot_generation == 1)
+
+    var publishCount = 0
+    let cancellable = observer.objectWillChange.sink { _ in publishCount += 1 }
+    defer { cancellable.cancel() }
+
+    // Unchanged status.json: no re-read and no redundant snapshot publish.
+    await observer.reconcileAllAsync()
+    let diag2 = await observer.diagnosticsSnapshot()
+    #expect(diag2.statusReadCount == 1)
+    #expect(publishCount == 0)
+
+    // Modified status.json: triggers re-read and publishes updated snapshot.
+    let statusV2 = """
+    {"schemaVersion":1,"tasks":[],"slot_generation":2,"release_slot":null,"waitlist":[]}
+    """
+    try Data(statusV2.utf8).write(to: statusURL, options: .atomic)
+    await observer.reconcileAllAsync()
+    let diag3 = await observer.diagnosticsSnapshot()
+    #expect(diag3.statusReadCount == 2)
+    #expect(observer.snapshots[root.path]?.status?.slot_generation == 2)
+    #expect(publishCount == 1)
+}
+
+@Test @MainActor func verificationObserverFiltersSelfWriteAndDetectsConcurrentExternalWrite() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("verif-ext-\(UUID().uuidString)")
+    let verifDir = root.appendingPathComponent(".build/verification", isDirectory: true)
+    try FileManager.default.createDirectory(at: verifDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let statusURL = verifDir.appendingPathComponent("status.json")
+    try Data(#"{"schemaVersion":1,"tasks":[],"slot_generation":1,"release_slot":null,"waitlist":[]}"#.utf8).write(to: statusURL)
+
+    let model = DeskModel(
+        agents: [],
+        store: AppStore(file: root.appendingPathComponent("metadata.sqlite")),
+        capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
+        summaryResources: nil,
+        summaryHome: root.appendingPathComponent("claude"),
+        jobStore: JobStore(file: root.appendingPathComponent("jobs.json"))
+    )
+    model.state.projects = [Project(path: root.path)]
+
+    let observer = VerificationQueueObserver(hostStateURL: root.appendingPathComponent("host-state.json"))
+    observer.start(model: model)
+    defer { observer.stop() }
+    await observer.reconcileAllAsync(forceWritePaths: [root.path])
+
+    // Immediately after our own write, the self-write filter matches (inode, mtime, contentDigest).
+    #expect(await observer.shouldFilterEventForTesting(projectPath: root.path) == true)
+
+    // Concurrent external write replacing host-directives.json atomically (new inode + content).
+    let directivesURL = verifDir.appendingPathComponent("host-directives.json")
+    try Data(#"{"schemaVersion":1,"appPid":99999,"observerAliveAt":1,"restartPending":true}"#.utf8)
+        .write(to: directivesURL, options: .atomic)
+    #expect(await observer.shouldFilterEventForTesting(projectPath: root.path) == false)
+
+    // Rewrite via observer, then simulate same-inode in-place overwrite with preserved mtime (contentDigest differs).
+    let directives = VerificationHostDirectives(
+        appPid: ProcessInfo.processInfo.processIdentifier,
+        observerAliveAt: 42,
+        restartPending: false,
+        busyChatRequesters: [],
+        forceReleasedSlots: [],
+        removedWaitlistIds: [],
+        demotedWaitlistIds: [],
+        reservedWaitlist: nil
+    )
+    await observer.writeHostDirectives(projectPath: root.path, directives: directives, revision: 99)
+    #expect(await observer.shouldFilterEventForTesting(projectPath: root.path) == true)
+
+    var beforeStat = stat()
+    #expect(lstat(directivesURL.path, &beforeStat) == 0)
+    let handle = try FileHandle(forWritingTo: directivesURL)
+    try handle.truncate(atOffset: 0)
+    try handle.write(contentsOf: Data(#"{"tampered":true}"#.utf8))
+    try handle.close()
+    // Restore original mtime so inode and mtime both match while contentDigest differs.
+    var times = [
+        timespec(tv_sec: beforeStat.st_atimespec.tv_sec, tv_nsec: beforeStat.st_atimespec.tv_nsec),
+        timespec(tv_sec: beforeStat.st_mtimespec.tv_sec, tv_nsec: beforeStat.st_mtimespec.tv_nsec)
+    ]
+    _ = utimensat(AT_FDCWD, directivesURL.path, &times, 0)
+    #expect(await observer.shouldFilterEventForTesting(projectPath: root.path) == false)
+}
+
+@Test @MainActor func verificationObserverMonotonicRevisionAndWriteInterruptionDurability() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("verif-rev-\(UUID().uuidString)")
+    let verifDir = root.appendingPathComponent(".build/verification", isDirectory: true)
+    try FileManager.default.createDirectory(at: verifDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let hostStateURL = root.appendingPathComponent("host-state.json")
+    let observer = VerificationQueueObserver(hostStateURL: hostStateURL)
+
+    var stateV1 = VerificationHostState()
+    stateV1.projects["p1"] = VerificationHostProjectState(removedWaitlistIds: ["old-entry"])
+    var stateV2 = VerificationHostState()
+    stateV2.projects["p1"] = VerificationHostProjectState(removedWaitlistIds: ["new-entry"])
+
+    // Write rev 2, then attempt stale rev 1 (simulating re-entrant read-modify-write).
+    await observer.persistHostState(stateV2, revision: 2)
+    await observer.persistHostState(stateV1, revision: 1)
+
+    let dirsV1 = VerificationHostDirectives(
+        appPid: 1, observerAliveAt: 10, restartPending: false,
+        busyChatRequesters: [], forceReleasedSlots: [], removedWaitlistIds: ["old-entry"],
+        demotedWaitlistIds: [], reservedWaitlist: nil
+    )
+    let dirsV2 = VerificationHostDirectives(
+        appPid: 1, observerAliveAt: 20, restartPending: true,
+        busyChatRequesters: [], forceReleasedSlots: [], removedWaitlistIds: ["new-entry"],
+        demotedWaitlistIds: [], reservedWaitlist: nil
+    )
+    await observer.writeHostDirectives(projectPath: root.path, directives: dirsV2, revision: 2)
+    await observer.writeHostDirectives(projectPath: root.path, directives: dirsV1, revision: 1)
+
+    let diag = await observer.diagnosticsSnapshot()
+    #expect(diag.skippedStaleHostStateWrites == 1)
+    #expect(diag.skippedStaleDirectiveWrites == 1)
+
+    let loadedState = try JSONDecoder().decode(VerificationHostState.self, from: Data(contentsOf: hostStateURL))
+    #expect(loadedState.projects["p1"]?.removedWaitlistIds == ["new-entry"])
+    let directivesURL = verifDir.appendingPathComponent("host-directives.json")
+    let loadedDirs = try JSONDecoder().decode(VerificationHostDirectives.self, from: Data(contentsOf: directivesURL))
+    #expect(loadedDirs.restartPending == true)
+    #expect(loadedDirs.removedWaitlistIds == ["new-entry"])
+
+    // Write interruption: cancel a task mid-write and verify atomic files stay valid with no .tmp leftovers.
+    var stateV3 = VerificationHostState()
+    stateV3.projects["p1"] = VerificationHostProjectState(removedWaitlistIds: ["v3-entry"])
+    let dirsV3 = VerificationHostDirectives(
+        appPid: 2, observerAliveAt: 30, restartPending: false,
+        busyChatRequesters: [], forceReleasedSlots: [], removedWaitlistIds: ["v3-entry"],
+        demotedWaitlistIds: [], reservedWaitlist: nil
+    )
+    let interrupted = Task {
+        await observer.persistHostState(stateV3, revision: 3)
+        await observer.writeHostDirectives(projectPath: root.path, directives: dirsV3, revision: 3)
+    }
+    interrupted.cancel()
+    await interrupted.value
+    // Drain ioQueue via diagnosticsSnapshot to ensure all queued atomic renames have settled.
+    _ = await observer.diagnosticsSnapshot()
+
+    let afterState = try JSONDecoder().decode(VerificationHostState.self, from: Data(contentsOf: hostStateURL))
+    #expect(afterState.projects["p1"]?.removedWaitlistIds == ["v3-entry"])
+    let afterDirs = try JSONDecoder().decode(VerificationHostDirectives.self, from: Data(contentsOf: directivesURL))
+    #expect(afterDirs.removedWaitlistIds == ["v3-entry"])
+    let leftoverTemps = try FileManager.default.contentsOfDirectory(atPath: verifDir.path).filter { $0.hasSuffix(".tmp") }
+    #expect(leftoverTemps.isEmpty)
+}
+
+@Test @MainActor func wave2BOffMainObserverProposalsAndHandoffsHaveZeroMainThreadIO() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("wave2b-offmain-\(UUID().uuidString)")
+    let verifDir = root.appendingPathComponent(".build/verification", isDirectory: true)
+    let settingsInbox = root.appendingPathComponent("settings-proposals", isDirectory: true)
+    let handoffInbox = root.appendingPathComponent("handoff-proposals", isDirectory: true)
+    let plansDir = root.appendingPathComponent("handoff-plans", isDirectory: true)
+    try FileManager.default.createDirectory(at: verifDir, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: settingsInbox, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: handoffInbox, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: plansDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    try Data(#"{"schemaVersion":1,"tasks":[],"slot_generation":1,"release_slot":null,"waitlist":[]}"#.utf8)
+        .write(to: verifDir.appendingPathComponent("status.json"))
+
+    Perf.resetMainThreadIOCounts()
+
+    let model = DeskModel(
+        agents: [],
+        store: AppStore(file: root.appendingPathComponent("metadata.sqlite")),
+        capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
+        summaryResources: nil,
+        summaryHome: root.appendingPathComponent("claude"),
+        jobStore: JobStore(file: root.appendingPathComponent("jobs.json"))
+    )
+    let project = Project(path: root.path)
+    let chat = Chat(id: "chat-offmain", projectID: project.id, title: "OffMain", model: "m")
+    model.state.projects = [project]
+    model.state.chats = [chat]
+    model.settingsProposalDirectory = settingsInbox
+    model.handoffProposalDirectory = handoffInbox
+    model.handoffPlansDirectory = plansDir
+
+    // Stage a handoff plan with a staged step so refreshHandoffPlansAsync must reconcile & restore the card off-main.
+    let step1 = HandoffPlanStep(title: "Step 1", targetProjectID: project.id, targetProjectName: project.name, prompt: "Do 1", status: .staged)
+    let plan = HandoffPlan(sourceChatID: chat.id, title: "OffMain Plan", steps: [step1])
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .iso8601
+    try encoder.encode(plan).write(to: HandoffPlanStore.planURL(id: plan.id, directory: plansDir))
+
+    let observer = VerificationQueueObserver(hostStateURL: root.appendingPathComponent("host-state.json"))
+    observer.start(model: model)
+    defer { observer.stop() }
+
+    await observer.reconcileAllAsync(forceWritePaths: [root.path])
+    await model.refreshSettingsProposalsAsync()
+    #expect(model.settingsProposalsLoaded == true)
+    await model.refreshSettingsProposalsAsync()
+    await model.refreshHandoffProposalsAsync()
+    await model.refreshHandoffPlansAsync()
+
+    let expectedDetID = HandoffPlan.deterministicProposalID(planID: plan.id, stepID: step1.id)
+    #expect(model.handoffProposals.map(\.id) == [expectedDetID])
+
+    let counts = Perf.mainThreadIOSnapshot()
+    // Observer/host-state keys are never invoked on @MainActor by any test; proposal/handoff async paths
+    // are additionally verified fatally under SWITCHBOARD_ASSERT_OFF_MAIN=1.
+    #expect(counts["VerificationHostState.load"] == nil)
+    #expect(counts["VerificationHostState.save"] == nil)
+    #expect(counts["VerificationQueueIO.readStatus"] == nil)
+    #expect(counts["VerificationQueueIO.probeExecutorLocked"] == nil)
+    #expect(counts["VerificationQueueIO.writeHostDirectives"] == nil)
+}

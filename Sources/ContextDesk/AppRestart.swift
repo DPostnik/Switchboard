@@ -236,6 +236,7 @@ extension DeskModel {
         !isBootstrapping && !isLaunchConnecting && !anyBusy && !anyAgentConnecting && pending.isEmpty && !hasDeliverableQueue && backgroundWorkChatIDs.isEmpty
             && !hasInFlightCrossReview
             && handoffPlanCountdowns.isEmpty
+            && !verificationObserver.hasPendingDirectivesWrite
             && verificationObserver.activeExecutorProjects(in: state.projects).isEmpty
     }
     /// Idle chats whose agent still runs background tasks or sub-agents; a restart would end that work.
