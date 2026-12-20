@@ -1004,9 +1004,9 @@ per file, and are recorded in `docs/access-reviews.md`.
   `ClaudeInteractiveTests`, `CodexWorkerIsolationTests`, `AgentPermissionSupportTests`,
   `SettingsProposalTests`, `CapabilityLedgerAuditTests`, `RoleAddOnTests`. Every new allowed shape
   gets negative tests beside it.
-- Boundary changes: the probes, run outside any enclosing sandbox:
-  `scripts/probe-nono-runtime.py`, `scripts/probe-codex-nono.py`, `scripts/probe-claude-nono.py`.
-  A probe that could not run is a blocker, not a pass.
+- Boundary changes: run `ExternalSandboxTests`, `python3 -B scripts/test-prepare-nono.py`, and live
+  checks in the running app (one-off November probes `probe-*-nono.py` and `nono_git_policy.py`
+  were retired in Wave 7B-3 after coverage moved into `ExternalSandboxTests.swift`).
 - Skill script: `python3 scripts/test-access-review.py` when the ledger schema, decision values or
   access sets change.
 - Live, in the running app, for both providers: a new Developer chat and a resumed one perform the

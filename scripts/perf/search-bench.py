@@ -63,41 +63,6 @@ def copy_databases(destination: Path):
             raise RuntimeError(f'Could not take a consistent copy of {name}')
 
 
-UI_MODULES = ['ContextDesk', 'AgentContract', 'ContextCore', 'ContextTranscript', 'ClaudeAdapter', 'CodexAdapter',
-              'ACPAdapter', 'FringeProtocol']
-
-
-def build_ui_probe(source: Path, scratch: Path, output: Path):
-    """Testable release objects (the test build renames the app's entry point) linked with SearchUIProbe.swift."""
-    sdk = sdk_path()
-    run(['xcrun', 'swift', 'build', '--package-path', source, '--scratch-path', scratch, '--sdk', sdk,
-         '-c', 'release', '-Xswiftc', '-enable-testing', '--build-tests'])
-    release = scratch / 'out/Products/Release'
-    if (release / 'ContextDesk.o').is_file():
-        objects = [release / (name + '.o') for name in UI_MODULES]
-        include = release
-    else:
-        intermediate = scratch / 'out/Intermediates.noindex/ContextDesk.build/Release'
-        objects = list(intermediate.glob('ContextDesk--*-testable-t.build/Objects-normal/*/*.o'))
-        if objects:
-            objects += [release / (name + '.o') for name in UI_MODULES[1:]]
-            include = release
-        else:
-            release = scratch / 'release'
-            objects = [p for name in UI_MODULES for p in (release / (name + '.build')).glob('*.o')]
-            include = release / 'Modules'
-    if not objects or not all(p.is_file() for p in objects):
-        raise RuntimeError('Release object layout unavailable; no UI measurement was made.')
-    executable = scratch / 'SearchUIProbe'
-    run(['xcrun', 'swiftc', '-sdk', sdk, '-O', '-parse-as-library', '-I', include,
-         '-Xcc', '-fmodule-map-file=' + str(source / 'Sources/CSQLite/module.modulemap'),
-         ROOT / 'scripts/perf/SearchUIProbe.swift', *objects, '-lsqlite3', '-o', executable])
-    with tempfile.TemporaryDirectory(prefix='switchboard-search-ui-') as directory:
-        output.parent.mkdir(parents=True, exist_ok=True)
-        run([executable], env={**os.environ, 'SEARCH_UI_REPORT': str(output), 'TMPDIR': directory})
-    print(output)
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('output', type=Path)
@@ -106,9 +71,6 @@ def main():
     parser.add_argument('--chats', type=int, default=500)
     parser.add_argument('--messages', type=int, default=200)
     parser.add_argument('--repeats', type=int, default=20)
-    parser.add_argument('--ui', type=Path, metavar='JSON',
-                        help='also build SearchUIProbe (sidebar, palette and archive typing in a hosted DeskView) and write its report here')
-    parser.add_argument('--ui-only', action='store_true', help='skip SearchProbe')
     args = parser.parse_args()
     output = args.output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -126,10 +88,6 @@ def main():
         package.write(PROBE_TARGET)
 
     scratch = CACHE / 'scratch'
-    if args.ui:
-        build_ui_probe(source, scratch, args.ui.resolve())
-    if args.ui_only:
-        return
     run(['xcrun', 'swift', 'build', '--package-path', source, '--scratch-path', scratch, '--sdk', sdk_path(),
          '-c', 'release', '-Xswiftc', '-enable-testing', '--product', 'SearchProbe'])
     binary = scratch / 'release/SearchProbe'
