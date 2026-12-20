@@ -50,12 +50,12 @@ struct SettingsProposalLayoutTests {
 /// A file may switch the language only when listed here with a reason and an isolation that excludes every other test.
 private let languageSwitchAllowed: [String: String] = [
     // Opt-in render probes of whole app views (`DeskView`, `JobEditor`) that read the process language in many places.
-    // Each is disabled unless its own environment variable is set, and is run alone with `--filter` (for the demo
-    // capture: `scripts/capture-demo.sh`), so no other test shares the process.
+    // Each is disabled unless its own environment variable is set, and is run alone with `--filter`,
+    // so no other test shares the process.
     "ClaudeModelSelectorTests.swift": "opt-in render probe, run alone",
     "ProjectVisibilityTests.swift": "opt-in render probe, run alone",
     "JobSchedulerTests.swift": "opt-in render probe, run alone",
-    "PublicDemoCaptureTests.swift": "opt-in demo capture, run alone by scripts/capture-demo.sh",
+    "PublicDemoCaptureTests.swift": "opt-in demo capture, run alone via SWITCHBOARD_PUBLIC_CAPTURE=1",
 ]
 
 /// Whether a test source switches the process language, in either form. Split so that string literals in this file

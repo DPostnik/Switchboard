@@ -5,7 +5,7 @@ import SwiftUI
 import Testing
 @testable import ContextDesk
 
-// Media capture, not a live-agent acceptance test. Run alone via scripts/capture-demo.sh.
+// Media capture, not a live-agent acceptance test. Opt-in via SWITCHBOARD_PUBLIC_CAPTURE=1.
 @Test(.enabled(if: ProcessInfo.processInfo.environment["SWITCHBOARD_PUBLIC_CAPTURE"] != nil))
 @MainActor func publicDemoRenderProbe() throws {
     UserDefaults.standard.setVolatileDomain([AppLanguage.preferenceKey: "en"], forName: UserDefaults.argumentDomain)

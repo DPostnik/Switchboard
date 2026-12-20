@@ -6,7 +6,7 @@ A native macOS workspace for working with AI agents across local projects, conve
 
 ![Switchboard code conversation](media/code-workspace.png)
 
-*Actual application views rendered with synthetic demo content. This is a UI preview, not evidence of a live model run. [Capture provenance](guides/demo.md#captures-and-provenance).*
+*Actual application views rendered with synthetic demo content. This is a UI preview, not evidence of a live model run.*
 
 ## Why I built it
 
@@ -59,7 +59,7 @@ To **use agents**, install the [official Codex CLI](https://learn.chatgpt.com/do
 
 For **Claude Code**, install the [official Claude Code CLI](https://code.claude.com/docs). In Settings, **Sign in** opens the official `claude auth login --claudeai` in Terminal with the app's own profile; then choose **Check sign-in**. A Claude subscription is required. Your existing `~/.claude` login, settings and history are not used or copied.
 
-Verified engine versions: Codex `0.158.0-alpha.2.1`, `0.159.0`, `0.159.2` and `0.160.0`; Claude Code `2.1.322`; Antigravity `1.5.26`. All protocols are evolving; a newer CLI is not automatically a verified replacement, and Codex archive summaries refuse unverified versions. [Build guide and troubleshooting](guides/building.md) · [Permissions model](PERMISSIONS.md) · [Validation scope](guides/validation.md).
+Verified engine versions: Codex `0.158.0-alpha.2.1`, `0.159.0`, `0.159.2` and `0.160.0`; Claude Code `2.1.322`; Antigravity `1.5.26`. All protocols are evolving; a newer CLI is not automatically a verified replacement, and Codex archive summaries refuse unverified versions. [Build guide and troubleshooting](guides/building.md) · [Permissions model](PERMISSIONS.md).
 
 ## Optional integrations and boundaries
 
@@ -100,6 +100,6 @@ This source preview includes screenshots and written examples. A recorded walkth
 
 ---
 
-[Build guide](guides/building.md) · [Examples](guides/examples.md) · [Screenshot notes](guides/demo.md#captures-and-provenance) · [Checks and limitations](guides/validation.md) · [Project direction](design/VISION.md)
+[Build guide](guides/building.md) · [Examples](guides/examples.md) · [Project direction](design/VISION.md)
 
 Public reader documentation lives in `guides/`, design notes in `design/`, the version in `VERSION` and user-visible changes in `CHANGELOG.md`. The ignored `docs/` directory contains local development notes and is not required to build or try these examples.

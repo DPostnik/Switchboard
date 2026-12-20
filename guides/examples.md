@@ -79,11 +79,3 @@ After a successful manual chat, open **Scheduled jobs → New task**. Select the
 The Mac must be awake, Switchboard open, the fixture server running and the browser available. The browser is shared by tasks, so schedule this away from other browser work. A definition or next-run time is not proof of execution. A blocked or failed run pauses the schedule. Do not import or alter an existing personal routine for this demonstration. Stop the fixture terminal with Ctrl+C and leave the demo job paused when finished.
 
 The code supports this recurring flow. Preparation verified browser extraction and pagination against real Chrome separately from offline scheduler tests; it did **not** run a new authenticated scheduled job in the user's live app. Capture that step before describing this exact example as an end-to-end agent demonstration.
-
-### Independent browser check
-
-```sh
-python3 scripts/check-demo-browser.py
-```
-
-This opt-in check reuses the installed pinned browser executable files but creates its own temporary Chrome profile and loopback server. It checks both snapshots through the production adapter, writes a sanitized result, and captures only the synthetic page. No model requests or personal browser profile are used. See [validation](validation.md) and [capture provenance](demo.md).
