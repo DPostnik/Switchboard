@@ -48,13 +48,11 @@ class RolePolicyTests(unittest.TestCase):
         self.rejected(policy, 'browser_import_session', {'session': 's', 'expectedURL': 'https://mail.google.com/'})
         self.rejected(policy, 'browser_import_session', {'session': 's', 'expectedURL': 'https://evil-linkedin.com/'})
 
-    def test_listed_scope_allows_own_environment_any_site_but_never_for_indexeddb(self):
+    def test_listed_scope_allows_own_environment_any_site(self):
         (self.environment / 'chrome-session-import.json').write_text(json.dumps({'profile': 'Default', 'site': '*'}))
-        (self.environment / 'chrome-indexeddb-import.json').write_text(json.dumps({'profile': 'Default', 'site': '*'}))
         policy = self.policy(import_scope='listed')
         policy.check('browser_import_session', {'session': 's', 'expectedURL': 'https://www.linkedin.com/feed'})
         self.rejected(policy, 'browser_import_session', {'session': 's', 'expectedURL': 'about:blank'})
-        self.rejected(policy, 'browser_import_indexeddb', {'session': 's', 'expectedURL': 'https://www.linkedin.com/feed'})
         # Without a chat environment, the single browser root is app-wide and its wildcard never applies.
         (self.root / 'chrome-session-import.json').write_text(json.dumps({'profile': 'Default', 'site': '*'}))
         root_only = server.RolePolicy(roots=[self.root], import_scope='listed')

@@ -192,7 +192,7 @@ upload roots, import permissions and action journals still apply.
 | `browser_cards` | no | no | Scrolls the owned page and can trigger lazy loading. |
 | `browser_input`, `browser_action`, `browser_next` | no | yes | Their general action surface can submit data or trigger site behavior. |
 | `browser_eval` | no | yes | Arbitrary page JavaScript can mutate the page or make network requests. |
-| `browser_import_session`, `browser_import_indexeddb` | no | yes | Replace browser authentication/storage state. |
+| `browser_import_session` | no | yes | Replace browser authentication/storage state. |
 | `browser_close` | no | yes | Can discard unsaved tab state; failure recovery can close the chat's browser. |
 
 Every external-page tool keeps `openWorldHint=true`. There is no heuristic that
