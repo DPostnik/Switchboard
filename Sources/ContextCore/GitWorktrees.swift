@@ -128,6 +128,7 @@ public struct GitWorktrees: Sendable {
             switch error {
             case .timedOut: throw Failure(L10n.text("git не ответил вовремя: git \(arguments.first ?? "")", "git timed out: git \(arguments.first ?? "")"))
             case .launch(let message): throw Failure(message)
+            case .abandoned(let pid): throw Failure(L10n.text("git \(arguments.first ?? "") не завершился после остановки (PID \(pid))", "git \(arguments.first ?? "") did not exit after kill (PID \(pid))"))
             }
         }
     }

@@ -100,6 +100,7 @@ public struct GitStatus: Equatable, Sendable {
             switch error {
             case .timedOut: return L10n.text("git switch не ответил вовремя", "git switch timed out")
             case .launch(let message): return message
+            case .abandoned(let pid): return L10n.text("git switch не завершился после остановки (PID \(pid))", "git switch did not exit after kill (PID \(pid))")
             }
         }
     }

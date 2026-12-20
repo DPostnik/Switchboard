@@ -24,6 +24,8 @@ extension AppLog {
 
     @ObservationIgnored private let store: PullRequestWatchStore
     @ObservationIgnored private let gitHub: () -> GitRunner?
+    @ObservationIgnored let limiter: AsyncConcurrencyLimiter
+    @ObservationIgnored let abandonedTracker: GitAbandonedTracker
     @ObservationIgnored private(set) var throttle = RefreshThrottle(interval: 60)
     /// The git state each branch was last looked up at; an unchanged one needs no new lookup.
     @ObservationIgnored private var fingerprints: [String: String] = [:]
@@ -45,9 +47,13 @@ extension AppLog {
     /// Lookups started, for tests.
     @ObservationIgnored private(set) var lookups = 0
 
-    init(file: URL, gitHub: @escaping () -> GitRunner? = { GitRunner.gitHub() }, interval: TimeInterval = 60) {
+    init(file: URL, gitHub: @escaping () -> GitRunner? = { GitRunner.gitHub() }, interval: TimeInterval = 60,
+         limiter: AsyncConcurrencyLimiter = AsyncConcurrencyLimiter(limit: 2),
+         abandonedTracker: GitAbandonedTracker = .shared) {
         store = PullRequestWatchStore(file: file)
         self.gitHub = gitHub
+        self.limiter = limiter
+        self.abandonedTracker = abandonedTracker
         throttle = RefreshThrottle(interval: interval)
     }
 
@@ -96,10 +102,26 @@ extension AppLog {
             logOnce("gh-missing", "GitHub CLI (gh) not found; pull request status is off")
             return
         }
+        guard abandonedTracker.canStartBackgroundProbe(for: folder) else {
+            AppLog.pullRequests.warning("Skipping PR lookup for \(folder, privacy: .public): abandoned process limit or active repo abandon")
+            return
+        }
         lookups += 1
+        let limiter = limiter, tracker = abandonedTracker
         Task { [weak self] in
-            let outcome = await Task.detached { await PullRequestLookup.view(branch, in: folder, runner: runner) }.value
-            self?.apply(outcome, key: key, folder: folder)
+            let outcome: PullRequestLookup.Outcome? = await Task.detached {
+                do {
+                    return try await limiter.withPermit {
+                        guard tracker.canStartBackgroundProbe(for: folder) else {
+                            return PullRequestLookup.Outcome.failed("unavailable")
+                        }
+                        return await PullRequestLookup.view(branch, in: folder, runner: runner)
+                    }
+                } catch {
+                    return nil
+                }
+            }.value
+            if let outcome { self?.apply(outcome, key: key, folder: folder) }
         }
     }
 
@@ -220,10 +242,27 @@ extension AppLog {
                 continue
             }
             let folder = watch.folder
-            if viewer == nil { viewer = await Task.detached { await PullRequestLookup.viewer(in: folder, runner: runner) }.value }
+            guard abandonedTracker.canStartBackgroundProbe(for: folder) else {
+                AppLog.pullRequests.warning("Skipping watched PR #\(watch.number, privacy: .public) poll: abandoned process limit or active repo abandon")
+                let polled = now()
+                await update { $0.pollFailed(chatID: watch.chatID, now: polled) }
+                continue
+            }
+            let limiter = limiter, tracker = abandonedTracker
+            if viewer == nil {
+                viewer = await Task.detached {
+                    (try? await limiter.withPermit {
+                        guard tracker.canStartBackgroundProbe(for: folder) else { return nil }
+                        return await PullRequestLookup.viewer(in: folder, runner: runner)
+                    }) ?? nil
+                }.value
+            }
             let viewer = viewer, number = String(watch.number)
-            let outcome = await Task.detached {
-                await PullRequestLookup.view(number, in: folder, runner: runner, activity: true, viewer: viewer)
+            let outcome: PullRequestLookup.Outcome = await Task.detached {
+                (try? await limiter.withPermit {
+                    guard tracker.canStartBackgroundProbe(for: folder) else { return .failed("unavailable") }
+                    return await PullRequestLookup.view(number, in: folder, runner: runner, activity: true, viewer: viewer)
+                }) ?? .failed("cancelled")
             }.value
             let polled = now()
             switch outcome {

@@ -1,6 +1,7 @@
 import Foundation
 import Testing
-import ContextCore
+import TestSupport
+@testable import ContextCore
 @testable import ContextDesk
 
 @MainActor private func eventually(_ seconds: Double = 10, _ condition: () -> Bool) async -> Bool {
@@ -81,4 +82,142 @@ private func makeRepository() async throws -> URL {
     #expect(!GitDirectoryWatcher.isRelevant("/repo/.git/objects/ab/cdef", roots: roots))
     #expect(!GitDirectoryWatcher.isRelevant("/repo/.git/refs/switchboard/checkpoints/chat/3", roots: roots))
     #expect(GitDirectoryWatcher.isRelevant("/repo/.git/refs/switchboardish", roots: roots))
+}
+
+private func makeGitFixture(in root: URL, name: String, body: String) throws -> URL {
+    let url = root.appendingPathComponent(name)
+    try "#!\(fixturePython)\n\(body)\n".write(to: url, atomically: true, encoding: .utf8)
+    try installFixtureExecutable(at: url)
+    return url
+}
+
+@Test @MainActor func gitStatusStoreCap4BackoffAndNoStarvationWithFourStalledFakes() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    var stalledPaths: [String] = []
+    for i in 1...4 {
+        let dir = root.appendingPathComponent("stalled-\(i)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        stalledPaths.append(dir.path)
+    }
+    let healthyDir = root.appendingPathComponent("healthy")
+    try FileManager.default.createDirectory(at: healthyDir, withIntermediateDirectories: true)
+    let logFile = root.appendingPathComponent("calls.log")
+    let activeDir = root.appendingPathComponent("active")
+    let maxFile = root.appendingPathComponent("max-concurrent.txt")
+    try FileManager.default.createDirectory(at: activeDir, withIntermediateDirectories: true)
+
+    // Fake git: stalled-* sleeps 30s (triggering timeout), healthy returns valid porcelain v2 immediately.
+    let fakeGit = try makeGitFixture(in: root, name: "fake-git", body: """
+    import os, signal, sys, time
+    signal.signal(signal.SIGTERM, lambda s, f: sys.exit(143))
+    cwd = os.getcwd()
+    marker = os.path.join(\(String(reflecting: activeDir.path)), str(os.getpid()))
+    with open(marker, "w") as f: f.write(cwd)
+    try:
+        current = len(os.listdir(\(String(reflecting: activeDir.path))))
+        prev = 0
+        try:
+            with open(\(String(reflecting: maxFile.path))) as f: prev = int(f.read().strip() or "0")
+        except FileNotFoundError:
+            pass
+        if current > prev:
+            with open(\(String(reflecting: maxFile.path)), "w") as f: f.write(str(current))
+        with open(\(String(reflecting: logFile.path)), "a") as f: f.write(os.path.basename(cwd) + "\\n")
+        if os.path.basename(cwd).startswith("stalled-"):
+            time.sleep(30)
+        else:
+            sys.stdout.write("# branch.oid 1234567890abcdef\\x00# branch.head main\\x00")
+            sys.stdout.flush()
+    finally:
+        try: os.unlink(marker)
+        except FileNotFoundError: pass
+    """)
+
+    let tracker = GitAbandonedTracker(maxAbandoned: 8)
+    var runner = GitRunner(executable: fakeGit.path, timeout: 0.6, passesDirectoryFlag: false)
+    runner.abandonedTracker = tracker
+    let limiter = AsyncConcurrencyLimiter(limit: 4)
+    let store = GitStatusStore(runner: runner, watchesFileSystem: false, limiter: limiter, abandonedTracker: tracker)
+    store.debounce = .zero
+    var clock = Date(timeIntervalSince1970: 1_000_000)
+    store.now = { clock }
+
+    // First wave: 4 stalled repos + 1 healthy repo -> healthy completes <= 12 s.
+    let wave1Start = Date()
+    store.track(stalledPaths + [healthyDir.path])
+    #expect(await eventually(12) { store.status(for: healthyDir.path)?.branch == "main" })
+    #expect(Date().timeIntervalSince(wave1Start) <= 12.0)
+
+    // Wait for all 4 stalled repos to finish timing out and enter 30s backoff.
+    #expect(await eventually(5) { stalledPaths.allSatisfy { store.backoffDeadline(for: $0) != nil } })
+    for path in stalledPaths {
+        #expect(store.backoffDeadline(for: path) == clock.addingTimeInterval(30))
+    }
+    #expect(limiter.availablePermits == 4)
+
+    // Verify concurrency never exceeded cap = 4.
+    let maxSeen = Int((try? String(contentsOf: maxFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)) ?? "0") ?? 0
+    #expect(maxSeen <= 4)
+
+    // Second wave while stalled repos are in backoff: healthy completes <= 2 s without re-launching stalled fakes.
+    let callsBefore = ((try? String(contentsOf: logFile, encoding: .utf8)) ?? "").split(separator: "\n").count
+    store.setStatus(nil, for: healthyDir.path)
+    let wave2Start = Date()
+    store.refreshAll()
+    #expect(await eventually(2) { store.status(for: healthyDir.path)?.branch == "main" })
+    #expect(Date().timeIntervalSince(wave2Start) <= 2.0)
+    let callsAfter = ((try? String(contentsOf: logFile, encoding: .utf8)) ?? "").split(separator: "\n")
+    let newCalls = callsAfter.dropFirst(callsBefore)
+    #expect(newCalls.allSatisfy { $0 == "healthy" })
+
+    // Escalate backoff (30s -> 60s -> 120s) and verify explicit refresh resets it.
+    clock = clock.addingTimeInterval(31)
+    store.refresh(stalledPaths[0], after: .zero)
+    #expect(await eventually(5) { store.backoffDeadline(for: stalledPaths[0]) == clock.addingTimeInterval(60) })
+    store.refresh(stalledPaths[0], after: .zero, explicit: true)
+    // Explicit refresh clears backoff immediately before the new probe runs.
+    #expect(store.backoffDeadline(for: stalledPaths[0]) == nil)
+}
+
+@Test @MainActor func gitStatusStoreCurrentStatusJoinsInFlightAndFailsFastOnAbandoned() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let callsFile = root.appendingPathComponent("calls.log")
+
+    let slowGit = try makeGitFixture(in: root, name: "slow-git", body: """
+    import sys, time
+    with open(\(String(reflecting: callsFile.path)), "a") as f: f.write("call\\n")
+    time.sleep(0.3)
+    sys.stdout.write("# branch.oid abcdef1234567890\\x00# branch.head feature\\x00")
+    sys.stdout.flush()
+    """)
+
+    let tracker = GitAbandonedTracker(maxAbandoned: 8)
+    var runner = GitRunner(executable: slowGit.path, timeout: 5, passesDirectoryFlag: false)
+    runner.abandonedTracker = tracker
+    let store = GitStatusStore(runner: runner, watchesFileSystem: false, abandonedTracker: tracker)
+
+    // Two concurrent currentStatus calls join the same in-flight git read (only 1 process spawned).
+    async let first = store.currentStatus(root.path)
+    async let second = store.currentStatus(root.path)
+    let (s1, s2) = await (first, second)
+    #expect(s1?.branch == "feature")
+    #expect(s2?.branch == "feature")
+    let callLines = ((try? String(contentsOf: callsFile, encoding: .utf8)) ?? "").split(separator: "\n")
+    #expect(callLines.count == 1)
+
+    // Recording an abandoned PID for the repo causes currentStatus to fail fast without spawning git.
+    store.setStatus(GitStatus(branch: "cached"), for: root.path)
+    tracker.record(pid: 999_001, directory: root.path, monitorExit: false)
+    let t0 = Date()
+    let fast = await store.currentStatus(root.path)
+    #expect(fast?.branch == "cached")
+    #expect(Date().timeIntervalSince(t0) < 0.1)
+    let callLinesAfter = ((try? String(contentsOf: callsFile, encoding: .utf8)) ?? "").split(separator: "\n")
+    #expect(callLinesAfter.count == 1)
+    tracker.markReaped(pid: 999_001)
 }

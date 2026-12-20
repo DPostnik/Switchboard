@@ -1,7 +1,10 @@
 import CoreServices
 import Foundation
 import Observation
+import OSLog
 import ContextCore
+
+private let gitStatusLog = Logger(subsystem: AppLog.subsystem, category: "processes")
 
 /// Git status per project folder for the sidebar, composer and chat rows. No polling: a folder is read when it
 /// starts being tracked or selected, when the app becomes active, when a turn in it ends, and when its git
@@ -17,6 +20,12 @@ import ContextCore
     @ObservationIgnored private var tracked: [String: Tracked] = [:]
     @ObservationIgnored private let runner: GitRunner
     @ObservationIgnored private let watchesFileSystem: Bool
+    @ObservationIgnored let limiter: AsyncConcurrencyLimiter
+    @ObservationIgnored let abandonedTracker: GitAbandonedTracker
+    @ObservationIgnored private var inFlightReads: [String: Task<ReadResult, Never>] = [:]
+    /// Per-repo backoff after timeout/abandon (30 s -> 60 s -> 120 s); reset on user action or success.
+    @ObservationIgnored var backoffSchedule: [TimeInterval] = [30, 60, 120]
+    @ObservationIgnored var now: () -> Date = { Date() }
     /// Called after every successful read of a repository folder (pull request lookups follow git changes).
     @ObservationIgnored var didRead: ((String, GitStatus) -> Void)?
     /// Delay before a requested read; repeated requests within it share one read.
@@ -27,11 +36,25 @@ import ContextCore
         var pending: Task<Void, Never>?
         var running = false
         var again = false
+        var consecutiveTimeouts = 0
+        var backoffUntil: Date?
     }
 
-    init(runner: GitRunner = GitRunner(), watchesFileSystem: Bool = true) {
+    private enum ReadResult: Sendable {
+        case repository(GitStatus)
+        case notRepository
+        case timedOut
+        case abandoned(Int32)
+        case unavailable
+    }
+
+    init(runner: GitRunner = GitRunner(), watchesFileSystem: Bool = true,
+         limiter: AsyncConcurrencyLimiter = AsyncConcurrencyLimiter(limit: 4),
+         abandonedTracker: GitAbandonedTracker = .shared) {
         self.runner = runner
         self.watchesFileSystem = watchesFileSystem
+        self.limiter = limiter
+        self.abandonedTracker = abandonedTracker
     }
 
     func status(for path: String?) -> GitStatus? { path.flatMap { statuses[$0] } }
@@ -57,8 +80,13 @@ import ContextCore
     }
 
     /// Reads a tracked folder again after the debounce delay (or `after`).
-    func refresh(_ path: String?, after delay: Duration? = nil) {
+    /// Pass `explicit: true` for user-initiated actions to reset per-repo timeout backoff.
+    func refresh(_ path: String?, after delay: Duration? = nil, explicit: Bool = false) {
         guard let path, let entry = tracked[path] else { return }
+        if explicit {
+            entry.consecutiveTimeouts = 0
+            entry.backoffUntil = nil
+        }
         entry.pending?.cancel()
         let delay = delay ?? debounce
         entry.pending = Task { [weak self] in
@@ -72,14 +100,48 @@ import ContextCore
         for path in tracked.keys { refresh(path) }
     }
 
-    /// A fresh read for the start of a turn; falls back to the last known status when git does not answer.
+    /// A fresh read for the start of a turn; joins an in-flight read for the same path, fails fast if the repo
+    /// has an abandoned process, and falls back to the last known status when git does not answer.
     func currentStatus(_ path: String) async -> GitStatus? {
+        if abandonedTracker.hasAbandoned(for: path) {
+            gitStatusLog.warning("Skipping git currentStatus for \(path, privacy: .public): repo has an abandoned git process")
+            return statuses[path]
+        }
+        if let existing = inFlightReads[path] {
+            if case .repository(let status) = await existing.value {
+                return status
+            }
+            return statuses[path]
+        }
         let runner = runner
-        do {
-            let status = try await Task.detached { try await GitStatus.read(at: path, runner: runner) }.value
-            if tracked[path] != nil, statuses[path] != status { statuses[path] = status }
+        let task = Task<ReadResult, Never>.detached {
+            do {
+                if let status = try await GitStatus.read(at: path, runner: runner) {
+                    return .repository(status)
+                }
+                return .notRepository
+            } catch GitRunner.Failure.timedOut {
+                return .timedOut
+            } catch GitRunner.Failure.abandoned(let pid) {
+                return .abandoned(pid)
+            } catch {
+                return .unavailable
+            }
+        }
+        inFlightReads[path] = task
+        let result = await task.value
+        if inFlightReads[path] == task { inFlightReads[path] = nil }
+        switch result {
+        case .repository(let status):
+            if let entry = tracked[path] {
+                entry.consecutiveTimeouts = 0
+                entry.backoffUntil = nil
+                if statuses[path] != status { statuses[path] = status }
+            }
             return status
-        } catch {
+        case .notRepository:
+            return nil
+        case .timedOut, .abandoned, .unavailable:
             return statuses[path]
         }
     }
@@ -87,7 +149,7 @@ import ContextCore
     /// `git switch branch` once in the folder; returns git's error text on failure. The status is read again either way.
     func switchBranch(_ path: String, to branch: String) async -> String? {
         guard switching.insert(path).inserted else { return nil }
-        defer { switching.remove(path); refresh(path, after: .zero) }
+        defer { switching.remove(path); refresh(path, after: .zero, explicit: true) }
         return await Task.detached { await GitStatus.switchBranch(branch, at: path) }.value
     }
 
@@ -100,6 +162,9 @@ import ContextCore
         statuses[path] = status
     }
 
+    /// Current backoff deadline for a tracked path (for tests).
+    func backoffDeadline(for path: String) -> Date? { tracked[path]?.backoffUntil }
+
     private func load(_ path: String) async {
         guard let entry = tracked[path] else { return }
         if entry.running { entry.again = true; return }
@@ -107,16 +172,51 @@ import ContextCore
         defer { entry.running = false }
         repeat {
             entry.again = false
+            if abandonedTracker.hasAbandoned(for: path) {
+                gitStatusLog.warning("Skipping background git probe for \(path, privacy: .public): repo has an abandoned process")
+                return
+            }
+            if abandonedTracker.isAtGlobalLimit {
+                gitStatusLog.warning("Skipping background git probe: global abandoned process limit reached (\(self.abandonedTracker.abandonedCount, privacy: .public))")
+                return
+            }
+            if let until = entry.backoffUntil, until > now() {
+                return
+            }
             let runner = runner, resolveDirectories = watchesFileSystem && entry.watcher == nil
+            let limiter = limiter, tracker = abandonedTracker
             // Detached: cancelling a later debounce must not kill a read already running.
-            let probe = await Task.detached { await Self.probe(path, runner: runner, resolveDirectories: resolveDirectories) }.value
+            let probeTask = Task<Probe, Never>.detached {
+                await Self.probe(path, runner: runner, resolveDirectories: resolveDirectories, limiter: limiter, tracker: tracker)
+            }
+            let joinTask = Task<ReadResult, Never> {
+                switch await probeTask.value {
+                case .repository(let status, _): return .repository(status)
+                case .notRepository: return .notRepository
+                case .timedOut: return .timedOut
+                case .abandoned(let pid): return .abandoned(pid)
+                case .unavailable: return .unavailable
+                }
+            }
+            inFlightReads[path] = joinTask
+            let probe = await probeTask.value
+            if inFlightReads[path] == joinTask { inFlightReads[path] = nil }
             guard tracked[path] === entry else { return }
             switch probe {
-            case .unavailable: break // Keep the last status after a timeout.
+            case .unavailable: break // Keep the last status when unavailable.
+            case .timedOut, .abandoned:
+                entry.consecutiveTimeouts += 1
+                let schedule = backoffSchedule.isEmpty ? [30.0] : backoffSchedule
+                let delay = schedule[min(entry.consecutiveTimeouts - 1, schedule.count - 1)]
+                entry.backoffUntil = now().addingTimeInterval(delay)
             case .notRepository:
+                entry.consecutiveTimeouts = 0
+                entry.backoffUntil = nil
                 entry.watcher?.stop(); entry.watcher = nil
                 if statuses[path] != nil { statuses[path] = nil }
             case .repository(let status, let directories):
+                entry.consecutiveTimeouts = 0
+                entry.backoffUntil = nil
                 if statuses[path] != status { statuses[path] = status }
                 didRead?(path, status)
                 if let directories, entry.watcher == nil {
@@ -131,14 +231,29 @@ import ContextCore
     private enum Probe: Sendable {
         case repository(GitStatus, directories: [String]?)
         case notRepository
+        case timedOut
+        case abandoned(Int32)
         case unavailable
     }
 
-    private nonisolated static func probe(_ path: String, runner: GitRunner, resolveDirectories: Bool) async -> Probe {
+    private nonisolated static func probe(_ path: String, runner: GitRunner, resolveDirectories: Bool,
+                                          limiter: AsyncConcurrencyLimiter, tracker: GitAbandonedTracker) async -> Probe {
+        guard tracker.canStartBackgroundProbe(for: path) else { return .unavailable }
         do {
-            guard let status = try await GitStatus.read(at: path, runner: runner) else { return .notRepository }
-            let directories = resolveDirectories ? try await GitStatus.gitDirectories(at: path, runner: runner) : nil
-            return .repository(status, directories: directories)
+            return try await limiter.withPermit {
+                guard tracker.canStartBackgroundProbe(for: path) else { return .unavailable }
+                do {
+                    guard let status = try await GitStatus.read(at: path, runner: runner) else { return .notRepository }
+                    let directories = resolveDirectories ? try await GitStatus.gitDirectories(at: path, runner: runner) : nil
+                    return .repository(status, directories: directories)
+                } catch GitRunner.Failure.timedOut {
+                    return .timedOut
+                } catch GitRunner.Failure.abandoned(let pid) {
+                    return .abandoned(pid)
+                } catch {
+                    return .unavailable
+                }
+            }
         } catch {
             return .unavailable
         }

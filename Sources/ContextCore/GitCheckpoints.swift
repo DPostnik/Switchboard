@@ -321,6 +321,7 @@ extension GitRunner {
         do { return try await runner.run(arguments, in: directory, input: input) }
         catch .timedOut { throw GitCheckpoints.Failure("git \(arguments.first ?? ""): timed out after \(Int(timeout)) s") }
         catch .launch(let message) { throw GitCheckpoints.Failure("git: " + message) }
+        catch .abandoned(let pid) { throw GitCheckpoints.Failure("git \(arguments.first ?? ""): process abandoned (PID \(pid))") }
     }
 }
 

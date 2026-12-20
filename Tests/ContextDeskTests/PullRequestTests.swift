@@ -422,3 +422,70 @@ private func calls(_ folder: URL) -> [String] {
     await reopened.load()
     #expect(reopened.openAlerts.map(\.kind).sorted { $0.rawValue < $1.rawValue } == [.merged, .newActivity])
 }
+
+@Test @MainActor func pullRequestStoreEnforcesCap2LimiterAndSkipsWhenAbandonedLimitReached() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let activeDir = root.appendingPathComponent("active")
+    let maxFile = root.appendingPathComponent("max-concurrent.txt")
+    try FileManager.default.createDirectory(at: activeDir, withIntermediateDirectories: true)
+
+    let fakeGH = root.appendingPathComponent("fake-gh")
+    let script = """
+    #!\(fixturePython)
+    import os, sys, time
+    marker = os.path.join(\(String(reflecting: activeDir.path)), str(os.getpid()))
+    with open(marker, "w") as f: f.write("1")
+    try:
+        current = len(os.listdir(\(String(reflecting: activeDir.path))))
+        prev = 0
+        try:
+            with open(\(String(reflecting: maxFile.path))) as f: prev = int(f.read().strip() or "0")
+        except FileNotFoundError:
+            pass
+        if current > prev:
+            with open(\(String(reflecting: maxFile.path)), "w") as f: f.write(str(current))
+        time.sleep(0.15)
+        sys.stdout.write(\(String(reflecting: openPassing)))
+        sys.stdout.flush()
+    finally:
+        try: os.unlink(marker)
+        except FileNotFoundError: pass
+    """
+    try script.write(to: fakeGH, atomically: true, encoding: .utf8)
+    try installFixtureExecutable(at: fakeGH)
+
+    let tracker = GitAbandonedTracker(maxAbandoned: 8)
+    let limiter = AsyncConcurrencyLimiter(limit: 2)
+    let runner = GitRunner(executable: fakeGH.path, timeout: 10, passesDirectoryFlag: false)
+    let store = PullRequestStore(file: root.appendingPathComponent("watch.json"),
+                                 gitHub: { runner }, interval: 60,
+                                 limiter: limiter, abandonedTracker: tracker)
+
+    let branches = (1...5).map { "branch-\($0)" }
+    for branch in branches {
+        let git = GitStatus(branch: branch, commit: "abc", upstream: "origin/\(branch)")
+        store.considerLookup(folder: root.path, git: git, explicit: true)
+    }
+    #expect(store.lookups == 5)
+
+    // Wait for all 5 lookups to complete.
+    let deadline = Date().addingTimeInterval(10)
+    while Date() < deadline {
+        if branches.allSatisfy({ store.status(folder: root.path, branch: $0) != nil }) { break }
+        try? await Task.sleep(for: .milliseconds(50))
+    }
+    #expect(branches.allSatisfy { store.status(folder: root.path, branch: $0)?.number == 14846 })
+    #expect(limiter.availablePermits == 2)
+    let maxSeen = Int((try? String(contentsOf: maxFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)) ?? "0") ?? 0
+    #expect(maxSeen <= 2)
+
+    // When the repo has an abandoned PID, considerLookup skips spawning gh.
+    tracker.record(pid: 999_002, directory: root.path, monitorExit: false)
+    let beforeLookups = store.lookups
+    store.considerLookup(folder: root.path, git: GitStatus(branch: "blocked", commit: "def", upstream: "origin/blocked"), explicit: true)
+    #expect(store.lookups == beforeLookups)
+    tracker.markReaped(pid: 999_002)
+}

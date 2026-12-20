@@ -187,6 +187,7 @@ public enum PullRequestLookup {
             switch error {
             case .timedOut: return .failed("gh pr view timed out")
             case .launch(let message): return .failed(message)
+            case .abandoned(let pid): return .failed("gh pr view abandoned (PID \(pid))")
             }
         }
     }
