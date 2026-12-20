@@ -60,7 +60,8 @@ AGENTS = {
     # The app installs one pinned build and turns self-update off, so this entry mostly reports a newer release. The
     # manifest is the one Google's install script reads (antigravity.google/cli/install.sh).
     'antigravity': {'candidates': antigravity_candidates, 'version': re.compile(r'^(\d+\.\d+\.\d+)$'),
-                    'manifest': 'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/darwin_arm64.json'},
+                    'manifest': 'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/darwin_arm64.json',
+                    'live': ('SWITCHBOARD_ANTIGRAVITY_COMPATIBILITY_LIVE', 'AntigravityCompatibilityTests')},
 }
 
 
@@ -143,9 +144,13 @@ def run_live(agent, worktree, timeout=900):
     if 'live' not in AGENTS[agent]:
         return None
     variable, test = AGENTS[agent]['live']
+    binary = executable(agent)
+    if agent == 'antigravity' and not binary:
+        # Clean skip in CI or machines where the app-managed Antigravity binary is not installed.
+        return None
     env = dict(os.environ, **{variable: '1'})
-    if agent == 'codex' and executable(agent):
-        env[f'SWITCHBOARD_{agent.upper()}_EXECUTABLE'] = executable(agent)
+    if agent in ('codex', 'antigravity') and binary:
+        env[f'SWITCHBOARD_{agent.upper()}_EXECUTABLE'] = binary
     try:
         code = subprocess.run(['zsh', 'scripts/test.sh', '--filter', test], cwd=worktree, env=env, timeout=timeout).returncode
     except subprocess.TimeoutExpired:

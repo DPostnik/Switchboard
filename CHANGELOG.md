@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Pruned obsolete Codex `0.158`/`0.159` compatibility branches (`CodexProtocolCompatibility`, `CodexProtocolSurface`, and `scripts/install-codex-cli.sh` reading `currentVersion` dynamically) and added a live no-inference Antigravity handshake compatibility check (`AntigravityCompatibilityTests`, `scripts/compat-check.py`) with a clean skip when the binary is absent in CI (Wave 6B/6C).
+
 - Made the unverified engine version warning (`AgentOperationFailure.versionMessage`) provider-agnostic in Russian and English, and consolidated shared MCP descriptor building (`SwitchboardMCPServers`), line buffering (`JSONLineBuffer`), generated-image scanning (`GeneratedImageScanner`), and history summary normalization (`AgentSummarySource.from(turns:)`) into `ContextCore` across Claude, Codex, and ACP adapters (Wave 6A).
 
 - Removed approved niche features (Wave 5C, D6): the composer `GitActions` popover and commit/PR draft generation (`GitActions*`, `GitGeneration`), `TelegramBridge` / `TelegramNotifier` settings and polling, `ChromeIndexedDB*` / `browser_import_indexeddb` whole-origin IndexedDB transfer (keeping cookie + Local Storage `browser_import_session`, `switchboard_user_chrome`, and `switchboard_mail`), and obsolete demo/validation docs and scripts (`guides/validation.md`, `guides/demo.md`, `scripts/capture-demo.sh`, `scripts/check-demo-browser.py`), while keeping `ArchiveSummaries` routine-mining intact.
