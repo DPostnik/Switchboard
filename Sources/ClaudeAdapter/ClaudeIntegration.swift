@@ -1772,10 +1772,6 @@ public actor ClaudeIntegration: AgentIntegration {
             case .planReviewV1:
                 input = request.historicalInput; instructions = PlanReview.instructions + "\nWrite in " + languageLine
                 schema = PlanReview.schema
-            case .commitMessageV1:
-                input = request.historicalInput; instructions = GitGeneration.commitInstructions; schema = GitGeneration.commitSchema
-            case .pullRequestV1:
-                input = request.historicalInput; instructions = GitGeneration.pullRequestInstructions; schema = GitGeneration.pullRequestSchema
             case .autoArchiveTriageV1:
                 input = request.historicalInput
                 instructions = AutoArchiveTriage.instructions + "\nWrite reason in " + languageLine
@@ -1825,10 +1821,6 @@ public actor ClaudeIntegration: AgentIntegration {
                 switch request.recipe {
                 case .chatTitleV1: return .success(.title(try ChatTitle.validate(output.text)))
                 case .planReviewV1: return .success(.planReview(try PlanReview.findings(output.text)))
-                case .commitMessageV1: return .success(.commitMessage(try GitGeneration.commitMessage(from: output.text)))
-                case .pullRequestV1:
-                    let draft = try GitGeneration.pullRequest(from: output.text)
-                    return .success(.pullRequest(title: draft.title, body: draft.body))
                 case .autoArchiveTriageV1:
                     let outcome = try AutoArchiveTriage.validate(output.text)
                     return .success(.autoArchiveTriage(keepOpen: outcome.decision == .keepOpen, reason: outcome.reason))
@@ -1868,7 +1860,7 @@ public actor ClaudeIntegration: AgentIntegration {
         switch recipe {
         case .chatTitleV1, .autoArchiveTriageV1, .turnProgressV1: 30
         case .planReviewV1: 600
-        case .archiveSummaryV1, .commitMessageV1, .pullRequestV1: 180
+        case .archiveSummaryV1: 180
         }
     }
     private func failed<T: Sendable>(_ error: any Error, uncertain: Bool = false) -> AgentResult<T> { .failed(.init(delivery: uncertain ? .uncertain : .notSent, diagnostic: error.localizedDescription)) }

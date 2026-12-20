@@ -644,20 +644,6 @@ public actor CodexIntegration: AgentIntegration {
                         providerArguments: [], willStart: start)
                     do { output = .planReview(try PlanReview.findings(text)) }
                     catch { throw SummaryRunFailure(uncertain: false, message: error.localizedDescription) }
-                case .commitMessageV1:
-                    let text = try await runner.structured(input: request.historicalInput, instructions: GitGeneration.commitInstructions,
-                        schema: GitGeneration.commitSchema, model: request.model.model, route: route, executable: executable,
-                        home: environment.home, workspace: environment.workspace, providerArguments: [], willStart: start)
-                    do { output = .commitMessage(try GitGeneration.commitMessage(from: text)) }
-                    catch { throw SummaryRunFailure(uncertain: false, message: error.localizedDescription) }
-                case .pullRequestV1:
-                    let text = try await runner.structured(input: request.historicalInput, instructions: GitGeneration.pullRequestInstructions,
-                        schema: GitGeneration.pullRequestSchema, model: request.model.model, route: route, executable: executable,
-                        home: environment.home, workspace: environment.workspace, providerArguments: [], willStart: start)
-                    do {
-                        let draft = try GitGeneration.pullRequest(from: text)
-                        output = .pullRequest(title: draft.title, body: draft.body)
-                    } catch { throw SummaryRunFailure(uncertain: false, message: error.localizedDescription) }
                 case .autoArchiveTriageV1:
                     let languageLine = (AppLanguage(rawValue: request.language) ?? .english) == .russian ? "Russian." : "English."
                     let text = try await runner.structured(input: request.historicalInput,
@@ -706,7 +692,7 @@ public actor CodexIntegration: AgentIntegration {
         switch recipe {
         case .chatTitleV1, .autoArchiveTriageV1, .turnProgressV1: .seconds(30)
         case .planReviewV1: .seconds(600)
-        case .archiveSummaryV1, .commitMessageV1, .pullRequestV1: .seconds(180)
+        case .archiveSummaryV1: .seconds(180)
         }
     }
 }

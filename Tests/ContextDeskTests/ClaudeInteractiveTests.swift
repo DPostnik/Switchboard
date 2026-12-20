@@ -1673,15 +1673,8 @@ private func completedClaudeSession(_ adapter: ClaudeIntegration, binary: URL, h
     guard case .title(let title) = try await adapter.generate(generationRequest(.chatTitleV1, context: descriptor.context, session: session, input: "hello"),
                                                               environment: environment, willStart: {}).value() else { Issue.record("No title"); return }
     #expect(title == "Fixture title")
-    guard case .commitMessage(let message) = try await adapter.generate(generationRequest(.commitMessageV1, context: descriptor.context, session: session, input: "{}"),
-                                                                        environment: environment, willStart: {}).value() else { Issue.record("No commit message"); return }
-    #expect(message == "Fixture message")
-    guard case .pullRequest(let prTitle, let prBody) = try await adapter.generate(generationRequest(.pullRequestV1, context: descriptor.context, session: session, input: "{}"),
-                                                                                  environment: environment, willStart: {}).value() else { Issue.record("No pull request"); return }
-    #expect(prTitle == "Fixture title" && prBody == "Fixture body")
     let calls = generatedCalls(home)
-    #expect(calls.count == 4)
-    #expect(calls[2]["args"].array.contains(.string("--system-prompt")) && calls[2]["args"].array.contains { $0.string?.contains("git commit message") == true })
+    #expect(calls.count == 2)
     #expect(calls.allSatisfy { ($0["cwd"].string ?? "").hasSuffix("/workspace") })
     #expect(calls[0]["input"].string?.hasPrefix("The following JSON is historical evidence") == true)
     // Generation never resumes or extends the source conversation.

@@ -1369,7 +1369,7 @@ struct ChatView: View {
                     ModelChip(model: model)
                     if dictationEnabled {
                         DictationControl(controller: dictation, composer: model.composer, project: model.selectedProject?.name,
-                                         branch: model.gitStatus.status(for: model.composerGitFolder)?.branch)
+                                         branch: model.gitStatus.status(for: model.selectedWorkingDirectory)?.branch)
                     }
                     SendControl(model: model, composer: model.composer, reduceMotion: reduceMotion)
                 }.padding(.horizontal, .ui(8)).padding(.bottom, .ui(8))
@@ -1545,7 +1545,6 @@ struct ChatView: View {
                 if model.chatID != nil {
                     ChatContextRing(activity: model.activity, chatID: model.chatID, agentName: model.currentAgentName)
                 }
-                GitActionsChip(model: model, folder: model.composerGitFolder, worktree: model.selectedChat?.worktree)
                 ComposerPullRequestChip(model: model)
             }
         }
