@@ -14,6 +14,7 @@ from types import SimpleNamespace
 spec = importlib.util.spec_from_file_location("directory_runtime", Path(__file__).resolve().parents[1] / "ChatDirectoryRuntime/server.py")
 runtime = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runtime)
+host_tools = runtime.load_sibling("host_tools")
 
 
 class ProjectDiagnosticsTests(unittest.TestCase):
@@ -21,7 +22,7 @@ class ProjectDiagnosticsTests(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
-        runtime.DIAGNOSTIC_ROOTS.clear()
+        host_tools.DIAGNOSTIC_ROOTS.clear()
 
     def app(self):
         bundle = self.root / "build/App.app/Contents"
@@ -41,7 +42,7 @@ class ProjectDiagnosticsTests(unittest.TestCase):
 
     def test_process_arguments_are_never_returned(self):
         output = "12 /usr/bin/python3 scripts/swift-task.py test --secret token\n13 /usr/bin/swiftc source.swift\n14 codex prompt xcodebuild secret\n"
-        with patch.object(runtime, "diagnostic_command", return_value=output):
+        with patch.object(host_tools, "diagnostic_command", return_value=output):
             result = runtime.project_diagnostics(str(self.root), {"operation": "heavy_tasks"})
         self.assertEqual(result["tasks"], [{"pid": 12, "kind": "swift-task"}, {"pid": 13, "kind": "swiftc"}])
         self.assertNotIn("secret", json.dumps(result))
@@ -51,14 +52,14 @@ class ProjectDiagnosticsTests(unittest.TestCase):
         target = bundle / "Info.plist"
         target.unlink()
         target.symlink_to("/etc/passwd")
-        with patch.object(runtime, "diagnostic_command", return_value=""):
+        with patch.object(host_tools, "diagnostic_command", return_value=""):
             result = runtime.project_diagnostics(str(self.root), {"operation": "app"})
         self.assertEqual(result["applications"], [])
         self.assertEqual(result["unavailable"], ["build/App.app"])
         target.unlink()
         os.mkfifo(target)
         with self.assertRaises(ValueError):
-            runtime.diagnostic_open(self.root, "build/App.app/Contents/Info.plist")
+            host_tools.diagnostic_open(self.root, "build/App.app/Contents/Info.plist")
 
     def test_root_replacement_is_rejected(self):
         runtime.project_diagnostics(str(self.root), {"operation": "load"})
@@ -73,7 +74,7 @@ class ProjectDiagnosticsTests(unittest.TestCase):
     def test_identity_is_bounded_and_does_not_claim_behavior(self):
         bundle = self.app()
         (bundle / "Resources/build-info.json").write_text(json.dumps({"commit": "x" * 1000, "dirty": True, "sourceSHA256": {"nested": "secret"}}))
-        with patch.object(runtime, "diagnostic_command", return_value=""):
+        with patch.object(host_tools, "diagnostic_command", return_value=""):
             result = runtime.project_diagnostics(str(self.root), {"operation": "app"})
         identity = result["applications"][0]["buildIdentity"]
         self.assertEqual(len(identity["commit"]), 200)
@@ -89,7 +90,7 @@ class ProjectDiagnosticsTests(unittest.TestCase):
             "20 /usr/bin/python3 scripts/swift-task.py build\n"
             "10 /usr/bin/xcodebuild -version\n"
         )
-        with patch.object(runtime, "diagnostic_command", return_value=ps_heavy):
+        with patch.object(host_tools, "diagnostic_command", return_value=ps_heavy):
             preflight = runtime.project_diagnostics(str(self.root), {"operation": "preflight"})
         self.assertEqual(preflight["operation"], "preflight")
         self.assertTrue(preflight["complete"])
@@ -104,14 +105,14 @@ class ProjectDiagnosticsTests(unittest.TestCase):
         self.assertEqual(preflight["heavy_tasks"]["omitted"], 0)
         self.assertFalse(preflight["heavy_tasks"]["truncated"])
 
-        with patch.object(runtime, "diagnostic_command", return_value=""):
+        with patch.object(host_tools, "diagnostic_command", return_value=""):
             full = runtime.project_diagnostics(str(self.root), {"operation": "all"})
         self.assertTrue(full["complete"])
         self.assertIn("load", full)
         self.assertIn("heavy_tasks", full)
         self.assertEqual(len(full["app"]["applications"]), 1)
 
-        with patch.object(runtime, "diagnostic_command", side_effect=RuntimeError("ps timeout")):
+        with patch.object(host_tools, "diagnostic_command", side_effect=RuntimeError("ps timeout")):
             degraded = runtime.project_diagnostics(str(self.root), {"operation": "preflight"})
         self.assertFalse(degraded["complete"])
         self.assertIn("cores", degraded["load"])
@@ -121,7 +122,7 @@ class ProjectDiagnosticsTests(unittest.TestCase):
         lines = [f"{1000 + i} /usr/bin/swiftc f{i}.swift" for i in range(400)]
         lines.append("999 /usr/bin/xcodebuild -project App.xcodeproj")
         ps_huge = "\n".join(lines) + "\n"
-        with patch.object(runtime, "diagnostic_command", return_value=ps_huge):
+        with patch.object(host_tools, "diagnostic_command", return_value=ps_huge):
             result = runtime.project_diagnostics(str(self.root), {"operation": "preflight"})
         encoded = json.dumps(result, ensure_ascii=False).encode("utf-8")
         self.assertLessEqual(len(encoded), 8000)
@@ -134,8 +135,8 @@ class ProjectDiagnosticsTests(unittest.TestCase):
         self.assertTrue(result["heavy_tasks"]["truncated"])
 
         # Tight ceiling exercises byte-level trimming inside _trim_composite_diagnostics.
-        with patch.object(runtime, "DIAGNOSTICS_COMPOSITE_MAX_BYTES", 700):
-            with patch.object(runtime, "diagnostic_command", return_value=ps_huge):
+        with patch.object(host_tools, "DIAGNOSTICS_COMPOSITE_MAX_BYTES", 700):
+            with patch.object(host_tools, "diagnostic_command", return_value=ps_huge):
                 tight = runtime.project_diagnostics(str(self.root), {"operation": "preflight"})
         self.assertLessEqual(len(json.dumps(tight, ensure_ascii=False).encode("utf-8")), 700)
         self.assertEqual(tight["heavy_tasks"]["tasks"][0]["kind"], "xcodebuild")
@@ -151,8 +152,8 @@ class HostToolsTests(unittest.TestCase):
         self.root = Path(os.path.realpath(self.directory.name)) / "project"
         self.executable = self.make_app(self.root)
         self.host = runtime.host_application(str(self.root), str(self.executable), "local.daniil.switchboard")
-        runtime.RESTART_STATE["requested"] = False
-        self.addCleanup(runtime.RESTART_STATE.update, {"requested": False})
+        host_tools.RESTART_STATE["requested"] = False
+        self.addCleanup(host_tools.RESTART_STATE.update, {"requested": False})
 
     @staticmethod
     def make_app(project):
@@ -207,12 +208,12 @@ class HostToolsTests(unittest.TestCase):
         def fake(argv, timeout):
             seen.append((argv, timeout))
             return 0, lines, ""
-        with patch.object(runtime, "read_log", fake):
+        with patch.object(host_tools, "read_log", fake):
             result = json.loads(self.call("app_log", {}, self.options())["content"][0]["text"])
             self.call("app_log", {"minutes": 60, "category": "lifecycle", "level": "debug", "limit": 2}, self.options())
             self.call("app_log", {"level": "info", "limit": 300, "minutes": 1}, self.options())
         self.assertEqual(seen[0][0], ["/usr/bin/log", "show", "--last", "5m", "--style", "compact", "--predicate", 'subsystem == "local.daniil.switchboard"'])
-        self.assertEqual(seen[0][1], runtime.LOG_TIMEOUT)
+        self.assertEqual(seen[0][1], host_tools.LOG_TIMEOUT)
         self.assertEqual(seen[1][0], ["/usr/bin/log", "show", "--last", "60m", "--style", "compact", "--predicate",
                                       'subsystem == "local.daniil.switchboard" AND category == "lifecycle"', "--info", "--debug"])
         self.assertEqual(seen[2][0][-1], "--info")
@@ -220,7 +221,7 @@ class HostToolsTests(unittest.TestCase):
         self.assertTrue(result["truncated"])
         self.assertEqual(result["omittedLines"], 52)
         self.assertEqual(result["shortenedLines"], 1)
-        self.assertLessEqual(max(len(line) for line in result["lines"]), runtime.LOG_LINE_LIMIT + 1)
+        self.assertLessEqual(max(len(line) for line in result["lines"]), host_tools.LOG_LINE_LIMIT + 1)
         self.assertNotIn("abc123", json.dumps(result))
         self.assertNotIn("abcdefghijklmnop12345", json.dumps(result))
         self.assertGreaterEqual(result["redactions"], 2)
@@ -229,7 +230,7 @@ class HostToolsTests(unittest.TestCase):
     def test_app_log_rejects_every_other_shape_before_running(self):
         def fail(argv, timeout):
             raise AssertionError("log must not run")
-        with patch.object(runtime, "read_log", fail):
+        with patch.object(host_tools, "read_log", fail):
             for arguments in [{"minutes": 0}, {"minutes": 61}, {"minutes": "5"}, {"minutes": True}, {"minutes": 2.0}, {"limit": 0},
                               {"limit": 301}, {"category": "model"}, {"category": 'lifecycle" OR 1'}, {"level": "error"},
                               {"level": None}, {"predicate": "1"}, {"minutes": 5, "path": "/"}, {"command": "log"}, ["minutes"], "x"]:
@@ -239,7 +240,7 @@ class HostToolsTests(unittest.TestCase):
         def timeout(argv, seconds):
             raise subprocess.TimeoutExpired(argv, seconds)
         for fake in (timeout, lambda argv, seconds: (1, [], "log: Cannot run while sandboxed"), lambda argv, seconds: (_ for _ in ()).throw(OSError("denied"))):
-            with patch.object(runtime, "read_log", fake):
+            with patch.object(host_tools, "read_log", fake):
                 self.assertTrue(self.call("app_log", {}, self.options())["isError"])
 
     def test_categories_are_the_apps(self):
@@ -248,7 +249,7 @@ class HostToolsTests(unittest.TestCase):
 
     def test_restart_is_requested_once_with_the_requester_the_app_named(self):
         posted = []
-        with patch.object(runtime, "post_restart_request", lambda bundle, info: posted.append((bundle, info))):
+        with patch.object(host_tools, "post_restart_request", lambda bundle, info: posted.append((bundle, info))):
             first = json.loads(self.call("request_app_restart", {}, self.options(chat="ABC-123"))["content"][0]["text"])
             second = json.loads(self.call("request_app_restart", {}, self.options(chat="ABC-123"))["content"][0]["text"])
         self.assertEqual(posted, [(str(self.root / "build/Switchboard.app"), {"chat": "ABC-123"})])
@@ -266,7 +267,7 @@ class HostToolsTests(unittest.TestCase):
         self.assertEqual(runtime.restart_requester(self.options(chat="x" * 101)), {})
         self.assertEqual(runtime.restart_requester(self.options()), {})
         posted = []
-        with patch.object(runtime, "post_restart_request", lambda bundle, info: posted.append(info)):
+        with patch.object(host_tools, "post_restart_request", lambda bundle, info: posted.append(info)):
             for arguments in [{"force": True}, {"chat": "other"}, ["x"]]:
                 self.assertTrue(self.call("request_app_restart", arguments, self.options())["isError"])
             reply = json.loads(self.call("request_app_restart", {}, self.options())["content"][0]["text"])
@@ -278,7 +279,7 @@ class HostToolsTests(unittest.TestCase):
         def broken(bundle, info):
             calls.append(info)
             raise OSError("distributed notification center unavailable")
-        with patch.object(runtime, "post_restart_request", broken):
+        with patch.object(host_tools, "post_restart_request", broken):
             failed = self.call("request_app_restart", {}, self.options(chat="c"))
             again = json.loads(self.call("request_app_restart", {}, self.options(chat="c"))["content"][0]["text"])
         self.assertTrue(failed["isError"])
@@ -290,10 +291,10 @@ class HostToolsTests(unittest.TestCase):
         for secret, line in [("s3cr3t-value", "password=s3cr3t-value"), ("abcdefghijklmnopqrstuvwx", "Authorization: Bearer abcdefghijklmnopqrstuvwx"),
                              ("hunter2", "https://user:hunter2@example.com/x"), ("ghp_" + "a" * 36, "gh ghp_" + "a" * 36),
                              ("sk-" + "b" * 30, "key sk-" + "b" * 30), ("zzz", "--api-key zzz"), ("cookieval", "Cookie: cookieval")]:
-            redacted, count = runtime.redact(line)
+            redacted, count = host_tools.redact(line)
             self.assertNotIn(secret, redacted, line)
             self.assertGreater(count, 0)
-        self.assertEqual(runtime.redact("Turn 12 started in chat 3F2A"), ("Turn 12 started in chat 3F2A", 0))
+        self.assertEqual(host_tools.redact("Turn 12 started in chat 3F2A"), ("Turn 12 started in chat 3F2A", 0))
 
 
 if __name__ == "__main__":

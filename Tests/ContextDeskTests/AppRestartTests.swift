@@ -102,11 +102,11 @@ import ContextCore
 
 /// The chat directory server posts the app's own restart notification; the name and the requester keys must match.
 @Test @MainActor func restartToolUsesTheAppRestartChannel() throws {
-    let server = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        .deletingLastPathComponent().appendingPathComponent("ChatDirectoryRuntime/server.py"), encoding: .utf8)
-    #expect(server.contains("RESTART_NOTIFICATION = \"\(RestartCommand.notification.rawValue)\""))
-    #expect(server.contains("{\"\(RestartContinuation.chatKey)\": chat}"))
-    #expect(server.contains("{\"\(RestartContinuation.codexThreadKey)\": thread}"))
+    let hostTools = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().appendingPathComponent("ChatDirectoryRuntime/host_tools.py"), encoding: .utf8)
+    #expect(hostTools.contains("RESTART_NOTIFICATION = \"\(RestartCommand.notification.rawValue)\""))
+    #expect(hostTools.contains("{\"\(RestartContinuation.chatKey)\": chat}"))
+    #expect(hostTools.contains("{\"\(RestartContinuation.codexThreadKey)\": thread}"))
 }
 
 @Test func restartContinuationIsConsumedOnceAndExpires() throws {
