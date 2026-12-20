@@ -215,7 +215,7 @@ public enum JobRunStatus: String, Codable, Sendable {
     }
 }
 /// Frozen execution binding; a wait never silently adopts edits or another account.
-public struct JobQuotaWait: Codable, Sendable {
+public struct JobQuotaWait: Codable, Equatable, Sendable {
     public var resetAt: Date?
     public var nextCheckAt: Date
     public var checkCount: Int?
@@ -230,7 +230,7 @@ public struct JobQuotaWait: Codable, Sendable {
         self.suspendedTurnID = suspendedTurnID; self.job = job
     }
 }
-public struct JobRun: Identifiable, Codable, Sendable {
+public struct JobRun: Identifiable, Codable, Equatable, Sendable {
     /// Kept under the legacy JSON key so migration cannot break cross-file links.
     public var conversationID: ConversationID? { threadID.map { ConversationID($0) } }
     public var id = UUID()
@@ -256,7 +256,7 @@ extension JobRun {
     public static let deadline: TimeInterval = 3 * 3600
     public func isOverdue(now: Date) -> Bool { status.active && now.timeIntervalSince(executionStartedAt ?? started) > Self.deadline }
 }
-public struct JobLedger: Codable, Sendable {
+public struct JobLedger: Codable, Equatable, Sendable {
     public var version = 1
     public var jobs: [ManagedJob] = []
     public var runs: [JobRun] = []

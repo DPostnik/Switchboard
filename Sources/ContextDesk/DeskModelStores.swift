@@ -1,0 +1,184 @@
+import Combine
+import Foundation
+import Observation
+import ContextCore
+
+/// Auto-advance countdowns for handoff plans (ticks every 1 s while active).
+/// Kept in its own `@Observable` store so countdown ticks only re-render views that display them
+/// instead of firing `DeskModel.objectWillChange` across the entire window.
+@MainActor @Observable final class HandoffPlanCountdownStore {
+    private(set) var countdowns: [String: HandoffPlanAutoAdvanceCountdown] = [:]
+    @ObservationIgnored let changes = PassthroughSubject<Void, Never>()
+
+    func replace(_ value: [String: HandoffPlanAutoAdvanceCountdown]) {
+        guard countdowns != value else { return }
+        countdowns = value
+        Perf.event("handoffCountdown.publish", "countdowns")
+        changes.send()
+    }
+}
+
+/// Settings proposals, handoff proposals, and handoff plans waiting on or tracked by the user.
+/// Kept in its own `@Observable` store so inbox refreshes only update views that read them.
+@MainActor @Observable final class ProposalsStore {
+    private(set) var settingsProposals: [SettingsProposalReview] = []
+    private(set) var settingsProposalBoundaryNotes: [String: [SettingsProposalBoundaryNote]] = [:]
+    private(set) var handoffProposals: [HandoffProposal] = []
+    private(set) var launchingHandoffProposalIDs: Set<String> = []
+    private(set) var handoffPlans: [HandoffPlan] = []
+    /// Tracked revision bumped whenever `settingsProposals` or `handoffProposals` changes,
+    /// allowing memoized `DeskModel.attentionChats` to stay O(1) while preserving Observation tracking.
+    private(set) var attentionInputsRevision: UInt64 = 0
+    @ObservationIgnored let changes = PassthroughSubject<Void, Never>()
+
+    func replaceSettingsProposals(_ value: [SettingsProposalReview]) {
+        guard settingsProposals != value else { return }
+        settingsProposals = value
+        attentionInputsRevision &+= 1
+        changed("settingsProposals")
+    }
+
+    func replaceSettingsProposalBoundaryNotes(_ value: [String: [SettingsProposalBoundaryNote]]) {
+        guard settingsProposalBoundaryNotes != value else { return }
+        settingsProposalBoundaryNotes = value
+        changed("settingsProposalBoundaryNotes")
+    }
+
+    func replaceHandoffProposals(_ value: [HandoffProposal]) {
+        guard handoffProposals != value else { return }
+        handoffProposals = value
+        attentionInputsRevision &+= 1
+        changed("handoffProposals")
+    }
+
+    func replaceLaunchingHandoffProposalIDs(_ value: Set<String>) {
+        guard launchingHandoffProposalIDs != value else { return }
+        launchingHandoffProposalIDs = value
+        changed("launchingHandoffProposalIDs")
+    }
+
+    func replaceHandoffPlans(_ value: [HandoffPlan]) {
+        guard handoffPlans != value else { return }
+        handoffPlans = value
+        changed("handoffPlans")
+    }
+
+    private func changed(_ name: StaticString) {
+        Perf.event("proposals.publish", "\(name)")
+        changes.send()
+    }
+}
+
+/// UI attention state (important messages ledger, notices, unread response anchors, and Needs-you page toggle).
+/// Distinct from `ContextCore.AttentionStore` (the disk persistence actor).
+@MainActor @Observable final class DeskAttentionStore {
+    private(set) var attention = AttentionLedger()
+    private(set) var openAttentionCount = 0
+    private(set) var notices: [DeskNotice] = []
+    /// Tracked revision bumped whenever `notices` changes so memoized `attentionNotices` stays Observation-tracked.
+    private(set) var noticesRevision: UInt64 = 0
+    private(set) var unreadResponseItems: [String: String] = [:]
+    private(set) var showingAttention = false
+    @ObservationIgnored let changes = PassthroughSubject<Void, Never>()
+
+    func replaceAttention(_ value: AttentionLedger) {
+        guard attention != value else { return }
+        attention = value
+        let nextOpen = value.items.filter(\.isOpen).count
+        if openAttentionCount != nextOpen { openAttentionCount = nextOpen }
+        changed("attention")
+    }
+
+    func replaceNotices(_ value: [DeskNotice]) {
+        guard notices != value else { return }
+        notices = value
+        noticesRevision &+= 1
+        changed("notices")
+    }
+
+    func replaceUnreadResponseItems(_ value: [String: String]) {
+        guard unreadResponseItems != value else { return }
+        unreadResponseItems = value
+        changed("unreadResponseItems")
+    }
+
+    func replaceShowingAttention(_ value: Bool) {
+        guard showingAttention != value else { return }
+        showingAttention = value
+        changed("showingAttention")
+    }
+
+    private func changed(_ name: StaticString) {
+        Perf.event("attention.publish", "\(name)")
+        changes.send()
+    }
+}
+
+/// Scheduled-jobs UI state (`JobLedger`, scheduler readiness, selection, and Schedule page toggle).
+/// Kept in its own `@Observable` store so periodic scheduler ticks never broadcast `DeskModel.objectWillChange`.
+@MainActor @Observable final class JobsStore {
+    private(set) var jobLedger = JobLedger()
+    private(set) var schedulerReady = false
+    private(set) var selectedScheduledJobID: String?
+    private(set) var showingJobs = false
+    @ObservationIgnored let changes = PassthroughSubject<Void, Never>()
+
+    func replaceJobLedger(_ value: JobLedger) {
+        guard jobLedger != value else { return }
+        jobLedger = value
+        changed("jobLedger")
+    }
+
+    func replaceSchedulerReady(_ value: Bool) {
+        guard schedulerReady != value else { return }
+        schedulerReady = value
+        changed("schedulerReady")
+    }
+
+    func replaceSelectedScheduledJobID(_ value: String?) {
+        guard selectedScheduledJobID != value else { return }
+        selectedScheduledJobID = value
+        changed("selectedScheduledJobID")
+    }
+
+    func replaceShowingJobs(_ value: Bool) {
+        guard showingJobs != value else { return }
+        showingJobs = value
+        changed("showingJobs")
+    }
+
+    private func changed(_ name: StaticString) {
+        Perf.event("jobs.publish", "\(name)")
+        changes.send()
+    }
+}
+
+/// Narrow `@Observable` slice read by `ChatHistoryView`, decoupling it from `DeskModel.objectWillChange`
+/// so unrelated `@Published` writes (errors, effort, browser state, archive summaries, etc.) do not re-render the transcript.
+@MainActor @Observable final class ChatHistoryState {
+    private(set) var projectID: UUID?
+    private(set) var chatID: String?
+    private(set) var runKey = ""
+    private(set) var loadingChat = false
+    private(set) var busy = false
+    private(set) var workingSince: Date?
+    private(set) var unreadCompletionID: String?
+    private(set) var workingDirectory: String?
+    private(set) var projectName = ""
+    private(set) var chatIsArchived = false
+
+    func sync(projectID: UUID?, chatID: String?, runKey: String, loadingChat: Bool,
+              busy: Bool, workingSince: Date?, unreadCompletionID: String?,
+              workingDirectory: String?, projectName: String, chatIsArchived: Bool) {
+        if self.projectID != projectID { self.projectID = projectID }
+        if self.chatID != chatID { self.chatID = chatID }
+        if self.runKey != runKey { self.runKey = runKey }
+        if self.loadingChat != loadingChat { self.loadingChat = loadingChat }
+        if self.busy != busy { self.busy = busy }
+        if self.workingSince != workingSince { self.workingSince = workingSince }
+        if self.unreadCompletionID != unreadCompletionID { self.unreadCompletionID = unreadCompletionID }
+        if self.workingDirectory != workingDirectory { self.workingDirectory = workingDirectory }
+        if self.projectName != projectName { self.projectName = projectName }
+        if self.chatIsArchived != chatIsArchived { self.chatIsArchived = chatIsArchived }
+    }
+}

@@ -242,3 +242,156 @@ private final class FiredFlag: @unchecked Sendable {
         #expect(DeskModel.remoteTimestampFormatter.string(from: date) == ISO8601DateFormatter().string(from: date))
     }
 }
+
+@Test @MainActor func decomposedStoresDoNotFireModelObjectWillChangeAndRemainObserved() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = publicationModel(root, store: AppStore(file: root.appendingPathComponent("state.sqlite")))
+    var modelPublishes = 0, combined = 0
+    let observers = [model.objectWillChange.sink { modelPublishes += 1 }, model.changes.sink { combined += 1 }]
+    defer { observers.forEach { $0.cancel() } }
+
+    func tracked(_ read: @escaping @MainActor () -> Void, after change: () -> Void) -> Bool {
+        let fired = FiredFlag()
+        withObservationTracking { read() } onChange: { fired.set() }
+        change()
+        return fired.value
+    }
+
+    // HandoffPlanCountdownStore: 1 s ticks never publish DeskModel.objectWillChange.
+    let now = Date()
+    let countdown = HandoffPlanAutoAdvanceCountdown(
+        planID: "plan-1", currentStepID: "step-1", nextStepID: "step-2",
+        nextStepPosition: 2, totalSteps: 3, nextStepTitle: "Step 2",
+        targetProjectName: "P", proposalID: "prop-1", sourceChatID: "c1",
+        creatorChatID: "c0", summary: nil, nextStepNotes: nil,
+        config: .init(
+            planID: "plan-1", currentStepID: "step-1", nextStepID: "step-2",
+            proposalID: "prop-1", targetProjectID: UUID(), agent: .originalCodex,
+            roleID: nil, effectiveRoleID: "default", model: nil, effort: nil, openChat: true
+        ),
+        startedAt: now, fireAt: now.addingTimeInterval(5), remainingSeconds: 5
+    )
+    #expect(tracked({ _ = model.handoffPlanCountdowns["plan-1"] }) {
+        model.handoffPlanCountdowns["plan-1"] = countdown
+    })
+    #expect(modelPublishes == 0 && combined == 1)
+    // Identical write is a no-op.
+    #expect(tracked({ _ = model.handoffPlanCountdowns["plan-1"] }) {
+        model.handoffPlanCountdowns["plan-1"] = countdown
+    } == false)
+    #expect(combined == 1)
+
+    // ProposalsStore: handoff proposals / launching IDs / plans do not publish DeskModel.
+    let proposal = HandoffProposal(
+        id: "hp-1", sourceChatID: "c1", targetProjectID: UUID(),
+        targetProjectName: "P", title: "Next", prompt: "Do it",
+        useWorktree: false, createdAt: Date()
+    )
+    #expect(tracked({ _ = model.handoffProposals }) {
+        model.handoffProposals = [proposal]
+    })
+    #expect(tracked({ _ = model.launchingHandoffProposalIDs }) {
+        model.launchingHandoffProposalIDs.insert("hp-1")
+    })
+    #expect(modelPublishes == 0 && combined == 3)
+
+    // DeskAttentionStore: attention ledger, notices, unreadResponseItems, showingAttention.
+    #expect(tracked({ _ = model.notices }) {
+        model.notices = [DeskNotice(threadID: "c1", title: "Done", detail: "P · Chat")]
+    })
+    #expect(tracked({ _ = model.unreadResponseItems["c1"] }) {
+        model.unreadResponseItems["c1"] = "item-1"
+    })
+    #expect(tracked({ _ = model.showingAttention }) {
+        model.showingAttention = true
+    })
+    #expect(modelPublishes == 0 && combined == 6)
+
+    // JobsStore: jobLedger, schedulerReady, selectedScheduledJobID, showingJobs.
+    var ledger = JobLedger()
+    ledger.version = 2
+    #expect(tracked({ _ = model.jobLedger }) {
+        model.jobLedger = ledger
+    })
+    #expect(tracked({ _ = model.schedulerReady }) {
+        model.schedulerReady = true
+    })
+    #expect(tracked({ _ = model.showingJobs }) {
+        model.showingJobs = true
+    })
+    #expect(modelPublishes == 0 && combined == 9)
+}
+
+@Test @MainActor func chatHistoryStateIgnoresUnrelatedModelPublishesAndTracksSelection() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = publicationModel(root, store: AppStore(file: root.appendingPathComponent("state.sqlite")))
+    let project = Project(path: "/tmp/proj")
+    let chat = Chat(id: "c1", projectID: project.id, title: "Chat", model: "")
+    model.state.projects = [project]
+    model.state.chats = [chat]
+    model.projectID = project.id
+    model.chatID = chat.id
+
+    func tracked(_ read: @escaping @MainActor () -> Void, after change: () -> Void) -> Bool {
+        let fired = FiredFlag()
+        withObservationTracking { read() } onChange: { fired.set() }
+        change()
+        return fired.value
+    }
+
+    // Unrelated @Published mutations do not invalidate ChatHistoryState.
+    #expect(tracked({
+        _ = model.historyState.chatID
+        _ = model.historyState.loadingChat
+        _ = model.historyState.busy
+        _ = model.historyState.unreadCompletionID
+    }) {
+        model.error = "Transient error"
+        model.warning = "Heads up"
+        model.draftEffort = "high"
+    } == false)
+
+    // Relevant mutations update ChatHistoryState immediately.
+    #expect(tracked({ _ = model.historyState.loadingChat }) {
+        model.loadingChat = true
+    })
+    #expect(model.historyState.loadingChat == true)
+
+    #expect(tracked({ _ = model.historyState.unreadCompletionID }) {
+        model.state.chats[0].unreadCompletionID = "turn:c1:1"
+    })
+    #expect(model.historyState.unreadCompletionID == "turn:c1:1")
+}
+
+@Test @MainActor func attentionChatsAndNeedsYouCountMemoizeAndInvalidateAccurately() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = publicationModel(root, store: AppStore(file: root.appendingPathComponent("state.sqlite")))
+    let project = Project(path: "/tmp/proj")
+    var unread = Chat(id: "u1", projectID: project.id, title: "Unread", model: "")
+    unread.unreadCompletionID = "turn:u1:1"
+    let calm = Chat(id: "c2", projectID: project.id, title: "Calm", model: "")
+    model.state.projects = [project]
+    model.state.chats = [unread, calm]
+
+    #expect(model.attentionChats.map(\.chat.id) == ["u1"])
+    let firstKey = try #require(model.attentionChatsCache?.key)
+    #expect(model.needsYouCount == 1)
+    // Repeated reads reuse the memoized cache key.
+    #expect(model.attentionChatsCache?.key == firstKey)
+
+    // Adding a handoff proposal invalidates the memo via ProposalsStore.attentionInputsRevision and updates needsYouCount.
+    let fired = FiredFlag()
+    withObservationTracking { _ = model.needsYouCount } onChange: { fired.set() }
+    model.handoffProposals = [
+        HandoffProposal(id: "hp-1", sourceChatID: "c2", targetProjectID: project.id,
+                        targetProjectName: project.name, title: "Step", prompt: "Go",
+                        useWorktree: false, createdAt: Date())
+    ]
+    #expect(fired.value)
+    #expect(model.attentionChats.map(\.chat.id) == ["c2", "u1"])
+    #expect(model.needsYouCount == 2)
+    #expect(model.attentionChatsCache?.key != firstKey)
+}

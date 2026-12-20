@@ -21,18 +21,39 @@ import AgentContract
         if let recap = TurnRecap.make((failed ? error : nil) ?? answer ?? "") { state.chats[index].recap = recap }
     }
     /// Chats that wait for the user: approvals and questions first, then failed and unread results.
+    /// Memoized per `(stateRevision, pendingRevision, runsRevision, proposalsRevision)` so repeated reads
+    /// in `needsYouCount`, `attentionNotices`, and `AttentionView` do not re-scan and re-sort `state.chats`.
     var attentionChats: [(chat: Chat, attention: ChatAttention)] {
-        let hidden = Set(state.projects.filter(\.isHidden).map(\.id)), proposals = settingsProposalsByChat, handoffs = handoffProposalsByChat
-        return state.chats.compactMap { chat -> (Chat, ChatAttention)? in
+        let key = AttentionChatsMemoKey(
+            stateRevision: stateRevision,
+            pendingRevision: pendingRevision,
+            runsRevision: runsRevision,
+            proposalsRevision: proposalsStore.attentionInputsRevision
+        )
+        if let cached = attentionChatsCache, cached.key == key {
+            return cached.value
+        }
+        let hidden = Set(state.projects.filter(\.isHidden).map(\.id))
+        let proposals = settingsProposalsByChat
+        let handoffs = handoffProposalsByChat
+        var pendingByChat: [String: (hasApproval: Bool, hasAny: Bool)] = [:]
+        for item in pending {
+            var entry = pendingByChat[item.threadID] ?? (false, false)
+            entry.hasAny = true
+            if case .approval = item.interaction.kind { entry.hasApproval = true }
+            pendingByChat[item.threadID] = entry
+        }
+        let computed = state.chats.compactMap { chat -> (chat: Chat, attention: ChatAttention)? in
             guard !chat.isArchived, !hidden.contains(chat.projectID) else { return nil }
-            let requests = pending.filter { $0.threadID == chat.id }
-            let approval = requests.contains { if case .approval = $0.interaction.kind { true } else { false } }
-                || proposals[chat.id] != nil || handoffs[chat.id] != nil
-            guard let attention = ChatAttention.of(approval: approval, question: !requests.isEmpty && !approval, running: isBusy(threadID: chat.id),
+            let req = pendingByChat[chat.id]
+            let approval = (req?.hasApproval == true) || proposals[chat.id] != nil || handoffs[chat.id] != nil
+            guard let attention = ChatAttention.of(approval: approval, question: (req?.hasAny == true) && !approval, running: isBusy(threadID: chat.id),
                                                    unread: chat.hasUnreadResponse && chat.limitResume?.isArmed != true,
                                                    failed: chat.lastTurnFailed == true) else { return nil }
-            return (chat, attention)
-        }.sorted { $0.1 != $1.1 ? $0.1 < $1.1 : $0.0.updated > $1.0.updated }
+            return (chat: chat, attention: attention)
+        }.sorted { $0.attention != $1.attention ? $0.attention < $1.attention : $0.chat.updated > $1.chat.updated }
+        attentionChatsCache = (key, computed)
+        return computed
     }
     /// Second line of a waiting chat: what the request asks, otherwise the turn's recap.
     func attentionDetail(_ chat: Chat) -> String? {

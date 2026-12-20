@@ -670,22 +670,27 @@ struct ChatView: View {
 }
 
 /// Only this subtree observes streamed text; the composer/sidebar/settings do not.
+/// Decoupled from `DeskModel.objectWillChange`: observes `transcript` and narrow `@Observable` stores
+/// (`historyState`, `activity`, `attentionState`), so unrelated `@Published` writes do not re-render the transcript.
 struct ChatHistoryView: View {
-    @ObservedObject var model: DeskModel
+    let model: DeskModel
     @ObservedObject var transcript: TranscriptPresentation
     var onOpenFile: ((URL, Int?) -> Void)? = nil
     var body: some View {
         // The transcript view stays while a chat loads or a new chat is empty: it keeps recently shown chats rendered,
         // so switching back to one swaps its text in instead of rendering it again.
+        let history = model.historyState
         let sourceItems = transcript.items
-        let renderedItems = transcript.displayItems(project: model.projectID, chat: model.chatID)
-        let covered = model.loadingChat || renderedItems.isEmpty
+        let renderedItems = transcript.displayItems(project: history.projectID, chat: history.chatID)
+        let covered = history.loadingChat || renderedItems.isEmpty
+        let workingStatus = history.busy ? model.activity.statuses[history.runKey] : nil
+        let unreadResponseItemID = history.chatID.flatMap { model.attentionState.unreadResponseItems[$0] }
         ZStack {
             // Always following: the transcript itself stops while the reader is scrolled up and resumes at the end.
-            NativeTranscript(items: renderedItems, conversationID: model.chatID, followOutput: true,
-                             isWorking: model.busy, workingStatus: model.workingStatus, workingSince: model.workingSince, unreadCompletionID: model.selectedChat?.unreadCompletionID,
-                             unreadResponseItemID: model.chatID.flatMap { model.unreadResponseItems[$0] },
-                             projectPath: model.selectedWorkingDirectory, isLoading: model.loadingChat, prefixVersion: transcript.prefixVersion, onOpenFile: onOpenFile) { threadID, completionID in
+            NativeTranscript(items: renderedItems, conversationID: history.chatID, followOutput: true,
+                             isWorking: history.busy, workingStatus: workingStatus, workingSince: history.workingSince, unreadCompletionID: history.unreadCompletionID,
+                             unreadResponseItemID: unreadResponseItemID,
+                             projectPath: history.workingDirectory, isLoading: history.loadingChat, prefixVersion: transcript.prefixVersion, onOpenFile: onOpenFile) { threadID, completionID in
                 guard transcript.items == sourceItems else { return }
                 model.markResponseRead(threadID: threadID, completionID: completionID)
             }
@@ -693,18 +698,18 @@ struct ChatHistoryView: View {
                 .opacity(covered ? 0 : 1)
                 .allowsHitTesting(!covered)
                 .accessibilityHidden(covered)
-            if model.loadingChat {
+            if history.loadingChat {
                 ChatLoadingIndicator()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if renderedItems.isEmpty {
-                emptyState
+                emptyState(chatID: history.chatID, projectName: history.projectName, isArchived: history.chatIsArchived)
             }
         }
     }
-    private var emptyState: some View {
+    private func emptyState(chatID: String?, projectName: String, isArchived: Bool) -> some View {
         VStack {
-            EmptyState(icon: "bubble.left.and.bubble.right", title: L10n.text("Чем помочь с проектом?", "How can I help with your project?"), text: model.chatID == nil ? L10n.text("Первое сообщение создаст новый чат в папке «\(model.selectedProject?.name ?? "")»", "Your first message will create a new chat in “\(model.selectedProject?.name ?? "")”") : L10n.text("Чат в папке «\(model.selectedProject?.name ?? "")»", "Chat in “\(model.selectedProject?.name ?? "")”"))
-            if !model.selectedChatIsArchived {
+            EmptyState(icon: "bubble.left.and.bubble.right", title: L10n.text("Чем помочь с проектом?", "How can I help with your project?"), text: chatID == nil ? L10n.text("Первое сообщение создаст новый чат в папке «\(projectName)»", "Your first message will create a new chat in “\(projectName)”") : L10n.text("Чат в папке «\(projectName)»", "Chat in “\(projectName)”"))
+            if !isArchived {
                 HStack {
                     suggestion(L10n.text("Объясни проект", "Explain the project"), prompt: L10n.text("Объясни структуру этого проекта и как его запустить.", "Explain this project’s structure and how to run it."))
                     suggestion(L10n.text("Найди проблемы", "Find problems"), prompt: L10n.text("Проверь проект и расскажи о найденных проблемах.", "Review the project and describe any problems you find."))

@@ -160,7 +160,7 @@ struct DeskView: View {
                 }.padding(.horizontal, .ui(16)).padding(.top, .ui(16))
                 DeskSearchField(prompt: L10n.text("Найти проект или чат", "Find a project or chat"), text: $search, clearable: true)
                     .padding(.horizontal, .ui(12))
-                needsYouRow.padding(.horizontal, .ui(12))
+                NeedsYouRow(model: model, sidebarAnimation: sidebarAnimation).padding(.horizontal, .ui(12))
                 ScrollView {
                     // Rendered from values only: a publication that changes neither skips every row (`SidebarSnapshot`).
                     SidebarRowsList(snapshot: model.sidebarSnapshot(sidebarListing), state: sidebarListState) { snapshot, list in
@@ -229,38 +229,6 @@ struct DeskView: View {
             showsAllSearchResults = false
             collapsedSearchProjects.removeAll()
         }
-    }
-    /// Everything that waits for the user: waiting chats, unresolved important messages and notifications.
-    private var needsYouCount: Int {
-        model.needsYouCount
-    }
-    /// The one place for what needs the user; it opens the "Needs you" page. Amber while anything waits.
-    private var needsYouRow: some View {
-        let count = needsYouCount
-        let title = L10n.text("Ждёт тебя", "Needs you")
-        return Button { model.openAttention() } label: {
-            HStack(spacing: .ui(8)) {
-                Image(systemName: count > 0 ? "tray.full.fill" : "tray")
-                    .foregroundStyle(count > 0 ? DeskPalette.attention : Color.secondary)
-                    .frame(width: .ui(18))
-                Text(title).fontWeight(.medium)
-                Spacer(minLength: 0)
-                if count > 0 {
-                    Text("\(count)").font(.ui(.caption).weight(.semibold)).monospacedDigit().foregroundStyle(DeskPalette.attentionBadgeText)
-                        .padding(.horizontal, .ui(7)).padding(.vertical, .ui(1))
-                        .background(DeskPalette.attention, in: Capsule())
-                        .contentTransition(.numericText())
-                }
-            }
-            .font(.ui(.callout))
-            .foregroundStyle(count > 0 ? DeskPalette.attentionInk : DeskPalette.ink)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .buttonStyle(NeedsYouRowStyle(active: count > 0, selected: model.showingAttention && !model.showingArchive))
-        .animation(sidebarAnimation, value: count)
-        .help(L10n.text("Чаты, которые ждут тебя, важные сообщения и уведомления", "Chats waiting for you, important messages and notifications"))
-        .accessibilityLabel(count > 0 ? "\(title): \(count)" : title)
-        .accessibilityAddTraits(model.showingAttention && !model.showingArchive ? .isSelected : [])
     }
     /// "Projects" with the hidden projects menu (while any are hidden) and the add button at its trailing edge.
     private func projectsHeader(hidden: [Project]) -> some View {
@@ -935,5 +903,40 @@ private struct SidebarDisclosureLayout: Layout {
         // Always lay out at natural height; only the enclosing viewport shrinks.
         subviews.first?.place(at: bounds.origin, anchor: .topLeading,
                               proposal: ProposedViewSize(width: bounds.width, height: nil))
+    }
+}
+
+/// Leaf view for the sidebar "Needs you" row so `@Observable` attention/proposal/PR updates only re-render this row.
+private struct NeedsYouRow: View {
+    @ObservedObject var model: DeskModel
+    let sidebarAnimation: Animation?
+
+    var body: some View {
+        let count = model.needsYouCount
+        let title = L10n.text("Ждёт тебя", "Needs you")
+        let selected = model.showingAttention && !model.showingArchive
+        Button { model.openAttention() } label: {
+            HStack(spacing: .ui(8)) {
+                Image(systemName: count > 0 ? "tray.full.fill" : "tray")
+                    .foregroundStyle(count > 0 ? DeskPalette.attention : Color.secondary)
+                    .frame(width: .ui(18))
+                Text(title).fontWeight(.medium)
+                Spacer(minLength: 0)
+                if count > 0 {
+                    Text("\(count)").font(.ui(.caption).weight(.semibold)).monospacedDigit().foregroundStyle(DeskPalette.attentionBadgeText)
+                        .padding(.horizontal, .ui(7)).padding(.vertical, .ui(1))
+                        .background(DeskPalette.attention, in: Capsule())
+                        .contentTransition(.numericText())
+                }
+            }
+            .font(.ui(.callout))
+            .foregroundStyle(count > 0 ? DeskPalette.attentionInk : DeskPalette.ink)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .buttonStyle(NeedsYouRowStyle(active: count > 0, selected: selected))
+        .animation(sidebarAnimation, value: count)
+        .help(L10n.text("Чаты, которые ждут тебя, важные сообщения и уведомления", "Chats waiting for you, important messages and notifications"))
+        .accessibilityLabel(count > 0 ? "\(title): \(count)" : title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

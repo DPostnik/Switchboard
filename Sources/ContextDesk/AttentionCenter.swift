@@ -4,7 +4,7 @@ import UserNotifications
 import ContextCore
 
 @MainActor extension DeskModel {
-    var openAttentionCount: Int { attention.items.filter(\.isOpen).count }
+    var openAttentionCount: Int { attentionState.openAttentionCount }
 
     func loadAttention() async {
         do { attention = try await attentionStore.load() }

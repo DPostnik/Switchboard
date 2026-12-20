@@ -30,7 +30,7 @@ struct PendingAction: Identifiable {
     }
 }
 
-struct DeskNotice: Identifiable {
+struct DeskNotice: Identifiable, Equatable {
     let id = UUID()
     let threadID: String
     let title: String
@@ -127,8 +127,16 @@ struct ChatRunState: Equatable {
     /// Observed by the Browsers menu instead of the model (`ContextDeskApp`).
     let browsersMenu = RunningBrowsersState()
     @Published private(set) var composerFocusRequest: UUID?
-    @Published var notices: [DeskNotice] = []
-    @Published var unreadResponseItems: [String: String] = [:]
+    /// UI attention state (important messages, notices, unread anchors, Needs-you toggle); observed per property.
+    let attentionState = DeskAttentionStore()
+    var notices: [DeskNotice] {
+        get { attentionState.notices }
+        set { attentionState.replaceNotices(newValue) }
+    }
+    var unreadResponseItems: [String: String] {
+        get { attentionState.unreadResponseItems }
+        set { attentionState.replaceUnreadResponseItems(newValue) }
+    }
     var notifiedTurns: Set<String> = []
     /// The latest answer text per chat during a turn; it becomes the chat's recap when the turn ends.
     var latestAnswers: [String: String] = [:]
@@ -201,8 +209,20 @@ struct ChatRunState: Equatable {
     }
     @Published var state = SavedState() {
         // Any state change may add, remove or re-key a chat; the next event rebuilds the map.
-        didSet { nativeSessionMap = nil; lookup = nil; sidebarChats = nil; syncMenu(); syncBrowsersMenu() }
+        didSet {
+            stateRevision &+= 1
+            nativeSessionMap = nil; lookup = nil; sidebarChats = nil
+            syncMenu(); syncBrowsersMenu(); syncHistoryState()
+        }
     }
+    /// Monotonic revisions bumped on `state`, `pending`, and `runs` writes for O(1) memoization keys.
+    private(set) var stateRevision: UInt64 = 0
+    private(set) var pendingRevision: UInt64 = 0
+    private(set) var runsRevision: UInt64 = 0
+    var attentionChatsCache: (key: AttentionChatsMemoKey, value: [(chat: Chat, attention: ChatAttention)])?
+    var attentionNoticesCache: (key: AttentionNoticesMemoKey, value: [DeskNotice])?
+    /// Narrow `@Observable` slice read by `ChatHistoryView` instead of observing `DeskModel.objectWillChange`.
+    let historyState = ChatHistoryState()
     /// Observed by the app menu instead of the model (`ContextDeskApp`).
     let menu = AppMenuState()
     /// Command palette and chat shortcuts (`ChatNavigation.swift`).
@@ -253,20 +273,43 @@ struct ChatRunState: Equatable {
         state.sidebarSections(listing, chatsByProject: activeChatsByProject)
     }
     @Published var projectID: UUID? {
-        didSet { syncMenu() }
+        didSet { syncMenu(); syncHistoryState() }
     }
     @Published var chatID: String? {
-        didSet { if chatID != oldValue { transcript.cancelPending() } }
+        didSet {
+            if chatID != oldValue { transcript.cancelPending() }
+            syncHistoryState()
+        }
     }
     @Published var showingArchive = false
     @Published var archiveViewingChat = false
-    @Published var selectedScheduledJobID: String?
-    @Published var showingJobs = false
-    @Published var jobLedger = JobLedger()
-    @Published var schedulerReady = false
+    /// Scheduled-jobs UI state (`JobLedger`, readiness, selection, page toggle); observed per property.
+    let jobsStore = JobsStore()
+    var selectedScheduledJobID: String? {
+        get { jobsStore.selectedScheduledJobID }
+        set { jobsStore.replaceSelectedScheduledJobID(newValue) }
+    }
+    var showingJobs: Bool {
+        get { jobsStore.showingJobs }
+        set { jobsStore.replaceShowingJobs(newValue) }
+    }
+    var jobLedger: JobLedger {
+        get { jobsStore.jobLedger }
+        set { jobsStore.replaceJobLedger(newValue) }
+    }
+    var schedulerReady: Bool {
+        get { jobsStore.schedulerReady }
+        set { jobsStore.replaceSchedulerReady(newValue) }
+    }
     let jobStore: JobStore
-    @Published var attention = AttentionLedger()
-    @Published var showingAttention = false
+    var attention: AttentionLedger {
+        get { attentionState.attention }
+        set { attentionState.replaceAttention(newValue) }
+    }
+    var showingAttention: Bool {
+        get { attentionState.showingAttention }
+        set { attentionState.replaceShowingAttention(newValue) }
+    }
     /// Lives next to the job ledger, so tests with a temporary job store never touch the user's file.
     let attentionStore: AttentionStore
     var schedulerTask: Task<Void, Never>?
@@ -395,7 +438,9 @@ struct ChatRunState: Equatable {
         recentOpenTranscriptOrder.removeAll { $0 == id }
         syncedHistoryRevisions.removeValue(forKey: id)
     }
-    @Published var pending: [PendingAction] = []
+    @Published var pending: [PendingAction] = [] {
+        didSet { pendingRevision &+= 1 }
+    }
     var appApprovalContinuations: [UUID: CheckedContinuation<Bool, Never>] = [:]
     /// Chats that asked for the pending restart; mirrored from AppRestartController for the sidebar.
     @Published var restartWaitingChatIDs: [String] = []
@@ -491,13 +536,26 @@ struct ChatRunState: Equatable {
         didSet { syncMenu() }
     }
     /// Run flags per chat; they change at turn and send boundaries. The live activity line is in `activity.statuses`.
-    @Published var runs: [String: ChatRunState] = [:]
+    @Published var runs: [String: ChatRunState] = [:] {
+        didSet { runsRevision &+= 1; syncHistoryState() }
+    }
     /// Values that change many times per turn, observed per property by the views that show them (`ChatActivityStore`).
     let activity = ChatActivityStore()
-    /// Every change Combine consumers (phone sync, notch island, Fringe) follow: the model's publications and `activity`'s.
-    /// `objectWillChange` alone no longer covers status lines, usage, sub-agents and background waits.
+    /// Settings proposals, handoff proposals, and handoff plans; observed per property (`ProposalsStore`).
+    let proposalsStore = ProposalsStore()
+    /// Auto-advance countdowns for handoff plans; observed per property (`HandoffPlanCountdownStore`).
+    let handoffPlanCountdownStore = HandoffPlanCountdownStore()
+    /// Every change Combine consumers (phone sync, notch island, Fringe) follow: the model's publications and extracted stores.
+    /// `objectWillChange` alone no longer covers live activity, proposals, countdowns, attention, or scheduled jobs.
     var changes: AnyPublisher<Void, Never> {
-        objectWillChange.map { _ in () }.merge(with: activity.changes).eraseToAnyPublisher()
+        Publishers.MergeMany(
+            objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+            activity.changes.eraseToAnyPublisher(),
+            handoffPlanCountdownStore.changes.eraseToAnyPublisher(),
+            proposalsStore.changes.eraseToAnyPublisher(),
+            attentionState.changes.eraseToAnyPublisher(),
+            jobsStore.changes.eraseToAnyPublisher()
+        ).eraseToAnyPublisher()
     }
     /// Idle chats whose agent still runs background tasks and will resume on its own; thread ID -> task count.
     private(set) var backgroundWaits: [String: Int] {
@@ -570,32 +628,51 @@ struct ChatRunState: Equatable {
     func taskOutput(threadID: String, task: String) async throws -> AgentTaskOutput {
         try await clientForChat(threadID).taskOutput(task, session: sessionForChat(threadID))
     }
-    var turnStarts: [String: Date] = [:]
+    var turnStarts: [String: Date] = [:] {
+        didSet { syncHistoryState() }
+    }
     var tokenTotals: [String: TokenCounters] = [:]
     private var turnTokens: [String: ResponseTokenTracker] = [:]
     private func resetRuns() {
         runs.removeAll(); activity.replaceStatuses([:]); turnStarts.removeAll(); tokenTotals.removeAll(); turnTokens.removeAll()
     }
-    @Published var loadingChat = false
+    @Published var loadingChat = false {
+        didSet { syncHistoryState() }
+    }
     @Published var error: String?
     /// A notice that is not a failure (`AgentEvent.Payload.warning`), shown without the error style.
     @Published var warning: String?
     /// Project settings changes agents proposed (`SettingsProposalInbox`), waiting for the user's decision.
-    @Published var settingsProposals: [SettingsProposalReview] = []
+    var settingsProposals: [SettingsProposalReview] {
+        get { proposalsStore.settingsProposals }
+        set { proposalsStore.replaceSettingsProposals(newValue) }
+    }
     var remoteSettingsProposals = RemoteSettingsProposals()
     /// The inbox the proposals are read from; tests point it at a folder of their own.
     var settingsProposalDirectory = SettingsProposalInbox.directory
     /// The first listing seeds the known proposals without announcing them (a restart re-derives the cards silently).
     var settingsProposalsLoaded = false
     /// Staged cross-project / task handoff cards (`HandoffProposalInbox`), waiting for the user to launch or dismiss.
-    @Published var handoffProposals: [HandoffProposal] = []
-    @Published var launchingHandoffProposalIDs: Set<String> = []
+    var handoffProposals: [HandoffProposal] {
+        get { proposalsStore.handoffProposals }
+        set { proposalsStore.replaceHandoffProposals(newValue) }
+    }
+    var launchingHandoffProposalIDs: Set<String> {
+        get { proposalsStore.launchingHandoffProposalIDs }
+        set { proposalsStore.replaceLaunchingHandoffProposalIDs(newValue) }
+    }
     var handoffProposalDirectory = HandoffProposalInbox.directory
     var handoffProposalsLoaded = false
-    @Published var handoffPlans: [HandoffPlan] = []
+    var handoffPlans: [HandoffPlan] {
+        get { proposalsStore.handoffPlans }
+        set { proposalsStore.replaceHandoffPlans(newValue) }
+    }
     var handoffPlansDirectory = HandoffPlanStore.directory
     var handoffPlansLoaded = false
-    @Published var handoffPlanCountdowns: [String: HandoffPlanAutoAdvanceCountdown] = [:]
+    var handoffPlanCountdowns: [String: HandoffPlanAutoAdvanceCountdown] {
+        get { handoffPlanCountdownStore.countdowns }
+        set { handoffPlanCountdownStore.replace(newValue) }
+    }
     var handoffPlanCountdownTasks: [String: Task<Void, Never>] = [:]
     var handoffPlanCountdownDuration: TimeInterval = 5
     /// Surviving `planKey -> requesterChatID` recorded by `recoverHandoffPlansForBoot`, reconciled once `continueAfterRestart` runs.
@@ -603,7 +680,10 @@ struct ChatRunState: Equatable {
     /// Bounded wait for boot connections before reconciling planned-restart continuations (tests shorten this).
     var launchContinuationConnectTimeout: Duration = .seconds(60)
     /// Warnings for added trusted commands under the external boundary, by proposal id; recomputed when the proposals change.
-    @Published var settingsProposalBoundaryNotes: [String: [SettingsProposalBoundaryNote]] = [:]
+    var settingsProposalBoundaryNotes: [String: [SettingsProposalBoundaryNote]] {
+        get { proposalsStore.settingsProposalBoundaryNotes }
+        set { proposalsStore.replaceSettingsProposalBoundaryNotes(newValue) }
+    }
     /// The helper and resources the review plans with: the bundled ones, as both adapters use; tests inject fixtures.
     var proposalBoundaryHelper: () -> Result<ExternalSandboxHelper, ExternalSandboxHelper.Failure> = { ExternalSandboxHelper.bundled() }
     var proposalBoundaryResources = Bundle.main.resourceURL
@@ -613,7 +693,9 @@ struct ChatRunState: Equatable {
     /// macOS allows the app's notifications; the "Needs you" page offers to enable them otherwise.
     @Published var notificationsAllowed = false
     var loadedThreads: Set<String> = []
-    private var selectionGeneration = UUID()
+    private var selectionGeneration = UUID() {
+        didSet { syncHistoryState() }
+    }
     private var booted = false
     /// Background task connecting launch-time agents in parallel after the window is shown.
     var launchConnectTask: Task<Void, Never>?
@@ -642,7 +724,26 @@ struct ChatRunState: Equatable {
         self.capabilityLedger = capabilityLedger
         self.summaryResources = summaryResources; self.summaryHome = summaryHome
         composer.onChange = { [weak self] text in self?.storeDraft(text) }
+        syncHistoryState()
         if Perf.enabled { publicationSignposts = observePublications { Perf.event("model.publish", $0) } }
+    }
+
+    private func syncHistoryState() {
+        let key = currentRunKey
+        let isRunning = runs[key]?.running == true
+        let since = isRunning ? runs[key]?.turnID.flatMap { turnStarts[key + ":" + $0] } : nil
+        historyState.sync(
+            projectID: projectID,
+            chatID: chatID,
+            runKey: key,
+            loadingChat: loadingChat,
+            busy: isRunning,
+            workingSince: since,
+            unreadCompletionID: selectedChat?.unreadCompletionID,
+            workingDirectory: selectedWorkingDirectory,
+            projectName: selectedProject?.name ?? "",
+            chatIsArchived: selectedChatIsArchived
+        )
     }
     /// `model.publish` signpost subscriptions, only with `PerfSignposts` on.
     private var publicationSignposts: [AnyCancellable] = []
@@ -2718,13 +2819,10 @@ struct ChatRunState: Equatable {
             watch($configuringBrowserChats, "configuringBrowserChats"), watch($newChatBrowserProfiles, "newChatBrowserProfiles"),
             watch($newChatRoles, "newChatRoles"), watch($newChatAddOns, "newChatAddOns"), watch($newChatWorkspaces, "newChatWorkspaces"), watch($creatingWorktree, "creatingWorktree"),
             watch($worktreeRemovalOffers, "worktreeRemovalOffers"), watch($runningBrowserChats, "runningBrowserChats"),
-            watch($composerFocusRequest, "composerFocusRequest"), watch($notices, "notices"),
-            watch($unreadResponseItems, "unreadResponseItems"), watch($state, "state"), watch($projectID, "projectID"),
+            watch($composerFocusRequest, "composerFocusRequest"), watch($state, "state"), watch($projectID, "projectID"),
             watch($chatID, "chatID"), watch($showingArchive, "showingArchive"), watch($archiveViewingChat, "archiveViewingChat"),
-            watch($showingJobs, "showingJobs"), watch($jobLedger, "jobLedger"), watch($schedulerReady, "schedulerReady"),
-            watch($attention, "attention"), watch($showingAttention, "showingAttention"), watch($archiveSummaries, "archiveSummaries"),
+            watch($archiveSummaries, "archiveSummaries"),
             watch($activeArchiveSummaries, "activeArchiveSummaries"), watch($localHistoryNotice, "localHistoryNotice"),
-            watch($handoffProposals, "handoffProposals"), watch($launchingHandoffProposalIDs, "launchingHandoffProposalIDs"), watch($handoffPlans, "handoffPlans"), watch($handoffPlanCountdowns, "handoffPlanCountdowns"),
             watch($pending, "pending"), watch($restartWaitingChatIDs, "restartWaitingChatIDs"),
             watch($draftEffort, "draftEffort"), watch($newChatModelChoices, "newChatModelChoices"), watch($agentStates, "agentStates"), watch($isBootstrapping, "isBootstrapping"),
             watch($runs, "runs"), watch($stoppingTasks, "stoppingTasks"), watch($deletingChatIDs, "deletingChatIDs"),
