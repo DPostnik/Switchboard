@@ -5,7 +5,7 @@ import { commands } from '../protocol/commands'
 import { chatReferenceLink } from '../protocol/links'
 import { mergeTranscript, type TranscriptMessage } from '../protocol/messages'
 import { chatKey, creationKey } from '../protocol/receipts'
-import { agentTitle, elapsedSeconds, expiryDate, findProject } from '../protocol/snapshot'
+import { agentTitle, elapsedSeconds, expiryDate, findProject, isChatUnread } from '../protocol/snapshot'
 import type { RemoteChat, RemoteCommand, RemoteCrossReview, RemoteCrossReviewStage, RemoteDevice, RemoteTurnProgress } from '../protocol/types'
 import { dismissChatTurnNotifications } from '../pwa'
 import type { EngineState } from '../sync/engine'
@@ -15,6 +15,7 @@ import type { EngineLike } from './engineLike'
 import { commandStatusText, formatDate, formatElapsed, formatRelative, statusTone } from './format'
 import { HandoffPlanCard } from './HandoffPlanCard'
 import { Icon } from './Icon'
+import { computeOpenScrollTop, findMessageElement, findUnreadAnchorMessageID, isNearBottom, measureAnchorTop } from './chatScroll'
 import { MessageImages } from './MessageImages'
 import { ProviderIcon, providerOf, type ProviderKind } from './ProviderIcon'
 import { copyText, renderMarkdown, type ChatLinkRender } from './markdown'
@@ -180,26 +181,6 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
     if (id) void restore(id)
   }
 
-  // Follow the transcript while the reader is at the bottom.
-  const scroller = useRef<HTMLDivElement>(null)
-  const atBottom = useRef(true)
-  const [away, setAway] = useState(false)
-  const onScroll = () => {
-    const element = scroller.current
-    if (!element) return
-    atBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80
-    setAway(!atBottom.current)
-  }
-  const lastText = messages.length ? messages[messages.length - 1].text.length + ':' + messages.length : ''
-  useLayoutEffect(() => {
-    const element = scroller.current
-    if (element && atBottom.current) element.scrollTop = element.scrollHeight
-  }, [lastText, chat.running, chat.approvals.length, chat.interactions?.length, chat.handoffs?.length, chat.progress?.updatedAt, chat.progress?.current, chat.progress?.steps?.length])
-  const jump = () => {
-    const element = scroller.current
-    if (element) element.scrollTo({ top: element.scrollHeight, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
-  }
-
   const restoreErrors = Object.keys(restoring).flatMap((id) => {
     const error = state.chatErrors[chatKey(device.id, id)]
     return error ? [tx(error)] : []
@@ -211,13 +192,145 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
     document.addEventListener('visibilitychange', onVisibility)
     return () => document.removeEventListener('visibilitychange', onVisibility)
   }, [])
+  const unreadCompletionID = chat.unread === true ? chat.unreadCompletionID ?? null : null
+  const acknowledgedCompletionID = state.readCompletions[key] ?? null
+  const chatCurrentlyUnread = isChatUnread(chat, acknowledgedCompletionID)
+
+  // Follow the transcript while the reader is at the bottom, and land on unread or latest on open.
+  const scroller = useRef<HTMLDivElement>(null)
+  const column = useRef<HTMLDivElement>(null)
+  const lastChatKey = useRef(key)
+  const openUnread = useRef(chatCurrentlyUnread)
+  const userScrolled = useRef(false)
+  const atBottom = useRef(true)
+  const programmaticTop = useRef<number | null>(null)
+  const awayRef = useRef(false)
+  const [away, setAway] = useState(false)
+  const updateAway = useCallback((next: boolean) => {
+    if (awayRef.current === next) return
+    awayRef.current = next
+    setAway(next)
+  }, [])
+
+  if (lastChatKey.current !== key) {
+    lastChatKey.current = key
+    openUnread.current = chatCurrentlyUnread
+    userScrolled.current = false
+    atBottom.current = true
+    programmaticTop.current = null
+  }
+  if (!chatCurrentlyUnread && !loading) {
+    openUnread.current = false
+  }
+
+  const unreadAnchorID = openUnread.current ? findUnreadAnchorMessageID(messages, true) : null
+  const alignScroll = useCallback(() => {
+    const element = scroller.current
+    if (!element) return
+    if (userScrolled.current && !atBottom.current) return
+
+    const anchor = !userScrolled.current && unreadAnchorID
+      ? findMessageElement(element, unreadAnchorID)
+      : null
+    const target = computeOpenScrollTop({
+      scrollHeight: element.scrollHeight,
+      clientHeight: element.clientHeight,
+      anchorTop: anchor ? measureAnchorTop(element, anchor) : null,
+    })
+
+    element.scrollTop = target.top
+    // Record the clamped scrollTop so the browser's async scroll event is not mistaken for a user scroll.
+    programmaticTop.current = element.scrollTop
+
+    const nextAtBottom = target.mode === 'bottom'
+    atBottom.current = nextAtBottom
+    updateAway(!nextAtBottom)
+  }, [unreadAnchorID, updateAway])
+
+  const alignScrollRef = useRef(alignScroll)
+  alignScrollRef.current = alignScroll
+
+  const onScroll = () => {
+    const element = scroller.current
+    if (!element) return
+    const currentTop = element.scrollTop
+    const nearBottom = isNearBottom(element.scrollHeight, currentTop, element.clientHeight)
+    if (programmaticTop.current !== null && Math.abs(currentTop - programmaticTop.current) <= 2) {
+      if (atBottom.current && !nearBottom) {
+        alignScrollRef.current()
+      }
+      return
+    }
+    programmaticTop.current = null
+    openUnread.current = false
+    userScrolled.current = !nearBottom
+    atBottom.current = nearBottom
+    updateAway(!nearBottom)
+  }
+
+  useLayoutEffect(() => {
+    alignScroll()
+  }, [
+    alignScroll,
+    key,
+    messages,
+    loading,
+    chat.running,
+    chat.approvals.length,
+    chat.interactions?.length,
+    chat.handoffs?.length,
+    chat.audioJobs?.length,
+    chat.handoffPlan,
+    chat.crossReview,
+    chat.progress?.updatedAt,
+    chat.progress?.current,
+    chat.progress?.steps?.length,
+  ])
+
+  useEffect(() => {
+    const frame = typeof requestAnimationFrame === 'function'
+      ? requestAnimationFrame(() => alignScrollRef.current())
+      : null
+    if (typeof ResizeObserver === 'undefined') {
+      return () => {
+        if (frame !== null) cancelAnimationFrame(frame)
+      }
+    }
+    const observer = new ResizeObserver(() => {
+      alignScrollRef.current()
+    })
+    if (column.current) observer.observe(column.current)
+    if (scroller.current) observer.observe(scroller.current)
+    return () => {
+      if (frame !== null) cancelAnimationFrame(frame)
+      observer.disconnect()
+    }
+  }, [key])
+
+  const jump = () => {
+    const element = scroller.current
+    if (!element) return
+    openUnread.current = false
+    userScrolled.current = false
+    atBottom.current = true
+    updateAway(false)
+    const reduceMotion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+    if (reduceMotion) {
+      element.scrollTop = element.scrollHeight
+      programmaticTop.current = element.scrollTop
+    } else {
+      element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' })
+    }
+  }
+
   useEffect(() => {
     if (!visible || covered || away) return
     void dismissChatTurnNotifications(chat.id)
   }, [chat.id, visible, covered, away])
-  const unreadCompletionID = chat.unread === true ? chat.unreadCompletionID ?? null : null
-  const acknowledgedCompletionID = state.readCompletions[key] ?? null
-  const waitingForLatestMessage = Boolean(loading && (messages.length === 0 || messages[messages.length - 1]?.truncated === true))
+  const waitingForLatestMessage = Boolean(
+    (loading || (!web && (chat.webMessages ?? 0) > chat.messages.length))
+    && (messages.length === 0 || messages[messages.length - 1]?.truncated === true),
+  )
   useEffect(() => {
     if (!unreadCompletionID || acknowledgedCompletionID === unreadCompletionID) return
     if (!visible || covered || away || waitingForLatestMessage || state.connection !== 'connected') return
@@ -240,8 +353,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
   }
 
   const onImageLoad = useCallback(() => {
-    const element = scroller.current
-    if (element && atBottom.current) element.scrollTop = element.scrollHeight
+    alignScrollRef.current()
   }, [])
   const canDownloadOriginal = project?.attachmentVersion === 1 && Boolean(engine.downloadOriginal)
   const downloadOriginal = useMemo(
@@ -268,7 +380,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
       </Toolbar>
       <div className="transcript-wrap">
         <div className="transcript" ref={scroller} onScroll={onScroll} onClick={onTranscriptClick}>
-          <div className="column">
+          <div className="column" ref={column}>
             {web?.messages && web.messages.length >= 500 && <p className="transcript-note">{s('olderOnMac')}</p>}
             {loading && <p className="transcript-note" role="status"><span className="pulse-dot" aria-hidden="true" /> {s('loadingMessages')}</p>}
             {web?.error && <p className="transcript-note error">{tx(web.error)}</p>}
@@ -715,7 +827,7 @@ const Message = memo(function Message({ message, links = null, author = null, au
     }, () => {})
   }
   return (
-    <article className={'message ' + (user ? 'user' : 'assistant')}>
+    <article className={'message ' + (user ? 'user' : 'assistant')} data-message-id={message.id}>
       <h3 className="sr-only">{user ? s('you') : author ?? s('agent')}</h3>
       {author && (
         <div className="author" aria-hidden="true">
