@@ -1097,14 +1097,100 @@ public enum ExternalSandboxPlanner {
         gitExecCache.withLock { $0[git] = GitExecCacheEntry(modified: modified, value: resolved) }
         return resolved
     }
+    private struct GitBinaryStamp: Equatable, Sendable {
+        let exists: Bool
+        let executable: Bool
+        let resolvedPath: String
+        let symlinkDev: Int32
+        let symlinkIno: UInt64
+        let symlinkMtimeSec: Int64
+        let symlinkMtimeNsec: Int64
+        let targetDev: Int32
+        let targetIno: UInt64
+        let targetMtimeSec: Int64
+        let targetMtimeNsec: Int64
+
+        static func capture(_ path: String?) -> Self {
+            guard let path else {
+                return Self(exists: false, executable: false, resolvedPath: "",
+                            symlinkDev: 0, symlinkIno: 0, symlinkMtimeSec: 0, symlinkMtimeNsec: 0,
+                            targetDev: 0, targetIno: 0, targetMtimeSec: 0, targetMtimeNsec: 0)
+            }
+            var linkStat = stat()
+            guard lstat(path, &linkStat) == 0 else {
+                return Self(exists: false, executable: false, resolvedPath: "",
+                            symlinkDev: 0, symlinkIno: 0, symlinkMtimeSec: 0, symlinkMtimeNsec: 0,
+                            targetDev: 0, targetIno: 0, targetMtimeSec: 0, targetMtimeNsec: 0)
+            }
+            var targetStat = stat()
+            guard stat(path, &targetStat) == 0 else {
+                return Self(exists: true, executable: false, resolvedPath: "",
+                            symlinkDev: linkStat.st_dev, symlinkIno: linkStat.st_ino,
+                            symlinkMtimeSec: Int64(linkStat.st_mtimespec.tv_sec), symlinkMtimeNsec: Int64(linkStat.st_mtimespec.tv_nsec),
+                            targetDev: 0, targetIno: 0, targetMtimeSec: 0, targetMtimeNsec: 0)
+            }
+            let resolved = ExternalSandboxPlanner.canonical(path)
+            let exec = access(path, X_OK) == 0
+            return Self(exists: true, executable: exec, resolvedPath: resolved,
+                        symlinkDev: linkStat.st_dev, symlinkIno: linkStat.st_ino,
+                        symlinkMtimeSec: Int64(linkStat.st_mtimespec.tv_sec), symlinkMtimeNsec: Int64(linkStat.st_mtimespec.tv_nsec),
+                        targetDev: targetStat.st_dev, targetIno: targetStat.st_ino,
+                        targetMtimeSec: Int64(targetStat.st_mtimespec.tv_sec), targetMtimeNsec: Int64(targetStat.st_mtimespec.tv_nsec))
+        }
+    }
+    private struct GitResolveCacheKey: Hashable, Sendable {
+        let found: String
+        let homebrew: String
+    }
+    private struct GitResolveCacheEntry: Sendable {
+        let homebrewStamp: GitBinaryStamp
+        let result: String
+        let resultStamp: GitBinaryStamp
+    }
+    private static let gitResolveCache = OSAllocatedUnfairLock<[GitResolveCacheKey: GitResolveCacheEntry]>(initialState: [:])
+
+    static func resetGitResolveCacheForTesting() {
+        gitResolveCache.withLock { $0.removeAll() }
+    }
+
+    static func resolveGitCached(found: String? = resolveExecutable("git"), homebrew: String? = "/opt/homebrew/bin/git",
+                                 locate: (String) -> String? = { absolutePathOutput("/usr/bin/xcrun", ["--find", $0]) }) -> String? {
+        guard found == "/usr/bin/git", let found else { return found }
+        let key = GitResolveCacheKey(found: found, homebrew: homebrew ?? "")
+        let currentHomebrewStamp = GitBinaryStamp.capture(homebrew)
+        if let cached = gitResolveCache.withLock({ $0[key] }),
+           cached.homebrewStamp == currentHomebrewStamp,
+           GitBinaryStamp.capture(cached.result) == cached.resultStamp {
+            return cached.result
+        }
+        // Lazy: Homebrew git is checked first without spawning `xcrun --find git` when Homebrew git is executable.
+        let resolved: String
+        if let hb = homebrew, hb != found, currentHomebrewStamp.executable {
+            resolved = hb
+        } else if let located = locate("git"), located != found, FileManager.default.isExecutableFile(atPath: located) {
+            resolved = located
+        } else {
+            resolved = found
+        }
+        let resultStamp = GitBinaryStamp.capture(resolved)
+        gitResolveCache.withLock {
+            $0[key] = GitResolveCacheEntry(homebrewStamp: currentHomebrewStamp, result: resolved, resultStamp: resultStamp)
+        }
+        return resolved
+    }
+
     /// The git binary a mediated command runs. `/usr/bin/git` is Apple's `xcrun` shim: inside the mediated sandbox it cannot
     /// read Xcode's `Info.plist` or write its cache, so git never starts (seen live 2026-11-12). The app resolves the real
     /// binary once, outside the boundary; it lies in a toolchain tree the worker already reads.
-    public static func resolveGit(found: String? = resolveExecutable("git"), homebrew: String? = "/opt/homebrew/bin/git", locate: (String) -> String? = { absolutePathOutput("/usr/bin/xcrun", ["--find", $0]) }) -> String? {
+    public static func resolveGit(found: String? = resolveExecutable("git"), homebrew: String? = "/opt/homebrew/bin/git", locate: ((String) -> String?)? = nil) -> String? {
         guard found == "/usr/bin/git" else { return found }
-        // Homebrew's git first: that shape is the one `scripts/probe-nono-runtime.py` verifies under the real helper.
-        for real in [homebrew, locate("git")].compactMap({ $0 }) where real != found && FileManager.default.isExecutableFile(atPath: real) { return real }
-        return found
+        if let locate {
+            // Lazy evaluation: never call `locate("git")` if `homebrew` is already executable.
+            if let hb = homebrew, hb != found, FileManager.default.isExecutableFile(atPath: hb) { return hb }
+            if let located = locate("git"), located != found, FileManager.default.isExecutableFile(atPath: located) { return located }
+            return found
+        }
+        return resolveGitCached(found: found, homebrew: homebrew)
     }
     /// stdout of a fixed argv when it exits 0 and prints one absolute path.
     public static func absolutePathOutput(_ executable: String, _ arguments: [String]) -> String? {

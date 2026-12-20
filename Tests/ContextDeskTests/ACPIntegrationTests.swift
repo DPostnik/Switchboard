@@ -916,6 +916,14 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     #expect(await events.interactions().count == 2)
     #expect(await events.capabilities().filter { $0.decision == .allowed && $0.reason == "boundary" }.count == allowedBefore + 1)
 
+    // 9. Negative test (1D-1): revoking a folder grant between prepare() and submit()
+    // must discard the prepared boundary handoff and replace the worker (invariant 10).
+    _ = try await adapter.prepare(fixture.request(descriptor, session: session, permissions: .profile(widened, root: fixture.project.path))).value()
+    let launchesAfterPrepare = launchCount()
+    _ = try await adapter.submit(fixture.request(descriptor, prompt: "boundary-env", session: session, permissions: .profile(developer, root: fixture.project.path))).value()
+    try await waitFor { await events.completions().count == 13 }
+    #expect(launchCount() == launchesAfterPrepare + 1)
+
     await adapter.disconnect()
 }
 

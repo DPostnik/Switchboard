@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Optimized `ExternalSandboxPlanner` git resolution and `prepare -> submit` boundary handoff (Wave 1D-1): made `locate("git")` lazy in `ExternalSandboxPlanner.resolveGit` with a `(resolvedPath, symlink dev/ino/mtime, target dev/ino/mtime)` cache that invalidates immediately on symlink retargeting or binary changes, and passed single-use prepared boundary state from `prepare` to `submit` in `CodexIntegration` and `ACPIntegration` (discarding and recompiling on any grant, permission, project, route, or MCP change).
+
 - Optimized `ClaudeIntegration` account probing and CLI probe execution (Wave 1D-3): cached positive `probeAccount()` results for cold launches keyed by profile home directory, credential/config file stamps (`.credentials.json`, `.claude.json`, `settings.json`), and optional external credential stamp with a 60 s backstop TTL and immediate invalidation on auth/turn errors, `oauth_token_refresh`, `authenticate()`, and `disconnect()`, and replaced 25 ms polling in `ClaudeProfile.command` with event-driven `terminationHandler` wakeups.
 
 - Prevent long approval cards (`ActionView`) and branch-switch errors (`BranchChangeBanner`) from inflating `NavigationSplitView` and hiding the sidebar/composer/transcript scroll, and show the matched role `askList` pattern (for example `git reset --hard`) directly on approval cards across Claude, Codex, and Antigravity.

@@ -260,7 +260,7 @@ public actor ACPIntegration: AgentIntegration {
     private func stopAllWorkers() async {
         await generationRunner.stop()
         let running = Array(workers.values)
-        workers.removeAll(); workerSessions.removeAll(); idleWorkers.removeAll()
+        workers.removeAll(); workerSessions.removeAll(); idleWorkers.removeAll(); preparedBoundaries.removeAll()
         await withTaskGroup(of: Void.self) { group in
             for worker in running {
                 worker.reader.cancel()
@@ -1087,13 +1087,42 @@ public actor ACPIntegration: AgentIntegration {
         workerSessions[ObjectIdentifier(started.connection)] = session
     }
 
+    private struct PreparedBoundary {
+        let project: String
+        let permissions: AgentPermissionIntent
+        let userChromeGrant: AgentUserChromeGrant?
+        let mailGrant: AgentMailGrant?
+        let chatDirectory: [String]?
+        let projectServers: [ACPMCPServer]
+        let hasMissingFolders: Bool
+        let preparedAt: Date
+    }
+    /// Single-use boundary plan handoff from `prepare` to the immediate `submit` of the same send flow.
+    /// Any grant/permission/project/MCP change discards it and recompiles `ExternalSandboxPlan`.
+    private var preparedBoundaries: [String: PreparedBoundary] = [:]
+
     /// Selects or replaces the connection serving `session` for `permissions`: keeps a warm worker when its compiled
     /// authority matches, replaces it on any settings or role change (invariant 10), and falls back to primary when ineligible.
     private func ensureTransport(for session: String, cwd: String, permissions: AgentPermissionIntent,
                                  userChromeGrant: AgentUserChromeGrant?, mailGrant: AgentMailGrant?,
-                                 chatDirectory: [String]?, projectServers: [ACPMCPServer]) async throws -> ACPConnection {
+                                 chatDirectory: [String]?, projectServers: [ACPMCPServer],
+                                 allowPrepared: Bool = false) async throws -> ACPConnection {
         guard let primary = transport else { throw ACPTransportError.notConnected }
         guard profile.supportsExternalBoundary, boundaryHelper != nil else { return primary }
+        if allowPrepared, let prepared = preparedBoundaries.removeValue(forKey: session),
+           !prepared.hasMissingFolders,
+           Date().timeIntervalSince(prepared.preparedAt) < 5,
+           prepared.project == cwd,
+           prepared.permissions == permissions,
+           prepared.userChromeGrant == userChromeGrant,
+           prepared.mailGrant == mailGrant,
+           prepared.chatDirectory == chatDirectory,
+           prepared.projectServers == projectServers,
+           let current = workers[session],
+           await current.connection.isRunning {
+            idleWorkers.removeValue(forKey: session)
+            return current.connection
+        }
         let existingFolder = workers[session]?.scope.inboxFolder
         let folder = existingFolder ?? Self.inboxFolderName(for: session, agent: profile.agent.rawValue)
         let decision = planBoundary(project: cwd, permissions: permissions, inboxFolder: folder)
@@ -1104,18 +1133,25 @@ public actor ACPIntegration: AgentIntegration {
                                       mailGrant: roleProfile.effective.connectors != .off ? mailGrant : nil,
                                       chatDirectory: chatDirectory,
                                       projectServers: projectServers)
+            let prepared = PreparedBoundary(
+                project: cwd, permissions: permissions, userChromeGrant: userChromeGrant,
+                mailGrant: mailGrant, chatDirectory: chatDirectory, projectServers: projectServers,
+                hasMissingFolders: !launch.plan.missingFolders.isEmpty, preparedAt: Date())
             if let current = workers[session], current.scope == scope, await current.connection.isRunning {
                 idleWorkers.removeValue(forKey: session)
+                preparedBoundaries[session] = prepared
                 return current.connection
             }
             await stopWorker(session)
             live.remove(session)
             let started = try await startBoundaryWorker(launch)
             bindWorker(started, session: session, scope: scope, plan: launch.plan, inbox: launch.settingsInbox)
+            preparedBoundaries[session] = prepared
             noteFallback(nil, session: session)
             if let text = launch.plan.foldersNotice() { sink.yield(.init(session: reference(session), payload: .warning(text))) }
             return started.connection
         }
+        preparedBoundaries.removeValue(forKey: session)
         if workers[session] != nil {
             await stopWorker(session)
             live.remove(session)
@@ -1208,6 +1244,10 @@ public actor ACPIntegration: AgentIntegration {
                                           chatDirectory: request.chatDirectory,
                                           projectServers: projectServers)
                 bindWorker(startedWorker, session: record.id, scope: scope, plan: launch.plan, inbox: launch.settingsInbox)
+                preparedBoundaries[record.id] = PreparedBoundary(
+                    project: request.projectPath, permissions: intent, userChromeGrant: request.userChromeGrant,
+                    mailGrant: request.mailGrant, chatDirectory: request.chatDirectory, projectServers: projectServers,
+                    hasMissingFolders: !launch.plan.missingFolders.isEmpty, preparedAt: Date())
                 if launch.settingsInbox != nil { SettingsProposalInbox.recordAuthor(folder: folder, session: record.id) }
                 noteFallback(nil, session: record.id)
                 if let text = launch.plan.foldersNotice() { sink.yield(.init(session: reference(record.id), payload: .warning(text))) }
@@ -1263,7 +1303,8 @@ public actor ACPIntegration: AgentIntegration {
             let projectServers = Self.projectMCPServers(projectPath: record.cwd, permissions: roleProfile)
             let active = try await ensureTransport(for: id, cwd: record.cwd, permissions: intent,
                                                    userChromeGrant: request.userChromeGrant, mailGrant: request.mailGrant,
-                                                   chatDirectory: request.chatDirectory, projectServers: projectServers)
+                                                   chatDirectory: request.chatDirectory, projectServers: projectServers,
+                                                   allowPrepared: true)
             let profiles = BrowserProfileStore(root: browserRoot)
             let browserGrant: BrowserProfileGrant? = if browserResources != nil, roleProfile?.effective.browser != .off {
                 try profiles.prepare(session: reference(id), project: record.cwd)

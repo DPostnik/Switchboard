@@ -28,6 +28,27 @@ public actor CodexIntegration: AgentIntegration {
     private var chromeWorkers: [AgentSessionReference: CodexClient] = [:]
     private var chromeObservers: [AgentSessionReference: Task<Void, Never>] = [:]
     private var chromeScopes: [AgentSessionReference: ChromeScope] = [:]
+    private struct PreparedBoundary: Equatable {
+        let project: String
+        let permissions: AgentPermissionProfile
+        let route: AgentRoute
+        let scheduled: Bool
+        let userChromeGrant: AgentUserChromeGrant?
+        let mailGrant: AgentMailGrant?
+        let chatDirectory: [String]?
+        let hasMissingFolders: Bool
+        let preparedAt: Date
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.project == rhs.project && lhs.permissions == rhs.permissions && lhs.route == rhs.route
+                && lhs.scheduled == rhs.scheduled && lhs.userChromeGrant == rhs.userChromeGrant
+                && lhs.mailGrant == rhs.mailGrant && lhs.chatDirectory == rhs.chatDirectory
+                && lhs.hasMissingFolders == rhs.hasMissingFolders
+        }
+    }
+    /// Single-use boundary plan handoff from `prepare` to the immediate `submit` of the same send flow.
+    /// Any grant/permission/project/route change discards it and recompiles `ExternalSandboxPlan`.
+    private var preparedBoundaries: [AgentSessionReference: PreparedBoundary] = [:]
     private var chromeInteractions: [AgentSessionReference: Set<UUID>] = [:]
     private var chromeIdle: [AgentSessionReference: (token: UUID, since: Date, worker: CodexClient)] = [:]
     private var chromeActiveTurns: [AgentSessionReference: Set<String>] = [:]
@@ -161,7 +182,7 @@ public actor CodexIntegration: AgentIntegration {
         }
         for session in Array(chromeInteractions.keys) { resolveChromeInteractions(session) }
         for task in chromeObservers.values { task.cancel() }
-        chromeObservers.removeAll(); chromeScopes.removeAll(); chromeWorkers.removeAll(); chromeInteractions.removeAll()
+        chromeObservers.removeAll(); chromeScopes.removeAll(); chromeWorkers.removeAll(); chromeInteractions.removeAll(); preparedBoundaries.removeAll()
         chromeIdle.removeAll(); chromeActiveTurns.removeAll(); chromeRunningSubagents.removeAll(); chromeRunningTasks.removeAll()
         for worker in workers { await worker.stop() }
     }
@@ -177,7 +198,7 @@ public actor CodexIntegration: AgentIntegration {
         chromeRunningSubagents.remove(session)
         chromeRunningTasks.remove(session)
         guard let worker = chromeWorkers.removeValue(forKey: session) else { return }
-        chromeScopes.removeValue(forKey: session)
+        chromeScopes.removeValue(forKey: session); preparedBoundaries.removeValue(forKey: session)
         resolveChromeInteractions(session)
         chromeObservers.removeValue(forKey: session)?.cancel()
         if releaseFirst { try? await worker.release(session) }
@@ -456,15 +477,36 @@ public actor CodexIntegration: AgentIntegration {
     private func noteFallback(_ reason: ExternalSandboxPlanner.Ineligible?, session: AgentSessionReference) {
         if let text = boundaryNotices.note(reason, session: session) { sink.yield(.init(session: session, payload: .diagnostic(text))) }
     }
-    private func refreshChromeWorker(_ request: AgentExecutionRequest, session: AgentSessionReference) async throws {
+    private func refreshChromeWorker(_ request: AgentExecutionRequest, session: AgentSessionReference, allowPrepared: Bool = false) async throws {
+        let currentAccess = try access(request.permissions)
+        if allowPrepared, let prepared = preparedBoundaries.removeValue(forKey: session),
+           !prepared.hasMissingFolders,
+           Date().timeIntervalSince(prepared.preparedAt) < 5,
+           prepared.project == request.projectPath,
+           prepared.permissions == currentAccess,
+           prepared.route == request.route,
+           prepared.scheduled == (request.kind == .scheduled),
+           prepared.userChromeGrant == request.userChromeGrant,
+           prepared.mailGrant == request.mailGrant,
+           prepared.chatDirectory == request.chatDirectory,
+           chromeScopes[session] != nil {
+            chromeIdle.removeValue(forKey: session)
+            return
+        }
         // Recompile the effective grants, as Claude does: unchanged settings may now resolve to an existing folder.
         // Keep a new thread's original token inbox; changing it to the thread ID would replace an unchanged worker.
         let folder = chromeScopes[session]?.inboxFolder ?? Self.inboxFolderName(for: session)
-        let decision = try await boundary(project: request.projectPath, permissions: try access(request.permissions), route: request.route,
+        let decision = try await boundary(project: request.projectPath, permissions: currentAccess, route: request.route,
                                           inboxFolder: folder)
         let scope = try chromeScope(request, boundary: decision.launch, inboxFolder: folder)
         if chromeScopes[session] == scope {
             chromeIdle.removeValue(forKey: session)
+            preparedBoundaries[session] = PreparedBoundary(
+                project: request.projectPath, permissions: currentAccess, route: request.route,
+                scheduled: request.kind == .scheduled, userChromeGrant: request.userChromeGrant,
+                mailGrant: request.mailGrant, chatDirectory: request.chatDirectory,
+                hasMissingFolders: !(decision.launch?.plan.missingFolders.isEmpty ?? true),
+                preparedAt: Date())
             return
         }
         let fresh = try await worker(for: request.route).isolatedSibling(
@@ -488,6 +530,12 @@ public actor CodexIntegration: AgentIntegration {
         }
         noteFallback(decision.fallback, session: session)
         if let text = decision.launch?.plan.foldersNotice() { sink.yield(.init(session: session, payload: .warning(text))) }
+        preparedBoundaries[session] = PreparedBoundary(
+            project: request.projectPath, permissions: currentAccess, route: request.route,
+            scheduled: request.kind == .scheduled, userChromeGrant: request.userChromeGrant,
+            mailGrant: request.mailGrant, chatDirectory: request.chatDirectory,
+            hasMissingFolders: !(decision.launch?.plan.missingFolders.isEmpty ?? true),
+            preparedAt: Date())
     }
     public func prepare(_ request: AgentExecutionRequest) async -> AgentResult<AgentSessionReference> {
         do {
@@ -495,7 +543,7 @@ public actor CodexIntegration: AgentIntegration {
             return await perform(request.model.context, session: request.session) {
                 let access = try self.access(request.permissions), route = try self.route(request.route)
                 if let session = request.session {
-                    try await self.refreshChromeWorker(request, session: session)
+                    try await self.refreshChromeWorker(request, session: session, allowPrepared: true)
                     self.sessionRoutes[session] = (request.route, request.model.context)
                     return session
                 }
@@ -517,6 +565,12 @@ public actor CodexIntegration: AgentIntegration {
                 self.noteFallback(decision.fallback, session: session)
                 if let text = decision.launch?.plan.foldersNotice() { self.sink.yield(.init(session: session, payload: .warning(text))) }
                 self.sessionRoutes[session] = (request.route, request.model.context)
+                self.preparedBoundaries[session] = PreparedBoundary(
+                    project: request.projectPath, permissions: access, route: request.route,
+                    scheduled: request.kind == .scheduled, userChromeGrant: request.userChromeGrant,
+                    mailGrant: request.mailGrant, chatDirectory: request.chatDirectory,
+                    hasMissingFolders: !(decision.launch?.plan.missingFolders.isEmpty ?? true),
+                    preparedAt: Date())
                 return session
             }
         } catch { return failure(error, delivery: .notSent) }
@@ -533,7 +587,7 @@ public actor CodexIntegration: AgentIntegration {
                     }
                     session = existing
                 } else { session = try await self.prepare(request).value() }
-                try await self.refreshChromeWorker(request, session: session)
+                try await self.refreshChromeWorker(request, session: session, allowPrepared: true)
                 // A skill added, removed or edited away inside the same folder: the worker rescans, the process stays.
                 if let worker = self.chromeWorkers[session] {
                     try? await worker.refreshProjectSkills(self.projectSkills(request.projectPath), projectPath: request.projectPath)

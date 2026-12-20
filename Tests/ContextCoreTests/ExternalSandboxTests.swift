@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 import AgentContract
-import ContextCore
+@testable import ContextCore
 @_spi(NativeProtocol) @testable import CodexAdapter
 
 private func fixtureProject() throws -> URL {
@@ -483,6 +483,77 @@ private func claudeInput(_ root: URL, project: Project, workerID: String) -> Ext
     #expect(ExternalSandboxPlanner.resolveGit(found: "/usr/bin/git", homebrew: nil, locate: { _ in "/nonexistent/git" }) == "/usr/bin/git")
     #expect(ExternalSandboxPlanner.resolveGit(found: nil, locate: { _ in real }) == nil)
     #expect(ExternalSandboxPlanner.resolveGit(found: "/usr/bin/git", homebrew: real, locate: { _ in nil }) == real)
+}
+
+@Test func resolveGitIsLazyAndInvalidatesCacheWhenSymlinkRetargets() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let gitV1 = root.appendingPathComponent("git-v1")
+    let gitV2 = root.appendingPathComponent("git-v2")
+    try Data("#!/bin/sh\nexit 0\n".utf8).write(to: gitV1)
+    try Data("#!/bin/sh\nexit 0\n".utf8).write(to: gitV2)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: gitV1.path)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: gitV2.path)
+
+    let link = root.appendingPathComponent("git-link")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: gitV1)
+
+    // 1. Lazy locate: when homebrew is executable, locate("git") is never invoked.
+    var locateCalls = 0
+    let direct = ExternalSandboxPlanner.resolveGit(found: "/usr/bin/git", homebrew: link.path, locate: { _ in
+        locateCalls += 1
+        return gitV2.path
+    })
+    #expect(direct == link.path)
+    #expect(locateCalls == 0)
+
+    // 2. Cached resolveGitCached reuses located result while symlink & target are unchanged,
+    //    and invalidates immediately when the symlink is retargeted to a different binary.
+    ExternalSandboxPlanner.resetGitResolveCacheForTesting()
+    let missingHomebrew = root.appendingPathComponent("no-homebrew-git").path
+    var locatedTarget = link.path
+    var cachedLocateCalls = 0
+    let first = ExternalSandboxPlanner.resolveGitCached(found: "/usr/bin/git", homebrew: missingHomebrew, locate: { _ in
+        cachedLocateCalls += 1
+        return locatedTarget
+    })
+    let second = ExternalSandboxPlanner.resolveGitCached(found: "/usr/bin/git", homebrew: missingHomebrew, locate: { _ in
+        cachedLocateCalls += 1
+        return locatedTarget
+    })
+    #expect(first == link.path && second == link.path)
+    #expect(cachedLocateCalls == 1)
+
+    // Negative test: retarget symlink from git-v1 -> git-v2 after cache; cache must invalidate and re-invoke locate.
+    try FileManager.default.removeItem(at: link)
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: gitV2)
+    locatedTarget = gitV2.path
+    let third = ExternalSandboxPlanner.resolveGitCached(found: "/usr/bin/git", homebrew: missingHomebrew, locate: { _ in
+        cachedLocateCalls += 1
+        return locatedTarget
+    })
+    #expect(third == gitV2.path)
+    #expect(cachedLocateCalls == 2)
+
+    // Negative test: homebrew symlink retargeted to broken/missing target invalidates cache and falls back to locate.
+    let hbLink = root.appendingPathComponent("hb-git")
+    try FileManager.default.createSymbolicLink(at: hbLink, withDestinationURL: gitV1)
+    let hb1 = ExternalSandboxPlanner.resolveGitCached(found: "/usr/bin/git", homebrew: hbLink.path, locate: { _ in
+        cachedLocateCalls += 1
+        return gitV2.path
+    })
+    #expect(hb1 == hbLink.path)
+    #expect(cachedLocateCalls == 2)
+    try FileManager.default.removeItem(at: hbLink)
+    let hb2 = ExternalSandboxPlanner.resolveGitCached(found: "/usr/bin/git", homebrew: hbLink.path, locate: { _ in
+        cachedLocateCalls += 1
+        return gitV2.path
+    })
+    #expect(hb2 == gitV2.path)
+    #expect(cachedLocateCalls == 3)
+    ExternalSandboxPlanner.resetGitResolveCacheForTesting()
 }
 
 // MARK: - Named Keychain items (user decision 2026-11-12)
