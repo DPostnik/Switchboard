@@ -238,6 +238,13 @@ private func interactiveFixture(_ root: URL) throws -> URL {
                     out({'type':'system','subtype':'background_tasks_changed','session_id':sid,'tasks':[{'task_id':'s1','task_type':'local_bash','description':'Start the dev server'}]})
                 out({'type':'system','subtype':'task_started','session_id':sid,'task_id':'s1','tool_use_id':'bash-dev','description':'Start the dev server','task_type':'local_bash','is_backgrounded':True})
                 continue
+            if prompt in ('background-subagent-wait', 'background-subagent-wait-no-level'):
+                out({'type':'assistant','session_id':sid,'message':{'id':'agent-'+sid,'content':[{'type':'tool_use','id':'agent-bg','name':'Agent',
+                     'input':{'description':'Build packages','subagent_type':'general-purpose','run_in_background':True,'prompt':'Build'}}]}})
+                if prompt=='background-subagent-wait':
+                    tasks('a1')
+                out({'type':'system','subtype':'task_started','session_id':sid,'task_id':'a1','tool_use_id':'agent-bg','description':'Build packages','subagent_type':'general-purpose','task_type':'local_agent','is_backgrounded':True,'prompt':'Build'})
+                continue
             if prompt=='limit':
                 # Claude Code 2.1.292 on an exhausted plan: a rejected rate_limit_event, an API-error assistant message, an error result.
                 out({'type':'rate_limit_event','session_id':sid,'uuid':'rl','rate_limit_info':{'status':'rejected','resetsAt':1791630000,'rateLimitType':'five_hour','overageStatus':'rejected','overageDisabledReason':'out_of_credits','isUsingOverage':False}})
@@ -2020,6 +2027,54 @@ func claudeInterruptTurnPreservesRunningBackgroundCommand(_ prompt: String) asyn
         Issue.record("manual stop of background command failed"); return
     }
     try await waitFor { await events.tasks().last?.first?.status == .stopped }
+    try await waitFor { await events.background().last == 0 }
+    #expect(await events.diagnostics().isEmpty)
+    await adapter.disconnect()
+}
+
+@Test(arguments: ["background-subagent-wait", "background-subagent-wait-no-level"])
+func claudeInterruptAndFollowUpPreservesRunningBackgroundSubagent(_ prompt: String) async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let binary = try interactiveFixture(root), home = root.appendingPathComponent("home")
+    let adapter = ClaudeIntegration(backgroundWaitLimit: .seconds(60), backgroundSettleDelay: .milliseconds(100)), events = ClaudeEvents()
+    let reader = Task { for await event in adapter.events { await events.append(event) } }
+    defer { reader.cancel() }
+    let descriptor = try await adapter.connect(.init(executable: binary, home: home)).value()
+    let session = try await adapter.prepare(interactiveRequest(context: descriptor.context, root: root)).value()
+    let handle = try await adapter.submit(interactiveRequest(context: descriptor.context, root: root, session: session, prompt: prompt)).value()
+    try await waitFor { await events.subagents().last?.first?.status == .running }
+
+    // Interrupting the coordinator turn declares per-task stop sparing and keeps the live CLI and sub-agent running.
+    #expect(try await adapter.cancel(handle).value() == .requested)
+    try await waitFor { await events.completions().first == .cancelled }
+    try await waitFor { await events.background().last == 1 }
+    #expect(await events.subagents().last?.first?.id == "a1")
+    #expect(await events.subagents().last?.first?.status == .running)
+
+    // Sending a follow-up coordinator message reuses the same CLI process so the background sub-agent keeps running.
+    _ = try await adapter.submit(interactiveRequest(context: descriptor.context, root: root, session: session, prompt: "skip hsbc")).value()
+    try await waitFor { await events.completionCount() == 2 }
+    #expect(await events.subagents().last?.first?.id == "a1")
+    #expect(await events.subagents().last?.first?.status == .running)
+    #expect(await events.background().last == 1)
+
+    let controls = try String(contentsOf: home.appendingPathComponent("controls"), encoding: .utf8).split(separator: "\n")
+        .map { try JSONDecoder().decode(JSONValue.self, from: Data($0.utf8)) }
+    let initReq = try #require(controls.first { $0["request"]["subtype"].string == "initialize" })
+    #expect(initReq["request"]["perTaskStopAffordance"].bool == true)
+    let interruptReq = try #require(controls.first { $0["request"]["subtype"].string == "interrupt" })
+    #expect(interruptReq["request"]["spare_background_tasks"].bool == true)
+
+    let submitted = try String(contentsOf: home.appendingPathComponent("submitted"), encoding: .utf8).split(separator: "\n")
+        .map { try JSONDecoder().decode(JSONValue.self, from: Data($0.utf8)) }
+    #expect(submitted.count == 2)
+    #expect(submitted[0]["pid"].int == submitted[1]["pid"].int)
+
+    guard case .success = await adapter.stopTasks("a1", session: session, context: descriptor.context) else {
+        Issue.record("manual stop of background sub-agent failed"); return
+    }
+    try await waitFor { await events.subagents().last?.first?.status == .stopped }
     try await waitFor { await events.background().last == 0 }
     #expect(await events.diagnostics().isEmpty)
     await adapter.disconnect()

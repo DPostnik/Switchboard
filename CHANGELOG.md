@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Fixed Claude Code background sub-agents and background tasks stopping when interrupting a turn or sending a follow-up coordinator message: Switchboard now sends `perTaskStopAffordance: true` on `initialize` and `spare_background_tasks: true` on `interrupt` (Claude Code 2.1.330+ protocol), includes running background sub-agents in `ClaudeIntegration.activeBackgroundTaskIDs` (including foreground-to-background `task_updated` transitions), and refreshes background wait state on task/sub-agent completion so the live CLI process stays alive and continues running background work across coordinator follow-ups.
+
 - Stopped My Chrome (`switchboard_user_chrome`) from stealing cursor, tab, or window focus on macOS: removed all `chrome.tabs.update({active: true})` calls from `UserChromeExtension` (`1.5.0`) and switched `click`, `type`, `key`, `scroll`, `batch`, and file-chooser `upload` to silent background isolated-world DOM actions with CDP `userGesture: true` (rejecting background out-of-process cross-origin iframe coordinate clicks with `active_tab_required` instead of foregrounding).
 
 - Fixed native macOS activity spinners (`DeskSpinnerView`) and loading indicators (`WorkingIndicatorView`) freezing in a static state when mounted offscreen or with a zero initial frame inside a scroll view: both now observe enclosing scroll-view viewport/document changes and refresh animation on layout and origin updates so they resume immediately when scrolled into view and pause offscreen.

@@ -14,6 +14,8 @@ struct ClaudeSubagentTracker {
     private var calls: [String: String] = [:]
     /// Every sub-agent this CLI session started, including ones cleared from the list: `SendMessage` may resume a finished one.
     private(set) var startedIDs: Set<String> = []
+    /// Sub-agents seen in a `background_tasks_changed` level; leaving it ends them.
+    private var leveled: Set<String> = []
 
     /// Returns true when the list changed.
     mutating func observe(_ value: JSONValue, now: Date = Date()) -> Bool {
@@ -70,8 +72,10 @@ struct ClaudeSubagentTracker {
         return true
     }
     var runningIDs: [String] { agents.filter { $0.status == .running }.map(\.id) }
+    var runningBackgroundIDs: [String] { agents.filter { $0.status == .running && $0.background }.map(\.id) }
     /// The CLI is gone: sub-agents still running will not report anymore.
     mutating func stopRunning(now: Date = Date()) -> Bool {
+        leveled.removeAll()
         var changed = false
         for index in agents.indices where agents[index].status == .running {
             agents[index].status = .stopped; agents[index].endedAt = now; agents[index].activity = nil; agents[index].pendingTools = []; changed = true
@@ -94,6 +98,19 @@ struct ClaudeSubagentTracker {
     }
 
     private mutating func system(_ value: JSONValue, now: Date) -> Bool {
+        if value["subtype"].string == "background_tasks_changed" {
+            let live = Set(value["tasks"].array.compactMap { entry -> String? in
+                guard entry["task_type"].string == "local_agent" || entry["subagent_type"].string != nil else { return nil }
+                return entry["task_id"].string
+            })
+            var changed = false
+            for index in agents.indices where agents[index].status == .running && leveled.contains(agents[index].id) && !live.contains(agents[index].id) {
+                finish(index, status: .completed, now: now)
+                changed = true
+            }
+            leveled = live
+            return changed
+        }
         guard let task = value["task_id"].string else { return false }
         switch value["subtype"].string {
         case "task_started":
@@ -118,9 +135,18 @@ struct ClaudeSubagentTracker {
             if agents[index].status == .running { agents[index].lastActivityAt = max(agents[index].lastActivityAt, now) }
             return true
         case "task_updated":
-            guard let index = agents.firstIndex(where: { $0.id == task }), let status = Self.status(value["patch"]["status"].string) else { return false }
-            finish(index, status: status, now: now)
-            return true
+            guard let index = agents.firstIndex(where: { $0.id == task }) else { return false }
+            let patch = value["patch"]
+            var changed = false
+            if patch["is_backgrounded"].bool == true, !agents[index].background {
+                agents[index].background = true
+                changed = true
+            }
+            if let status = Self.status(patch["status"].string) {
+                finish(index, status: status, now: now)
+                changed = true
+            }
+            return changed
         case "task_notification":
             guard let index = agents.firstIndex(where: { $0.id == task }) else { return false }
             finish(index, status: Self.status(value["status"].string) ?? .completed, now: now)

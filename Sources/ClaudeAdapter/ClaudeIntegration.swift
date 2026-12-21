@@ -528,7 +528,13 @@ public actor ClaudeIntegration: AgentIntegration {
                 if let plan = boundary?.plan, boundaries[id] != nil {
                     ExternalSandboxLog.logger.notice("External boundary active (Claude): worker \(plan.workerID, privacy: .public) project \(plan.project, privacy: .public) readOnly \(plan.readOnlyProject, privacy: .public) mediated \(plan.commands.map(\.name).joined(separator: ","), privacy: .public)")
                 }
-                _ = try await wire.control(.object(["subtype": .string("initialize"), "hooks": self.auditPolicy(id, scheduled: scheduled)?.hooks ?? policy.hooks]))
+                // Switchboard renders per-task stop controls wired to `stop_task`; declaring `perTaskStopAffordance`
+                // tells Claude Code CLI (2.1.330+) that `interrupt` should abort only the main turn and spare background tasks/agents.
+                _ = try await wire.control(.object([
+                    "subtype": .string("initialize"),
+                    "hooks": self.auditPolicy(id, scheduled: scheduled)?.hooks ?? policy.hooks,
+                    "perTaskStopAffordance": .bool(true),
+                ]))
             }
             guard request.model.context == context, signedIn, wires[id] === wire else { await wire.close(); return .rejected(.staleContext) }
             let turn = request.id.uuidString
@@ -741,7 +747,7 @@ public actor ClaudeIntegration: AgentIntegration {
               let wire = wires[id] else { return .rejected(.unknownRequest) }
         interrupted.insert(id)
         modelContextCache.invalidate(id)
-        do { _ = try await wire.control(.object(["subtype": .string("interrupt")])) }
+        do { _ = try await wire.control(.object(["subtype": .string("interrupt"), "spare_background_tasks": .bool(true)])) }
         catch { await wire.close(); return .success(.uncertain) }
         let turn = execution.turnID
         Task { [weak self] in
@@ -792,7 +798,9 @@ public actor ClaudeIntegration: AgentIntegration {
     /// Background tasks or sub-agents currently live in the CLI, whether reported via `background_tasks_changed`
     /// or `task_started`/`task_updated` before a level frame arrives.
     private func activeBackgroundTaskIDs(_ id: String) -> Set<String> {
-        (backgroundTasks[id] ?? []).union(tasks[id]?.runningIDs ?? [])
+        (backgroundTasks[id] ?? [])
+            .union(tasks[id]?.runningIDs ?? [])
+            .union(subagents[id]?.runningBackgroundIDs ?? [])
     }
     private func runningTask(_ task: String, session id: String) -> Bool {
         activeBackgroundTaskIDs(id).contains(task) || subagents[id]?.runningIDs.contains(task) == true
@@ -860,8 +868,15 @@ public actor ClaudeIntegration: AgentIntegration {
         // Names only; the frame itself is handled unchanged below.
         ClaudeProtocolSurface.record(value, version: engineVersion)
         if let native = value["session_id"].string, native != id { await wire.close(); return }
-        if subagents[id, default: .init()].observe(value) { publishSubagents(id) }
-        if tasks[id, default: .init()].observe(value) { publishTasks(id) }
+        let activeBefore = activeBackgroundTaskIDs(id)
+        let subagentsChanged = subagents[id, default: .init()].observe(value)
+        if subagentsChanged { publishSubagents(id) }
+        let tasksChanged = tasks[id, default: .init()].observe(value)
+        if tasksChanged { publishTasks(id) }
+        if (subagentsChanged || tasksChanged), value["subtype"].string != "background_tasks_changed",
+           activeBackgroundTaskIDs(id) != activeBefore {
+            refreshBackgroundWait(id, wire: wire)
+        }
         if sessions[id]?.active != nil { limitStops[id, default: .init()].observe(value) }
         switch value["type"].string {
         case "transport_closed":
@@ -1021,16 +1036,7 @@ public actor ClaudeIntegration: AgentIntegration {
                 compactionsAwaitingSize[id] = item.compaction?.after == nil ? (item.id, meters[id]?.current) : nil
             case "background_tasks_changed":
                 backgroundTasks[id] = Set(value["tasks"].array.compactMap { $0["task_id"].string })
-                guard let token = waiting[id] else { return }
-                // Zero is reported only once the wait ends (resumed turn or released CLI).
-                if !activeBackgroundTaskIDs(id).isEmpty { publishBackground(id) } else {
-                    // Finished tasks usually resume the agent at once; a CLI that stays idle is released.
-                    let delay = backgroundSettleDelay
-                    Task { [weak self] in
-                        try? await Task.sleep(for: delay)
-                        await self?.releaseIdle(id, token: token, wire: wire, settled: true)
-                    }
-                }
+                refreshBackgroundWait(id, wire: wire)
             default: break
             }
         default: break // Notifications are data; only recognized control requests can obtain an answer.
@@ -1586,6 +1592,18 @@ public actor ClaudeIntegration: AgentIntegration {
     }
     private func publishBackground(_ id: String) {
         sink.yield(.init(session: reference(id), payload: .background(tasks: waiting[id] == nil ? 0 : activeBackgroundTaskIDs(id).count)))
+    }
+    private func refreshBackgroundWait(_ id: String, wire: ClaudeWire) {
+        guard let token = waiting[id] else { return }
+        // Zero is reported only once the wait ends (resumed turn or released CLI).
+        if !activeBackgroundTaskIDs(id).isEmpty { publishBackground(id) } else {
+            // Finished tasks usually resume the agent at once; a CLI that stays idle is released.
+            let delay = backgroundSettleDelay
+            Task { [weak self] in
+                try? await Task.sleep(for: delay)
+                await self?.releaseIdle(id, token: token, wire: wire, settled: true)
+            }
+        }
     }
     private func stopWaiting(_ id: String) {
         if waiting.removeValue(forKey: id) != nil { publishBackground(id) }
