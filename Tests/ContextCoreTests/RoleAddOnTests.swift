@@ -15,10 +15,25 @@ private func preset(_ id: String) -> AgentRole { AgentRoleCatalog.preset(id) }
     #expect(rest == developer)
     let chrome = preset(AgentRoleID.developer).profile(for: project, addOns: [.userChrome])
     #expect(chrome.browser == .appAndUserChrome && chrome.connectors == .off)
-    // A role that already allows more keeps it; audit mode runs as recorded.
+    // A role that already allows more keeps it; audit roles still apply add-ons so enforcing adapters (`running(_:)`) honor them.
     #expect(preset(AgentRoleID.fullOperator).profile(for: project, addOns: [.mail]).connectors == .all)
-    #expect(preset(AgentRoleID.routineOperator).profile(for: project, addOns: [.mail, .userChrome])
-            == preset(AgentRoleID.routineOperator).profile(for: project))
+    let routineBase = preset(AgentRoleID.routineOperator).profile(for: project)
+    let routineWidened = preset(AgentRoleID.routineOperator).profile(for: project, addOns: [.mail, .userChrome])
+    #expect(routineWidened.audit && routineWidened.browser == .appAndUserChrome && routineWidened.connectors == .askWrites)
+    var routineRest = routineWidened
+    routineRest.browser = routineBase.browser
+    routineRest.connectors = routineBase.connectors
+    #expect(routineRest == routineBase)
+    // Enforcing adapters clear `audit` via `running(_:)`, keeping the add-ons for interactive chats while scheduled runs stay closed.
+    let enforced = AgentPermissionSupport.claudeRestrictedFiles(enforcesAuditRoles: true).running(routineWidened)
+    #expect(!enforced.audit && enforced.effective.browser == .appAndUserChrome && enforced.effective.connectors == .askWrites)
+    let grant = AgentUserChromeGrant(chatID: "c", profileID: UUID().uuidString,
+                                     stateDirectory: URL(fileURLWithPath: "/tmp/uc"),
+                                     capabilityFile: URL(fileURLWithPath: "/tmp/uc/cap.json"))
+    #expect(SwitchboardMCPServers.userChromeAllowed(enabled: true, permissions: enforced, scheduled: false, grant: grant))
+    #expect(!SwitchboardMCPServers.userChromeAllowed(enabled: true, permissions: enforced, scheduled: true, grant: grant))
+    let enforcedBase = AgentPermissionSupport.claudeRestrictedFiles(enforcesAuditRoles: true).running(routineBase)
+    #expect(!SwitchboardMCPServers.userChromeAllowed(enabled: true, permissions: enforcedBase, scheduled: false, grant: grant))
 }
 
 @Test func chatAddOnsFollowTheProjectUntilTheChatPicksItsOwn() {

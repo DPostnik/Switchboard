@@ -192,8 +192,9 @@ Do not reopen these without the user.
   Routine operator: when the external boundary (`nono`) is active (Claude, Codex and Antigravity;
   `enforcesAuditRoles`), the role runs as written (`running`), never unrestricted, with its own
   roots, command sandbox and deny list; unattended actions outside the boundary or on the ask list
-  are refused. When the boundary is unavailable or rolled back, Claude and Codex fall back to audit
-  mode (`wouldDeny`).
+  are refused. Interactive `Routine operator` chats apply their role add-ons (`My Chrome`,
+  `Mail and connectors`), while scheduled runs never receive add-ons. When the boundary is
+  unavailable or rolled back, Claude and Codex fall back to audit mode (`wouldDeny`).
 
 - **Developer ask/deny lists:** Developer keeps asking for `rm -r`, `git reset --hard`, `git clean`.
   Developer is denied, with a reason and without a prompt: `sudo`, `launchctl`, `defaults write`,

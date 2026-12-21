@@ -51,7 +51,6 @@ public struct AgentRole: Codable, Hashable, Identifiable, Sendable {
     /// The project profile widened by the chat's add-ons; the rest of the role stays as it is.
     public func profile(for project: Project, addOns: Set<RoleAddOn>, sharedRoots: [AgentPermissionProfile.Root] = []) -> AgentPermissionProfile {
         var result = profile(for: project, sharedRoots: sharedRoots)
-        guard !result.audit else { return result }
         for addOn in addOns { addOn.apply(to: &result) }
         return result
     }
