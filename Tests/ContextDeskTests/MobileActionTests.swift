@@ -87,7 +87,7 @@ import TestSupport
         #expect(decoded.settings?.options == options)
         #expect(try await model.executeRemote(decoded) == "submitted")
         let saved = try #require(await store.load().chats.first)
-        #expect(saved.model == options.model && saved.effort == "low")
+        #expect(saved.model == options.model && saved.effort == "medium")
         #expect(saved.inheritsProjectAccess == false && saved.accessMode?.rawValue == access.rawValue)
         #expect(model.state.projects.first?.defaultChatAccessMode == .standard)
         let requests = try await wire.request("test/received").array

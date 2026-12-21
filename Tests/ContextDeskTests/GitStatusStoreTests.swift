@@ -114,10 +114,20 @@ private func makeGitFixture(in root: URL, name: String, body: String) throws -> 
     import os, signal, sys, time
     signal.signal(signal.SIGTERM, lambda s, f: sys.exit(143))
     cwd = os.getcwd()
-    marker = os.path.join(\(String(reflecting: activeDir.path)), str(os.getpid()))
-    with open(marker, "w") as f: f.write(cwd)
+    active_dir = \(String(reflecting: activeDir.path))
+    marker = os.path.join(active_dir, str(os.getpid()))
     try:
-        current = len(os.listdir(\(String(reflecting: activeDir.path))))
+        with open(marker, "w") as f: f.write(cwd)
+        # Count only live PIDs: a timed-out process escalated to SIGKILL cannot run its finally block.
+        current = 0
+        for name in os.listdir(active_dir):
+            try:
+                os.kill(int(name), 0)
+                current += 1
+            except (ProcessLookupError, ValueError):
+                pass
+            except PermissionError:
+                current += 1
         prev = 0
         try:
             with open(\(String(reflecting: maxFile.path))) as f: prev = int(f.read().strip() or "0")

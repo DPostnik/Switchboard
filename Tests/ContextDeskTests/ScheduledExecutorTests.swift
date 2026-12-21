@@ -197,6 +197,7 @@ private actor ScriptedScheduledExecutor: AgentScheduledExecutor {
     try FileManager.default.removeItem(at: root.appendingPathComponent("sent"))
     await model.openChat(chat)
     #expect(model.error == nil && model.localHistoryNotice == nil)
+    #expect(!model.agentState(.appClaude).connecting && !model.agentState(.appClaude).connected)
     #expect(model.items.map(\.text) == ["collect", "denied", JobRunStatus.blocked.title])
     model.draft = "follow up"
     #expect(!model.canSend && !model.canGenerateSummary(chat.id))

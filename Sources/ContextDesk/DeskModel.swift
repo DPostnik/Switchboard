@@ -1333,7 +1333,7 @@ struct ChatRunState: Equatable {
         } else {
             loadingChat = true; items = []; localHistoryNotice = nil
         }
-        if !chat.isArchived, let connection = chat.nativeSession?.connection,
+        if !chat.isArchived, !chat.isScheduledRecord, let connection = chat.nativeSession?.connection,
            !traits(connection).contains(.connectsAtLaunch), isRegistered(connection),
            agentState(connection).installed, !agentState(connection).connected, !agentState(connection).connecting {
             Task { await connect(connection) }
