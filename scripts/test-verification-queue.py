@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Lightweight queue tests; all checks use fake runners."""
 import importlib.util
+import os
 from pathlib import Path
 import tempfile
+import time
 import subprocess
 import sys
 import unittest
@@ -455,6 +457,70 @@ class ReleaseSlotAndWaitlistTests(unittest.TestCase):
                 self.assertEqual(proj['release_slot']['batch_id'], b2['id'])
             finally:
                 q_old2.close()
+
+    def test_prune_batches_respects_active_leases_ttl_lru_and_cleans_results_and_orphans(self):
+        now = time.time()
+
+        def make_batch(task_id, outcome='failed', age_days=0.0, needs_live=False, record_cache=False):
+            self.task(task_id, needs_live=needs_live)
+            batch = self.queue.execute_next(lambda *args: 0 if outcome in ('verified', 'awaiting_live', 'published') else 1)
+            bid = batch['id']
+            bdir = self.queue.root / 'batches' / bid
+            (bdir / 'artifact').mkdir(parents=True, exist_ok=True)
+            (bdir / 'artifact' / 'dummy.bin').write_bytes(b'123')
+            (self.queue.root / 'logs' / f'{bid}-0-build.log').write_text('log')
+            if outcome == 'published':
+                self.queue.transition(task_id, 'published', 'ok')
+            if record_cache:
+                self.queue.record_result(bid, f'snap-{task_id}')
+            ts = now - age_days * 86400.0
+            with self.queue.transaction():
+                self.queue.db.execute('UPDATE state_times SET updated=?, finished=? WHERE entity=?', (ts, ts, 'batch:' + bid))
+            return bid
+
+        # Protected: awaiting_live + install_lease
+        b_live = make_batch('t-live', outcome='awaiting_live', age_days=30.0, needs_live=True)
+        self.queue.record_install_lease(b_live, now - 30 * 86400.0)
+        # Protected: recent un-published verified batch (within TTL)
+        b_verified_recent = make_batch('t-ver', outcome='verified', age_days=2.0)
+        # Candidate: 2 recent published batches (keep_recent=1 keeps only the newest)
+        b_pub_new = make_batch('t-pub-new', outcome='published', age_days=1.0, record_cache=True)
+        b_pub_lru = make_batch('t-pub-lru', outcome='published', age_days=3.0, record_cache=True)
+        # Candidate: expired failed batch (older than 7 days)
+        b_expired = make_batch('t-exp', outcome='failed', age_days=10.0)
+
+        # Orphaned dirs: one old (should prune), one fresh (should keep)
+        orphan_old = self.queue.root / 'batches' / 'orphan-old'
+        orphan_old.mkdir(parents=True)
+        os.utime(orphan_old, (now - 7200, now - 7200))
+        orphan_fresh = self.queue.root / 'batches' / 'orphan-fresh'
+        orphan_fresh.mkdir(parents=True)
+
+        dry = self.queue.prune_batches(keep_recent=1, max_age_days=7.0, now=now, dry_run=True)
+        self.assertEqual(set(dry['pruned_batches']), {b_pub_lru, b_expired})
+        self.assertEqual(dry['pruned_orphans'], ['orphan-old'])
+        self.assertTrue((self.queue.root / 'batches' / b_pub_lru).exists())
+
+        res = self.queue.prune_batches(keep_recent=1, max_age_days=7.0, now=now, dry_run=False)
+        self.assertEqual(set(res['pruned_batches']), {b_pub_lru, b_expired})
+        self.assertEqual(res['pruned_orphans'], ['orphan-old'])
+        self.assertEqual(res['removed_logs'], dry['removed_logs'])
+        self.assertGreaterEqual(res['removed_logs'], 2)
+
+        # Protected and newest kept
+        for kept in (b_live, b_verified_recent, b_pub_new):
+            self.assertTrue((self.queue.root / 'batches' / kept).is_dir())
+        self.assertTrue(orphan_fresh.is_dir())
+
+        # Pruned dirs, logs, and stale results cache entries removed
+        for gone in (b_pub_lru, b_expired):
+            self.assertFalse((self.queue.root / 'batches' / gone).exists())
+            self.assertEqual(list((self.queue.root / 'logs').glob(f'{gone}-*')), [])
+        self.assertFalse(orphan_old.exists())
+        row_lru = self.queue.db.execute('SELECT 1 FROM results WHERE batch_id=?', (b_pub_lru,)).fetchone()
+        row_new = self.queue.db.execute('SELECT 1 FROM results WHERE batch_id=?', (b_pub_new,)).fetchone()
+        self.assertIsNone(row_lru)
+        self.assertIsNotNone(row_new)
 
 
 if __name__ == '__main__':

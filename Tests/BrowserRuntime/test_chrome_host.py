@@ -13,7 +13,8 @@ from pathlib import Path as _Path
 _RUNTIME = _Path(_os.environ.get('BROWSER_RUNTIME_UNDER_TEST', _Path(__file__).resolve().parents[2] / 'BrowserRuntime')).resolve()
 if str(_RUNTIME) not in _sys.path:
     _sys.path.insert(0, str(_RUNTIME))
-from chrome_host import ChromeHost, ChromeLaunchError, chrome_command, launch_command
+from chrome_host import (ChromeHost, ChromeLaunchError, PROFILE_DISK_CACHE_LIMIT_BYTES,
+                         chrome_command, cleanup_profile_bloat, launch_command)
 
 
 class ChromeHostTests(unittest.TestCase):
@@ -51,6 +52,10 @@ class ChromeHostTests(unittest.TestCase):
         for forbidden in ('--enable-automation', '--disable-sync', '--use-mock-keychain', '--password-store=basic'):
             self.assertNotIn(forbidden, command)
         self.assertIn('--remote-debugging-port=9233', command)
+        for required in ('--disable-background-networking', '--disable-component-update',
+                         '--disable-breakpad', '--metrics-recording-only',
+                         '--disk-cache-size=' + str(PROFILE_DISK_CACHE_LIMIT_BYTES)):
+            self.assertIn(required, command)
         with self.assertRaises(ValueError):
             chrome_command(self.owner['executable'], self.host.profile, 0)
 
@@ -311,3 +316,45 @@ class ChromeHostTests(unittest.TestCase):
             run.return_value = Mock(returncode=1, stdout='')
             self.assertTrue(self.host.process_gone(owner))
             self.assertEqual(run.call_count, 1)
+
+    def test_cleanup_profile_bloat_removes_transient_dirs_and_keeps_session_data(self):
+        profile = self.host.profile
+        (profile / 'BrowserMetrics').mkdir(parents=True)
+        (profile / 'BrowserMetrics' / 'metrics.pma').write_bytes(b'0' * 128)
+        (profile / 'Safe Browsing').mkdir(parents=True)
+        (profile / 'GPUPersistentCache').mkdir(parents=True)
+        (profile / 'Default' / 'Code Cache').mkdir(parents=True)
+        (profile / 'Default' / 'GPUCache').mkdir(parents=True)
+        cookies = profile / 'Default' / 'Cookies'
+        cookies.write_bytes(b'session-cookie')
+        local_storage = profile / 'Default' / 'Local Storage'
+        local_storage.mkdir(parents=True)
+        (local_storage / 'db').write_bytes(b'ls')
+        outside = Path(self.temp.name) / 'outside-target'
+        outside.mkdir()
+        (outside / 'keep.txt').write_text('keep')
+        (profile / 'Crashpad').symlink_to(outside)
+
+        removed = cleanup_profile_bloat(profile)
+        self.assertEqual(removed, 5)
+        for gone in ('BrowserMetrics', 'Safe Browsing', 'GPUPersistentCache', 'Default/Code Cache', 'Default/GPUCache'):
+            self.assertFalse((profile / gone).exists())
+        self.assertEqual(cookies.read_bytes(), b'session-cookie')
+        self.assertTrue((local_storage / 'db').exists())
+        # Symlinks are never followed or deleted.
+        self.assertTrue((profile / 'Crashpad').is_symlink())
+        self.assertTrue((outside / 'keep.txt').exists())
+
+    def test_control_close_cleans_profile_bloat_after_confirmed_exit(self):
+        self.host.profile.mkdir(parents=True)
+        (self.host.profile / 'BrowserMetrics').mkdir()
+        (self.host.profile / 'Default').mkdir()
+        (self.host.profile / 'Default' / 'Cookies').write_bytes(b'ok')
+        self.host.persist(self.owner)
+        with patch.object(self.host, 'process_gone', side_effect=[False, True]), \
+             patch.object(self.host, 'endpoint', return_value='http://127.0.0.1:9233'), \
+             patch.object(self.host, 'matches', return_value=True), \
+             patch.object(self.host, 'graceful_close'):
+            self.assertEqual(self.host.control_owned(True), {'running': False})
+        self.assertFalse((self.host.profile / 'BrowserMetrics').exists())
+        self.assertTrue((self.host.profile / 'Default' / 'Cookies').exists())

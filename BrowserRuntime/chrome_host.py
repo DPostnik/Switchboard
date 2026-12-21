@@ -11,6 +11,7 @@ import fcntl
 import os
 from pathlib import Path
 import re
+import shutil
 import socket
 import subprocess
 import signal
@@ -35,12 +36,53 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+# Cap per-profile HTTP disk cache in ~/Library/Caches/Switchboard/browser.
+PROFILE_DISK_CACHE_LIMIT_BYTES = 32 * 1024 * 1024
+
+# Regenerable Chrome telemetry/cache subdirectories inside testing-profile.
+# Never includes Cookies, Local Storage, IndexedDB, Preferences, or session state.
+PROFILE_TRANSIENT_SUBDIRS = (
+    'BrowserMetrics',
+    'Crashpad',
+    'Safe Browsing',
+    'component_crx_cache',
+    'CertificateRevocation',
+    'GPUPersistentCache',
+    'ShaderCache',
+    'GrShaderCache',
+    'GraphiteDawnCache',
+    'Default/GPUCache',
+    'Default/Code Cache',
+)
+
+
+def cleanup_profile_bloat(profile):
+    """Remove regenerable Chrome bloat directories from a closed profile."""
+    root = Path(profile)
+    if not root.is_dir() or root.is_symlink():
+        return 0
+    removed = 0
+    for relative in PROFILE_TRANSIENT_SUBDIRS:
+        target = root / relative
+        if target.is_symlink() or not target.exists():
+            continue
+        if target.is_dir():
+            shutil.rmtree(target, ignore_errors=True)
+            if not target.exists():
+                removed += 1
+    return removed
+
+
 def chrome_command(executable, profile, port):
     if not Path(executable).is_absolute() or not Path(profile).is_absolute() or not 1024 <= port <= 65535:
         raise ValueError('invalid_chrome_launch_parameters')
     return [str(executable), '--user-data-dir=' + str(profile),
             '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=' + str(port),
-            '--no-first-run', '--no-default-browser-check', 'about:blank']
+            '--no-first-run', '--no-default-browser-check',
+            '--disable-background-networking', '--disable-component-update',
+            '--disable-breakpad', '--metrics-recording-only',
+            '--disk-cache-size=' + str(PROFILE_DISK_CACHE_LIMIT_BYTES),
+            'about:blank']
 
 
 def launch_command(executable, profile, port):
@@ -274,6 +316,7 @@ class ChromeHost:
                 raise self.error('Установи Chrome for Testing по инструкции в настройках браузера.',
                                  'Install Chrome for Testing using the browser settings instructions.')
             verify_chrome(chrome_app())
+            cleanup_profile_bloat(self.profile)
             with socket.socket() as reservation:
                 reservation.bind(('127.0.0.1', 0))
                 port = reservation.getsockname()[1]
@@ -458,6 +501,7 @@ function run(args) {
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline:
             if self.process_gone(owner):
+                cleanup_profile_bloat(self.profile)
                 return {'running': False}
             time.sleep(.1)
         raise self.error('Завершение Chrome не подтверждено. Команда закрытия не повторена.',

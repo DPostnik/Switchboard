@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import time
 import uuid
@@ -28,6 +29,9 @@ _REBIND_COMPATIBLE_BATCH_STATUSES = {
     'awaiting_install': frozenset(('awaiting_live',)),
 }
 INSTALL_LEASE_LIMIT_SECONDS = 15 * 60
+DEFAULT_PRUNE_KEEP_RECENT = 20
+DEFAULT_PRUNE_MAX_AGE_DAYS = 7.0
+ORPHAN_BATCH_GRACE_SECONDS = 3600.0
 STAGE_TTL_SECONDS = {
     'reserved': 3 * 60,
     'preparing': 10 * 60,
@@ -1115,6 +1119,107 @@ class VerificationQueue:
     def _finish(self, batch_id, outcome, detail):
         self.db.execute('UPDATE batches SET status=?,detail=? WHERE id=?', (outcome, detail, batch_id))
         self.db.execute("UPDATE tasks SET status=?,detail=? WHERE batch_id=? AND status='running'", (outcome, detail, batch_id))
+
+    def prune_batches(self, keep_recent=DEFAULT_PRUNE_KEEP_RECENT, max_age_days=DEFAULT_PRUNE_MAX_AGE_DAYS,
+                      now=None, dry_run=False):
+        """Prune old terminal batch directories, their logs, and stale result cache rows.
+
+        Protects active (non-terminal) batches, install_lease/release_slot holders, batches with
+        non-terminal tasks, and recent un-published verified batches. Never touches worktree or DB history.
+        """
+        now = time.time() if now is None else float(now)
+        keep_recent = max(0, int(keep_recent))
+        max_age_seconds = max(0.0, float(max_age_days) * 86400.0)
+        batches_dir = self.root / 'batches'
+        logs_dir = self.root / 'logs'
+
+        protected = set()
+        install_row = self.db.execute('SELECT batch_id FROM install_lease WHERE singleton=1').fetchone()
+        if install_row and install_row['batch_id']:
+            protected.add(install_row['batch_id'])
+        slot_row = self.db.execute('SELECT batch_id FROM release_slot WHERE singleton=1').fetchone()
+        if slot_row and slot_row['batch_id']:
+            protected.add(slot_row['batch_id'])
+        for row in self.db.execute('SELECT DISTINCT batch_id FROM tasks WHERE batch_id IS NOT NULL AND status NOT IN ({})'.format(
+                ','.join('?' for _ in TERMINAL)), tuple(TERMINAL)):
+            protected.add(row['batch_id'])
+
+        known_ids = set()
+        candidates = []
+        for row in self.db.execute(
+            '''SELECT b.id, b.status, b.created, st.updated, st.finished
+               FROM batches b
+               LEFT JOIN state_times st ON st.entity = 'batch:' || b.id'''
+        ):
+            batch_id = row['id']
+            known_ids.add(batch_id)
+            if row['status'] not in TERMINAL or batch_id in protected:
+                protected.add(batch_id)
+                continue
+            ts = row['finished'] or row['updated'] or row['created'] or 0.0
+            age = max(0.0, now - float(ts))
+            if row['status'] == 'verified' and age <= max_age_seconds:
+                protected.add(batch_id)
+                continue
+            batch_path = batches_dir / batch_id
+            has_dir = batch_path.is_dir() and not batch_path.is_symlink()
+            if has_dir:
+                candidates.append((float(ts), batch_id, age))
+
+        candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        to_prune = []
+        kept_batches = len(protected)
+        for index, (_ts, batch_id, age) in enumerate(candidates):
+            if index >= keep_recent or age > max_age_seconds:
+                to_prune.append(batch_id)
+            else:
+                kept_batches += 1
+
+        pruned_batches = []
+        removed_logs = 0
+        if to_prune and not dry_run:
+            with self.transaction():
+                for batch_id in to_prune:
+                    self.db.execute('DELETE FROM results WHERE batch_id=?', (batch_id,))
+        for batch_id in to_prune:
+            batch_path = batches_dir / batch_id
+            if not dry_run:
+                if batch_path.is_dir() and not batch_path.is_symlink():
+                    shutil.rmtree(batch_path, ignore_errors=True)
+                if logs_dir.is_dir():
+                    for log_file in logs_dir.glob(f'{batch_id}-*'):
+                        try:
+                            if not log_file.is_symlink():
+                                log_file.unlink()
+                                removed_logs += 1
+                        except OSError:
+                            pass
+            else:
+                if logs_dir.is_dir():
+                    removed_logs += sum(1 for log_file in logs_dir.glob(f'{batch_id}-*') if not log_file.is_symlink())
+            pruned_batches.append(batch_id)
+
+        pruned_orphans = []
+        if batches_dir.is_dir():
+            for entry in sorted(batches_dir.iterdir()):
+                if entry.name in known_ids or entry.is_symlink() or not entry.is_dir():
+                    continue
+                try:
+                    age = max(0.0, now - entry.stat().st_mtime)
+                except OSError:
+                    continue
+                if age > ORPHAN_BATCH_GRACE_SECONDS:
+                    if not dry_run:
+                        shutil.rmtree(entry, ignore_errors=True)
+                    pruned_orphans.append(entry.name)
+
+        return {
+            'pruned_batches': pruned_batches,
+            'pruned_orphans': pruned_orphans,
+            'removed_logs': removed_logs,
+            'kept_batches': kept_batches,
+            'dry_run': bool(dry_run),
+        }
 
 
 def main():

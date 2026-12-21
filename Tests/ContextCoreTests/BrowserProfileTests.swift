@@ -207,3 +207,128 @@ private struct ProfileFixture {
     #expect(try identity().inode != before.inode)
     #expect(try f.store.current(session: f.a)?.name == "Work")
 }
+
+
+@Test func sweepPrunesOldAndExcessInactiveEnvironmentsWhileProtectingActiveNamedAndLive() throws {
+    let f = ProfileFixture(); defer { f.cleanup() }
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    let cachesRoot = f.root.appendingPathComponent("test-caches/browser", isDirectory: true)
+    let legacyCaches = f.root.appendingPathComponent("test-caches/Context Desk", isDirectory: true)
+    try FileManager.default.createDirectory(at: legacyCaches, withIntermediateDirectories: true)
+
+    func setAge(_ env: UUID, daysAgo: Double) throws {
+        let dir = f.store.environment(env)
+        let date = now.addingTimeInterval(-daysAgo * 86_400)
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("testing-profile/Default", isDirectory: true), withIntermediateDirectories: true)
+        for rel in ["", "operation.lock", "testing-profile", "testing-profile/Default"] {
+            let p = rel.isEmpty ? dir.path : dir.appendingPathComponent(rel).path
+            if FileManager.default.fileExists(atPath: p) {
+                try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: p)
+            }
+        }
+    }
+
+    // 1. Active chat session (old mtime, must be protected).
+    let activeGrant = try f.start(f.a)
+    try setAge(activeGrant.environment, daysAgo: 30)
+
+    // 2. Named profile (archived/inactive session, old mtime, must be protected).
+    let namedSession = AgentSessionReference(connection: .originalCodex, nativeID: "named-thread")
+    let namedGrant = try f.start(namedSession)
+    try f.store.rename(session: namedSession, name: "Reusable")
+    try setAge(namedGrant.environment, daysAgo: 45)
+
+    // 3. Live Chrome session (inactive, old mtime, must be protected).
+    let liveSession = AgentSessionReference(connection: .originalCodex, nativeID: "live-thread")
+    let liveGrant = try f.start(liveSession)
+    let chromePath = f.root.appendingPathComponent("chrome-for-testing/135/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing").path
+    try JSONSerialization.data(withJSONObject: ["pid": 555, "executable": chromePath])
+        .write(to: f.store.environment(liveGrant.environment).appendingPathComponent("testing-chrome-owner.json"))
+    try setAge(liveGrant.environment, daysAgo: 40)
+
+    // 4. Three inactive unnamed sessions: 2 recent (LRU cap = 1 keeps only the newest), 1 expired (20 days old).
+    let recentKeep = AgentSessionReference(connection: .originalCodex, nativeID: "recent-keep")
+    let recentKeepGrant = try f.start(recentKeep)
+    try setAge(recentKeepGrant.environment, daysAgo: 1)
+
+    let recentEvict = AgentSessionReference(connection: .originalCodex, nativeID: "recent-evict")
+    let recentEvictGrant = try f.start(recentEvict)
+    try setAge(recentEvictGrant.environment, daysAgo: 3)
+
+    let expired = AgentSessionReference(connection: .originalCodex, nativeID: "expired-thread")
+    let expiredGrant = try f.start(expired)
+    try setAge(expiredGrant.environment, daysAgo: 20)
+
+    // Create matching cache mirrors + one orphaned cache mirror.
+    let orphanCacheID = UUID().uuidString.lowercased()
+    for id in [recentEvictGrant.environment.uuidString.lowercased(), expiredGrant.environment.uuidString.lowercased(), orphanCacheID] {
+        try FileManager.default.createDirectory(at: cachesRoot.appendingPathComponent("environments/\(id)", isDirectory: true), withIntermediateDirectories: true)
+    }
+
+    // Add transient Chrome bloat to the kept active profile.
+    let bloatDir = f.store.environment(activeGrant.environment).appendingPathComponent("testing-profile/BrowserMetrics", isDirectory: true)
+    try FileManager.default.createDirectory(at: bloatDir, withIntermediateDirectories: true)
+    let cookiesFile = f.store.environment(activeGrant.environment).appendingPathComponent("testing-profile/Default/Cookies")
+    try Data("cookies".utf8).write(to: cookiesFile)
+
+    let result = f.store.sweep(
+        activeSessionKeys: [BrowserProfileStore.key(f.a)],
+        retention: 14 * 86_400,
+        maxInactiveEnvironments: 1,
+        cachesRoot: cachesRoot,
+        legacyCachesRoot: legacyCaches,
+        now: now,
+        executablePath: { $0 == 555 ? chromePath : nil }
+    )
+
+    #expect(result.prunedEnvironments == 2)
+    #expect(result.prunedCaches == 3)
+    #expect(result.trimmedProfiles == 1)
+    #expect(result.removedLegacyCaches == true)
+
+    // Protected environments survive.
+    #expect(FileManager.default.fileExists(atPath: f.store.environment(activeGrant.environment).path))
+    #expect(FileManager.default.fileExists(atPath: f.store.environment(namedGrant.environment).path))
+    #expect(FileManager.default.fileExists(atPath: f.store.environment(liveGrant.environment).path))
+    #expect(FileManager.default.fileExists(atPath: f.store.environment(recentKeepGrant.environment).path))
+
+    // Evicted and expired environments + their caches + legacy cache are removed.
+    #expect(!FileManager.default.fileExists(atPath: f.store.environment(recentEvictGrant.environment).path))
+    #expect(!FileManager.default.fileExists(atPath: f.store.environment(expiredGrant.environment).path))
+    #expect(!FileManager.default.fileExists(atPath: cachesRoot.appendingPathComponent("environments/\(orphanCacheID)").path))
+    #expect(!FileManager.default.fileExists(atPath: legacyCaches.path))
+
+    // Transient bloat was trimmed while Cookies stayed intact.
+    #expect(!FileManager.default.fileExists(atPath: bloatDir.path))
+    #expect(FileManager.default.fileExists(atPath: cookiesFile.path))
+
+    // Catalog stays consistent after pruning.
+    #expect(try f.store.current(session: f.a)?.id == activeGrant.environment)
+    #expect(try f.store.current(session: recentEvict) == nil)
+    #expect(try f.store.current(session: expired) == nil)
+}
+
+@Test func pruneDeletedSessionRemovesUnnamedClosedEnvironmentAndReleasesNamedProfile() throws {
+    let f = ProfileFixture(); defer { f.cleanup() }
+    let cachesRoot = f.root.appendingPathComponent("test-caches/browser", isDirectory: true)
+
+    let unnamedGrant = try f.start(f.a)
+    let unnamedID = unnamedGrant.environment.uuidString.lowercased()
+    let unnamedCache = cachesRoot.appendingPathComponent("environments/\(unnamedID)", isDirectory: true)
+    try FileManager.default.createDirectory(at: unnamedCache, withIntermediateDirectories: true)
+
+    let namedGrant = try f.start(f.b)
+    try f.store.rename(session: f.b, name: "KeepMe")
+
+    #expect(f.store.pruneDeletedSession(f.a, cachesRoot: cachesRoot, executablePath: { _ in nil }))
+    #expect(!FileManager.default.fileExists(atPath: f.store.environment(unnamedGrant.environment).path))
+    #expect(!FileManager.default.fileExists(atPath: unnamedCache.path))
+    #expect(try f.store.current(session: f.a) == nil)
+
+    #expect(f.store.pruneDeletedSession(f.b, cachesRoot: cachesRoot, executablePath: { _ in nil }))
+    #expect(FileManager.default.fileExists(atPath: f.store.environment(namedGrant.environment).path))
+    let namedProfiles = try f.store.profiles(project: f.root.path, connection: .originalCodex)
+    #expect(namedProfiles.count == 1)
+    #expect(namedProfiles[0].owner == nil)
+    #expect(namedProfiles[0].state == .available)
+}

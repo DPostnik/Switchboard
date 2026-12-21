@@ -304,6 +304,345 @@ public struct BrowserProfileStore: Sendable {
             c.profiles[p.id.uuidString.lowercased()] = p; c.bindings[key] = p.grant
         }
     }
+
+    /// Regenerable Chrome telemetry/cache subdirectories inside `testing-profile`.
+    /// Must match `PROFILE_TRANSIENT_SUBDIRS` in `BrowserRuntime/chrome_host.py`.
+    public static let transientProfileSubdirectories: [String] = [
+        "BrowserMetrics",
+        "Crashpad",
+        "Safe Browsing",
+        "component_crx_cache",
+        "CertificateRevocation",
+        "GPUPersistentCache",
+        "ShaderCache",
+        "GrShaderCache",
+        "GraphiteDawnCache",
+        "Default/GPUCache",
+        "Default/Code Cache",
+    ]
+
+    /// Removes inactive, closed, unnamed browser environments beyond TTL or LRU cap, trims transient Chrome
+    /// bloat from kept closed profiles, removes orphaned Chromium cache mirrors, and deletes legacy `Context Desk` caches.
+    /// Never touches live Chrome processes, locked executors/operations, active (non-archived) chats, or named profiles.
+    @discardableResult
+    public func sweep(activeSessionKeys: Set<String>,
+                      retention: TimeInterval = 14 * 86_400,
+                      maxInactiveEnvironments: Int = 40,
+                      cachesRoot: URL? = BrowserEnvironmentStore.cachesDirectory,
+                      legacyCachesRoot: URL? = BrowserEnvironmentStore.legacyCachesDirectory,
+                      now: Date = Date(),
+                      executablePath: (Int32) -> String? = BrowserProfileStore.executablePath,
+                      fileManager: FileManager = .default) -> BrowserStorageSweepResult {
+        var result = BrowserStorageSweepResult()
+        if let legacyCachesRoot,
+           let type = (try? fileManager.attributesOfItem(atPath: legacyCachesRoot.path))?[.type] as? FileAttributeType,
+           type == .typeDirectory {
+            if (try? fileManager.removeItem(at: legacyCachesRoot)) != nil {
+                result.removedLegacyCaches = true
+            }
+        }
+
+        let environmentsRoot = root.appendingPathComponent("environments", isDirectory: true)
+        guard let entries = try? fileManager.contentsOfDirectory(
+            at: environmentsRoot,
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            result.prunedCaches += Self.sweepOrphanedCaches(
+                cachesRoot: cachesRoot,
+                existingEnvironmentIDs: [],
+                fileManager: fileManager
+            )
+            return result
+        }
+
+        let initialCatalog = (try? read()) ?? Catalog()
+        let initialProtected = Self.protectedEnvironmentIDs(in: initialCatalog, activeSessionKeys: activeSessionKeys)
+
+        var candidates: [(id: String, url: URL, lastUsed: Date)] = []
+        var keptDirectories: [(id: String, url: URL)] = []
+        var existingIDs: Set<String> = []
+
+        for entry in entries {
+            let name = entry.lastPathComponent
+            guard let uuid = UUID(uuidString: name),
+                  let values = try? entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey]),
+                  values.isSymbolicLink != true, values.isDirectory == true else { continue }
+            let id = name.lowercased()
+            let envURL = environment(uuid)
+            existingIDs.insert(id)
+            if initialProtected.contains(id)
+                || isEnvironmentBusyOrLive(at: envURL, executablePath: executablePath, fileManager: fileManager) {
+                keptDirectories.append((id, envURL))
+                continue
+            }
+            let lastUsed = Self.environmentLastUsed(at: envURL, fallback: values.contentModificationDate ?? .distantPast, fileManager: fileManager)
+            candidates.append((id, envURL, lastUsed))
+        }
+
+        candidates.sort { $0.lastUsed > $1.lastUsed }
+        var toPrune: [(id: String, url: URL)] = []
+        for (index, candidate) in candidates.enumerated() {
+            if index >= maxInactiveEnvironments || now.timeIntervalSince(candidate.lastUsed) > retention {
+                toPrune.append((candidate.id, candidate.url))
+            } else {
+                keptDirectories.append((candidate.id, candidate.url))
+            }
+        }
+
+        var prunedIDs: Set<String> = []
+        if !toPrune.isEmpty, let catalogLock = try? BrowserProfileFileLock(directory: root, name: "profiles.lock") {
+            defer { catalogLock.release() }
+            if var catalog = try? read() {
+                let protectedNow = Self.protectedEnvironmentIDs(in: catalog, activeSessionKeys: activeSessionKeys)
+                var confirmed: [(id: String, url: URL)] = []
+                var catalogChanged = false
+                for item in toPrune {
+                    guard !protectedNow.contains(item.id) else {
+                        keptDirectories.append(item)
+                        continue
+                    }
+                    guard let envLocks = tryAcquireIdleEnvironmentLocks(at: item.url, executablePath: executablePath, fileManager: fileManager) else {
+                        keptDirectories.append(item)
+                        continue
+                    }
+                    defer { envLocks.forEach { $0.release() } }
+                    if catalog.profiles.removeValue(forKey: item.id) != nil { catalogChanged = true }
+                    let staleKeys = catalog.bindings.compactMap { $0.value.environment.uuidString.lowercased() == item.id ? $0.key : nil }
+                    for key in staleKeys {
+                        catalog.bindings.removeValue(forKey: key)
+                        catalogChanged = true
+                    }
+                    confirmed.append(item)
+                }
+                let savedOK: Bool
+                if catalogChanged {
+                    savedOK = (try? save(catalog)) != nil
+                } else {
+                    savedOK = true
+                }
+                if savedOK {
+                    for item in confirmed {
+                        if (try? fileManager.removeItem(at: item.url)) != nil {
+                            prunedIDs.insert(item.id)
+                            existingIDs.remove(item.id)
+                            result.prunedEnvironments += 1
+                        }
+                        if let cachesRoot {
+                            let cacheDir = cachesRoot.appendingPathComponent("environments/\(item.id)", isDirectory: true)
+                            if (try? fileManager.attributesOfItem(atPath: cacheDir.path)) != nil,
+                               (try? fileManager.removeItem(at: cacheDir)) != nil {
+                                result.prunedCaches += 1
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for item in keptDirectories where !prunedIDs.contains(item.id) {
+            guard let envLocks = tryAcquireIdleEnvironmentLocks(at: item.url, executablePath: executablePath, fileManager: fileManager) else { continue }
+            defer { envLocks.forEach { $0.release() } }
+            if Self.trimTransientBloat(in: item.url.appendingPathComponent("testing-profile", isDirectory: true), fileManager: fileManager) > 0 {
+                result.trimmedProfiles += 1
+            }
+        }
+
+        result.prunedCaches += Self.sweepOrphanedCaches(
+            cachesRoot: cachesRoot,
+            existingEnvironmentIDs: existingIDs,
+            fileManager: fileManager
+        )
+        return result
+    }
+
+    /// Best-effort cleanup when a chat is permanently deleted.
+    /// Removes unnamed closed environments (and their cache mirrors) and releases ownership of closed named profiles.
+    @discardableResult
+    public func pruneDeletedSession(_ session: AgentSessionReference,
+                                    cachesRoot: URL? = BrowserEnvironmentStore.cachesDirectory,
+                                    executablePath: (Int32) -> String? = BrowserProfileStore.executablePath,
+                                    fileManager: FileManager = .default) -> Bool {
+        guard let catalogLock = try? BrowserProfileFileLock(directory: root, name: "profiles.lock") else { return false }
+        defer { catalogLock.release() }
+        guard var catalog = try? read() else { return false }
+        let key = Self.key(session)
+        guard let binding = catalog.bindings[key] else { return false }
+        let id = binding.environment.uuidString.lowercased()
+        guard var profile = catalog.profiles[id] else {
+            catalog.bindings.removeValue(forKey: key)
+            try? save(catalog)
+            return true
+        }
+        let envURL = environment(profile.id)
+        guard let envLocks = tryAcquireIdleEnvironmentLocks(at: envURL, executablePath: executablePath, fileManager: fileManager) else {
+            return false
+        }
+        defer { envLocks.forEach { $0.release() } }
+
+        if profile.name != nil {
+            if profile.owner == key {
+                profile.owner = nil
+                profile.generation = UUID()
+                profile.state = .available
+                catalog.profiles[id] = profile
+            }
+            catalog.bindings.removeValue(forKey: key)
+            return (try? save(catalog)) != nil
+        }
+
+        let otherOwners = catalog.bindings.contains { $0.key != key && $0.value.environment == profile.id }
+        catalog.bindings.removeValue(forKey: key)
+        if !otherOwners {
+            catalog.profiles.removeValue(forKey: id)
+        }
+        guard (try? save(catalog)) != nil else { return false }
+        if !otherOwners {
+            try? fileManager.removeItem(at: envURL)
+            if let cachesRoot {
+                let cacheDir = cachesRoot.appendingPathComponent("environments/\(id)", isDirectory: true)
+                try? fileManager.removeItem(at: cacheDir)
+            }
+        }
+        return true
+    }
+
+    private static func protectedEnvironmentIDs(in catalog: Catalog, activeSessionKeys: Set<String>) -> Set<String> {
+        var protected: Set<String> = []
+        for (id, profile) in catalog.profiles {
+            if profile.name != nil || profile.state == .configuring || profile.state == .human {
+                protected.insert(id)
+            }
+            if let owner = profile.owner, activeSessionKeys.contains(owner) {
+                protected.insert(id)
+            }
+        }
+        for key in activeSessionKeys {
+            if let binding = catalog.bindings[key] {
+                protected.insert(binding.environment.uuidString.lowercased())
+            }
+        }
+        return protected
+    }
+
+    private func isRunningChrome(at environmentURL: URL, executablePath: (Int32) -> String?) -> Bool {
+        let chromeRoot = root.appendingPathComponent("chrome-for-testing").path + "/"
+        let record = environmentURL.appendingPathComponent("testing-chrome-owner.json")
+        var info = stat()
+        guard stat(record.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size <= 65_536,
+              let bytes = try? Data(contentsOf: record), bytes.count <= 65_536,
+              let owner = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+              let pid = (owner["pid"] as? NSNumber)?.int32Value, pid > 0,
+              let executable = owner["executable"] as? String,
+              executable.hasPrefix(chromeRoot), executable.hasSuffix("/Contents/MacOS/Google Chrome for Testing") else {
+            return false
+        }
+        return executablePath(pid) == executable
+    }
+
+    private func isEnvironmentBusyOrLive(at environmentURL: URL, executablePath: (Int32) -> String?, fileManager: FileManager) -> Bool {
+        if fileManager.fileExists(atPath: environmentURL.appendingPathComponent("executor-in-flight.json").path) {
+            return true
+        }
+        return isRunningChrome(at: environmentURL, executablePath: executablePath)
+    }
+
+    /// Acquires non-blocking flocks on existing `operation.lock` and `executor.lock` and confirms no live Chrome or in-flight fence.
+    private func tryAcquireIdleEnvironmentLocks(at environmentURL: URL, executablePath: (Int32) -> String?, fileManager: FileManager) -> [BrowserProfileFileLock]? {
+        guard !isEnvironmentBusyOrLive(at: environmentURL, executablePath: executablePath, fileManager: fileManager) else {
+            return nil
+        }
+        var held: [BrowserProfileFileLock] = []
+        for lockName in ["operation.lock", "executor.lock"] {
+            let lockPath = environmentURL.appendingPathComponent(lockName).path
+            if fileManager.fileExists(atPath: lockPath) {
+                guard let lock = try? BrowserProfileFileLock(directory: environmentURL, name: lockName) else {
+                    held.forEach { $0.release() }
+                    return nil
+                }
+                held.append(lock)
+            }
+        }
+        // Recheck after locking so a Chrome launched concurrently is never touched.
+        if isEnvironmentBusyOrLive(at: environmentURL, executablePath: executablePath, fileManager: fileManager) {
+            held.forEach { $0.release() }
+            return nil
+        }
+        return held
+    }
+
+    private static func environmentLastUsed(at environmentURL: URL, fallback: Date, fileManager: FileManager) -> Date {
+        let probes = [
+            "testing-chrome-owner.json",
+            "operation.lock",
+            "executor.lock",
+            "testing-profile",
+            "testing-profile/Local State",
+            "testing-profile/Default",
+            "testing-profile/Default/Preferences",
+            "testing-profile/Default/Cookies",
+        ]
+        var newest = fallback
+        for relative in probes {
+            let path = environmentURL.appendingPathComponent(relative).path
+            if let date = (try? fileManager.attributesOfItem(atPath: path))?[.modificationDate] as? Date, date > newest {
+                newest = date
+            }
+        }
+        return newest
+    }
+
+    @discardableResult
+    public static func trimTransientBloat(in profileURL: URL, fileManager: FileManager = .default) -> Int {
+        guard let rootType = (try? fileManager.attributesOfItem(atPath: profileURL.path))?[.type] as? FileAttributeType,
+              rootType == .typeDirectory else { return 0 }
+        var removed = 0
+        for relative in transientProfileSubdirectories {
+            let target = profileURL.appendingPathComponent(relative, isDirectory: true)
+            guard let type = (try? fileManager.attributesOfItem(atPath: target.path))?[.type] as? FileAttributeType,
+                  type == .typeDirectory else { continue }
+            if (try? fileManager.removeItem(at: target)) != nil {
+                removed += 1
+            }
+        }
+        return removed
+    }
+
+    private static func sweepOrphanedCaches(cachesRoot: URL?, existingEnvironmentIDs: Set<String>, fileManager: FileManager) -> Int {
+        guard let cachesRoot else { return 0 }
+        let cacheEnvs = cachesRoot.appendingPathComponent("environments", isDirectory: true)
+        guard let entries = try? fileManager.contentsOfDirectory(
+            at: cacheEnvs,
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+            options: [.skipsHiddenFiles]
+        ) else { return 0 }
+        var removed = 0
+        for entry in entries {
+            let name = entry.lastPathComponent
+            guard UUID(uuidString: name) != nil,
+                  let values = try? entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+                  values.isSymbolicLink != true, values.isDirectory == true else { continue }
+            if !existingEnvironmentIDs.contains(name.lowercased()),
+               (try? fileManager.removeItem(at: entry)) != nil {
+                removed += 1
+            }
+        }
+        return removed
+    }
+}
+
+public struct BrowserStorageSweepResult: Equatable, Sendable {
+    public var prunedEnvironments: Int
+    public var prunedCaches: Int
+    public var trimmedProfiles: Int
+    public var removedLegacyCaches: Bool
+    public init(prunedEnvironments: Int = 0, prunedCaches: Int = 0, trimmedProfiles: Int = 0, removedLegacyCaches: Bool = false) {
+        self.prunedEnvironments = prunedEnvironments
+        self.prunedCaches = prunedCaches
+        self.trimmedProfiles = trimmedProfiles
+        self.removedLegacyCaches = removedLegacyCaches
+    }
+    public var totalActions: Int { prunedEnvironments + prunedCaches + trimmedProfiles + (removedLegacyCaches ? 1 : 0) }
 }
 
 /// Nonblocking, no-follow locks, shared with Python. Never replace a lock inode.

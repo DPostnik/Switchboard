@@ -725,6 +725,10 @@ def main():
     reconcile = subs.add_parser('reconcile')
     reconcile.add_argument('batch_id')
     subs.add_parser('recover', help='mark interrupted work uncertain; never retry')
+    prune_cmd = subs.add_parser('prune', help='prune old terminal batch artifacts and logs')
+    prune_cmd.add_argument('--keep', type=int, default=20, help='keep up to N newest terminal batches (default: 20)')
+    prune_cmd.add_argument('--max-age-days', type=float, default=7.0, help='prune terminal batches older than D days (default: 7)')
+    prune_cmd.add_argument('--dry-run', action='store_true', help='report what would be pruned without deleting')
     args = parser.parse_args()
     from verification_queue import VerificationQueue, capture_requester, read_host_directives
     queue = VerificationQueue(args.state_dir)
@@ -785,10 +789,17 @@ def main():
             if directives:
                 queue.reconcile_directives(directives, now=now)
             emit(queue.recover())
+        elif args.action == 'prune':
+            emit(queue.prune_batches(keep_recent=args.keep, max_age_days=args.max_age_days, now=now, dry_run=args.dry_run))
         elif args.action == 'install':
             emit(install_batch(queue, args.repo, args.state_dir, args.batch_id, take_over=args.take_over, requester=requester, directives=directives))
         elif args.action == 'publish':
-            emit(publish_batch(queue, args.repo, args.state_dir, args.batch_id, args.messages, args.expected_remote_base, args.branch, requester=requester, directives=directives, message=args.message))
+            published = publish_batch(queue, args.repo, args.state_dir, args.batch_id, args.messages, args.expected_remote_base, args.branch, requester=requester, directives=directives, message=args.message)
+            try:
+                queue.prune_batches(now=time.time())
+            except Exception:
+                pass
+            emit(published)
         elif args.action == 'reconcile':
             from verification_snapshot import reconcile_publication
             with queue.executor():
@@ -944,6 +955,10 @@ def handle_run(queue, repo, state_dir, drain, requester, directives, now, emit_o
         last_result = out(result)
         if not drain or result is None or result['status'] not in ('verified', 'awaiting_live'):
             break
+    try:
+        queue.prune_batches(now=time.time())
+    except Exception:
+        pass
     return 0 if emit_output else (0, last_result)
 
 

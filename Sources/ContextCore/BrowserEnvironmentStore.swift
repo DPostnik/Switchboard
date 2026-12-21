@@ -5,6 +5,16 @@ import AgentContract
 /// Persistent browser ownership; stores no authentication material.
 public enum BrowserEnvironmentStore {
     public static var directory: URL { Locations.root.appendingPathComponent("browser", isDirectory: true) }
+    /// Chromium mirrors `--user-data-dir` under `~/Library/Application Support/<subpath>` into `~/Library/Caches/<subpath>`.
+    public static var cachesDirectory: URL? {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("Switchboard/browser", isDirectory: true)
+    }
+    /// Pre-rename (before 2026-10-17) Chromium cache mirror under `~/Library/Caches/Context Desk`.
+    public static var legacyCachesDirectory: URL? {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("Context Desk", isDirectory: true)
+    }
     public static let parallelLimitKey = "parallelBrowserLimit"
 
     /// Shared stdio MCP argv (after `/usr/bin/python3`) so every engine launches the browser identically.

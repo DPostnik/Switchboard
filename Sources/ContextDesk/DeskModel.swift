@@ -894,12 +894,14 @@ struct ChatRunState: Equatable {
         step("state"); startBrowserActivityMonitor()
         if isAppBundle {
             orphanProcesses.start()
+            let activeBrowserSessions = Set(state.chats.filter { !$0.isArchived }.compactMap { $0.nativeSession.map(BrowserProfileStore.key) })
             Task.detached(priority: .utility) {
                 let dropped = DroppedFiles.sweep()
                 let workers = ExternalSandboxLocations.sweepOrphanedWorkers()
                 let reviews = Self.sweepOrphanedPlanReviews()
-                if dropped + workers + reviews > 0 {
-                    AppLog.lifecycle.notice("Disk hygiene sweep removed \(dropped, privacy: .public) dropped-files, \(workers, privacy: .public) stale sandbox workers, \(reviews, privacy: .public) orphaned plan-review folders")
+                let browser = BrowserProfileStore().sweep(activeSessionKeys: activeBrowserSessions)
+                if dropped + workers + reviews + browser.totalActions > 0 {
+                    AppLog.lifecycle.notice("Disk hygiene sweep removed \(dropped, privacy: .public) dropped-files, \(workers, privacy: .public) stale sandbox workers, \(reviews, privacy: .public) orphaned plan-review folders, \(browser.prunedEnvironments, privacy: .public) browser environments, \(browser.prunedCaches, privacy: .public) browser caches, trimmed \(browser.trimmedProfiles, privacy: .public) profiles, legacyCaches=\(browser.removedLegacyCaches, privacy: .public)")
                 }
             }
         }
@@ -1614,6 +1616,11 @@ struct ChatRunState: Equatable {
         state.chats.removeAll { $0.id == id }
         if let removed {
             try? FileManager.default.removeItem(at: RemoteGeneratedImagePreviews.historyFolder(project: removed.projectID, chat: id))
+            if let session = removed.nativeSession {
+                Task.detached(priority: .utility) {
+                    _ = BrowserProfileStore().pruneDeletedSession(session)
+                }
+            }
             offerWorktreeRemoval(removed)
         }
         state.queuedMessages = queuedMessages.filter { $0.threadID != id }
