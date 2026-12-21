@@ -551,7 +551,8 @@ public actor ClaudeIntegration: AgentIntegration {
             sink.yield(.init(session: reference(id), payload: .item(prompt)))
             let command = UUID().uuidString.lowercased()
             commands[id] = (command, false, false)
-            let prepared = modelContextCache.prepare(session: id, model: selection.model, provider: .claude, useSubagents: request.useSubagents)
+            let prepared = modelContextCache.prepare(session: id, model: selection.model, provider: .claude,
+                                                     useSubagents: request.useSubagents, skipVerifyBuild: request.skipVerifyBuild)
             var content: [JSONValue] = [.object(["type": .string("text"), "text": .string(request.prompt)])]
             if let contextBlock = prepared.block {
                 content.append(.object(["type": .string("text"), "text": .string(contextBlock)]))

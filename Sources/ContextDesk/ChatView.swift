@@ -431,6 +431,9 @@ struct ChatView: View {
                     if model.roleSelection != nil || !model.currentAddOns.isEmpty {
                         OverriddenRoleChip(model: model)
                     }
+                    if model.currentProjectSupportsVerifyBuild && model.currentChatSkipsVerifyBuild {
+                        skipVerifyBuildChip
+                    }
                     Spacer(minLength: .ui(8))
                     ModelChip(model: model)
                     if dictationEnabled {
@@ -586,6 +589,31 @@ struct ChatView: View {
         }
         .onChange(of: preview.expanded) { _, expanded in model.documentExpanded = expanded }
         .onDisappear { model.documentExpanded = false }
+    }
+
+    private var skipVerifyBuildChip: some View {
+        Button {
+            model.setCurrentChatSkipsVerifyBuild(false)
+        } label: {
+            HStack(spacing: .ui(4)) {
+                Image(systemName: "hammer")
+                    .font(.system(size: .ui(10), weight: .semibold))
+                Text(L10n.text("Без verify build", "No verify build"))
+                    .font(.ui(.caption).weight(.medium))
+                Image(systemName: "xmark")
+                    .font(.system(size: .ui(8), weight: .bold))
+                    .opacity(0.75)
+            }
+            .foregroundStyle(DeskPalette.attentionInk)
+            .padding(.horizontal, .ui(8)).padding(.vertical, .ui(4))
+            .background(Capsule().fill(DeskPalette.attentionWash))
+            .overlay(Capsule().strokeBorder(DeskPalette.attention.opacity(0.45), lineWidth: 0.75))
+        }
+        .buttonStyle(.plain)
+        .disabled(model.busy || model.sending)
+        .pointingHandCursor()
+        .help(L10n.text("Verify build отключён для этого чата. Нажми, чтобы снова включить.",
+                        "Verify build is disabled for this chat. Click to re-enable."))
     }
 
     /// Quiet context bar under the composer card: workspace (new chats), default role, route note, context usage, branch and PR.

@@ -21,6 +21,7 @@ struct HandoffProposalCard: View {
     @State private var selectedEffort: String
     @State private var selectedAddOns: Set<RoleAddOn>
     @State private var hasExplicitAddOns: Bool
+    @State private var skipVerifyBuild: Bool
     @State private var title: String
     @State private var prompt: String
     @State private var useWorktree: Bool
@@ -72,6 +73,7 @@ struct HandoffProposalCard: View {
         _selectedEffort = State(initialValue: initialEffort)
         _selectedAddOns = State(initialValue: initialAddOns)
         _hasExplicitAddOns = State(initialValue: resolvedStep?.roleAddOns != nil)
+        _skipVerifyBuild = State(initialValue: resolvedStep?.skipVerifyBuild ?? false)
         _title = State(initialValue: proposal.title)
         _prompt = State(initialValue: proposal.prompt)
         _useWorktree = State(initialValue: proposal.wantsWorktree)
@@ -357,6 +359,16 @@ struct HandoffProposalCard: View {
                     }
                     .toggleStyle(.checkbox)
                 }
+                if model.projectSupportsVerifyBuild(projectID) {
+                    Toggle(isOn: $skipVerifyBuild) {
+                        Label(L10n.text("Без verify build", "Skip verify build"), systemImage: "hammer")
+                            .font(.ui(.callout))
+                            .foregroundStyle(DeskPalette.ink)
+                    }
+                    .toggleStyle(.checkbox)
+                    .help(L10n.text("Разрешить коммит и пуш без проверки сборки (verify-project.py) в запущенном чате.",
+                                    "Allow committing and pushing without verify build (verify-project.py) in the launched chat."))
+                }
                 Spacer(minLength: 0)
             }
 
@@ -389,6 +401,7 @@ struct HandoffProposalCard: View {
                             roleAddOns: hasExplicitAddOns
                                 ? RoleAddOn.allCases.filter(selectedAddOns.contains).map(\.rawValue)
                                 : nil,
+                            skipVerifyBuild: model.projectSupportsVerifyBuild(projectID) ? skipVerifyBuild : false,
                             title: title,
                             prompt: prompt,
                             useWorktree: useWorktree,

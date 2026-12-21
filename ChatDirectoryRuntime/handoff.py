@@ -496,11 +496,14 @@ def _extract_handoff_plan_steps(arguments):
 def create_handoff_plan(options, arguments):
     if not handoff_plans_available(options):
         raise ValueError("Handoff plans are unavailable in this chat / Планы хендоффов недоступны в этом чате")
-    if arguments.keys() - {"title", "steps", "steps_json", "document_path", "shared_context"}:
+    if arguments.keys() - {"title", "steps", "steps_json", "document_path", "shared_context", "skip_verify_build"}:
         raise ValueError("Unexpected arguments / Недопустимые аргументы")
     title = _sanitize_single_line(arguments.get("title"), HANDOFF_PLAN_MAX_TITLE_BYTES, "title")
     document_path = _sanitize_document_path(arguments.get("document_path"))
     shared_context = _sanitize_multi_line(arguments.get("shared_context"), HANDOFF_PLAN_MAX_SHARED_CONTEXT_BYTES, "shared_context", required=False)
+    plan_skip_verify_build = arguments.get("skip_verify_build", False)
+    if not isinstance(plan_skip_verify_build, bool):
+        raise ValueError("skip_verify_build must be boolean / skip_verify_build должен быть boolean")
     raw_steps, used_steps_json = _extract_handoff_plan_steps(arguments)
 
     app = state_value(options.root, "app")
@@ -539,7 +542,7 @@ def create_handoff_plan(options, arguments):
                 f"Step {idx + 1} must be an object (got {actual}; if your tool wrapper drops nested objects inside steps, pass steps_json as a JSON string instead) "
                 f"/ Шаг {idx + 1} должен быть объектом (получено: {actual}; если обёртка инструмента сбрасывает вложенные объекты в steps, передайте steps_json как JSON-строку)"
             )
-        if raw_step.keys() - {"project", "title", "prompt", "worktree", "acceptance_criteria", "model", "effort"}:
+        if raw_step.keys() - {"project", "title", "prompt", "worktree", "acceptance_criteria", "model", "effort", "skip_verify_build"}:
             raise ValueError(f"Unexpected fields in step {idx + 1} / Недопустимые поля в шаге {idx + 1}")
         matched = _resolve_project(raw_step.get("project"), projects)
         step_title = _sanitize_single_line(raw_step.get("title"), HANDOFF_PLAN_MAX_TITLE_BYTES, f"steps[{idx}].title")
@@ -547,6 +550,12 @@ def create_handoff_plan(options, arguments):
         worktree = raw_step.get("worktree", False)
         if not isinstance(worktree, bool):
             raise ValueError(f"steps[{idx}].worktree must be boolean / worktree должен быть boolean")
+        if "skip_verify_build" in raw_step:
+            step_skip_verify_build = raw_step["skip_verify_build"]
+            if not isinstance(step_skip_verify_build, bool):
+                raise ValueError(f"steps[{idx}].skip_verify_build must be boolean / skip_verify_build должен быть boolean")
+        else:
+            step_skip_verify_build = plan_skip_verify_build
         criteria = _sanitize_multi_line(raw_step.get("acceptance_criteria"), HANDOFF_PLAN_MAX_ACCEPTANCE_BYTES, f"steps[{idx}].acceptance_criteria", required=False)
         step_model = _sanitize_optional_single_line(raw_step.get("model"), HANDOFF_PLAN_MAX_MODEL_BYTES, f"steps[{idx}].model")
         step_effort = _sanitize_optional_single_line(raw_step.get("effort"), HANDOFF_PLAN_MAX_EFFORT_BYTES, f"steps[{idx}].effort")
@@ -566,6 +575,8 @@ def create_handoff_plan(options, arguments):
             step_obj["model"] = step_model
         if step_effort is not None:
             step_obj["effort"] = step_effort
+        if step_skip_verify_build:
+            step_obj["skipVerifyBuild"] = True
         if idx == 0:
             step_obj["proposalID"] = _deterministic_proposal_id(plan_id, step_id)
         steps.append(step_obj)

@@ -132,6 +132,7 @@ struct RemoteChatCacheKey: Equatable {
                     return resolvedHandoffStepConfig(for: step, control: handoffPlanControl(for: planID))
                 }()
                 let proposalDefaultAgent = resolvedStep.flatMap { profile($0.agent)?.remoteAgent } ?? defaultHandoffAgentTag
+                let proposalSupportsVerify = projectSupportsVerifyBuild(proposal.targetProjectID)
                 return RemoteHandoffProposal(
                     id: proposal.id,
                     targetProjectID: proposal.targetProjectID.uuidString,
@@ -144,6 +145,8 @@ struct RemoteChatCacheKey: Equatable {
                     defaultModel: resolvedStep?.model,
                     defaultEffort: resolvedStep?.effort,
                     defaultRoleAddOns: resolvedStep?.roleAddOns,
+                    defaultSkipVerifyBuild: (proposalSupportsVerify && resolvedStep?.skipVerifyBuild == true) ? true : nil,
+                    supportsVerifyBuild: proposalSupportsVerify ? true : nil,
                     launching: launchingHandoffProposalIDs.contains(proposal.id) ? true : nil,
                     planID: proposal.planID?.lowercased(),
                     stepID: proposal.stepID?.lowercased(),
@@ -190,6 +193,7 @@ struct RemoteChatCacheKey: Equatable {
             if chat.chatSearch == true { remote.chatSearch = true }
             remote.pinned = chat.isPinned
             remote.keepActive = chat.isProtectedFromAutoArchive
+            if chat.skipVerifyBuild == true { remote.skipVerifyBuild = true }
             remote.updated = Self.remoteTimestampFormatter.string(from: chat.updated)
             remote.sidebarOrder = chat.sidebarOrder
             if let unreadCompletionID = chat.unreadCompletionID {
@@ -288,6 +292,7 @@ struct RemoteChatCacheKey: Equatable {
                 projectRole: projectRole.id, roles: roles,
                 addOns: Self.remoteAddOnOptions(allowedAddOnsByProject[$0.id] ?? []), projectAddOns: Self.remoteAddOnIDs(Self.projectAddOns($0)))
             project.attention = attentionByProject[$0.id]
+            if ChatDirectory.supportsVerifyBuild(projectPath: $0.path) { project.supportsVerifyBuild = true }
             return project
         }, chats: chats)
     }

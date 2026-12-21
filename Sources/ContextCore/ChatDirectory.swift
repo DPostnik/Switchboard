@@ -364,4 +364,19 @@ public enum ChatDirectory {
         guard commonDir.lastPathComponent == ".git" else { return nil }
         return commonDir.deletingLastPathComponent().path
     }
+
+    /// True when `projectPath` (or its verified git worktree main root) contains `scripts/verify-project.py`.
+    public static func supportsVerifyBuild(projectPath: String, manager: FileManager = .default) -> Bool {
+        guard !projectPath.isEmpty else { return false }
+        let check: (String) -> Bool = { root in
+            let script = URL(fileURLWithPath: root).appendingPathComponent("scripts/verify-project.py").path
+            var isDirectory: ObjCBool = false
+            return manager.fileExists(atPath: script, isDirectory: &isDirectory) && !isDirectory.boolValue
+        }
+        if check(projectPath) { return true }
+        if let mainRoot = worktreeMainRoot(for: projectPath, manager: manager) {
+            return check(mainRoot)
+        }
+        return false
+    }
 }

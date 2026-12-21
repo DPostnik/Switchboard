@@ -78,6 +78,7 @@ interface StepReviewDraft {
   effort: string
   roleAddOns: string[]
   hasExplicitAddOns: boolean
+  skipVerifyBuild: boolean
 }
 
 const HANDOFF_ADD_ONS: readonly { id: 'mail' | 'userChrome'; labelKey: StringKey }[] = [
@@ -160,6 +161,7 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
         effort: hasStepPref ? (step.effort ?? '') : baseSelection.effort,
         roleAddOns: canonicalRoleAddOns(step.effectiveRoleAddOns ?? step.roleAddOns ?? []),
         hasExplicitAddOns: step.roleAddOns != null,
+        skipVerifyBuild: step.skipVerifyBuild === true,
       }
     }
     return drafts
@@ -203,7 +205,7 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
       const next: Record<string, StepReviewDraft> = { ...prev }
       for (const step of remainingSteps) {
         const key = step.id.toLowerCase()
-        const draft = prev[key] ?? { model: '', effort: '', roleAddOns: canonicalRoleAddOns(step.effectiveRoleAddOns ?? []), hasExplicitAddOns: step.roleAddOns != null }
+        const draft = prev[key] ?? { model: '', effort: '', roleAddOns: canonicalRoleAddOns(step.effectiveRoleAddOns ?? []), hasExplicitAddOns: step.roleAddOns != null, skipVerifyBuild: step.skipVerifyBuild === true }
         const stepProject = findProject(device, step.targetProjectID) ?? sourceProject
         const reconciled = reconcileHandoffSelection({ agent: reconciledSelection.agent, model: nextModel, effort: draft.effort }, stepProject, sourceProject, agentOptions)
         next[key] = { ...draft, model: reconciled.model, effort: reconciled.effort }
@@ -217,7 +219,7 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
       const next: Record<string, StepReviewDraft> = { ...prev }
       for (const step of remainingSteps) {
         const key = step.id.toLowerCase()
-        const draft = prev[key] ?? { model: '', effort: '', roleAddOns: canonicalRoleAddOns(step.effectiveRoleAddOns ?? []), hasExplicitAddOns: step.roleAddOns != null }
+        const draft = prev[key] ?? { model: '', effort: '', roleAddOns: canonicalRoleAddOns(step.effectiveRoleAddOns ?? []), hasExplicitAddOns: step.roleAddOns != null, skipVerifyBuild: step.skipVerifyBuild === true }
         const stepProject = findProject(device, step.targetProjectID) ?? sourceProject
         const reconciled = reconcileHandoffSelection({ agent: reconciledSelection.agent, model: draft.model, effort: nextEffort }, stepProject, sourceProject, agentOptions)
         next[key] = { ...draft, effort: reconciled.effort }
@@ -230,12 +232,24 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
       const next: Record<string, StepReviewDraft> = { ...prev }
       for (const step of remainingSteps) {
         const key = step.id.toLowerCase()
-        const draft = prev[key] ?? { model: reconciledSelection.model, effort: reconciledSelection.effort, roleAddOns: canonicalRoleAddOns(step.effectiveRoleAddOns ?? []), hasExplicitAddOns: true }
+        const draft = prev[key] ?? { model: reconciledSelection.model, effort: reconciledSelection.effort, roleAddOns: canonicalRoleAddOns(step.effectiveRoleAddOns ?? []), hasExplicitAddOns: true, skipVerifyBuild: step.skipVerifyBuild === true }
         next[key] = {
           ...draft,
           roleAddOns: toggleAddOnList(draft.roleAddOns, addOnID, enabled),
           hasExplicitAddOns: true,
         }
+      }
+      return next
+    })
+  }
+  const applySkipVerifyBuildToAll = (skip: boolean) => {
+    setStepDrafts((prev) => {
+      const next: Record<string, StepReviewDraft> = { ...prev }
+      for (const step of remainingSteps) {
+        if (!step.supportsVerifyBuild) continue
+        const key = step.id.toLowerCase()
+        const draft = prev[key] ?? { model: reconciledSelection.model, effort: reconciledSelection.effort, roleAddOns: canonicalRoleAddOns(step.effectiveRoleAddOns ?? []), hasExplicitAddOns: step.roleAddOns != null, skipVerifyBuild: skip }
+        next[key] = { ...draft, skipVerifyBuild: skip }
       }
       return next
     })
@@ -313,6 +327,7 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
         agent: reconciledSelection.agent,
         ...modelFields,
         ...(draft?.hasExplicitAddOns ? { roleAddOns: canonicalRoleAddOns(draft.roleAddOns) } : {}),
+        ...(step.supportsVerifyBuild ? { skipVerifyBuild: draft?.skipVerifyBuild ?? (step.skipVerifyBuild === true) } : {}),
       }
     })
     runAction(() => commands.handoffPlanAuto(base, chat.id, {
@@ -327,7 +342,7 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
   }
   const updatePendingStepConfig = (
     step: RemoteHandoffPlanStep,
-    patch: { model?: string; effort?: string; roleAddOns?: string[] },
+    patch: { model?: string; effort?: string; roleAddOns?: string[]; skipVerifyBuild?: boolean },
   ) => {
     const payload: Parameters<typeof commands.handoffPlanStepConfig>[2] = {
       planID: plan.id,
@@ -343,6 +358,9 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
     }
     if (patch.roleAddOns !== undefined) {
       payload.roleAddOns = canonicalRoleAddOns(patch.roleAddOns)
+    }
+    if (patch.skipVerifyBuild !== undefined) {
+      payload.skipVerifyBuild = patch.skipVerifyBuild
     }
     runAction(() => commands.handoffPlanStepConfig(base, chat.id, payload))
   }
@@ -552,6 +570,19 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
                         </label>
                       )
                     })}
+                    {remainingSteps.some((step) => step.supportsVerifyBuild) && (
+                      <label className="handoff-checkbox">
+                        <input
+                          type="checkbox"
+                          checked={remainingSteps.filter((step) => step.supportsVerifyBuild).every((step) =>
+                            stepDrafts[step.id.toLowerCase()]?.skipVerifyBuild ?? (step.skipVerifyBuild === true),
+                          )}
+                          disabled={blocked}
+                          onChange={(event) => applySkipVerifyBuildToAll(event.target.checked)}
+                        />
+                        <span>{s('skipVerifyBuildAll')}</span>
+                      </label>
+                    )}
                     <label className="handoff-checkbox">
                       <input
                         type="checkbox"
@@ -572,6 +603,7 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
                         effort: reconciledSelection.effort,
                         roleAddOns: canonicalRoleAddOns(step.effectiveRoleAddOns ?? []),
                         hasExplicitAddOns: step.roleAddOns != null,
+                        skipVerifyBuild: step.skipVerifyBuild === true,
                       }
                       const stepAgentModels = modelsForHandoffAgent(stepProject, sourceProject, reconciledSelection.agent)
                       const stepModelOptions = modelMenuOptions(stepProject, stepAgentModels)
@@ -651,6 +683,22 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
                                 <span>{s(addOn.labelKey)}</span>
                               </label>
                             ))}
+                            {step.supportsVerifyBuild && (
+                              <label className="handoff-checkbox">
+                                <input
+                                  type="checkbox"
+                                  checked={draft.skipVerifyBuild}
+                                  disabled={blocked}
+                                  onChange={(event) => {
+                                    setStepDrafts((prev) => ({
+                                      ...prev,
+                                      [stepKey]: { ...draft, skipVerifyBuild: event.target.checked },
+                                    }))
+                                  }}
+                                />
+                                <span>{s('skipVerifyBuild')}</span>
+                              </label>
+                            )}
                           </div>
                           <pre className="handoff-plan-review-prompt">{step.prompt}</pre>
                           {step.acceptanceCriteria && (
@@ -717,6 +765,9 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
                       const entry = HANDOFF_ADD_ONS.find((item) => item.id === id)
                       return entry ? <span key={id} className="handoff-plan-pill">{s(entry.labelKey)}</span> : null
                     })}
+                    {!editablePending && step.skipVerifyBuild && (
+                      <span className="handoff-plan-pill">{s('skipVerifyBuild')}</span>
+                    )}
                     {step.commitSHA && <code>{step.commitSHA}</code>}
                   </div>
                   {editablePending && (
@@ -754,6 +805,19 @@ export function HandoffPlanCard({ engine, device, chat, plan }: Props) {
                           <span>{s(addOn.labelKey)}</span>
                         </label>
                       ))}
+                      {step.supportsVerifyBuild && (
+                        <label className="handoff-checkbox">
+                          <input
+                            type="checkbox"
+                            checked={step.skipVerifyBuild === true}
+                            disabled={blocked}
+                            onChange={(event) => updatePendingStepConfig(step, {
+                              skipVerifyBuild: event.target.checked,
+                            })}
+                          />
+                          <span>{s('skipVerifyBuild')}</span>
+                        </label>
+                      )}
                     </div>
                   )}
                   {step.summary && <p className="handoff-plan-step-summary">{step.summary}</p>}

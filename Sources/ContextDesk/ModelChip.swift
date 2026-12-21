@@ -192,6 +192,18 @@ struct ModelChip: View {
                 .padding(.horizontal, .ui(6)).padding(.vertical, .ui(4))
                 .help(L10n.text("Делегирование реализации для этого чата.", "Delegate implementation in this chat."))
             }
+            if model.currentProjectSupportsVerifyBuild {
+                if !showsSubagentChoice { divider }
+                Toggle(L10n.text("Отключить verify build", "Disable verify build"), isOn: Binding(
+                    get: { model.currentChatSkipsVerifyBuild },
+                    set: { model.setCurrentChatSkipsVerifyBuild($0) }
+                ))
+                .toggleStyle(.checkbox)
+                .font(.ui(.callout))
+                .padding(.horizontal, .ui(6)).padding(.vertical, .ui(4))
+                .help(L10n.text("Разрешить коммит и пуш без проверки сборки (verify-project.py) в этом чате.",
+                                "Allow committing and pushing without verify build (verify-project.py) in this chat."))
+            }
             divider
             roleFooter
             if showsModels, let project = model.selectedProject {

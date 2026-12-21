@@ -98,6 +98,7 @@ export const queueEditPrefix = 'queue-edit:'
 export const queueRemovePrefix = 'queue-remove:'
 export const chatKeepActivePrefix = 'chat-keep-active:'
 export const chatPinPrefix = 'chat-pin:'
+export const chatSkipVerifyBuildPrefix = 'chat-skip-verify-build:'
 export const chatReadPrefix = 'chat-read:'
 export const attentionResolvePrefix = 'attention-resolve:'
 export const attentionChatPrefix = 'attention:'
@@ -143,7 +144,11 @@ export function isValidHandoffID(value: string | null | undefined): value is str
 }
 
 export function isChatStateControlText(text: string | null | undefined): boolean {
-  return typeof text === 'string' && (text.startsWith(chatKeepActivePrefix) || text.startsWith(chatPinPrefix))
+  return typeof text === 'string' && (
+    text.startsWith(chatKeepActivePrefix)
+    || text.startsWith(chatPinPrefix)
+    || text.startsWith(chatSkipVerifyBuildPrefix)
+  )
 }
 
 export function isChatReadControlText(text: string | null | undefined): boolean {
@@ -248,6 +253,10 @@ export const commands = {
   setPinned(base: Base, chat: string, enabled: boolean): RemoteCommand {
     return make(base, chat, 'queue', { text: chatPinPrefix + (enabled ? '1' : '0') })
   },
+  /** Enables or disables verify build for a chat on the Mac. */
+  setSkipVerifyBuild(base: Base, chat: string, skip: boolean): RemoteCommand {
+    return make(base, chat, 'queue', { text: chatSkipVerifyBuildPrefix + (skip ? '1' : '0') })
+  },
   /** Acknowledges reading a chat's unread completion on the Mac. */
   markRead(base: Base, chat: string, completionID: string): RemoteCommand {
     return make(base, chat, 'queue', { text: chatReadPrefix + completionID })
@@ -283,6 +292,7 @@ export const commands = {
     if (payload.effort) clean.effort = payload.effort
     if (payload.useDefaultModel != null) clean.useDefaultModel = payload.useDefaultModel
     if (payload.roleAddOns != null) clean.roleAddOns = payload.roleAddOns
+    if (payload.skipVerifyBuild != null) clean.skipVerifyBuild = payload.skipVerifyBuild
     if (payload.worktree) clean.worktree = true
     return make(base, chat, 'queue', { text: handoffLaunchPrefix + JSON.stringify(clean) })
   },
@@ -308,6 +318,7 @@ export const commands = {
         if (item.effort) entry.effort = item.effort
         if (item.useDefaultModel != null) entry.useDefaultModel = item.useDefaultModel
         if (item.roleAddOns != null) entry.roleAddOns = item.roleAddOns
+        if (item.skipVerifyBuild != null) entry.skipVerifyBuild = item.skipVerifyBuild
         return entry
       })
     }
@@ -327,6 +338,7 @@ export const commands = {
     if (payload.useDefaultEffort != null) clean.useDefaultEffort = payload.useDefaultEffort
     if (payload.roleAddOns != null) clean.roleAddOns = payload.roleAddOns
     if (payload.inheritProjectAddOns != null) clean.inheritProjectAddOns = payload.inheritProjectAddOns
+    if (payload.skipVerifyBuild != null) clean.skipVerifyBuild = payload.skipVerifyBuild
     return make(base, chat, 'queue', { text: handoffPlanStepConfigPrefix + JSON.stringify(clean) })
   },
   /** Pauses `/handoff-plan` auto-advance and cancels any active 5-second countdown on the Mac. */
@@ -502,6 +514,7 @@ export function validateCommand(command: RemoteCommand): void {
       || (parsed.model != null && !isValidSelectionField(parsed.model, limits.modelBytes))
       || (parsed.effort != null && !isValidSelectionField(parsed.effort, limits.effortBytes))
       || (parsed.roleAddOns != null && !isValidRoleAddOns(parsed.roleAddOns))
+      || (parsed.skipVerifyBuild != null && typeof parsed.skipVerifyBuild !== 'boolean')
       || typeof parsed.title !== 'string' || parsed.title.trim() === '' || [...parsed.title.trim()].length > limits.handoffTitleLength
       || typeof parsed.prompt !== 'string' || parsed.prompt.trim() === '' || utf8Length(parsed.prompt.trim()) > limits.handoffPromptBytes
       || (parsed.worktree != null && typeof parsed.worktree !== 'boolean')) {
@@ -548,7 +561,8 @@ export function validateCommand(command: RemoteCommand): void {
             || (item.useDefaultModel === true && (item.model != null || item.effort != null))
             || (item.model != null && !isValidSelectionField(item.model, limits.modelBytes))
             || (item.effort != null && !isValidSelectionField(item.effort, limits.effortBytes))
-            || (item.roleAddOns != null && !isValidRoleAddOns(item.roleAddOns))) {
+            || (item.roleAddOns != null && !isValidRoleAddOns(item.roleAddOns))
+            || (item.skipVerifyBuild != null && typeof item.skipVerifyBuild !== 'boolean')) {
             fail('handoff plan auto step selection')
           }
           seen.add(item.stepID.toLowerCase())
@@ -622,7 +636,8 @@ export function validateCommand(command: RemoteCommand): void {
       || (parsed.inheritProjectAddOns === true && parsed.roleAddOns != null)
       || (parsed.model != null && !isValidSelectionField(parsed.model, limits.modelBytes))
       || (parsed.effort != null && !isValidSelectionField(parsed.effort, limits.effortBytes))
-      || (parsed.roleAddOns != null && !isValidRoleAddOns(parsed.roleAddOns))) {
+      || (parsed.roleAddOns != null && !isValidRoleAddOns(parsed.roleAddOns))
+      || (parsed.skipVerifyBuild != null && typeof parsed.skipVerifyBuild !== 'boolean')) {
       fail('handoff plan step config payload')
     }
   }

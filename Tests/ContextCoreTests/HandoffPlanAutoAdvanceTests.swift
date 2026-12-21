@@ -393,4 +393,31 @@ import AgentContract
             payload: RemoteHandoffLaunch(id: det2, project: project.uuidString, agent: "claude", roleAddOns: ["bogus"], title: "T", prompt: "P")
         )
     }
+
+    // 5. skipVerifyBuild bumps stepDigest to v4 only when true, preserves v1/v2/v3 when nil/false, and propagates into LaunchConfig.
+    let v3Unchanged = HandoffPlanAutoAdvance.stepDigest(
+        for: step2, agent: agent, roleID: nil, effectiveRoleID: AgentRoleID.developer,
+        model: "gemini-4-neon", effort: "high", roleAddOns: ["mail", "userChrome"], skipVerifyBuild: false
+    )
+    #expect(v3Unchanged == approvedV3.digest)
+
+    let approvedV4 = HandoffPlanAutoAdvance.approvedStep(
+        for: step2, agent: agent, roleID: nil, effectiveRoleID: AgentRoleID.developer,
+        model: "gemini-4-neon", effort: "high", roleAddOns: ["mail", "userChrome"], skipVerifyBuild: true
+    )
+    #expect(approvedV4.skipVerifyBuild == true)
+    #expect(approvedV4.digest != approvedV3.digest)
+
+    let controlV4 = HandoffPlanControl(
+        autoAdvanceEnabled: true,
+        autoAdvanceOpenChat: false,
+        planImmutableDigest: HandoffPlanAutoAdvance.planImmutableDigest(for: plan),
+        approvedSteps: [step2.id: approvedV4]
+    )
+    let decisionV4 = HandoffPlanAutoAdvance.evaluate(input: .init(plan: plan, currentStepID: step1.id, control: controlV4, matchingProposal: prop2))
+    guard case .startCountdown(_, _, let cfgV4) = decisionV4 else {
+        Issue.record("Expected startCountdown with v4 skipVerifyBuild, got \(decisionV4)")
+        return
+    }
+    #expect(cfgV4.skipVerifyBuild == true)
 }

@@ -103,9 +103,11 @@ import ContextCore
     @discardableResult
     func launchHandoffProposal(_ id: String, projectID: UUID, agent: AgentConnectionID, roleID: String? = nil,
                                model: String? = nil, effort: String? = nil, roleAddOns: [String]? = nil,
+                               skipVerifyBuild: Bool = false,
                                title: String, prompt: String, useWorktree: Bool, openAfterLaunch: Bool) async -> Chat? {
         if case .launched(let chat) = await launchHandoffProposalOutcome(
             id, projectID: projectID, agent: agent, roleID: roleID, model: model, effort: effort, roleAddOns: roleAddOns,
+            skipVerifyBuild: skipVerifyBuild,
             title: title, prompt: prompt, useWorktree: useWorktree, openAfterLaunch: openAfterLaunch, markWebVisible: false
         ) {
             return chat
@@ -116,6 +118,7 @@ import ContextCore
     func launchHandoffProposalOutcome(_ id: String, projectID: UUID, agent: AgentConnectionID, roleID: String? = nil,
                                       model requestedModel: String?, effort requestedEffort: String?,
                                       roleAddOns requestedRoleAddOns: [String]? = nil,
+                                      skipVerifyBuild requestedSkipVerifyBuild: Bool = false,
                                       title: String, prompt: String, useWorktree: Bool, openAfterLaunch: Bool,
                                       markWebVisible: Bool, isAutoAdvance: Bool = false,
                                       reportUIError: Bool = true) async -> HandoffLaunchOutcome {
@@ -139,6 +142,7 @@ import ContextCore
         let normalizedModel = HandoffPlanAutoAdvance.normalizedSelection(requestedModel)
         let normalizedEffort = HandoffPlanAutoAdvance.normalizedSelection(requestedEffort)
         let normalizedRoleAddOns = HandoffPlanAutoAdvance.normalizedRoleAddOns(requestedRoleAddOns)
+        let effectiveSkipVerifyBuild = requestedSkipVerifyBuild && ChatDirectory.supportsVerifyBuild(projectPath: targetProject.path)
 
         // Unified synchronous launch gate for handoff plan steps (no await between checks and `.preparing`).
         var planSnapshot: (plan: HandoffPlan, step: HandoffPlanStep, position: Int)?
@@ -213,7 +217,8 @@ import ContextCore
                 }
                 guard approved.model == normalizedModel
                     && approved.effort == normalizedEffort
-                    && approved.roleAddOns == normalizedRoleAddOns else {
+                    && approved.roleAddOns == normalizedRoleAddOns
+                    && (approved.skipVerifyBuild == true) == effectiveSkipVerifyBuild else {
                     pauseHandoffPlanAutoAdvance(planID: planKey, reason: .planModified)
                     return .rejected
                 }
@@ -224,7 +229,8 @@ import ContextCore
                     effectiveRoleID: gateResolvedRole.id,
                     model: normalizedModel,
                     effort: normalizedEffort,
-                    roleAddOns: normalizedRoleAddOns
+                    roleAddOns: normalizedRoleAddOns,
+                    skipVerifyBuild: effectiveSkipVerifyBuild ? true : nil
                 )
                 guard approved.digest == expectedDigest else {
                     pauseHandoffPlanAutoAdvance(planID: planKey, reason: .planModified)
@@ -439,6 +445,7 @@ import ContextCore
             chat.worktree = worktree
             chat.roleID = explicitRole?.id
             chat.roleAddOns = normalizedRoleAddOns
+            chat.skipVerifyBuild = effectiveSkipVerifyBuild ? true : nil
             chat.accessMode = explicitRole?.legacyAccessMode
             chat.inheritsProjectAccess = explicitRole == nil
             chat.handoffParentChatID = proposal.sourceChatID

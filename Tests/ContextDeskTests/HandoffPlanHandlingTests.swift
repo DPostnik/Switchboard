@@ -1152,3 +1152,105 @@ private actor PlanModelTestAgent: AgentIntegration {
     let launchedChat = try #require(model.state.chats.first { $0.handoffPlanRef == HandoffPlanRef(planID: plan.id, stepID: step1.id) })
     #expect(launchedChat.roleAddOns == ["mail", "userChrome"])
 }
+
+@MainActor
+@Test func verifyBuildToggleInChatAndHandoffPlanPersistsAndPropagates() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("hp-verify-toggle-\(UUID().uuidString)", isDirectory: true)
+    let plansDir = root.appendingPathComponent("plans", isDirectory: true)
+    let inboxDir = root.appendingPathComponent("inbox", isDirectory: true)
+    try FileManager.default.createDirectory(at: plansDir, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: inboxDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    var testProfile = AgentIntegrationFactory.antigravityProfile
+    testProfile.installation = nil
+    let connection = testProfile.connection
+    let neon = AgentModelInfo(id: "gemini-4-neon", displayName: "Gemini 4 Neon", defaultEffort: "medium", efforts: ["low", "medium", "high"])
+    let agent = PlanModelTestAgent(connection: connection, models: [neon])
+    let registration = AgentRegistration(
+        profile: testProfile,
+        integration: agent,
+        home: root.appendingPathComponent("antigravity"),
+        generationHome: root.appendingPathComponent("antigravity"),
+        generationExecutable: nil
+    )
+
+    // Verify-build-capable repo (has scripts/verify-project.py) vs plain repo.
+    var sbProject = Project(path: root.appendingPathComponent("SwitchboardRepo").path)
+    sbProject.chatRoleID = AgentRoleID.developer
+    let sbScripts = URL(fileURLWithPath: sbProject.path).appendingPathComponent("scripts", isDirectory: true)
+    try FileManager.default.createDirectory(at: sbScripts, withIntermediateDirectories: true)
+    try Data("#!/usr/bin/env python3\n".utf8).write(to: sbScripts.appendingPathComponent("verify-project.py"))
+
+    var plainProject = Project(path: root.appendingPathComponent("PlainRepo").path)
+    plainProject.chatRoleID = AgentRoleID.developer
+    try FileManager.default.createDirectory(atPath: plainProject.path, withIntermediateDirectories: true)
+
+    let sbChat = Chat(session: .init(connection: connection, nativeID: "sb-native"), projectID: sbProject.id, title: "SB Chat", model: "gemini-4-neon")
+    let plainChat = Chat(session: .init(connection: connection, nativeID: "plain-native"), projectID: plainProject.id, title: "Plain Chat", model: "gemini-4-neon")
+    let step1 = HandoffPlanStep(title: "Step 1", targetProjectID: sbProject.id, targetProjectName: sbProject.name, prompt: "Do 1", skipVerifyBuild: true, status: .staged)
+    let step2 = HandoffPlanStep(title: "Step 2", targetProjectID: sbProject.id, targetProjectName: sbProject.name, prompt: "Do 2", status: .pending)
+    let plan = HandoffPlan(sourceChatID: sbChat.id, title: "Verify Build Plan", steps: [step1, step2])
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .iso8601
+    try encoder.encode(plan).write(to: HandoffPlanStore.planURL(id: plan.id, directory: plansDir))
+    let det1 = HandoffPlan.deterministicProposalID(planID: plan.id, stepID: step1.id)
+    try HandoffProposalInbox.write(
+        HandoffProposal(id: det1, sourceChatID: sbChat.id, targetProjectID: sbProject.id, targetProjectName: sbProject.name,
+                        title: step1.title, prompt: step1.prompt, useWorktree: false,
+                        planID: plan.id, stepID: step1.id, stepPosition: 1, totalSteps: 2),
+        directory: inboxDir
+    )
+
+    let model = DeskModel(
+        agents: [registration],
+        store: AppStore(file: root.appendingPathComponent("meta.sqlite")),
+        capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
+        summaryResources: nil,
+        summaryHome: root.appendingPathComponent("claude"),
+        jobStore: JobStore(file: root.appendingPathComponent("jobs.json"))
+    )
+    model.handoffPlansDirectory = plansDir
+    model.handoffProposalDirectory = inboxDir
+    model.state.projects = [sbProject, plainProject]
+    model.state.chats = [sbChat, plainChat]
+    await model.connect(connection)
+    model.refreshHandoffPlans()
+    model.refreshHandoffProposals()
+
+    // 1. Per-chat toggle works for Switchboard project, preserves explicit false on re-enable, and is ignored on plain project.
+    #expect(model.projectSupportsVerifyBuild(sbProject.id))
+    #expect(!model.projectSupportsVerifyBuild(plainProject.id))
+    model.setChatSkipsVerifyBuild(chatID: sbChat.id, skip: true)
+    #expect(model.chat(sbChat.id)?.skipVerifyBuild == true)
+    model.setChatSkipsVerifyBuild(chatID: sbChat.id, skip: false)
+    #expect(model.chat(sbChat.id)?.skipVerifyBuild == false)
+    model.setChatSkipsVerifyBuild(chatID: plainChat.id, skip: true)
+    #expect(model.chat(plainChat.id)?.skipVerifyBuild == nil)
+
+    // 2. Remote command setSkipVerifyBuild toggles Switchboard chat and rejects plain project chat.
+    let remoteSkipOn = RemoteCommand.setSkipVerifyBuild(owner: UUID().uuidString, device: UUID().uuidString, project: sbProject.id.uuidString, chat: sbChat.id, skip: true)
+    #expect(try await model.executeRemote(remoteSkipOn) == "submitted")
+    #expect(model.chat(sbChat.id)?.skipVerifyBuild == true)
+    let remotePlainReject = RemoteCommand.setSkipVerifyBuild(owner: UUID().uuidString, device: UUID().uuidString, project: plainProject.id.uuidString, chat: plainChat.id, skip: true)
+    await #expect(throws: Error.self) { _ = try await model.executeRemote(remotePlainReject) }
+
+    // 3. Handoff plan step1 inherits plan.json skipVerifyBuild=true; step2 updated via step-config persists and propagates to remote snapshot.
+    #expect(model.resolvedHandoffStepConfig(for: step1, control: model.handoffPlanControl(for: plan.id)).skipVerifyBuild == true)
+    #expect(model.resolvedHandoffStepConfig(for: step2, control: model.handoffPlanControl(for: plan.id)).skipVerifyBuild == false)
+    #expect(model.updatePendingHandoffPlanStepConfig(planID: plan.id, stepID: step2.id, skipVerifyBuild: true, updateSkipVerifyBuild: true))
+    #expect(model.resolvedHandoffStepConfig(for: step2, control: model.handoffPlanControl(for: plan.id)).skipVerifyBuild == true)
+    let remotePlan = try #require(model.remoteHandoffPlan(for: sbChat))
+    #expect(remotePlan.steps[0].supportsVerifyBuild == true && remotePlan.steps[0].skipVerifyBuild == true)
+    #expect(remotePlan.steps[1].supportsVerifyBuild == true && remotePlan.steps[1].skipVerifyBuild == true)
+
+    // 4. Launching step1 propagates skipVerifyBuild=true to the created Chat and its AgentExecutionRequest.
+    let launched = await model.launchHandoffProposal(
+        det1, projectID: sbProject.id, agent: connection, model: "gemini-4-neon", effort: "medium",
+        skipVerifyBuild: true, title: step1.title, prompt: step1.prompt, useWorktree: false, openAfterLaunch: false
+    )
+    let step1Chat = try #require(launched)
+    #expect(step1Chat.skipVerifyBuild == true)
+    let submitted = try #require((await agent.submitted).last)
+    #expect(submitted.skipVerifyBuild == true)
+}

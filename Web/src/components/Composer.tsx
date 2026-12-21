@@ -370,6 +370,18 @@ function ChatChips({ engine, device, chat, disabled }: { engine: EngineLike; dev
           <span className="ellipsis">{readOnlyModelLabel}</span>
         </span>
       ) : null}
+      {project?.supportsVerifyBuild && !chat.readOnly && (
+        <button
+          type="button"
+          className={'chip' + (chat.skipVerifyBuild ? ' is-elevated' : '')}
+          disabled={disabled}
+          aria-pressed={Boolean(chat.skipVerifyBuild)}
+          title={chat.skipVerifyBuild ? s('verifyBuildOffHint') : s('verifyBuildOnHint')}
+          onClick={() => void engine.perform(() => commands.setSkipVerifyBuild(base, chat.id, !chat.skipVerifyBuild))}
+        >
+          <span className="ellipsis">{s('skipVerifyBuild')}</span>
+        </button>
+      )}
     </>
   )
 }

@@ -112,6 +112,8 @@ struct ChatRunState: Equatable {
     @Published var newChatRoles: [UUID: String] = [:]
     /// Project ID -> explicit subagent choice for the project's next new chat.
     @Published var newChatSubagentChoices: [UUID: Bool] = [:]
+    /// Project ID -> explicit verify-build opt-out for the project's next new chat (`true` = disable verify build).
+    @Published var newChatSkipVerifyBuildChoices: [UUID: Bool] = [:]
     /// Project ID -> agent ID -> model and effort picked in the composer for the project's next new chat; absent
     /// follows the project default, then the app default. It never changes either default.
     @Published var newChatModelChoices: [UUID: [String: ModelChoice]] = [:]
@@ -1883,6 +1885,10 @@ struct ChatRunState: Equatable {
         if scheduledRun != nil { useSubagents = nil }
         else if let threadID { useSubagents = chat(threadID)?.useSubagents }
         else { useSubagents = newChatSubagentChoices[project.id] }
+        let skipVerifyBuild: Bool?
+        if scheduledRun != nil { skipVerifyBuild = nil }
+        else if let threadID { skipVerifyBuild = chat(threadID)?.skipVerifyBuild }
+        else { skipVerifyBuild = newChatSkipVerifyBuildChoices[project.id] == true ? true : nil }
         let newWorktree = threadID == nil && scheduledRun == nil ? worktree : nil
         // The chat's own folder (`Chat.workingDirectory(in:)`): engine cwd, permission root and checkpoints.
         let workingDirectory = newWorktree?.workingDirectory ?? threadID.flatMap { workingDirectory(forChat: $0) } ?? project.path
@@ -2036,6 +2042,7 @@ struct ChatRunState: Equatable {
                 chat.id = reservedChatID
                 chat.effort = effectiveEffort
                 chat.useSubagents = useSubagents
+                chat.skipVerifyBuild = skipVerifyBuild
                 chat.worktree = newWorktree
                 if let newWorktree { consumeNewChatWorktree(newWorktree, project: project.id) }
                 let explicitRole = scheduledRun == nil ? explicitNewChatRole : role
@@ -2048,6 +2055,9 @@ struct ChatRunState: Equatable {
                 if scheduledRun == nil { newChatModelChoices.removeValue(forKey: project.id) }
                 if let useSubagents, newChatSubagentChoices[project.id] == useSubagents {
                     newChatSubagentChoices.removeValue(forKey: project.id)
+                }
+                if let skipVerifyBuild, newChatSkipVerifyBuildChoices[project.id] == skipVerifyBuild {
+                    newChatSkipVerifyBuildChoices.removeValue(forKey: project.id)
                 }
                 if let explicitNewChatAddOns {
                     chat.roleAddOns = RoleAddOn.allCases.filter(explicitNewChatAddOns.contains).map(\.rawValue)
@@ -2165,7 +2175,7 @@ struct ChatRunState: Equatable {
                                                           advisor: modelCatalog(threadID.flatMap { connectionOfChat($0) } ?? newConnection)?.advisor(state.claudeAdvisor, effectiveModel),
                                                           kind: scheduledRun == nil ? .interactive : .scheduled, conversation: ConversationID(id),
                                                           chatDirectory: chatDirectoryArguments(for: id, scheduled: scheduledRun != nil), userChromeGrant: userChromeGrant,
-                                                          mailGrant: mailGrant, useSubagents: useSubagents)
+                                                          mailGrant: mailGrant, useSubagents: useSubagents, skipVerifyBuild: skipVerifyBuild)
             if threadID == nil && scheduledRun == nil {
                 generateChatTitle(id, firstMessage: text, model: effectiveModel, route: route)
             }

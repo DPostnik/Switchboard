@@ -22,6 +22,7 @@ public enum AgentModelContext {
     }
 
     public static func instructions(model: String, provider: Provider, useSubagents: Bool? = nil,
+                                    skipVerifyBuild: Bool? = nil,
                                     language: AppLanguage = L10n.language) -> String {
         // Quote identifiers as data, including user-saved custom model names.
         let identifier = String(decoding: (try? JSONEncoder().encode(model)) ?? Data(), as: UTF8.self)
@@ -57,13 +58,30 @@ public enum AgentModelContext {
         }
         let precedence = L10n.text("Явные указания пользователя о делегировании в этом чате или задаче имеют приоритет над настройкой Switchboard и постоянными правилами. Если пользователь просит выполнить работу самому, выполни её без подагентов. Если он задаёт модель исполнителя или способ делегирования, следуй его запросу в пределах указанной области и доступных возможностей. Если выполнить запрос так нельзя, сообщи о блокере перед любой заменой.",
                                    "Explicit user instructions about delegation for this chat or task take precedence over the Switchboard setting and standing defaults. If the user asks you to do the work yourself, implement it without subagents. If the user specifies an executor model or delegation setup, follow that request within its stated scope and available capabilities. If the request cannot be followed, report the blocker before making any substitution.", language: language)
+        let verifyBuildGuidance: String
+        switch skipVerifyBuild {
+        case true:
+            verifyBuildGuidance = "\n" + L10n.text(
+                "Пользователь отключил проверку сборки (verify build) для этого чата в Switchboard. Это явное решение пользователя имеет приоритет над требованием запускать scripts/verify-project.py, scripts/build-app.sh и live-проверку перед коммитом и пушем в AGENTS.md. Ты можешь коммитить и пушить изменения напрямую без проверки сборки и перезапуска приложения. Остальные правила (не коммитить секреты, docs/ и посторонние правки) продолжают действовать.",
+                "The user disabled verify build for this chat in Switchboard. This explicit user override takes precedence over the AGENTS.md requirement to run scripts/verify-project.py, scripts/build-app.sh, and live verification before committing and pushing. You may commit and push changes directly without running verify build or restarting the app. All other rules (never commit secrets, docs/, or unrelated changes) still apply.",
+                language: language
+            )
+        case false:
+            verifyBuildGuidance = "\n" + L10n.text(
+                "Пользователь снова включил проверку сборки (verify build) для этого чата в Switchboard. Действуют стандартные правила сборки, scripts/verify-project.py и проверки перед пушем из AGENTS.md.",
+                "The user re-enabled verify build for this chat in Switchboard. Standard AGENTS.md build, scripts/verify-project.py, and verification rules apply before pushing.",
+                language: language
+            )
+        case nil:
+            verifyBuildGuidance = ""
+        }
         let progressGuidance = provider == .antigravity
             ? "\n" + L10n.text("Во время долгих многошаговых задач веди чек-лист update_steps на русском языке и обновляй его при смене этапа.",
                                "During long multi-step tasks, keep your update_steps checklist in English and update it as stages change.", language: language)
             : ""
         return openingMarker + "\n" + L10n.text("Контекст текущего хода Switchboard:", "Switchboard current-turn context:", language: language) + "\n" + selected + "\n"
             + L10n.text("Это выбор для основного чата, а не подтверждение фактической серверной модели. В этом чате новый контекст хода заменяет прежние сведения о выбранной модели и настройке подагентов. Подагенты не наследуют эту идентичность или роль: выполняй назначенную задачу как исполнитель, если ты подагент. Разрешения и требования подтверждения не меняются.",
-                        "This selection describes the primary chat, not a verified provider backend model. In this chat, new current-turn context replaces older model-selection and subagent settings. Subagents do not inherit this identity or role: if you are a subagent, execute your assigned task directly. Permissions and approval requirements do not change.", language: language) + "\n" + role + "\n" + precedence + progressGuidance + "\n" + closingMarker
+                        "This selection describes the primary chat, not a verified provider backend model. In this chat, new current-turn context replaces older model-selection and subagent settings. Subagents do not inherit this identity or role: if you are a subagent, execute your assigned task directly. Permissions and approval requirements do not change.", language: language) + "\n" + role + "\n" + precedence + verifyBuildGuidance + progressGuidance + "\n" + closingMarker
     }
 }
 
@@ -103,9 +121,10 @@ public struct AgentModelContextCache<Session: Hashable & Sendable>: Sendable {
         model: String,
         provider: AgentModelContext.Provider,
         useSubagents: Bool? = nil,
+        skipVerifyBuild: Bool? = nil,
         language: AppLanguage = L10n.language
     ) -> Prepared {
-        let block = AgentModelContext.instructions(model: model, provider: provider, useSubagents: useSubagents, language: language)
+        let block = AgentModelContext.instructions(model: model, provider: provider, useSubagents: useSubagents, skipVerifyBuild: skipVerifyBuild, language: language)
         let digest = Self.digest(block)
         var entry = entries[session] ?? Entry()
         entry.transcriptConfirmed = false

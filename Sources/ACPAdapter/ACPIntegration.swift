@@ -1352,7 +1352,7 @@ public actor ACPIntegration: AgentIntegration {
             }
             if profile.agent == AntigravityProfile.agent {
                 let prepared = modelContextCache.prepare(session: id, model: request.model.model, provider: .antigravity,
-                                                         useSubagents: request.useSubagents)
+                                                         useSubagents: request.useSubagents, skipVerifyBuild: request.skipVerifyBuild)
                 if let contextBlock = prepared.block {
                     promptBlocks.append(.text(contextBlock))
                 }

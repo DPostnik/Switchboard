@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Added an explicit opt-out toggle to disable verify build in Switchboard project chats (in the composer model menu with an active status badge on macOS, and a composer chip on Switchboard Web) and in `/handoff-plan` (per-step and plan-level controls, staged handoff cards, `create_handoff_plan` `skip_verify_build` support, `v4` `stepDigest` binding, and propagation into launched step chats' `<switchboard-current-turn-context>`), scoped to repositories with `scripts/verify-project.py` and localized in RU and EN.
+
 - Hardened agent tool-call ergonomics based on Dec 20–21 transcript audit: `project_diagnostics` `preflight`/`all` now samples live per-process CPU (`liveCpuPercent`) and emits `canStartHeavy`/`heavyWorkReason` so agents do not `schedule`-poll on decaying 1-minute load when 0 heavy tasks run (paired with RU/EN `AgentAutonomy` guidance); `AntigravityToolGuidance` documents `app_log` `minutes` bounds (`1..60, <=15`); `browser_action(navigate_page)` defaults `type="url"` when `url` is supplied and clarifies `expectedURL` as the pre-action URL; `read_chat` falls back to `chat-index.sqlite` for archived chats; and `scripts/verify-project.py` accepts multi-argument `--native-tests`/`--web-tests`, optional `cancel --reason`, clear `run` usage hints, and a post-`publish` reminder not to run `git reset --hard`.
 
 - Prevented `DeskModel.openChat` from lazily connecting Claude Code CLI when opening a read-only scheduled-run record, and stabilized GitHub Actions CI across Web performance profiling (`Web/src/components/perf.test.tsx`), `GitStatusStore` timeout concurrency tracking, and remote chat default effort expectations.

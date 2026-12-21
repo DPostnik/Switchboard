@@ -16,6 +16,8 @@ public struct HandoffPlanApprovedStep: Codable, Equatable, Sendable {
     public var effort: String?
     /// Canonical sorted `RoleAddOn` raw values; `nil` means inherit the target project's `chatRoleAddOns`.
     public var roleAddOns: [String]?
+    /// Explicit user override to disable verify build for the launched step chat (`nil` = default ON / step suggestion).
+    public var skipVerifyBuild: Bool?
     public var digest: String
 
     public init(
@@ -25,6 +27,7 @@ public struct HandoffPlanApprovedStep: Codable, Equatable, Sendable {
         model: String?,
         effort: String?,
         roleAddOns: [String]? = nil,
+        skipVerifyBuild: Bool? = nil,
         digest: String
     ) {
         self.agent = agent
@@ -33,11 +36,12 @@ public struct HandoffPlanApprovedStep: Codable, Equatable, Sendable {
         self.model = HandoffPlanAutoAdvance.normalizedSelection(model)
         self.effort = HandoffPlanAutoAdvance.normalizedSelection(effort)
         self.roleAddOns = HandoffPlanAutoAdvance.normalizedRoleAddOns(roleAddOns)
+        self.skipVerifyBuild = skipVerifyBuild
         self.digest = digest
     }
 
     private enum CodingKeys: String, CodingKey {
-        case agent, roleID, effectiveRoleID, model, effort, roleAddOns, digest
+        case agent, roleID, effectiveRoleID, model, effort, roleAddOns, skipVerifyBuild, digest
     }
 
     public init(from decoder: Decoder) throws {
@@ -48,6 +52,7 @@ public struct HandoffPlanApprovedStep: Codable, Equatable, Sendable {
         model = HandoffPlanAutoAdvance.normalizedSelection(try container.decodeIfPresent(String.self, forKey: .model))
         effort = HandoffPlanAutoAdvance.normalizedSelection(try container.decodeIfPresent(String.self, forKey: .effort))
         roleAddOns = HandoffPlanAutoAdvance.normalizedRoleAddOns(try container.decodeIfPresent([String].self, forKey: .roleAddOns))
+        skipVerifyBuild = try container.decodeIfPresent(Bool.self, forKey: .skipVerifyBuild)
         digest = try container.decode(String.self, forKey: .digest)
     }
 }
@@ -179,6 +184,7 @@ public enum HandoffPlanAutoAdvance {
         public let model: String?
         public let effort: String?
         public let roleAddOns: [String]?
+        public let skipVerifyBuild: Bool
         public let openChat: Bool
 
         public init(
@@ -193,6 +199,7 @@ public enum HandoffPlanAutoAdvance {
             model: String?,
             effort: String?,
             roleAddOns: [String]? = nil,
+            skipVerifyBuild: Bool = false,
             openChat: Bool
         ) {
             self.planID = planID
@@ -206,6 +213,7 @@ public enum HandoffPlanAutoAdvance {
             self.model = HandoffPlanAutoAdvance.normalizedSelection(model)
             self.effort = HandoffPlanAutoAdvance.normalizedSelection(effort)
             self.roleAddOns = HandoffPlanAutoAdvance.normalizedRoleAddOns(roleAddOns)
+            self.skipVerifyBuild = skipVerifyBuild
             self.openChat = openChat
         }
     }
@@ -321,9 +329,11 @@ public enum HandoffPlanAutoAdvance {
     }
 
     /// SHA-256 over immutable step intent and target (`stepID`, `title`, `targetProjectID`, `useWorktree`,
-    /// `prompt`, `acceptanceCriteria`, `agent`, `roleID`, `effectiveRoleID`, plus optional `model`, `effort`, and `roleAddOns`).
-    /// Preserves `v1` when `model`, `effort`, and `roleAddOns` are `nil`, `v2` when only `model`/`effort` are set,
-    /// and uses `v3` when explicit `roleAddOns` are present so already-approved plans remain valid across upgrades.
+    /// `prompt`, `acceptanceCriteria`, `agent`, `roleID`, `effectiveRoleID`, plus optional `model`, `effort`,
+    /// `roleAddOns`, and `skipVerifyBuild`).
+    /// Preserves `v1` when `model`, `effort`, `roleAddOns`, and `skipVerifyBuild` are unset, `v2` when only
+    /// `model`/`effort` are set, `v3` when `roleAddOns` are set, and `v4` when `skipVerifyBuild == true`
+    /// so already-approved plans remain valid across upgrades.
     public static func stepDigest(
         for step: HandoffPlanStep,
         agent: AgentConnectionID,
@@ -331,13 +341,17 @@ public enum HandoffPlanAutoAdvance {
         effectiveRoleID: String,
         model: String?,
         effort: String?,
-        roleAddOns: [String]? = nil
+        roleAddOns: [String]? = nil,
+        skipVerifyBuild: Bool? = nil
     ) -> String {
         let normalizedModel = normalizedSelection(model)
         let normalizedEffort = normalizedSelection(effort)
         let normalizedAddOns = normalizedRoleAddOns(roleAddOns)
+        let skipsVerifyBuild = skipVerifyBuild == true
         let version: String
-        if normalizedAddOns != nil {
+        if skipsVerifyBuild {
+            version = "v4"
+        } else if normalizedAddOns != nil {
             version = "v3"
         } else if normalizedModel != nil || normalizedEffort != nil {
             version = "v2"
@@ -357,12 +371,15 @@ public enum HandoffPlanAutoAdvance {
             roleID ?? "",
             effectiveRoleID
         ]
-        if version == "v2" || version == "v3" {
+        if version == "v2" || version == "v3" || version == "v4" {
             fields.append(normalizedModel ?? "")
             fields.append(normalizedEffort ?? "")
         }
-        if let normalizedAddOns {
-            fields.append(normalizedAddOns.joined(separator: ","))
+        if version == "v3" || version == "v4" {
+            fields.append(normalizedAddOns?.joined(separator: ",") ?? "")
+        }
+        if version == "v4" {
+            fields.append("1")
         }
         return sha256Hex(fields)
     }
@@ -374,11 +391,13 @@ public enum HandoffPlanAutoAdvance {
         effectiveRoleID: String,
         model: String?,
         effort: String?,
-        roleAddOns: [String]? = nil
+        roleAddOns: [String]? = nil,
+        skipVerifyBuild: Bool? = nil
     ) -> HandoffPlanApprovedStep {
         let normalizedModel = normalizedSelection(model)
         let normalizedEffort = normalizedSelection(effort)
         let normalizedAddOns = normalizedRoleAddOns(roleAddOns)
+        let normalizedSkipVerifyBuild: Bool? = skipVerifyBuild == true ? true : nil
         return HandoffPlanApprovedStep(
             agent: agent,
             roleID: roleID,
@@ -386,6 +405,7 @@ public enum HandoffPlanAutoAdvance {
             model: normalizedModel,
             effort: normalizedEffort,
             roleAddOns: normalizedAddOns,
+            skipVerifyBuild: normalizedSkipVerifyBuild,
             digest: stepDigest(
                 for: step,
                 agent: agent,
@@ -393,7 +413,8 @@ public enum HandoffPlanAutoAdvance {
                 effectiveRoleID: effectiveRoleID,
                 model: normalizedModel,
                 effort: normalizedEffort,
-                roleAddOns: normalizedAddOns
+                roleAddOns: normalizedAddOns,
+                skipVerifyBuild: normalizedSkipVerifyBuild
             )
         )
     }
@@ -524,7 +545,8 @@ public enum HandoffPlanAutoAdvance {
             effectiveRoleID: nextEffectiveRoleID,
             model: approved.model,
             effort: approved.effort,
-            roleAddOns: approved.roleAddOns
+            roleAddOns: approved.roleAddOns,
+            skipVerifyBuild: approved.skipVerifyBuild
         )
         guard approved.digest == expectedStepDigest else {
             return .pause(.planModified)
@@ -561,6 +583,7 @@ public enum HandoffPlanAutoAdvance {
             model: approved.model,
             effort: approved.effort,
             roleAddOns: approved.roleAddOns,
+            skipVerifyBuild: approved.skipVerifyBuild == true,
             openChat: control.autoAdvanceOpenChat
         )
         return .startCountdown(proposal: proposal, nextStep: nextStep, config: config)

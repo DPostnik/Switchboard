@@ -391,19 +391,20 @@ describe('handoff plan commands', () => {
     const cancel = commands.handoffPlanCancel(base, 'chat-1', planID)
     const stageNext = commands.handoffPlanStageNext(base, 'chat-1', { planID, stepID, summary: 'Done manually' })
     const stepConfig = commands.handoffPlanStepConfig(base, 'chat-1', {
-      planID, stepID, model: 'gemini-4-neon', effort: 'high', roleAddOns: ['mail', 'userChrome'],
+      planID, stepID, model: 'gemini-4-neon', effort: 'high', roleAddOns: ['mail', 'userChrome'], skipVerifyBuild: true,
     })
     const perStepEnable = commands.handoffPlanAuto(base, 'chat-1', {
       planID, action: 'enable', planDigest: digest, agent: 'antigravity', useDefaultModel: true,
       stepSelections: [
-        { stepID, agent: 'antigravity', model: 'gemini-4-neon', effort: 'high', roleAddOns: ['userChrome'] },
+        { stepID, agent: 'antigravity', model: 'gemini-4-neon', effort: 'high', roleAddOns: ['userChrome'], skipVerifyBuild: true },
       ],
     })
     const launchWithAddOns = commands.launchHandoff(base, 'chat-1', {
-      id: 'hp-123', project: planID, agent: 'claude', title: 'Step 1', prompt: 'Do 1', roleAddOns: ['mail', 'userChrome'],
+      id: 'hp-123', project: planID, agent: 'claude', title: 'Step 1', prompt: 'Do 1', roleAddOns: ['mail', 'userChrome'], skipVerifyBuild: true,
     })
+    const skipVerifyChat = commands.setSkipVerifyBuild(base, 'chat-1', true)
 
-    for (const command of [enable, reapproveDefault, resume, disable, pause, cancel, stageNext, stepConfig, perStepEnable, launchWithAddOns]) {
+    for (const command of [enable, reapproveDefault, resume, disable, pause, cancel, stageNext, stepConfig, perStepEnable, launchWithAddOns, skipVerifyChat]) {
       validateCommand(command)
       expect(isQueueControlText(command.text)).toBe(true)
     }

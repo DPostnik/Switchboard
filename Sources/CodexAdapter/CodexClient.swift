@@ -337,7 +337,8 @@ public actor CodexClient {
     /// Acknowledges submission only. Never retries after any transport failure.
     public func send(_ text: String, to session: AgentSessionReference, projectPath: String,
                      permissions: AgentPermissionProfile, model: String, effort: String,
-                     userChromeGrant: AgentUserChromeGrant? = nil, mailGrant: AgentMailGrant? = nil, useSubagents: Bool? = nil) async throws -> String? {
+                     userChromeGrant: AgentUserChromeGrant? = nil, mailGrant: AgentMailGrant? = nil, useSubagents: Bool? = nil,
+                     skipVerifyBuild: Bool? = nil) async throws -> String? {
         if diagnosticsResources != nil || userChromeEnabled {
             guard let scope = diagnosticScopes[session] else {
                 throw ClientFailure(L10n.text("Сначала возобнови чат для обновления диагностики.", "Resume this chat before updating diagnostics."))
@@ -346,7 +347,7 @@ public actor CodexClient {
                 try await resume(session, projectPath: projectPath, permissions: permissions, route: scope.route, scheduled: scope.scheduled, userChromeGrant: userChromeGrant, mailGrant: mailGrant, chatDirectory: chatDirectories[session])
             }
         }
-        let prepared = modelContextCache.prepare(session: session, model: model, provider: .codex, useSubagents: useSubagents)
+        let prepared = modelContextCache.prepare(session: session, model: model, provider: .codex, useSubagents: useSubagents, skipVerifyBuild: skipVerifyBuild)
         var inputItems: [JSONValue] = [
             .object(["type": .string("text"), "text": .string(text), "text_elements": .array([])])
         ]

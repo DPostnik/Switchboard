@@ -216,6 +216,8 @@ public struct RemoteProject: Codable, Identifiable, Sendable, Equatable {
     public var canUseWeb: Bool?
     /// Open important messages (`AttentionItem`) belonging to this project; nil when none or on older hosts.
     public var attention: [RemoteAttentionItem]?
+    /// True when this project uses `scripts/verify-project.py` and supports per-chat / handoff-plan verify-build toggling.
+    public var supportsVerifyBuild: Bool?
     public init(id: String, name: String, canCreateChat: Bool? = nil) {
         self.id = id; self.name = name; self.canCreateChat = canCreateChat
     }
@@ -258,6 +260,8 @@ public struct RemoteChat: Codable, Identifiable, Sendable, Equatable {
     public var canQueue: Bool?
     /// The Mac accepts `RemoteCommand.interruptAndSend` for the running `turn` now.
     public var canInterrupt: Bool?
+    /// True when the user explicitly disabled verify build for this chat (`Chat.skipVerifyBuild == true`).
+    public var skipVerifyBuild: Bool?
     /// A web-originated or restored chat (`WebChats`) with full 500-message cloud retention; nil for regular Mac chats
     /// (which also appear on Web and read their full text from `remote_web_messages` when published).
     public var web: Bool?
@@ -746,6 +750,10 @@ public struct RemoteHandoffProposal: Codable, Identifiable, Sendable, Equatable 
     public var defaultEffort: String?
     /// Optional default add-on IDs (`mail`, `userChrome`) for pre-filling Web handoff cards; nil inherits project defaults.
     public var defaultRoleAddOns: [String]?
+    /// Optional default verify-build opt-out for pre-filling Web handoff cards.
+    public var defaultSkipVerifyBuild: Bool?
+    /// True when the target project supports verify-build toggling.
+    public var supportsVerifyBuild: Bool?
     /// True while the Mac is currently launching this handoff.
     public var launching: Bool?
     /// Optional `/handoff-plan` metadata when this proposal represents a plan step; nil for standalone handoffs or older hosts.
@@ -759,6 +767,7 @@ public struct RemoteHandoffProposal: Codable, Identifiable, Sendable, Equatable 
     public init(id: String, targetProjectID: String, targetProjectName: String, title: String, prompt: String,
                 useWorktree: Bool? = nil, createdAt: String, defaultAgent: String? = nil,
                 defaultModel: String? = nil, defaultEffort: String? = nil, defaultRoleAddOns: [String]? = nil,
+                defaultSkipVerifyBuild: Bool? = nil, supportsVerifyBuild: Bool? = nil,
                 launching: Bool? = nil,
                 planID: String? = nil, stepID: String? = nil, stepPosition: Int? = nil, totalSteps: Int? = nil,
                 countdownSeconds: Int? = nil, countdownFireAt: String? = nil) {
@@ -773,6 +782,8 @@ public struct RemoteHandoffProposal: Codable, Identifiable, Sendable, Equatable 
         self.defaultModel = defaultModel
         self.defaultEffort = defaultEffort
         self.defaultRoleAddOns = defaultRoleAddOns
+        self.defaultSkipVerifyBuild = defaultSkipVerifyBuild
+        self.supportsVerifyBuild = supportsVerifyBuild
         self.launching = launching
         self.planID = planID
         self.stepID = stepID
@@ -801,12 +812,14 @@ public struct RemoteHandoffLaunch: Codable, Sendable, Equatable {
     public var useDefaultModel: Bool?
     /// Optional explicit add-on IDs (`mail`, `userChrome`); nil inherits project/step defaults.
     public var roleAddOns: [String]?
+    /// Optional explicit verify-build opt-out; nil inherits step default.
+    public var skipVerifyBuild: Bool?
     public var title: String
     public var prompt: String
     public var worktree: Bool?
     public init(id: String, project: String, agent: String, role: String? = nil,
                 model: String? = nil, effort: String? = nil, useDefaultModel: Bool? = nil,
-                roleAddOns: [String]? = nil,
+                roleAddOns: [String]? = nil, skipVerifyBuild: Bool? = nil,
                 title: String, prompt: String, worktree: Bool? = nil) {
         self.id = id
         self.project = project
@@ -816,6 +829,7 @@ public struct RemoteHandoffLaunch: Codable, Sendable, Equatable {
         self.effort = effort
         self.useDefaultModel = useDefaultModel
         self.roleAddOns = roleAddOns
+        self.skipVerifyBuild = skipVerifyBuild
         self.title = title
         self.prompt = prompt
         self.worktree = worktree
@@ -902,6 +916,10 @@ public struct RemoteHandoffPlanStep: Codable, Identifiable, Sendable, Equatable 
     public var roleAddOns: [String]?
     /// Effective resolved add-ons (`roleAddOns ?? targetProject.chatRoleAddOns`).
     public var effectiveRoleAddOns: [String]?
+    /// Effective verify-build opt-out for this step.
+    public var skipVerifyBuild: Bool?
+    /// True when the step's target project supports verify-build toggling.
+    public var supportsVerifyBuild: Bool?
     public init(
         id: String,
         position: Int,
@@ -928,7 +946,9 @@ public struct RemoteHandoffPlanStep: Codable, Identifiable, Sendable, Equatable 
         hasModelOverride: Bool? = nil,
         hasEffortOverride: Bool? = nil,
         roleAddOns: [String]? = nil,
-        effectiveRoleAddOns: [String]? = nil
+        effectiveRoleAddOns: [String]? = nil,
+        skipVerifyBuild: Bool? = nil,
+        supportsVerifyBuild: Bool? = nil
     ) {
         self.id = id
         self.position = position
@@ -956,6 +976,8 @@ public struct RemoteHandoffPlanStep: Codable, Identifiable, Sendable, Equatable 
         self.hasEffortOverride = hasEffortOverride
         self.roleAddOns = roleAddOns
         self.effectiveRoleAddOns = effectiveRoleAddOns
+        self.skipVerifyBuild = skipVerifyBuild
+        self.supportsVerifyBuild = supportsVerifyBuild
     }
 }
 /// Active 5-second auto-advance countdown published in `RemoteHandoffPlan.countdown`.
@@ -1073,13 +1095,15 @@ public struct RemoteHandoffPlanAutoStep: Codable, Sendable, Equatable {
     public var effort: String?
     public var useDefaultModel: Bool?
     public var roleAddOns: [String]?
+    public var skipVerifyBuild: Bool?
     public init(
         stepID: String,
         agent: String? = nil,
         model: String? = nil,
         effort: String? = nil,
         useDefaultModel: Bool? = nil,
-        roleAddOns: [String]? = nil
+        roleAddOns: [String]? = nil,
+        skipVerifyBuild: Bool? = nil
     ) {
         self.stepID = stepID.lowercased()
         self.agent = agent
@@ -1087,6 +1111,7 @@ public struct RemoteHandoffPlanAutoStep: Codable, Sendable, Equatable {
         self.effort = effort
         self.useDefaultModel = useDefaultModel
         self.roleAddOns = roleAddOns
+        self.skipVerifyBuild = skipVerifyBuild
     }
     public func validate() throws {
         guard UUID(uuidString: stepID) != nil else { throw RemoteFailure.invalidCommand }
@@ -1124,6 +1149,7 @@ public struct RemoteHandoffPlanStepConfig: Codable, Sendable, Equatable {
     public var useDefaultEffort: Bool?
     public var roleAddOns: [String]?
     public var inheritProjectAddOns: Bool?
+    public var skipVerifyBuild: Bool?
     public init(
         planID: String,
         stepID: String,
@@ -1133,7 +1159,8 @@ public struct RemoteHandoffPlanStepConfig: Codable, Sendable, Equatable {
         useDefaultModel: Bool? = nil,
         useDefaultEffort: Bool? = nil,
         roleAddOns: [String]? = nil,
-        inheritProjectAddOns: Bool? = nil
+        inheritProjectAddOns: Bool? = nil,
+        skipVerifyBuild: Bool? = nil
     ) {
         self.planID = planID.lowercased()
         self.stepID = stepID.lowercased()
@@ -1144,6 +1171,7 @@ public struct RemoteHandoffPlanStepConfig: Codable, Sendable, Equatable {
         self.useDefaultEffort = useDefaultEffort
         self.roleAddOns = roleAddOns
         self.inheritProjectAddOns = inheritProjectAddOns
+        self.skipVerifyBuild = skipVerifyBuild
     }
     public func validate() throws {
         guard UUID(uuidString: planID) != nil, UUID(uuidString: stepID) != nil else {
@@ -1474,6 +1502,8 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
     public static let chatKeepActivePrefix = "chat-keep-active:"
     /// Prefix of a `queue` command's `text` that sets a chat's favorite pin (`chat-pin:1` or `0`).
     public static let chatPinPrefix = "chat-pin:"
+    /// Prefix of a `queue` command's `text` that sets a chat's verify-build opt-out (`chat-skip-verify-build:1` or `0`).
+    public static let chatSkipVerifyBuildPrefix = "chat-skip-verify-build:"
     /// Prefix of a `queue` command's `text` that acknowledges reading a chat's unread completion (`chat-read:<completionID>`).
     public static let chatReadPrefix = "chat-read:"
     /// Maximum UTF-8 byte length of a completion identifier acknowledged via `chatReadPrefix`.
@@ -1503,7 +1533,7 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
     /// True when a `queue` or `interrupt` command's `text` is a control directive rather than a new queued message.
     public static func isQueueControlText(_ text: String) -> Bool {
         text.hasPrefix(queuePromotePrefix) || text.hasPrefix(queueEditPrefix) || text.hasPrefix(queueRemovePrefix)
-            || text.hasPrefix(chatKeepActivePrefix) || text.hasPrefix(chatPinPrefix) || text.hasPrefix(chatReadPrefix)
+            || text.hasPrefix(chatKeepActivePrefix) || text.hasPrefix(chatPinPrefix) || text.hasPrefix(chatSkipVerifyBuildPrefix) || text.hasPrefix(chatReadPrefix)
             || text.hasPrefix(attentionResolvePrefix) || text.hasPrefix(progressRefreshPrefix)
             || text.hasPrefix(crossReviewDismissPrefix)
             || text.hasPrefix(handoffDismissPrefix) || text.hasPrefix(handoffLaunchPrefix)
@@ -1600,6 +1630,10 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
     /// Sets whether the Mac pins `chat` to favorites (`Chat.pinned`).
     public static func setPinned(owner: String, device: String, project: String, chat: String, enabled: Bool) -> Self {
         Self(owner: owner, device: device, project: project, chat: chat, kind: "queue", text: chatPinPrefix + (enabled ? "1" : "0"))
+    }
+    /// Sets whether the Mac disables verify build for `chat` (`Chat.skipVerifyBuild`).
+    public static func setSkipVerifyBuild(owner: String, device: String, project: String, chat: String, skip: Bool) -> Self {
+        Self(owner: owner, device: device, project: project, chat: chat, kind: "queue", text: chatSkipVerifyBuildPrefix + (skip ? "1" : "0"))
     }
     /// Acknowledges that a remote client read the chat's unread completion (`Chat.unreadCompletionID`).
     public static func markRead(owner: String, device: String, project: String, chat: String, completionID: String) -> Self {

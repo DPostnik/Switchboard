@@ -78,6 +78,8 @@ export function HandoffCard({ engine, state, device, chat, proposal, position, t
     return [...(initialProject?.settings?.projectAddOns ?? [])]
   })
   const [hasExplicitAddOns, setHasExplicitAddOns] = useState(() => proposal.defaultRoleAddOns != null)
+  const [skipVerifyBuild, setSkipVerifyBuild] = useState(() => proposal.defaultSkipVerifyBuild === true)
+  const supportsVerifyBuild = Boolean(selectedProject?.supportsVerifyBuild ?? proposal.supportsVerifyBuild)
   const reconciledSelection = useMemo(
     () => reconcileHandoffSelection(selection, selectedProject, sourceProject, agentOptions),
     [selection, selectedProject, sourceProject, agentOptions],
@@ -168,6 +170,7 @@ export function HandoffCard({ engine, state, device, chat, proposal, position, t
       role: activeRole || null,
       ...handoffCommandModelFields(reconciledSelection),
       ...(hasExplicitAddOns ? { roleAddOns: ['mail', 'userChrome'].filter((id) => roleAddOns.includes(id)) } : {}),
+      ...(supportsVerifyBuild ? { skipVerifyBuild } : {}),
       title: [...trimmedTitle].slice(0, limits.handoffTitleLength).join(''),
       prompt: trimmedPrompt,
       worktree: useWorktree || undefined,
@@ -310,6 +313,17 @@ export function HandoffCard({ engine, state, device, chat, proposal, position, t
           />
           <span>{s('handoffAddOnUserChrome')}</span>
         </label>
+        {supportsVerifyBuild && (
+          <label className="handoff-checkbox">
+            <input
+              type="checkbox"
+              checked={skipVerifyBuild}
+              disabled={locked}
+              onChange={(event) => setSkipVerifyBuild(event.target.checked)}
+            />
+            <span>{s('skipVerifyBuild')}</span>
+          </label>
+        )}
         <span className="handoff-hint">{s('handoffParentLinkHint')}</span>
       </div>
 

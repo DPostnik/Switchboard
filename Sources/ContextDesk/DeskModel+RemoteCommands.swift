@@ -151,6 +151,26 @@ import AgentContract
                 }
                 return "submitted"
             }
+            if command.text.hasPrefix(RemoteCommand.chatSkipVerifyBuildPrefix) {
+                let value = String(command.text.dropFirst(RemoteCommand.chatSkipVerifyBuildPrefix.count))
+                guard value == "1" || value == "0",
+                      let index = state.chats.firstIndex(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived && !$0.isScheduledRecord }),
+                      projectSupportsVerifyBuild(state.chats[index].projectID) else {
+                    throw RemoteFailure.invalidCommand
+                }
+                let previous = state.chats[index].skipVerifyBuild
+                if value == "1" {
+                    state.chats[index].skipVerifyBuild = true
+                } else {
+                    state.chats[index].skipVerifyBuild = previous == true ? false : (previous == false ? false : nil)
+                }
+                do { try await store.save(state) }
+                catch {
+                    if let current = state.chats.firstIndex(where: { $0.id == command.chat }) { state.chats[current].skipVerifyBuild = previous }
+                    throw error
+                }
+                return "submitted"
+            }
             if command.text.hasPrefix(RemoteCommand.chatReadPrefix) {
                 let completionID = try command.chatReadCompletionID()
                 guard let index = state.chats.firstIndex(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived }) else {
@@ -249,6 +269,7 @@ import AgentContract
                 var launchModel = payload.model
                 var launchEffort = payload.effort
                 var launchRoleAddOns = payload.roleAddOns
+                var launchSkipVerifyBuild = payload.skipVerifyBuild
                 if let planID = proposal.planID, let stepID = proposal.stepID,
                    let plan = handoffPlan(id: planID) ?? HandoffPlanStore.load(id: planID, projects: state.projects, directory: handoffPlansDirectory),
                    let step = plan.step(id: stepID) {
@@ -263,6 +284,9 @@ import AgentContract
                     if launchRoleAddOns == nil {
                         launchRoleAddOns = resolved.roleAddOns
                     }
+                    if launchSkipVerifyBuild == nil {
+                        launchSkipVerifyBuild = resolved.skipVerifyBuild
+                    }
                 }
                 let outcome = await launchHandoffProposalOutcome(
                     payload.id,
@@ -272,6 +296,7 @@ import AgentContract
                     model: launchModel,
                     effort: launchEffort,
                     roleAddOns: launchRoleAddOns,
+                    skipVerifyBuild: launchSkipVerifyBuild == true,
                     title: payload.title,
                     prompt: payload.prompt,
                     useWorktree: payload.worktree == true,
@@ -339,7 +364,8 @@ import AgentContract
                                 agent: stepAgentID,
                                 model: item.useDefaultModel == true ? nil : item.model,
                                 effort: item.useDefaultModel == true ? nil : item.effort,
-                                roleAddOns: item.roleAddOns
+                                roleAddOns: item.roleAddOns,
+                                skipVerifyBuild: item.skipVerifyBuild
                             )
                         }
                     }
@@ -442,6 +468,7 @@ import AgentContract
                 let updateModel = payload.model != nil || payload.useDefaultModel == true
                 let updateEffort = payload.effort != nil || payload.useDefaultEffort == true
                 let updateRoleAddOns = payload.roleAddOns != nil || payload.inheritProjectAddOns == true
+                let updateSkipVerifyBuild = payload.skipVerifyBuild != nil
                 let updated = updatePendingHandoffPlanStepConfig(
                     planID: payload.planID,
                     stepID: payload.stepID,
@@ -452,6 +479,8 @@ import AgentContract
                     updateEffort: updateEffort,
                     roleAddOns: payload.inheritProjectAddOns == true ? nil : payload.roleAddOns,
                     updateRoleAddOns: updateRoleAddOns,
+                    skipVerifyBuild: payload.skipVerifyBuild,
+                    updateSkipVerifyBuild: updateSkipVerifyBuild,
                     reportUIError: false
                 )
                 guard updated else { throw RemoteFailure.invalidCommand }

@@ -281,6 +281,33 @@ private struct HandoffPlanPopover: View {
                         }
                     }
 
+                    let verifyBuildSteps = remainingSteps.filter { model.projectSupportsVerifyBuild($0.targetProjectID) }
+                    if !verifyBuildSteps.isEmpty {
+                        let allSkipVerify = verifyBuildSteps.allSatisfy {
+                            model.resolvedHandoffStepConfig(for: $0, control: control).skipVerifyBuild
+                        }
+                        Toggle(isOn: Binding(
+                            get: { allSkipVerify },
+                            set: { skip in
+                                for step in verifyBuildSteps {
+                                    model.updatePendingHandoffPlanStepConfig(
+                                        planID: plan.id,
+                                        stepID: step.id,
+                                        skipVerifyBuild: skip,
+                                        updateSkipVerifyBuild: true
+                                    )
+                                }
+                            }
+                        )) {
+                            Label(L10n.text("Без verify build для оставшихся шагов", "Skip verify build for remaining steps"),
+                                  systemImage: "hammer")
+                                .font(.ui(.caption))
+                                .foregroundStyle(DeskPalette.inkSoft)
+                        }
+                        .toggleStyle(.checkbox)
+                        .controlSize(.small)
+                    }
+
                     if operatorBlocked && !control.autoAdvanceEnabled {
                         Text(HandoffPlanPauseReason.operatorRoleNotAutoLaunched.localizedDescription())
                             .font(.ui(.caption))
@@ -660,6 +687,25 @@ private struct HandoffPlanStepInlineControls: View {
                     .toggleStyle(.checkbox)
                     .controlSize(.small)
                 }
+                if model.projectSupportsVerifyBuild(step.targetProjectID) {
+                    Toggle(isOn: Binding(
+                        get: { resolved.skipVerifyBuild },
+                        set: { skip in
+                            model.updatePendingHandoffPlanStepConfig(
+                                planID: planID,
+                                stepID: step.id,
+                                skipVerifyBuild: skip,
+                                updateSkipVerifyBuild: true
+                            )
+                        }
+                    )) {
+                        Label(L10n.text("Без verify build", "Skip verify build"), systemImage: "hammer")
+                            .font(.ui(.caption))
+                            .foregroundStyle(DeskPalette.inkSoft)
+                    }
+                    .toggleStyle(.checkbox)
+                    .controlSize(.small)
+                }
                 Spacer(minLength: 0)
             }
         }
@@ -672,6 +718,7 @@ private struct HandoffPlanStepReviewDraft: Equatable {
     var effort: String
     var roleAddOns: Set<RoleAddOn>
     var hasExplicitAddOns: Bool
+    var skipVerifyBuild: Bool
 }
 
 /// Read-only review sheet required on macOS before opting into `autoAdvance` or re-approving after
@@ -733,7 +780,8 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
                 model: hasStepPreference ? (resolved.model ?? "") : fallbackModel,
                 effort: hasStepPreference ? (resolved.effort ?? "") : fallbackEffort,
                 roleAddOns: resolved.effectiveRoleAddOns,
-                hasExplicitAddOns: resolved.roleAddOns != nil
+                hasExplicitAddOns: resolved.roleAddOns != nil,
+                skipVerifyBuild: resolved.skipVerifyBuild
             )
         }
 
@@ -778,7 +826,7 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
     private func applyModelToAll(_ newModel: String, remaining: [HandoffPlanStep]) {
         for step in remaining {
             let key = step.id.lowercased()
-            var draft = stepDrafts[key] ?? HandoffPlanStepReviewDraft(model: "", effort: "", roleAddOns: [], hasExplicitAddOns: false)
+            var draft = stepDrafts[key] ?? HandoffPlanStepReviewDraft(model: "", effort: "", roleAddOns: [], hasExplicitAddOns: false, skipVerifyBuild: false)
             draft.model = newModel
             let opts = model.handoffEffortOptions(for: selectedAgent, model: newModel.isEmpty ? nil : newModel, project: step.targetProjectID)
             if !draft.effort.isEmpty && !opts.contains(where: { $0.id == draft.effort }) {
@@ -791,7 +839,7 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
     private func applyEffortToAll(_ newEffort: String, remaining: [HandoffPlanStep]) {
         for step in remaining {
             let key = step.id.lowercased()
-            var draft = stepDrafts[key] ?? HandoffPlanStepReviewDraft(model: "", effort: "", roleAddOns: [], hasExplicitAddOns: false)
+            var draft = stepDrafts[key] ?? HandoffPlanStepReviewDraft(model: "", effort: "", roleAddOns: [], hasExplicitAddOns: false, skipVerifyBuild: false)
             let opts = model.handoffEffortOptions(for: selectedAgent, model: draft.model.isEmpty ? nil : draft.model, project: step.targetProjectID)
             if newEffort.isEmpty || opts.contains(where: { $0.id == newEffort }) {
                 draft.effort = newEffort
@@ -803,9 +851,18 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
     private func applyAddOnToAll(_ addOn: RoleAddOn, enabled: Bool, remaining: [HandoffPlanStep]) {
         for step in remaining {
             let key = step.id.lowercased()
-            var draft = stepDrafts[key] ?? HandoffPlanStepReviewDraft(model: "", effort: "", roleAddOns: [], hasExplicitAddOns: true)
+            var draft = stepDrafts[key] ?? HandoffPlanStepReviewDraft(model: "", effort: "", roleAddOns: [], hasExplicitAddOns: true, skipVerifyBuild: false)
             if enabled { draft.roleAddOns.insert(addOn) } else { draft.roleAddOns.remove(addOn) }
             draft.hasExplicitAddOns = true
+            stepDrafts[key] = draft
+        }
+    }
+
+    private func applySkipVerifyBuildToAll(_ skip: Bool, remaining: [HandoffPlanStep]) {
+        for step in remaining where model.projectSupportsVerifyBuild(step.targetProjectID) {
+            let key = step.id.lowercased()
+            var draft = stepDrafts[key] ?? HandoffPlanStepReviewDraft(model: "", effort: "", roleAddOns: [], hasExplicitAddOns: false, skipVerifyBuild: skip)
+            draft.skipVerifyBuild = skip
             stepDrafts[key] = draft
         }
     }
@@ -909,6 +966,21 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
                         }
                         .toggleStyle(.checkbox)
                     }
+                    let verifyBuildSteps = remaining.filter { model.projectSupportsVerifyBuild($0.targetProjectID) }
+                    if !verifyBuildSteps.isEmpty {
+                        let allSkipVerify = verifyBuildSteps.allSatisfy { step in
+                            stepDrafts[step.id.lowercased()]?.skipVerifyBuild == true
+                        }
+                        Toggle(isOn: Binding(
+                            get: { allSkipVerify },
+                            set: { skip in applySkipVerifyBuildToAll(skip, remaining: remaining) }
+                        )) {
+                            Label(L10n.text("Без verify build (всем)", "Skip verify build (all)"), systemImage: "hammer")
+                                .font(.ui(.caption))
+                                .foregroundStyle(DeskPalette.ink)
+                        }
+                        .toggleStyle(.checkbox)
+                    }
                     Spacer(minLength: 0)
                     Toggle(L10n.text("Открывать чат после автозапуска", "Open chat after auto-launch"), isOn: $openChatAfterAutoLaunch)
                         .toggleStyle(.checkbox)
@@ -948,7 +1020,8 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
                             model: selectedModel,
                             effort: selectedEffort,
                             roleAddOns: targetProject.map(DeskModel.projectAddOns) ?? [],
-                            hasExplicitAddOns: false
+                            hasExplicitAddOns: false,
+                            skipVerifyBuild: false
                         )
                         let stepDefaultModelName = model.handoffModelTitle(model.resolvedDefaultModel(selectedAgent, project: step.targetProjectID), for: selectedAgent)
                         let stepModelSelectOptions: [DeskSelectOption<String>] = [
@@ -1064,6 +1137,22 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
                                     .toggleStyle(.checkbox)
                                     .controlSize(.small)
                                 }
+                                if model.projectSupportsVerifyBuild(step.targetProjectID) {
+                                    Toggle(isOn: Binding(
+                                        get: { draft.skipVerifyBuild },
+                                        set: { skip in
+                                            var updated = draft
+                                            updated.skipVerifyBuild = skip
+                                            stepDrafts[stepKey] = updated
+                                        }
+                                    )) {
+                                        Label(L10n.text("Без verify build", "Skip verify build"), systemImage: "hammer")
+                                            .font(.ui(.caption))
+                                            .foregroundStyle(DeskPalette.inkSoft)
+                                    }
+                                    .toggleStyle(.checkbox)
+                                    .controlSize(.small)
+                                }
                                 Spacer(minLength: 0)
                             }
 
@@ -1114,7 +1203,8 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
                                 agent: selectedAgent,
                                 model: draft.model.isEmpty ? nil : draft.model,
                                 effort: draft.effort.isEmpty ? nil : draft.effort,
-                                roleAddOns: canonicalAddOns
+                                roleAddOns: canonicalAddOns,
+                                skipVerifyBuild: model.projectSupportsVerifyBuild(step.targetProjectID) ? draft.skipVerifyBuild : nil
                             )
                         }
                     }

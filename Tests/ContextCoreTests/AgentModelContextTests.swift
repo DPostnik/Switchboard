@@ -210,3 +210,54 @@ import ClaudeAdapter
     let turn4 = cache.prepare(session: "ag", model: "gemini-4-neon", provider: .antigravity, language: .english)
     #expect(turn4.block != nil)
 }
+
+@Test func skipVerifyBuildContextInjectionAndCacheInvalidation() throws {
+    // Default (nil) adds 0 bytes compared to omitting skipVerifyBuild.
+    let baselineEN = AgentModelContext.instructions(model: "gemini-4-neon", provider: .antigravity, language: .english)
+    let nilEN = AgentModelContext.instructions(model: "gemini-4-neon", provider: .antigravity, skipVerifyBuild: nil, language: .english)
+    #expect(baselineEN == nilEN)
+
+    let disabledEN = AgentModelContext.instructions(model: "gemini-4-neon", provider: .antigravity, skipVerifyBuild: true, language: .english)
+    #expect(disabledEN.contains("disabled verify build"))
+    #expect(disabledEN.contains("scripts/verify-project.py"))
+
+    let disabledRU = AgentModelContext.instructions(model: "gemini-4-neon", provider: .antigravity, skipVerifyBuild: true, language: .russian)
+    #expect(disabledRU.contains("отключил проверку сборки (verify build)"))
+
+    let reenabledEN = AgentModelContext.instructions(model: "gemini-4-neon", provider: .antigravity, skipVerifyBuild: false, language: .english)
+    #expect(reenabledEN.contains("re-enabled verify build"))
+
+    let reenabledRU = AgentModelContext.instructions(model: "gemini-4-neon", provider: .antigravity, skipVerifyBuild: false, language: .russian)
+    #expect(reenabledRU.contains("снова включил проверку сборки (verify build)"))
+
+    // Cache deduplicates identical skipVerifyBuild and re-emits when toggled.
+    var cache = AgentModelContextCache<String>()
+    let t1 = cache.prepare(session: "s1", model: "claude-opus-4-7", provider: .claude, skipVerifyBuild: nil, language: .english)
+    #expect(t1.block == baselineEN.replacingOccurrences(of: "gemini-4-neon", with: "claude-opus-4-7") || t1.block != nil)
+    cache.complete("s1")
+    let t2 = cache.prepare(session: "s1", model: "claude-opus-4-7", provider: .claude, skipVerifyBuild: nil, language: .english)
+    #expect(t2.block == nil)
+    let t3 = cache.prepare(session: "s1", model: "claude-opus-4-7", provider: .claude, skipVerifyBuild: true, language: .english)
+    #expect(t3.block?.contains("disabled verify build") == true)
+    cache.complete("s1")
+    let t4 = cache.prepare(session: "s1", model: "claude-opus-4-7", provider: .claude, skipVerifyBuild: false, language: .english)
+    #expect(t4.block?.contains("re-enabled verify build") == true)
+
+    // Chat Codable round-trip & backward compatibility.
+    var chat = Chat(id: "c1", projectID: UUID(), title: "Test", model: "claude-opus-4-7")
+    #expect(chat.skipVerifyBuild == nil && !chat.isVerifyBuildDisabled)
+    chat.skipVerifyBuild = true
+    #expect(chat.isVerifyBuildDisabled)
+    let decoded = try JSONDecoder().decode(Chat.self, from: JSONEncoder().encode(chat))
+    #expect(decoded.skipVerifyBuild == true)
+
+    // ChatDirectory.supportsVerifyBuild detects scripts/verify-project.py.
+    let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("verify-support-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tmp) }
+    #expect(!ChatDirectory.supportsVerifyBuild(projectPath: tmp.path))
+    let scriptsDir = tmp.appendingPathComponent("scripts", isDirectory: true)
+    try FileManager.default.createDirectory(at: scriptsDir, withIntermediateDirectories: true)
+    try Data("#!/usr/bin/env python3\n".utf8).write(to: scriptsDir.appendingPathComponent("verify-project.py"))
+    #expect(ChatDirectory.supportsVerifyBuild(projectPath: tmp.path))
+}

@@ -151,6 +151,48 @@ extension DeskModel {
             newChatSubagentChoices[projectID] = value
         }
     }
+    func projectSupportsVerifyBuild(_ projectID: UUID?) -> Bool {
+        guard let projectID,
+              let project = state.projects.first(where: { $0.id == projectID && !$0.isRemoved }) else { return false }
+        return ChatDirectory.supportsVerifyBuild(projectPath: project.path)
+    }
+    var currentProjectSupportsVerifyBuild: Bool {
+        if let workingDir = selectedWorkingDirectory {
+            return ChatDirectory.supportsVerifyBuild(projectPath: workingDir)
+        }
+        return projectSupportsVerifyBuild(projectID)
+    }
+    var currentChatSkipsVerifyBuild: Bool {
+        if let chatID {
+            return chat(chatID)?.skipVerifyBuild == true
+        }
+        return projectID.flatMap { newChatSkipVerifyBuildChoices[$0] } == true
+    }
+    func setCurrentChatSkipsVerifyBuild(_ skip: Bool) {
+        guard currentProjectSupportsVerifyBuild else { return }
+        if let chatID {
+            setChatSkipsVerifyBuild(chatID: chatID, skip: skip)
+        } else if let projectID {
+            if skip {
+                newChatSkipVerifyBuildChoices[projectID] = true
+            } else {
+                newChatSkipVerifyBuildChoices.removeValue(forKey: projectID)
+            }
+        }
+    }
+    func setChatSkipsVerifyBuild(chatID: String, skip: Bool) {
+        guard let index = state.chats.firstIndex(where: { $0.id == chatID }), !state.chats[index].isScheduledRecord else { return }
+        guard projectSupportsVerifyBuild(state.chats[index].projectID) else { return }
+        let previous = state.chats[index].skipVerifyBuild
+        if skip {
+            state.chats[index].skipVerifyBuild = true
+        } else {
+            // Preserve explicit `false` when re-enabling after a disable so the next turn overrides the earlier notice.
+            state.chats[index].skipVerifyBuild = previous == true ? false : (previous == false ? false : nil)
+        }
+        persist()
+        mobileRemote.requestPublication(immediate: true)
+    }
     /// The effort the composer sends with: the catalog level, the selected model's free-form effort, or for a
     /// session-models agent only an effort its model lists.
     var currentEffort: String {

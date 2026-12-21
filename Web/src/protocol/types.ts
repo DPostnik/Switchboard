@@ -74,6 +74,8 @@ export interface RemoteProject {
   canUseWeb?: boolean | null
   /** Open important messages belonging to this project; absent on older hosts or when empty. */
   attention?: RemoteAttentionItem[] | null
+  /** True when this project uses `scripts/verify-project.py` and supports verify-build toggling. */
+  supportsVerifyBuild?: boolean | null
 }
 
 /** Bounded previews delivered by the authenticated host, never arbitrary Markdown URLs. */
@@ -223,6 +225,8 @@ export interface RemoteHandoffProposal {
   defaultModel?: string | null
   defaultEffort?: string | null
   defaultRoleAddOns?: string[] | null
+  defaultSkipVerifyBuild?: boolean | null
+  supportsVerifyBuild?: boolean | null
   launching?: boolean | null
   planID?: string | null
   stepID?: string | null
@@ -259,6 +263,8 @@ export interface RemoteHandoffPlanStep {
   hasEffortOverride?: boolean | null
   roleAddOns?: string[] | null
   effectiveRoleAddOns?: string[] | null
+  skipVerifyBuild?: boolean | null
+  supportsVerifyBuild?: boolean | null
 }
 
 export interface RemoteHandoffPlanCountdown {
@@ -307,6 +313,7 @@ export interface RemoteHandoffPlanAutoStep {
   effort?: string | null
   useDefaultModel?: boolean | null
   roleAddOns?: string[] | null
+  skipVerifyBuild?: boolean | null
 }
 
 export interface RemoteHandoffPlanStepConfig {
@@ -319,6 +326,7 @@ export interface RemoteHandoffPlanStepConfig {
   useDefaultEffort?: boolean | null
   roleAddOns?: string[] | null
   inheritProjectAddOns?: boolean | null
+  skipVerifyBuild?: boolean | null
 }
 
 export interface RemoteHandoffPlanAuto {
@@ -349,6 +357,7 @@ export interface RemoteHandoffLaunch {
   effort?: string | null
   useDefaultModel?: boolean | null
   roleAddOns?: string[] | null
+  skipVerifyBuild?: boolean | null
   title: string
   prompt: string
   worktree?: boolean | null
@@ -375,6 +384,7 @@ export interface RemoteChat {
   queuePaused?: boolean | null
   canQueue?: boolean | null
   canInterrupt?: boolean | null
+  skipVerifyBuild?: boolean | null
   /** Web additions. */
   web?: boolean | null
   webMessages?: number | null

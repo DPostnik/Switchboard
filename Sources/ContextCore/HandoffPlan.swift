@@ -66,6 +66,8 @@ public struct HandoffPlanStepOverride: Codable, Equatable, Sendable {
     public var effort: String?
     /// Canonical sorted `RoleAddOn` raw values; `nil` means inherit the target project's `chatRoleAddOns`.
     public var roleAddOns: [String]?
+    /// Explicit user override for verify build (`true` = disable verify build, `false` = force enabled, `nil` = inherit step suggestion / default ON).
+    public var skipVerifyBuild: Bool?
 
     public init(
         agent: AgentConnectionID? = nil,
@@ -73,7 +75,8 @@ public struct HandoffPlanStepOverride: Codable, Equatable, Sendable {
         model: String? = nil,
         hasEffortOverride: Bool = false,
         effort: String? = nil,
-        roleAddOns: [String]? = nil
+        roleAddOns: [String]? = nil,
+        skipVerifyBuild: Bool? = nil
     ) {
         self.agent = agent
         self.hasModelOverride = hasModelOverride
@@ -81,14 +84,15 @@ public struct HandoffPlanStepOverride: Codable, Equatable, Sendable {
         self.hasEffortOverride = hasEffortOverride
         self.effort = hasEffortOverride ? HandoffPlanAutoAdvance.normalizedSelection(effort) : nil
         self.roleAddOns = HandoffPlanAutoAdvance.normalizedRoleAddOns(roleAddOns)
+        self.skipVerifyBuild = skipVerifyBuild
     }
 
     public var isEmpty: Bool {
-        agent == nil && !hasModelOverride && !hasEffortOverride && roleAddOns == nil
+        agent == nil && !hasModelOverride && !hasEffortOverride && roleAddOns == nil && skipVerifyBuild == nil
     }
 
     private enum CodingKeys: String, CodingKey {
-        case agent, hasModelOverride, model, hasEffortOverride, effort, roleAddOns
+        case agent, hasModelOverride, model, hasEffortOverride, effort, roleAddOns, skipVerifyBuild
     }
 
     public init(from decoder: Decoder) throws {
@@ -101,6 +105,7 @@ public struct HandoffPlanStepOverride: Codable, Equatable, Sendable {
         hasEffortOverride = try container.decodeIfPresent(Bool.self, forKey: .hasEffortOverride) ?? (decodedEffort != nil)
         effort = hasEffortOverride ? decodedEffort : nil
         roleAddOns = HandoffPlanAutoAdvance.normalizedRoleAddOns(try container.decodeIfPresent([String].self, forKey: .roleAddOns))
+        skipVerifyBuild = try container.decodeIfPresent(Bool.self, forKey: .skipVerifyBuild)
     }
 }
 
@@ -191,6 +196,8 @@ public struct HandoffPlanStep: Codable, Identifiable, Equatable, Sendable {
     public var model: String?
     /// Optional agent-suggested reasoning effort from `create_handoff_plan` (overridden by manual UI selection).
     public var effort: String?
+    /// Optional suggestion from `create_handoff_plan` to disable verify build for this step (overridden by manual UI selection).
+    public var skipVerifyBuild: Bool?
     public var status: HandoffPlanStepStatus
     public var proposalID: String?
     public var summary: String?
@@ -209,6 +216,7 @@ public struct HandoffPlanStep: Codable, Identifiable, Equatable, Sendable {
         acceptanceCriteria: String? = nil,
         model: String? = nil,
         effort: String? = nil,
+        skipVerifyBuild: Bool? = nil,
         status: HandoffPlanStepStatus = .pending,
         proposalID: String? = nil,
         summary: String? = nil,
@@ -226,6 +234,7 @@ public struct HandoffPlanStep: Codable, Identifiable, Equatable, Sendable {
         self.acceptanceCriteria = acceptanceCriteria
         self.model = HandoffPlanAutoAdvance.normalizedSelection(model)
         self.effort = HandoffPlanAutoAdvance.normalizedSelection(effort)
+        self.skipVerifyBuild = skipVerifyBuild == true ? true : nil
         self.status = status
         self.proposalID = proposalID
         self.summary = summary

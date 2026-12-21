@@ -36,6 +36,8 @@ struct HandoffPlanStepSelectionInput: Equatable {
     var effort: String?
     /// Canonical `RoleAddOn` raw values; `nil` inherits the target project's `chatRoleAddOns`.
     var roleAddOns: [String]?
+    /// Explicit verify-build opt-out (`true` = disabled, `false` = enabled, `nil` = inherit).
+    var skipVerifyBuild: Bool?
 }
 
 struct ResolvedHandoffStepConfig: Equatable {
@@ -45,6 +47,8 @@ struct ResolvedHandoffStepConfig: Equatable {
     /// Explicit user-configured add-ons (`nil` = inherit project default).
     let roleAddOns: [String]?
     let effectiveRoleAddOns: Set<RoleAddOn>
+    /// Effective verify-build opt-out (`true` only when target project supports verify build).
+    let skipVerifyBuild: Bool
     let hasManualModelOverride: Bool
     let hasManualEffortOverride: Bool
 }
@@ -424,6 +428,16 @@ enum HandoffModelValidationOutcome: Equatable {
         let explicitAddOns = override?.roleAddOns ?? approved?.roleAddOns
         let effectiveAddOns: Set<RoleAddOn> = explicitAddOns.map { Set($0.compactMap(RoleAddOn.init(rawValue:))) }
             ?? targetProject.map(Self.projectAddOns) ?? []
+        let supportsVerifyBuild = targetProject.map { ChatDirectory.supportsVerifyBuild(projectPath: $0.path) } ?? false
+        let rawSkipVerifyBuild: Bool
+        if let overrideSkip = override?.skipVerifyBuild {
+            rawSkipVerifyBuild = overrideSkip
+        } else if let approved {
+            rawSkipVerifyBuild = approved.skipVerifyBuild == true
+        } else {
+            rawSkipVerifyBuild = step.skipVerifyBuild == true
+        }
+        let effectiveSkipVerifyBuild = supportsVerifyBuild && rawSkipVerifyBuild
 
         return ResolvedHandoffStepConfig(
             agent: agent,
@@ -431,6 +445,7 @@ enum HandoffModelValidationOutcome: Equatable {
             effort: resolvedEffort,
             roleAddOns: explicitAddOns,
             effectiveRoleAddOns: effectiveAddOns,
+            skipVerifyBuild: effectiveSkipVerifyBuild,
             hasManualModelOverride: override?.hasModelOverride == true,
             hasManualEffortOverride: override?.hasEffortOverride == true
         )
@@ -450,6 +465,8 @@ enum HandoffModelValidationOutcome: Equatable {
         updateEffort: Bool = false,
         roleAddOns: [String]? = nil,
         updateRoleAddOns: Bool = false,
+        skipVerifyBuild: Bool? = nil,
+        updateSkipVerifyBuild: Bool = false,
         reportUIError: Bool = true
     ) -> Bool {
         let planKey = planID.lowercased()
@@ -502,6 +519,17 @@ enum HandoffModelValidationOutcome: Equatable {
             override.roleAddOns = HandoffPlanAutoAdvance.normalizedRoleAddOns(roleAddOns)
         }
         let finalRoleAddOns = updateRoleAddOns ? override.roleAddOns : currentResolved.roleAddOns
+        let supportsVerifyBuild = ChatDirectory.supportsVerifyBuild(projectPath: targetProject.path)
+        if updateSkipVerifyBuild {
+            override.skipVerifyBuild = supportsVerifyBuild ? skipVerifyBuild : nil
+        }
+        let finalSkipVerifyBuild: Bool = {
+            guard supportsVerifyBuild else { return false }
+            if updateSkipVerifyBuild {
+                return skipVerifyBuild ?? (step.skipVerifyBuild == true)
+            }
+            return currentResolved.skipVerifyBuild
+        }()
 
         if updateModel || updateEffort || agent != nil {
             switch validateHandoffModelSelection(agent: effectiveAgent, model: nextModel, effort: nextEffort, project: targetProject.id) {
@@ -539,7 +567,8 @@ enum HandoffModelValidationOutcome: Equatable {
                     effectiveRoleID: resolvedRole.id,
                     model: nextModel,
                     effort: nextEffort,
-                    roleAddOns: finalRoleAddOns
+                    roleAddOns: finalRoleAddOns,
+                    skipVerifyBuild: finalSkipVerifyBuild ? true : nil
                 )
             }
         }
@@ -1162,6 +1191,9 @@ enum HandoffModelValidationOutcome: Equatable {
             let stepAddOns = perStep != nil
                 ? HandoffPlanAutoAdvance.normalizedRoleAddOns(perStep?.roleAddOns)
                 : normalizedPlanAddOns
+            let supportsVerifyBuild = ChatDirectory.supportsVerifyBuild(projectPath: targetProject.path)
+            let resolvedExisting = resolvedHandoffStepConfig(for: step, control: existingControl, fallbackAgent: stepAgent)
+            let stepSkipVerifyBuild: Bool = supportsVerifyBuild && (perStep?.skipVerifyBuild ?? resolvedExisting.skipVerifyBuild)
             switch validateHandoffModelSelection(agent: stepAgent, model: stepModel, effort: stepEffort, project: targetProject.id) {
             case .valid(let validModel, let validEffort):
                 approved[stepKey] = HandoffPlanAutoAdvance.approvedStep(
@@ -1171,16 +1203,18 @@ enum HandoffModelValidationOutcome: Equatable {
                     effectiveRoleID: effectiveRole.id,
                     model: validModel,
                     effort: validEffort,
-                    roleAddOns: stepAddOns
+                    roleAddOns: stepAddOns,
+                    skipVerifyBuild: stepSkipVerifyBuild ? true : nil
                 )
-                if perStep != nil || stepAddOns != nil {
+                if perStep != nil || stepAddOns != nil || stepSkipVerifyBuild {
                     updatedOverrides[stepKey] = HandoffPlanStepOverride(
                         agent: stepAgent,
                         hasModelOverride: true,
                         model: validModel,
                         hasEffortOverride: true,
                         effort: validEffort,
-                        roleAddOns: stepAddOns
+                        roleAddOns: stepAddOns,
+                        skipVerifyBuild: supportsVerifyBuild ? (perStep?.skipVerifyBuild ?? (stepSkipVerifyBuild ? true : nil)) : nil
                     )
                 }
             case .deferredToSession:
@@ -1519,6 +1553,7 @@ enum HandoffModelValidationOutcome: Equatable {
                 model: fired.config.model,
                 effort: fired.config.effort,
                 roleAddOns: fired.config.roleAddOns,
+                skipVerifyBuild: fired.config.skipVerifyBuild,
                 title: String(fired.nextStepTitle.prefix(HandoffProposal.maximumTitleLength)),
                 prompt: proposal.prompt,
                 useWorktree: nextStep.useWorktree,
@@ -1598,6 +1633,7 @@ enum HandoffModelValidationOutcome: Equatable {
             let canStageNext = !cancelled && status != .completed && status != .skipped && status != .pending && hasNextPending
             let resolvedConfig = resolvedHandoffStepConfig(for: step, control: control)
             let stepAgentTag = profile(resolvedConfig.agent)?.remoteAgent
+            let stepSupportsVerify = targetProject.map { ChatDirectory.supportsVerifyBuild(projectPath: $0.path) } ?? false
             return RemoteHandoffPlanStep(
                 id: stepKey,
                 position: index + 1,
@@ -1624,7 +1660,9 @@ enum HandoffModelValidationOutcome: Equatable {
                 hasModelOverride: resolvedConfig.hasManualModelOverride ? true : nil,
                 hasEffortOverride: resolvedConfig.hasManualEffortOverride ? true : nil,
                 roleAddOns: resolvedConfig.roleAddOns,
-                effectiveRoleAddOns: Self.remoteAddOnIDs(resolvedConfig.effectiveRoleAddOns)
+                effectiveRoleAddOns: Self.remoteAddOnIDs(resolvedConfig.effectiveRoleAddOns),
+                skipVerifyBuild: resolvedConfig.skipVerifyBuild ? true : nil,
+                supportsVerifyBuild: stepSupportsVerify ? true : nil
             )
         }
 
