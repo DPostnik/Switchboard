@@ -114,6 +114,16 @@ public enum AntigravityToolGuidance {
                 shape: #"complete_handoff_step: {"summary*":"...","commit_sha":"...","next_step_notes":"...","plan_id":"..."}"#
             ))
         }
+        if capabilities.crossReviewStart {
+            specs.append(ToolSpec(
+                tool: "start_cross_review",
+                enums: [
+                    "reviewer_effort": PlanReview.supportedEfforts,
+                    "author_effort": PlanReview.supportedEfforts,
+                ],
+                shape: #"start_cross_review: {"task":"...","rounds":2,"reviewer":"...","reviewer_effort":"low|medium|high|xhigh|max","author":"...","author_effort":"...","resume":false}"#
+            ))
+        }
         if capabilities.planReview {
             specs.append(ToolSpec(
                 tool: "review_plan",

@@ -448,4 +448,170 @@ import AgentContract
             #expect(model.chat(chatID)?.crossReview?.status == .failed)
         }
     }
+
+    @Test func startCrossReviewToolValidatesDeduplicatesAndRejectsDuringActiveReview() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let script = repoRoot.appendingPathComponent("ChatDirectoryRuntime/server.py")
+        let inbox = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let activeDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: activeDir, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: inbox)
+            try? FileManager.default.removeItem(at: activeDir)
+        }
+
+        func callServer(args: [String], requests: [[String: Any]]) throws -> [[String: Any]] {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            process.arguments = ["-I", script.path] + args
+            let input = Pipe(), output = Pipe()
+            process.standardInput = input
+            process.standardOutput = output
+            try process.run()
+            for req in requests {
+                input.fileHandleForWriting.write(try JSONSerialization.data(withJSONObject: req) + Data("\n".utf8))
+            }
+            try input.fileHandleForWriting.close()
+            process.waitUntilExit()
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            return try String(decoding: data, as: UTF8.self)
+                .split(separator: "\n")
+                .compactMap { try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+        }
+
+        // Without --cross-review-inbox, start_cross_review is not exposed.
+        let withoutFlag = try callServer(
+            args: ["--chat", "c1"],
+            requests: [
+                ["jsonrpc": "2.0", "id": 1, "method": "tools/list"],
+                ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["name": "start_cross_review", "arguments": [:]]],
+            ]
+        )
+        let toolsNoFlag = ((withoutFlag[0]["result"] as? [String: Any])?["tools"] as? [[String: Any]])?.compactMap { $0["name"] as? String } ?? []
+        #expect(!toolsNoFlag.contains("start_cross_review"))
+        #expect(((withoutFlag[1]["result"] as? [String: Any])?["isError"] as? Bool) == true)
+
+        // With --cross-review-inbox: first call writes request, second call deduplicates, invalid args fail.
+        let replies = try callServer(
+            args: ["--chat", "c1", "--cross-review-inbox", inbox.path],
+            requests: [
+                ["jsonrpc": "2.0", "id": 1, "method": "tools/list"],
+                ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": [
+                    "name": "start_cross_review",
+                    "arguments": ["task": "Audit auth", "rounds": 3, "reviewer": "opus", "reviewer_effort": "xhigh"]
+                ]],
+                ["jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": [
+                    "name": "start_cross_review",
+                    "arguments": ["task": "Second call"]
+                ]],
+                ["jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": [
+                    "name": "start_cross_review",
+                    "arguments": ["rounds": 4]
+                ]],
+                ["jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": [
+                    "name": "start_cross_review",
+                    "arguments": ["reviewer": "opus --author=sol"]
+                ]],
+            ]
+        )
+        let listedNames = ((replies[0]["result"] as? [String: Any])?["tools"] as? [[String: Any]])?.compactMap { $0["name"] as? String } ?? []
+        #expect(listedNames.contains("start_cross_review"))
+
+        func decodeResult(_ reply: [String: Any]) throws -> [String: Any] {
+            let result = try #require(reply["result"] as? [String: Any])
+            let content = try #require((result["content"] as? [[String: Any]])?.first)
+            let text = try #require(content["text"] as? String)
+            return try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+        }
+
+        let first = try decodeResult(replies[1])
+        #expect(first["requested"] as? Bool == true)
+        #expect(first["status"] as? String == "queued_for_turn_end")
+        #expect(first["rounds"] as? Int == 3)
+        #expect(first["reviewer"] as? String == "opus")
+
+        let second = try decodeResult(replies[2])
+        #expect(second["requested"] as? Bool == false)
+        #expect(second["alreadyRequested"] as? Bool == true)
+        #expect(second["status"] as? String == "already_queued")
+
+        #expect(((replies[3]["result"] as? [String: Any])?["isError"] as? Bool) == true)
+        #expect(((replies[4]["result"] as? [String: Any])?["isError"] as? Bool) == true)
+
+        // When --plan-review is active, start_cross_review refuses and directs the agent to review_plan.
+        let duringActive = try callServer(
+            args: ["--chat", "c2", "--cross-review-inbox", inbox.path, "--plan-review", activeDir.path],
+            requests: [
+                ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "start_cross_review", "arguments": [:]]]
+            ]
+        )
+        let activeResult = try #require(duringActive[0]["result"] as? [String: Any])
+        #expect(activeResult["isError"] as? Bool == true)
+        let activeError = ((activeResult["content"] as? [[String: Any]])?.first?["text"] as? String) ?? ""
+        #expect(activeError.contains("review_plan"))
+    }
+
+    @MainActor @Test func deskModelProcessesDeduplicatesAndDiscardsAgentCrossReviewRequests() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let script = repoRoot.appendingPathComponent("ChatDirectoryRuntime/server.py")
+        let inbox = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: inbox) }
+
+        let providers: [AgentConnectionID] = [
+            AgentIntegrationFactory.antigravityProfile.connection,
+            AgentIntegrationFactory.claudeProfile.connection,
+            AgentIntegrationFactory.codexProfile.connection,
+        ]
+        for author in providers {
+            let model = DeskModel()
+            model.crossReviewRequestDirectory = inbox
+            let project = Project(path: "/tmp/demo-\(author.agent.rawValue)")
+            let chatID = "chat-agent-\(author.agent.rawValue)"
+            var chat = Chat(session: .init(connection: author, nativeID: "native-\(chatID)"), projectID: project.id, title: "Test", model: "default-model")
+            chat.id = chatID
+            var searchChat = Chat(session: .init(connection: author, nativeID: "native-search-\(chatID)"), projectID: project.id, title: "Search", model: "default-model")
+            searchChat.id = "search-\(chatID)"
+            searchChat.chatSearch = true
+            model.state.projects = [project]
+            model.state.chats = [chat, searchChat]
+
+            // Interactive chat gets --cross-review-inbox; scheduled and chat-search do not.
+            let interactiveArgs = try #require(model.chatDirectoryArguments(for: chatID, scheduled: false, script: script))
+            #expect(interactiveArgs.contains(ChatDirectory.Flag.crossReviewInbox))
+            let scheduledArgs = try #require(model.chatDirectoryArguments(for: chatID, scheduled: true, script: script))
+            #expect(!scheduledArgs.contains(ChatDirectory.Flag.crossReviewInbox))
+            let searchArgs = try #require(model.chatDirectoryArguments(for: searchChat.id, scheduled: false, script: script))
+            #expect(!searchArgs.contains(ChatDirectory.Flag.crossReviewInbox))
+
+            // Keep chat busy so `queueContinuation` records the queued message without attempting network delivery.
+            model.runs[chatID] = ChatRunState(running: true, turnID: "t1")
+            let req1 = CrossReviewRequest(id: "r1-\(author.agent.rawValue)", sourceChatID: chatID, task: "Review architecture", rounds: 3, reviewer: "opus", reviewerEffort: "high")
+            let req2 = CrossReviewRequest(id: "r2-\(author.agent.rawValue)", sourceChatID: chatID, task: "Duplicate", rounds: 2)
+            try CrossReviewRequestInbox.write(req1, directory: inbox)
+            try CrossReviewRequestInbox.write(req2, directory: inbox)
+
+            model.processCrossReviewRequests(for: chatID)
+            let queued = model.queuedMessages.filter { $0.threadID == chatID }
+            #expect(queued.count == 1)
+            #expect(queued[0].id == req1.queueLocalID)
+            #expect(queued[0].text == "/cross-review --rounds=3 --reviewer=opus --reviewer-effort=high -- Review architecture")
+            #expect(CrossReviewRequestInbox.load(state: model.state, chatID: chatID, directory: inbox).isEmpty)
+
+            // User's own queued message survives `discardCrossReviewRequests`, while the cross-review request is removed.
+            model.state.queuedMessages = model.queuedMessages + [
+                QueuedMessage(id: "local-user:keep", threadID: chatID, projectID: project.id, text: "Keep me", model: "default-model", effort: "high")
+            ]
+            let req3 = CrossReviewRequest(id: "r3-\(author.agent.rawValue)", sourceChatID: chatID, task: "Cancelled", rounds: 2)
+            try CrossReviewRequestInbox.write(req3, directory: inbox)
+            model.discardCrossReviewRequests(for: chatID)
+            #expect(model.queuedMessages.filter { $0.threadID == chatID }.map(\.id) == ["local-user:keep"])
+            #expect(CrossReviewRequestInbox.load(state: model.state, chatID: chatID, directory: inbox).isEmpty)
+
+            // Launch normalization clears orphaned pre-crash request files.
+            let orphan = CrossReviewRequest(id: "orphan-\(author.agent.rawValue)", sourceChatID: chatID, task: "Stale", rounds: 2)
+            try CrossReviewRequestInbox.write(orphan, directory: inbox)
+            model.normalizeInterruptedCrossReviewsOnLaunch()
+            #expect(CrossReviewRequestInbox.load(state: model.state, directory: inbox).isEmpty)
+        }
+    }
 }

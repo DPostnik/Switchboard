@@ -242,10 +242,11 @@ import AgentContract
         let afterInterrupt = run.interruptedFor == next.id
         runs[threadID, default: ChatRunState()].interruptedFor = nil
         var batch: [QueuedMessage] = [next]
-        if !afterInterrupt {
+        if !afterInterrupt && !next.id.hasPrefix(CrossReviewRequest.queueLocalIDPrefix) {
             let threadQueue = queuedMessages.filter { $0.threadID == threadID }
             for item in threadQueue.dropFirst() {
-                guard item.projectID == next.projectID, item.model == next.model, item.effort == next.effort else { break }
+                guard !item.id.hasPrefix(CrossReviewRequest.queueLocalIDPrefix),
+                      item.projectID == next.projectID, item.model == next.model, item.effort == next.effort else { break }
                 batch.append(item)
             }
         }

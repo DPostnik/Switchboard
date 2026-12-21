@@ -169,12 +169,14 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
                                           root: root.path, diagnosticsProject: root.path, host: host,
                                           handoffInbox: root.appendingPathComponent("inbox").path,
                                           handoffPlans: root.appendingPathComponent("plans").path,
+                                          crossReviewInbox: root.appendingPathComponent("cross-review-requests").path,
                                           backlog: .init(projectPath: root.path, projectName: "demo", allowWrites: true),
                                           appState: false)
                 + [ChatDirectory.Flag.planReview, planReviewDir.path],
             ChatDirectory.Capabilities(coreChats: true, search: true, inspect: true,
                                        diagnostics: true, hostTools: true,
-                                       handoff: true, handoffPlan: true, planReview: true,
+                                       handoff: true, handoffPlan: true, crossReviewStart: true,
+                                       planReview: true,
                                        backlogRead: true, backlogWrite: true, appState: false)
         ),
         (
@@ -184,6 +186,7 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
                                           root: root.path, diagnosticsProject: root.path, host: host,
                                           handoffInbox: root.appendingPathComponent("inbox").path,
                                           handoffPlans: root.appendingPathComponent("plans").path,
+                                          crossReviewInbox: root.appendingPathComponent("cross-review-requests").path,
                                           backlog: .init(projectPath: root.path, projectName: "demo", allowWrites: true),
                                           appState: true)
                 + [ChatDirectory.Flag.planReview, planReviewDir.path],

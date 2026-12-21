@@ -204,6 +204,12 @@ public enum AgentAutonomy {
                     language: language))
             }
         }
+        if capabilities.crossReviewStart {
+            sections.append(L10n.text(
+                "Кросс-ревью плана (`start_cross_review`):\n- Когда пользователь явно просит провести или продолжить кросс-ревью (в сообщении или инструкции), вызови `start_cross_review` и сразу заверши ход — Switchboard автоматически запустит кросс-ревью и подключит `review_plan`. Не вызывай без явной просьбы пользователя.",
+                "Plan cross-review (`start_cross_review`):\n- When the user explicitly asks to run or resume a cross-review (in chat or instructions), call `start_cross_review` and end your turn immediately — Switchboard automatically starts the cross-review and attaches `review_plan`. Never call without an explicit user request.",
+                language: language))
+        }
         if capabilities.backlogRead {
             let writeClause = capabilities.backlogWrite ? L10n.text(
                 " Для добавления или закрытия используй `add_backlog_item` и `close_backlog_item` (`source=\"auto|local|hub\"`): в хабе с `inbox` создаётся записка `mode: send`, локальный файл обновляется напрямую.",

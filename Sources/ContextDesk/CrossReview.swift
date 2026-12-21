@@ -346,12 +346,72 @@ extension DeskModel {
     }
 
     func normalizeInterruptedCrossReviewsOnLaunch() {
+        CrossReviewRequestInbox.removeAll(directory: crossReviewRequestDirectory)
         var changed = false
         for index in state.chats.indices where state.chats[index].crossReview?.status == .running {
             state.chats[index].crossReview?.markInterruptedForRestart()
             changed = true
         }
         if changed { persist() }
+    }
+
+    func hasQueuedCrossReviewRequest(chatID: String) -> Bool {
+        queuedMessages.contains { $0.threadID == chatID && $0.id.hasPrefix(CrossReviewRequest.queueLocalIDPrefix) }
+    }
+
+    func removeQueuedCrossReviewRequests(chatID: String) {
+        let filtered = queuedMessages.filter { !($0.threadID == chatID && $0.id.hasPrefix(CrossReviewRequest.queueLocalIDPrefix)) }
+        guard filtered.count != queuedMessages.count else { return }
+        state.queuedMessages = filtered
+        persist()
+    }
+
+    func discardCrossReviewRequests(for chatID: String) {
+        CrossReviewRequestInbox.removeAll(for: chatID, directory: crossReviewRequestDirectory)
+        removeQueuedCrossReviewRequests(chatID: chatID)
+    }
+
+    func processCrossReviewRequestsAsync() async {
+        let snapshot = state
+        let directory = crossReviewRequestDirectory
+        let requests = await Task.detached(priority: .utility) {
+            CrossReviewRequestInbox.load(state: snapshot, directory: directory)
+        }.value
+        applyCrossReviewRequests(requests)
+    }
+
+    func processCrossReviewRequests(for chatID: String? = nil) {
+        let requests = CrossReviewRequestInbox.load(state: state, chatID: chatID, directory: crossReviewRequestDirectory)
+        applyCrossReviewRequests(requests)
+    }
+
+    private func applyCrossReviewRequests(_ requests: [CrossReviewRequest]) {
+        guard !shuttingDown, !requests.isEmpty else { return }
+        var handledChats: Set<String> = []
+        for request in requests {
+            let chatID = request.sourceChatID
+            // Consume every valid/duplicate request once before queueing so an uncertain delivery never replays (Invariant 13).
+            guard CrossReviewRequestInbox.remove(request.id, directory: crossReviewRequestDirectory) else { continue }
+            guard handledChats.insert(chatID).inserted else { continue }
+            guard let chat = state.chats.first(where: { $0.id == chatID && !$0.isArchived && !$0.isScheduledRecord && $0.chatSearch != true }),
+                  let connection = chat.nativeSession?.connection,
+                  AgentIntegrationFactory.planReviewer(for: connection) != nil,
+                  runs[chatID]?.stopRequested != true,
+                  crossReviews[chatID] == nil,
+                  !hasQueuedCrossReviewRequest(chatID: chatID),
+                  let commandText = request.commandText(),
+                  let invocation = PlanReview.Invocation(commandText),
+                  invocation.invalidOption == nil else { continue }
+            let queued = queueContinuation(
+                chatID,
+                text: commandText,
+                localID: request.queueLocalID
+            )
+            if queued {
+                AppLog.lifecycle.notice("Agent-initiated cross-review queued for chat \(chatID, privacy: .public) (rounds: \(request.rounds), resume: \(request.wantsResume))")
+                ChatEventLog.append(chat: chatID, kind: "plan-review", text: "Agent requested cross-review; queued \(commandText)")
+            }
+        }
     }
 
     func isCrossReviewActive(chatID: String) -> Bool {

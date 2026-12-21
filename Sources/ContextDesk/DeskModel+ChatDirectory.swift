@@ -19,6 +19,7 @@ import AgentContract
         if !hasReviewBackgroundWork(id) { revokedReviewArguments[id] = nil }
         let review = crossReviews[id]?.arguments ?? revokedReviewArguments[id] ?? []
         let isInteractive = !scheduled && chat.chatSearch != true
+        let supportsCrossReview = isInteractive && chat.nativeSession.map { AgentIntegrationFactory.planReviewer(for: $0.connection) != nil } == true
         let backlog: ChatDirectory.BacklogConfiguration? = {
             guard isInteractive, let project, let dir = workingDirectory(forChat: id) else { return nil }
             return ChatDirectory.BacklogConfiguration(
@@ -33,6 +34,7 @@ import AgentContract
                                              recipe: chat.chatSearch == true ? chatSearchRecipe.path : nil, root: root, diagnosticsProject: diagnostics, host: host,
                                              handoffInbox: isInteractive ? handoffProposalDirectory.path : nil,
                                              handoffPlans: isInteractive ? handoffPlansDirectory.path : nil,
+                                             crossReviewInbox: supportsCrossReview ? crossReviewRequestDirectory.path : nil,
                                              backlog: backlog,
                                              appState: appState) + review
     }
@@ -55,10 +57,12 @@ import AgentContract
             allowWrites: BacklogHub.allowsWrites(permissions)
         )
         let appState = !scheduled && ChatDirectory.appStateAllowed(roleID: roleID)
+        let supportsCrossReview = !scheduled && AgentIntegrationFactory.planReviewer(for: agent) != nil
         return ChatDirectory.serverArguments(script: script.path, snapshot: chatDirectoryFile.path, chat: id, index: chatSearchIndexFile.path,
                                              root: Locations.root.path, diagnosticsProject: diagnostics, host: host,
                                              handoffInbox: scheduled ? nil : handoffProposalDirectory.path,
                                              handoffPlans: scheduled ? nil : handoffPlansDirectory.path,
+                                             crossReviewInbox: supportsCrossReview ? crossReviewRequestDirectory.path : nil,
                                              backlog: backlog,
                                              appState: appState) + (crossReviews[id]?.arguments ?? [])
     }

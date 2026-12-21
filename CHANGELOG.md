@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Added agent-initiated plan cross-review via the channel 3 `start_cross_review` tool in `switchboard_chats` (interactive Antigravity, Claude, and Codex chats): when explicitly requested by the user in chat or instructions, agents can trigger a 2- or 3-round cross-review (with optional task, reviewer, author, effort, or `--resume`) directly without an extra click; Switchboard validates and consumes each request once before queuing a non-batched `/cross-review` turn on clean turn completion, discards pending requests on stop/error or launch recovery, rejects duplicates and calls during an already active review, and excludes scheduled jobs and chat-search chats.
+
 - Kept running background tasks alive when stopping an active turn (matching sub-agent behavior): Antigravity (`ACPIntegration`) no longer marks running transcript tasks/sub-agents stopped or parks/terminates the chat worker on `outcome == .cancelled` (keeping transcript polling active until tasks finish or the user stops them manually), and Claude (`ClaudeIntegration`) keeps the CLI alive and stoppable for tasks tracked via `task_started`/`task_updated` as well as `background_tasks_changed`.
 
 - Fixed Switchboard Web chat opening scroll position: opening a chat now lands on the start of the latest unread assistant reply (with a 16 px top offset when taller than the viewport) or at the bottom latest message, stays anchored through IndexedDB hydration, network reconciliation, and `content-visibility: auto` layout expansion via `ResizeObserver`, and preserves manual scroll-up across incremental updates.

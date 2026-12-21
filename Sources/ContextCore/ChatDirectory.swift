@@ -146,6 +146,7 @@ public enum ChatDirectory {
         public static let logSubsystem = "--log-subsystem"
         public static let handoffInbox = "--handoff-inbox"
         public static let handoffPlans = "--handoff-plans"
+        public static let crossReviewInbox = "--cross-review-inbox"
         public static let planReview = "--plan-review"
         public static let backlogProject = "--backlog-project"
         public static let backlogProjectName = "--backlog-project-name"
@@ -204,6 +205,7 @@ public enum ChatDirectory {
         public var hostTools: Bool
         public var handoff: Bool
         public var handoffPlan: Bool
+        public var crossReviewStart: Bool
         public var planReview: Bool
         public var backlogRead: Bool
         public var backlogWrite: Bool
@@ -211,7 +213,8 @@ public enum ChatDirectory {
 
         public init(coreChats: Bool = false, search: Bool = false, inspect: Bool = false,
                     diagnostics: Bool = false, hostTools: Bool = false,
-                    handoff: Bool = false, handoffPlan: Bool = false, planReview: Bool = false,
+                    handoff: Bool = false, handoffPlan: Bool = false, crossReviewStart: Bool = false,
+                    planReview: Bool = false,
                     backlogRead: Bool = false, backlogWrite: Bool = false, appState: Bool = false) {
             self.coreChats = coreChats
             self.search = search
@@ -220,6 +223,7 @@ public enum ChatDirectory {
             self.hostTools = hostTools
             self.handoff = handoff
             self.handoffPlan = handoffPlan
+            self.crossReviewStart = crossReviewStart
             self.planReview = planReview
             self.backlogRead = backlogRead
             self.backlogWrite = backlogWrite
@@ -228,11 +232,12 @@ public enum ChatDirectory {
 
         public static let all = Capabilities(coreChats: true, search: true, inspect: true,
                                              diagnostics: true, hostTools: true,
-                                             handoff: true, handoffPlan: true, planReview: true,
+                                             handoff: true, handoffPlan: true, crossReviewStart: true,
+                                             planReview: true,
                                              backlogRead: true, backlogWrite: true, appState: true)
 
         public var isEmpty: Bool {
-            !(coreChats || search || inspect || diagnostics || hostTools || handoff || handoffPlan || planReview || backlogRead || backlogWrite || appState)
+            !(coreChats || search || inspect || diagnostics || hostTools || handoff || handoffPlan || crossReviewStart || planReview || backlogRead || backlogWrite || appState)
         }
 
         /// Derives enabled capabilities from `ChatDirectoryRuntime/server.py` argv (including `--plan-review`).
@@ -251,6 +256,7 @@ public enum ChatDirectory {
             let hasHost = hasDiagnostics && value(after: Flag.hostApp) != nil && value(after: Flag.logSubsystem) != nil
             let hasHandoff = value(after: Flag.handoffInbox) != nil && hasChat && (hasSnapshot || hasRoot)
             let hasHandoffPlan = value(after: Flag.handoffPlans) != nil && hasHandoff && hasRoot
+            let hasCrossReviewStart = value(after: Flag.crossReviewInbox) != nil && hasChat
             let hasPlanReview = value(after: Flag.planReview) != nil
             let hasBacklogRead = value(after: Flag.backlogProject) != nil
             let hasBacklogWrite = hasBacklogRead && args.contains(Flag.backlogAllowWrites)
@@ -259,6 +265,7 @@ public enum ChatDirectory {
                                 diagnostics: hasDiagnostics, hostTools: hasHost,
                                 handoff: hasHandoff,
                                 handoffPlan: hasHandoffPlan,
+                                crossReviewStart: hasCrossReviewStart,
                                 planReview: hasPlanReview,
                                 backlogRead: hasBacklogRead,
                                 backlogWrite: hasBacklogWrite,
@@ -273,7 +280,8 @@ public enum ChatDirectory {
     public static func serverArguments(script: String, snapshot: String?, chat: String, index: String? = nil, recipe: String? = nil,
                                        root: String? = nil, references: String? = nil, diagnosticsProject: String? = nil,
                                        host: HostApplication? = nil, handoffInbox: String? = nil,
-                                       handoffPlans: String? = nil, backlog: BacklogConfiguration? = nil,
+                                       handoffPlans: String? = nil, crossReviewInbox: String? = nil,
+                                       backlog: BacklogConfiguration? = nil,
                                        appState: Bool = false, maxObservationBytes: Int? = nil) -> [String] {
         var diagnostics: [String] = []
         if let diagnosticsProject {
@@ -284,6 +292,7 @@ public enum ChatDirectory {
             + (recipe.map { [Flag.recipe, $0] } ?? []) + (root.map { [Flag.root, $0] } ?? []) + (references.map { [Flag.references, $0] } ?? [])
             + (handoffInbox.map { [Flag.handoffInbox, $0] } ?? [])
             + (handoffPlans.map { [Flag.handoffPlans, $0] } ?? [])
+            + (crossReviewInbox.map { [Flag.crossReviewInbox, $0] } ?? [])
             + (backlog?.arguments ?? [])
             + (includeAppState ? [Flag.appState] : [])
             + (maxObservationBytes.map { [Flag.maxObservationBytes, String($0)] } ?? [])

@@ -15,6 +15,7 @@ import sys
 sys.dont_write_bytecode = True
 
 import argparse
+import contextlib
 import copy
 import importlib.util
 import json
@@ -24,6 +25,9 @@ import re
 import sqlite3
 import subprocess
 import tempfile
+import time
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 PROTOCOL = "2025-06-18"
@@ -394,6 +398,181 @@ def instructions(path):
     return text.strip() or None
 
 
+CROSS_REVIEW_MAX_TASK_BYTES = 4096
+CROSS_REVIEW_MAX_OPTION_BYTES = 128
+CROSS_REVIEW_MAX_EFFORT_BYTES = 32
+CROSS_REVIEW_EFFORTS = ["low", "medium", "high", "xhigh", "max"]
+CROSS_REVIEW_LAST_NS = 0
+
+START_CROSS_REVIEW_TOOL = {
+    "name": "start_cross_review",
+    "description": (
+        "Start (or resume) a plan cross-review in this chat when the user explicitly requests it in chat or instructions. "
+        "Queues a `/cross-review` turn for this chat that attaches `review_plan` and runs 2-3 isolated reviews automatically "
+        "as soon as you end this turn. Call once, then end your turn immediately without polling. Never call without an explicit user request. / "
+        "Запустить (или продолжить) кросс-ревью плана в этом чате по явной просьбе пользователя в чате или инструкции. "
+        "Ставит в очередь ход `/cross-review`, который автоматически подключает `review_plan` и запускает 2–3 изолированных ревью сразу после завершения хода. "
+        "Вызови один раз и сразу заверши ход без поллинга. Не вызывай без явной просьбы пользователя."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "task": {"type": "string", "description": "Optional task/topic for the plan (omit to use this chat's current task; max 4096 UTF-8 bytes)"},
+            "rounds": {"type": "integer", "minimum": 2, "maximum": 3, "default": 2, "description": "Number of independent review rounds (2 or 3)"},
+            "reviewer": {"type": "string", "description": "Optional Claude or Codex reviewer model ID or alias (e.g. claude-fable-5-2, gpt-6.2-astra, fable, opus, astra, sol)"},
+            "reviewer_effort": {"type": "string", "enum": CROSS_REVIEW_EFFORTS, "description": "Optional reviewer reasoning effort"},
+            "author": {"type": "string", "description": "Optional author model ID or alias override for this chat's provider"},
+            "author_effort": {"type": "string", "enum": CROSS_REVIEW_EFFORTS, "description": "Optional author reasoning effort"},
+            "resume": {"type": "boolean", "default": False, "description": "Set true only when the user asked to resume a paused/failed cross-review in this chat"},
+        },
+        "additionalProperties": False,
+    },
+    "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False},
+}
+
+
+def cross_review_start_available(options):
+    return bool(getattr(options, "cross_review_inbox", None) and options.chat and CHAT_ID.fullmatch(options.chat))
+
+
+def _cross_review_token_option(arguments, key, max_bytes):
+    if key not in arguments or arguments[key] is None:
+        return None
+    value = arguments[key]
+    if not isinstance(value, str):
+        raise ValueError(f"Invalid {key} / Недопустимый параметр {key}")
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if len(cleaned.encode("utf-8")) > max_bytes or any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in cleaned):
+        raise ValueError(f"Invalid {key} / Недопустимый параметр {key}")
+    return cleaned
+
+
+def _cross_review_effort_option(arguments, key):
+    value = _cross_review_token_option(arguments, key, CROSS_REVIEW_MAX_EFFORT_BYTES)
+    if value is None:
+        return None
+    lowered = value.lower()
+    if lowered in ("x-high", "extra", "extra-high", "extra_high"):
+        lowered = "xhigh"
+    if lowered not in CROSS_REVIEW_EFFORTS:
+        raise ValueError(f"Invalid {key}: must be one of {', '.join(CROSS_REVIEW_EFFORTS)} / Недопустимый {key}")
+    return lowered
+
+
+def start_cross_review(options, arguments):
+    if not cross_review_start_available(options):
+        raise ValueError("Cross-review launch is unavailable in this chat / Запуск кросс-ревью недоступен в этом чате")
+    active_review_dir = getattr(options, "plan_review", None)
+    if active_review_dir and Path(active_review_dir).is_dir():
+        raise ValueError("Cross-review is already active in this chat; call review_plan instead / Кросс-ревью уже активно в этом чате; используй review_plan")
+    allowed_keys = {"task", "rounds", "reviewer", "reviewer_effort", "author", "author_effort", "resume"}
+    if arguments.keys() - allowed_keys:
+        raise ValueError("Unexpected arguments / Недопустимые аргументы")
+    raw_task = arguments.get("task", "")
+    if raw_task is None:
+        raw_task = ""
+    if not isinstance(raw_task, str) or any((ord(ch) < 32 and ch not in ("\t", "\n", "\r")) or ord(ch) == 127 for ch in raw_task):
+        raise ValueError("Invalid task / Недопустимое описание задачи")
+    task = raw_task.strip()
+    if len(task.encode("utf-8")) > CROSS_REVIEW_MAX_TASK_BYTES:
+        raise ValueError(f"Task is too large (max {CROSS_REVIEW_MAX_TASK_BYTES} bytes) / Описание задачи слишком большое (макс. {CROSS_REVIEW_MAX_TASK_BYTES} байт)")
+    rounds = arguments.get("rounds", 2)
+    if type(rounds) is not int or rounds not in (2, 3):
+        raise ValueError("rounds must be 2 or 3 / Параметр rounds должен быть 2 или 3")
+    resume = arguments.get("resume", False)
+    if not isinstance(resume, bool):
+        raise ValueError("resume must be a boolean / Параметр resume должен быть boolean")
+    reviewer = _cross_review_token_option(arguments, "reviewer", CROSS_REVIEW_MAX_OPTION_BYTES)
+    reviewer_effort = _cross_review_effort_option(arguments, "reviewer_effort")
+    author = _cross_review_token_option(arguments, "author", CROSS_REVIEW_MAX_OPTION_BYTES)
+    author_effort = _cross_review_effort_option(arguments, "author_effort")
+
+    inbox = Path(options.cross_review_inbox)
+    if inbox.is_symlink():
+        raise ValueError("Invalid cross-review inbox / Недопустимая папка запросов кросс-ревью")
+    os.makedirs(inbox, mode=0o700, exist_ok=True)
+    if inbox.is_symlink() or not inbox.is_dir():
+        raise ValueError("Invalid cross-review inbox / Недопустимая папка запросов кросс-ревью")
+    for entry in inbox.iterdir():
+        if entry.name.startswith(".") or entry.suffix != ".json" or entry.is_symlink() or not entry.is_file():
+            continue
+        existing = load(entry)
+        if isinstance(existing, dict) and existing.get("sourceChatID") == options.chat:
+            return {
+                "requested": False,
+                "alreadyRequested": True,
+                "request_id": existing.get("id"),
+                "status": "already_queued",
+                "message": (
+                    "Cross-review is already queued for this chat; nothing was sent again. End your turn now and wait for Switchboard to start it. / "
+                    "Кросс-ревью уже поставлено в очередь для этого чата; повторно ничего не отправлено. Заверши ход сейчас и жди запуска от Switchboard."
+                ),
+            }
+
+    global CROSS_REVIEW_LAST_NS
+    now_ns = max(time.time_ns(), CROSS_REVIEW_LAST_NS + 1)
+    CROSS_REVIEW_LAST_NS = now_ns
+    request_id = f"{now_ns}-{uuid.uuid4()}"
+    payload = {
+        "version": 1,
+        "id": request_id,
+        "sourceChatID": options.chat,
+        "task": task,
+        "rounds": rounds,
+        "createdAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    if reviewer is not None:
+        payload["reviewer"] = reviewer
+    if reviewer_effort is not None:
+        payload["reviewerEffort"] = reviewer_effort
+    if author is not None:
+        payload["author"] = author
+    if author_effort is not None:
+        payload["authorEffort"] = author_effort
+    if resume:
+        payload["resume"] = True
+
+    encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    temp_path = inbox / f".{request_id}.tmp"
+    final_path = inbox / f"{request_id}.json"
+    descriptor = os.open(temp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(encoded)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp_path, final_path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(temp_path)
+        raise
+    result = {
+        "requested": True,
+        "request_id": request_id,
+        "rounds": rounds,
+        "task": task,
+        "resume": resume,
+        "status": "queued_for_turn_end",
+        "message": (
+            "Cross-review queued for this chat. End your turn now without polling or extra commands: "
+            "Switchboard will automatically start the cross-review and attach review_plan on the next turn. / "
+            "Кросс-ревью поставлено в очередь для этого чата. Заверши ход сейчас без поллинга и лишних команд: "
+            "Switchboard автоматически запустит кросс-ревью и подключит review_plan на следующем ходе."
+        ),
+    }
+    if reviewer is not None:
+        result["reviewer"] = reviewer
+    if reviewer_effort is not None:
+        result["reviewer_effort"] = reviewer_effort
+    if author is not None:
+        result["author"] = author
+    if author_effort is not None:
+        result["author_effort"] = author_effort
+    return result
+
+
 PLAN_REVIEW_TOOL = {
     "name": "review_plan",
     "description": ("Request independent plan review in this chat. Submit material once per round (optionally specifying reviewer and effort if the user asked to override the default in this chat). "
@@ -701,6 +880,7 @@ def handle(request, options):
                 + ([DIAGNOSTICS_TOOL] if getattr(options, "diagnostics_project", None) else []) + ([APP_LOG_TOOL, RESTART_TOOL] if host else [])
                 + ([LIST_PROJECTS_TOOL, PREPARE_HANDOFF_TOOL] if handoff_available(options) else [])
                 + ([CREATE_HANDOFF_PLAN_TOOL, COMPLETE_HANDOFF_STEP_TOOL] if handoff_plans_available(options) else [])
+                + ([START_CROSS_REVIEW_TOOL] if cross_review_start_available(options) else [])
                 + ([PLAN_REVIEW_TOOL] if getattr(options, "plan_review", None) and Path(options.plan_review).is_dir() else [])
                 + ([LIST_BACKLOG_TOOL] if backlog_read_available(options) else [])
                 + ([ADD_BACKLOG_ITEM_TOOL, CLOSE_BACKLOG_ITEM_TOOL] if backlog_write_available(options) else [])
@@ -713,6 +893,10 @@ def handle(request, options):
                 raise ValueError("Arguments must be an object / Аргументы должны быть объектом")
             if name == "review_plan":
                 result = plan_review(options, arguments)
+            elif name == "start_cross_review":
+                if not cross_review_start_available(options):
+                    raise ValueError("Unknown tool")
+                result = start_cross_review(options, arguments)
             elif name == "list_projects":
                 if not handoff_available(options):
                     raise ValueError("Unknown tool")
@@ -830,6 +1014,7 @@ def main():
     parser.add_argument("--plan-review-rounds", type=int, choices=[2, 3], default=2)
     parser.add_argument("--handoff-inbox", help="owner-only folder for staged handoff confirmation cards")
     parser.add_argument("--handoff-plans", help="owner-only folder for multi-step handoff plan files")
+    parser.add_argument("--cross-review-inbox", help="owner-only folder for agent-initiated cross-review launch requests")
     parser.add_argument("--backlog-project", help="current project directory for app-owned backlog tools")
     parser.add_argument("--backlog-project-name", help="registered Switchboard project name for backlog matching")
     parser.add_argument("--backlog-hub", help="optional user-configured central backlog hub folder")

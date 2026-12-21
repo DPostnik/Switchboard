@@ -4,7 +4,7 @@ The single reference for roles, project access settings, the command sandbox, th
 and approvals. Read it before any change in these areas, including a one-line fix. If a change makes
 a statement here false, update this file in the same commit.
 
-State described: 2026-12-20. Sections 1-4 are the model and change rarely. Section 5 is the current
+State described: 2026-12-21. Sections 1-4 are the model and change rarely. Section 5 is the current
 implementation state and changes with every delivered step.
 
 Historical rollout diaries and retired-surface logs (2026-11 – 2026-12) live in
@@ -275,6 +275,18 @@ Do not reopen these without the user.
   and `boundaryCrossing` pauses for manual launch before resuming in the new `(project, role)`
   boundary. Editing or skipping a `pending` step writes atomically under `flock` and pauses
   `autoAdvance` with `planModified`.
+- **Agent-initiated plan cross-review (`start_cross_review`, user decision 2026-12-21):**
+  interactive Antigravity, Claude, and Codex chats with `.chatDirectory` receive
+  `start_cross_review` through channel 3 (`--cross-review-inbox`, owner-only
+  `cross-review-requests/` outside every agent sandbox). On explicit user request in chat or
+  instructions, the agent calls `start_cross_review` (bounded task, rounds 2–3, optional
+  reviewer/author/effort/resume; at most one pending request per chat); Switchboard validates and
+  consumes the request file once (invariant 13) and queues a `/cross-review` turn for that chat on
+  clean turn completion without an extra confirmation click. Accepted consequence: relies on
+  prompt/instruction gating so an erroneous call or prompt injection in an interactive chat can
+  spend isolated reviewer tokens (tools disabled, no files/history/credentials, bounded input).
+  Stopping or failing a turn discards pending requests; active cross-reviews reject duplicates;
+  scheduled jobs and chat-search chats remain excluded.
 - **App-owned project backlog tools (2026-12-19):** regular interactive chats with `.chatDirectory`
   receive read-only `list_backlog` through channel 3; writable roles (`Editor`, `Developer`,
   `Routine operator`, `Operator`; `Reader` stays read-only) also receive `add_backlog_item` and
@@ -414,8 +426,11 @@ Injectable OAuth token test seam: `ClaudeBoundaryToken.resolve(_:now:minimumLife
 ### Plan cross-review
 
 An explicit `/cross-review`, `/project:cross-review`, or `$cross-review` command (including
-`--resume`) in an interactive Antigravity, Claude, or Codex chat authorizes that run to call the
-fixed channel 3 `review_plan` tool. Its ephemeral exchange folder stays outside project grants;
+`--resume`), or an agent-initiated `start_cross_review` call (channel 3 `--cross-review-inbox`,
+outside every agent sandbox; user decision 2026-12-21, consumed once before queueing a standard
+`/cross-review` turn on clean completion, invariant 13), in an interactive Antigravity, Claude, or
+Codex chat authorizes that run to call the fixed channel 3 `review_plan` tool. Its ephemeral
+exchange folder stays outside project grants;
 arguments carry only bounded text, round number, optional typed `summary`/`feedback_summary`
 (`<= 600` B), and optional `reviewer`/`effort` (locked when set by CLI flags; unknown targets fail
 closed; Antigravity is author-only). Submission/status return immediately (`wakeup: true`) and

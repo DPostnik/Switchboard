@@ -145,6 +145,8 @@ struct ChatRunState: Equatable {
     /// The latest answer text per chat during a turn; it becomes the chat's recap when the turn ends.
     var latestAnswers: [String: String] = [:]
     var crossReviews: [String: CrossReview] = [:]
+    /// Owner-only inbox for agent-initiated `start_cross_review` requests; tests point it at a temp folder.
+    var crossReviewRequestDirectory = CrossReviewRequestInbox.directory
     // A worker with live children may keep the old server after revocation. Its deleted folder disables review.
     var revokedReviewArguments: [String: [String]] = [:]
     var turnProgressBuffers: [String: TurnProgressBuffer] = [:]
@@ -2306,6 +2308,11 @@ struct ChatRunState: Equatable {
         }
         runs[threadID, default: ChatRunState()].priorityMessageID = nil
         cleanTemporaryPhotos()
+        if status == .completed && !hasError {
+            processCrossReviewRequests(for: threadID)
+        } else {
+            discardCrossReviewRequests(for: threadID)
+        }
         scheduleQueue(threadID: threadID)
     }
     private func setDelivery(_ id: String, phase: String) {
@@ -2346,6 +2353,7 @@ struct ChatRunState: Equatable {
         }
         stopCrossReview(thread)
         removeQueuedCrossReviewWakeups(chatID: thread)
+        discardCrossReviewRequests(for: thread)
         runs[thread, default: ChatRunState()].priorityMessageID = nil
         runs[thread, default: ChatRunState()].interruptedFor = nil
         runs[thread, default: ChatRunState()].queuePaused = true

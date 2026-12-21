@@ -15,6 +15,7 @@ import AgentContract
                 if activeWork || NSApplication.shared.isActive || !self.settingsProposalsLoaded || !self.handoffProposalsLoaded || !self.handoffPlansLoaded {
                     await self.refreshSettingsProposalsAsync()
                     await self.refreshHandoffProposalsAsync()
+                    await self.processCrossReviewRequestsAsync()
                     await self.refreshHandoffPlansAsync()
                     guard !Task.isCancelled else { return }
                 }
