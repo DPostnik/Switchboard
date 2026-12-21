@@ -124,6 +124,8 @@ export const strings = {
   copied: ['Скопировано', 'Copied'],
   copyMessage: ['Копировать сообщение', 'Copy message'],
   jumpToLatest: ['К последнему сообщению', 'Jump to the latest message'],
+  messageNavigation: ['Навигация по сообщениям чата', 'Chat message navigation'],
+  imageMessagePreview: ['Изображение', 'Image'],
   selectChat: ['Выбери чат слева или начни новый.', 'Pick a chat on the left or start a new one.'],
   chatMissing: ['Чат не найден. Возможно, он истёк в облаке или закрыт на Mac.', 'Chat not found. It may have expired in the cloud or been closed on the Mac.'],
   chatStarting: ['Чат запускается на Mac. Он появится здесь через несколько секунд.', 'The chat is starting on the Mac. It will appear here in a few seconds.'],

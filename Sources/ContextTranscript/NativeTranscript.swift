@@ -164,6 +164,12 @@ public struct NativeTranscript: NSViewRepresentable {
     /// Shown while newer text lies below the viewport; one click returns to the end.
     private let jumpToLatest = JumpToLatestButton()
     private var jumpToLatestShown = false
+    /// Vertical tick-mark mini-navigation bar floating along the transcript's left edge.
+    let minimap = TranscriptMinimapView()
+    let minimapPreview = TranscriptMinimapPreviewView()
+    private(set) var minimapEntries: [TranscriptMinimapEntry] = []
+    private var hoveredMinimapTick: TranscriptMinimapTick?
+    private var hoveredMinimapCenterY: CGFloat = 0
     /// True from a trackpad gesture's start through its momentum. Moving the clip view meanwhile fought the
     /// rubber band at the end, so streamed text waits; `deferredEndScroll` is the end the reader was at.
     private var liveScrolling = false
@@ -206,6 +212,8 @@ public struct NativeTranscript: NSViewRepresentable {
             incrementalState = nil
             releaseRenderedChats()
             jumpToLatest.applyTheme()
+            minimap.applyTheme()
+            minimapPreview.applyTheme()
             workingIndicator.updateColor()
             needsDisplay = true
             transcript.needsDisplay = true
@@ -218,6 +226,8 @@ public struct NativeTranscript: NSViewRepresentable {
         renderCache.invalidateStyles()
         incrementalState = nil
         releaseRenderedChats()
+        minimap.applyTheme()
+        minimapPreview.applyTheme()
     }
 
     public init(pasteboard: NSPasteboard = .general, positions: TranscriptReadingPositions = TranscriptReadingPositions()) {
@@ -272,6 +282,15 @@ public struct NativeTranscript: NSViewRepresentable {
         jumpToLatest.target = self; jumpToLatest.action = #selector(jumpToEnd)
         jumpToLatest.alphaValue = 0
         addSubview(jumpToLatest, positioned: .above, relativeTo: nil)
+        minimap.isHidden = true
+        minimap.onSelectTick = { [weak self] tick, animated in
+            _ = self?.jumpToMessage(itemID: tick.targetID, animated: animated)
+        }
+        minimap.onHoverTick = { [weak self] tick, centerY in
+            self?.updateMinimapPreview(tick: tick, centerY: centerY)
+        }
+        addSubview(minimap, positioned: .above, relativeTo: nil)
+        addSubview(minimapPreview, positioned: .above, relativeTo: nil)
         (transcript as? TranscriptTextView)?.didDrawText = { [weak self] in self?.positionWorkingIndicator() }
         (transcript as? TranscriptTextView)?.hoverChanged = { [weak self] point in self?.updateHover(at: point) }
         (transcript as? TranscriptTextView)?.beforeSelectAll = { [weak self] in self?.renderHistory() }
@@ -305,6 +324,8 @@ public struct NativeTranscript: NSViewRepresentable {
         workingTimer?.invalidate(); workingTimer = nil
         afterClick.removeAll()
         clearHistoryBacklog(); previous = []; ranges = []
+        minimapEntries = []; minimap.clearHover(); minimap.configure(ticks: [], totalEntries: 0); minimap.isHidden = true
+        minimapPreview.setShown(false)
         groupingMemo = nil; actionGroups = [:]; renderCache.removeAll(); incrementalState = nil
         releaseRenderedChats()
         transcript.textStorage?.setAttributedString(NSAttributedString())
@@ -431,7 +452,14 @@ public struct NativeTranscript: NSViewRepresentable {
         didSet {
             guard isCovered != oldValue else { return }
             if isCovered, let window, window.firstResponder === transcript { window.makeFirstResponder(nil) }
-            if !isCovered { scheduleReadCheck() }
+            if isCovered {
+                minimap.clearHover()
+                minimap.isHidden = true
+                minimapPreview.setShown(false)
+            } else {
+                needsLayout = true
+                scheduleReadCheck()
+            }
         }
     }
 
@@ -634,6 +662,7 @@ public struct NativeTranscript: NSViewRepresentable {
             Perf.event("chat.rerender", "\(conversationID ?? "") \(renderCount - rendersBefore) of \(items.count) rows, from row \(common), kept \(suffix) at the end")
         }
         self.conversationID = conversationID; editCount += 1
+        refreshMinimapEntries()
         needsLayout = true
         if switched {
             needsEndScroll = false
@@ -909,7 +938,8 @@ public struct NativeTranscript: NSViewRepresentable {
         let jumpSize = (30 * zoom).rounded()
         jumpToLatest.frame = NSRect(x: ((bounds.width - jumpSize) / 2).rounded(), y: isFlipped ? bounds.height - jumpSize - 16 : 16,
                                     width: jumpSize, height: jumpSize)
-        defer { scheduleReadCheck(); updateJumpToLatest() }
+        layoutMinimap(margin: margin)
+        defer { scheduleReadCheck(); updateJumpToLatest(); updateMinimapVisibility(allowLayoutFallback: !liveScrolling) }
         guard contentSize.width > 0, contentSize.height > 0, !previous.isEmpty else { return }
         keepEndPinned()
         if let position = pendingPosition {
@@ -965,6 +995,158 @@ public struct NativeTranscript: NSViewRepresentable {
     @objc func jumpToEnd() {
         scrollToEnd()
         updateJumpToLatest()
+    }
+
+    // MARK: Message minimap
+
+    private func refreshMinimapEntries() {
+        guard !isDocument else {
+            if !minimapEntries.isEmpty {
+                minimapEntries = []
+                minimap.clearHover()
+                minimap.configure(ticks: [], totalEntries: 0)
+            }
+            return
+        }
+        let allItems = historyBacklog.isEmpty ? previous : (historyBacklog + previous)
+        let next = TranscriptMinimapLayout.entries(from: allItems)
+        guard next != minimapEntries else { return }
+        minimapEntries = next
+        if hoveredMinimapTick != nil {
+            minimap.clearHover()
+        }
+    }
+
+    private func layoutMinimap(margin: CGFloat) {
+        guard !isDocument, !isCovered,
+              bounds.width >= TranscriptMinimapLayout.minViewportWidth,
+              bounds.height >= TranscriptMinimapLayout.minViewportHeight else {
+            minimap.clearHover()
+            minimap.isHidden = true
+            minimapPreview.setShown(false)
+            return
+        }
+        let maxTicks = TranscriptMinimapLayout.maxTicks(forAvailableHeight: max(0, bounds.height - 100))
+        let ticks = TranscriptMinimapLayout.ticks(from: minimapEntries, maxTicks: maxTicks)
+        minimap.configure(ticks: ticks, totalEntries: minimapEntries.count)
+        guard ticks.count >= 2 else {
+            minimap.clearHover()
+            minimap.isHidden = true
+            minimapPreview.setShown(false)
+            return
+        }
+        let barHeight = TranscriptMinimapLayout.barHeight(tickCount: ticks.count)
+        let screenMargin = margin * zoom
+        let barWidth = TranscriptMinimapView.viewWidth
+        let x = min(14, max(4, ((screenMargin - barWidth) / 2).rounded()))
+        let y = ((bounds.height - barHeight) / 2).rounded()
+        minimap.frame = NSRect(x: x, y: y, width: barWidth, height: barHeight)
+        minimap.isHidden = false
+        if let hovered = hoveredMinimapTick {
+            let size = minimapPreview.update(tick: hovered, totalEntries: minimapEntries.count)
+            positionMinimapPreview(size: size)
+        }
+    }
+
+    /// Queries only already-laid-out glyphs inside the viewport (O(log N) binary search over `ranges`),
+    /// so 120 Hz scrolling triggers zero additional TextKit layout.
+    private func updateMinimapVisibility(allowLayoutFallback: Bool = false) {
+        guard !minimap.isHidden, !minimap.ticks.isEmpty, !previous.isEmpty, !ranges.isEmpty,
+              let manager = transcript.layoutManager, let container = transcript.textContainer,
+              let storage = transcript.textStorage, storage.length > 0 else { return }
+        let viewport = contentView.bounds
+        guard viewport.height > 0 else { return }
+        let origin = transcript.textContainerOrigin
+        let localRect = NSRect(
+            x: max(0, viewport.minX - origin.x),
+            y: max(0, viewport.minY - origin.y),
+            width: max(1, viewport.width),
+            height: max(1, viewport.height)
+        )
+        var glyphs = manager.glyphRange(forBoundingRectWithoutAdditionalLayout: localRect, in: container)
+        if glyphs.length == 0 && allowLayoutFallback {
+            glyphs = manager.glyphRange(forBoundingRect: localRect, in: container)
+        }
+        guard glyphs.length > 0 else { return }
+        let characters = manager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        guard characters.length > 0 else { return }
+        let firstChar = min(characters.location, storage.length - 1)
+        let lastChar = min(max(firstChar, NSMaxRange(characters) - 1), storage.length - 1)
+        guard let firstRow = Self.rangeIndex(containing: firstChar, in: ranges),
+              let lastRow = Self.rangeIndex(containing: lastChar, in: ranges) else { return }
+        let offset = historyBacklog.count
+        let visibleRows = (offset + firstRow)...(offset + max(firstRow, lastRow))
+        let visibleTicks = TranscriptMinimapLayout.visibleTickRange(in: minimap.ticks, visibleRows: visibleRows)
+        minimap.setVisibleRange(visibleTicks)
+    }
+
+    private func updateMinimapPreview(tick: TranscriptMinimapTick?, centerY: CGFloat) {
+        hoveredMinimapTick = tick
+        hoveredMinimapCenterY = centerY
+        guard let tick, !minimap.isHidden, !isCovered, !isDocument else {
+            minimapPreview.setShown(false)
+            return
+        }
+        let size = minimapPreview.update(tick: tick, totalEntries: minimapEntries.count)
+        positionMinimapPreview(size: size)
+        minimapPreview.setShown(true)
+    }
+
+    private func positionMinimapPreview(size: NSSize) {
+        let anchor = minimap.convert(NSPoint(x: minimap.bounds.maxX, y: hoveredMinimapCenterY), to: self)
+        let x = min(bounds.width - size.width - 12, minimap.frame.maxX + 6)
+        let minY: CGFloat = 12
+        let maxY = max(minY, bounds.height - size.height - 12)
+        let y = min(maxY, max(minY, (anchor.y - size.height / 2).rounded()))
+        minimapPreview.frame = NSRect(x: max(12, x.rounded()), y: y, width: size.width, height: size.height)
+    }
+
+    /// Scrolls smoothly (or instantly while scrubbing / under Reduce Motion) to the start of `itemID`.
+    @discardableResult public func jumpToMessage(itemID: String, animated: Bool = true) -> Bool {
+        if let index = historyBacklog.firstIndex(where: { $0.id == itemID || actionGroups[$0.id]?.contains { $0.id == itemID } == true }) {
+            renderHistory(from: index)
+        }
+        let rowID = previous.contains(where: { $0.id == itemID }) ? itemID
+            : actionGroups.first(where: { $0.value.contains { $0.id == itemID } })?.key
+        guard let rowID, let index = previous.firstIndex(where: { $0.id == rowID }), ranges.indices.contains(index),
+              ranges[index].length > 0, let storage = transcript.textStorage, let manager = transcript.layoutManager,
+              NSMaxRange(ranges[index]) <= storage.length else { return false }
+        let row = ranges[index]
+        let text = storage.string as NSString
+        var start = row.location
+        while start < NSMaxRange(row),
+              CharacterSet.whitespacesAndNewlines.contains(Unicode.Scalar(text.character(at: start)) ?? " ") {
+            start += 1
+        }
+        let targetChar = min(start, NSMaxRange(row) - 1)
+        manager.ensureLayout(forCharacterRange: NSRange(location: 0, length: min(storage.length, targetChar + 1)))
+        let glyph = manager.glyphIndexForCharacter(at: targetChar)
+        let line = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        let maxY = max(0, transcript.frame.height - contentView.bounds.height)
+        let y = min(maxY, max(0, line.minY + transcript.textContainerOrigin.y - 18))
+        pendingPosition = nil; needsEndScroll = false; pinnedToEnd = false; deferredEndScroll = nil
+        if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion && window != nil {
+            NSAnimationContext.runAnimationGroup({ context in
+                context.duration = 0.18
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                contentView.animator().setBoundsOrigin(NSPoint(x: 0, y: y))
+            }, completionHandler: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.reflectScrolledClipView(self.contentView)
+                    self.updateJumpToLatest()
+                    self.updateMinimapVisibility()
+                    self.rememberPosition()
+                }
+            })
+        } else {
+            contentView.scroll(to: NSPoint(x: 0, y: y))
+            reflectScrolledClipView(contentView)
+            updateJumpToLatest()
+            updateMinimapVisibility(allowLayoutFallback: true)
+            rememberPosition()
+        }
+        return true
     }
 
     /// Scrolls to the message holding `itemID` (a tool call inside a collapsed action row brings up that row) and
@@ -1067,6 +1249,7 @@ public struct NativeTranscript: NSViewRepresentable {
         layoutTowardEnd()
         keepEndPinned()
         updateJumpToLatest()
+        updateMinimapVisibility()
         if liveScrolling {
             scheduleRememberPosition()
         } else {

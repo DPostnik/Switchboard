@@ -15,6 +15,7 @@ import type { EngineLike } from './engineLike'
 import { commandStatusText, formatDate, formatElapsed, formatRelative, statusTone } from './format'
 import { HandoffPlanCard } from './HandoffPlanCard'
 import { Icon } from './Icon'
+import { ChatMinimap } from './ChatMinimap'
 import { computeOpenScrollTop, findMessageElement, findUnreadAnchorMessageID, isNearBottom, measureAnchorTop } from './chatScroll'
 import { MessageImages } from './MessageImages'
 import { ProviderIcon, providerOf, type ProviderKind } from './ProviderIcon'
@@ -307,6 +308,28 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
     }
   }, [key])
 
+  const jumpToMessage = useCallback((messageID: string, instant: boolean) => {
+    const element = scroller.current
+    if (!element) return
+    const target = findMessageElement(element, messageID)
+    if (!target) return
+    openUnread.current = false
+    const maxScrollTop = Math.max(0, element.scrollHeight - element.clientHeight)
+    const top = Math.max(0, Math.min(maxScrollTop, measureAnchorTop(element, target) - 16))
+    const nearBottom = isNearBottom(element.scrollHeight, top, element.clientHeight)
+    userScrolled.current = !nearBottom
+    atBottom.current = nearBottom
+    updateAway(!nearBottom)
+    const reduceMotion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+    if (instant || reduceMotion) {
+      element.scrollTop = top
+      programmaticTop.current = element.scrollTop
+    } else {
+      programmaticTop.current = null
+      element.scrollTo({ top, behavior: 'smooth' })
+    }
+  }, [updateAway])
+
   const jump = () => {
     const element = scroller.current
     if (!element) return
@@ -415,6 +438,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
             {chat.running && <WorkingRow chat={chat} />}
           </div>
         </div>
+        <ChatMinimap scrollerRef={scroller} messages={messages} author={author} lang={currentLang} onJump={jumpToMessage} />
         <button
           type="button"
           className={'jump-button' + (away ? ' visible' : '')}
