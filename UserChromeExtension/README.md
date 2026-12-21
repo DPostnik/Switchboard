@@ -84,10 +84,11 @@ Operations and parameters:
   pixels of that screenshot returns a zoomed region (`zoom`) at up to native
   resolution and keeps the mapping. Optional `waitSeconds` as for read.
   Rejects output over 700,000 base64 characters.
-Pointer and key input select the leased tab before dispatch because Chrome can
-acknowledge input to inactive tabs without delivering DOM events. The browser
-window is not foregrounded, and no later action restores an earlier selected tab.
-Reads and screenshots remain in the background.
+Reads, screenshots, pointer/key/scroll input, and file uploads all execute in the
+background without calling `chrome.tabs.update({active: true})` or foregrounding the
+Chrome window, using isolated-world DOM actions with a CDP `userGesture` so the user's
+active app, window, tab, and cursor are never stolen. Out-of-process cross-origin iframe
+coordinate clicks require the tab to already be active (`active_tab_required`).
 
 - `input`: `{action,expectedURL,documentToken,frameId?,ref?|x,y,...}`. Arguments are
   validated before Chrome is touched.

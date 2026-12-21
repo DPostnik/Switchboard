@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Stopped My Chrome (`switchboard_user_chrome`) from stealing cursor, tab, or window focus on macOS: removed all `chrome.tabs.update({active: true})` calls from `UserChromeExtension` (`1.5.0`) and switched `click`, `type`, `key`, `scroll`, `batch`, and file-chooser `upload` to silent background isolated-world DOM actions with CDP `userGesture: true` (rejecting background out-of-process cross-origin iframe coordinate clicks with `active_tab_required` instead of foregrounding).
+
 - Fixed native macOS activity spinners (`DeskSpinnerView`) and loading indicators (`WorkingIndicatorView`) freezing in a static state when mounted offscreen or with a zero initial frame inside a scroll view: both now observe enclosing scroll-view viewport/document changes and refresh animation on layout and origin updates so they resume immediately when scrolled into view and pause offscreen.
 
 - Fixed role add-ons (`My Chrome` and `Mail and connectors`) being silently dropped on interactive `Routine operator` chats under the external boundary (`nono`), so `switchboard_user_chrome` and interactive mail writes attach as shown in the role chip while scheduled runs remain unchanged.

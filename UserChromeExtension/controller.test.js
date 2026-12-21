@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {Controller, validateFiles, validateInput, validateUpload, keyEvents, jpegSize, websiteURL} from './controller.js';
-import {installUploadNode, observePage, readComboboxOptions, stageUploadChunk} from './page.js';
+import {installUploadNode, observePage, readComboboxOptions, stageUploadChunk, inspectFocus, domClick, domType, domKey, domScroll} from './page.js';
 globalThis.crypto ||= webcrypto;
 const event = () => ({addListener() {}});
 // A minimal JPEG header: SOI and a baseline start-of-frame marker with the given size.
@@ -338,32 +338,37 @@ test('an observed existing group is reused on the first grouping attempt', async
   assert.equal(chrome.calls.filter(call => call[0] === 'create').length, 1);
 });
 
-test('background typing focuses its observed element before inserting text', async () => {
+test('background typing validates ref and inserts text via isolated-world domType with userGesture', async () => {
   const controller = await paired(); await select(controller);
-  let focused = false, inserted = false;
+  let resolved = false, typed = false;
   const original = controller.chrome.debugger.sendCommand;
   controller.chrome.debugger.sendCommand = async (target, method, params) => {
-    if (method === 'Runtime.evaluate' && params.expression.includes('"focus":true')) focused = true;
-    if (method === 'Input.insertText') { assert.equal(focused, true); inserted = true; }
+    if (method === 'Runtime.evaluate' && params.expression.startsWith('(function resolveElement')) resolved = true;
+    if (method === 'Runtime.evaluate' && params.expression.startsWith('(function domType')) {
+      assert.equal(resolved, true);
+      assert.equal(params.userGesture, true);
+      typed = true;
+    }
     return original(target, method, params);
   };
   await controller.dispatch(request(controller, 'input', {action: 'type', ref: 'ref_1', text: 'hello', expectedURL: 'https://example.org/', documentToken: 'doc1'}, {leaseId: 'lease1'}));
-  assert.equal(inserted, true);
+  assert.equal(typed, true);
+  assert.equal(controller.chrome.calls.some(c => c[0] === 'update'), false);
 });
 
 test('dialog-opening input yields the queue without replay or transport quarantine', async () => {
   const controller = await paired(undefined, {operationTimeoutMs: 100}); await select(controller);
   await controller.dispatch(request(controller, 'read', {}, {leaseId: 'lease1'}));
-  let finish, releases = 0;
+  let finish, clicks = 0;
   const original = controller.chrome.debugger.sendCommand;
   controller.chrome.debugger.sendCommand = async (target, method, params) => {
-    if (method === 'Input.dispatchMouseEvent' && params.type === 'mouseReleased') {
-      releases++;
+    if (method === 'Runtime.evaluate' && params.expression.startsWith('(function domClick')) {
+      clicks++;
       const waiting = new Promise(resolve => { finish = resolve; });
       controller.onDebuggerEvent(target, 'Page.javascriptDialogOpening', {url: 'https://example.org/'});
       return waiting;
     }
-    if (method === 'Page.handleJavaScriptDialog') { finish({}); }
+    if (method === 'Page.handleJavaScriptDialog') { finish({result: {value: {}}}); }
     return original(target, method, params);
   };
   const replies = [];
@@ -374,28 +379,22 @@ test('dialog-opening input yields the queue without replay or transport quaranti
   controller.receive(request(controller, 'input', {action: 'dialog', accept: true, expectedURL: 'https://example.org/', documentToken: 'doc1'}, {leaseId: 'lease1'}));
   await controller.queue;
   assert.equal(replies[1].result.handled, true);
-  assert.equal(releases, 1);
+  assert.equal(clicks, 1);
   assert.equal(controller.quarantined, false);
   assert.equal(controller.dialogWaiters.size, 0);
 });
 
 
-test('input selects only its leased tab; reads stay in the background and failed activation sends no input', async () => {
+test('input and reads stay completely in the background without activating the leased tab', async () => {
   const controller = await paired(); await select(controller);
   await controller.dispatch(request(controller, 'read', {}, {leaseId: 'lease1'}));
+  await controller.dispatch(request(controller, 'input', {action: 'click', ref: 'ref_1', expectedURL: 'https://example.org/', documentToken: 'doc1'}, {leaseId: 'lease1'}));
+  await controller.dispatch(request(controller, 'input', {action: 'type', ref: 'ref_1', text: 'abc', expectedURL: 'https://example.org/', documentToken: 'doc1'}, {leaseId: 'lease1'}));
+  await controller.dispatch(request(controller, 'input', {action: 'key', ref: 'ref_1', key: 'Enter', expectedURL: 'https://example.org/', documentToken: 'doc1'}, {leaseId: 'lease1'}));
+  await controller.dispatch(request(controller, 'input', {action: 'scroll', deltaY: 200, expectedURL: 'https://example.org/', documentToken: 'doc1'}, {leaseId: 'lease1'}));
+  await controller.dispatch(request(controller, 'input', {action: 'batch', steps: [{action: 'click', ref: 'ref_1'}], expectedURL: 'https://example.org/', documentToken: 'doc1'}, {leaseId: 'lease1'}));
   assert.equal(controller.chrome.calls.some(c => c[0] === 'update'), false);
-  const params = {action: 'click', ref: 'ref_1', expectedURL: 'https://example.org/', documentToken: 'doc1'};
-  await controller.dispatch(request(controller, 'input', params, {leaseId: 'lease1'}));
-  const calls = controller.chrome.calls;
-  const activation = calls.findIndex(c => c[0] === 'update');
-  const input = calls.findIndex(c => c[0] === 'cdp' && c[1].startsWith('Input.'));
-  assert.deepEqual(calls[activation], ['update', 10, {active: true}]);
-  assert.ok(activation < input);
-  calls.length = 0;
-  controller.chrome.tabsById.get(10).active = false;
-  controller.chrome.tabs.update = async () => {throw new Error('activation failed');};
-  await assert.rejects(controller.dispatch(request(controller, 'input', params, {leaseId: 'lease1'})), /activation failed/);
-  assert.equal(calls.some(c => c[0] === 'cdp' && c[1].startsWith('Input.')), false);
+  assert.equal(controller.chrome.calls.some(c => c[0] === 'cdp' && c[1].startsWith('Input.')), false);
 });
 
 test('rename publishes Unicode metadata without reconnecting or revoking leases', async () => {
@@ -416,6 +415,14 @@ test('rename publishes Unicode metadata without reconnecting or revoking leases'
 
 const observed = {expectedURL: 'https://example.org/', documentToken: 'doc1'};
 const inputs = calls => calls.filter(c => c[0] === 'cdp' && c[1].startsWith('Input.')).map(c => c[2]);
+const domInputs = calls => calls
+  .filter(c => c[0] === 'cdp' && c[1] === 'Runtime.evaluate' && /^\(function (domClick|domType|domKey|domScroll)\b/.test(c[2].expression))
+  .map(c => ({
+    fn: c[2].expression.match(/^\(function (\w+)/)[1],
+    args: JSON.parse(c[2].expression.slice(c[2].expression.lastIndexOf(')(') + 2, -1)),
+    userGesture: c[2].userGesture === true,
+    contextId: c[2].contextId
+  }));
 async function shot(controller) {
   return controller.dispatch(request(controller, 'screenshot', {}, {leaseId: 'lease1'}));
 }
@@ -474,16 +481,18 @@ test('coordinate click maps screenshot pixels to CSS pixels and needs a current 
   controller.chrome.calls.length = 0;
   const result = await controller.dispatch(request(controller, 'input', click, {leaseId: 'lease1'}));
   assert.equal(result.performed, 'click');
-  const events = inputs(controller.chrome.calls);
-  assert.deepEqual(events.map(e => e.type), ['mouseMoved', 'mousePressed', 'mouseReleased']);
-  assert.equal(events[1].x, 800);
-  assert.equal(events[1].y, 500);
+  const events = domInputs(controller.chrome.calls);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].fn, 'domClick');
+  assert.equal(events[0].userGesture, true);
+  assert.equal(events[0].args.x, 800);
+  assert.equal(events[0].args.y, 500);
   // Scrolling moves what lies under the pixels: the old screenshot no longer maps.
   controller.chrome.viewport = {...controller.chrome.viewport, pageY: 300};
   controller.chrome.calls.length = 0;
   await assert.rejects(controller.dispatch(request(controller, 'input', click, {leaseId: 'lease1'})), /screenshot_stale/);
   await assert.rejects(controller.dispatch(request(controller, 'input', {...click, y: 900}, {leaseId: 'lease1'})), /screenshot_stale|coordinates_outside/);
-  assert.equal(inputs(controller.chrome.calls).length, 0);
+  assert.equal(domInputs(controller.chrome.calls).length, 0);
 });
 
 test('coordinate click refuses sensitive fields and file inputs under the point', async () => {
@@ -494,17 +503,19 @@ test('coordinate click refuses sensitive fields and file inputs under the point'
     controller.chrome.page.inspectPoint = page;
     await assert.rejects(controller.dispatch(request(controller, 'input', {action: 'click', x: 10, y: 10, ...observed}, {leaseId: 'lease1'})), error);
   }
-  assert.equal(inputs(controller.chrome.calls).length, 0);
+  assert.equal(domInputs(controller.chrome.calls).length, 0);
 });
 
-test('double, triple and right clicks send counted presses', async () => {
+test('double, triple and right clicks pass counted presses to domClick', async () => {
   const controller = await paired(); await select(controller);
-  for (const [action, button, counts] of [['double_click', 'left', [1, 2]], ['triple_click', 'left', [1, 2, 3]], ['right_click', 'right', [1]]]) {
+  for (const [action, button, count] of [['double_click', 'left', 2], ['triple_click', 'left', 3], ['right_click', 'right', 1]]) {
     controller.chrome.calls.length = 0;
     await controller.dispatch(request(controller, 'input', {action, ref: 'ref_1', ...observed}, {leaseId: 'lease1'}));
-    const presses = inputs(controller.chrome.calls).filter(e => e.type === 'mousePressed');
-    assert.deepEqual(presses.map(e => e.clickCount), counts);
-    assert.ok(presses.every(e => e.button === button));
+    const clicks = domInputs(controller.chrome.calls);
+    assert.equal(clicks.length, 1);
+    assert.equal(clicks[0].fn, 'domClick');
+    assert.equal(clicks[0].args.button, button);
+    assert.equal(clicks[0].args.count, count);
   }
 });
 
@@ -517,28 +528,37 @@ test('typing without a ref goes to a verified, non-sensitive focused field', asy
   await assert.rejects(controller.dispatch(request(controller, 'input', type, {leaseId: 'lease1'})), /no_focused_element/);
   controller.chrome.page.inspectFocus = {focused: true, crossFrame: true};
   await assert.rejects(controller.dispatch(request(controller, 'input', type, {leaseId: 'lease1'})), /focused_element_unverified/);
-  assert.equal(inputs(controller.chrome.calls).length, 0);
+  assert.equal(domInputs(controller.chrome.calls).length, 0);
   controller.chrome.page.inspectFocus = {focused: true, crossFrame: false, sensitive: false, editable: true};
   await controller.dispatch(request(controller, 'input', type, {leaseId: 'lease1'}));
-  assert.deepEqual(inputs(controller.chrome.calls), [{text: 'hello'}]);
+  assert.deepEqual(domInputs(controller.chrome.calls), [{fn: 'domType', args: {text: 'hello'}, userGesture: true, contextId: 1}]);
 });
 
 test('scroll goes to a point or the viewport centre, never a fixed corner', async () => {
   const controller = await paired(); await select(controller);
   await controller.dispatch(request(controller, 'input', {action: 'scroll', deltaY: 300, ...observed}, {leaseId: 'lease1'}));
-  const wheel = inputs(controller.chrome.calls).find(e => e.type === 'mouseWheel');
-  assert.deepEqual([wheel.x, wheel.y, wheel.deltaY], [400, 300, 300]);
+  const scrolls = domInputs(controller.chrome.calls);
+  assert.equal(scrolls.length, 1);
+  assert.equal(scrolls[0].fn, 'domScroll');
+  assert.deepEqual([scrolls[0].args.x, scrolls[0].args.y, scrolls[0].args.deltaY], [400, 300, 300]);
 });
 
-test('input by ref inside a frame is offset by the frame position', async () => {
+test('input by ref inside a frame executes in that frame isolated world', async () => {
   const controller = await paired(); await select(controller);
   const original = controller.chrome.debugger.sendCommand;
-  controller.chrome.debugger.sendCommand = async (target, method, params) => method === 'Page.getFrameTree'
-    ? {frameTree: {frame: {id: 'frame1', url: 'https://example.org/'}, childFrames: [{frame: {id: 'child', url: 'https://forms.example.org/'}}]}}
-    : original(target, method, params);
+  controller.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === 'Page.getFrameTree') {
+      return {frameTree: {frame: {id: 'frame1', url: 'https://example.org/'}, childFrames: [{frame: {id: 'child', url: 'https://forms.example.org/'}}]}};
+    }
+    if (method === 'Page.createIsolatedWorld' && params.frameId === 'child') return {executionContextId: 2};
+    return original(target, method, params);
+  };
   await controller.dispatch(request(controller, 'input', {action: 'click', ref: 'ref_1', frameId: 'child', ...observed}, {leaseId: 'lease1'}));
-  const press = inputs(controller.chrome.calls).find(e => e.type === 'mousePressed');
-  assert.deepEqual([press.x, press.y], [130, 240]);
+  const clicks = domInputs(controller.chrome.calls);
+  assert.equal(clicks.length, 1);
+  assert.equal(clicks[0].fn, 'domClick');
+  assert.equal(clicks[0].contextId, 2);
+  assert.equal(clicks[0].args.ref, 'ref_1');
   await assert.rejects(controller.dispatch(request(controller, 'input', {action: 'click', x: 1, y: 1, frameId: 'child', ...observed}, {leaseId: 'lease1'})), /coordinates_are_tab_pixels/);
 });
 
@@ -547,9 +567,9 @@ test('set_value clicks a checkbox only when its state differs and selects option
   controller.chrome.page.resolveElement = {checked: true, type: 'checkbox'};
   const same = await controller.dispatch(request(controller, 'input', {action: 'set_value', ref: 'ref_1', checked: true, ...observed}, {leaseId: 'lease1'}));
   assert.equal(same.unchanged, true);
-  assert.equal(inputs(controller.chrome.calls).length, 0);
+  assert.equal(domInputs(controller.chrome.calls).length, 0);
   await controller.dispatch(request(controller, 'input', {action: 'set_value', ref: 'ref_1', checked: false, ...observed}, {leaseId: 'lease1'}));
-  assert.equal(inputs(controller.chrome.calls).filter(e => e.type === 'mousePressed').length, 1);
+  assert.equal(domInputs(controller.chrome.calls).filter(e => e.fn === 'domClick').length, 1);
   controller.chrome.page.resolveElement = {checked: true, type: 'radio'};
   await assert.rejects(controller.dispatch(request(controller, 'input', {action: 'set_value', ref: 'ref_1', checked: false, ...observed}, {leaseId: 'lease1'})), /radio_cannot_be_unchecked/);
   controller.chrome.page.selectOption = {selected: 'Poland'};
@@ -694,7 +714,7 @@ test('upload intercepts the file chooser when targeting an upload button or scre
   const send = controller.chrome.debugger.sendCommand.bind(controller.chrome.debugger);
   controller.chrome.debugger.sendCommand = async (target, method, params) => {
     const out = await send(target, method, params);
-    if (method === 'Input.dispatchMouseEvent' && params.type === 'mouseReleased') {
+    if (method === 'Runtime.evaluate' && params.expression?.startsWith('(function domClick')) {
       queueMicrotask(() => controller.onDebuggerEvent({tabId: target.tabId}, 'Page.fileChooserOpened', {
         frameId: 'frame1', mode: 'selectSingle', backendNodeId: 91
       }));
@@ -737,7 +757,7 @@ test('upload disables chooser interception when no picker opens or when picker l
   const send = controller.chrome.debugger.sendCommand.bind(controller.chrome.debugger);
   controller.chrome.debugger.sendCommand = async (target, method, params) => {
     const out = await send(target, method, params);
-    if (method === 'Input.dispatchMouseEvent' && params.type === 'mouseReleased') {
+    if (method === 'Runtime.evaluate' && params.expression?.startsWith('(function domClick')) {
       queueMicrotask(() => controller.onDebuggerEvent({tabId: target.tabId}, 'Page.fileChooserOpened', {
         frameId: 'frame1', mode: 'selectSingle'
       }));
@@ -991,4 +1011,85 @@ test('batch input validates steps, runs multiple fields in one call, and stops o
   assert.equal(partial.completed, 1);
   assert.equal(partial.stoppedAt, 1);
   assert.equal(partial.error, 'stale_document');
+});
+
+test('cross-origin iframe coordinates reject on inactive tab instead of stealing focus', async () => {
+  const controller = await paired(); await select(controller);
+  await shot(controller);
+  controller.chrome.tabsById.get(10).active = false;
+  controller.chrome.page.inspectPoint = {crossFrame: true};
+  controller.chrome.calls.length = 0;
+  await assert.rejects(
+    controller.dispatch(request(controller, 'input', {action: 'click', x: 50, y: 50, ...observed}, {leaseId: 'lease1'})),
+    /active_tab_required/
+  );
+  assert.equal(controller.chrome.calls.some(c => c[0] === 'update'), false);
+  assert.equal(inputs(controller.chrome.calls).length, 0);
+});
+
+test('inspectFocus, domClick, domType, domKey and domScroll work in a background document', () => {
+  const events = [];
+  let clicked = 0;
+  let scrolled = null;
+  const fakeWindow = {
+    MouseEvent: class { constructor(type, init) { this.type = type; Object.assign(this, init); } },
+    PointerEvent: class { constructor(type, init) { this.type = type; Object.assign(this, init); } },
+    KeyboardEvent: class { constructor(type, init) { this.type = type; Object.assign(this, init); this.defaultPrevented = false; } },
+    InputEvent: class { constructor(type, init) { this.type = type; Object.assign(this, init); } },
+    WheelEvent: class { constructor(type, init) { this.type = type; Object.assign(this, init); } },
+    Event: class { constructor(type, init) { this.type = type; Object.assign(this, init); } },
+    HTMLInputElement: {prototype: Object.defineProperty({}, 'value', {set(v) { this._value = v; }, configurable: true})},
+    getComputedStyle: () => ({overflowY: 'visible', overflowX: 'visible'}),
+    scrollBy: opts => { scrolled = opts; }
+  };
+  const inputEl = {
+    tagName: 'INPUT', type: 'text', isConnected: true, disabled: false, _value: '',
+    get value() { return this._value; }, set value(v) { this._value = v; },
+    selectionStart: 0, selectionEnd: 0,
+    setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; },
+    matches: () => false, getAttribute: () => '',
+    scrollIntoView() {}, getBoundingClientRect: () => ({x: 10, y: 20, width: 100, height: 30}),
+    getRootNode: () => fakeDoc,
+    focus() { fakeDoc.activeElement = inputEl; },
+    click() { clicked++; },
+    select() { this.selectionStart = 0; this.selectionEnd = this._value.length; },
+    dispatchEvent(ev) { events.push(ev.type); return true; },
+    parentElement: null
+  };
+  const fakeDoc = {
+    hasFocus: () => false,
+    activeElement: inputEl,
+    body: {tagName: 'BODY'},
+    documentElement: {tagName: 'HTML'},
+    scrollingElement: {tagName: 'HTML'},
+    defaultView: fakeWindow,
+    elementFromPoint: () => inputEl,
+    execCommand: () => false,
+    querySelectorAll: () => [inputEl]
+  };
+  inputEl.ownerDocument = fakeDoc;
+  const prevDoc = globalThis.document, prevWin = globalThis.window, prevState = globalThis.__switchboard_page_v1__;
+  try {
+    globalThis.document = fakeDoc;
+    globalThis.window = fakeWindow;
+    globalThis.__switchboard_page_v1__ = {token: 'doc1', refs: new Map([['ref_1', new WeakRef(inputEl)]])};
+    // Background tab has document.hasFocus() === false, yet inspectFocus still verifies activeElement.
+    assert.deepEqual(inspectFocus(), {focused: true, crossFrame: false, sensitive: false, editable: true, tag: 'input'});
+    domClick({ref: 'ref_1', documentToken: 'doc1', button: 'left', count: 1});
+    assert.equal(clicked, 1);
+    domType({ref: 'ref_1', documentToken: 'doc1', text: 'hello'});
+    assert.equal(inputEl.value, 'hello');
+    assert.ok(events.includes('input'));
+    domKey({key: 'Backspace', code: 'Backspace', keyCode: 8, modifiers: 0});
+    assert.equal(inputEl.value, 'hell');
+    domKey({key: 'a', code: 'KeyA', keyCode: 65, modifiers: 4, command: 'selectAll'});
+    assert.equal(inputEl.selectionStart, 0);
+    assert.equal(inputEl.selectionEnd, 4);
+    domScroll({x: 20, y: 20, deltaX: 0, deltaY: 250});
+    assert.deepEqual(scrolled, {left: 0, top: 250, behavior: 'instant'});
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+    globalThis.__switchboard_page_v1__ = prevState;
+  }
 });

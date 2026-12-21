@@ -1,4 +1,4 @@
-import {observePage, pageInfo, resolveElement, resolveFileInput, inspectPoint, inspectFocus, selectOption, readComboboxOptions, stageUploadChunk, installUpload, installUploadNode, renderTabOverlay} from './page.js';
+import {observePage, pageInfo, resolveElement, resolveFileInput, inspectPoint, inspectFocus, selectOption, domClick, domType, domKey, domScroll, readComboboxOptions, stageUploadChunk, installUpload, installUploadNode, renderTabOverlay} from './page.js';
 
 export const HOST = 'local.daniil.switchboard.browser';
 export const VERSION = 1;
@@ -19,7 +19,8 @@ const MAX_UPLOAD_CHUNKS_PER_FILE = 100;
 const PAGE_ERRORS = new Set([
   'stale_document', 'stale_ref', 'sensitive_input', 'file_input_use_upload',
   'element_unavailable', 'element_obscured', 'ref_is_not_select', 'option_not_found',
-  'option_disabled', 'file_input_required', 'single_file_required', 'upload_stage_missing'
+  'option_disabled', 'file_input_required', 'single_file_required', 'upload_stage_missing',
+  'no_focused_element', 'focused_element_unverified', 'focused_element_not_editable', 'cross_origin_frame'
 ]);
 const fail = (code, message = code) => Object.assign(new Error(message), {code});
 const identifier = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(value);
@@ -522,6 +523,27 @@ export class Controller {
     if (result.exceptionDetails) throw pageError(result.exceptionDetails);
     return result.result?.value;
   }
+  // Background DOM input with a CDP user gesture; yields cleanly if the action opens a JS dialog.
+  async evaluateInput(lease, live, contextId, fn, args) {
+    let opened;
+    const dialog = new Promise(resolve => { opened = () => resolve({dialogPending: true}); });
+    this.dialogWaiters.set(lease.tabId, opened);
+    try {
+      const out = await Promise.race([
+        this.command(lease, live, 'Runtime.evaluate', {
+          contextId, expression: `(${fn.toString()})(${JSON.stringify(args)})`,
+          returnByValue: true, awaitPromise: false, userGesture: true, timeout: 3000
+        }).then(result => ({dialogPending: false, result})),
+        dialog
+      ]);
+      this.assertLive(live, lease);
+      if (out.dialogPending) return {dialogPending: true};
+      if (out.result?.exceptionDetails) throw pageError(out.result.exceptionDetails);
+      return {dialogPending: false, value: out.result?.result?.value};
+    } finally {
+      if (this.dialogWaiters.get(lease.tabId) === opened) this.dialogWaiters.delete(lease.tabId);
+    }
+  }
   async callFunctionOn(lease, live, objectId, fn, args) {
     const result = await this.command(lease, live, 'Runtime.callFunctionOn', {
       objectId, functionDeclaration: fn.toString(), arguments: [{value: args}], returnByValue: true, awaitPromise: false});
@@ -628,9 +650,10 @@ export class Controller {
     // No direct file field behind the target (a button that opens a hidden or detached input, or x,y):
     // intercept Chrome's file chooser, click the target, and attach the approved bytes to the opened input.
     let point;
+    let classified = {};
     if (byPoint) {
       point = await this.mapPoint(lease, live, world, p);
-      await this.classifyPoint(lease, live, world, point, {allowFileInput: true});
+      classified = await this.classifyPoint(lease, live, world, point, {allowFileInput: true});
     } else {
       const offset = world.frame.main ? {x: 0, y: 0} : await this.frameOffset(lease, live, world.frame);
       const found = await this.evaluate(lease, live, world.contextId, resolveElement, {
@@ -639,9 +662,8 @@ export class Controller {
       point = {x: found.x + offset.x, y: found.y + offset.y};
     }
     await this.assertInViewport(lease, live, point);
-    if (!tab.active) {
-      await this.chrome.tabs.update(lease.tabId, {active: true});
-      this.assertLive(live, lease);
+    if (byPoint && classified.classified === false && !tab.active) {
+      throw fail('active_tab_required', 'active_tab_required: cross-origin iframe coordinates cannot be clicked while the tab is in the background');
     }
     let resolveChooser;
     const chooserPromise = new Promise(resolve => { resolveChooser = resolve; });
@@ -650,12 +672,19 @@ export class Controller {
     let chooser = null;
     let dialogOpened = false;
     try {
-      for (const event of mouseEvents(point, 'left', 1)) {
-        if (await this.inputCommand(lease, live, 'Input.dispatchMouseEvent', event)) {
-          dialogOpened = true;
-          break;
+      this.markPointer(lease, world.frame, point, p.documentToken);
+      if (byPoint && classified.classified === false) {
+        for (const event of mouseEvents(point, 'left', 1)) {
+          if (await this.inputCommand(lease, live, 'Input.dispatchMouseEvent', event)) {
+            dialogOpened = true;
+            break;
+          }
         }
-        if (event.type === 'mouseMoved') this.markPointer(lease, world.frame, event, p.documentToken);
+      } else {
+        const res = await this.evaluateInput(lease, live, world.contextId, domClick,
+          byPoint ? {x: point.x, y: point.y, button: 'left', count: 1, allowFileInput: true}
+            : {ref: p.ref, documentToken: p.documentToken, button: 'left', count: 1, allowFileInput: true});
+        if (res.dialogPending) dialogOpened = true;
       }
       if (!dialogOpened) {
         let timer;
@@ -797,10 +826,6 @@ export class Controller {
     // Element positions inside a frame are local to it; Chrome dispatches input in main-viewport CSS pixels.
     const offset = world.frame.main ? {x: 0, y: 0} : await this.frameOffset(lease, live, world.frame);
     if (p.action === 'batch') {
-      if (!tab.active) {
-        await this.chrome.tabs.update(lease.tabId, {active: true});
-        this.assertLive(live, lease);
-      }
       const results = [];
       for (let i = 0; i < p.steps.length; i++) {
         const step = p.steps[i];
@@ -813,7 +838,7 @@ export class Controller {
             if (liveInfo.documentToken !== p.documentToken) throw fail('stale_document');
           }
           const stepParams = {...step, expectedURL: p.expectedURL, documentToken: p.documentToken, frameId: p.frameId};
-          const res = await this.executeSingleInput(lease, live, world, offset, stepParams, null, false);
+          const res = await this.executeSingleInput(lease, live, world, offset, stepParams, null, false, tab);
           results.push({index: i, action: step.action, ref: step.ref, ...(res.selected ? {selected: res.selected} : {}),
             ...(res.unchanged ? {unchanged: true} : {}), ...(res.dialogPending ? {dialogPending: true} : {})});
           if (res.dialogPending) {
@@ -834,15 +859,10 @@ export class Controller {
       const found = await this.evaluate(lease, live, world.contextId, resolveElement, {ref: p.ref, documentToken: p.documentToken, allowObscured: true, allowDisabled: true});
       return {performed: p.action, x: found.x + offset.x, y: found.y + offset.y, observationRequired: true, screenshotStale: true};
     }
-    // Chrome acknowledges pointer/key dispatch to inactive tabs without delivering DOM events.
-    // Select only this authorized lease; never foreground the browser window or switch back later.
-    if (!tab.active) {
-      await this.chrome.tabs.update(lease.tabId, {active: true});
-      this.assertLive(live, lease);
-    }
-    return this.executeSingleInput(lease, live, world, offset, p, shotPoint, true);
+    // Never activate the tab or foreground Chrome: run DOM input silently in the leased tab's isolated world.
+    return this.executeSingleInput(lease, live, world, offset, p, shotPoint, true, tab);
   }
-  async executeSingleInput(lease, live, world, offset, p, shotPoint, includeOptions) {
+  async executeSingleInput(lease, live, world, offset, p, shotPoint, includeOptions, tab) {
     const byPoint = p.x !== undefined;
     const resolve = async (args) => {
       const found = await this.evaluate(lease, live, world.contextId, resolveElement, {ref: p.ref, documentToken: p.documentToken, ...args});
@@ -850,7 +870,7 @@ export class Controller {
     };
     const pending = {dialogPending: true, observationRequired: true};
     const extra = {};
-    if (POINTER[p.action] || (p.action === 'type' && p.ref) || p.action === 'set_value') {
+    if (POINTER[p.action] || p.action === 'set_value') {
       let point;
       if (p.action === 'set_value' && typeof p.value === 'string') {
         const chosen = await this.evaluate(lease, live, world.contextId, selectOption, {ref: p.ref, documentToken: p.documentToken, value: p.value});
@@ -869,35 +889,50 @@ export class Controller {
         point = await resolve({click: true});
       }
       await this.assertInViewport(lease, live, point);
+      this.markPointer(lease, world.frame, point, p.documentToken);
       const [button, count] = POINTER[p.action] || POINTER.click;
-      for (const event of mouseEvents(point, button, count)) {
-        if (await this.inputCommand(lease, live, 'Input.dispatchMouseEvent', event)) return pending;
-        if (event.type === 'mouseMoved') this.markPointer(lease, world.frame, event, p.documentToken);
-      }
-      if (p.action === 'type') {
-        const afterClick = await this.evaluate(lease, live, world.contextId, pageInfo, {});
-        if (afterClick.documentToken !== p.documentToken) throw fail('stale_document');
-        await resolve({focus: true});
-        if (await this.inputCommand(lease, live, 'Input.insertText', {text: p.text})) return pending;
+      if (byPoint && extra.classified === false) {
+        if (!tab?.active) {
+          throw fail('active_tab_required', 'active_tab_required: cross-origin iframe coordinates cannot be clicked while the tab is in the background');
+        }
+        for (const event of mouseEvents(point, button, count)) {
+          if (await this.inputCommand(lease, live, 'Input.dispatchMouseEvent', event)) return pending;
+        }
+      } else {
+        const res = await this.evaluateInput(lease, live, world.contextId, domClick,
+          byPoint ? {x: point.x, y: point.y, button, count} : {ref: p.ref, documentToken: p.documentToken, button, count});
+        if (res.dialogPending) return pending;
       }
     } else if (p.action === 'type') {
-      await this.assertFocus(lease, live, world, {editable: true});
-      if (await this.inputCommand(lease, live, 'Input.insertText', {text: p.text})) return pending;
+      if (p.ref) {
+        const point = await resolve({click: true});
+        await this.assertInViewport(lease, live, point);
+        this.markPointer(lease, world.frame, point, p.documentToken);
+        const res = await this.evaluateInput(lease, live, world.contextId, domType, {ref: p.ref, documentToken: p.documentToken, text: p.text});
+        if (res.dialogPending) return pending;
+      } else {
+        const focusCtx = await this.assertFocus(lease, live, world, {editable: true});
+        const res = await this.evaluateInput(lease, live, focusCtx, domType, {text: p.text});
+        if (res.dialogPending) return pending;
+      }
     } else if (p.action === 'key') {
-      const events = keyEvents(p.key);
+      const [down] = keyEvents(p.key);
+      let targetCtx = world.contextId;
       if (p.ref) await resolve({focus: true, allowObscured: true});
       // A printable key would type into the focused element: the same sensitive-field rule as type.
-      else if (events[0].text) await this.assertFocus(lease, live, world, {});
-      for (const event of events) {
-        if (await this.inputCommand(lease, live, 'Input.dispatchKeyEvent', event)) return pending;
-      }
+      else if (down.text) targetCtx = await this.assertFocus(lease, live, world, {});
+      const res = await this.evaluateInput(lease, live, targetCtx, domKey, {
+        ref: p.ref, documentToken: p.documentToken, key: down.key, code: down.code,
+        keyCode: down.windowsVirtualKeyCode, modifiers: down.modifiers, text: down.text || null,
+        command: down.commands?.[0] || null
+      });
+      if (res.dialogPending) return pending;
     } else if (p.action === 'scroll') {
       const point = p.ref ? await resolve({allowObscured: true, allowDisabled: true}) : shotPoint;
-      for (const event of [{type: 'mouseMoved', x: point.x, y: point.y, button: 'none', buttons: 0},
-        {type: 'mouseWheel', x: point.x, y: point.y, deltaX: p.deltaX || 0, deltaY: p.deltaY || 0}]) {
-        if (await this.inputCommand(lease, live, 'Input.dispatchMouseEvent', event)) return pending;
-        if (event.type === 'mouseMoved') this.markPointer(lease, world.frame, event, p.documentToken);
-      }
+      this.markPointer(lease, world.frame, point, p.documentToken);
+      await this.evaluate(lease, live, world.contextId, domScroll, p.ref
+        ? {ref: p.ref, documentToken: p.documentToken, deltaX: p.deltaX || 0, deltaY: p.deltaY || 0}
+        : {x: shotPoint.x, y: shotPoint.y, deltaX: p.deltaX || 0, deltaY: p.deltaY || 0});
       return {performed: p.action, observationRequired: true, screenshotStale: true};
     } else throw fail('unsupported_input');
     if (includeOptions && ['click', 'type', 'key'].includes(p.action)) {
@@ -1017,13 +1052,14 @@ export class Controller {
   // The focused element must be a verifiable, non-sensitive target before text or printable keys go to it.
   async assertFocus(lease, live, world, {editable}) {
     let focus = await this.evaluate(lease, live, world.contextId, inspectFocus, {});
+    let contextId = world.contextId;
     if (focus.crossFrame) {
       focus = null;
       for (const frame of world.frames.filter(x => !x.main)) {
         try {
           const inner = await this.world(lease, live, frame.frameId);
           const found = await this.evaluate(lease, live, inner.contextId, inspectFocus, {});
-          if (found.focused && !found.crossFrame) { focus = found; break; }
+          if (found.focused && !found.crossFrame) { focus = found; contextId = inner.contextId; break; }
         } catch (error) { if (error.code === 'revoked') throw error; }
       }
       if (!focus) throw fail('focused_element_unverified', 'focused_element_unverified: focus is in a frame this tab cannot inspect; use a ref');
@@ -1031,6 +1067,7 @@ export class Controller {
     if (!focus.focused) throw fail('no_focused_element', 'no_focused_element: click the field first or pass its ref');
     if (focus.sensitive) throw fail('sensitive_input');
     if (editable && !focus.editable) throw fail('focused_element_not_editable');
+    return contextId;
   }
 }
 

@@ -198,8 +198,8 @@ export function inspectPoint(args) {
 }
 
 // The focused element, through open shadow roots and same-origin frames.
+// Do not require document.hasFocus(): background tabs keep document.activeElement without stealing OS focus.
 export function inspectFocus() {
-  if (!document.hasFocus()) return {focused: false};
   let element = document.activeElement;
   while (element) {
     if (element.shadowRoot?.activeElement) { element = element.shadowRoot.activeElement; continue; }
@@ -241,6 +241,381 @@ export function selectOption(args) {
   el.dispatchEvent(new Event('input', {bubbles: true}));
   el.dispatchEvent(new Event('change', {bubbles: true}));
   return {selected: option.label.trim().slice(0, 120)};
+}
+
+// Background DOM click (left/double/triple/right) in the isolated world without activating the tab or Chrome window.
+export function domClick(args) {
+  let el, x, y;
+  if (args.ref) {
+    const state = globalThis.__switchboard_page_v1__;
+    if (!state || state.token !== args.documentToken) throw new Error('stale_document');
+    el = state.refs.get(args.ref)?.deref();
+    if (!el?.isConnected) throw new Error('stale_ref');
+    if (el.matches('input[type="password"],input[type="hidden"]') ||
+        /password|one-time-code|cc-/.test(el.getAttribute('autocomplete') || '')) throw new Error('sensitive_input');
+    if (!args.allowFileInput && (el.matches('input[type="file"]') || el.control?.type === 'file')) throw new Error('file_input_use_upload');
+    el.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
+    const rect = el.getBoundingClientRect();
+    if (!rect.width || !rect.height || el.disabled) throw new Error('element_unavailable');
+    x = rect.x + rect.width / 2;
+    y = rect.y + rect.height / 2;
+    if (!args.allowObscured) {
+      const root = el.getRootNode();
+      const hit = (root.elementFromPoint ? root : document).elementFromPoint(x, y);
+      const covered = !hit || !(el === hit || el.contains(hit) || hit.control === el || (hit.tagName === 'LABEL' && hit.contains(el)) ||
+        (hit.shadowRoot && hit.contains(el)));
+      if (covered) throw new Error('element_obscured');
+    }
+  } else {
+    let doc = document;
+    x = args.x;
+    y = args.y;
+    el = doc.elementFromPoint(x, y);
+    while (el) {
+      if (el.shadowRoot) {
+        const inner = el.shadowRoot.elementFromPoint(x, y);
+        if (inner && inner !== el) { el = inner; continue; }
+      }
+      if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+        let inner = null;
+        try { inner = el.contentDocument; } catch {}
+        if (!inner) throw new Error('cross_origin_frame');
+        const rect = el.getBoundingClientRect(), style = getComputedStyle(el);
+        x -= rect.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft);
+        y -= rect.top + parseFloat(style.borderTopWidth) + parseFloat(style.paddingTop);
+        doc = inner;
+        const next = doc.elementFromPoint(x, y);
+        if (!next) break;
+        el = next;
+        continue;
+      }
+      break;
+    }
+    if (!el) throw new Error('element_unavailable');
+    const field = el.closest('input,textarea,select') || (el.tagName === 'LABEL' ? el.control : null);
+    if (field && (field.matches('input[type="password"],input[type="hidden"]') ||
+        /password|one-time-code|cc-/.test(field.getAttribute('autocomplete') || ''))) throw new Error('sensitive_input');
+    if (!args.allowFileInput && (field?.matches('input[type="file"]') || el.closest('label')?.control?.type === 'file')) {
+      throw new Error('file_input_use_upload');
+    }
+  }
+  const view = el.ownerDocument?.defaultView || window;
+  const button = args.button === 'right' ? 2 : 0;
+  const held = button === 2 ? 2 : 1;
+  const count = args.count || 1;
+  const base = {bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, view};
+  const firePointer = (type, extra) => {
+    const Ctor = view.PointerEvent || view.MouseEvent;
+    el.dispatchEvent(new Ctor(type, {...base, pointerId: 1, pointerType: 'mouse', isPrimary: true, ...extra}));
+  };
+  const fireMouse = (type, extra) => el.dispatchEvent(new view.MouseEvent(type, {...base, ...extra}));
+  firePointer('pointerover', {button: 0, buttons: 0});
+  fireMouse('mouseover', {button: 0, buttons: 0});
+  firePointer('pointermove', {button: 0, buttons: 0});
+  fireMouse('mousemove', {button: 0, buttons: 0});
+  if (button === 2) {
+    firePointer('pointerdown', {button: 2, buttons: 2});
+    fireMouse('mousedown', {button: 2, buttons: 2, detail: 1});
+    firePointer('pointerup', {button: 2, buttons: 0});
+    fireMouse('mouseup', {button: 2, buttons: 0, detail: 1});
+    fireMouse('contextmenu', {button: 2, buttons: 0, detail: 1});
+  } else {
+    for (let n = 1; n <= count; n++) {
+      firePointer('pointerdown', {button: 0, buttons: held});
+      fireMouse('mousedown', {button: 0, buttons: held, detail: n});
+      if (n === 1 && typeof el.focus === 'function') {
+        try { el.focus({preventScroll: true}); } catch {}
+      }
+      firePointer('pointerup', {button: 0, buttons: 0});
+      fireMouse('mouseup', {button: 0, buttons: 0, detail: n});
+      if (n === 1 && typeof el.click === 'function') el.click();
+      else fireMouse('click', {button: 0, buttons: 0, detail: n});
+      if (n === 2) fireMouse('dblclick', {button: 0, buttons: 0, detail: 2});
+      if (n === 3 && typeof el.select === 'function') {
+        try { el.select(); } catch {}
+      }
+    }
+  }
+  return {x, y, tag: el.tagName.toLowerCase()};
+}
+
+// Background DOM typing in the isolated world without activating the tab or Chrome window.
+export function domType(args) {
+  let el;
+  if (args.ref) {
+    const state = globalThis.__switchboard_page_v1__;
+    if (!state || state.token !== args.documentToken) throw new Error('stale_document');
+    el = state.refs.get(args.ref)?.deref();
+    if (!el?.isConnected) throw new Error('stale_ref');
+    if (el.matches('input[type="password"],input[type="hidden"]') ||
+        /password|one-time-code|cc-/.test(el.getAttribute('autocomplete') || '')) throw new Error('sensitive_input');
+    if (el.matches('input[type="file"]') || el.control?.type === 'file') throw new Error('file_input_use_upload');
+    el.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
+    const rect = el.getBoundingClientRect();
+    if (!rect.width || !rect.height || el.disabled) throw new Error('element_unavailable');
+    const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+    const root = el.getRootNode();
+    const hit = (root.elementFromPoint ? root : document).elementFromPoint(x, y);
+    const covered = !hit || !(el === hit || el.contains(hit) || hit.control === el || (hit.tagName === 'LABEL' && hit.contains(el)) ||
+      (hit.shadowRoot && hit.contains(el)));
+    if (covered) throw new Error('element_obscured');
+    const view = el.ownerDocument?.defaultView || window;
+    const base = {bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, button: 0, view};
+    const Ctor = view.PointerEvent || view.MouseEvent;
+    el.dispatchEvent(new Ctor('pointerdown', {...base, buttons: 1, pointerId: 1, pointerType: 'mouse', isPrimary: true}));
+    el.dispatchEvent(new view.MouseEvent('mousedown', {...base, buttons: 1, detail: 1}));
+    el.focus({preventScroll: true});
+    el.dispatchEvent(new Ctor('pointerup', {...base, buttons: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true}));
+    el.dispatchEvent(new view.MouseEvent('mouseup', {...base, buttons: 0, detail: 1}));
+    if (typeof el.click === 'function') el.click();
+  } else {
+    el = document.activeElement;
+    while (el) {
+      if (el.shadowRoot?.activeElement) { el = el.shadowRoot.activeElement; continue; }
+      if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+        let inner = null;
+        try { inner = el.contentDocument; } catch {}
+        if (!inner) throw new Error('focused_element_unverified');
+        el = inner.activeElement;
+        continue;
+      }
+      break;
+    }
+    if (!el || el === el.ownerDocument.body || el === el.ownerDocument.documentElement) throw new Error('no_focused_element');
+    if (el.matches('input[type="password"],input[type="hidden"]') ||
+        /password|one-time-code|cc-/.test(el.getAttribute('autocomplete') || '')) throw new Error('sensitive_input');
+    const editable = el.isContentEditable || el.tagName === 'TEXTAREA' ||
+      (el.tagName === 'INPUT' && !['checkbox', 'radio', 'file', 'submit', 'button', 'reset', 'image', 'range', 'color'].includes((el.type || '').toLowerCase())) ||
+      ['textbox', 'searchbox', 'combobox'].includes(el.getAttribute('role'));
+    if (!editable) throw new Error('focused_element_not_editable');
+  }
+  const text = String(args.text || '');
+  const doc = el.ownerDocument || document;
+  const view = doc.defaultView || window;
+  const isValueField = el.tagName === 'INPUT' || el.tagName === 'TEXTAREA';
+  const before = isValueField ? el.value : null;
+  let ok = false;
+  try { ok = !!doc.execCommand?.('insertText', false, text); } catch {}
+  if (isValueField && (!ok || (text.length > 0 && el.value === before))) {
+    let start = before.length, end = before.length;
+    try {
+      if (typeof el.selectionStart === 'number') start = el.selectionStart;
+      if (typeof el.selectionEnd === 'number') end = el.selectionEnd;
+    } catch {}
+    const next = before.slice(0, start) + text + before.slice(end);
+    const proto = el.tagName === 'TEXTAREA' ? view.HTMLTextAreaElement?.prototype : view.HTMLInputElement?.prototype;
+    const setter = proto && Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    if (setter) setter.call(el, next);
+    else el.value = next;
+    try { el.setSelectionRange?.(start + text.length, start + text.length); } catch {}
+    const InputEv = view.InputEvent || view.Event;
+    el.dispatchEvent(new InputEv('input', {bubbles: true, composed: true, inputType: 'insertText', data: text}));
+  } else if (!isValueField && el.isContentEditable && !ok) {
+    const sel = view.getSelection?.();
+    if (sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)) {
+      const range = sel.getRangeAt(0);
+      range.deleteContents();
+      const node = doc.createTextNode(text);
+      range.insertNode(node);
+      range.setStartAfter(node);
+      range.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    } else {
+      el.appendChild(doc.createTextNode(text));
+    }
+    const InputEv = view.InputEvent || view.Event;
+    el.dispatchEvent(new InputEv('input', {bubbles: true, composed: true, inputType: 'insertText', data: text}));
+  }
+  return {typed: text.length};
+}
+
+// Background DOM key dispatch in the isolated world without activating the tab or Chrome window.
+export function domKey(args) {
+  let el;
+  if (args.ref) {
+    const state = globalThis.__switchboard_page_v1__;
+    if (!state || state.token !== args.documentToken) throw new Error('stale_document');
+    el = state.refs.get(args.ref)?.deref();
+    if (!el?.isConnected) throw new Error('stale_ref');
+    if (el.matches('input[type="password"],input[type="hidden"]') ||
+        /password|one-time-code|cc-/.test(el.getAttribute('autocomplete') || '')) throw new Error('sensitive_input');
+    el.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
+    const rect = el.getBoundingClientRect();
+    if (!rect.width || !rect.height || el.disabled) throw new Error('element_unavailable');
+    el.focus({preventScroll: true});
+  } else {
+    el = document.activeElement;
+    while (el) {
+      if (el.shadowRoot?.activeElement) { el = el.shadowRoot.activeElement; continue; }
+      if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+        let inner = null;
+        try { inner = el.contentDocument; } catch {}
+        if (!inner) {
+          if (args.text) throw new Error('focused_element_unverified');
+          break;
+        }
+        el = inner.activeElement;
+        continue;
+      }
+      break;
+    }
+    const hasFocused = el && el !== el.ownerDocument.body && el !== el.ownerDocument.documentElement;
+    if (!hasFocused) {
+      if (args.text) throw new Error('no_focused_element');
+      el = document.body || document.documentElement;
+    } else if (args.text && (el.matches('input[type="password"],input[type="hidden"]') ||
+        /password|one-time-code|cc-/.test(el.getAttribute('autocomplete') || ''))) {
+      throw new Error('sensitive_input');
+    }
+  }
+  const doc = el.ownerDocument || document;
+  const view = doc.defaultView || window;
+  const m = args.modifiers || 0;
+  const init = {
+    key: args.key, code: args.code || '', keyCode: args.keyCode || 0, which: args.keyCode || 0,
+    altKey: !!(m & 1), ctrlKey: !!(m & 2), metaKey: !!(m & 4), shiftKey: !!(m & 8),
+    bubbles: true, cancelable: true, composed: true, view
+  };
+  const down = new view.KeyboardEvent('keydown', init);
+  const notPrevented = el.dispatchEvent(down);
+  const setVal = (field, next, pos, inputType, data = null) => {
+    const proto = field.tagName === 'TEXTAREA' ? view.HTMLTextAreaElement?.prototype : view.HTMLInputElement?.prototype;
+    const setter = proto && Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    if (setter) setter.call(field, next);
+    else field.value = next;
+    try { field.setSelectionRange?.(pos, pos); } catch {}
+    const InputEv = view.InputEvent || view.Event;
+    field.dispatchEvent(new InputEv('input', {bubbles: true, composed: true, inputType, data}));
+  };
+  const isValueField = el.tagName === 'INPUT' || el.tagName === 'TEXTAREA';
+  const editable = el.isContentEditable || el.tagName === 'TEXTAREA' ||
+    (el.tagName === 'INPUT' && !['checkbox', 'radio', 'file', 'submit', 'button', 'reset', 'image', 'range', 'color'].includes((el.type || '').toLowerCase()));
+  if (notPrevented) {
+    if (args.command === 'selectAll' || ((init.metaKey || init.ctrlKey) && args.key.toLowerCase() === 'a')) {
+      if (typeof el.select === 'function') el.select();
+      else try { doc.execCommand?.('selectAll'); } catch {}
+    } else if (args.key === 'Backspace' && editable) {
+      const before = isValueField ? el.value : null;
+      let ok = false;
+      try { ok = !!doc.execCommand?.('delete'); } catch {}
+      if (isValueField && (!ok || (before.length > 0 && el.value === before))) {
+        let start = before.length, end = before.length;
+        try { start = el.selectionStart ?? before.length; end = el.selectionEnd ?? before.length; } catch {}
+        if (start !== end) setVal(el, before.slice(0, start) + before.slice(end), start, 'deleteContentBackward');
+        else if (start > 0) setVal(el, before.slice(0, start - 1) + before.slice(end), start - 1, 'deleteContentBackward');
+      }
+    } else if (args.key === 'Delete' && editable) {
+      const before = isValueField ? el.value : null;
+      let ok = false;
+      try { ok = !!doc.execCommand?.('forwardDelete'); } catch {}
+      if (isValueField && (!ok || (before.length > 0 && el.value === before))) {
+        let start = before.length, end = before.length;
+        try { start = el.selectionStart ?? before.length; end = el.selectionEnd ?? before.length; } catch {}
+        if (start !== end) setVal(el, before.slice(0, start) + before.slice(end), start, 'deleteContentForward');
+        else if (start < before.length) setVal(el, before.slice(0, start) + before.slice(start + 1), start, 'deleteContentForward');
+      }
+    } else if (args.key === 'Enter') {
+      el.dispatchEvent(new view.KeyboardEvent('keypress', init));
+      const role = (el.getAttribute?.('role') || '').toLowerCase();
+      if (el.tagName === 'TEXTAREA' || el.isContentEditable) {
+        const before = isValueField ? el.value : null;
+        let ok = false;
+        try { ok = !!doc.execCommand?.('insertText', false, '\n'); } catch {}
+        if (isValueField && (!ok || el.value === before)) {
+          let start = before.length, end = before.length;
+          try { start = el.selectionStart ?? before.length; end = el.selectionEnd ?? before.length; } catch {}
+          setVal(el, before.slice(0, start) + '\n' + before.slice(end), start + 1, 'insertLineBreak', '\n');
+        }
+      } else if (el.tagName === 'BUTTON' || el.tagName === 'A' || role === 'button' || role === 'link') {
+        if (typeof el.click === 'function') el.click();
+      } else if (el.tagName === 'INPUT' && el.form) {
+        if (typeof el.form.requestSubmit === 'function') el.form.requestSubmit();
+        else el.form.submit();
+      }
+    } else if (args.key === ' ') {
+      el.dispatchEvent(new view.KeyboardEvent('keypress', init));
+      const role = (el.getAttribute?.('role') || '').toLowerCase();
+      const inputType = (el.type || '').toLowerCase();
+      if (el.tagName === 'BUTTON' || el.tagName === 'A' || (el.tagName === 'INPUT' && ['checkbox', 'radio', 'submit', 'button'].includes(inputType)) ||
+          ['button', 'checkbox', 'radio', 'switch', 'link'].includes(role)) {
+        if (typeof el.click === 'function') el.click();
+      } else if (editable) {
+        const before = isValueField ? el.value : null;
+        let ok = false;
+        try { ok = !!doc.execCommand?.('insertText', false, ' '); } catch {}
+        if (isValueField && (!ok || el.value === before)) {
+          let start = before.length, end = before.length;
+          try { start = el.selectionStart ?? before.length; end = el.selectionEnd ?? before.length; } catch {}
+          setVal(el, before.slice(0, start) + ' ' + before.slice(end), start + 1, 'insertText', ' ');
+        }
+      }
+    } else if (args.text) {
+      el.dispatchEvent(new view.KeyboardEvent('keypress', init));
+      if (editable) {
+        const before = isValueField ? el.value : null;
+        let ok = false;
+        try { ok = !!doc.execCommand?.('insertText', false, args.text); } catch {}
+        if (isValueField && (!ok || el.value === before)) {
+          let start = before.length, end = before.length;
+          try { start = el.selectionStart ?? before.length; end = el.selectionEnd ?? before.length; } catch {}
+          setVal(el, before.slice(0, start) + args.text + before.slice(end), start + args.text.length, 'insertText', args.text);
+        }
+      }
+    } else if (args.key === 'Tab') {
+      const focusable = [...doc.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]):not([type="hidden"]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])')]
+        .filter(node => { const r = node.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
+      const idx = focusable.indexOf(el);
+      if (focusable.length) {
+        const next = focusable[(idx + (init.shiftKey ? -1 : 1) + focusable.length) % focusable.length];
+        next?.focus({preventScroll: true});
+      }
+    }
+  }
+  el.dispatchEvent(new view.KeyboardEvent('keyup', init));
+  return {key: args.key};
+}
+
+// Background DOM scroll in the isolated world without activating the tab or Chrome window.
+export function domScroll(args) {
+  let el = null;
+  let x = args.x ?? 0, y = args.y ?? 0;
+  if (args.ref) {
+    const state = globalThis.__switchboard_page_v1__;
+    if (!state || state.token !== args.documentToken) throw new Error('stale_document');
+    el = state.refs.get(args.ref)?.deref();
+    if (!el?.isConnected) throw new Error('stale_ref');
+    const rect = el.getBoundingClientRect();
+    x = rect.x + rect.width / 2;
+    y = rect.y + rect.height / 2;
+  } else if (args.x !== undefined && args.y !== undefined) {
+    el = document.elementFromPoint(args.x, args.y);
+  }
+  const doc = el?.ownerDocument || document;
+  const view = doc.defaultView || window;
+  const dx = args.deltaX || 0, dy = args.deltaY || 0;
+  let scroller = el;
+  while (scroller && scroller !== doc.body && scroller !== doc.documentElement) {
+    const style = view.getComputedStyle(scroller);
+    const canY = dy !== 0 && /(auto|scroll|overlay)/.test(style.overflowY) && scroller.scrollHeight > scroller.clientHeight;
+    const canX = dx !== 0 && /(auto|scroll|overlay)/.test(style.overflowX) && scroller.scrollWidth > scroller.clientWidth;
+    if (canY || canX) break;
+    scroller = scroller.parentElement;
+  }
+  if (!scroller || scroller === doc.body || scroller === doc.documentElement) {
+    scroller = doc.scrollingElement || doc.documentElement;
+  }
+  const wheelTarget = el || scroller;
+  const WheelCtor = view.WheelEvent || view.Event;
+  const wheel = new WheelCtor('wheel', {deltaX: dx, deltaY: dy, clientX: x, clientY: y, bubbles: true, cancelable: true, composed: true, view});
+  if (wheelTarget.dispatchEvent(wheel)) {
+    if (scroller === doc.scrollingElement || scroller === doc.documentElement) {
+      view.scrollBy({left: dx, top: dy, behavior: 'instant'});
+    } else {
+      scroller.scrollBy({left: dx, top: dy, behavior: 'instant'});
+    }
+  }
+  return {x, y};
 }
 
 // Return visible ARIA combobox/listbox options with live refs immediately after interacting with a combobox.
