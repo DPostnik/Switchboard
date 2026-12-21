@@ -390,3 +390,45 @@ private func importFixture(_ root: URL, rule: String = "FREQ=DAILY;BYHOUR=9;BYMI
         if operation == "update" { #expect(reply.jobs?.first?.engine == .claude) }
     }
 }
+
+@Test func scheduleControlRenamesJobOnlyOnValidUpdate() throws {
+    var job = ManagedJob(); job.name = "Old Name"; job.prompt = "run"; job.projectID = UUID()
+    var request = try controlRequest(job: job)
+    request.name = "  New Routine Name  "
+    let updated = try ScheduleControl.updated(request, originalPaused: false)
+    #expect(updated.name == "New Routine Name" && updated.prompt == "run")
+
+    for bad in ["", "   ", "Line\nBreak", String(repeating: "a", count: 121)] {
+        request.name = bad
+        #expect(throws: (any Error).self) { try ScheduleControl.updated(request, originalPaused: false) }
+    }
+    request.name = "Valid"
+    request.operation = "browser-import"
+    request.clearBrowserSessionImport = true
+    #expect(throws: (any Error).self) { try ScheduleControl.updated(request, originalPaused: false) }
+}
+
+@Test @MainActor func scheduleControlWatcherDrainsImmediatelyOnRequestWrite() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let inbox = root.appendingPathComponent("control")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = JobStore(file: root.appendingPathComponent("jobs.json"))
+    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")), jobStore: store)
+    let project = Project(path: root.path); model.state.projects = [project]; model.schedulerReady = true
+    model.startScheduleControlWatcher(directory: inbox)
+    defer { model.scheduleControlWatcher?.cancel(); model.scheduleControlWatcher = nil }
+
+    let request = try controlRequest()
+    let pending = inbox.appendingPathComponent(request.id.uuidString + ".request.json")
+    let response = inbox.appendingPathComponent(request.id.uuidString + ".response.json")
+    try JSONEncoder().encode(request).write(to: pending)
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: pending.path)
+
+    for _ in 0..<40 {
+        if FileManager.default.fileExists(atPath: response.path) { break }
+        try await Task.sleep(for: .milliseconds(50))
+    }
+    let reply = try JSONDecoder().decode(ScheduleControlReply.self, from: Data(contentsOf: response))
+    #expect(reply.status == "completed")
+    await model.stopScheduler()
+}

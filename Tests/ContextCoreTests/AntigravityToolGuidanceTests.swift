@@ -79,16 +79,18 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
     ]
     var withoutAppState = ChatDirectory.Capabilities.all
     withoutAppState.appState = false
+    withoutAppState.scheduleWrite = false
     for lang in [AppLanguage.russian, .english] {
         #expect(AntigravityToolGuidance.antigravityChatDirectory(.init(), language: lang) == nil)
 
         let baseChats = try #require(AntigravityToolGuidance.antigravityChatDirectory(withoutAppState, language: lang))
         #expect(baseChats.count <= 2200, "switchboard_chats sheet without appState (\(lang)) length \(baseChats.count) > 2200")
         #expect(!baseChats.contains("list_scheduled_jobs") && !baseChats.contains("query_capability_ledger"))
+        #expect(!baseChats.contains("create_scheduled_job") && !baseChats.contains("update_scheduled_job"))
         #expect(!baseChats.contains(#""scheduled":"#))
 
         let chats = try #require(AntigravityToolGuidance.antigravityChatDirectory(.all, language: lang))
-        #expect(chats.count <= 3200, "switchboard_chats sheet .all (\(lang)) length \(chats.count) > 3200")
+        #expect(chats.count <= 3800, "switchboard_chats sheet .all (\(lang)) length \(chats.count) > 3800")
         for param in requiredOptionals {
             #expect(chats.contains(param), "switchboard_chats sheet (\(lang)) missing optional param \(param)")
         }
@@ -159,8 +161,9 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
             ChatDirectory.serverArguments(script: script.path, snapshot: root.appendingPathComponent("snap.json").path,
                                           chat: "c1", index: root.appendingPathComponent("idx.sqlite").path,
                                           root: root.path, references: root.appendingPathComponent("refs.json").path,
-                                          appState: true),
-            ChatDirectory.Capabilities(coreChats: true, search: true, inspect: true, appState: false)
+                                          appState: true,
+                                          scheduleControl: root.appendingPathComponent("schedule-control").path),
+            ChatDirectory.Capabilities(coreChats: true, search: true, inspect: true, appState: false, scheduleWrite: false)
         ),
         (
             "all-enabled-without-app-state",
@@ -171,13 +174,14 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
                                           handoffPlans: root.appendingPathComponent("plans").path,
                                           crossReviewInbox: root.appendingPathComponent("cross-review-requests").path,
                                           backlog: .init(projectPath: root.path, projectName: "demo", allowWrites: true),
-                                          appState: false)
+                                          appState: false,
+                                          scheduleControl: root.appendingPathComponent("schedule-control").path)
                 + [ChatDirectory.Flag.planReview, planReviewDir.path],
             ChatDirectory.Capabilities(coreChats: true, search: true, inspect: true,
                                        diagnostics: true, hostTools: true,
                                        handoff: true, handoffPlan: true, crossReviewStart: true,
                                        planReview: true,
-                                       backlogRead: true, backlogWrite: true, appState: false)
+                                       backlogRead: true, backlogWrite: true, appState: false, scheduleWrite: false)
         ),
         (
             "all-enabled",
@@ -188,7 +192,8 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
                                           handoffPlans: root.appendingPathComponent("plans").path,
                                           crossReviewInbox: root.appendingPathComponent("cross-review-requests").path,
                                           backlog: .init(projectPath: root.path, projectName: "demo", allowWrites: true),
-                                          appState: true)
+                                          appState: true,
+                                          scheduleControl: root.appendingPathComponent("schedule-control").path)
                 + [ChatDirectory.Flag.planReview, planReviewDir.path],
             .all
         ),

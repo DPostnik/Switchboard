@@ -1591,3 +1591,51 @@ private actor HandoffTestAgent: AgentIntegration {
     let events = ChatEventLog.events(chat: chat, root: root)
     #expect(events.map(\.text) == ["first", "recovered"])
 }
+
+@Test @MainActor func scheduleWriteFlagIsLimitedToInteractiveOperatorChats() async throws {
+    #expect(ChatDirectory.scheduleWriteAllowed(roleID: AgentRoleID.fullOperator))
+    for role in [AgentRoleID.reader, AgentRoleID.editor, AgentRoleID.developer, AgentRoleID.routineOperator, "custom-role", nil] {
+        #expect(!ChatDirectory.scheduleWriteAllowed(roleID: role))
+    }
+
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("chatdir-sched-write-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let script = directoryServer
+    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("metadata.sqlite")), summaryResources: nil)
+    let project = Project(path: root.path)
+    var opChat = Chat(session: .init(connection: .appClaude, nativeID: "op-1"), projectID: project.id, title: "Op", model: "claude")
+    opChat.roleID = AgentRoleID.fullOperator
+    var devChat = Chat(session: .init(connection: .appClaude, nativeID: "dev-1"), projectID: project.id, title: "Dev", model: "claude")
+    devChat.roleID = AgentRoleID.developer
+    var searchChat = Chat(session: .init(connection: .appClaude, nativeID: "search-1"), projectID: project.id, title: "Search", model: "claude")
+    searchChat.roleID = AgentRoleID.fullOperator
+    searchChat.chatSearch = true
+    model.state.projects = [project]
+    model.state.chats = [opChat, devChat, searchChat]
+
+    let opArgs = try #require(model.chatDirectoryArguments(for: opChat.id, scheduled: false, script: script))
+    #expect(opArgs.contains(ChatDirectory.Flag.appState))
+    #expect(opArgs.contains(ChatDirectory.Flag.scheduleControl))
+    #expect(ChatDirectory.Capabilities.from(serverArguments: opArgs).scheduleWrite)
+
+    let opScheduledArgs = try #require(model.chatDirectoryArguments(for: opChat.id, scheduled: true, script: script))
+    #expect(!opScheduledArgs.contains(ChatDirectory.Flag.scheduleControl))
+    #expect(!ChatDirectory.Capabilities.from(serverArguments: opScheduledArgs).scheduleWrite)
+
+    let devArgs = try #require(model.chatDirectoryArguments(for: devChat.id, scheduled: false, script: script))
+    #expect(devArgs.contains(ChatDirectory.Flag.appState))
+    #expect(!devArgs.contains(ChatDirectory.Flag.scheduleControl))
+    #expect(!ChatDirectory.Capabilities.from(serverArguments: devArgs).scheduleWrite)
+
+    let searchArgs = try #require(model.chatDirectoryArguments(for: searchChat.id, scheduled: false, script: script))
+    #expect(!searchArgs.contains(ChatDirectory.Flag.scheduleControl))
+
+    let opProfile = try #require(model.roleCatalog.role(AgentRoleID.fullOperator)).profile(for: project, addOns: [], sharedRoots: [])
+    let initOp = try #require(model.initialChatDirectoryArguments(id: "init-op", agent: .originalCodex, projectPath: project.path,
+                                                                  permissions: opProfile, roleID: AgentRoleID.fullOperator, scheduled: false, script: script))
+    #expect(initOp.contains(ChatDirectory.Flag.scheduleControl))
+    let initDev = try #require(model.initialChatDirectoryArguments(id: "init-dev", agent: .originalCodex, projectPath: project.path,
+                                                                   permissions: opProfile, roleID: AgentRoleID.developer, scheduled: false, script: script))
+    #expect(!initDev.contains(ChatDirectory.Flag.scheduleControl))
+}

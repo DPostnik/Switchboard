@@ -180,6 +180,24 @@ public enum AntigravityToolGuidance {
                 shape: #"query_capability_ledger: {"mode":"events|summary|daily","since":"...","until":"...","project":"...","chat_id":"...","role":"...","agent":"...","tool":"...","capability":"...","decision":"...","only_non_allowed":false,"reason":"...","limit":20,"offset":0}"#
             ))
         }
+        if capabilities.scheduleWrite {
+            let scheduleEnums = [
+                "engine": ["codex", "claude", "antigravity"],
+                "effort": ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
+            ]
+            specs.append(ToolSpec(
+                tool: "create_scheduled_job",
+                required: ["name", "project", "prompt", "rule", "time_zone", "model", "effort"],
+                enums: scheduleEnums,
+                shape: #"create_scheduled_job: {"name*":"...","project*":"...","prompt*":"...","rule*":"...","time_zone*":"...","engine":"codex|claude|antigravity","model*":"...","effort*":"low|medium|high","enabled":false,"browser_session_import":{"profile":"Default","site":"..."}}"#
+            ))
+            specs.append(ToolSpec(
+                tool: "update_scheduled_job",
+                required: ["id"],
+                enums: scheduleEnums,
+                shape: #"update_scheduled_job: {"id*":"...","name":"...","prompt":"...","rule":"...","time_zone":"...","engine":"codex|claude|antigravity","model":"...","effort":"low|medium|high","enabled":true,"accept_external_policy":false,"browser_session_import":{"profile":"Default","site":"..."},"clear_browser_session_import":false}"#
+            ))
+        }
         return specs
     }
 

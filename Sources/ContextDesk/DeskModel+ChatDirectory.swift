@@ -30,13 +30,15 @@ import AgentContract
             )
         }()
         let appState = isInteractive && ChatDirectory.appStateAllowed(roleID: resolvedRole?.id)
+        let scheduleControl = appState && ChatDirectory.scheduleWriteAllowed(roleID: resolvedRole?.id) ? scheduleControlDirectory.path : nil
         return ChatDirectory.serverArguments(script: script.path, snapshot: chatDirectoryFile.path, chat: id, index: chatSearchIndexFile.path,
                                              recipe: chat.chatSearch == true ? chatSearchRecipe.path : nil, root: root, diagnosticsProject: diagnostics, host: host,
                                              handoffInbox: isInteractive ? handoffProposalDirectory.path : nil,
                                              handoffPlans: isInteractive ? handoffPlansDirectory.path : nil,
                                              crossReviewInbox: supportsCrossReview ? crossReviewRequestDirectory.path : nil,
                                              backlog: backlog,
-                                             appState: appState) + review
+                                             appState: appState,
+                                             scheduleControl: scheduleControl) + review
     }
     /// Reserve the final tool scope before Codex creates an in-memory-only empty thread.
     func initialChatDirectoryArguments(id: String, agent: AgentConnectionID, projectPath: String,
@@ -57,6 +59,7 @@ import AgentContract
             allowWrites: BacklogHub.allowsWrites(permissions)
         )
         let appState = !scheduled && ChatDirectory.appStateAllowed(roleID: roleID)
+        let scheduleControl = appState && ChatDirectory.scheduleWriteAllowed(roleID: roleID) ? scheduleControlDirectory.path : nil
         let supportsCrossReview = !scheduled && AgentIntegrationFactory.planReviewer(for: agent) != nil
         return ChatDirectory.serverArguments(script: script.path, snapshot: chatDirectoryFile.path, chat: id, index: chatSearchIndexFile.path,
                                              root: Locations.root.path, diagnosticsProject: diagnostics, host: host,
@@ -64,7 +67,8 @@ import AgentContract
                                              handoffPlans: scheduled ? nil : handoffPlansDirectory.path,
                                              crossReviewInbox: supportsCrossReview ? crossReviewRequestDirectory.path : nil,
                                              backlog: backlog,
-                                             appState: appState) + (crossReviews[id]?.arguments ?? [])
+                                             appState: appState,
+                                             scheduleControl: scheduleControl) + (crossReviews[id]?.arguments ?? [])
     }
     /// Remembers the chats the user names in a message to this chat (`switchboard-chat:<ID>`, a chat ID or its agent
     /// session ID), so this chat may inspect them. IDs of unknown chats are ignored.

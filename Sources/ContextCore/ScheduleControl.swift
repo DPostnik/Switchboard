@@ -45,6 +45,7 @@ public struct ScheduleControlRequest: Codable, Sendable {
     public var effort: String?
     /// Moves the task to another agent at the user's request; needs the new model/effort pair.
     public var engine: JobEngine?
+    public var name: String?
     public var prompt: String?
     /// A replacement recurring schedule; one-time runs stay in the editor.
     public var schedule: JobSchedule?
@@ -141,6 +142,12 @@ public enum ScheduleControl {
                   try schedule.next(after: Date()) != nil else { throw JobSchedule.invalid }
             job.schedule = schedule
         }
+        if let rawName = request.name {
+            let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard request.operation == "update", !trimmed.isEmpty, trimmed.count <= 120,
+                  !trimmed.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { throw invalid }
+            job.name = trimmed
+        }
         if let prompt = request.prompt { job.prompt = prompt }
         if let enabled = request.enabled { job.enabled = enabled }
         if request.confirmSourceDisabled == true {
@@ -208,7 +215,7 @@ public enum ScheduleControl {
             do {
                 let data = try Data(contentsOf: claim)
                 guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      Set(object.keys).isSubset(of: ["version", "id", "expires", "operation", "browserSessionImport", "clearBrowserSessionImport", "expected", "prompt", "schedule", "enabled", "confirmSourceDisabled", "acceptExternalPolicy", "createRequest", "model", "effort", "engine"]) else { throw invalid }
+                      Set(object.keys).isSubset(of: ["version", "id", "expires", "operation", "browserSessionImport", "clearBrowserSessionImport", "expected", "name", "prompt", "schedule", "enabled", "confirmSourceDisabled", "acceptExternalPolicy", "createRequest", "model", "effort", "engine"]) else { throw invalid }
                 let request = try JSONDecoder().decode(ScheduleControlRequest.self, from: data)
                 guard request.version == 1, request.id == id, request.expires > now,
                       request.expires.timeIntervalSince(now) <= 600,
@@ -228,7 +235,7 @@ public enum ScheduleControl {
                           Set(schedule.keys) == Set(["rule", "timeZone"]) else { throw invalid }
                 }
                 if request.operation == "list" || request.operation == "catalog" {
-                    guard request.expected == nil, request.prompt == nil, request.schedule == nil, request.enabled == nil,
+                    guard request.expected == nil, request.name == nil, request.prompt == nil, request.schedule == nil, request.enabled == nil,
                           request.confirmSourceDisabled == nil,
                           request.acceptExternalPolicy == nil, request.model == nil, request.effort == nil,
                           request.engine == nil else { throw invalid }

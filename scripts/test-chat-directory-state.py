@@ -1255,6 +1255,162 @@ class Phase3AppStateToolsTests(unittest.TestCase):
             parsed = json.loads(raw)
             self.assertGreaterEqual(len(parsed[key]), 1, f"req {req_id} returned empty {key}")
 
+    def test_schedule_write_tools_gated_and_roundtrip(self):
+        import threading
+
+        control_dir = self.root / "schedule-control"
+        control_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+        # Without --schedule-control, write tools are absent and rejected.
+        args_ro = ["--root", str(self.root), "--chat", "own", "--app-state"]
+        replies_ro, _ = run_mcp(RUNTIME_DIR / "server.py", args_ro, [
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+                "name": "create_scheduled_job",
+                "arguments": {"name": "X", "project": "Alpha", "prompt": "P", "rule": "FREQ=DAILY;BYHOUR=8;BYMINUTE=0",
+                              "time_zone": "UTC", "model": "m", "effort": "medium"},
+            }},
+        ])
+        ro_names = [t["name"] for t in replies_ro[1]["result"]["tools"]]
+        self.assertNotIn("create_scheduled_job", ro_names)
+        self.assertNotIn("update_scheduled_job", ro_names)
+        self.assertTrue(replies_ro[2]["result"].get("isError"))
+
+        # With --schedule-control, simulate the running Switchboard scheduler draining requests.
+        stop = threading.Event()
+        fake_jobs = [
+            {
+                "id": "D5C13F9C-0000-4000-8000-000000000000",
+                "name": "Morning Digest",
+                "prompt": "old prompt",
+                "engine": "codex",
+                "projectID": "11111111-0000-4000-8000-000000000001",
+                "model": "gpt-6-sol",
+                "effort": "medium",
+                "route": "direct",
+                "schedule": {"rule": "FREQ=DAILY;BYHOUR=8;BYMINUTE=0", "timeZone": "Europe/Warsaw"},
+                "enabled": True,
+                "sourceDisabled": False,
+            }
+        ]
+        seen_ops = []
+
+        def fake_scheduler():
+            while not stop.is_set():
+                for req_file in sorted(control_dir.glob("*.request.json")):
+                    stem = req_file.name[:-len(".request.json")]
+                    claim = control_dir / f"{stem}.claimed.json"
+                    resp = control_dir / f"{stem}.response.json"
+                    try:
+                        req_file.rename(claim)
+                    except OSError:
+                        continue
+                    req = json.loads(claim.read_text(encoding="utf-8"))
+                    op = req["operation"]
+                    seen_ops.append(op)
+                    reply = {"version": 1, "id": req["id"], "status": "completed", "jobs": fake_jobs}
+                    if op == "catalog":
+                        reply["catalog"] = {"projects": [{"id": "11111111-0000-4000-8000-000000000001", "path": "/Users/test/alpha"}]}
+                    elif op == "create":
+                        cr = req["createRequest"]
+                        new_job = {
+                            "id": "EEEEEEEE-0000-4000-8000-000000000001",
+                            "name": cr["name"],
+                            "prompt": cr["prompt"],
+                            "engine": cr["engine"],
+                            "projectID": cr["projectID"],
+                            "model": cr["model"],
+                            "effort": cr["effort"],
+                            "route": "direct",
+                            "schedule": cr["schedule"],
+                            "enabled": cr.get("enabled", False),
+                            "sourceDisabled": False,
+                        }
+                        fake_jobs.append(new_job)
+                        reply["jobs"] = list(fake_jobs)
+                    elif op == "update":
+                        exp = req["expected"]
+                        target = next(j for j in fake_jobs if j["id"] == exp["id"])
+                        if "name" in req:
+                            target["name"] = req["name"]
+                        if "prompt" in req:
+                            target["prompt"] = req["prompt"]
+                        if "enabled" in req:
+                            target["enabled"] = req["enabled"]
+                        reply["jobs"] = list(fake_jobs)
+                    elif op == "browser-import":
+                        exp = req["expected"]
+                        target = next(j for j in fake_jobs if j["id"] == exp["id"])
+                        if req.get("clearBrowserSessionImport"):
+                            target.pop("browserSessionImport", None)
+                        else:
+                            target["browserSessionImport"] = req["browserSessionImport"]
+                        reply["jobs"] = list(fake_jobs)
+                    resp.write_text(json.dumps(reply), encoding="utf-8")
+                time.sleep(0.02)
+
+        worker = threading.Thread(target=fake_scheduler, daemon=True)
+        worker.start()
+        try:
+            args_rw = ["--root", str(self.root), "--chat", "own", "--app-state", "--schedule-control", str(control_dir)]
+            replies_rw, _ = run_mcp(RUNTIME_DIR / "server.py", args_rw, [
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+                    "name": "create_scheduled_job",
+                    "arguments": {
+                        "name": "LinkedIn Cleanup",
+                        "project": "Alpha",
+                        "prompt": "Withdraw stale invitations.",
+                        "rule": "FREQ=WEEKLY;BYDAY=WE,SA;BYHOUR=11;BYMINUTE=30;BYSECOND=0",
+                        "time_zone": "Europe/Warsaw",
+                        "engine": "antigravity",
+                        "model": "gemini-4-neon",
+                        "effort": "medium",
+                        "enabled": True,
+                        "browser_session_import": {"profile": "Default", "site": "linkedin.com"},
+                    },
+                }},
+                {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
+                    "name": "update_scheduled_job",
+                    "arguments": {
+                        "id": "D5C13F9C-0000-4000-8000-000000000000",
+                        "name": "Morning Digest v2",
+                        "prompt": "Updated prompt",
+                        "browser_session_import": {"profile": "Default", "site": "linkedin.com"},
+                    },
+                }},
+                {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {
+                    "name": "update_scheduled_job",
+                    "arguments": {
+                        "id": "Morning Digest v2",
+                        "clear_browser_session_import": True,
+                    },
+                }},
+            ])
+        finally:
+            stop.set()
+            worker.join(timeout=2)
+
+        rw_names = [t["name"] for t in replies_rw[1]["result"]["tools"]]
+        self.assertIn("create_scheduled_job", rw_names)
+        self.assertIn("update_scheduled_job", rw_names)
+
+        created = json.loads(replies_rw[2]["result"]["content"][0]["text"])
+        self.assertEqual(created["status"], "created")
+        self.assertEqual(created["job"]["name"], "LinkedIn Cleanup")
+        self.assertEqual(created["job"]["engine"], "antigravity")
+        self.assertEqual(created["job"]["browser_session_import"], {"profile": "Default", "site": "linkedin.com"})
+
+        updated = json.loads(replies_rw[3]["result"]["content"][0]["text"])
+        self.assertEqual(updated["status"], "updated")
+        self.assertEqual(updated["job"]["name"], "Morning Digest v2")
+        self.assertEqual(updated["job"]["browser_session_import"], {"profile": "Default", "site": "linkedin.com"})
+
+        cleared = json.loads(replies_rw[4]["result"]["content"][0]["text"])
+        self.assertEqual(cleared["status"], "updated")
+        self.assertIsNone(cleared["job"]["browser_session_import"])
+        self.assertEqual(seen_ops, ["catalog", "create", "browser-import", "list", "update", "browser-import", "list", "browser-import"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -332,6 +332,10 @@ struct ChatRunState: Equatable {
     var hostBundle: (bundle: URL, executable: URL?) = (Bundle.main.bundleURL, Bundle.main.executableURL)
     var jobExecutors: [UUID: any AgentScheduledExecutor] = [:]
     var schedulerStopping = false
+    var scheduleControlDirectory: URL { Locations.root.appendingPathComponent("schedule-control") }
+    var scheduleControlWatcher: DispatchSourceFileSystemObject?
+    var processingScheduleControl = false
+    var pendingScheduleControlDrain = false
     @Published var archiveSummaries: [String: ArchiveSummaryRecord] = [:]
     @Published var archiveSummaryQueueUpdating = false
     var archiveSummaryCancellationIDs: Set<String> = [] {

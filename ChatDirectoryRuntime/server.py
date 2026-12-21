@@ -225,6 +225,11 @@ def app_state_available(options):
     )
 
 
+def schedule_write_available(options):
+    """Schedule write tools require `--app-state` + `--root` (no `--references`) + `--schedule-control`."""
+    return app_state_available(options) and bool(getattr(options, "schedule_control", None))
+
+
 def search_tools_for(options):
     if not app_state_available(options):
         return SEARCH_TOOLS
@@ -331,6 +336,67 @@ APP_STATE_TOOLS = [
     GET_PROJECT_SETTINGS_TOOL,
     USAGE_SUMMARY_TOOL,
     QUERY_CAPABILITY_LEDGER_TOOL,
+]
+
+SCHEDULE_ENGINES = ["codex", "claude", "antigravity"]
+SCHEDULE_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
+BROWSER_SESSION_IMPORT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "profile": {"type": "string", "description": "Chrome profile directory name (e.g. Default, Profile 1)"},
+        "site": {"type": "string", "description": "Domain (e.g. linkedin.com) or *"},
+    },
+    "required": ["profile", "site"],
+    "additionalProperties": False,
+}
+
+CREATE_SCHEDULED_JOB_TOOL = {
+    "name": "create_scheduled_job",
+    "description": "Create a new recurring Switchboard scheduled job through the running scheduler (Operator role only). "
+                   "Created paused unless enabled=true. Never retry on timeout or uncertain status. / "
+                   "Создать новую повторяющуюся задачу Switchboard через планировщик (только роль Operator).",
+    "inputSchema": {"type": "object", "properties": {
+        "name": {"type": "string", "description": "Task title (<= 120 chars)"},
+        "project": {"type": "string", "description": "Registered project UUID or unique project name"},
+        "prompt": {"type": "string", "description": "Task instructions"},
+        "rule": {"type": "string", "description": "Recurring RRULE (e.g. FREQ=WEEKLY;BYDAY=WE,SA;BYHOUR=11;BYMINUTE=30;BYSECOND=0)"},
+        "time_zone": {"type": "string", "description": "IANA time zone (e.g. Europe/Warsaw)"},
+        "engine": {"type": "string", "enum": SCHEDULE_ENGINES, "description": "Agent engine (default: codex)"},
+        "model": {"type": "string", "description": "Model ID for the selected engine"},
+        "effort": {"type": "string", "enum": SCHEDULE_EFFORTS, "description": "Reasoning effort"},
+        "enabled": {"type": "boolean", "description": "Enable immediately; defaults to false (paused)"},
+        "browser_session_import": BROWSER_SESSION_IMPORT_SCHEMA},
+        "required": ["name", "project", "prompt", "rule", "time_zone", "model", "effort"],
+        "additionalProperties": False},
+    "annotations": {"readOnlyHint": False},
+}
+
+UPDATE_SCHEDULED_JOB_TOOL = {
+    "name": "update_scheduled_job",
+    "description": "Edit an existing Switchboard scheduled job by UUID or unique name (Operator role only). "
+                   "Preserves project, role, and precondition. Never retry on timeout or uncertain status. / "
+                   "Изменить существующую задачу Switchboard по UUID или имени (только роль Operator).",
+    "inputSchema": {"type": "object", "properties": {
+        "id": {"type": "string", "description": "Job UUID or unique job name"},
+        "name": {"type": "string", "description": "New task title (<= 120 chars)"},
+        "prompt": {"type": "string", "description": "Replacement task instructions"},
+        "rule": {"type": "string", "description": "Replacement recurring RRULE"},
+        "time_zone": {"type": "string", "description": "Replacement IANA time zone"},
+        "engine": {"type": "string", "enum": SCHEDULE_ENGINES, "description": "Move task to another engine (requires model and effort)"},
+        "model": {"type": "string", "description": "Model ID (must be paired with effort)"},
+        "effort": {"type": "string", "enum": SCHEDULE_EFFORTS, "description": "Reasoning effort (must be paired with model)"},
+        "enabled": {"type": "boolean", "description": "Enable (true) or pause (false) the job"},
+        "accept_external_policy": {"type": "boolean", "description": "Per-task Claude external policy consent (Claude engine only)"},
+        "browser_session_import": BROWSER_SESSION_IMPORT_SCHEMA,
+        "clear_browser_session_import": {"type": "boolean", "description": "Remove browser session import permission"}},
+        "required": ["id"],
+        "additionalProperties": False},
+    "annotations": {"readOnlyHint": False},
+}
+
+SCHEDULE_WRITE_TOOLS = [
+    CREATE_SCHEDULED_JOB_TOOL,
+    UPDATE_SCHEDULED_JOB_TOOL,
 ]
 
 
@@ -886,7 +952,8 @@ def handle(request, options):
                 + ([PLAN_REVIEW_TOOL] if getattr(options, "plan_review", None) and Path(options.plan_review).is_dir() else [])
                 + ([LIST_BACKLOG_TOOL] if backlog_read_available(options) else [])
                 + ([ADD_BACKLOG_ITEM_TOOL, CLOSE_BACKLOG_ITEM_TOOL] if backlog_write_available(options) else [])
-                + (APP_STATE_TOOLS if app_state_available(options) else [])}
+                + (APP_STATE_TOOLS if app_state_available(options) else [])
+                + (SCHEDULE_WRITE_TOOLS if schedule_write_available(options) else [])}
     if method == "tools/call":
         name, arguments = params.get("name"), params.get("arguments")
         arguments = {} if arguments is None else arguments
@@ -968,6 +1035,15 @@ def handle(request, options):
                 ctx = _runtime_context(options)
                 mod = load_sibling("jobs")
                 result = mod.list_scheduled_jobs(ctx, arguments) if name == "list_scheduled_jobs" else mod.get_scheduled_job(ctx, arguments)
+            elif name in ("create_scheduled_job", "update_scheduled_job"):
+                if not schedule_write_available(options):
+                    raise ValueError("Unknown tool")
+                ctx = _runtime_context(options)
+                mod = load_sibling("jobs")
+                if name == "create_scheduled_job":
+                    result = mod.create_scheduled_job(ctx, options.schedule_control, arguments)
+                else:
+                    result = mod.update_scheduled_job(ctx, options.schedule_control, arguments)
             elif name == "get_project_settings":
                 if not app_state_available(options):
                     raise ValueError("Unknown tool")
@@ -986,7 +1062,8 @@ def handle(request, options):
             return {"isError": True, "content": [{"type": "text", "text": str(error)}]}
         compact = getattr(options, "max_observation_bytes", None) is not None and name in (
             "list_chats", "read_chat", "search_chats", "chat_outline", "read_messages", "inspect_chat",
-            "list_scheduled_jobs", "get_scheduled_job", "get_project_settings", "usage_summary", "query_capability_ledger",
+            "list_scheduled_jobs", "get_scheduled_job", "create_scheduled_job", "update_scheduled_job",
+            "get_project_settings", "usage_summary", "query_capability_ledger",
         )
         encoded = json.dumps(result, ensure_ascii=False, separators=(",", ":")) if compact else json.dumps(result, ensure_ascii=False)
         return {"content": [{"type": "text", "text": encoded}]}
@@ -1030,6 +1107,8 @@ def main():
                         help="UTF-8 byte ceiling for chat and state tool outputs (used for Antigravity inline budget)")
     parser.add_argument("--app-state", action="store_true",
                         help="enable read-only Switchboard state tools for approved interactive roles (requires --root, no --references)")
+    parser.add_argument("--schedule-control",
+                        help="owner-only schedule-control directory enabling create_scheduled_job and update_scheduled_job (Operator only)")
     options = parser.parse_args()
     if options.max_observation_bytes is not None and options.max_observation_bytes < 512:
         parser.error("--max-observation-bytes must be >= 512")

@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import ContextCore
 
 @MainActor extension DeskModel {
@@ -27,6 +28,7 @@ import ContextCore
         }
         catch { schedulerReady = false; self.error = error.localizedDescription; return }
         await reconcileQuotaAttention()
+        startScheduleControlWatcher()
         schedulerTask = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.watchScheduler()
@@ -257,6 +259,7 @@ import ContextCore
 
     func stopScheduler() async {
         schedulerStopping = true; schedulerReady = false
+        scheduleControlWatcher?.cancel(); scheduleControlWatcher = nil
         schedulerTask?.cancel(); schedulerTask = nil
         for task in jobTasks.values { task.cancel() }
         for executor in Array(jobExecutors.values) { await executor.stop() }
@@ -267,35 +270,63 @@ import ContextCore
 }
 
 @MainActor extension DeskModel {
+    func startScheduleControlWatcher(directory: URL? = nil) {
+        scheduleControlWatcher?.cancel()
+        scheduleControlWatcher = nil
+        let target = directory ?? scheduleControlDirectory
+        try? FileManager.default.createDirectory(at: target, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let fd = open(target.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: .write, queue: .main)
+        source.setEventHandler { [weak self] in
+            guard let self, self.schedulerReady, !self.schedulerStopping else { return }
+            Task { @MainActor [weak self] in
+                await self?.processScheduleControl(directory: target)
+            }
+        }
+        source.setCancelHandler { close(fd) }
+        scheduleControlWatcher = source
+        source.resume()
+    }
+
     func processScheduleControl(directory: URL = Locations.root.appendingPathComponent("schedule-control"), originals: URL = Locations.automations) async {
-        do {
-            try await ScheduleControl.drain(directory: directory, catalog: {
-                ScheduleCatalog(projects: self.state.projects.map { ScheduleProject(id: $0.id, path: $0.path) })
-            }) { request in
-                guard self.schedulerReady, !self.schedulerStopping else { throw ScheduleControl.invalid }
-                if request.operation == "list" || request.operation == "catalog" { return try await self.jobStore.load().jobs }
-                if request.operation == "create" {
-                    guard let input = request.createRequest,
-                          let project = self.state.projects.first(where: { $0.id == input.projectID }),
+        guard !processingScheduleControl else {
+            pendingScheduleControlDrain = true
+            return
+        }
+        processingScheduleControl = true
+        defer { processingScheduleControl = false }
+        repeat {
+            pendingScheduleControlDrain = false
+            do {
+                try await ScheduleControl.drain(directory: directory, catalog: {
+                    ScheduleCatalog(projects: self.state.projects.map { ScheduleProject(id: $0.id, path: $0.path) })
+                }) { request in
+                    guard self.schedulerReady, !self.schedulerStopping else { throw ScheduleControl.invalid }
+                    if request.operation == "list" || request.operation == "catalog" { return try await self.jobStore.load().jobs }
+                    if request.operation == "create" {
+                        guard let input = request.createRequest,
+                              let project = self.state.projects.first(where: { $0.id == input.projectID }),
+                              FileManager.default.fileExists(atPath: project.path) else { throw ScheduleControl.invalid }
+                        let job = try ScheduleControl.created(input, project: ScheduleProject(id: project.id, path: project.path))
+                        do { self.jobLedger = try await self.jobStore.insertCreated(job) }
+                        catch {
+                            if error is ScheduleControlUncertain { self.schedulerReady = false }
+                            throw error
+                        }
+                        return self.jobLedger.jobs
+                    }
+                    let job = try ScheduleControl.updated(request, originalPaused: false)
+                    guard let project = self.state.projects.first(where: { $0.id == job.projectID }),
                           FileManager.default.fileExists(atPath: project.path) else { throw ScheduleControl.invalid }
-                    let job = try ScheduleControl.created(input, project: ScheduleProject(id: project.id, path: project.path))
-                    do { self.jobLedger = try await self.jobStore.insertCreated(job) }
+                    do { self.jobLedger = try await self.jobStore.save(job, expected: request.expected) }
                     catch {
                         if error is ScheduleControlUncertain { self.schedulerReady = false }
                         throw error
                     }
                     return self.jobLedger.jobs
                 }
-                let job = try ScheduleControl.updated(request, originalPaused: false)
-                guard let project = self.state.projects.first(where: { $0.id == job.projectID }),
-                      FileManager.default.fileExists(atPath: project.path) else { throw ScheduleControl.invalid }
-                do { self.jobLedger = try await self.jobStore.save(job, expected: request.expected) }
-                catch {
-                    if error is ScheduleControlUncertain { self.schedulerReady = false }
-                    throw error
-                }
-                return self.jobLedger.jobs
-            }
-        } catch { self.error = error.localizedDescription }
+            } catch { self.error = error.localizedDescription }
+        } while pendingScheduleControlDrain && schedulerReady && !schedulerStopping
     }
 }
