@@ -704,6 +704,24 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual([x['name'] for x in catalogs[0]], [x['name'] for x in catalogs[1]])
         self.assertTrue(all(a['description'] != b['description'] for a, b in zip(*catalogs)))
 
+    def test_navigate_page_defaults_type_url_when_url_present(self):
+        result = dispatch(self.browser, 'browser_action', {
+            'session': 'owner', 'actionID': 'nav-default-01',
+            'expectedURL': 'https://example.test/', 'name': 'navigate_page',
+            'arguments': {'url': 'https://example.test/next'},
+        })
+        self.assertTrue(result['nativeSuccess'])
+        nav_calls = [args for name, args in self.calls if name == 'navigate_page']
+        self.assertEqual(len(nav_calls), 1)
+        self.assertEqual(nav_calls[0]['type'], 'url')
+        self.assertEqual(nav_calls[0]['url'], 'https://example.test/next')
+        with self.assertRaises(Rejected):
+            dispatch(self.browser, 'browser_action', {
+                'session': 'owner', 'actionID': 'nav-missing-02',
+                'expectedURL': 'https://example.test/', 'name': 'navigate_page',
+                'arguments': {},
+            })
+
 
 class TransportTests(unittest.TestCase):
     def test_install_verification_rejects_changed_and_extra_files(self):

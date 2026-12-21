@@ -142,6 +142,31 @@ class ProjectDiagnosticsTests(unittest.TestCase):
         self.assertEqual(tight["heavy_tasks"]["tasks"][0]["kind"], "xcodebuild")
         self.assertGreater(tight["heavy_tasks"]["omitted"], 300)
 
+    def test_preflight_can_start_heavy_distinguishes_decaying_load_from_busy_cpu(self):
+        idle_ps = "100 1.2 /usr/sbin/syslogd\n101 4.5 /Applications/Switchboard.app/Contents/MacOS/Switchboard\n"
+        busy_ps = "100 320.0 /usr/bin/clang++ big.cpp\n101 310.0 /usr/bin/clang++ big2.cpp\n"
+        two_heavy_ps = (
+            "10 10.0 /usr/bin/xcodebuild -version\n"
+            "20 12.0 /usr/bin/swift build\n"
+        )
+        with patch.object(host_tools, "_diag_load", return_value={"cores": 8, "loadAverage": [14.5, 9.2, 6.1]}):
+            with patch.object(host_tools, "diagnostic_command", return_value=idle_ps):
+                decaying = runtime.project_diagnostics(str(self.root), {"operation": "preflight"})
+            self.assertTrue(decaying["canStartHeavy"])
+            self.assertEqual(decaying["heavyWorkReason"], "decaying_1m_load_cpu_idle")
+            self.assertAlmostEqual(decaying["heavy_tasks"]["liveCpuPercent"], 5.7)
+
+            with patch.object(host_tools, "diagnostic_command", return_value=busy_ps):
+                busy = runtime.project_diagnostics(str(self.root), {"operation": "preflight"})
+            self.assertFalse(busy["canStartHeavy"])
+            self.assertEqual(busy["heavyWorkReason"], "live_cpu_busy")
+            self.assertAlmostEqual(busy["heavy_tasks"]["liveCpuPercent"], 630.0)
+
+            with patch.object(host_tools, "diagnostic_command", return_value=two_heavy_ps):
+                full = runtime.project_diagnostics(str(self.root), {"operation": "preflight"})
+            self.assertFalse(full["canStartHeavy"])
+            self.assertEqual(full["heavyWorkReason"], "two_or_more_heavy_tasks_running")
+
 
 class HostToolsTests(unittest.TestCase):
     """app_log and request_app_restart: the binaries are replaced through module attributes, never run for real."""

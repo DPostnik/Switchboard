@@ -84,7 +84,7 @@ public enum AntigravityToolGuidance {
             specs.append(ToolSpec(
                 tool: "app_log",
                 enums: ["category": appLogCategories, "level": ["default", "info", "debug"]],
-                shape: #"app_log: {"minutes":5,"category":"...","level":"default|info|debug","limit":100}"#
+                shape: #"app_log: {"minutes":"5 (1..60, <=15)","category":"...","level":"default|info|debug","limit":100}"#
             ))
             specs.append(ToolSpec(
                 tool: "request_app_restart",

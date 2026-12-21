@@ -358,8 +358,8 @@ def list_chats(snapshot, own, arguments, ctx=None):
     return load_sibling("chats").list_chats(snapshot, own, arguments, ctx=ctx)
 
 
-def read_chat(snapshot, arguments, ctx=None):
-    return load_sibling("chats").read_chat(snapshot, arguments, ctx=ctx)
+def read_chat(snapshot, arguments, ctx=None, index=None):
+    return load_sibling("chats").read_chat(snapshot, arguments, ctx=ctx, index=index)
 
 
 def search_chats(index, own, arguments, ctx=None):
@@ -959,7 +959,7 @@ def handle(request, options):
                 if snapshot is None:
                     return {"isError": True, "content": [{"type": "text", "text": "The chat list is not available. Open Switchboard and try again."}]}
                 ctx = _runtime_context(options)
-                result = list_chats(snapshot, getattr(options, "chat", ""), arguments, ctx=ctx) if name == "list_chats" else read_chat(snapshot, arguments, ctx=ctx)
+                result = list_chats(snapshot, getattr(options, "chat", ""), arguments, ctx=ctx) if name == "list_chats" else read_chat(snapshot, arguments, ctx=ctx, index=getattr(options, "index", None))
             elif name in ("list_scheduled_jobs", "get_scheduled_job"):
                 if not app_state_available(options):
                     raise ValueError("Unknown tool")

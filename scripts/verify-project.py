@@ -671,10 +671,10 @@ def main():
     sf.add_argument('--worktree', type=Path, default=None)
     sf.add_argument('--id', default=None)
     sf.add_argument('--build', action='store_true')
-    sf.add_argument('--native-tests', action='append', default=[])
+    sf.add_argument('--native-tests', nargs='+', action='extend', default=[])
     sf.add_argument('--full-native-tests', action='store_true')
     sf.add_argument('--web-build', action='store_true')
-    sf.add_argument('--web-tests', action='append', default=[])
+    sf.add_argument('--web-tests', nargs='+', action='extend', default=[])
     sf.add_argument('--verification-tests', action='store_true')
     sf.add_argument('--scope-reason', default=None)
     sf.add_argument('--needs-live', action='store_true')
@@ -698,6 +698,8 @@ def main():
     deq_cmd.add_argument('entry_id', nargs='?')
     run = subs.add_parser('run', help='run compatible batches; never publish/restart')
     run.add_argument('--drain', action='store_true')
+    run.add_argument('--batch', dest='unexpected_batch', default=None, help=argparse.SUPPRESS)
+    run.add_argument('unexpected_positional', nargs='?', default=None, help=argparse.SUPPRESS)
     live = subs.add_parser('confirm-live')
     live.add_argument('batch_id')
     live.add_argument('evidence', nargs='?', type=Path, default=None)
@@ -709,6 +711,7 @@ def main():
     failed_live.add_argument('--reason', required=True)
     cancel = subs.add_parser('cancel')
     cancel.add_argument('task_id')
+    cancel.add_argument('--reason', default=None, help='optional cancellation note')
     install = subs.add_parser('install')
     install.add_argument('batch_id')
     install.add_argument('--take-over', action='store_true',
@@ -806,6 +809,8 @@ def main():
             emit(confirm_live(queue, args.state_dir, args.batch_id, args.evidence, requester=requester, directives=directives,
                               repo=args.repo, checks=args.checks, verified_by=args.verified_by, pid=args.pid))
         else:
+            if args.unexpected_batch or args.unexpected_positional:
+                raise ValueError('`run` drains ready batches and takes no batch ID; run `python3 scripts/verify-project.py run` (or `--drain`).')
             code = handle_run(queue, args.repo, args.state_dir, args.drain, requester, directives, now)
             if code:
                 sys.exit(code)
@@ -1381,6 +1386,7 @@ def publish_batch(queue, repo, state_dir, batch_id, messages_path=None, expected
             for task_id in batch['spec']['task_ids']:
                 queue.transition(task_id, 'published', 'Published exact verified snapshot')
             queue.complete_slot_for_batch(batch_id, now=time.time())
+            result['note'] = 'Local branch already fast-forwarded; do NOT run git reset --hard.'
         return result
 
 

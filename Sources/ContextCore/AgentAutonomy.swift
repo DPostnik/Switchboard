@@ -132,7 +132,7 @@ public enum AgentAutonomy {
             Тяжёлая работа в Switchboard (общие CPU, память и SSD этого Mac):
             - Перед тяжёлым шагом вызывай `project_diagnostics` (`preflight` = `load` + `heavy_tasks`; при `"complete": false` повтори отказавшую секцию; `app` проверяет сборку проекта, `all` — все секции); без него — `sysctl -n vm.loadavg hw.ncpu`. Для проверки приложения используй `verify-app`, когда он доступен.
             - Тяжёлые шаги: сборка, тесты, установка, бенчмарк/проба, первая сборка в новом worktree/папке, замер >2 мин. Чтение, поиск, аудит, планирование и правки без сборки — лёгкие.
-            - На этом Mac идут не больше 2 тяжёлых шагов одновременно во всех чатах и проектах. Если уже идут 2 тяжёлые задачи — жди; при минутной нагрузке выше числа ядер — отложи тяжёлый шаг.
+            - На этом Mac идут не больше 2 тяжёлых шагов одновременно во всех чатах и проектах. Ориентируйся на `canStartHeavy` из `preflight`: жди при `>= 2` тяжёлых задачах или занятом CPU, но не ставь таймеры на остывающую минутную нагрузку при 0 активных задачах.
             - В общей очереди проверок передавай только явные изменения своей задачи и зависимости; присоединяйся к проверке одинаковых входов, не собирай параллельно очереди и не включай чужие правки. Статус проверки не заменяет проверку поведения и разрешение публикации.
             - Компилируй пакетно — один раз на гипотезу; правь все ошибки до следующего цикла; параметры проб передавай аргументами/env; приложение собирай один раз в конце; после ~5 циклов без прогресса смени подход и объясни почему. Долгие команды жди в фоне с уведомлением; без циклов опроса >2 мин.
             """,
@@ -140,7 +140,7 @@ public enum AgentAutonomy {
             Heavy work in Switchboard (all chats and projects share this Mac's CPU, memory and SSD):
             - Before heavy work call `project_diagnostics` (`preflight` = `load` + `heavy_tasks`; if `"complete": false`, re-check the failed section; `app` checks the project build, `all` checks all three); without it, `sysctl -n vm.loadavg hw.ncpu`. For app checks use `verify-app` when available.
             - Heavy: build, test run, install, benchmark/probe, first build in a new worktree/scratch dir, or work keeping the Mac busy >2 min. Reading, search, audits, planning and edits without builds are light.
-            - At most 2 heavy steps run at once on this Mac across all chats. Wait if 2 heavy jobs run; defer when 1-minute load exceeds core count.
+            - At most 2 heavy steps run at once on this Mac across all chats. Follow `canStartHeavy` from `preflight`: wait if 2+ heavy jobs run or live CPU is busy, but do not `schedule`-poll on decaying 1-minute load when 0 heavy tasks run.
             - With a shared verification queue, submit only explicit changes of your task and its dependencies; join identical inputs, do not build alongside the queue, and exclude other chats' edits. Queue status does not replace behavior checks or publication authorization.
             - Batch edits and compile once per hypothesis; fix all errors before the next cycle; pass probe params via args/env; build the app once at the end; after ~5 cycles without progress change approach and say why. Wait for long commands in the background with notification; no foreground polling >2 min.
             """, language: language)

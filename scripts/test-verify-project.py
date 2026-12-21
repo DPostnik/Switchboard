@@ -73,6 +73,23 @@ class CommandPolicyTests(unittest.TestCase):
         self.assertEqual(module.command_for({'kind': 'web-tests', 'filters': ['src/protocol/snapshot.test.ts']})[0],
                          ['npm', 'test', '--', 'src/protocol/snapshot.test.ts'])
 
+    def test_cli_ergonomics_multi_filters_cancel_reason_and_run_hint(self):
+        script = str(Path(module.__file__).resolve())
+        with tempfile.TemporaryDirectory() as directory:
+            state_dir = Path(directory) / 'state'
+            res_run = subprocess.run(
+                [sys.executable, '-B', script, '--state-dir', str(state_dir), 'run', '--batch', 'abc123'],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(res_run.returncode, 0)
+            self.assertIn('takes no batch ID', res_run.stderr)
+
+            res_cancel = subprocess.run(
+                [sys.executable, '-B', script, '--state-dir', str(state_dir), 'cancel', 'missing-task', '--reason', 'user override'],
+                capture_output=True, text=True,
+            )
+            self.assertNotIn('unrecognized arguments', res_cancel.stderr)
+
 
 
 class ExecutorLeaseTests(unittest.TestCase):

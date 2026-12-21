@@ -74,12 +74,13 @@ def list_chats(snapshot, own, arguments, ctx=None):
     return result
 
 
-def read_chat(snapshot, arguments, ctx=None):
+def read_chat(snapshot, arguments, ctx=None, index=None):
     common = _common()
-    chat_id = arguments.get("chat_id")
+    raw_chat_id = arguments.get("chat_id")
+    norm_chat_id = common.normalize_chat_id(raw_chat_id) if isinstance(raw_chat_id, str) else raw_chat_id
     count = max(1, min(int(arguments.get("last_n", 8)), 8))
     for chat in snapshot.get("chats", []):
-        if chat.get("id") == chat_id:
+        if chat.get("id") in (raw_chat_id, norm_chat_id):
             result = {
                 "snapshotAgeSeconds": common.age(snapshot),
                 "title": chat.get("title"),
@@ -90,6 +91,33 @@ def read_chat(snapshot, arguments, ctx=None):
             if budget is not None:
                 common.shape_utf8_budget(result, budget, list_key="messages", drop_from="front")
             return result
+    if index and norm_chat_id:
+        active_ctx, owned = _with_ctx(ctx, index=index)
+        try:
+            db = _open_index(index, active_ctx)
+            row = db.execute("SELECT id, title, archived FROM chats WHERE id = ?", [norm_chat_id]).fetchone()
+            if row is not None:
+                items = db.execute(
+                    "SELECT role, text FROM messages WHERE chat_id = ? ORDER BY position DESC LIMIT ?",
+                    [row["id"], count],
+                ).fetchall()
+                items = list(reversed(items))
+                result = {
+                    "snapshotAgeSeconds": common.age(snapshot),
+                    "title": row["title"],
+                    "state": "archived" if row["archived"] else "inactive",
+                    "archived": bool(row["archived"]),
+                    "messages": [{"role": item["role"], "text": item["text"] or ""} for item in items],
+                }
+                budget = common.effective_budget(active_ctx.max_observation_bytes)
+                if budget is not None:
+                    common.shape_utf8_budget(result, budget, list_key="messages", drop_from="front")
+                return result
+        except (sqlite3.Error, ValueError):
+            pass
+        finally:
+            if owned:
+                active_ctx.close()
     raise ValueError("Unknown chat id")
 
 

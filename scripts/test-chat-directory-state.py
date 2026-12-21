@@ -487,6 +487,25 @@ class Phase2ChatUpgradesTests(unittest.TestCase):
         self.assertEqual(len(r6["messages"]), 1)
         self.assertNotIn("truncated", r6["messages"][0])
 
+        # Archived chat absent from snapshot falls back to chat-index.sqlite in read_chat.
+        idx_arch = self.root / "arch-index.sqlite"
+        create_chat_index_db(
+            idx_arch,
+            [("arch-1", "p1", "switchboard", "/p", "Archived Run", "Claude", 1, 1700000100.0, "summary", 1700000000.0, 1700000100.0, 2, "first")],
+            [("arch-1", 0, "user", 1700000000.0, "hi"), ("arch-1", 1, "assistant", 1700000050.0, "final reply")],
+        )
+        arch_replies, _ = run_mcp(
+            RUNTIME_DIR / "server.py",
+            ["--snapshot", str(snap), "--index", str(idx_arch), "--chat", "own"],
+            [{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "read_chat", "arguments": {"chat_id": "arch-1", "last_n": 1}}}],
+        )
+        self.assertFalse(arch_replies[1]["result"].get("isError"))
+        arch_data = json.loads(arch_replies[1]["result"]["content"][0]["text"])
+        self.assertEqual(arch_data["title"], "Archived Run")
+        self.assertEqual(arch_data["state"], "archived")
+        self.assertTrue(arch_data["archived"])
+        self.assertEqual(arch_data["messages"], [{"role": "assistant", "text": "final reply"}])
+
 
 def create_ledger_db(path: Path, decisions=None, daily=None, include_reason=True):
     conn = sqlite3.connect(str(path))

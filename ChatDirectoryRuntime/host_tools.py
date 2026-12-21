@@ -292,14 +292,35 @@ def _diag_load():
     return {"cores": os.cpu_count(), "loadAverage": list(os.getloadavg())}
 
 
+def _parse_ps_line(line):
+    fields = line.strip().split(None, 2)
+    if len(fields) < 2 or not fields[0].isdigit():
+        return None
+    pid = int(fields[0])
+    if len(fields) == 3:
+        try:
+            pcpu = float(fields[1].replace(",", "."))
+            return pid, pcpu, fields[2]
+        except ValueError:
+            return pid, None, f"{fields[1]} {fields[2]}"
+    return pid, None, fields[1]
+
+
 def _diag_heavy_tasks(composite=False):
-    output = diagnostic_command(["/bin/ps", "-axo", "pid=,args="])
+    output = diagnostic_command(["/bin/ps", "-axo", "pid=,pcpu=,args="])
     tasks = []
+    live_cpu_sum = 0.0
+    saw_pcpu = False
+    saw_any_line = False
     for line in output.splitlines():
-        fields = line.strip().split(None, 1)
-        if len(fields) != 2 or not fields[0].isdigit():
+        parsed = _parse_ps_line(line)
+        if parsed is None:
             continue
-        command = fields[1]
+        saw_any_line = True
+        pid, pcpu, command = parsed
+        if pcpu is not None:
+            saw_pcpu = True
+            live_cpu_sum += pcpu
         # Anchored executable/script shapes avoid matching agent prompts containing these words.
         kind = None
         if re.match(r"^(?:\S*/)?[Pp]ython[0-9.]*(?: -I)? (?:[^ ]*/)?swift-task\.py(?: |$)", command):
@@ -313,14 +334,21 @@ def _diag_heavy_tasks(composite=False):
         elif re.match(r"^(?:\S*/)?swiftc(?: |$)", command):
             kind = "swiftc"
         if kind:
-            tasks.append({"pid": int(fields[0]), "kind": kind})
+            tasks.append({"pid": pid, "kind": kind})
     scope = "Recognized build/test/probe processes across the Mac; not all CPU work / Известные сборки, тесты и замеры на Mac; не вся нагрузка"
+    live_cpu = round(live_cpu_sum, 1) if (saw_pcpu or not saw_any_line) else None
     if not composite:
-        return {"tasks": tasks[:100], "truncated": len(tasks) > 100, "scope": scope}
+        res = {"tasks": tasks[:100], "truncated": len(tasks) > 100, "scope": scope}
+        if live_cpu is not None:
+            res["liveCpuPercent"] = live_cpu
+        return res
     tasks.sort(key=lambda item: (HEAVY_TASK_SEVERITY.get(item["kind"], 99), item["pid"]))
     kept = tasks[:100]
     omitted = len(tasks) - len(kept)
-    return {"tasks": kept, "total": len(tasks), "omitted": omitted, "truncated": omitted > 0, "scope": scope}
+    res = {"tasks": kept, "total": len(tasks), "omitted": omitted, "truncated": omitted > 0, "scope": scope}
+    if live_cpu is not None:
+        res["liveCpuPercent"] = live_cpu
+    return res
 
 
 def _diag_app(root):
@@ -423,5 +451,24 @@ def project_diagnostics(project, arguments):
                 complete = False
                 result[name] = {"error": str(exc)[:200] or type(exc).__name__}
         result["complete"] = complete
+        if complete and isinstance(result.get("load"), dict) and isinstance(result.get("heavy_tasks"), dict):
+            cores = max(1, int(result["load"].get("cores") or 1))
+            load_avg = result["load"].get("loadAverage") or [0.0]
+            load_1m = float(load_avg[0]) if load_avg else 0.0
+            heavy_total = int(result["heavy_tasks"].get("total", len(result["heavy_tasks"].get("tasks", []))))
+            live_cpu = result["heavy_tasks"].get("liveCpuPercent")
+            if heavy_total >= 2:
+                result["canStartHeavy"] = False
+                result["heavyWorkReason"] = "two_or_more_heavy_tasks_running"
+            elif live_cpu is not None:
+                if float(live_cpu) >= cores * 75.0:
+                    result["canStartHeavy"] = False
+                    result["heavyWorkReason"] = "live_cpu_busy"
+                else:
+                    result["canStartHeavy"] = True
+                    result["heavyWorkReason"] = "decaying_1m_load_cpu_idle" if load_1m > cores else "ok"
+            else:
+                result["canStartHeavy"] = load_1m <= cores
+                result["heavyWorkReason"] = "ok" if result["canStartHeavy"] else "high_1m_load"
         _trim_composite_diagnostics(result)
     return result
