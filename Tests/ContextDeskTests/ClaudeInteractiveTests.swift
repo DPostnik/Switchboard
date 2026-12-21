@@ -231,6 +231,13 @@ private func interactiveFixture(_ root: URL) throws -> URL {
                 out({'type':'system','subtype':'task_started','session_id':sid,'task_id':'s1','tool_use_id':'bash-dev','description':'Start the dev server','task_type':'local_bash','is_backgrounded':True})
                 out({'type':'assistant','session_id':sid,'message':{'id':'shell-done-'+sid,'content':[{'type':'text','text':'started'}]}})
                 result(); continue
+            if prompt in ('background-shell-wait', 'background-shell-wait-no-level'):
+                out({'type':'assistant','session_id':sid,'message':{'id':'shell-'+sid,'content':[{'type':'tool_use','id':'bash-dev','name':'Bash',
+                     'input':{'command':'npm run dev','description':'Start the dev server','run_in_background':True}}]}})
+                if prompt=='background-shell-wait':
+                    out({'type':'system','subtype':'background_tasks_changed','session_id':sid,'tasks':[{'task_id':'s1','task_type':'local_bash','description':'Start the dev server'}]})
+                out({'type':'system','subtype':'task_started','session_id':sid,'task_id':'s1','tool_use_id':'bash-dev','description':'Start the dev server','task_type':'local_bash','is_backgrounded':True})
+                continue
             if prompt=='limit':
                 # Claude Code 2.1.292 on an exhausted plan: a rejected rate_limit_event, an API-error assistant message, an error result.
                 out({'type':'rate_limit_event','session_id':sid,'uuid':'rl','rate_limit_info':{'status':'rejected','resetsAt':1791630000,'rateLimitType':'five_hour','overageStatus':'rejected','overageDisabledReason':'out_of_credits','isUsingOverage':False}})
@@ -1984,6 +1991,37 @@ private func completedClaudeSession(_ adapter: ClaudeIntegration, binary: URL, h
     _ = try await adapter.submit(interactiveRequest(context: descriptor.context, root: root, session: session)).value()
     try await waitFor { await events.completionCount() == 2 }
     #expect(await events.tasks().last?.isEmpty == true)
+    await adapter.disconnect()
+}
+
+@Test(arguments: ["background-shell-wait", "background-shell-wait-no-level"])
+func claudeInterruptTurnPreservesRunningBackgroundCommand(_ prompt: String) async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let binary = try interactiveFixture(root), home = root.appendingPathComponent("home")
+    let adapter = ClaudeIntegration(backgroundWaitLimit: .seconds(60), backgroundSettleDelay: .milliseconds(100)), events = ClaudeEvents()
+    let reader = Task { for await event in adapter.events { await events.append(event) } }
+    defer { reader.cancel() }
+    let descriptor = try await adapter.connect(.init(executable: binary, home: home)).value()
+    let session = try await adapter.prepare(interactiveRequest(context: descriptor.context, root: root)).value()
+    let handle = try await adapter.submit(interactiveRequest(context: descriptor.context, root: root, session: session, prompt: prompt)).value()
+    try await waitFor { await events.tasks().last?.first?.status == .running }
+
+    // Stopping the active turn leaves the background command running and readable until manually stopped.
+    #expect(try await adapter.cancel(handle).value() == .requested)
+    try await waitFor { await events.completions().first == .cancelled }
+    try await waitFor { await events.background().last == 1 }
+    #expect(await events.tasks().last?.first?.id == "s1")
+    #expect(await events.tasks().last?.first?.status == .running)
+    let output = try await adapter.taskOutput("s1", session: session, context: descriptor.context).value()
+    #expect(output.text == "ready on :3000\nbuilding 100%\n")
+
+    guard case .success = await adapter.stopTasks("s1", session: session, context: descriptor.context) else {
+        Issue.record("manual stop of background command failed"); return
+    }
+    try await waitFor { await events.tasks().last?.first?.status == .stopped }
+    try await waitFor { await events.background().last == 0 }
+    #expect(await events.diagnostics().isEmpty)
     await adapter.disconnect()
 }
 

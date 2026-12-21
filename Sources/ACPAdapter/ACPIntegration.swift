@@ -550,7 +550,7 @@ public actor ACPIntegration: AgentIntegration {
         for payload in polled.payloads { sink.yield(.init(session: reference(session), payload: payload)) }
     }
 
-    /// Marks still-running transcript subagents/tasks as stopped when a turn is cancelled or its worker dies.
+    /// Marks still-running transcript subagents/tasks as stopped when a worker stops/disconnects or turn outcome is uncertain.
     private func stopTranscriptTasks(session: String, at now: Date = Date()) {
         guard var entry = transcriptReaders[session] else { return }
         let payloads = entry.reader.stopAllRunning(at: now)
@@ -1557,7 +1557,7 @@ public actor ACPIntegration: AgentIntegration {
                 modelContextCache.invalidate(id)
             }
         }
-        if outcome == .cancelled || outcome == .uncertain { stopTranscriptTasks(session: id) }
+        if outcome == .uncertain { stopTranscriptTasks(session: id) }
         guard var turn = turns.removeValue(forKey: id) else { return }
         if !hasRunningTranscriptActivity(id) { stopTranscriptWatcher(session: id) }
         handles[id] = nil; sessionProfiles[id] = nil; finishedTurns.insert(turn.id)

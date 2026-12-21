@@ -384,7 +384,7 @@ public actor ClaudeIntegration: AgentIntegration {
             // skill set is part of the launch identity, so a changed set replaces the process once and an unchanged one never.
             // A CLI still running background tasks keeps its own set until they end.
             let fresh = try ClaudeSkills.plugins(home: home, user: userSkills, project: record.cwd)
-            let plugins = wires[id] != nil && !(backgroundTasks[id] ?? []).isEmpty ? (wirePlugins[id] ?? fresh) : fresh
+            let plugins = wires[id] != nil && !activeBackgroundTaskIDs(id).isEmpty ? (wirePlugins[id] ?? fresh) : fresh
             let skills = plugins?.root
             let projectSkills = !(plugins?.projectSkills.isEmpty ?? true)
             // This session's own settings proposal folder, named by its session ID: the app knows the author of every file in
@@ -415,7 +415,7 @@ public actor ClaudeIntegration: AgentIntegration {
             // `switchboard_user_chrome` cannot be added live, so that CLI stays without the user's Chrome until it is replaced.
             var adopted = false
             var selection = (model: request.model.model, effort: request.model.effort, advisor: request.model.advisor)
-            if let current = wires[id], !scheduled, !(backgroundTasks[id] ?? []).isEmpty {
+            if let current = wires[id], !scheduled, !activeBackgroundTaskIDs(id).isEmpty {
                 func variant(scheduled: Bool, userChrome: Bool, model: String? = nil, effort: String?? = nil, advisor: String?? = nil) throws -> [String] {
                     identity(try Self.arguments(id: id, resumed: true, permissions: profile, model: model ?? request.model.model, effort: effort ?? request.model.effort,
                                        advisor: advisor ?? request.model.advisor, chatDirectory: request.chatDirectory, scheduled: scheduled, projectInstructions: ProjectInstructions.prompt(projectPath: record.cwd),
@@ -753,7 +753,7 @@ public actor ClaudeIntegration: AgentIntegration {
         guard context == self.context, session.connection == .appClaude, let wire = wires[session.nativeID] else { return .rejected(.unknownRequest) }
         let id = session.nativeID
         // Background shells and background sub-agents first; a stopped parent may already end its nested sub-agents.
-        var targets = (backgroundTasks[id] ?? []).sorted()
+        var targets = activeBackgroundTaskIDs(id).sorted()
         targets += (subagents[id]?.runningIDs ?? []).filter { !targets.contains($0) }
         if let task { targets = targets.contains(task) ? [task] : [] }
         var refusals: [String] = []
@@ -788,15 +788,20 @@ public actor ClaudeIntegration: AgentIntegration {
             return .failed(.init(delivery: .confirmed, diagnostic: refusal.localizedDescription))
         } catch { return failed(error) }
     }
+    /// Background tasks or sub-agents currently live in the CLI, whether reported via `background_tasks_changed`
+    /// or `task_started`/`task_updated` before a level frame arrives.
+    private func activeBackgroundTaskIDs(_ id: String) -> Set<String> {
+        (backgroundTasks[id] ?? []).union(tasks[id]?.runningIDs ?? [])
+    }
     private func runningTask(_ task: String, session id: String) -> Bool {
-        backgroundTasks[id]?.contains(task) == true || subagents[id]?.runningIDs.contains(task) == true
+        activeBackgroundTaskIDs(id).contains(task) || subagents[id]?.runningIDs.contains(task) == true
     }
     /// After a user stop the wait notice shows the remaining count at once; with none left the idle CLI is released after the
     /// usual settle delay, in case the CLI still resumes the agent.
     private func settleStoppedTasks(_ id: String, wire: ClaudeWire) {
         guard let token = waiting[id] else { return }
         publishBackground(id)
-        guard backgroundTasks[id]?.isEmpty != false else { return }
+        guard activeBackgroundTaskIDs(id).isEmpty else { return }
         let delay = backgroundSettleDelay
         Task { [weak self] in
             try? await Task.sleep(for: delay)
@@ -968,9 +973,9 @@ public actor ClaudeIntegration: AgentIntegration {
             let outcome: AgentExecutionOutcome = interrupted.contains(id) ? .cancelled : value["is_error"].bool == true ? .failed : .completed
             if value["is_error"].bool == true { accountProbeCache = nil }
             // Background tasks live in this CLI and can outlive an interrupted main turn; keep the CLI alive
-            // whenever background tasks remain so running sub-agents continue while the user interrupts or
+            // whenever background tasks remain so running sub-agents and commands continue while the user interrupts or
             // sends a new message in the main chat.
-            let keep = !(backgroundTasks[id] ?? []).isEmpty
+            let keep = !activeBackgroundTaskIDs(id).isEmpty
             // A clean turn keeps its process warm; errors and interrupts restart from native history. So does a clean turn
             // the CLI ran unseen: closing it would drop the notifications still queued in it.
             let park = !keep && outcome == .completed
@@ -1017,7 +1022,7 @@ public actor ClaudeIntegration: AgentIntegration {
                 backgroundTasks[id] = Set(value["tasks"].array.compactMap { $0["task_id"].string })
                 guard let token = waiting[id] else { return }
                 // Zero is reported only once the wait ends (resumed turn or released CLI).
-                if backgroundTasks[id]?.isEmpty == false { publishBackground(id) } else {
+                if !activeBackgroundTaskIDs(id).isEmpty { publishBackground(id) } else {
                     // Finished tasks usually resume the agent at once; a CLI that stays idle is released.
                     let delay = backgroundSettleDelay
                     Task { [weak self] in
@@ -1554,7 +1559,7 @@ public actor ClaudeIntegration: AgentIntegration {
     private func releaseIdle(_ id: String, token: UUID, wire: ClaudeWire, settled: Bool) async {
         guard waiting[id] == token, wires[id] === wire, sessions[id]?.active == nil else { return }
         if settled {
-            guard backgroundTasks[id]?.isEmpty == true else { return }
+            guard activeBackgroundTaskIDs(id).isEmpty else { return }
             // Its tasks are done and it is idle: keep it warm like a clean turn.
             stopWaiting(id); stopSubagents(id); await parkWarm(id, wire: wire); return
         } else {
@@ -1579,7 +1584,7 @@ public actor ClaudeIntegration: AgentIntegration {
         sink.yield(.init(session: reference(id), payload: .started(turn: turn)))
     }
     private func publishBackground(_ id: String) {
-        sink.yield(.init(session: reference(id), payload: .background(tasks: waiting[id] == nil ? 0 : backgroundTasks[id]?.count ?? 0)))
+        sink.yield(.init(session: reference(id), payload: .background(tasks: waiting[id] == nil ? 0 : activeBackgroundTaskIDs(id).count)))
     }
     private func stopWaiting(_ id: String) {
         if waiting.removeValue(forKey: id) != nil { publishBackground(id) }

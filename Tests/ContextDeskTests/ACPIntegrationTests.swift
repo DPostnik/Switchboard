@@ -190,6 +190,7 @@ private actor ACPEvents {
     func commands() -> [[AgentCommand]] { values.compactMap { if case .commands(let list) = $0.payload { return list }; return nil } }
     func options() -> [[AgentConfigOption]] { values.compactMap { if case .configOptions(let list) = $0.payload { return list }; return nil } }
     func sessionTitles() -> [String] { values.compactMap { if case .sessionTitle(let title) = $0.payload { return title }; return nil } }
+    func backgroundTasks() -> [[AgentBackgroundTask]] { values.compactMap { if case .backgroundTasks(let list) = $0.payload { return list }; return nil } }
     /// The latest state of every structured call, by call ID.
     func calls() -> [String: AgentToolCall] {
         var result: [String: AgentToolCall] = [:]
@@ -1555,6 +1556,46 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     #expect(reader.subagents.first { $0.id == "sub-cancel" }?.status == .stopped)
     #expect(reader.backgroundTasks.first { $0.id == "task-cancel" }?.status == .stopped)
     #expect(reader.stopAllRunning().isEmpty)
+}
+
+@Test func acpCancelTurnPreservesRunningBackgroundTasksAndKeepsPolling() async throws {
+    let fixture = try ACPFixture(["capabilities": ["loadSession": true, "sessionCapabilities": ["resume": [:]]]],
+                                 connection: AntigravityProfile.connection,
+                                 roleRequirements: AntigravityProfile.roleRequirements,
+                                 nativeTranscript: { home, session in
+                                     home.appendingPathComponent("transcripts/\(session).jsonl")
+                                 })
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let (adapter, events, reader, descriptor) = try await fixture.start()
+    defer { reader.cancel() }
+    let devPermissions = AgentPermissionIntent.profile(AgentRoleCatalog.preset(AgentRoleID.developer).profile, root: fixture.project.path)
+    let session = try await adapter.prepare(fixture.request(descriptor, prompt: "init", permissions: devPermissions)).value()
+    let transcriptURL = fixture.home.appendingPathComponent("transcripts/\(session.nativeID).jsonl")
+    try FileManager.default.createDirectory(at: transcriptURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data().write(to: transcriptURL)
+
+    let handle = try await adapter.submit(fixture.request(descriptor, prompt: "hang", session: session, permissions: devPermissions)).value()
+    let startLines = [
+        #"{"step_index":1,"type":"PLANNER_RESPONSE","model":"gemini-4-neon","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"npm run dev\"","toolSummary":"\"Dev server\""}}]}"#,
+        #"{"step_index":2,"type":"GENERIC","content":"Tool is running as a background task with task id: bg-keep"}"#
+    ].joined(separator: "\n") + "\n"
+    try startLines.write(to: transcriptURL, atomically: false, encoding: .utf8)
+    try await waitFor { await events.backgroundTasks().last?.first?.status == .running }
+
+    // Stopping the active turn must leave running background tasks alive and keep polling their transcript updates.
+    #expect(try await adapter.cancel(handle).value() == .requested)
+    try await waitFor { await events.completions().count == 1 }
+    #expect(await events.completions().first?.status == .cancelled)
+    #expect(await events.backgroundTasks().last?.first?.id == "bg-keep")
+    #expect(await events.backgroundTasks().last?.first?.status == .running)
+
+    let completeLine = #"{"step_index":3,"type":"SYSTEM_MESSAGE","content":"[Message] timestamp=2026-12-21T01:00:00Z sender=bg-keep priority=HIGH content=Task id \"bg-keep\" completed. Command exited with code 0."}"# + "\n"
+    let fileHandle = try FileHandle(forWritingTo: transcriptURL)
+    try fileHandle.seekToEnd()
+    try fileHandle.write(contentsOf: Data(completeLine.utf8))
+    try fileHandle.close()
+    try await waitFor { await events.backgroundTasks().last?.first?.status == .completed }
+    await adapter.disconnect()
 }
 
 @Test func acpElicitationFormLinkAndValidation() throws {
