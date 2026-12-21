@@ -20,6 +20,7 @@ public struct ChatLoadingIndicator: NSViewRepresentable {
 
 @MainActor public final class WorkingIndicatorView: NSView {
     private let dot = CALayer()
+    private lazy var scrollObserver = ScrollVisibilityObserver { [weak self] in self?.refreshAnimation() }
     public var isWorking = true { didSet { if oldValue != isWorking { refreshAnimation() } } }
     public var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     public var isAnimating: Bool { dot.animation(forKey: "working") != nil }
@@ -44,7 +45,14 @@ public struct ChatLoadingIndicator: NSViewRepresentable {
         updateColor()
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-    public override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); refreshAnimation() }
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+    }
+    public override func layout() { super.layout(); scrollObserver.attach(to: self); refreshAnimation() }
+    public override func setFrameOrigin(_ newOrigin: NSPoint) { super.setFrameOrigin(newOrigin); refreshAnimation() }
+    public override func viewDidMoveToSuperview() { super.viewDidMoveToSuperview(); scrollObserver.attach(to: self); refreshAnimation() }
+    public override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); scrollObserver.attach(to: self); refreshAnimation() }
     public override func viewDidHide() { super.viewDidHide(); refreshAnimation() }
     public override func viewDidUnhide() { super.viewDidUnhide(); refreshAnimation() }
     public override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); updateColor() }
@@ -61,7 +69,7 @@ public struct ChatLoadingIndicator: NSViewRepresentable {
     @objc public func refreshAnimation() {
         let visible = window.map { $0.isVisible && !$0.isMiniaturized && $0.occlusionState.contains(.visible) } ?? false
         let animate = isWorking && visible && !NSApp.isHidden && !isHiddenOrHasHiddenAncestor
-            && !visibleRect.isEmpty && !reduceMotion
+            && !visibleRect.intersection(bounds).isEmpty && !reduceMotion
         guard animate != isAnimating else { return }
         if animate {
             let scale = CABasicAnimation(keyPath: "transform.scale")

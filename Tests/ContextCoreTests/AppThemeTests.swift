@@ -333,6 +333,66 @@ import Testing
         #expect(spinner.tickColor == DeskThemeNS.palette(for: .midnightSlate, increasedContrast: true).spinner.cgColor)
     }
 
+    @Test func deskSpinnerResumesAnimationWhenScrolledIntoViewAndPausesOffscreen() {
+        _ = NSApplication.shared
+        let window = NSWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 120, height: 100),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 120, height: 100))
+        let document = NSView(frame: NSRect(x: 0, y: 0, width: 120, height: 400))
+        let spinner = DeskSpinnerView(diameter: 14)
+        spinner.frame = NSRect(x: 10, y: 320, width: 14, height: 14)
+        document.addSubview(spinner)
+        scrollView.documentView = document
+        window.contentView = scrollView
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+
+        // Offscreen initially: animation must stay paused.
+        #expect(spinner.visibleRect.intersection(spinner.bounds).isEmpty)
+        #expect(!spinner.isAnimating)
+
+        // Scroll into view: boundsDidChangeNotification must start animation automatically.
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: 280))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        #expect(!spinner.visibleRect.intersection(spinner.bounds).isEmpty)
+        if window.occlusionState.contains(.visible) && !spinner.reduceMotion && !NSApp.isHidden {
+            #expect(spinner.isAnimating)
+        }
+
+        // Scroll back offscreen: animation must pause again.
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: 0))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        #expect(spinner.visibleRect.intersection(spinner.bounds).isEmpty)
+        #expect(!spinner.isAnimating)
+    }
+
+    @Test func deskSpinnerStartsAnimatingAfterZeroFrameLayout() {
+        _ = NSApplication.shared
+        let window = NSWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 100, height: 100),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 100, height: 100))
+        let spinner = DeskSpinnerView(diameter: 14)
+        spinner.frame = .zero
+        container.addSubview(spinner)
+        window.contentView = container
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+
+        #expect(!spinner.isAnimating)
+
+        spinner.frame = NSRect(x: 10, y: 10, width: 14, height: 14)
+        spinner.layoutSubtreeIfNeeded()
+        if window.occlusionState.contains(.visible) && !spinner.reduceMotion && !NSApp.isHidden {
+            #expect(spinner.isAnimating)
+        }
+    }
+
     @Test func bundleAccentAssetProvidesCurrentLightAndDarkColors() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()

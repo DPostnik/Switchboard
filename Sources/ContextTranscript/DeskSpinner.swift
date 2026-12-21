@@ -71,6 +71,7 @@ public struct DeskSpinnerProgressViewStyle: ProgressViewStyle {
 @MainActor public final class DeskSpinnerView: NSView {
     private let replicator = CAReplicatorLayer()
     private let tick = CALayer()
+    private lazy var scrollObserver = ScrollVisibilityObserver { [weak self] in self?.refreshAnimation() }
     private static let tickCount = 8
     private static let cycleDuration: CFTimeInterval = 0.85
 
@@ -130,9 +131,27 @@ public struct DeskSpinnerProgressViewStyle: ProgressViewStyle {
     public override func layout() {
         super.layout()
         layoutTicks()
+        scrollObserver.attach(to: self)
+        refreshAnimation()
     }
 
-    public override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); updateColor(); refreshAnimation() }
+    public override func setFrameOrigin(_ newOrigin: NSPoint) {
+        super.setFrameOrigin(newOrigin)
+        refreshAnimation()
+    }
+
+    public override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        scrollObserver.attach(to: self)
+        refreshAnimation()
+    }
+
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        scrollObserver.attach(to: self)
+        updateColor()
+        refreshAnimation()
+    }
     public override func viewDidHide() { super.viewDidHide(); refreshAnimation() }
     public override func viewDidUnhide() { super.viewDidUnhide(); refreshAnimation() }
     public override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); updateColor() }
@@ -172,7 +191,8 @@ public struct DeskSpinnerProgressViewStyle: ProgressViewStyle {
 
     @objc public func refreshAnimation() {
         let visible = window.map { $0.isVisible && !$0.isMiniaturized && $0.occlusionState.contains(.visible) } ?? false
-        let animate = visible && !NSApp.isHidden && !isHiddenOrHasHiddenAncestor && !visibleRect.isEmpty && !reduceMotion
+        let animate = visible && !NSApp.isHidden && !isHiddenOrHasHiddenAncestor
+            && !visibleRect.intersection(bounds).isEmpty && !reduceMotion
         if animate {
             guard !isAnimating else { return }
             let fade = CABasicAnimation(keyPath: "opacity")
@@ -187,5 +207,51 @@ public struct DeskSpinnerProgressViewStyle: ProgressViewStyle {
             tick.removeAnimation(forKey: "spin")
             tick.opacity = 0.85
         }
+    }
+}
+
+/// Observes enclosing scroll-view viewport and document-frame changes so visibility-gated
+/// CoreAnimation indicators resume when scrolled or laid out into view and pause offscreen.
+@MainActor final class ScrollVisibilityObserver {
+    private weak var clipView: NSClipView?
+    private weak var documentView: NSView?
+    private let onChange: @MainActor () -> Void
+
+    init(onChange: @escaping @MainActor () -> Void) {
+        self.onChange = onChange
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    func attach(to view: NSView) {
+        let nextClip = view.enclosingScrollView?.contentView
+        let nextDocument = view.enclosingScrollView?.documentView
+        guard nextClip !== clipView || nextDocument !== documentView else { return }
+        NotificationCenter.default.removeObserver(self)
+        clipView = nextClip
+        documentView = nextDocument
+        if let nextClip {
+            nextClip.postsBoundsChangedNotifications = true
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(handleChange),
+                name: NSView.boundsDidChangeNotification, object: nextClip
+            )
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(handleChange),
+                name: NSView.frameDidChangeNotification, object: nextClip
+            )
+        }
+        if let nextDocument {
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(handleChange),
+                name: NSView.frameDidChangeNotification, object: nextDocument
+            )
+        }
+    }
+
+    @objc private func handleChange() {
+        onChange()
     }
 }
