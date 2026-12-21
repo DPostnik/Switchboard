@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Defaulted the Routines tab filter to Active so paused routines stay hidden until switched to All or Paused, and updated `AgentAutonomyTests` to match the updated Russian Switchboard state guidance.
+
 - Added `create_scheduled_job` and `update_scheduled_job` channel 3 MCP tools to `switchboard_chats` strictly for interactive `Operator` chats across Claude, Codex, and Antigravity (`--schedule-control`), backed by the existing `ScheduleControl` atomic claim/receipt mailbox (supporting recurring routine creation, renaming, prompt/schedule/engine/model/effort/enablement edits, and `browser_session_import` configuration while keeping `roleID`, `precondition`, `route`, one-time runs, and deletion owner-only) plus a `DispatchSource` watcher on `schedule-control/` for immediate draining.
 
 - Added an explicit opt-out toggle to disable verify build in Switchboard project chats (in the composer model menu with an active status badge on macOS, and a composer chip on Switchboard Web) and in `/handoff-plan` (per-step and plan-level controls, staged handoff cards, `create_handoff_plan` `skip_verify_build` support, `v4` `stepDigest` binding, and propagation into launched step chats' `<switchboard-current-turn-context>`), scoped to repositories with `scripts/verify-project.py` and localized in RU and EN.

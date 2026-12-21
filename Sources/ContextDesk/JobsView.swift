@@ -21,7 +21,8 @@ struct JobsView: View {
     @State private var deleting: ManagedJob?
     @State private var search = ""
     @State private var projectFilter: UUID?
-    @State private var statusFilter: StatusFilter = .all
+    static let defaultStatusFilter: StatusFilter = .active
+    @State private var statusFilter: StatusFilter = JobsView.defaultStatusFilter
     @State private var activeSectionExpanded = true
     @State private var pausedSectionExpanded = true
     @State private var promptExpanded = false

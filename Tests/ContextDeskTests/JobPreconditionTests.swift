@@ -117,3 +117,7 @@ private actor RecordingExecutorFixture: AgentScheduledExecutor {
     model.openScheduledJob(UUID())
     #expect(model.selectedScheduledJobID == target.id.uuidString)
 }
+
+@Test func jobsViewDefaultsToActiveStatusFilter() {
+    #expect(JobsView.defaultStatusFilter == .active)
+}
