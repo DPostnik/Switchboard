@@ -71,8 +71,7 @@ def serve_fake():
                 stream.write(json.dumps({'name': 'quit_idle_chrome', 'phase': 'start'}) + '\n')
             return 'quit'
     executor = broker.Executor(Path(sys.argv[2]), browser_factory=FakeBrowser, installation_root=Path(sys.argv[2]))
-    for sig in (signal.SIGTERM, signal.SIGINT):
-        signal.signal(sig, lambda *_: executor.stopped.set())
+    executor.stop_on_signals()
     executor.run()
 
 
@@ -92,10 +91,10 @@ class MultiClientTests(unittest.TestCase):
             self.executor.wait(timeout=5)
         self.directory.cleanup()
 
-    def start_executor(self):
+    def start_executor(self, idle_quit='0.5'):
         self.executor = subprocess.Popen([sys.executable, '-B', str(Path(__file__).resolve()), '--serve-fake', str(self.root)],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            env={**os.environ, 'SWITCHBOARD_BROWSER_IDLE_QUIT_SECONDS': '0.5'})
+            env={**os.environ, 'SWITCHBOARD_BROWSER_IDLE_QUIT_SECONDS': idle_quit})
         deadline = time.monotonic() + 3
         while not broker.endpoint(self.root).exists():
             self.assertIsNone(self.executor.poll())
@@ -203,6 +202,62 @@ class MultiClientTests(unittest.TestCase):
         time.sleep(1)
         self.assertFalse(any(r['name'] == 'quit_idle_chrome' for r in self.trace()))
         self.assertEqual(sum(r['name'] == 'new_page' and r['phase'] == 'start' for r in self.trace()), 1)
+
+    def quits(self):
+        return sum(r['name'] == 'quit_idle_chrome' for r in self.trace())
+
+    def result(self, client, tool, **arguments):
+        answer = self.call(client, tool, **arguments)
+        self.assertFalse(answer.get('isError'), answer)
+        return json.loads(answer['content'][0]['text'])
+
+    def test_sigterm_within_grace_period_quits_chrome_before_the_app_kills_the_executor(self):
+        self.start_executor(idle_quit='60')
+        a = self.client()
+        session = self.opened(a)['session']
+        self.assertEqual(self.result(a, 'browser_close', session=session)['browserQuit'], 'scheduled')
+        time.sleep(3.2)  # Past the accept loop's 3 s timeout: it now waits without one, as in a real chat.
+        self.executor.terminate()
+        self.executor.wait(timeout=2)  # ProcessSweeper.grace
+        self.assertEqual(self.quits(), 1)
+        self.assertEqual(json.loads((self.root / 'idle-quit.json').read_text())['state'], 'quit')
+
+    def test_calls_after_close_do_not_cancel_the_quit_and_status_reports_it(self):
+        self.start_executor(idle_quit='1')
+        a = self.client()
+        session = self.opened(a)['session']
+        self.result(a, 'browser_close', session=session)
+        pending = self.result(a, 'browser_status', session=session)['browserQuit']
+        self.assertEqual(pending['state'], 'scheduled')
+        self.assertIn('dueAt', pending)
+        self.assertTrue(self.call(a, 'browser_status', session='0' * 32)['isError'])
+        deadline = time.monotonic() + 5
+        while self.result(a, 'browser_status', session=session)['browserQuit']['state'] != 'quit':
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.05)
+        self.assertEqual(self.quits(), 1)
+        self.assertNotIn('example.test', (self.root / 'idle-quit.json').read_text())
+
+    def test_status_of_a_live_session_of_another_task_stays_private(self):
+        self.start_executor()
+        a, b = self.client(), self.client()
+        session = self.opened(a)['session']
+        self.assertTrue(self.call(b, 'browser_status', session=session)['isError'])
+
+    def test_killed_executor_reports_the_lost_quit_and_close_is_accepted_again(self):
+        self.start_executor(idle_quit='60')
+        a = self.client()
+        session = self.opened(a)['session']
+        self.result(a, 'browser_close', session=session)
+        self.executor.kill()
+        self.executor.wait(timeout=3)
+        self.start_executor()
+        b = self.client()
+        self.assertEqual(self.result(b, 'browser_status', session=session)['browserQuit']['state'], 'interrupted')
+        self.assertEqual(self.quits(), 0)
+        again = self.result(b, 'browser_close', session=session)
+        # The fake has no recorded Chrome; with one the idle check schedules the quit again.
+        self.assertEqual((again['alreadyClosed'], again['browserQuit']), (True, 'none'))
 
     def test_concurrent_calls_are_serialized(self):
         self.start_executor()

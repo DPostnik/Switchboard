@@ -372,6 +372,22 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(browser.quit_idle_chrome(), 'quit')
         chrome.graceful_close.assert_called_once_with({'pid': 123})
 
+    def test_closing_a_closed_session_again_rechecks_idle_chrome_without_touching_tabs(self):
+        # The executor was killed before the scheduled quit: a repeated close lets it schedule another one.
+        browser = Browser(Path(self.directory.name), rpc=Mock(side_effect=AssertionError('no upstream call')))
+        closed, uncertain = 'a' * 32, 'b' * 32
+        server.save(browser.records / (closed + '.json'), {'session': closed, 'state': 'closed', 'targetId': 'A' * 32})
+        server.save(browser.records / (uncertain + '.json'), {'session': uncertain, 'state': 'closed', 'outcomeUnknown': True})
+        chrome = browser.chrome = Mock(owner={'pid': 123})
+        chrome.process_gone.return_value = False
+        chrome.page_targets.return_value = {'A' * 32: 'about:blank'}
+        self.assertEqual(dispatch(browser, 'browser_close', {'session': closed}),
+                         {'closed': True, 'earlierSession': True, 'alreadyClosed': True})
+        self.assertEqual(browser.quit_idle_chrome(check_only=True), 'idle')
+        chrome.close_target.assert_not_called()
+        with self.assertRaisesRegex(Rejected, 'session_not_owned'):
+            dispatch(browser, 'browser_close', {'session': uncertain})
+
     def test_close_with_earlier_session_token_never_launches_chrome(self):
         browser = Browser(Path(self.directory.name), rpc=Mock(side_effect=AssertionError('no upstream call')))
         token = 'a' * 32

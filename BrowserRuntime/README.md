@@ -412,6 +412,18 @@ open a new window and bring Chrome for Testing to the front, which left full-scr
 apps and handed focus to Switchboard once Chrome was hidden again. Chrome also starts
 through LaunchServices with `open -g -j -n` (background, hidden, own instance).
 
+Reliable idle quit and its outcome (2026-12-22). When a chat's CLI ends, the app sends the
+executor SIGTERM and, after 2 s, SIGKILL. The handler now wakes the accept loop, so the
+executor quits an idle Chrome within that time instead of being killed with the quit still
+pending. Only a successful `browser_open` cancels a scheduled quit; `browser_status`, a
+repeated close or a rejected call does not. `idle-quit.json` in the chat's environment keeps
+the last outcome without URLs or titles: `scheduled` (with `dueAt`), `quitting`, `quit`,
+`kept`, `quit_unconfirmed`, `failed` or `interrupted`, with a `reason` where known.
+`browser_status` with the token of an ended session of the chat returns it as `browserQuit`.
+A hard kill (SIGKILL, crash, power loss) can still lose the quit: the next executor marks it
+`interrupted`, and `browser_close` with the same token schedules it again. Nothing quits that
+Chrome until the chat uses its browser tools again.
+
 Aborted `browser_open` (2026-10-29). When the agent's client aborts a silent
 `browser_open` (Claude Code's MCP idle timeout), the tab may already exist but its
 token never reaches the agent, and the next connection starts without a session. While

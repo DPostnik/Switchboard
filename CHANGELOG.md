@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Fixed the agent browser staying open after `browser_close`: the scheduled quit now also runs when the chat's agent process ends within the 90-second grace period, and later browser calls no longer cancel it. `browser_status` with the closed session reports whether the browser quit, was kept (and why), or the quit was interrupted; `browser_close` can then be repeated.
+
 - Fixed My Chrome (`switchboard_user_chrome`, extension `1.5.1`) typing into rich-text editors such as Discord's default message box: typed and multi-line text now reaches the editor itself, so Send turns on and Enter submits the full text. Placeholders and styled switches drawn over a field no longer cause `element_obscured`.
 
 - Switchboard Web now shows the active chats of every project, new ones included, without a per-project switch: projects hidden in the Mac sidebar appear in a separate collapsed `Hidden projects` section with attention, running and unread marks. Removed the `Phone` pane from Project Settings.

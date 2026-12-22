@@ -267,6 +267,7 @@ class Executor:
         self.clients_lock = threading.Lock()
         self.stopped = threading.Event()
         self.fence = self.root / 'executor-in-flight.json'
+        self.quit_record = self.root / 'idle-quit.json'
         self.worker = None
         self.listener = None
         self.path = endpoint(self.root)
@@ -284,6 +285,27 @@ class Executor:
             os.write(self._wake_w, b'1')
         except OSError:
             pass
+
+    def stop_on_signals(self):
+        def stop(*_):
+            self.stopped.set()
+            self._wake()  # Python resumes select() after a handler: without this SIGTERM is never noticed.
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(sig, stop)
+
+    def record_quit(self, state, reason=None, **extra):
+        """Last known fate of this chat's Chrome after a close, for browser_status. No URLs or titles."""
+        import server
+        server.save(self.quit_record, {'state': state, **({'reason': reason} if reason else {}), 'at': int(time.time()), **extra})
+
+    def mark_interrupted_quit(self):
+        """Called at startup under executor.lock: the executor that left this quit pending is gone."""
+        try:
+            state = json.loads(self.quit_record.read_text()).get('state')
+        except (OSError, ValueError, AttributeError):
+            return
+        if state in ('scheduled', 'quitting'):
+            self.record_quit('interrupted', 'executor_stopped_while_' + state)
 
     def _notify_jobs(self):
         try:
@@ -446,8 +468,6 @@ class Executor:
                     from profiles import validate
                     validate(self.root, client.profile_lease, browser.workspace, language=client.language)
                     name = message.get('name')
-                    # Any new work keeps Chrome; a later idle close schedules the quit again.
-                    self.idle_quit = None
                     browser.uncertain = False
                     was_failed = browser.failed
                     shared = False
@@ -470,6 +490,10 @@ class Executor:
                         # fence, even one left by an earlier connection of this chat.
                         retired = fenced and result.get('outcomeUnknown') is True
                         browser.persist()
+                        # Only a new tab keeps Chrome; reads and rejected calls leave the pending quit alone.
+                        if name == 'browser_open' and self.idle_quit:
+                            self.idle_quit = None
+                            self.record_quit('kept', 'new_tab')
                         if name == 'browser_close' and 'browserQuit' not in result:
                             # Another task of this chat still works in the same Chrome: keep it.
                             verdict = 'kept' if shared else browser.quit_idle_chrome(check_only=True)
@@ -480,6 +504,9 @@ class Executor:
                                 result['browserQuit'] = verdict
                             if result['browserQuit'] == 'kept':
                                 result.update(browser.kept_reason(other_task=shared))
+                        if name == 'browser_close':
+                            self.record_quit(result['browserQuit'], result.get('keptReason'),
+                                             **({'dueAt': int(time.time() + IDLE_QUIT_SECONDS)} if self.idle_quit else {}))
                         response['result'] = result
                     finally:
                         if not browser.failed and (not fenced or was_failed or retired):
@@ -504,18 +531,33 @@ class Executor:
 
         Rechecked under operation.lock: any live task tab or non-blank page keeps it.
         One graceful close, never resent; an unconfirmed quit is not retried.
+        The app SIGKILLs a stopping executor after 2 s, so the intent is recorded before the
+        request and the check is not repeated: quit_idle_chrome makes it itself.
         """
         pending, self.idle_quit = self.idle_quit, None
         if pending is None:
             return
         browser = pending[1]
         with self.clients_lock:
-            if any(c.browser.session for c in self.clients):
-                return
+            live = any(c.browser.session for c in self.clients)
+        if live:
+            self.record_quit('kept', 'other_task')
+            return
         with (self.root / 'operation.lock').open('a') as operation_lock:
             fcntl.flock(operation_lock, fcntl.LOCK_EX)
-            if browser.quit_idle_chrome(check_only=True) == 'idle':
-                browser.quit_idle_chrome()
+            if self.fence.exists():
+                self.record_quit('kept', 'outcome_unknown')
+                return
+            self.record_quit('quitting')
+            try:
+                if browser.retire_exited_browser():
+                    self.record_quit('quit', 'already_exited')
+                    return
+                state = browser.quit_idle_chrome()
+                reason = browser.kept_reason()['keptReason'] if state == 'kept' else None
+            except Exception as error:
+                state, reason = 'failed', type(error).__name__
+            self.record_quit(state, reason)
 
     def run(self):
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -523,6 +565,7 @@ class Executor:
             # Also excludes old adapters. Never remove or replace this lock file.
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self.apply_approved_read_recovery()
+            self.mark_interrupted_quit()
             self.path.unlink(missing_ok=True)
             self.listener = socket.socket(socket.AF_UNIX)
             self.listener.bind(str(self.path))
@@ -595,8 +638,7 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     executor = Executor(args.root, installation_root=args.installation_root, max_browsers=args.max_browsers)
-    for sig in (signal.SIGTERM, signal.SIGINT):
-        signal.signal(sig, lambda *_: executor.stopped.set())
+    executor.stop_on_signals()
     executor.run()
 
 
