@@ -133,7 +133,7 @@ private actor ScriptedScheduledExecutor: AgentScheduledExecutor {
     for task in Array(model.jobTasks.values) { await task.value }
     let run = try #require(model.jobLedger.runs.first)
     #expect(run.status == .running)
-    #expect(model.state.chats.first { $0.id == run.threadID }?.isProtectedFromAutoArchive == true)
+    #expect(model.state.chats.first { $0.id == run.threadID }?.isProtectedFromAutoArchive == false)
     #expect(model.jobExecutors[run.id] != nil)
     model.finishActiveTurn(threadID: run.threadID, turnID: "turn", status: .completed, hasError: false)
     for _ in 0..<100 {
@@ -269,15 +269,23 @@ private actor ScriptedScheduledExecutor: AgentScheduledExecutor {
     #expect(model.openAttentionCount == 0 && model.attention.resolved.map(\.id) == [item.id])
     #expect(model.autoArchiveCandidates(now: later).contains(blockerThread))
 
-    // Enabling per-routine protection marks future runs' chats protected from auto-archiving.
+    // Enabling wait-until-read on a routine keeps unread run chats from auto-archiving without locking them permanently.
+    model.jobExecutorFactories[.claude] = { _, _, _, _ in
+        ScriptedScheduledExecutor(behavior: .complete("Report without blockers."))
+    }
     job.keepChatsActive = true
     #expect(await model.saveJob(job))
     admitClaudeExecutorFixture(model, engine: job.engine)
     await model.launchJob(job.id)
     for task in Array(model.jobTasks.values) { await task.value }
     let protectedRunThread = try #require(model.jobLedger.runs.first?.threadID)
-    #expect(model.state.chats.first { $0.id == protectedRunThread }?.isProtectedFromAutoArchive == true)
+    #expect(model.state.chats.first { $0.id == protectedRunThread }?.isProtectedFromAutoArchive == false)
+    #expect(model.state.chats.first { $0.id == protectedRunThread }?.hasUnreadResponse == true)
     #expect(!model.autoArchiveCandidates(now: later).contains(protectedRunThread))
+    if let index = model.state.chats.firstIndex(where: { $0.id == protectedRunThread }) {
+        model.state.chats[index].unreadCompletionID = nil
+    }
+    #expect(model.autoArchiveCandidates(now: later).contains(protectedRunThread))
 
     model.newChat()
     #expect(!model.showingAttention)

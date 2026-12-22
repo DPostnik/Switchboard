@@ -314,7 +314,7 @@ struct JobEditor: View {
         if job.roleID != nil { tags.append(L10n.text("роль", "role")) }
         if job.precondition != nil { tags.append(L10n.text("проверка", "pre-run check")) }
         if job.browserSessionImport != nil { tags.append(L10n.text("авто-вход", "sign-in")) }
-        if job.keepsChatsFromAutoArchive { tags.append(L10n.text("архив", "archive")) }
+        if job.keepsChatsFromAutoArchive { tags.append(L10n.text("до прочтения", "until read")) }
         if job.schedule.timeZone != TimeZone.current.identifier { tags.append(job.schedule.timeZone) }
         if job.route != .direct { tags.append(L10n.text("маршрут", "route")) }
         if tags.isEmpty {
@@ -421,12 +421,12 @@ struct JobEditor: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         Toggle(
-            L10n.text("Не архивировать чаты автоматически", "Keep run chats from auto-archiving"),
+            L10n.text("Не архивировать до прочтения", "Wait until read before auto-archiving"),
             isOn: Binding(get: { job.keepsChatsFromAutoArchive }, set: { job.keepChatsActive = $0 ? true : nil })
         )
         .toggleStyle(.switch)
-        Text(L10n.text("Новые чаты останутся активными при автоархивации. Чаты с BLOCKER и ошибками запуска не архивируются в любом случае.",
-                       "New chats stay active during auto-archiving. Chats with BLOCKER items or run errors are never auto-archived anyway."))
+        Text(L10n.text("Чаты этого задания не архивируются, пока ты их не прочитаешь. После прочтения они архивируются, если от тебя ничего не нужно. Чаты с BLOCKER и ошибками не архивируются в любом случае.",
+                       "Run chats stay active until you read them. Once read, they auto-archive if nothing is needed from you. Chats with BLOCKER items or run errors are never auto-archived anyway."))
             .font(.ui(.caption)).foregroundStyle(DeskPalette.muted)
             .fixedSize(horizontal: false, vertical: true)
     }

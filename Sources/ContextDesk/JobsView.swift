@@ -265,11 +265,11 @@ struct JobsView: View {
                         .foregroundStyle(job.enabled || active != nil ? DeskPalette.ink : DeskPalette.inkSoft)
                         .lineLimit(1)
                     if job.keepsChatsFromAutoArchive {
-                        Image(systemName: "lock.fill")
+                        Image(systemName: "eye")
                             .font(.ui(.caption2))
                             .foregroundStyle(DeskPalette.muted)
-                            .help(L10n.text("Новые чаты защищены от автоархивации", "New chats are protected from auto-archiving"))
-                            .accessibilityLabel(L10n.text("Не архивировать чаты автоматически", "Keep run chats from auto-archiving"))
+                            .help(L10n.text("Чаты не архивируются до прочтения", "Run chats stay active until read"))
+                            .accessibilityLabel(L10n.text("Не архивировать до прочтения", "Wait until read before auto-archiving"))
                     }
                 }
                 if active != nil {
@@ -564,7 +564,7 @@ struct JobsView: View {
             badges.append(.init(icon: "globe", text: L10n.text("Авто-вход: \(target)", "Sign-in: \(target)")))
         }
         if job.keepsChatsFromAutoArchive {
-            badges.append(.init(icon: "lock.fill", text: L10n.text("Без автоархивации", "Keep chats active")))
+            badges.append(.init(icon: "eye", text: L10n.text("Архив после прочтения", "Archive after reading")))
         }
         if job.schedule.timeZone != TimeZone.current.identifier {
             badges.append(.init(icon: "clock", text: job.schedule.timeZone))

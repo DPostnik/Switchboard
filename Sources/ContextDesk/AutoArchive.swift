@@ -36,15 +36,29 @@ extension DeskModel {
         let restartWaiting = Set(restartWaitingChatIDs)
         let attentionThreads = Set(attention.open.compactMap(\.threadID))
         let pullRequestAlertChats = Set(pullRequests.openAlerts.map(\.chatID))
-        let scheduledRunChats = Set(jobLedger.runs.compactMap(\.threadID))
+        let waitUntilReadJobIDs = Set(jobLedger.jobs.lazy.filter(\.keepsChatsFromAutoArchive).map(\.id))
+        var scheduledRunChats: Set<String> = []
+        var waitUntilReadChats: Set<String> = []
+        var waitUntilReadRecords: Set<UUID> = []
+        for run in jobLedger.runs {
+            let waitUntilRead = waitUntilReadJobIDs.contains(run.jobID)
+            if let threadID = run.threadID {
+                scheduledRunChats.insert(threadID)
+                if waitUntilRead { waitUntilReadChats.insert(threadID) }
+            }
+            if waitUntilRead { waitUntilReadRecords.insert(run.id) }
+        }
         let threshold = autoArchiveInactivityThreshold
         return state.chats.compactMap { chat in
             let lastActivity = max(chat.updated, chat.webSince ?? .distantPast)
             let isScheduledChat = chat.isScheduledRecord || scheduledRunChats.contains(chat.id)
+            let waitUntilRead = waitUntilReadChats.contains(chat.id)
+                || chat.scheduledRecord.map { waitUntilReadRecords.contains($0) } == true
+            let canArchiveUnread = isScheduledChat && !waitUntilRead
             guard !chat.isArchived,
                   !chat.isProtectedFromAutoArchive,
                   !chat.isPinned,
-                  (!chat.hasUnreadResponse || isScheduledChat),
+                  (!chat.hasUnreadResponse || canArchiveUnread),
                   chat.job?.isActive != true,
                   chat.lastTurnFailed != true,
                   chat.autoArchiveHold?.checkedUpdatedAt != chat.updated,

@@ -179,7 +179,7 @@ public struct ManagedJob: Identifiable, Codable, Equatable, Sendable {
     public var routine: JSONValue?
     /// Command that decides whether a run starts; only the app's job editor sets it.
     public var precondition: JobPrecondition?
-    /// When true, chats created by future runs of this task start protected from hourly auto-archiving.
+    /// When true, run chats stay active while unread and auto-archive after reading when nothing is needed from the user.
     public var keepChatsActive: Bool?
     public var keepsChatsFromAutoArchive: Bool { keepChatsActive == true }
     public init() {}

@@ -1844,7 +1844,7 @@ struct ChatRunState: Equatable {
     /// `worktree` is the new chat's own worktree (only with `threadID == nil`); an existing chat keeps its own folder.
     func deliver(text: String, project: Project, threadID: String?, localID: String,
                          selectedModel: String, selectedEffort: String, scheduledRun: UUID? = nil, scheduledRoute: RequestRoute? = nil, scheduledBrowserImport: ChromeSessionImportPolicy? = nil,
-                         scheduledAgent: AgentConnectionID? = nil, scheduledRole: AgentRole? = nil, scheduledKeepActive: Bool = false, afterInterrupt: Bool = false,
+                         scheduledAgent: AgentConnectionID? = nil, scheduledRole: AgentRole? = nil, afterInterrupt: Bool = false,
                          worktree: ChatWorktree? = nil, handoffContext: AgentContext? = nil,
                          handoffPermissions: AgentPermissionProfile? = nil) async {
         var cleanupFence: String?
@@ -2090,7 +2090,6 @@ struct ChatRunState: Equatable {
                 chat.route = route
                 if let scheduledRun, let run = jobLedger.runs.first(where: { $0.id == scheduledRun }) {
                     chat.title = run.name
-                    if scheduledKeepActive { chat.keepActive = true }
                 }
                 if let pendingCrossReviewState {
                     chat.crossReview = pendingCrossReviewState
@@ -2288,8 +2287,7 @@ struct ChatRunState: Equatable {
             let prompt = try job.browserExecutionPrompt() + "\n\n" + AttentionMarkers.instructions()
             await deliver(text: prompt, project: project, threadID: nil, localID: "local-user:" + run.id.uuidString,
                           selectedModel: job.model, selectedEffort: job.effort, scheduledRun: run.id, scheduledRoute: job.route,
-                          scheduledBrowserImport: job.browserSessionImport, scheduledAgent: agent, scheduledRole: job.role(project: project, catalog: roleCatalog),
-                          scheduledKeepActive: job.keepsChatsFromAutoArchive)
+                          scheduledBrowserImport: job.browserSessionImport, scheduledAgent: agent, scheduledRole: job.role(project: project, catalog: roleCatalog))
         } catch {
             await finishJob(run.id, status: .blocked, output: error.localizedDescription)
         }

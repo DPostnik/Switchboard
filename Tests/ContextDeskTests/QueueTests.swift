@@ -3,7 +3,7 @@ import AgentContract
 import Foundation
 import Testing
 import TestSupport
-import ContextCore
+@testable import ContextCore
 @testable import ContextDesk
 
 @Test @MainActor func queueWaitsForCompletionAndPriorityWaitsForInterruption() async throws {
@@ -566,6 +566,65 @@ private func parallelChatFixture() throws -> (URL, URL) {
     model.toggleChatKeepActive(protectedChat.id)
     #expect(await model.runAutoArchivePass(now: now).isEmpty)
     #expect(!model.isArchived("protected"))
+    await connection.stop()
+}
+
+@Test @MainActor func autoArchiveScheduledChatsRespectWaitUntilReadAndTriage() async throws {
+    let (folder, executable) = try parallelChatFixture()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let connection = CodexConnection()
+    let fixtureClient = CodexClient(transport: connection)
+    try await fixtureClient.start(executable: executable, home: folder)
+    let store = AppStore(file: folder.appendingPathComponent("state.sqlite"))
+    let model = DeskModel(connection: CodexIntegration(client: fixtureClient), store: store, summaryExecutable: executable, summaryHome: folder)
+    let project = Project(path: folder.path)
+    model.state.projects = [project]; model.projectID = project.id
+    model.state.defaultRoute = .direct; model.connected = true; model.authenticated = true
+    let now = Date()
+    let twoHoursAgo = now.addingTimeInterval(-7200)
+
+    var bgJob = ManagedJob(); bgJob.name = "Background push"; bgJob.projectID = project.id
+    var readJob = ManagedJob(); readJob.name = "Morning search"; readJob.projectID = project.id; readJob.keepChatsActive = true
+    model.jobLedger.jobs = [bgJob, readJob]
+
+    var bgUnread = Chat(id: "bg-unread", projectID: project.id, title: bgJob.name, model: "")
+    bgUnread.updated = twoHoursAgo; bgUnread.unreadCompletionID = "turn:bg-unread:1"
+    var readUnread = Chat(id: "read-unread", projectID: project.id, title: readJob.name, model: "")
+    readUnread.updated = twoHoursAgo; readUnread.unreadCompletionID = "turn:read-unread:1"
+    var readDone = Chat(id: "read-done", projectID: project.id, title: readJob.name, model: "")
+    readDone.updated = twoHoursAgo
+    var readNeedsUser = Chat(id: "read-needs-user", projectID: project.id, title: readJob.name, model: "")
+    readNeedsUser.updated = twoHoursAgo
+
+    model.state.chats = [bgUnread, readUnread, readDone, readNeedsUser]
+    model.jobLedger.runs = [
+        JobRun(jobID: bgJob.id, engine: .codex, name: bgJob.name, started: twoHoursAgo, finished: twoHoursAgo, status: .completed, threadID: bgUnread.id),
+        JobRun(jobID: readJob.id, engine: .codex, name: readJob.name, started: twoHoursAgo, finished: twoHoursAgo, status: .completed, threadID: readUnread.id),
+        JobRun(jobID: readJob.id, engine: .codex, name: readJob.name, started: twoHoursAgo, finished: twoHoursAgo, status: .completed, threadID: readDone.id),
+        JobRun(jobID: readJob.id, engine: .codex, name: readJob.name, started: twoHoursAgo, finished: twoHoursAgo, status: .completed, threadID: readNeedsUser.id),
+    ]
+    model.autoArchiveTriageOverride = { chat in
+        if chat.id == "read-needs-user" {
+            return .init(decision: .keepOpen, reason: "Needs user answer")
+        }
+        return .init(decision: .archive, reason: "Nothing needed from user")
+    }
+
+    let archived = await model.runAutoArchivePass(now: now)
+    #expect(archived == ["bg-unread", "read-done"])
+    #expect(model.isArchived("bg-unread"))
+    #expect(!model.isArchived("read-unread"))
+    #expect(model.isArchived("read-done"))
+    #expect(!model.isArchived("read-needs-user"))
+    #expect(model.state.chats.first { $0.id == "read-needs-user" }?.autoArchiveHold?.reason == "Needs user answer")
+
+    // Once the unread wait-until-read chat is read, the next pass archives it when nothing is needed.
+    if let index = model.state.chats.firstIndex(where: { $0.id == "read-unread" }) {
+        model.state.chats[index].unreadCompletionID = nil
+    }
+    let archivedAfterRead = await model.runAutoArchivePass(now: now)
+    #expect(archivedAfterRead == ["read-unread"])
+    #expect(model.isArchived("read-unread"))
     await connection.stop()
 }
 
