@@ -8,7 +8,7 @@ import ClaudeAdapter
         let astra = AgentModelContext.instructions(model: "gpt-6-astra", provider: .codex, language: language)
         let fable = AgentModelContext.instructions(model: "claude-fable-5-2", provider: .claude, language: language)
         #expect(astra.contains("gpt-6-astra") && astra.contains("gpt-6.2-sol") && astra.contains("fork_turns"))
-        #expect(fable.contains("claude-fable-5-2") && fable.contains("Opus 5.5 (model: \"opus\")") && !fable.contains("sonnet"))
+        #expect(fable.contains("claude-fable-5-2") && fable.contains("Opus 5.6 (model: \"opus\")") && !fable.contains("sonnet"))
         let sol = AgentModelContext.instructions(model: "gpt-6.2-sol", provider: .codex, language: language)
         #expect(!sol.contains("fork_turns") && !sol.contains("gpt-6-astra"))
         let unset = AgentModelContext.instructions(model: "", provider: .codex, language: language)
@@ -55,7 +55,7 @@ import ClaudeAdapter
         }
         #expect(!AgentModelContext.delegatesByDefault(model: "gemini-4-neon", provider: .antigravity))
         #expect(codexOn.contains("gpt-6.2-sol (fork_turns:"))
-        #expect(claudeOn.contains("Opus 5.5 (model: \"opus\")"))
+        #expect(claudeOn.contains("Opus 5.6 (model: \"opus\")"))
         #expect(agOn.contains("invoke_subagent") && !agOn.contains("fork_turns") && !agOn.contains("model: \"opus\""))
         #expect(!agOff.contains("invoke_subagent") && !agDefault.contains("invoke_subagent") && !agDefault.contains(override))
         #expect(!codexOff.contains("fork_turns"))

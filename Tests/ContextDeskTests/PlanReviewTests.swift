@@ -118,6 +118,9 @@ import AgentContract
         let opusReviewer = try AgentIntegrationFactory.resolvePlanReviewer(
             for: antigravity, spec: .init(model: "claude-opus-5-5", effort: "xhigh"), models: models)
         #expect(opusReviewer == .init(connection: claude, model: "claude-opus-5-5", effort: "xhigh"))
+        let opusAliasReviewer = try AgentIntegrationFactory.resolvePlanReviewer(
+            for: antigravity, spec: .init(model: "opus", effort: "high"), models: models)
+        #expect(opusAliasReviewer == .init(connection: claude, model: "claude-opus-5-6", effort: "high"))
 
         let astraReviewer = try AgentIntegrationFactory.resolvePlanReviewer(
             for: antigravity, spec: .init(model: "astra", effort: nil), models: models)

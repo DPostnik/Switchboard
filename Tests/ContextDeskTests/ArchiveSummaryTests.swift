@@ -593,7 +593,7 @@ func chatTitleRunnerPreservesRouteAndIsolation(mode: String) async throws {
     let initial = model.archiveSummaryModelOptions
     #expect(initial.first?.choice == nil)
     #expect(initial.contains { $0.choice == .init(connection: .originalCodex, model: CodexModelDefaults.model) })
-    #expect(initial.contains { $0.choice == .init(connection: .appClaude, model: "claude-opus-5-5") && $0.title == "Opus 5.5 (Claude)" })
+    #expect(initial.contains { $0.choice == .init(connection: .appClaude, model: "claude-opus-5-6") && $0.title == "Opus 5.6 (Claude)" })
     #expect(initial.contains { $0.choice == .init(connection: .appClaude, model: "claude-fable-5-2") && $0.title == "Fable 5.2 (Claude)" })
 
     // Discovered Codex models appear with featured models first.

@@ -44,7 +44,7 @@ public enum AgentModelContext {
             let delegation: String
             switch provider {
             case .codex, .claude:
-                let executor = provider == .codex ? "gpt-6.2-sol (fork_turns: \"none\")" : "Opus 5.5 (model: \"opus\")"
+                let executor = provider == .codex ? "gpt-6.2-sol (fork_turns: \"none\")" : "Opus 5.6 (model: \"opus\")"
                 delegation = L10n.text("Порученную реализацию, включая мелкие исправления, передавай подагентам модели \(executor). Сам собирай контекст, планируй, координируй, проверяй результат и сообщай его. Обсуждение и запрос только плана не требуют запуска исполнителя. Если требуемое делегирование недоступно, сообщи о блокере.",
                                        "Delegate authorized implementation, including small fixes, to subagents on \(executor). Gather context, plan, coordinate, review, verify and report the result. Discussion and plan-only requests do not require an executor. If required delegation is unavailable, report the blocker.", language: language)
             case .antigravity:

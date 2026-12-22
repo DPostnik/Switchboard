@@ -6,7 +6,7 @@ import Testing
 import TestSupport
 
 /// Version policy at connect: the pinned build is verified, another 2.1.x connects as unverified, others are rejected.
-@Test(arguments: [("2.1.322", true as Bool?), ("2.1.316", false), ("2.2.0", nil), ("0.0.0", nil)])
+@Test(arguments: [("2.1.355", true as Bool?), ("2.1.330", false), ("2.2.0", nil), ("0.0.0", nil)])
 func claudeAdapterAppliesTheVersionPolicyAtConnect(version: String, verified: Bool?) async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

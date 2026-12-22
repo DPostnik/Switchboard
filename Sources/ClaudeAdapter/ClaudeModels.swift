@@ -9,12 +9,12 @@ import ContextCore
 /// Connection follows `AgentVersionPolicy` (user decision 2026-11-02): the pinned build connects normally,
 /// another 2.1.x build connects as unverified with a warning and drift diagnostics, anything else is rejected.
 public enum ClaudeRuntime {
-    public static let pinnedVersion = "2.1.322"
+    public static let pinnedVersion = "2.1.355"
     public static let verifiedVersions = [pinnedVersion]
     /// The pinned build's major.minor, e.g. "2.1"; other versions on this branch connect as unverified.
     public static var branch: String { pinnedVersion.split(separator: ".").prefix(2).joined(separator: ".") }
 
-    /// The engine for `claude --version` output ("2.1.322 (Claude Code)"); nil when the policy rejects it.
+    /// The engine for `claude --version` output ("2.1.355 (Claude Code)"); nil when the policy rejects it.
     public static func engine(versionOutput: String) -> AgentEngineVersion? {
         let text = versionOutput.trimmingCharacters(in: .whitespacesAndNewlines), suffix = " (Claude Code)"
         guard text.hasSuffix(suffix) else { return nil }
@@ -133,11 +133,14 @@ public struct ClaudeModel: Hashable, Sendable, Identifiable {
     /// `claude-opus-5-5` with "version 2.1.280 or newer is required"; 2.1.292 describes both and
     /// runs `claude-opus-5-5` end to end. Sonnet 5.5 is recorded at the version where its catalog
     /// entry was actually observed, because an undescribed model falls back to a 200K window.
-    /// The selector's main list offers Opus 5.5 and Fable 5.2 only (user decision 2026-11-24);
-    /// Sonnet 5.5 stays selectable under previous generations.
+    /// The selector's main list offers Opus 5.6 and Fable 5.2 only (user decision 2026-11-24);
+    /// Opus 5.5 and Sonnet 5.6/5.5 stay selectable under previous generations.
+    /// Claude Code 2.1.354 introduced native support for `claude-opus-5-6` and `claude-sonnet-5-6`.
     public static let catalog: [ClaudeModel] = [
-        .init(id: "claude-opus-5-5", name: "Opus 5.5", reasoning: .always, isCurrent: true, minimumCLI: "2.1.280"),
+        .init(id: "claude-opus-5-6", name: "Opus 5.6", reasoning: .always, isCurrent: true, minimumCLI: "2.1.354"),
         .init(id: "claude-fable-5-2", name: "Fable 5.2", reasoning: .always, isCurrent: true, minimumCLI: "2.1.321"),
+        .init(id: "claude-opus-5-5", name: "Opus 5.5", reasoning: .always, isCurrent: false, minimumCLI: "2.1.280"),
+        .init(id: "claude-sonnet-5-6", name: "Sonnet 5.6", reasoning: .always, isCurrent: false, minimumCLI: "2.1.354"),
         .init(id: "claude-sonnet-5-5", name: "Sonnet 5.5", reasoning: .always, isCurrent: false, minimumCLI: "2.1.292"),
         .init(id: "claude-fable-5-1", name: "Fable 5.1", reasoning: .always, isCurrent: false, minimumCLI: "2.1.260"),
         .init(id: "claude-fable-5", name: "Fable 5", reasoning: .always, isCurrent: false, minimumCLI: "2.1.260"),
@@ -176,7 +179,7 @@ public struct ClaudeModel: Hashable, Sendable, Identifiable {
     }
 
     /// The composer's model when none is chosen. Must be runnable on the pinned CLI.
-    public static let defaultID = "claude-opus-5-5"
+    public static let defaultID = "claude-opus-5-6"
 
     /// Composer resolution: an unset or blank value, including the legacy empty field, means
     /// the default model. Any other identifier is kept verbatim.

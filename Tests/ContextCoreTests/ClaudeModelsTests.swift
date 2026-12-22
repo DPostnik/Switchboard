@@ -17,39 +17,44 @@ import Testing
 
 @Test func claudeCatalogOffersTheCurrentLineup() {
     let current = Set(ClaudeModel.current.map(\.id))
-    #expect(ClaudeModel.current.map(\.id) == ["claude-opus-5-5", "claude-fable-5-2"])
+    #expect(ClaudeModel.current.map(\.id) == ["claude-opus-5-6", "claude-fable-5-2"])
+    #expect(!current.contains("claude-opus-5-5"))
+    #expect(!current.contains("claude-sonnet-5-6"))
     #expect(!current.contains("claude-sonnet-5-5"))
-    #expect(ClaudeModel.previous.first?.id == "claude-sonnet-5-5")
+    #expect(ClaudeModel.previous.first?.id == "claude-opus-5-5")
     #expect(ClaudeModel.previous.allSatisfy { !$0.isCurrent })
     #expect(ClaudeModel.current.count + ClaudeModel.previous.count == ClaudeModel.catalog.count)
+    #expect(ClaudeModel.entry(for: "claude-opus-5-6")?.reasoning == .always)
     #expect(ClaudeModel.entry(for: "claude-opus-5-5")?.reasoning == .always)
+    #expect(ClaudeModel.entry(for: "claude-sonnet-5-6")?.reasoning == .always)
     #expect(ClaudeModel.entry(for: "claude-haiku-4-5") == nil)
     #expect(ClaudeModel.entry(for: "claude-opus-5")?.reasoning == .adaptive)
 }
 
 /// The configured string stays authoritative: an unknown model is shown, never rewritten.
 @Test func claudeModelTitlesPreserveUnknownIdentifiers() {
+    #expect(ClaudeModel.title(for: "claude-opus-5-6") == "Opus 5.6")
+    #expect(ClaudeModel.title(for: " claude-opus-5-6 ") == "Opus 5.6")
     #expect(ClaudeModel.title(for: "claude-opus-5-5") == "Opus 5.5")
-    #expect(ClaudeModel.title(for: " claude-opus-5-5 ") == "Opus 5.5")
     #expect(ClaudeModel.title(for: "claude-future-9") == "claude-future-9")
     #expect(ClaudeModel.title(for: "") == L10n.text("По умолчанию", "Default"))
     #expect(ClaudeModel.title(for: "   ") == L10n.text("По умолчанию", "Default"))
     #expect(ClaudeModel.entry(for: "claude-future-9") == nil)
     #expect(ClaudeModel.reasoningTitle(for: "claude-future-9") == nil)
-    #expect(ClaudeModel.reasoningTitle(for: "claude-sonnet-5-5") == ClaudeModel.Reasoning.always.title)
+    #expect(ClaudeModel.reasoningTitle(for: "claude-sonnet-5-6") == ClaudeModel.Reasoning.always.title)
 }
 
 @Test func claudeMenuTitleNamesTheModelAndItsReasoning() {
-    let opus = ClaudeModel.entry(for: "claude-opus-5-5")
-    #expect(opus?.menuTitle == "Opus 5.5 · " + ClaudeModel.Reasoning.always.title)
+    let opus = ClaudeModel.entry(for: "claude-opus-5-6")
+    #expect(opus?.menuTitle == "Opus 5.6 · " + ClaudeModel.Reasoning.always.title)
 }
 
 @Test func claudeRuntimeConnectsPinnedAndSameBranchVersionsOnly() {
     #expect(ClaudeRuntime.verifiedVersions == [ClaudeRuntime.pinnedVersion])
     #expect(ClaudeRuntime.branch == "2.1")
-    #expect(ClaudeRuntime.engine(versionOutput: "2.1.322 (Claude Code)\n") == AgentEngineVersion(version: "2.1.322", verified: true))
-    #expect(ClaudeRuntime.engine(versionOutput: "2.1.316 (Claude Code)") == AgentEngineVersion(version: "2.1.316", verified: false, nearestVerified: "2.1.322"))
-    for output in ["2.2.0 (Claude Code)", "3.0.0 (Claude Code)", "2.1.322", "2.1.322 (Other)", "(Claude Code)", "2.1.x (Claude Code)", ""] {
+    #expect(ClaudeRuntime.engine(versionOutput: "2.1.355 (Claude Code)\n") == AgentEngineVersion(version: "2.1.355", verified: true))
+    #expect(ClaudeRuntime.engine(versionOutput: "2.1.330 (Claude Code)") == AgentEngineVersion(version: "2.1.330", verified: false, nearestVerified: "2.1.355"))
+    for output in ["2.2.0 (Claude Code)", "3.0.0 (Claude Code)", "2.1.355", "2.1.355 (Other)", "(Claude Code)", "2.1.x (Claude Code)", ""] {
         #expect(ClaudeRuntime.engine(versionOutput: output) == nil, "\(output)")
     }
 }
@@ -64,17 +69,18 @@ import Testing
 }
 
 /// The pinned CLI rejects a model its own catalog does not describe, so a model above the pin
-/// must not be selectable. Both 5.5 entries were absent from 2.1.260 and are present in the
-/// pinned 2.1.322, where `claude-opus-5-5` was run end to end.
+/// must not be selectable. Both 5.6 entries require 2.1.354 and are supported on the pinned 2.1.355.
 @Test func claudeCatalogGatesModelsAgainstThePinnedRuntime() {
-    #expect(ClaudeRuntime.pinnedVersion == "2.1.322")
-    for id in ["claude-opus-5-5", "claude-sonnet-5-5"] {
+    #expect(ClaudeRuntime.pinnedVersion == "2.1.355")
+    for id in ["claude-opus-5-6", "claude-sonnet-5-6"] {
         let entry = ClaudeModel.entry(for: id)
-        #expect(entry?.isSupported(by: "2.1.260") == false)
+        #expect(entry?.isSupported(by: "2.1.330") == false)
         #expect(entry?.isSupported() == true)
         #expect(ClaudeModel.requirementNote(for: id) == nil)
-        #expect(entry?.requirementNote(for: "2.1.260") != nil)
+        #expect(entry?.requirementNote(for: "2.1.330") != nil)
     }
+    #expect(ClaudeModel.entry(for: "claude-opus-5-6")?.minimumCLI == "2.1.354")
+    #expect(ClaudeModel.entry(for: "claude-sonnet-5-6")?.minimumCLI == "2.1.354")
     #expect(ClaudeModel.entry(for: "claude-opus-5-5")?.minimumCLI == "2.1.280")
     #expect(ClaudeModel.entry(for: "claude-sonnet-5-5")?.minimumCLI == "2.1.292")
     // Every catalog entry is selectable on the pinned build.
@@ -129,13 +135,13 @@ import Testing
                                          permissions: fullOperator, model: "", effort: nil).contains("--effort"))
 }
 
-@Test func claudeDefaultsAreOpus55AtMediumAndRunnableOnThePin() {
-    #expect(ClaudeModel.defaultID == "claude-opus-5-5")
+@Test func claudeDefaultsAreOpus56AtMediumAndRunnableOnThePin() {
+    #expect(ClaudeModel.defaultID == "claude-opus-5-6")
     #expect(ClaudeEffort.defaultLevel == .medium)
     #expect(ClaudeModel.entry(for: ClaudeModel.defaultID)?.isSupported() == true)
-    #expect(ClaudeModel.resolved(nil) == "claude-opus-5-5")
-    #expect(ClaudeModel.resolved("") == "claude-opus-5-5")
-    #expect(ClaudeModel.resolved("  ") == "claude-opus-5-5")
+    #expect(ClaudeModel.resolved(nil) == "claude-opus-5-6")
+    #expect(ClaudeModel.resolved("") == "claude-opus-5-6")
+    #expect(ClaudeModel.resolved("  ") == "claude-opus-5-6")
     #expect(ClaudeModel.resolved("claude-haiku-4-5") == "claude-haiku-4-5")
     #expect(ClaudeModel.resolved(" claude-future-9 ") == "claude-future-9")
     #expect(ClaudeEffort.resolved(nil) == "medium")

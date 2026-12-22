@@ -21,7 +21,7 @@ import Testing
     model.state.claudeEffort = nil
     model.selectProject(project)
     #expect(model.currentAgent == .appClaude)
-    #expect(ClaudeModel.title(for: model.currentModel) == "Opus 5.5")
+    #expect(ClaudeModel.title(for: model.currentModel) == "Opus 5.6")
     #expect(ClaudeModel.requirementNote(for: model.currentModel) == nil)
     #expect(model.claudeEffort == "medium")
     let host = NSHostingView(rootView: DeskView(model: model).environment(\.locale, L10n.locale).preferredColorScheme(.light))
@@ -51,7 +51,7 @@ import Testing
     let project = model.state.addProject(path: "/tmp/ExampleProject")
     model.state.defaultConnection = .appClaude
     model.selectProject(project)
-    #expect(model.currentModel == "claude-opus-5-5")
+    #expect(model.currentModel == "claude-opus-5-6")
 
     model.selectCurrentModel("claude-sonnet-5-5")
     // A new chat's pick is that chat's only; the app default stays.
@@ -66,7 +66,7 @@ import Testing
     // A blank value (the legacy empty field) means the app default, not the CLI's own choice.
     model.selectCurrentModel("")
     #expect(model.state.claudeModel == nil)
-    #expect(model.currentModel == "claude-opus-5-5")
+    #expect(model.currentModel == "claude-opus-5-6")
 }
 
 /// Claude keeps its own effort: selecting one must not disturb the Codex default, and only a
@@ -95,7 +95,7 @@ import Testing
 }
 
 /// The user's real state before this change: a legacy blank model and no effort. Both must
-/// resolve to Opus 5.5 at medium, and a new chat must store them explicitly.
+/// resolve to Opus 5.6 at medium, and a new chat must store them explicitly.
 @Test @MainActor func claudeDefaultsApplyToLegacyBlankState() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }

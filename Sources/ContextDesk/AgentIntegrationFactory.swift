@@ -213,10 +213,12 @@ enum AgentIntegrationFactory {
             "claude": "claude-fable-5-2",
             "fable": "claude-fable-5-2", "fable-5-2": "claude-fable-5-2", "fable-5.2": "claude-fable-5-2",
             "claude-fable": "claude-fable-5-2", "claude-fable-5-2": "claude-fable-5-2",
-            "opus": "claude-opus-5-5", "opus-5-5": "claude-opus-5-5", "opus-5.5": "claude-opus-5-5",
-            "claude-opus": "claude-opus-5-5", "claude-opus-5-5": "claude-opus-5-5",
-            "sonnet": "claude-sonnet-5-5", "sonnet-5-5": "claude-sonnet-5-5", "sonnet-5.5": "claude-sonnet-5-5",
-            "claude-sonnet": "claude-sonnet-5-5", "claude-sonnet-5-5": "claude-sonnet-5-5"
+            "opus": "claude-opus-5-6", "opus-5-6": "claude-opus-5-6", "opus-5.6": "claude-opus-5-6",
+            "claude-opus": "claude-opus-5-6", "claude-opus-5-6": "claude-opus-5-6",
+            "opus-5-5": "claude-opus-5-5", "opus-5.5": "claude-opus-5-5", "claude-opus-5-5": "claude-opus-5-5",
+            "sonnet": "claude-sonnet-5-6", "sonnet-5-6": "claude-sonnet-5-6", "sonnet-5.6": "claude-sonnet-5-6",
+            "claude-sonnet": "claude-sonnet-5-6", "claude-sonnet-5-6": "claude-sonnet-5-6",
+            "sonnet-5-5": "claude-sonnet-5-5", "sonnet-5.5": "claude-sonnet-5-5", "claude-sonnet-5-5": "claude-sonnet-5-5"
         ]
         let codexAliases: [String: String] = [
             "codex": "gpt-6.2-astra",
