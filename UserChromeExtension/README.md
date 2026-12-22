@@ -101,7 +101,10 @@ coordinate clicks require the tab to already be active (`active_tab_required`).
     debugger cannot enter is clicked and reported `classified:false`.
   - `type`: `text` (1-5,000 characters). With `ref` it clicks and focuses the field;
     without it inserts into the focused element, which must be verifiable, editable
-    and not sensitive.
+    and not sensitive. A rich-text editor (`contenteditable`) gets the events of real
+    typing: `beforeinput` with a target range, then `textInput`, and a DOM edit only when
+    the editor (Slate, Lexical, ProseMirror, Draft.js) did not handle them. Line breaks go
+    in as Shift+Enter, so multi-line text does not submit a chat composer.
   - `key`: a closed list (Enter, Tab, Escape, Backspace, Delete, Space, arrows, Home,
     End, PageUp, PageDown, one printable ASCII character) with modifier chords
     (`cmd+a`, `shift+Tab`, `ctrl+c`), at `ref` or the focused element. A printable key
@@ -113,6 +116,9 @@ coordinate clicks require the tab to already be active (`active_tab_required`).
     radio cannot be unchecked).
   - `dialog`: `accept` and optional `promptText`; requires an observed document and
     a matching JavaScript dialog event, and bypasses blocked page evaluation.
+  A ref covered by something unrelated is refused (`element_obscured`). A label of the
+  field, or a decoration no bigger than the field in a wrapper without other controls
+  (a placeholder, a styled switch), does not count as covering it.
   Input by ref works in frames this tab's debugger can enter (same-process frames,
   `frameId` from read); positions are offset by the frame's box
   (`DOM.getFrameOwner`, `DOM.getBoxModel`). Frames in another process are refused

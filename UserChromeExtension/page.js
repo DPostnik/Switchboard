@@ -139,6 +139,58 @@ export function pageInfo() {
     viewport: {width: innerWidth, height: innerHeight}};
 }
 
+// Helpers for the functions below. The controller sends them along with every page function
+// (see PAGE_HELPERS), because each function is serialized on its own.
+
+// Whether something unrelated covers the element at a viewport point. Custom controls draw a placeholder or a
+// styled switch over the real field; such a decoration is no bigger than the field and shares a wrapper with no other control.
+export function isObscured(el, x, y) {
+  const root = el.getRootNode();
+  const hit = (root.elementFromPoint ? root : document).elementFromPoint(x, y);
+  if (!hit) return true;
+  if (el === hit || el.contains(hit) || (hit.shadowRoot && hit.contains(el))) return false;
+  if (hit.tagName === 'LABEL' && (hit.control === el || hit.contains(el))) return false;
+  const controls = 'button,a[href],input,textarea,select,label,[contenteditable="true"],[contenteditable=""],[tabindex],' +
+    '[role="button"],[role="link"],[role="textbox"],[role="checkbox"],[role="switch"],[role="radio"]';
+  const nearest = hit.closest(controls);
+  if (nearest?.tagName === 'LABEL' && nearest.control === el) return false;
+  const a = el.getBoundingClientRect(), b = hit.getBoundingClientRect(), slack = 24;
+  if (b.left < a.left - slack || b.top < a.top - slack || b.right > a.right + slack || b.bottom > a.bottom + slack) return true;
+  let wrap = el.parentElement;
+  for (let depth = 0; wrap && depth < 3 && !wrap.contains(hit); depth++) wrap = wrap.parentElement;
+  if (!wrap?.contains(hit) || wrap === wrap.ownerDocument.body) return true;
+  return [...wrap.querySelectorAll(controls)].some(other => other !== el && !el.contains(other) && !other.contains(el));
+}
+
+// One edit in a contenteditable, with the events Chrome sends for a real keystroke. execCommand alone fires no
+// beforeinput, so editors that keep their own model (Slate, Lexical) or listen to textInput (Draft.js) would
+// show the text in the DOM and still consider themselves empty.
+export function editContent(el, inputType, data = null) {
+  const doc = el.ownerDocument, view = doc.defaultView;
+  const sel = view.getSelection();
+  if (!sel.rangeCount || !el.contains(sel.anchorNode)) {
+    sel.selectAllChildren(el);
+    sel.collapseToEnd();
+  }
+  // Editors sync their selection from the DOM late; the target range tells them where this edit goes.
+  const range = sel.rangeCount ? sel.getRangeAt(0) : null;
+  const targetRanges = range && !(inputType.startsWith('delete') && range.collapsed) ? [new view.StaticRange(range)] : [];
+  const event = {bubbles: true, composed: true, inputType, data};
+  if (!el.dispatchEvent(new view.InputEvent('beforeinput', {...event, cancelable: true, targetRanges}))) return;
+  if (inputType === 'insertText') {
+    const legacy = doc.createEvent('TextEvent');
+    legacy.initTextEvent('textInput', true, true, view, data);
+    if (!el.dispatchEvent(legacy)) return;
+  }
+  const command = {deleteContentBackward: 'delete', deleteContentForward: 'forwardDelete'}[inputType] || inputType;
+  if (doc.execCommand(command, false, data) || inputType !== 'insertText' || !sel.rangeCount) return;
+  const target = sel.getRangeAt(0), node = doc.createTextNode(data);
+  target.deleteContents();
+  target.insertNode(node);
+  sel.collapse(node, data.length);
+  el.dispatchEvent(new view.InputEvent('input', event));
+}
+
 export function resolveElement(args) {
   const state = globalThis.__switchboard_page_v1__;
   if (!state || state.token !== args.documentToken) throw new Error('stale_document');
@@ -151,13 +203,7 @@ export function resolveElement(args) {
   const rect = el.getBoundingClientRect();
   if (!rect.width || !rect.height || (!args.allowDisabled && el.disabled)) throw new Error('element_unavailable');
   const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
-  if (!args.allowObscured) {
-    const root = el.getRootNode();
-    const hit = (root.elementFromPoint ? root : document).elementFromPoint(x, y);
-    const covered = !hit || !(el === hit || el.contains(hit) || hit.control === el || (hit.tagName === 'LABEL' && hit.contains(el)) ||
-      (hit.shadowRoot && hit.contains(el)));
-    if (covered) throw new Error('element_obscured');
-  }
+  if (!args.allowObscured && isObscured(el, x, y)) throw new Error('element_obscured');
   if (args.focus) el.focus({preventScroll: true});
   const type = (el.getAttribute('type') || '').toLowerCase();
   const role = el.getAttribute('role') || '';
@@ -259,13 +305,7 @@ export function domClick(args) {
     if (!rect.width || !rect.height || el.disabled) throw new Error('element_unavailable');
     x = rect.x + rect.width / 2;
     y = rect.y + rect.height / 2;
-    if (!args.allowObscured) {
-      const root = el.getRootNode();
-      const hit = (root.elementFromPoint ? root : document).elementFromPoint(x, y);
-      const covered = !hit || !(el === hit || el.contains(hit) || hit.control === el || (hit.tagName === 'LABEL' && hit.contains(el)) ||
-        (hit.shadowRoot && hit.contains(el)));
-      if (covered) throw new Error('element_obscured');
-    }
+    if (!args.allowObscured && isObscured(el, x, y)) throw new Error('element_obscured');
   } else {
     let doc = document;
     x = args.x;
@@ -340,7 +380,7 @@ export function domClick(args) {
 }
 
 // Background DOM typing in the isolated world without activating the tab or Chrome window.
-export function domType(args) {
+export async function domType(args) {
   let el;
   if (args.ref) {
     const state = globalThis.__switchboard_page_v1__;
@@ -354,11 +394,7 @@ export function domType(args) {
     const rect = el.getBoundingClientRect();
     if (!rect.width || !rect.height || el.disabled) throw new Error('element_unavailable');
     const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
-    const root = el.getRootNode();
-    const hit = (root.elementFromPoint ? root : document).elementFromPoint(x, y);
-    const covered = !hit || !(el === hit || el.contains(hit) || hit.control === el || (hit.tagName === 'LABEL' && hit.contains(el)) ||
-      (hit.shadowRoot && hit.contains(el)));
-    if (covered) throw new Error('element_obscured');
+    if (isObscured(el, x, y)) throw new Error('element_obscured');
     const view = el.ownerDocument?.defaultView || window;
     const base = {bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, button: 0, view};
     const Ctor = view.PointerEvent || view.MouseEvent;
@@ -393,6 +429,28 @@ export function domType(args) {
   const doc = el.ownerDocument || document;
   const view = doc.defaultView || window;
   const isValueField = el.tagName === 'INPUT' || el.tagName === 'TEXTAREA';
+  if (!isValueField && el.isContentEditable) {
+    // A line break is its own edit (Shift+Enter, never the submitting Enter); editors apply an edit after the current task, so yield between them.
+    const edits = text.split(/(\r\n|\r|\n)/).filter(Boolean);
+    for (const [index, part] of edits.entries()) {
+      if (index) {
+        await new Promise(resolve => {
+          const {port1, port2} = new MessageChannel();
+          port1.onmessage = () => { port1.close(); resolve(); };
+          port2.postMessage(null);
+        });
+        if (!el.isConnected) throw new Error('stale_ref');
+      }
+      if (/^[\r\n]/.test(part)) {
+        // ProseMirror and Draft.js bind the line break to the key itself.
+        const key = {key: 'Enter', code: 'Enter', keyCode: 13, which: 13, shiftKey: true, bubbles: true, cancelable: true, composed: true, view};
+        if (el.dispatchEvent(new view.KeyboardEvent('keydown', key))) editContent(el, 'insertLineBreak');
+        el.dispatchEvent(new view.KeyboardEvent('keyup', key));
+      }
+      else editContent(el, 'insertText', part);
+    }
+    return {typed: text.length};
+  }
   const before = isValueField ? el.value : null;
   let ok = false;
   try { ok = !!doc.execCommand?.('insertText', false, text); } catch {}
@@ -408,22 +466,6 @@ export function domType(args) {
     if (setter) setter.call(el, next);
     else el.value = next;
     try { el.setSelectionRange?.(start + text.length, start + text.length); } catch {}
-    const InputEv = view.InputEvent || view.Event;
-    el.dispatchEvent(new InputEv('input', {bubbles: true, composed: true, inputType: 'insertText', data: text}));
-  } else if (!isValueField && el.isContentEditable && !ok) {
-    const sel = view.getSelection?.();
-    if (sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)) {
-      const range = sel.getRangeAt(0);
-      range.deleteContents();
-      const node = doc.createTextNode(text);
-      range.insertNode(node);
-      range.setStartAfter(node);
-      range.collapse(true);
-      sel.removeAllRanges();
-      sel.addRange(range);
-    } else {
-      el.appendChild(doc.createTextNode(text));
-    }
     const InputEv = view.InputEvent || view.Event;
     el.dispatchEvent(new InputEv('input', {bubbles: true, composed: true, inputType: 'insertText', data: text}));
   }
@@ -491,10 +533,13 @@ export function domKey(args) {
   const isValueField = el.tagName === 'INPUT' || el.tagName === 'TEXTAREA';
   const editable = el.isContentEditable || el.tagName === 'TEXTAREA' ||
     (el.tagName === 'INPUT' && !['checkbox', 'radio', 'file', 'submit', 'button', 'reset', 'image', 'range', 'color'].includes((el.type || '').toLowerCase()));
+  const richText = el.isContentEditable && !isValueField;
   if (notPrevented) {
     if (args.command === 'selectAll' || ((init.metaKey || init.ctrlKey) && args.key.toLowerCase() === 'a')) {
       if (typeof el.select === 'function') el.select();
       else try { doc.execCommand?.('selectAll'); } catch {}
+    } else if (args.key === 'Backspace' && richText) {
+      editContent(el, 'deleteContentBackward');
     } else if (args.key === 'Backspace' && editable) {
       const before = isValueField ? el.value : null;
       let ok = false;
@@ -505,6 +550,8 @@ export function domKey(args) {
         if (start !== end) setVal(el, before.slice(0, start) + before.slice(end), start, 'deleteContentBackward');
         else if (start > 0) setVal(el, before.slice(0, start - 1) + before.slice(end), start - 1, 'deleteContentBackward');
       }
+    } else if (args.key === 'Delete' && richText) {
+      editContent(el, 'deleteContentForward');
     } else if (args.key === 'Delete' && editable) {
       const before = isValueField ? el.value : null;
       let ok = false;
@@ -518,11 +565,13 @@ export function domKey(args) {
     } else if (args.key === 'Enter') {
       el.dispatchEvent(new view.KeyboardEvent('keypress', init));
       const role = (el.getAttribute?.('role') || '').toLowerCase();
-      if (el.tagName === 'TEXTAREA' || el.isContentEditable) {
-        const before = isValueField ? el.value : null;
+      if (richText) {
+        editContent(el, init.shiftKey ? 'insertLineBreak' : 'insertParagraph');
+      } else if (el.tagName === 'TEXTAREA') {
+        const before = el.value;
         let ok = false;
         try { ok = !!doc.execCommand?.('insertText', false, '\n'); } catch {}
-        if (isValueField && (!ok || el.value === before)) {
+        if (!ok || el.value === before) {
           let start = before.length, end = before.length;
           try { start = el.selectionStart ?? before.length; end = el.selectionEnd ?? before.length; } catch {}
           setVal(el, before.slice(0, start) + '\n' + before.slice(end), start + 1, 'insertLineBreak', '\n');
@@ -540,6 +589,8 @@ export function domKey(args) {
       if (el.tagName === 'BUTTON' || el.tagName === 'A' || (el.tagName === 'INPUT' && ['checkbox', 'radio', 'submit', 'button'].includes(inputType)) ||
           ['button', 'checkbox', 'radio', 'switch', 'link'].includes(role)) {
         if (typeof el.click === 'function') el.click();
+      } else if (richText) {
+        editContent(el, 'insertText', ' ');
       } else if (editable) {
         const before = isValueField ? el.value : null;
         let ok = false;
@@ -552,7 +603,9 @@ export function domKey(args) {
       }
     } else if (args.text) {
       el.dispatchEvent(new view.KeyboardEvent('keypress', init));
-      if (editable) {
+      if (richText) {
+        editContent(el, 'insertText', args.text);
+      } else if (editable) {
         const before = isValueField ? el.value : null;
         let ok = false;
         try { ok = !!doc.execCommand?.('insertText', false, args.text); } catch {}

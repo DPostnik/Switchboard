@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {Controller, validateFiles, validateInput, validateUpload, keyEvents, jpegSize, websiteURL} from './controller.js';
-import {installUploadNode, observePage, readComboboxOptions, stageUploadChunk, inspectFocus, domClick, domType, domKey, domScroll} from './page.js';
+import {installUploadNode, observePage, readComboboxOptions, stageUploadChunk, inspectFocus, domClick, domType, domKey, domScroll, isObscured} from './page.js';
 globalThis.crypto ||= webcrypto;
 const event = () => ({addListener() {}});
 // A minimal JPEG header: SOI and a baseline start-of-frame marker with the given size.
@@ -10,6 +10,9 @@ function jpeg(width, height) {
   const bytes = [0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x00, 0x00, 0xff, 0xc0, 0x00, 0x11, 0x08, height >> 8, height & 255, width >> 8, width & 255, 3, 0, 0, 0, 0];
   return Buffer.from(bytes).toString('base64');
 }
+// The page function a Runtime.evaluate expression calls, bare or wrapped with the shared helpers, and its argument.
+const pageFunction = expression => expression?.match(/(?:^|\nreturn )\((?:async )?function (\w+)/)?.[1];
+const pageArgs = expression => JSON.parse(expression.replace(/;\}\)\(\)$/, '').split(')(').at(-1).slice(0, -1));
 function mockChrome(stored = {}) {
   const calls = [], tabs = new Map([[10, {id: 10, url: 'https://example.org/', title: 'Existing'}]]);
   const chrome = {
@@ -32,10 +35,10 @@ function mockChrome(stored = {}) {
         if (method === 'Page.getFrameTree') return {frameTree: {frame: {id: 'frame1', url: tabs.get(target.tabId).url}}};
         if (method === 'Page.createIsolatedWorld') return {executionContextId: 1};
         if (method === 'Runtime.evaluate') {
-          const name = params.expression.match(/^\(function (\w+)/)?.[1];
+          const name = pageFunction(params.expression);
           const base = {url: tabs.get(target.tabId).url, documentToken: 'doc1', x: 30, y: 40};
           const page = chrome.page[name];
-          const value = typeof page === 'function' ? page(JSON.parse(params.expression.slice(params.expression.lastIndexOf(')(') + 2, -1)), params) : {...base, ...page};
+          const value = typeof page === 'function' ? page(pageArgs(params.expression), params) : {...base, ...page};
           return value?.__exception ? {exceptionDetails: value.__exception} : {result: {value}};
         }
         if (method === 'Page.getLayoutMetrics') return {cssVisualViewport: {...chrome.viewport}};
@@ -343,8 +346,8 @@ test('background typing validates ref and inserts text via isolated-world domTyp
   let resolved = false, typed = false;
   const original = controller.chrome.debugger.sendCommand;
   controller.chrome.debugger.sendCommand = async (target, method, params) => {
-    if (method === 'Runtime.evaluate' && params.expression.startsWith('(function resolveElement')) resolved = true;
-    if (method === 'Runtime.evaluate' && params.expression.startsWith('(function domType')) {
+    if (method === 'Runtime.evaluate' && pageFunction(params.expression) === 'resolveElement') resolved = true;
+    if (method === 'Runtime.evaluate' && pageFunction(params.expression) === 'domType') {
       assert.equal(resolved, true);
       assert.equal(params.userGesture, true);
       typed = true;
@@ -362,7 +365,7 @@ test('dialog-opening input yields the queue without replay or transport quaranti
   let finish, clicks = 0;
   const original = controller.chrome.debugger.sendCommand;
   controller.chrome.debugger.sendCommand = async (target, method, params) => {
-    if (method === 'Runtime.evaluate' && params.expression.startsWith('(function domClick')) {
+    if (method === 'Runtime.evaluate' && pageFunction(params.expression) === 'domClick') {
       clicks++;
       const waiting = new Promise(resolve => { finish = resolve; });
       controller.onDebuggerEvent(target, 'Page.javascriptDialogOpening', {url: 'https://example.org/'});
@@ -416,10 +419,10 @@ test('rename publishes Unicode metadata without reconnecting or revoking leases'
 const observed = {expectedURL: 'https://example.org/', documentToken: 'doc1'};
 const inputs = calls => calls.filter(c => c[0] === 'cdp' && c[1].startsWith('Input.')).map(c => c[2]);
 const domInputs = calls => calls
-  .filter(c => c[0] === 'cdp' && c[1] === 'Runtime.evaluate' && /^\(function (domClick|domType|domKey|domScroll)\b/.test(c[2].expression))
+  .filter(c => c[0] === 'cdp' && c[1] === 'Runtime.evaluate' && /^(domClick|domType|domKey|domScroll)$/.test(pageFunction(c[2].expression)))
   .map(c => ({
-    fn: c[2].expression.match(/^\(function (\w+)/)[1],
-    args: JSON.parse(c[2].expression.slice(c[2].expression.lastIndexOf(')(') + 2, -1)),
+    fn: pageFunction(c[2].expression),
+    args: pageArgs(c[2].expression),
     userGesture: c[2].userGesture === true,
     contextId: c[2].contextId
   }));
@@ -714,7 +717,7 @@ test('upload intercepts the file chooser when targeting an upload button or scre
   const send = controller.chrome.debugger.sendCommand.bind(controller.chrome.debugger);
   controller.chrome.debugger.sendCommand = async (target, method, params) => {
     const out = await send(target, method, params);
-    if (method === 'Runtime.evaluate' && params.expression?.startsWith('(function domClick')) {
+    if (method === 'Runtime.evaluate' && pageFunction(params.expression) === 'domClick') {
       queueMicrotask(() => controller.onDebuggerEvent({tabId: target.tabId}, 'Page.fileChooserOpened', {
         frameId: 'frame1', mode: 'selectSingle', backendNodeId: 91
       }));
@@ -757,7 +760,7 @@ test('upload disables chooser interception when no picker opens or when picker l
   const send = controller.chrome.debugger.sendCommand.bind(controller.chrome.debugger);
   controller.chrome.debugger.sendCommand = async (target, method, params) => {
     const out = await send(target, method, params);
-    if (method === 'Runtime.evaluate' && params.expression?.startsWith('(function domClick')) {
+    if (method === 'Runtime.evaluate' && pageFunction(params.expression) === 'domClick') {
       queueMicrotask(() => controller.onDebuggerEvent({tabId: target.tabId}, 'Page.fileChooserOpened', {
         frameId: 'frame1', mode: 'selectSingle'
       }));
@@ -1027,7 +1030,7 @@ test('cross-origin iframe coordinates reject on inactive tab instead of stealing
   assert.equal(inputs(controller.chrome.calls).length, 0);
 });
 
-test('inspectFocus, domClick, domType, domKey and domScroll work in a background document', () => {
+test('inspectFocus, domClick, domType, domKey and domScroll work in a background document', async () => {
   const events = [];
   let clicked = 0;
   let scrolled = null;
@@ -1077,7 +1080,7 @@ test('inspectFocus, domClick, domType, domKey and domScroll work in a background
     assert.deepEqual(inspectFocus(), {focused: true, crossFrame: false, sensitive: false, editable: true, tag: 'input'});
     domClick({ref: 'ref_1', documentToken: 'doc1', button: 'left', count: 1});
     assert.equal(clicked, 1);
-    domType({ref: 'ref_1', documentToken: 'doc1', text: 'hello'});
+    await domType({ref: 'ref_1', documentToken: 'doc1', text: 'hello'});
     assert.equal(inputEl.value, 'hello');
     assert.ok(events.includes('input'));
     domKey({key: 'Backspace', code: 'Backspace', keyCode: 8, modifiers: 0});
@@ -1092,4 +1095,93 @@ test('inspectFocus, domClick, domType, domKey and domScroll work in a background
     globalThis.window = prevWin;
     globalThis.__switchboard_page_v1__ = prevState;
   }
+});
+
+// A contenteditable whose editor handles the event types in `handles`, as Slate, ProseMirror and Draft.js do.
+async function withEditor(handles, run) {
+  const log = [];
+  class Ev { constructor(type, init) { Object.assign(this, init, {type}); } }
+  const range = {collapsed: true, startContainer: null, startOffset: 0, endContainer: null, endOffset: 0};
+  const view = {KeyboardEvent: Ev, InputEvent: Ev, StaticRange: class { constructor(init) { this.init = init; } },
+    getSelection: () => ({rangeCount: 1, anchorNode: el, getRangeAt: () => range})};
+  const doc = {
+    defaultView: view, body: {},
+    createEvent: () => ({initTextEvent(type, bubbles, cancelable, target, data) { Object.assign(this, {type, data}); }}),
+    execCommand(command, ui, value) { log.push(`exec:${command}:${value}`); return true; }
+  };
+  const el = {
+    tagName: 'DIV', isContentEditable: true, isConnected: true, ownerDocument: doc,
+    matches: () => false, getAttribute: () => null, contains: node => node === el,
+    dispatchEvent(ev) {
+      log.push([ev.type, ev.inputType || ev.key, ev.shiftKey && 'shift', ev.data].filter(Boolean).join(':'));
+      if (ev.type === 'beforeinput' && ev.inputType === 'insertText') assert.equal(ev.targetRanges[0].init, range);
+      return !handles.includes(ev.type);
+    }
+  };
+  doc.activeElement = el;
+  const previous = globalThis.document;
+  globalThis.document = doc;
+  try { await run(log); } finally { globalThis.document = previous; }
+}
+test('typing into a rich-text editor sends beforeinput and leaves the DOM to an editor that handles it', async () => {
+  await withEditor(['beforeinput'], async log => {
+    await domType({text: 'one\ntwo'});
+    assert.deepEqual(log, ['beforeinput:insertText:one', 'keydown:Enter:shift', 'beforeinput:insertLineBreak', 'keyup:Enter:shift',
+      'beforeinput:insertText:two']);
+  });
+  await withEditor(['textInput'], async log => {
+    await domType({text: 'one'});
+    assert.deepEqual(log, ['beforeinput:insertText:one', 'textInput:one']);
+  });
+  await withEditor([], async log => {
+    await domType({text: 'one\n'});
+    assert.deepEqual(log, ['beforeinput:insertText:one', 'textInput:one', 'exec:insertText:one',
+      'keydown:Enter:shift', 'beforeinput:insertLineBreak', 'exec:insertLineBreak:null', 'keyup:Enter:shift']);
+  });
+});
+test('keys edit a rich-text editor through beforeinput unless its keydown handler took them', async () => {
+  await withEditor(['keydown'], async log => {
+    domKey({key: 'Enter', code: 'Enter', keyCode: 13, modifiers: 0});
+    assert.deepEqual(log, ['keydown:Enter', 'keyup:Enter']);
+  });
+  await withEditor(['beforeinput'], async log => {
+    domKey({key: 'Enter', code: 'Enter', keyCode: 13, modifiers: 0});
+    domKey({key: 'Enter', code: 'Enter', keyCode: 13, modifiers: 8});
+    domKey({key: 'Backspace', code: 'Backspace', keyCode: 8, modifiers: 0});
+    domKey({key: ' ', code: 'Space', keyCode: 32, modifiers: 0, text: ' '});
+    assert.deepEqual(log.filter(x => /^(beforeinput|exec)/.test(x)), ['beforeinput:insertParagraph', 'beforeinput:insertLineBreak',
+      'beforeinput:deleteContentBackward', 'beforeinput:insertText: ']);
+  });
+});
+test('a decoration over a field does not obscure it, but anything unrelated does', () => {
+  const box = (x, y, width, height) => ({left: x, top: y, right: x + width, bottom: y + height});
+  const node = (tagName, rect, children = []) => {
+    const self = {tagName, children, parentElement: null, getBoundingClientRect: () => rect,
+      contains: other => self === other || children.some(child => child.contains(other)),
+      isControl: ['INPUT', 'BUTTON', 'LABEL'].includes(tagName),
+      closest: () => self.isControl ? self : self.parentElement?.closest() || null,
+      querySelectorAll: () => children.flatMap(child => [...(child.isControl ? [child] : []), ...child.querySelectorAll()])};
+    for (const child of children) child.parentElement = self;
+    return self;
+  };
+  const check = (field, hit, body) => {
+    const doc = {body, elementFromPoint: () => hit};
+    for (let n = field; n; n = n.parentElement) n.ownerDocument = doc;
+    field.getRootNode = () => doc;
+    return isObscured(field, 10, 10);
+  };
+  const field = () => node('INPUT', box(0, 0, 40, 24));
+  let input = field(), cover = node('DIV', box(0, 0, 44, 24));
+  assert.equal(check(input, cover, node('BODY', box(0, 0, 800, 600), [node('DIV', box(0, 0, 44, 24), [cover, input])])), false);
+  // A slider inside a label bound to the field through `for`.
+  input = field(); cover = node('SPAN', box(0, 0, 400, 24));
+  const label = Object.assign(node('LABEL', box(0, 0, 400, 24), [cover]), {control: input});
+  assert.equal(check(input, cover, node('BODY', box(0, 0, 800, 600), [input, label])), false);
+  // A backdrop, another control in the same wrapper, and a sibling directly under body.
+  input = field(); cover = node('DIV', box(0, 0, 800, 600));
+  assert.equal(check(input, cover, node('BODY', box(0, 0, 800, 600), [node('DIV', box(0, 0, 800, 600), [input, cover])])), true);
+  input = field(); cover = node('DIV', box(0, 0, 40, 24));
+  assert.equal(check(input, cover, node('BODY', box(0, 0, 800, 600), [node('DIV', box(0, 0, 90, 24), [input, cover, node('BUTTON', box(50, 0, 40, 24))])])), true);
+  input = field(); cover = node('DIV', box(0, 0, 40, 24));
+  assert.equal(check(input, cover, node('BODY', box(0, 0, 800, 600), [input, cover])), true);
 });
