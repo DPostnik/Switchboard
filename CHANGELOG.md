@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Defaulted `prepare_handoff` guidance in `AgentAutonomy` to `worktree: false` (reserving `worktree: true` for explicit separate-branch requests or parallel edits in the same repo) and added a one-time `SavedState` migration moving saved app and project Claude defaults from `claude-opus-5-5` to `claude-opus-5-6`.
+
 - Changed the per-routine `keepChatsActive` option from a permanent auto-archive lock (`lock.fill`) to wait-until-read auto-archiving: run chats from routines with this option stay open while unread (without a lock icon) and, once read, follow normal auto-archive triage (archiving when nothing is needed from the user and holding open when user action is needed), while background routines without the option keep auto-archiving unread runs.
 
 - Updated Claude Code compatibility to 2.1.355 and added Claude Opus 5.6 (`claude-opus-5-6`) as the default Claude model alongside Fable 5.2 (moving Opus 5.5 and adding Sonnet 5.6 under previous generations), updating `opus`/`sonnet` aliases and the Fable orchestrator context accordingly.

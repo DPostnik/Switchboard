@@ -849,6 +849,7 @@ struct ChatRunState: Equatable {
         if state.migrateAccessPresets() { persist() }
         if state.applyCodexSolDefault() { persist() }
         if state.applyCodexSol62Default() { persist() }
+        if state.applyClaudeOpus56Default() { persist() }
         normalizeInterruptedCrossReviewsOnLaunch()
         mailBrokerReadyTask = Task { [weak self] in
             guard let self else { return }

@@ -99,3 +99,31 @@ import AgentContract
     #expect(try await again.load().jobs[0].model == "gpt-6.1-sol")
     await again.release()
 }
+
+@Test func claudeOpus56MigrationMovesOnlyOpus55DefaultsOnce() throws {
+    var state = SavedState()
+    state.claudeModel = "claude-opus-5-5"
+    var opus = Project(path: "/tmp/opus55"), fable = Project(path: "/tmp/fable"), codex = Project(path: "/tmp/codex")
+    opus.setChatModel(ModelChoice(model: "claude-opus-5-5", effort: "high"), agent: "claude")
+    fable.setChatModel(ModelChoice(model: "claude-fable-5-2"), agent: "claude")
+    codex.setChatModel(ModelChoice(model: "claude-opus-5-5"), agent: "codex")
+    state.projects = [opus, fable, codex]
+    state.chats = [Chat(id: "old", projectID: opus.id, title: "Old", model: "claude-opus-5-5")]
+    let moved = state.applyClaudeOpus56Default()
+    #expect(moved)
+    #expect(state.claudeModel == "claude-opus-5-6")
+    #expect(state.projects[0].chatModels?["claude"] == ModelChoice(model: "claude-opus-5-6", effort: "high"))
+    #expect(state.projects[1].chatModels?["claude"]?.model == "claude-fable-5-2")
+    #expect(state.projects[2].chatModels?["codex"]?.model == "claude-opus-5-5")
+    #expect(state.chats[0].model == "claude-opus-5-5")
+    // A later explicit choice of Opus 5.5 survives persistence.
+    state.claudeModel = "claude-opus-5-5"
+    var restored = try JSONDecoder().decode(SavedState.self, from: JSONEncoder().encode(state))
+    let repeated = restored.applyClaudeOpus56Default()
+    #expect(!repeated)
+    #expect(restored.claudeModel == "claude-opus-5-5")
+    var other = SavedState(); other.claudeModel = "claude-fable-5-2"
+    let otherApplied = other.applyClaudeOpus56Default()
+    #expect(otherApplied)
+    #expect(other.claudeModel == "claude-fable-5-2")
+}

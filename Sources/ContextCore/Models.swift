@@ -386,6 +386,8 @@ public struct SavedState: Codable, Sendable {
     public var codexSolDefaultApplied: Bool?
     /// One-time move of GPT-6.1 Sol defaults to GPT-6.2 Sol (`applyCodexSol62Default`).
     public var codexSol62DefaultApplied: Bool?
+    /// One-time move of Claude Opus 5.5 defaults to Opus 5.6 (`applyClaudeOpus56Default`).
+    public var claudeOpus56DefaultApplied: Bool?
     /// App-owned control state for multi-step `/handoff-plan` workflows, keyed by lowercase `planID`.
     public var handoffPlanControls: [String: HandoffPlanControl]?
     public init() {}

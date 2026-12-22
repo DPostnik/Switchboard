@@ -176,9 +176,14 @@ import ContextCore
 @Test func handoffGuidanceReachesEveryChatInBothLanguages() {
     let ru = AgentAutonomy.instructions(language: .russian)
     let en = AgentAutonomy.instructions(language: .english)
-    for text in [ru, en] {
+    let ruCompact = AgentAutonomy.instructions(.init(compactToolGuidance: true), language: .russian)
+    let enCompact = AgentAutonomy.instructions(.init(compactToolGuidance: true), language: .english)
+    for text in [ru, en, ruCompact, enCompact] {
         #expect(text.contains("list_projects") && text.contains("prepare_handoff"))
-        #expect(text.contains("worktree: true") && text.contains("switchboard-chat:<UUID>") && text.contains("inspect_chat"))
+        #expect(text.contains("worktree: false") && text.contains("worktree: true") && text.contains("switchboard-chat:<UUID>"))
+    }
+    for text in [ru, en] {
+        #expect(text.contains("inspect_chat"))
     }
     #expect(ru.contains("карточку подтверждения") && ru.contains("ничего не запускают сами"))
     #expect(en.contains("confirmation card") && en.contains("launch nothing on their own"))
