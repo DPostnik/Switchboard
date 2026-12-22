@@ -461,7 +461,6 @@ private func interaction(_ kind: AgentInteraction.Kind) -> AgentInteraction {
         let inbox = URL(fileURLWithPath: project.path).appendingPathComponent("proposals")
         try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
         model.settingsProposalDirectory = inbox
-        model.mobileRemote.projects = [project.id.uuidString]
         var change = SettingsProposal.Change(project: project.path)
         change.addPresets = ["apple-signing"]
         let proposal = SettingsProposal(chat: "t", reason: "Sign iPhone", changes: [change])

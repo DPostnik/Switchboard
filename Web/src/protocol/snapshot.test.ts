@@ -3,7 +3,7 @@ import { mergeTranscript } from './messages'
 import { Receipts, chatKey, creationKey, receiptKey } from './receipts'
 import { parseInvalidation, presentMacs } from './realtime'
 import { commands } from './commands'
-import { agentTitle, applyDelta, changedChats, chatModels, chatRoles, compareSidebarChats, elapsedSeconds, expiryDate, isChatUnread, listedChats, mergeFetched, needsYouCount, newChatModels, newChatRoles, openAttentionItems, pruneReadCompletions, replaceDevice, waitingChats } from './snapshot'
+import { agentTitle, applyDelta, changedChats, chatModels, chatRoles, compareSidebarChats, elapsedSeconds, expiryDate, favoriteChats, isChatUnread, listedChats, mergeFetched, needsYouCount, newChatModels, newChatRoles, openAttentionItems, pruneReadCompletions, replaceDevice, waitingChats } from './snapshot'
 import type { RemoteChat, RemoteDevice, RemoteSnapshotDelta } from './types'
 
 const deviceID = '0a1b2c3d-1111-4222-8333-444455556666'
@@ -19,6 +19,15 @@ function device(revision: number, chats: RemoteChat[]): RemoteDevice {
 function delta(revision: number, chats: RemoteChat[], order: string[]): RemoteSnapshotDelta {
   return { device: device(revision, []), chats, order }
 }
+
+describe('favorites', () => {
+  it('lists pinned chats of shown projects only, like the Mac sidebar', () => {
+    const value = device(1, [chat('a', { pinned: true, project: 'P' }), chat('b', { pinned: true, project: 'h' }), chat('c')])
+    value.snapshot.projects = [{ id: 'p', name: 'Shown' }, { id: 'h', name: 'Hidden', hidden: true }]
+    expect(favoriteChats(value).map((item) => item.id)).toEqual(['a'])
+    expect(favoriteChats(undefined)).toEqual([])
+  })
+})
 
 describe('snapshot delta merge', () => {
   it('overlays changed chats on the previous ones in the published order', () => {

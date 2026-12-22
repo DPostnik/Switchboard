@@ -462,7 +462,6 @@ enum ProjectSettingsCatalog {
         let sandbox = ProjectSettingsView.Pane.sandbox.title
         let expert = L10n.text("Экспертные настройки", "Expert settings")
         let browser = ProjectSettingsView.Pane.browser.title
-        let phone = ProjectSettingsView.Pane.phone.title
         let mcp = ProjectSettingsView.Pane.advanced.title
         let appHint = L10n.text(
             "Находится в общих настройках приложения: Switchboard → Настройки (⌘,)",
@@ -604,15 +603,6 @@ enum ProjectSettingsCatalog {
                 location: browser,
                 icon: "person.2",
                 keywords: ["профили", "profiles", "браузер", "browser", "chrome", "сессия"]
-            ),
-            .init(
-                id: "phone.show",
-                target: .init(pane: .phone, anchor: "phone.show"),
-                title: L10n.text("Показывать проект на телефоне", "Show project on the phone"),
-                subtitle: L10n.text("Видимость чатов этого проекта в мобильном доступе", "Include this project’s chats in mobile access"),
-                location: phone,
-                icon: "iphone",
-                keywords: ["телефон", "phone", "iphone", "мобильный", "mobile", "supabase", "облако", "удаленный"]
             ),
             .init(
                 id: "mcp.servers",

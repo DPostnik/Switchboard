@@ -76,24 +76,20 @@ import ContextCore
     fallback.quietIntervalMinutes = 30; fallback.quietPublishing = true
 }
 
-@Test @MainActor func remoteHostSavesProjectVisibilityFromProjectSettings() throws {
+@Test @MainActor func remoteHostKeepsConnectionFromConfigWithARetiredProjectSelection() throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: folder) }
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     let setup = folder.appendingPathComponent("setup.json"), config = folder.appendingPathComponent("mobile-remote.json")
+    let saved: [String: Any] = ["url": "https://example.supabase.co", "key": "sb_publishable_fixture", "device": "mac-1",
+                                "projects": [UUID().uuidString], "quietIntervalMinutes": 10]
+    try JSONSerialization.data(withJSONObject: saved).write(to: config)
     let host = MobileRemoteHost(setupFile: setup, configFile: config)
-    #expect(!host.configured && host.projectsEditable)
-    host.url = "https://example.supabase.co"; host.key = "sb_publishable_fixture"
-    #expect(host.configured)
-    let shown = UUID(), other = UUID()
-    #expect(host.setProject(shown, shown: true))
-    #expect(host.setProject(other, shown: true))
-    #expect(host.setProject(other, shown: false))
-    // The choice is written at once and survives a relaunch; the rest of the configuration is kept.
-    let reloaded = MobileRemoteHost(setupFile: setup, configFile: config)
-    #expect(reloaded.projects == [shown.uuidString])
-    #expect(reloaded.url == "https://example.supabase.co")
-    #expect(reloaded.setProject(shown, shown: false))
-    #expect(MobileRemoteHost(setupFile: setup, configFile: config).projects.isEmpty)
+    #expect(host.url == "https://example.supabase.co" && host.key == "sb_publishable_fixture")
+    host.quietIntervalMinutes = 30
+    let rewritten = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: config)) as? [String: Any])
+    #expect(rewritten["device"] as? String == "mac-1")
+    #expect(rewritten["projects"] == nil)
 }
 
 @Test @MainActor func remoteHostLeavesInstallerHandoffUntilSettingsAreOpened() throws {
@@ -595,7 +591,9 @@ import ContextCore
     let visible = Project(path: "/tmp/visible-project")
     var hidden = Project(path: "/tmp/hidden-project")
     hidden.hidden = true
-    model.state.projects = [visible, hidden]
+    var removed = Project(path: "/tmp/removed-project")
+    removed.hidden = true; removed.removed = true
+    model.state.projects = [hidden, visible, removed]
 
     let now = Date()
     var chats: [Chat] = (0..<64).map { index in
@@ -622,12 +620,14 @@ import ContextCore
     model.chatID = "mac-25"
     model.items = (0..<12).map { TranscriptItem(id: "m\($0)", kind: $0 % 2 == 0 ? "user" : "assistant", text: "Message \($0)") }
 
-    let snapshot = await model.remoteSnapshot(projects: [visible.id.uuidString, hidden.id.uuidString])
-    // Hidden projects and archived chats are excluded; total chats stay within the 60-chat RPC cap.
-    #expect(snapshot.projects.map(\.id) == [visible.id.uuidString])
+    let snapshot = await model.remoteSnapshot(projects: model.state.remoteProjectIDs)
+    // Hidden projects follow the shown ones and are marked; deleted projects and archived chats are excluded.
+    // Total chats stay within the 60-chat RPC cap.
+    #expect(snapshot.projects.map(\.id) == [visible.id.uuidString, hidden.id.uuidString])
+    #expect(snapshot.projects.map(\.hidden) == [nil, true])
     #expect(snapshot.chats.count == RemoteSnapshot.chatLimit)
     #expect(!snapshot.chats.contains { $0.id == "mac-archived" })
-    #expect(!snapshot.chats.contains { $0.id == "hidden-chat" })
+    #expect(snapshot.chats.contains { $0.id == "hidden-chat" })
     // Pinned older chat is prioritized and kept even when > 60 active chats exist.
     #expect(snapshot.chats.contains { $0.id == "mac-pinned-old" && $0.pinned == true })
     // Both macOS chats beyond top 20 and web chats are present, with bounded snapshot message previews.
@@ -1233,7 +1233,6 @@ private final class BlockingPublishProtocol: URLProtocol, @unchecked Sendable {
     let deviceA = UUID().uuidString.lowercased()
     let remoteHost = MobileRemoteHost(setupFile: folder.appendingPathComponent("setup.json"),
                                       configFile: folder.appendingPathComponent("config.json"))
-    remoteHost.projects = [project.id.uuidString]
     remoteHost.attachForTesting(model: model, api: api, device: deviceA, webReady: true)
 
     // 1. First publish populates lastPublished and webPublishCache.
@@ -1330,7 +1329,6 @@ private final class BlockingPublishProtocol: URLProtocol, @unchecked Sendable {
 
     let remoteHost = MobileRemoteHost(setupFile: folder.appendingPathComponent("setup.json"),
                                       configFile: folder.appendingPathComponent("config.json"))
-    remoteHost.projects = [project.id.uuidString]
     remoteHost.attachmentsEnabled = true
     remoteHost.attachForTesting(model: model, api: api, device: UUID().uuidString.lowercased(), webReady: true, attachmentsReady: true)
 

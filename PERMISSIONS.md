@@ -233,6 +233,10 @@ Do not reopen these without the user.
   `Mail and connectors` (`mail`) just like on macOS (user decision 2026-12-20; validated against
   `RoleAddOn.allCases`, unknown IDs fail closed). Scheduled jobs stay within the project's job role;
   unknown role IDs fail closed.
+- **All projects on the web (2026-12-22):** the Mac publishes active chats of every project except
+  deleted ones to the owner's Supabase and accepts the owner's web commands for them
+  (`SavedState.remoteProjectIDs`); there is no per-project opt-in. Projects hidden in the Mac
+  sidebar are included and listed in a separate web section. Archived chats stay out until restored.
 - **Voice dictation with Claude sign-in (2026-12-01):** the Mac app may pass its profile's Claude
   access token in memory only to Anthropic's speech-service upgrade request (`ClaudeDictation`,
   `User-Agent: Switchboard/<version>`, no `x-app: cli`, never logged/retried/refreshed). App UI

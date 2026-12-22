@@ -99,6 +99,7 @@ export const strings = {
   noWebSupport: ['Mac или облачная схема ещё не поддерживают чаты в браузере. Обнови Switchboard и миграцию Supabase.', 'The Mac or the cloud schema does not support browser chats yet. Update Switchboard and the Supabase migration.'],
 
   projects: ['Проекты', 'Projects'],
+  hiddenProjects: ['Скрытые проекты', 'Hidden projects'],
   favorites: ['Избранное', 'Favorites'],
   noChatsInProject: ['Чатов пока нет', 'No chats yet'],
   unreadResponse: ['Есть непрочитанный ответ', 'Unread reply'],

@@ -128,10 +128,7 @@ import ContextCore
                 job.projectID = into
                 do { jobLedger = try await jobStore.save(job) } catch { failed.append(job.name) }
             }
-            // The phone keeps showing the chats when it showed the merged project.
-            if mobileRemote.projects.contains(id.uuidString), !mobileRemote.setProject(into, shown: true) {
-                failed.append(L10n.text("показ на телефоне", "phone access"))
-            }        }
+        }
         persist()
         selectProject(target)
         if !failed.isEmpty {

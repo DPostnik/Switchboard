@@ -9,7 +9,7 @@ import ContextTranscript
 /// request can never change them. Every edit applies on Save.
 struct ProjectSettingsView: View {
     enum Pane: String, CaseIterable, Identifiable, Hashable, Sendable {
-        case roles, model, sandbox, browser, phone, advanced
+        case roles, model, sandbox, browser, advanced
         var id: String { rawValue }
         var title: String {
             switch self {
@@ -17,7 +17,6 @@ struct ProjectSettingsView: View {
             case .model: L10n.text("Модель", "Model")
             case .sandbox: L10n.text("Песочница команд", "Command sandbox")
             case .browser: L10n.text("Браузер и вход", "Browser & sign-in")
-            case .phone: L10n.text("Телефон", "Phone")
             case .advanced: L10n.text("MCP-серверы", "MCP servers")
             }
         }
@@ -27,14 +26,12 @@ struct ProjectSettingsView: View {
             case .model: "cpu"
             case .sandbox: "lock.square"
             case .browser: "globe"
-            case .phone: "iphone"
             case .advanced: "puzzlepiece.extension"
             }
         }
     }
 
     @ObservedObject var model: DeskModel
-    @ObservedObject private var phone: MobileRemoteHost
     let project: Project
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -74,8 +71,6 @@ struct ProjectSettingsView: View {
     private let suggestedPresets: Set<String>
     @State private var cookieSites: String
     @FocusState private var cookieSitesFocused: Bool
-    @State private var shownOnPhone: Bool
-    private let initiallyShownOnPhone: Bool
     @State private var browserProfiles: [SavedProfile] = []
     @State private var browserProfilesIssue: String?
     /// Approvals as saved; a server whose `.mcp.json` entry changed since shows as off and must be approved again.
@@ -87,7 +82,6 @@ struct ProjectSettingsView: View {
 
     init(model: DeskModel, project: Project) {
         self.model = model; self.project = project
-        _phone = ObservedObject(wrappedValue: model.mobileRemote)
         let catalog = model.roleCatalog
         _chatRole = State(initialValue: project.chatRole(catalog).id)
         _jobRole = State(initialValue: project.jobRole(catalog).id)
@@ -105,9 +99,6 @@ struct ProjectSettingsView: View {
         _mcpServers = State(initialValue: project.mcpServers ?? [:])
         _chatModels = State(initialValue: project.chatModels ?? [:])
         _codingWorkerOverride = State(initialValue: project.codingWorker ?? CodingWorkerOverride())
-        let shown = model.mobileRemote.projects.contains(project.id.uuidString)
-        _shownOnPhone = State(initialValue: shown)
-        initiallyShownOnPhone = shown
         projectServers = ProjectMCPServers.servers(projectPath: project.path)
     }
 
@@ -149,7 +140,6 @@ struct ProjectSettingsView: View {
                                 case .model: modelPane
                                 case .sandbox: sandboxPane
                                 case .browser: browserPane
-                                case .phone: phonePane
                                 case .advanced: advancedPane
                                 }
                             }
@@ -738,24 +728,6 @@ struct ProjectSettingsView: View {
         }
     }
 
-    private var phonePane: some View {
-        VStack(alignment: .leading, spacing: .ui(10)) {
-            Toggle(L10n.text("Показывать этот проект на телефоне", "Show this project on the phone"), isOn: $shownOnPhone)
-                .toggleStyle(.switch).disabled(!phone.configured || !phone.projectsEditable)
-            if !phone.configured {
-                hint(L10n.text("Настрой доступ с телефона в Настройках приложения (⌘,) → Дополнительно → Телефон и веб.",
-                               "Set up phone access in App Settings (⌘,) → Advanced → Phone & web."))
-            } else if !phone.projectsEditable {
-                hint(L10n.text("Доступ с телефона сейчас включён. Чтобы изменить список проектов, выключи его в Настройках приложения (⌘,) → Дополнительно → Телефон и веб.",
-                               "Phone access is currently on. To change which projects appear, turn it off in App Settings (⌘,) → Advanced → Phone & web."))
-            } else {
-                hint(L10n.text("Названия, последние сообщения и запросы подтверждения чатов этого проекта передаются в Supabase.",
-                               "Names, recent messages, and approval requests of this project’s chats are sent to Supabase."))
-            }
-        }
-        .settingsAnchor("phone.show", highlighted: highlightedAnchor, cornerRadius: 10)
-    }
-
     private var advancedPane: some View {
         VStack(alignment: .leading, spacing: .ui(10)) {
             Text(L10n.text("MCP-серверы проекта", "Project MCP servers")).font(.ui(.callout).weight(.semibold))
@@ -838,7 +810,6 @@ struct ProjectSettingsView: View {
                                  proxyCredentials: proxyCredentials)
         model.updateProjectChatModels(project.id, chatModels)
         model.updateProjectCodingWorker(project.id, codingWorkerOverride.isEmpty ? nil : codingWorkerOverride)
-        if shownOnPhone != initiallyShownOnPhone { phone.setProject(project.id, shown: shownOnPhone) }
         dismiss()
     }
 

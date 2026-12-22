@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Switchboard Web now shows the active chats of every project, new ones included, without a per-project switch: projects hidden in the Mac sidebar appear in a separate collapsed `Hidden projects` section with attention, running and unread marks. Removed the `Phone` pane from Project Settings.
+
 - Stopped truncating long bare URLs with `…` in native macOS chat transcripts (including blockquotes and wide tables), so full URLs from all agent families stay visible as written.
 
 - Hid secondary Antigravity models (`Gemini Carbon`, `Gemini Helium`, `Gemini Hydrogen`, `Orchestrator (Carbon)`, and `Orchestrator (Neon)`) from Switchboard model pickers across macOS and Web while keeping raw discovered models intact for internal progress summaries and existing chats.

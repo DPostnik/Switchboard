@@ -72,6 +72,11 @@ export function listedChats(device: RemoteDevice | undefined, project?: string |
   return project ? [...chats].sort(compareSidebarChats) : chats
 }
 
+/** Favorites as on the Mac: pinned chats, except those of hidden projects. */
+export function favoriteChats(device: RemoteDevice | undefined): RemoteChat[] {
+  return listedChats(device).filter((chat) => chat.pinned === true && findProject(device, chat.project)?.hidden !== true)
+}
+
 /** True when `chat` has an unread completion that has not yet been acknowledged in this Web session. */
 export function isChatUnread(
   chat: Pick<RemoteChat, 'unread' | 'unreadCompletionID'>,

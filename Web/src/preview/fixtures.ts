@@ -7,6 +7,7 @@ export const previewOwner = '00000000-0000-4000-8000-000000000001'
 const deviceID = '11111111-1111-4111-8111-111111111111'
 const switchboard = '22222222-2222-4222-8222-222222222222'
 const wiki = '33333333-3333-4333-8333-333333333333'
+const archiveSite = '44444444-4444-4444-8444-444444444444'
 
 const models = [
   { id: 'gemini-4-neon', name: 'Gemini 4 Neon', agent: 'antigravity', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
@@ -155,11 +156,19 @@ const chats: RemoteChat[] = [
     ],
     approvals: [], settings: settings(), web: true, webMessages: 4,
   },
+  {
+    id: 'mac-hidden-project-chat', project: archiveSite, title: 'Landing page copy review', running: false, agent: 'claude', unread: true,
+    messages: [
+      { id: 'h1', role: 'user', text: 'Review the landing page copy.' },
+      { id: 'h2', role: 'assistant', text: 'The copy is ready. Two headings need a shorter version.' },
+    ],
+    approvals: [], settings: settings('claude-opus'),
+  },
 ]
 
 export const previewDevice: RemoteDevice = {
-  id: deviceID, owner: previewOwner, name: 'MacBook Pro', seen: ago(20), projects: [switchboard, wiki], revision: 1,
-  snapshot: { version: 1, projects: [project(switchboard, 'switchboard', true, 1), project(wiki, 'super-wiki', false)], chats },
+  id: deviceID, owner: previewOwner, name: 'MacBook Pro', seen: ago(20), projects: [switchboard, wiki, archiveSite], revision: 1,
+  snapshot: { version: 1, projects: [project(switchboard, 'switchboard', true, 1), project(wiki, 'super-wiki', false), { ...project(archiveSite, 'old-landing', false), hidden: true }], chats },
 }
 
 export function previewState(): EngineState {

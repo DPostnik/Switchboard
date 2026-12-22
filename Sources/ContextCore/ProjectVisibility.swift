@@ -10,6 +10,8 @@ extension SavedState {
     public var visibleProjects: [Project] { projects.filter { !$0.isHidden } }
     /// Projects the user hid and can show again; deleted ones are only reached through the archive.
     public var hiddenProjects: [Project] { projects.filter { $0.isHidden && !$0.isRemoved } }
+    /// Projects the web client lists: all but deleted ones (user decision 2026-12-22, PERMISSIONS.md section 4).
+    public var remoteProjectIDs: Set<String> { Set(projects.filter { !$0.isRemoved }.map(\.id.uuidString)) }
 
     public var visiblePinnedChats: [Chat] {
         let visibleIDs = Set(visibleProjects.map(\.id))

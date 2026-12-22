@@ -20,7 +20,7 @@ import UniformTypeIdentifiers
     @Published var password = ""
     @Published var attachmentsEnabled = false { didSet { saveConfig(); requestPublication(immediate: true) } }
     private var attachmentsReady = false
-    @Published var projects: Set<String> = []
+    private var projects: Set<String> { model?.state.remoteProjectIDs ?? [] }
     @Published var autoEnable = true { didSet { if autoEnable != oldValue { saveConfig() } } }
     /// Without a phone around, model changes reach the cloud at most once per `quietIntervalMinutes`; a phone that
     /// appears (or a command it sends) opens an active window with the usual one-second cadence.
@@ -193,7 +193,7 @@ import UniformTypeIdentifiers
     /// End of the active window opened by the last phone presence or command; nil when none was seen.
     private(set) var phoneActiveUntil: Date?
     private struct Config: Codable {
-        var url: String; var key: String; var device: String; var projects: Set<String>
+        var url: String; var key: String; var device: String
         var attachmentsEnabled: Bool?
         var autoEnable: Bool?; var active: Bool?
         var quietPublishing: Bool?; var quietIntervalMinutes: Int?
@@ -206,7 +206,7 @@ import UniformTypeIdentifiers
         self.configFile = configFile
         self.makeClient = makeClient
         if let data = try? Data(contentsOf: configFile), let config = try? JSONDecoder().decode(Config.self, from: data) {
-            url = config.url; key = config.key; device = config.device; projects = config.projects
+            url = config.url; key = config.key; device = config.device
             attachmentsEnabled = config.attachmentsEnabled ?? false
             autoEnable = config.autoEnable ?? true; active = config.active ?? true
             pushEnabled = config.pushEnabled ?? false; pushDetail = config.pushDetail ?? false
@@ -224,30 +224,16 @@ import UniformTypeIdentifiers
         } catch { fail(error.localizedDescription) }
     }
     private func currentConfig() -> Config {
-        Config(url: url, key: key, device: device, projects: projects, attachmentsEnabled: attachmentsEnabled, autoEnable: autoEnable, active: active,
+        Config(url: url, key: key, device: device, attachmentsEnabled: attachmentsEnabled, autoEnable: autoEnable, active: active,
                quietPublishing: quietPublishing, quietIntervalMinutes: quietIntervalMinutes,
                pushEnabled: pushEnabled, pushDetail: pushDetail, pushOnlyAway: pushOnlyAway)
-    }
-    /// A Supabase connection is entered; without it a project cannot be shown on the phone.
-    var configured: Bool { !url.isEmpty && !key.isEmpty }
-    /// The project set can change only while access is off, as in Settings; the snapshot and command checks read it live.
-    var projectsEditable: Bool { !enabled && !transitioning }
-    /// Project settings → Phone: shows or hides one project and saves the choice at once.
-    /// Returns false (and changes nothing) while access is on or switching.
-    @discardableResult func setProject(_ id: UUID, shown: Bool) -> Bool {
-        guard projectsEditable else { return false }
-        let key = id.uuidString
-        guard projects.contains(key) != shown else { return true }
-        if shown { projects.insert(key) } else { projects.remove(key) }
-        saveConfig()
-        return true
     }
     private func fail(_ message: String) {
         status = message; statusFailed = true
     }
     // Called once from app boot, so tests and background model instances never connect.
     func restoreOnLaunch(model: DeskModel) async {
-        guard autoEnable, active, !url.isEmpty, !key.isEmpty, !projects.isEmpty else { return }
+        guard autoEnable, active, !url.isEmpty, !key.isEmpty else { return }
         await enable(model: model)
     }
     // Disabling access stops transport, not authentication. Reuse the actor so
@@ -266,7 +252,7 @@ import UniformTypeIdentifiers
         do {
             if let setup = try RemoteSetup.consume(setupFile) {
                 url = setup.url; key = setup.key; email = setup.email; password = setup.password
-                status = L10n.text("Подключение подготовлено. Выберите проекты и включите доступ.", "Connection prepared. Select projects and enable access.")
+                status = L10n.text("Подключение подготовлено. Включите доступ.", "Connection prepared. Enable access.")
             }
         } catch { fail(error.localizedDescription) }
     }
@@ -864,10 +850,7 @@ struct MobileRemoteSettings: View {
             TextField(L10n.text("Почта Supabase", "Supabase email"), text: $host.email).textFieldStyle(.roundedBorder)
             SecureField(L10n.text("Пароль Supabase", "Supabase password"), text: $host.password).textFieldStyle(.roundedBorder)
             }.disabled(host.enabled || host.transitioning)
-            // Projects are chosen in each project's settings; the stored selection is unchanged.
-            LabeledContent(L10n.text("Проектов на телефоне", "Projects on the phone"),
-                           value: String(model.state.projects.filter { host.projects.contains($0.id.uuidString) }.count))
-            Text(L10n.text("Какие проекты показывать, выбирается в настройках каждого проекта → Телефон.", "Choose which projects appear in each project’s settings → Phone."))
+            Text(L10n.text("В вебе видны все проекты, скрытые - отдельным списком.", "The web shows every project; hidden ones are in a separate list."))
                 .font(.ui(.caption)).foregroundStyle(.secondary)
             Toggle(L10n.text("Включать доступ при запуске приложения", "Enable access when the app launches"), isOn: $host.autoEnable)
                 .toggleStyle(.switch)
@@ -885,7 +868,7 @@ struct MobileRemoteSettings: View {
             DisclosureGroup(L10n.text("Что передаётся в облако и как работает синхронизация", "What is shared & how sync works")) {
                 VStack(alignment: .leading, spacing: .ui(6)) {
                     Text(L10n.text("Если Связка ключей на Mac запрашивает доступ для Switchboard, выбери «Разрешать всегда». После обновления приложения macOS может запросить его снова.", "If Keychain asks to allow Switchboard access, choose Always Allow. macOS may ask again after an app update."))
-                    Text(L10n.text("Передаются только выбранные проекты: названия, последние сообщения и запросы подтверждения. Фото с телефона удаляются из облака примерно через час после обработки, а с Mac — через час после завершения чата. Учётные данные агентов и прочие вложения Mac не передаются.", "Only selected projects are sent: names, recent messages, and approval requests. Phone photos are removed from the cloud about an hour after handling, and from Mac an hour after the chat goes idle. Agent credentials and other Mac attachments are never shared."))
+                    Text(L10n.text("Передаются все проекты, включая скрытые: названия, последние сообщения и запросы подтверждения. Фото с телефона удаляются из облака примерно через час после обработки, а с Mac — через час после завершения чата. Учётные данные агентов и прочие вложения Mac не передаются.", "All projects are sent, hidden ones included: names, recent messages, and approval requests. Phone photos are removed from the cloud about an hour after handling, and from Mac an hour after the chat goes idle. Agent credentials and other Mac attachments are never shared."))
                     Text(L10n.text("Чаты списка телефона передают последние \(WebChats.phoneMessageLimit) сообщений (до 100 000 символов). Веб-чаты передают до 500 сообщений и удаляются из облака через 15 дней без активности, оставаясь на Mac.", "Phone-list chats share the latest \(WebChats.phoneMessageLimit) messages (up to 100,000 chars). Web chats share up to 500 messages and leave the cloud after 15 idle days while staying on Mac."))
                     Text(L10n.text("Пока телефон активен (и час после), обновления уходят каждую секунду; иначе — раз в выбранный интервал. На питании от сети Mac не засыпает, пока доступ включён.", "While the phone is active (and for an hour after), updates sync every second; otherwise once per chosen interval. On external power, Mac stays awake while access is enabled."))
                 }
@@ -900,7 +883,7 @@ struct MobileRemoteSettings: View {
                 } else {
                     Button(L10n.text("Включить и обработать очередь", "Enable and process queue")) { Task { await host.enable(model: model) } }
                         .buttonStyle(DeskButtonStyle(kind: .primary, compact: true))
-                        .disabled(host.projects.isEmpty || host.transitioning)
+                        .disabled(host.transitioning)
                 }
                 Button(L10n.text("Удалить облачную копию и очередь", "Delete cloud copy and queue"), role: .destructive) { confirmingDelete = true }
                     .buttonStyle(DeskButtonStyle(compact: true))

@@ -76,6 +76,8 @@ export interface RemoteProject {
   attention?: RemoteAttentionItem[] | null
   /** True when this project uses `scripts/verify-project.py` and supports verify-build toggling. */
   supportsVerifyBuild?: boolean | null
+  /** True when the project is hidden in the Mac sidebar; the sidebar lists it in a separate section. */
+  hidden?: boolean | null
 }
 
 /** Bounded previews delivered by the authenticated host, never arbitrary Markdown URLs. */

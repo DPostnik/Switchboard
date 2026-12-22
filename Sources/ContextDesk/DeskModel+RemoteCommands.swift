@@ -85,7 +85,7 @@ import AgentContract
                state.chats.contains(where: { $0.id == command.chat && !$0.isArchived && $0.projectID.uuidString == command.project }),
                command.kind == "deny" || command.text == RemoteCommand.projectSettingsDecision,
                let review = remoteSettingsProposals.take(handle: handle, chat: command.chat, allow: command.kind == "allow",
-                                                         sharedProjects: mobileRemote.projects) {
+                                                         sharedProjects: state.remoteProjectIDs) {
                 guard let chat = state.chats.first(where: { $0.id == command.chat && !$0.isArchived }),
                       chat.projectID.uuidString == command.project else { throw RemoteFailure.invalidCommand }
                 let outcome: SettingsProposalOutcome = command.kind == "allow"

@@ -167,7 +167,7 @@ private let checkpointLog = Logger(subsystem: AppLog.subsystem, category: "check
             guard state.chats.contains(where: { $0.id == chatID }) else { return }
             do { try await store.saveTurnChanges(threadID: chatID, turnID: turnID, changes: changes) }
             catch { checkpointLog.error("Could not save turn changes: \(error.localizedDescription, privacy: .public)"); return }
-            if mobileRemote.attachmentsEnabled, let record = chat(chatID), mobileRemote.projects.contains(record.projectID.uuidString),
+            if mobileRemote.attachmentsEnabled, let record = chat(chatID), state.remoteProjectIDs.contains(record.projectID.uuidString),
                let path = workingDirectory(forChat: chatID), URL(fileURLWithPath: path).standardizedFileURL.path == changes.repository {
                 await RemoteSlideArchive.shared.captureCheckpoint(changes, scope: record.projectID.uuidString + "/" + chatID, turn: turnID, engine: turnCheckpoints.engine)
                 mobileRemote.requestPublication(immediate: true)

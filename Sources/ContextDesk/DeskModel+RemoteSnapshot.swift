@@ -36,7 +36,7 @@ struct RemoteChatCacheKey: Equatable {
     func remoteSnapshot(projects: Set<String>, useCache: Bool = true) async -> RemoteSnapshot {
         await refreshSettingsProposalsAsync()
         await refreshHandoffProposalsAsync()
-        let selected = state.visibleProjects.filter { projects.contains($0.id.uuidString) }
+        let selected = (state.visibleProjects + state.hiddenProjects).filter { projects.contains($0.id.uuidString) }
         let selectedByID = Dictionary(uniqueKeysWithValues: selected.map { ($0.id, $0) })
         let selectedIDs = Set(selectedByID.keys)
         var chats: [RemoteChat] = []
@@ -292,6 +292,7 @@ struct RemoteChatCacheKey: Equatable {
                 projectRole: projectRole.id, roles: roles,
                 addOns: Self.remoteAddOnOptions(allowedAddOnsByProject[$0.id] ?? []), projectAddOns: Self.remoteAddOnIDs(Self.projectAddOns($0)))
             project.attention = attentionByProject[$0.id]
+            if $0.isHidden { project.hidden = true }
             if ChatDirectory.supportsVerifyBuild(projectPath: $0.path) { project.supportsVerifyBuild = true }
             return project
         }, chats: chats)

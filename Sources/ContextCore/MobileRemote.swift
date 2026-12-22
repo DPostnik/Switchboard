@@ -218,6 +218,8 @@ public struct RemoteProject: Codable, Identifiable, Sendable, Equatable {
     public var attention: [RemoteAttentionItem]?
     /// True when this project uses `scripts/verify-project.py` and supports per-chat / handoff-plan verify-build toggling.
     public var supportsVerifyBuild: Bool?
+    /// True when the project is hidden in the Mac sidebar: the web lists it in a separate section. Absent otherwise.
+    public var hidden: Bool?
     public init(id: String, name: String, canCreateChat: Bool? = nil) {
         self.id = id; self.name = name; self.canCreateChat = canCreateChat
     }
