@@ -235,6 +235,7 @@ extension DeskModel {
     var readyForRestart: Bool {
         !isBootstrapping && !isLaunchConnecting && !anyBusy && !anyAgentConnecting && pending.isEmpty && !hasDeliverableQueue && backgroundWorkChatIDs.isEmpty
             && !hasInFlightCrossReview
+            && !hasActiveCodingWorker
             && handoffPlanCountdowns.isEmpty
             && !verificationObserver.hasPendingDirectivesWrite
             && verificationObserver.activeExecutorProjects(in: state.projects).isEmpty

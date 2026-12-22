@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Added seamless cross-agent coding delegation for Antigravity (Gemini) chats via `switchboard_chats:run_coding_worker`: global App Settings toggle (on by default, targeting Claude Opus 5.6 at medium effort, `--max-turns 25`, 10-minute wall-clock timeout) with per-project overrides in Project Settings → Model, live `<switchboard-current-turn-context>` delegation rules, sandboxed Claude CLI execution under the parent chat's exact `nono` / project permission boundary, live `CodingWorkerBar` progress with Stop control, and one-shot wakeup reporting for completion, plan-mismatch escalation, timeouts, and rate-limit fallbacks.
+
 - Defaulted `prepare_handoff` guidance in `AgentAutonomy` to `worktree: false` (reserving `worktree: true` for explicit separate-branch requests or parallel edits in the same repo) and added a one-time `SavedState` migration moving saved app and project Claude defaults from `claude-opus-5-5` to `claude-opus-5-6`.
 
 - Changed the per-routine `keepChatsActive` option from a permanent auto-archive lock (`lock.fill`) to wait-until-read auto-archiving: run chats from routines with this option stay open while unread (without a lock icon) and, once read, follow normal auto-archive triage (archiving when nothing is needed from the user and holding open when user action is needed), while background routines without the option keep auto-archiving unread runs.

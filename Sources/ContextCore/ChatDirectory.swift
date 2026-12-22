@@ -156,7 +156,14 @@ public enum ChatDirectory {
         public static let backlogAllowWrites = "--backlog-allow-writes"
         public static let appState = "--app-state"
         public static let scheduleControl = "--schedule-control"
+        public static let codingWorker = "--coding-worker"
         public static let maxObservationBytes = "--max-observation-bytes"
+    }
+
+    /// Cross-agent coding worker (`--coding-worker`) is limited to interactive Antigravity chats in writable
+    /// built-in `Developer` or `Operator` roles (same role gate as `appStateAllowed`).
+    public static func codingWorkerAllowed(roleID: String?) -> Bool {
+        appStateAllowed(roleID: roleID)
     }
 
     /// Read-only Switchboard state tools (`--app-state`) are limited to interactive chats in the built-in
@@ -219,13 +226,15 @@ public enum ChatDirectory {
         public var backlogWrite: Bool
         public var appState: Bool
         public var scheduleWrite: Bool
+        public var codingWorker: Bool
 
         public init(coreChats: Bool = false, search: Bool = false, inspect: Bool = false,
                     diagnostics: Bool = false, hostTools: Bool = false,
                     handoff: Bool = false, handoffPlan: Bool = false, crossReviewStart: Bool = false,
                     planReview: Bool = false,
                     backlogRead: Bool = false, backlogWrite: Bool = false,
-                    appState: Bool = false, scheduleWrite: Bool = false) {
+                    appState: Bool = false, scheduleWrite: Bool = false,
+                    codingWorker: Bool = false) {
             self.coreChats = coreChats
             self.search = search
             self.inspect = inspect
@@ -239,6 +248,7 @@ public enum ChatDirectory {
             self.backlogWrite = backlogWrite
             self.appState = appState
             self.scheduleWrite = scheduleWrite
+            self.codingWorker = codingWorker
         }
 
         public static let all = Capabilities(coreChats: true, search: true, inspect: true,
@@ -246,10 +256,11 @@ public enum ChatDirectory {
                                              handoff: true, handoffPlan: true, crossReviewStart: true,
                                              planReview: true,
                                              backlogRead: true, backlogWrite: true,
-                                             appState: true, scheduleWrite: true)
+                                             appState: true, scheduleWrite: true,
+                                             codingWorker: true)
 
         public var isEmpty: Bool {
-            !(coreChats || search || inspect || diagnostics || hostTools || handoff || handoffPlan || crossReviewStart || planReview || backlogRead || backlogWrite || appState || scheduleWrite)
+            !(coreChats || search || inspect || diagnostics || hostTools || handoff || handoffPlan || crossReviewStart || planReview || backlogRead || backlogWrite || appState || scheduleWrite || codingWorker)
         }
 
         /// Derives enabled capabilities from `ChatDirectoryRuntime/server.py` argv (including `--plan-review`).
@@ -274,6 +285,7 @@ public enum ChatDirectory {
             let hasBacklogWrite = hasBacklogRead && args.contains(Flag.backlogAllowWrites)
             let hasAppState = hasRoot && !hasReferences && args.contains(Flag.appState)
             let hasScheduleWrite = hasAppState && value(after: Flag.scheduleControl) != nil
+            let hasCodingWorker = value(after: Flag.codingWorker) != nil && hasChat
             return Capabilities(coreChats: hasSnapshot, search: hasIndex, inspect: hasRoot,
                                 diagnostics: hasDiagnostics, hostTools: hasHost,
                                 handoff: hasHandoff,
@@ -283,7 +295,8 @@ public enum ChatDirectory {
                                 backlogRead: hasBacklogRead,
                                 backlogWrite: hasBacklogWrite,
                                 appState: hasAppState,
-                                scheduleWrite: hasScheduleWrite)
+                                scheduleWrite: hasScheduleWrite,
+                                codingWorker: hasCodingWorker)
         }
     }
 
@@ -297,6 +310,7 @@ public enum ChatDirectory {
                                        handoffPlans: String? = nil, crossReviewInbox: String? = nil,
                                        backlog: BacklogConfiguration? = nil,
                                        appState: Bool = false, scheduleControl: String? = nil,
+                                       codingWorkerDir: String? = nil,
                                        maxObservationBytes: Int? = nil) -> [String] {
         var diagnostics: [String] = []
         if let diagnosticsProject {
@@ -312,6 +326,7 @@ public enum ChatDirectory {
             + (backlog?.arguments ?? [])
             + (includeAppState ? [Flag.appState] : [])
             + (includeScheduleControl.map { [Flag.scheduleControl, $0] } ?? [])
+            + (codingWorkerDir.map { [Flag.codingWorker, $0] } ?? [])
             + (maxObservationBytes.map { [Flag.maxObservationBytes, String($0)] } ?? [])
     }
 

@@ -255,6 +255,15 @@ enum AppSettingsCatalog {
                 keywords: ["сводка", "прогресс", "progress", "summary", "turn", "ход", "helium", "токены", "tokens", "antigravity"]
             ),
             .init(
+                id: "general.codingWorker",
+                target: .init(tab: .general, anchor: "general.codingWorker"),
+                title: L10n.text("Кодер Claude для Gemini", "Claude coding worker for Gemini"),
+                subtitle: L10n.text("Делегирование сложного кода из Antigravity в Claude CLI (Opus)", "Delegate complex coding from Antigravity to Claude CLI (Opus)"),
+                location: general,
+                icon: "hammer",
+                keywords: ["кодер", "worker", "opus", "claude", "gemini", "antigravity", "делегирование", "subagent", "подагент", "max-turns"]
+            ),
+            .init(
                 id: "general.window",
                 target: .init(tab: .general, anchor: "general.window"),
                 title: L10n.text("Экран главного окна", "Main window display"),
@@ -505,6 +514,15 @@ enum ProjectSettingsCatalog {
                 location: model,
                 icon: "cpu",
                 keywords: ["модель", "model", "рассуждение", "reasoning", "effort", "codex", "claude", "gemini", "умолчанию"]
+            ),
+            .init(
+                id: "model.codingWorker",
+                target: .init(pane: .model, anchor: "model.codingWorker"),
+                title: L10n.text("Кодер Claude для Gemini", "Claude coding worker for Gemini"),
+                subtitle: L10n.text("Переопределение делегирования кода в Claude CLI для этого проекта", "Per-project override for delegating coding to Claude CLI"),
+                location: model,
+                icon: "hammer",
+                keywords: ["кодер", "worker", "opus", "claude", "gemini", "antigravity", "делегирование", "subagent", "подагент"]
             ),
             .init(
                 id: "sandbox.toggle",

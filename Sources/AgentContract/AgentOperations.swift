@@ -44,6 +44,8 @@ public struct AgentExecutionRequest: Sendable {
     public let useSubagents: Bool?
     /// Explicit user override for project verify-build workflow (`true` = disabled, `false` = re-enabled, `nil` = default).
     public let skipVerifyBuild: Bool?
+    /// Non-nil when the cross-agent coding worker (`run_coding_worker`) is active for this turn (e.g. `"claude-opus-5-6 (effort: medium)"`).
+    public let codingWorkerTarget: String?
 
     public enum Kind: Sendable {
         case interactive, scheduled
@@ -53,12 +55,13 @@ public struct AgentExecutionRequest: Sendable {
                 kind: Kind, prompt: String, projectPath: String, permissions: AgentPermissionIntent,
                 model: AgentModelSelection, route: AgentRoute, browserProfile: AgentBrowserProfile? = nil, chatDirectory: [String]? = nil,
                 userChromeGrant: AgentUserChromeGrant? = nil, mailGrant: AgentMailGrant? = nil, useSubagents: Bool? = nil,
-                skipVerifyBuild: Bool? = nil) {
+                skipVerifyBuild: Bool? = nil, codingWorkerTarget: String? = nil) {
         self.id = id; self.conversation = conversation; self.session = session; self.kind = kind
         self.prompt = prompt; self.projectPath = projectPath; self.permissions = permissions
         self.model = model; self.route = route
         self.browserProfile = browserProfile; self.chatDirectory = chatDirectory; self.userChromeGrant = userChromeGrant
         self.mailGrant = mailGrant; self.useSubagents = useSubagents; self.skipVerifyBuild = skipVerifyBuild
+        self.codingWorkerTarget = codingWorkerTarget
     }
 }
 

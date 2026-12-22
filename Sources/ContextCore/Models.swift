@@ -45,6 +45,8 @@ public struct Project: Identifiable, Codable, Hashable, Sendable {
     public var isRemoved: Bool { removed == true }
     /// Agent ID -> model and effort new chats of the project start with; a missing field follows the app default.
     public var chatModels: [String: ModelChoice]?
+    /// Optional per-project override for delegating Antigravity (Gemini) coding tasks to a Claude CLI worker.
+    public var codingWorker: CodingWorkerOverride?
     public init(path: String) {
         self.id = UUID(); self.path = URL(fileURLWithPath: path).standardizedFileURL.path
         self.name = URL(fileURLWithPath: path).lastPathComponent
@@ -228,6 +230,8 @@ public struct Chat: Identifiable, Codable, Hashable, Sendable {
     public var job: ChatJob?
     /// Persistent stage-by-stage progress for `/cross-review`, surviving turn stops and app restarts.
     public var crossReview: CrossReviewState?
+    /// Live and latest status of a cross-agent coding worker (`run_coding_worker`), persisted for UI and wakeup idempotency.
+    public var codingWorker: CodingWorkerState?
     /// Link to the handoff plan and step this chat executes, when launched from a `/handoff-plan` card.
     public var handoffPlanRef: HandoffPlanRef?
     public var sidebarOrder: Int?
@@ -390,6 +394,9 @@ public struct SavedState: Codable, Sendable {
     public var claudeOpus56DefaultApplied: Bool?
     /// App-owned control state for multi-step `/handoff-plan` workflows, keyed by lowercase `planID`.
     public var handoffPlanControls: [String: HandoffPlanControl]?
+    /// Global default for delegating Antigravity (Gemini) coding tasks to a Claude CLI worker (`run_coding_worker`).
+    public var codingWorker: CodingWorkerSettings?
+    public var resolvedCodingWorker: CodingWorkerSettings { (codingWorker ?? .default).clamped }
     public init() {}
 
     /// Move onto a project's position: before it when moving up, after it when moving down.

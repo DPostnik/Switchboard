@@ -73,14 +73,14 @@ public actor AgentClient {
                          conversation: ConversationID = ConversationID(), context suppliedContext: AgentContext? = nil,
                          browserProfile: AgentBrowserProfile? = nil, chatDirectory: [String]? = nil,
                          userChromeGrant: AgentUserChromeGrant? = nil, mailGrant: AgentMailGrant? = nil, useSubagents: Bool? = nil,
-                         skipVerifyBuild: Bool? = nil) async throws -> AgentExecutionRequest {
+                         skipVerifyBuild: Bool? = nil, codingWorkerTarget: String? = nil) async throws -> AgentExecutionRequest {
         let context: AgentContext
         if let suppliedContext { context = suppliedContext } else { context = try await descriptor().context }
         return AgentExecutionRequest(conversation: conversation, session: session, kind: kind, prompt: prompt, projectPath: projectPath,
             permissions: .profile(profile, root: projectPath),
             model: .init(context: context, model: model, effort: effort, advisor: advisor), route: route.agentRoute, browserProfile: browserProfile,
             chatDirectory: chatDirectory, userChromeGrant: userChromeGrant, mailGrant: mailGrant, useSubagents: useSubagents,
-            skipVerifyBuild: skipVerifyBuild)
+            skipVerifyBuild: skipVerifyBuild, codingWorkerTarget: codingWorkerTarget)
     }
     public func createSession(projectPath: String, permissions: AgentPermissionProfile, model: String, route: RequestRoute,
                               context: AgentContext? = nil, browserProfile: AgentBrowserProfile? = nil,
@@ -99,13 +99,14 @@ public actor AgentClient {
                      model: String, effort: String, advisor: String? = nil, kind: AgentExecutionRequest.Kind = .interactive,
                      conversation: ConversationID = ConversationID(), chatDirectory: [String]? = nil,
                      userChromeGrant: AgentUserChromeGrant? = nil, mailGrant: AgentMailGrant? = nil, useSubagents: Bool? = nil,
-                     skipVerifyBuild: Bool? = nil) async throws -> String? {
+                     skipVerifyBuild: Bool? = nil, codingWorkerTarget: String? = nil) async throws -> String? {
         guard let route = sessionRoutes[session], let context = sessionContexts[session] else {
             throw AgentOperationFailure(rejection: .staleContext, failure: nil)
         }
         let request = try await request(prompt: text, session: session, projectPath: projectPath, permissions: permissions, model: model,
             effort: effort, advisor: advisor, route: route, kind: kind, conversation: conversation, context: context, chatDirectory: chatDirectory,
-            userChromeGrant: userChromeGrant, mailGrant: mailGrant, useSubagents: useSubagents, skipVerifyBuild: skipVerifyBuild)
+            userChromeGrant: userChromeGrant, mailGrant: mailGrant, useSubagents: useSubagents, skipVerifyBuild: skipVerifyBuild,
+            codingWorkerTarget: codingWorkerTarget)
         return try await integration.submit(request).value().turnID
     }
     public func interrupt(_ session: AgentSessionReference, turn: String) async throws {

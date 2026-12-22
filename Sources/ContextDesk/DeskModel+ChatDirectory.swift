@@ -31,6 +31,14 @@ import AgentContract
         }()
         let appState = isInteractive && ChatDirectory.appStateAllowed(roleID: resolvedRole?.id)
         let scheduleControl = appState && ChatDirectory.scheduleWriteAllowed(roleID: resolvedRole?.id) ? scheduleControlDirectory.path : nil
+        let codingWorkerDir = codingWorkerDirectoryPath(
+            chatID: id,
+            connection: chat.nativeSession?.connection,
+            project: project,
+            roleID: resolvedRole?.id,
+            useSubagents: chat.useSubagents,
+            isInteractive: isInteractive
+        )
         return ChatDirectory.serverArguments(script: script.path, snapshot: chatDirectoryFile.path, chat: id, index: chatSearchIndexFile.path,
                                              recipe: chat.chatSearch == true ? chatSearchRecipe.path : nil, root: root, diagnosticsProject: diagnostics, host: host,
                                              handoffInbox: isInteractive ? handoffProposalDirectory.path : nil,
@@ -38,7 +46,8 @@ import AgentContract
                                              crossReviewInbox: supportsCrossReview ? crossReviewRequestDirectory.path : nil,
                                              backlog: backlog,
                                              appState: appState,
-                                             scheduleControl: scheduleControl) + review
+                                             scheduleControl: scheduleControl,
+                                             codingWorkerDir: codingWorkerDir) + review
     }
     /// Reserve the final tool scope before Codex creates an in-memory-only empty thread.
     func initialChatDirectoryArguments(id: String, agent: AgentConnectionID, projectPath: String,
@@ -61,6 +70,15 @@ import AgentContract
         let appState = !scheduled && ChatDirectory.appStateAllowed(roleID: roleID)
         let scheduleControl = appState && ChatDirectory.scheduleWriteAllowed(roleID: roleID) ? scheduleControlDirectory.path : nil
         let supportsCrossReview = !scheduled && AgentIntegrationFactory.planReviewer(for: agent) != nil
+        let project = state.projects.first { $0.path == projectPath }
+        let codingWorkerDir = codingWorkerDirectoryPath(
+            chatID: id,
+            connection: agent,
+            project: project,
+            roleID: roleID,
+            useSubagents: project.flatMap { newChatSubagentChoices[$0.id] },
+            isInteractive: !scheduled
+        )
         return ChatDirectory.serverArguments(script: script.path, snapshot: chatDirectoryFile.path, chat: id, index: chatSearchIndexFile.path,
                                              root: Locations.root.path, diagnosticsProject: diagnostics, host: host,
                                              handoffInbox: scheduled ? nil : handoffProposalDirectory.path,
@@ -68,7 +86,18 @@ import AgentContract
                                              crossReviewInbox: supportsCrossReview ? crossReviewRequestDirectory.path : nil,
                                              backlog: backlog,
                                              appState: appState,
-                                             scheduleControl: scheduleControl) + (crossReviews[id]?.arguments ?? [])
+                                             scheduleControl: scheduleControl,
+                                             codingWorkerDir: codingWorkerDir) + (crossReviews[id]?.arguments ?? [])
+    }
+
+    func codingWorkerDirectoryPath(chatID: String, connection: AgentConnectionID?, project: Project?,
+                                   roleID: String?, useSubagents: Bool?, isInteractive: Bool) -> String? {
+        guard isInteractive,
+              connection?.agent == .antigravity,
+              useSubagents != false,
+              ChatDirectory.codingWorkerAllowed(roleID: roleID),
+              resolvedCodingWorker(for: project).enabled else { return nil }
+        return CodingWorkerInbox.ensureChatDirectory(chatID: chatID).path
     }
     /// Remembers the chats the user names in a message to this chat (`switchboard-chat:<ID>`, a chat ID or its agent
     /// session ID), so this chat may inspect them. IDs of unknown chats are ignored.

@@ -83,6 +83,7 @@ struct ProjectSettingsView: View {
     private let projectServers: [ProjectMCPServers.Server]
     /// Agent ID -> the project's default model and effort for new chats.
     @State private var chatModels: [String: ModelChoice]
+    @State private var codingWorkerOverride: CodingWorkerOverride
 
     init(model: DeskModel, project: Project) {
         self.model = model; self.project = project
@@ -103,6 +104,7 @@ struct ProjectSettingsView: View {
         _cookieSites = State(initialValue: (project.cookieSites ?? []).joined(separator: "\n"))
         _mcpServers = State(initialValue: project.mcpServers ?? [:])
         _chatModels = State(initialValue: project.chatModels ?? [:])
+        _codingWorkerOverride = State(initialValue: project.codingWorker ?? CodingWorkerOverride())
         let shown = model.mobileRemote.projects.contains(project.id.uuidString)
         _shownOnPhone = State(initialValue: shown)
         initiallyShownOnPhone = shown
@@ -362,8 +364,81 @@ struct ProjectSettingsView: View {
             }
             hint(L10n.text("Умолчание для всех проектов задаётся в чипе модели: «Сделать по умолчанию во всех проектах».",
                            "The default for all projects is set in the model chip: Make default in all projects."))
+            Divider()
+            codingWorkerSection
         }
         .settingsAnchor("model.default", highlighted: highlightedAnchor, cornerRadius: 10)
+    }
+
+    private var codingWorkerSection: some View {
+        let workerAgent = AgentIntegrationFactory.codingWorkerConnection
+        let global = model.codingWorkerSettings
+        let globalStateLabel = global.enabled
+            ? L10n.text("Вкл (\(modelTitle(workerAgent, global.model)), \(effortTitle(workerAgent, global.effort)))",
+                        "On (\(modelTitle(workerAgent, global.model)), \(effortTitle(workerAgent, global.effort)))")
+            : L10n.text("Выкл", "Off")
+        let effectiveEnabled = codingWorkerOverride.enabled ?? global.enabled
+        return VStack(alignment: .leading, spacing: .ui(8)) {
+            Text(L10n.text("Кодер Claude для Gemini", "Claude coding worker for Gemini"))
+                .font(.ui(.callout).weight(.semibold))
+            row(L10n.text("Делегирование", "Delegation"),
+                L10n.text("Переопределение для этого проекта", "Override for this project")) {
+                DeskSelect(
+                    title: L10n.text("Делегирование", "Delegation"),
+                    selection: Binding<String>(
+                        get: {
+                            switch codingWorkerOverride.enabled {
+                            case nil: return ""
+                            case true: return "on"
+                            case false: return "off"
+                            }
+                        },
+                        set: { value in
+                            switch value {
+                            case "on": codingWorkerOverride.enabled = true
+                            case "off": codingWorkerOverride.enabled = false
+                            default: codingWorkerOverride.enabled = nil
+                            }
+                        }
+                    ),
+                    options: [
+                        DeskSelectOption(value: "", title: L10n.text("Как во всех проектах: ", "As in all projects: ") + globalStateLabel),
+                        DeskSelectOption(value: "on", title: L10n.text("Включён", "Enabled")),
+                        DeskSelectOption(value: "off", title: L10n.text("Выключен", "Disabled")),
+                    ]
+                )
+            }
+            if effectiveEnabled {
+                row(L10n.text("Модель Claude", "Claude model"),
+                    L10n.text("Для кодера в этом проекте", "For coding worker in this project")) {
+                    DeskSelect(
+                        title: L10n.text("Модель Claude", "Claude model"),
+                        selection: Binding<String>(
+                            get: { codingWorkerOverride.model ?? "" },
+                            set: { codingWorkerOverride.model = $0.isEmpty ? nil : $0 }
+                        ),
+                        options: [DeskSelectOption(value: "", title: L10n.text("Как во всех проектах: ", "As in all projects: ") + modelTitle(workerAgent, global.model))]
+                            + modelOptions(workerAgent).map { DeskSelectOption(value: $0.id, title: $0.title) }
+                    )
+                }
+                let efforts = effortOptions(workerAgent)
+                if !efforts.isEmpty {
+                    row(L10n.text("Рассуждение", "Reasoning"),
+                        L10n.text("Для кодера в этом проекте", "For coding worker in this project")) {
+                        DeskSelect(
+                            title: L10n.text("Рассуждение", "Reasoning"),
+                            selection: Binding<String>(
+                                get: { codingWorkerOverride.effort ?? "" },
+                                set: { codingWorkerOverride.effort = $0.isEmpty ? nil : $0 }
+                            ),
+                            options: [DeskSelectOption(value: "", title: L10n.text("Как во всех проектах: ", "As in all projects: ") + effortTitle(workerAgent, global.effort))]
+                                + efforts.map { DeskSelectOption(value: $0.id, title: $0.title) }
+                        )
+                    }
+                }
+            }
+        }
+        .settingsAnchor("model.codingWorker", highlighted: highlightedAnchor, cornerRadius: 10)
     }
 
     private func choice(_ agent: AgentConnectionID, _ field: WritableKeyPath<ModelChoice, String?>) -> Binding<String> {
@@ -762,6 +837,7 @@ struct ProjectSettingsView: View {
                                  allowedDomains: allowedDomains.split(whereSeparator: \.isNewline).map(String.init),
                                  proxyCredentials: proxyCredentials)
         model.updateProjectChatModels(project.id, chatModels)
+        model.updateProjectCodingWorker(project.id, codingWorkerOverride.isEmpty ? nil : codingWorkerOverride)
         if shownOnPhone != initiallyShownOnPhone { phone.setProject(project.id, shown: shownOnPhone) }
         dismiss()
     }

@@ -23,6 +23,7 @@ public enum AgentModelContext {
 
     public static func instructions(model: String, provider: Provider, useSubagents: Bool? = nil,
                                     skipVerifyBuild: Bool? = nil,
+                                    codingWorkerTarget: String? = nil,
                                     language: AppLanguage = L10n.language) -> String {
         // Quote identifiers as data, including user-saved custom model names.
         let identifier = String(decoding: (try? JSONEncoder().encode(model)) ?? Data(), as: UTF8.self)
@@ -75,13 +76,25 @@ public enum AgentModelContext {
         case nil:
             verifyBuildGuidance = ""
         }
+        let codingWorkerGuidance: String
+        if provider == .antigravity, useSubagents != false,
+           let target = codingWorkerTarget?.trimmingCharacters(in: .whitespacesAndNewlines), !target.isEmpty {
+            let quotedTarget = String(decoding: (try? JSONEncoder().encode(target)) ?? Data(), as: UTF8.self)
+            codingWorkerGuidance = "\n" + L10n.text(
+                "Делегирование сложного кода (кодер Claude \(quotedTarget) через `switchboard_chats:run_coding_worker`): простые задачи (1–2 файла, мелкие правки, конфиги, документация, быстрый поиск) выполняй напрямую без вызова кодера. Для нетривиального кода (3+ файла, новая фича, сложный рефакторинг) сначала изучи код, сформулируй точную спецификацию (цель, файлы, архитектурные решения, ограничения, команду проверки), вызови `run_coding_worker` и сразу заверши ход без правок файлов — Switchboard запустит кодера в той же песочнице и разбудит тебя со структурированным отчётом. После таймаута, лимита шагов или ошибки лимита/авторизации не повторяй слепо тот же вызов: проверь частичный diff и заверши сам, либо делегируй только узкий остаток.",
+                "Complex coding delegation (Claude worker \(quotedTarget) via `switchboard_chats:run_coding_worker`): execute simple tasks (1–2 files, trivial fixes, config/docs, quick lookups) directly with zero overhead. For non-trivial coding (multi-file changes, new features, complex refactors), explore the codebase first, write a tight spec (goal, exact files, architectural decisions, constraints, verification command), call `run_coding_worker`, and end your turn immediately without editing workspace files — Switchboard runs the worker under the same sandbox and wakes you with a structured report. On timeout, max_turns, rate_limit, or auth error, never blindly repeat the same call: inspect any partial diff and fall back directly or delegate only a narrower remaining slice.",
+                language: language
+            )
+        } else {
+            codingWorkerGuidance = ""
+        }
         let progressGuidance = provider == .antigravity
             ? "\n" + L10n.text("Во время долгих многошаговых задач веди чек-лист update_steps на русском языке и обновляй его при смене этапа.",
                                "During long multi-step tasks, keep your update_steps checklist in English and update it as stages change.", language: language)
             : ""
         return openingMarker + "\n" + L10n.text("Контекст текущего хода Switchboard:", "Switchboard current-turn context:", language: language) + "\n" + selected + "\n"
             + L10n.text("Это выбор для основного чата, а не подтверждение фактической серверной модели. В этом чате новый контекст хода заменяет прежние сведения о выбранной модели и настройке подагентов. Подагенты не наследуют эту идентичность или роль: выполняй назначенную задачу как исполнитель, если ты подагент. Разрешения и требования подтверждения не меняются.",
-                        "This selection describes the primary chat, not a verified provider backend model. In this chat, new current-turn context replaces older model-selection and subagent settings. Subagents do not inherit this identity or role: if you are a subagent, execute your assigned task directly. Permissions and approval requirements do not change.", language: language) + "\n" + role + "\n" + precedence + verifyBuildGuidance + progressGuidance + "\n" + closingMarker
+                        "This selection describes the primary chat, not a verified provider backend model. In this chat, new current-turn context replaces older model-selection and subagent settings. Subagents do not inherit this identity or role: if you are a subagent, execute your assigned task directly. Permissions and approval requirements do not change.", language: language) + "\n" + role + "\n" + precedence + verifyBuildGuidance + codingWorkerGuidance + progressGuidance + "\n" + closingMarker
     }
 }
 
@@ -122,9 +135,10 @@ public struct AgentModelContextCache<Session: Hashable & Sendable>: Sendable {
         provider: AgentModelContext.Provider,
         useSubagents: Bool? = nil,
         skipVerifyBuild: Bool? = nil,
+        codingWorkerTarget: String? = nil,
         language: AppLanguage = L10n.language
     ) -> Prepared {
-        let block = AgentModelContext.instructions(model: model, provider: provider, useSubagents: useSubagents, skipVerifyBuild: skipVerifyBuild, language: language)
+        let block = AgentModelContext.instructions(model: model, provider: provider, useSubagents: useSubagents, skipVerifyBuild: skipVerifyBuild, codingWorkerTarget: codingWorkerTarget, language: language)
         let digest = Self.digest(block)
         var entry = entries[session] ?? Entry()
         entry.transcriptConfirmed = false

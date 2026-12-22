@@ -155,6 +155,7 @@ struct ChatRunState: Equatable {
     var turnProgressTimers: [String: Task<Void, Never>] = [:]
     var turnProgressTasks: [String: Task<Void, Never>] = [:]
     var turnProgressRunners: [String: AgentGenerationRunner] = [:]
+    var codingWorkers: [String: CodingWorkerRun] = [:]
     var turnProgressRevealDelay: Duration = .seconds(20)
     var turnProgressInitialDelay: Duration = .seconds(45)
     var turnProgressInterval: Duration = .seconds(60)
@@ -851,6 +852,7 @@ struct ChatRunState: Equatable {
         if state.applyCodexSol62Default() { persist() }
         if state.applyClaudeOpus56Default() { persist() }
         normalizeInterruptedCrossReviewsOnLaunch()
+        normalizeInterruptedCodingWorkers()
         mailBrokerReadyTask = Task { [weak self] in
             guard let self else { return }
             await MailBroker.shared.configure(account: self.state.mailAccount)
@@ -2181,12 +2183,23 @@ struct ChatRunState: Equatable {
                     self.handleCrossReviewRoundFinished(chatID: id, review: review, round: round, outcome: outcome)
                 })
             } else if reviewChat != nil { throw CancellationError() }
+            let targetConnection = threadID.flatMap { connectionOfChat($0) } ?? newConnection
+            let targetRoleID = chat(id)?.resolvedRole(in: project, catalog: roleCatalog).id ?? project.chatRole(roleCatalog).id
+            let codingWorkerTarget = codingWorkerTargetLabel(
+                chatID: id,
+                connection: targetConnection,
+                project: project,
+                roleID: targetRoleID,
+                useSubagents: useSubagents,
+                isInteractive: scheduledRun == nil && chat(id)?.chatSearch != true
+            )
             let submittedTurn = try await client.send(outgoing, to: sessionForChat(id), projectPath: workingDirectory,
                                                           permissions: access, model: effectiveModel, effort: effectiveEffort,
-                                                          advisor: modelCatalog(threadID.flatMap { connectionOfChat($0) } ?? newConnection)?.advisor(state.claudeAdvisor, effectiveModel),
+                                                          advisor: modelCatalog(targetConnection)?.advisor(state.claudeAdvisor, effectiveModel),
                                                           kind: scheduledRun == nil ? .interactive : .scheduled, conversation: ConversationID(id),
                                                           chatDirectory: chatDirectoryArguments(for: id, scheduled: scheduledRun != nil), userChromeGrant: userChromeGrant,
-                                                          mailGrant: mailGrant, useSubagents: useSubagents, skipVerifyBuild: skipVerifyBuild)
+                                                          mailGrant: mailGrant, useSubagents: useSubagents, skipVerifyBuild: skipVerifyBuild,
+                                                          codingWorkerTarget: codingWorkerTarget)
             if threadID == nil && scheduledRun == nil {
                 generateChatTitle(id, firstMessage: text, model: effectiveModel, route: route)
             }
@@ -2330,8 +2343,10 @@ struct ChatRunState: Equatable {
         cleanTemporaryPhotos()
         if status == .completed && !hasError {
             processCrossReviewRequests(for: threadID)
+            processCodingWorkerRequests(for: threadID)
         } else {
             discardCrossReviewRequests(for: threadID)
+            discardCodingWorkerRequests(for: threadID)
         }
         scheduleQueue(threadID: threadID)
     }
@@ -2374,6 +2389,7 @@ struct ChatRunState: Equatable {
         stopCrossReview(thread)
         removeQueuedCrossReviewWakeups(chatID: thread)
         discardCrossReviewRequests(for: thread)
+        stopCodingWorker(chatID: thread)
         runs[thread, default: ChatRunState()].priorityMessageID = nil
         runs[thread, default: ChatRunState()].interruptedFor = nil
         runs[thread, default: ChatRunState()].queuePaused = true
@@ -2470,6 +2486,7 @@ struct ChatRunState: Equatable {
         }
         for review in crossReviews.values { review.stop() }
         crossReviews.removeAll()
+        stopAllCodingWorkersForShutdown()
         stopAllTurnProgress()
         let titleIDs = Array(titleTasks.keys)
         let runners = agentIDs.compactMap { slots[$0]?.generationRunner }

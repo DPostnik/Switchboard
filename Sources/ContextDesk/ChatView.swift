@@ -376,6 +376,7 @@ struct ChatView: View {
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, .ui(24)).padding(.vertical, .ui(8))
             }
             if let chat = model.selectedChat { CrossReviewBar(model: model, chatID: chat.id, columnWidth: columnWidth) }
+            if let chat = model.selectedChat { CodingWorkerBar(model: model, chatID: chat.id, columnWidth: columnWidth) }
             if let chat = model.selectedChat { TurnProgressBar(model: model, chatID: chat.id, columnWidth: columnWidth) }
             if let chat = model.selectedChat { SubagentsBar(model: model, chatID: chat.id, columnWidth: columnWidth) }
             if let chat = model.selectedChat {

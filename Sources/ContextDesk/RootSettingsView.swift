@@ -170,6 +170,9 @@ struct SettingsView: View {
             TurnProgressSettings()
                 .settingsAnchor("general.turnProgress", highlighted: highlightedAnchor)
 
+            CodingWorkerSettingsCard(model: model)
+                .settingsAnchor("general.codingWorker", highlighted: highlightedAnchor)
+
             DeskSettingsCard(L10n.text("Окно и Mac", "Window & Mac")) {
                 MainWindowScreenSettings()
                     .settingsAnchor("general.window", highlighted: highlightedAnchor, cornerRadius: 8)
@@ -346,6 +349,122 @@ struct SettingsView: View {
                 }
             }
             .settingsAnchor("browser.agent", highlighted: highlightedAnchor)
+        }
+    }
+}
+
+private struct CodingWorkerSettingsCard: View {
+    @ObservedObject var model: DeskModel
+
+    private var current: CodingWorkerSettings { model.codingWorkerSettings }
+
+    private var modelOptions: [DeskSelectOption<String>] {
+        var options: [DeskSelectOption<String>]
+        if let catalog = model.modelCatalog(AgentIntegrationFactory.codingWorkerConnection) {
+            options = catalog.runnable.map { DeskSelectOption(value: $0.id, title: $0.menuTitle) }
+        } else {
+            options = [DeskSelectOption(value: CodingWorkerSettings.defaultModel, title: "Opus 5.6")]
+        }
+        if !options.contains(where: { $0.value == current.model }) {
+            options.append(DeskSelectOption(value: current.model, title: current.model))
+        }
+        return options
+    }
+
+    private var effortOptions: [DeskSelectOption<String>] {
+        if let catalog = model.modelCatalog(AgentIntegrationFactory.codingWorkerConnection), !catalog.efforts.isEmpty {
+            return catalog.efforts.map { DeskSelectOption(value: $0.id, title: $0.title) }
+        }
+        return [
+            DeskSelectOption(value: "low", title: L10n.text("Низкое", "Low")),
+            DeskSelectOption(value: "medium", title: L10n.text("Среднее", "Medium")),
+            DeskSelectOption(value: "high", title: L10n.text("Высокое", "High")),
+            DeskSelectOption(value: "xhigh", title: L10n.text("Повышенное", "Extra high")),
+            DeskSelectOption(value: "max", title: L10n.text("Максимальное", "Maximum")),
+        ]
+    }
+
+    private var maxTurnsOptions: [DeskSelectOption<Int>] {
+        [10, 15, 25, 35, 50].map { DeskSelectOption(value: $0, title: "\($0)") }
+    }
+
+    private var timeoutOptions: [DeskSelectOption<Int>] {
+        [300, 600, 900, 1200].map { sec in
+            DeskSelectOption(value: sec, title: L10n.text("\(sec / 60) мин", "\(sec / 60) min"))
+        }
+    }
+
+    var body: some View {
+        DeskSettingsCard(L10n.text("Кодер Claude для Gemini", "Claude coding worker for Gemini")) {
+            Toggle(
+                L10n.text("Делегировать сложный код в Claude CLI", "Delegate complex coding to Claude CLI"),
+                isOn: Binding(
+                    get: { current.enabled },
+                    set: { value in
+                        var next = current
+                        next.enabled = value
+                        model.updateCodingWorkerSettings(next)
+                    }
+                )
+            )
+            .toggleStyle(.switch)
+            Text(L10n.text(
+                "В чатах Antigravity (Gemini) простые правки выполняются напрямую, а многофайловый код и рефакторинг делегируются в Claude CLI в той же песочнице проекта. Переопределить для конкретного проекта можно в Настройках проекта → Модель.",
+                "In Antigravity (Gemini) chats, simple edits run directly while multi-file coding and refactors delegate to Claude CLI under the same project sandbox. Override per project in Project Settings → Model."
+            ))
+            .font(.ui(.caption)).foregroundStyle(.secondary)
+
+            if current.enabled {
+                Divider()
+                DeskLabeledSelect(
+                    title: L10n.text("Модель Claude", "Claude model"),
+                    selection: Binding(
+                        get: { current.model },
+                        set: { value in
+                            var next = current
+                            next.model = value
+                            model.updateCodingWorkerSettings(next)
+                        }
+                    ),
+                    options: modelOptions
+                )
+                DeskLabeledSelect(
+                    title: L10n.text("Рассуждение", "Reasoning"),
+                    selection: Binding(
+                        get: { current.effort },
+                        set: { value in
+                            var next = current
+                            next.effort = value
+                            model.updateCodingWorkerSettings(next)
+                        }
+                    ),
+                    options: effortOptions
+                )
+                DeskLabeledSelect(
+                    title: L10n.text("Лимит шагов (--max-turns)", "Max turns (--max-turns)"),
+                    selection: Binding(
+                        get: { current.maxTurns },
+                        set: { value in
+                            var next = current
+                            next.maxTurns = value
+                            model.updateCodingWorkerSettings(next)
+                        }
+                    ),
+                    options: maxTurnsOptions
+                )
+                DeskLabeledSelect(
+                    title: L10n.text("Таймаут воркера", "Worker timeout"),
+                    selection: Binding(
+                        get: { current.timeoutSeconds },
+                        set: { value in
+                            var next = current
+                            next.timeoutSeconds = value
+                            model.updateCodingWorkerSettings(next)
+                        }
+                    ),
+                    options: timeoutOptions
+                )
+            }
         }
     }
 }

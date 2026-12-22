@@ -198,6 +198,13 @@ public enum AntigravityToolGuidance {
                 shape: #"update_scheduled_job: {"id*":"...","name":"...","prompt":"...","rule":"...","time_zone":"...","engine":"codex|claude|antigravity","model":"...","effort":"low|medium|high","enabled":true,"accept_external_policy":false,"browser_session_import":{"profile":"Default","site":"..."},"clear_browser_session_import":false}"#
             ))
         }
+        if capabilities.codingWorker {
+            specs.append(ToolSpec(
+                tool: "run_coding_worker",
+                required: ["goal"],
+                shape: #"run_coding_worker: {"goal*":"...","files":["..."],"decisions":["..."],"constraints":["..."],"verification_command":"...","max_turns":25,"timeout_seconds":600}"#
+            ))
+        }
         return specs
     }
 

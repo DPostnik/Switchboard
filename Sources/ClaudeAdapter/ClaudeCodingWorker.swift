@@ -1,0 +1,740 @@
+import Foundation
+import AgentContract
+import ContextCore
+
+/// Runs a non-interactive, sandboxed Claude CLI coding worker on behalf of an Antigravity (Gemini) chat.
+///
+/// Enforces exact permission parity with the parent chat (`AgentPermissionProfile`, `nono` external boundary
+/// or fail-closed unattended CLI Seatbelt fallback), `--max-turns`, Switchboard wall-clock timeout,
+/// cancellation via `ProcessGroupTerminator`, and structured rate-limit / auth / plan-mismatch reporting.
+public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
+    private let boundaryRuntimeOverride: ClaudeBoundaryRuntime?
+    private var wire: ClaudeWire?
+    private var cancelled = false
+    private var timedOut = false
+    private var seenRequests: Set<String> = []
+    private var boundaryTemporary: String?
+
+    public init(boundaryRuntime: ClaudeBoundaryRuntime? = nil) {
+        self.boundaryRuntimeOverride = boundaryRuntime
+    }
+
+    /// Cancels an in-flight worker immediately (sends interrupt and terminates its process tree).
+    public func cancel() async {
+        cancelled = true
+        if let active = wire {
+            await active.closeAndWait()
+        }
+    }
+
+    /// Pure CLI argument builder for the coding worker (exposed for unit tests).
+    public static func arguments(
+        profile: AgentPermissionProfile,
+        model: String,
+        effort: String?,
+        maxTurns: Int,
+        cwd: String,
+        diagnosticsServerArguments: [String]? = nil,
+        projectServers: [String: JSONValue] = [:],
+        projectInstructions: String? = nil,
+        home: URL? = nil,
+        boundary: Bool = false
+    ) throws -> [String] {
+        // Always run as unattended (`scheduled: true` in ClaudeLaunchPolicy) so restricted roles fail closed
+        // without hanging on interactive prompts, and connectors / user Chrome stay off.
+        let policy = ClaudeLaunchPolicy(profile, scheduled: true, userChromeEnabled: false, boundary: boundary)
+        var args = [
+            "--print",
+            "--input-format", "stream-json",
+            "--output-format", "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+            "--permission-prompt-tool", "stdio",
+            "--setting-sources", "",
+            "--no-session-persistence",
+            "--strict-mcp-config",
+            "--disable-slash-commands",
+            "--no-chrome",
+            "--max-turns", String(Swift.min(Swift.max(maxTurns, CodingWorkerSettings.minMaxTurns), CodingWorkerSettings.maxMaxTurns)),
+        ]
+        if diagnosticsServerArguments != nil || !projectServers.isEmpty {
+            args += try SwitchboardMCPServers.claudeMCPArguments(
+                browser: nil,
+                project: projectServers,
+                chats: diagnosticsServerArguments,
+                userChrome: nil,
+                mail: nil
+            )
+        } else {
+            args += ["--safe-mode", "--mcp-config", "{\"mcpServers\":{}}"]
+        }
+
+        var settings = policy.settings?.object ?? [:]
+        if let home, let attribution = ClaudeProfile.attribution(home: home) {
+            settings["attribution"] = attribution
+        }
+        settings["crossSessionInbound"] = .string("refuse")
+        if let sandbox = policy.sandboxSettings(
+            cwd: cwd,
+            extraReads: ClaudeIntegration.sandboxReads(home: home, skills: nil),
+            extraWrites: ClaudeIntegration.userTemporaryFolders
+        ) {
+            settings["sandbox"] = sandbox
+        }
+        if !settings.isEmpty {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.withoutEscapingSlashes, .sortedKeys]
+            args += ["--settings", String(decoding: try encoder.encode(JSONValue.object(settings)), as: UTF8.self)]
+        }
+        if policy.restricted { args.append("--restricted") }
+        if let tools = policy.tools { args += ["--tools", tools.joined(separator: ",")] }
+        args += ["--permission-mode", policy.permissionMode]
+        for directory in policy.additionalDirectories { args += ["--add-dir", directory] }
+        if !model.isEmpty { args += ["--model", model] }
+        if let level = ClaudeEffort.accepted(effort) { args += ["--effort", level.rawValue] }
+
+        let shellEnabled = policy.profile.shell == .on
+        let sandboxRules = policy.boundary
+            ? ClaudeIntegration.boundaryCommandInstructions()
+            : policy.sandbox != nil
+                ? ClaudeIntegration.sandboxCommandInstructions(trusted: AgentCommandPolicy(policy.profile).trustedPrefixes.map(\.command))
+                : nil
+        let chatCaps = diagnosticsServerArguments.map { ChatDirectory.Capabilities.from(serverArguments: $0) }.flatMap { $0.isEmpty ? nil : $0 }
+        let autonomy = AgentAutonomy.instructions(.init(
+            shellEnabled: shellEnabled,
+            externalBoundary: policy.boundary,
+            scheduled: true,
+            browserAttached: false,
+            userChromeAttached: false,
+            chatDirectory: chatCaps,
+            compactToolGuidance: false
+        ))
+        let systemPrompt = [
+            CodingWorkerPrompt.systemInstructions(maxTurns: maxTurns),
+            autonomy,
+            sandboxRules,
+            home.flatMap { ClaudeProfile.instructions(home: $0) },
+            projectInstructions,
+        ].compactMap { $0 }.joined(separator: "\n\n")
+        args += ["--append-system-prompt", systemPrompt]
+        return args
+    }
+
+    public func run(
+        _ input: CodingWorkerExecutionInput,
+        onProgress: @escaping @Sendable (CodingWorkerProgress) -> Void = { _ in },
+        onCapability: @escaping @Sendable (AgentCapabilityRecord) -> Void = { _ in }
+    ) async -> CodingWorkerResult {
+        let startedAt = Date()
+        cancelled = false
+        timedOut = false
+        seenRequests.removeAll()
+        boundaryTemporary = nil
+
+        let workerID = input.request.id
+        let maxTurns = input.maxTurns
+        let timeoutSeconds = input.timeoutSeconds
+
+        func elapsed() -> Int {
+            max(0, Int(Date().timeIntervalSince(startedAt)))
+        }
+
+        func makeFailure(status: CodingWorkerStatus, error: String, turns: Int = 0, summary: String = "",
+                         lastActivity: String? = nil, resetsAt: Date? = nil, captureGit: Bool = false) async -> CodingWorkerResult {
+            let git: (files: [String], stat: String) = captureGit ? await Self.captureGitSummary(cwd: input.cwd) : ([], "")
+            return CodingWorkerResult(
+                workerID: workerID,
+                status: status,
+                model: input.model,
+                effort: input.effort,
+                turnsUsed: turns,
+                maxTurns: maxTurns,
+                elapsedSeconds: elapsed(),
+                summary: summary,
+                changedFiles: git.files,
+                diffStat: git.stat,
+                lastActivity: lastActivity,
+                error: error,
+                rateLimitResetsAt: resetsAt
+            )
+        }
+
+        // 1. Resolve and verify Claude CLI binary (`AgentVersionPolicy`).
+        let binary: URL
+        do {
+            binary = try input.executableOverride ?? ClaudeIntegration.executable()
+            try FileManager.default.createDirectory(at: input.home, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            let (code, versionData) = try await ClaudeProfile.command(executable: binary, home: input.home, arguments: ["--version"])
+            guard code == 0, let engine = ClaudeRuntime.engine(versionOutput: String(decoding: versionData, as: UTF8.self)) else {
+                return await makeFailure(
+                    status: .failed,
+                    error: L10n.text("Установленный Claude CLI несовместим с политикой версий Switchboard.",
+                                     "Installed Claude CLI is incompatible with Switchboard's version policy.")
+                )
+            }
+            if !engine.verified {
+                CompatibilityDrift.shared.noteUnverified(.claudeCode, version: engine.version)
+            }
+        } catch {
+            return await makeFailure(
+                status: .failed,
+                error: L10n.text("Claude CLI недоступен: \(error.localizedDescription)",
+                                 "Claude CLI unavailable: \(error.localizedDescription)")
+            )
+        }
+
+        // 2. Plan external boundary (`nono`) with exact parent `AgentPermissionProfile`.
+        let effectiveBoundaryRuntime: ClaudeBoundaryRuntime? = {
+            if let explicit = boundaryRuntimeOverride { return explicit }
+            return UserDefaults.standard.bool(forKey: "ClaudeExternalBoundaryOff") ? nil : .live
+        }()
+        let boundaryLaunch: (launch: ClaudeBoundaryLaunch, token: ClaudeAccessToken)? = {
+            guard let runtime = effectiveBoundaryRuntime,
+                  ExternalSandboxPlanner.eligibility(input.profile, modelDomains: ClaudeIntegration.modelDomains) == nil else {
+                return nil
+            }
+            let helper = runtime.helper()
+            guard case .success(let verified) = helper else { return nil }
+            var planInput = ExternalSandboxPlanner.Input(
+                project: input.cwd,
+                profile: input.profile,
+                providerHome: input.home,
+                providerExecutable: binary,
+                resources: input.resources,
+                home: runtime.home
+            )
+            planInput.extraReads = ClaudeIntegration.sandboxReads(home: nil, skills: nil)
+                .filter { !$0.hasPrefix(input.home.path + "/") }
+            planInput.settingsFile = true
+            planInput.mediateProcessList = true
+            planInput.commandInventory = true
+            planInput.modelDomains = ClaudeIntegration.modelDomains
+            guard case .success(let plan) = ExternalSandboxPlanner.plan(planInput, helper: helper),
+                  case .success(let token) = runtime.tokens.token(home: input.home) else {
+                return nil
+            }
+            return (ClaudeBoundaryLaunch(launch: ExternalSandboxLaunch(plan: plan, helper: verified)), token)
+        }()
+
+        let usingBoundary = boundaryLaunch != nil
+        let policy = ClaudeLaunchPolicy(input.profile, scheduled: true, userChromeEnabled: false, boundary: usingBoundary)
+        let projectServers = ProjectMCPServers.approved(projectPath: input.cwd, approvals: input.profile.mcpServers)
+        let cliArgs: [String]
+        do {
+            cliArgs = try Self.arguments(
+                profile: input.profile,
+                model: input.model,
+                effort: input.effort,
+                maxTurns: maxTurns,
+                cwd: input.cwd,
+                diagnosticsServerArguments: input.diagnosticsServerArguments,
+                projectServers: projectServers,
+                projectInstructions: ProjectInstructions.prompt(projectPath: input.cwd),
+                home: input.home,
+                boundary: usingBoundary
+            )
+        } catch {
+            return await makeFailure(status: .failed, error: "Failed to build Claude worker arguments: \(error.localizedDescription)")
+        }
+
+        var environment = ClaudeProfile.environment(home: input.home)
+        environment["CLAUDE_CODE_EMIT_TOOL_USE_SUMMARIES"] = "1"
+        if input.diagnosticsServerArguments != nil || !projectServers.isEmpty {
+            environment["MCP_TIMEOUT"] = "30000"
+            environment["MCP_TOOL_TIMEOUT"] = "90000"
+            environment["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = "1"
+        }
+        environment.merge(ProcessLabels.environment(chat: "cw:\(input.chatID):\(workerID)")) { _, new in new }
+
+        // 3. Launch ClaudeWire (under `nono` or fail-closed CLI Seatbelt fallback).
+        let activeWire = ClaudeWire()
+        wire = activeWire
+        defer {
+            wire = nil
+            boundaryTemporary = nil
+        }
+
+        do {
+            if let bound = boundaryLaunch, let resources = input.resources {
+                let plan = bound.launch.plan
+                try plan.materialize()
+                let host = ExternalSandboxHost(plan: plan, resources: resources)
+                do {
+                    try await host.start()
+                } catch {
+                    plan.removeWorkerFolder()
+                    throw error
+                }
+                do {
+                    let rewritten = try bound.launch.rewrite(cliArgs, appServers: SwitchboardMCPServers.allAppServers)
+                    let realBinary = effectiveBoundaryRuntime?.binary(binary) ?? binary.resolvingSymlinksInPath()
+                    let command = bound.launch.command(claude: realBinary, arguments: rewritten)
+                    boundaryTemporary = plan.temporary.path
+                    try await activeWire.start(
+                        executable: command.executable,
+                        arguments: command.arguments,
+                        environment: bound.launch.environment(base: environment, scopes: bound.token.scopes),
+                        cwd: URL(fileURLWithPath: input.cwd),
+                        firstLine: Data(bound.token.value.utf8),
+                        processGroup: true,
+                        cleanup: {
+                            await host.stop()
+                            plan.removeWorkerFolder()
+                        }
+                    )
+                    try await activeWire.waitForBoundaryStartup()
+                } catch {
+                    await activeWire.closeAndWait()
+                    await host.stop()
+                    plan.removeWorkerFolder()
+                    throw error
+                }
+            } else {
+                try await activeWire.start(
+                    executable: binary,
+                    arguments: cliArgs,
+                    environment: environment,
+                    cwd: URL(fileURLWithPath: input.cwd)
+                )
+            }
+        } catch {
+            await activeWire.closeAndWait()
+            return await makeFailure(
+                status: .failed,
+                error: L10n.text("Не удалось запустить воркер Claude: \(error.localizedDescription)",
+                                 "Failed to launch Claude worker: \(error.localizedDescription)")
+            )
+        }
+
+        // 4. Arm wall-clock timeout watchdog (Corner Case 2).
+        let watchdog = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(timeoutSeconds))
+            guard !Task.isCancelled else { return }
+            await self?.triggerTimeout()
+        }
+        defer {
+            watchdog.cancel()
+        }
+
+        // 5. Initialize control channel with PreToolUse Bash hook + submit coding prompt.
+        let hooks: JSONValue = .object([
+            "PreToolUse": .array([
+                .object([
+                    "matcher": .string("Bash"),
+                    "hookCallbackIds": .array([.string(ClaudeLaunchPolicy.hookCallback)]),
+                    "timeout": .number(600),
+                ])
+            ])
+        ])
+        do {
+            _ = try await activeWire.control(.object(["subtype": .string("initialize"), "hooks": hooks]))
+            let promptText = CodingWorkerPrompt.userPrompt(for: input.request)
+            try await activeWire.send(.object([
+                "type": .string("user"),
+                "message": .object([
+                    "role": .string("user"),
+                    "content": .array([.object(["type": .string("text"), "text": .string(promptText)])]),
+                ]),
+            ]))
+        } catch {
+            await activeWire.closeAndWait()
+            if cancelled {
+                return await makeFailure(status: .cancelled, error: L10n.text("Остановлено пользователем.", "Stopped by user."))
+            }
+            if timedOut {
+                return await makeFailure(status: .timedOut, error: L10n.text("Превышен лимит времени воркера.", "Coding worker timed out."))
+            }
+            return await makeFailure(status: .failed, error: error.localizedDescription)
+        }
+
+        // 6. Stream frames until result, timeout, cancel, or transport close.
+        var turnsUsed = 0
+        var lastActivity: String?
+        var latestAssistantText = ""
+        var resultText = ""
+        var resultSubtype: String?
+        var resultIsError = false
+        var resultErrors: [String] = []
+        var limitStop = ClaudeLimitStop()
+        var sawResult = false
+
+        for await frame in activeWire.frames {
+            let type = frame["type"].string ?? ""
+            switch type {
+            case "control_request":
+                await handleControlRequest(
+                    frame,
+                    wire: activeWire,
+                    policy: policy,
+                    cwd: input.cwd,
+                    onCapability: onCapability
+                )
+            case "rate_limit_event":
+                limitStop.observe(frame)
+            case "tool_use_summary":
+                if let summary = frame["summary"].string {
+                    let clean = CrossReviewSummary.clip(summary, limit: CodingWorkerState.maxActivityChars)
+                    if !clean.isEmpty {
+                        lastActivity = clean
+                        onProgress(CodingWorkerProgress(turn: turnsUsed, activity: clean))
+                    }
+                }
+            case "assistant":
+                limitStop.observe(frame)
+                if frame["parent_tool_use_id"].string == nil {
+                    turnsUsed += 1
+                    let content = frame["message"]["content"].array
+                    let textParts = content.compactMap { block -> String? in
+                        guard block["type"].string == "text" else { return nil }
+                        return block["text"].string
+                    }
+                    let joined = textParts.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !joined.isEmpty { latestAssistantText = joined }
+                    if let toolName = content.last(where: { $0["type"].string == "tool_use" })?["name"].string {
+                        let label = L10n.text("Выполняет \(toolName)…", "Running \(toolName)…")
+                        lastActivity = label
+                        onProgress(CodingWorkerProgress(turn: turnsUsed, activity: label))
+                    } else {
+                        onProgress(CodingWorkerProgress(turn: turnsUsed, activity: lastActivity))
+                    }
+                }
+            case "result":
+                sawResult = true
+                resultSubtype = frame["subtype"].string
+                resultIsError = frame["is_error"].bool == true
+                if case .number(let n) = frame["num_turns"] {
+                    turnsUsed = max(turnsUsed, Int(n))
+                }
+                if let text = frame["result"].string, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    resultText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                resultErrors = frame["errors"].array.compactMap(\.string)
+                break
+            case "transport_closed":
+                break
+            default:
+                break
+            }
+            if sawResult { break }
+        }
+
+        watchdog.cancel()
+        await activeWire.closeAndWait()
+
+        let finalText = resultText.isEmpty ? latestAssistantText : resultText
+        let errorText = resultErrors.joined(separator: "; ")
+
+        if cancelled {
+            return await makeFailure(
+                status: .cancelled,
+                error: L10n.text("Остановлено пользователем.", "Stopped by user."),
+                turns: turnsUsed,
+                summary: finalText,
+                lastActivity: lastActivity,
+                captureGit: true
+            )
+        }
+        if timedOut {
+            return await makeFailure(
+                status: .timedOut,
+                error: L10n.text("Превышен лимит времени воркера (\(timeoutSeconds) с).",
+                                 "Coding worker exceeded wall-clock timeout (\(timeoutSeconds)s)."),
+                turns: turnsUsed,
+                summary: finalText,
+                lastActivity: lastActivity,
+                captureGit: true
+            )
+        }
+
+        let combinedDiagnostics = (errorText + "\n" + finalText).lowercased()
+        if let usageLimit = limitStop.stop(outcome: (resultIsError || !sawResult) ? .failed : .completed) {
+            return await makeFailure(
+                status: .rateLimited,
+                error: errorText.isEmpty
+                    ? L10n.text("Достигнут лимит подписки Claude.", "Claude subscription usage limit reached.")
+                    : errorText,
+                turns: turnsUsed,
+                summary: finalText,
+                lastActivity: lastActivity,
+                resetsAt: usageLimit.resetsAt,
+                captureGit: true
+            )
+        }
+        if (resultIsError || !sawResult) && Self.looksLikeAuthError(combinedDiagnostics) {
+            return await makeFailure(
+                status: .authError,
+                error: errorText.isEmpty
+                    ? L10n.text("Ошибка авторизации Claude CLI. Проверь вход в Настройках → Аккаунты.",
+                                "Claude CLI authentication error. Check sign-in in Settings → Accounts.")
+                    : errorText,
+                turns: turnsUsed,
+                summary: finalText,
+                lastActivity: lastActivity,
+                captureGit: true
+            )
+        }
+        if resultSubtype == "error_max_turns" {
+            return await makeFailure(
+                status: .maxTurns,
+                error: L10n.text("Воркер достиг лимита шагов (\(maxTurns)).",
+                                 "Coding worker reached the max turns limit (\(maxTurns))."),
+                turns: turnsUsed,
+                summary: finalText,
+                lastActivity: lastActivity,
+                captureGit: true
+            )
+        }
+        if !sawResult || resultIsError || (resultSubtype != nil && resultSubtype != "success") {
+            let reason = !errorText.isEmpty
+                ? errorText
+                : L10n.text("Воркер Claude завершился с ошибкой (\(resultSubtype ?? "transport_closed")).",
+                            "Claude worker exited with an error (\(resultSubtype ?? "transport_closed")).")
+            return await makeFailure(
+                status: .failed,
+                error: reason,
+                turns: turnsUsed,
+                summary: finalText,
+                lastActivity: lastActivity,
+                captureGit: true
+            )
+        }
+
+        let git = await Self.captureGitSummary(cwd: input.cwd)
+        let finalStatus: CodingWorkerStatus = CodingWorkerResult.detectsPlanMismatch(finalText) ? .blocked : .completed
+        return CodingWorkerResult(
+            workerID: workerID,
+            status: finalStatus,
+            model: input.model,
+            effort: input.effort,
+            turnsUsed: turnsUsed,
+            maxTurns: maxTurns,
+            elapsedSeconds: elapsed(),
+            summary: finalText,
+            changedFiles: git.files,
+            diffStat: git.stat,
+            lastActivity: lastActivity,
+            error: finalStatus == .blocked
+                ? L10n.text("Воркер сообщил о несоответствии плана или блокере.", "Worker reported a plan mismatch or blocker.")
+                : nil
+        )
+    }
+
+    private func triggerTimeout() async {
+        timedOut = true
+        if let active = wire {
+            await active.closeAndWait()
+        }
+    }
+
+    private func handleControlRequest(
+        _ value: JSONValue,
+        wire: ClaudeWire,
+        policy: ClaudeLaunchPolicy,
+        cwd: String,
+        onCapability: @Sendable (AgentCapabilityRecord) -> Void
+    ) async {
+        guard let requestID = value["request_id"].string else { await wire.close(); return }
+        guard seenRequests.insert(requestID).inserted else { await wire.close(); return }
+        let request = value["request"]
+        let subtype = request["subtype"].string ?? ""
+
+        func sendControlResponse(_ response: JSONValue) async {
+            try? await wire.send(.object([
+                "type": .string("control_response"),
+                "response": .object([
+                    "subtype": .string("success"),
+                    "request_id": .string(requestID),
+                    "response": response,
+                ]),
+            ]))
+        }
+
+        if subtype == "oauth_token_refresh" {
+            try? await wire.send(.object([
+                "type": .string("control_response"),
+                "response": .object([
+                    "subtype": .string("error"),
+                    "request_id": .string(requestID),
+                    "error": .string("Switchboard coding worker cannot refresh OAuth tokens in-process."),
+                ]),
+            ]))
+            return
+        }
+
+        if subtype == "hook_callback" {
+            guard request["callback_id"].string == ClaudeLaunchPolicy.hookCallback,
+                  request["input"]["hook_event_name"].string == "PreToolUse" else {
+                await sendControlResponse(.object([:]))
+                return
+            }
+            let command = request["input"]["tool_input"]["command"].string ?? ""
+            let inspection = policy.inspection(command: command, cwd: cwd)
+            switch inspection.decision {
+            case .allow:
+                await sendControlResponse(.object([:]))
+            case .ask:
+                onCapability(.init(tool: "Bash", capability: .shell, target: command, decision: .hookDenied, reason: inspection.reason))
+                let reason = ClaudeIntegration.unattendedRefusal()
+                await sendControlResponse(.object([
+                    "hookSpecificOutput": .object([
+                        "hookEventName": .string("PreToolUse"),
+                        "permissionDecision": .string("deny"),
+                        "permissionDecisionReason": .string(reason),
+                    ])
+                ]))
+            case .deny(let reason):
+                onCapability(.init(tool: "Bash", capability: .shell, target: command, decision: .hookDenied, reason: inspection.reason))
+                await sendControlResponse(.object([
+                    "hookSpecificOutput": .object([
+                        "hookEventName": .string("PreToolUse"),
+                        "permissionDecision": .string("deny"),
+                        "permissionDecisionReason": .string(reason),
+                    ])
+                ]))
+            }
+            return
+        }
+
+        guard subtype == "can_use_tool" else {
+            await wire.close()
+            return
+        }
+
+        let name = request["tool_name"].string ?? ""
+        let input = request["input"]
+        let capability = ClaudeIntegration.capability(tool: name, input: input, cwd: cwd)
+        let target = ClaudeIntegration.target(tool: name, input: input)
+        let profile = policy.profile
+
+        func allow(_ reason: String) async {
+            onCapability(.init(tool: name, capability: capability, target: target, decision: .allowed, source: "can_use_tool", stage: .responded, reason: reason))
+            await sendControlResponse(.object(["behavior": .string("allow"), "updatedInput": input]))
+        }
+
+        func deny(_ message: String, _ decision: AgentCapabilityRecord.Decision = .denied, reason: String) async {
+            onCapability(.init(tool: name, capability: capability, target: target, decision: decision, source: "can_use_tool", stage: .responded, reason: reason))
+            await sendControlResponse(.object(["behavior": .string("deny"), "message": .string(message)]))
+        }
+
+        guard policy.permits(tool: name) else {
+            await deny(L10n.text("Неподдерживаемый запрос", "Unsupported request"), .unsupportedTool, reason: "unsupportedTool")
+            return
+        }
+
+        switch name {
+        case "Read", "Glob", "Grep", "Write", "Edit":
+            let writing = ["Write", "Edit"].contains(name)
+            if profile.filesystem != .unrestricted, let path = input["file_path"].string ?? input["path"].string {
+                let roots = writing ? policy.writableRoots : policy.readableRoots
+                let inProject = ClaudeIntegration.isWithinProject(path, cwd: cwd)
+                let temporaryRoots = policy.boundary ? [boundaryTemporary].compactMap { $0 } : ClaudeLaunchPolicy.temporaryRoots
+                let temporary = (policy.sandbox != nil || policy.boundary) && profile.filesystem != .readOnly
+                    && temporaryRoots.contains { ClaudeIntegration.isWithinProject(path, cwd: $0) }
+                let inside = inProject || roots.contains { ClaudeIntegration.isWithinProject(path, cwd: $0) } || (!writing && ClaudeLaunchPolicy.isAttachment(path)) || temporary
+                guard inside else {
+                    if policy.boundary {
+                        await deny(ClaudeIntegration.outsideBoundaryRefusal(path), reason: "outsideBoundary")
+                    } else {
+                        await deny(ClaudeIntegration.unattendedRefusal(), reason: "outsideRoots")
+                    }
+                    return
+                }
+                if profile.projectWrites == .silent || !writing {
+                    await allow(policy.boundary ? "boundary" : temporary ? "sandboxed" : "roleAllows")
+                    return
+                }
+                await deny(ClaudeIntegration.unattendedRefusal(), reason: "unattended")
+            } else if profile.filesystem == .unrestricted {
+                await allow("unrestricted")
+            } else {
+                await deny(ClaudeIntegration.unattendedRefusal(), reason: "unattended")
+            }
+        case "Bash":
+            guard profile.shell == .on || profile.filesystem == .unrestricted else {
+                await deny(ClaudeIntegration.shellOffRefusal(), reason: "shellOff")
+                return
+            }
+            if profile.filesystem == .unrestricted && !policy.boundary && policy.sandbox == nil {
+                await allow("unrestricted")
+                return
+            }
+            if policy.boundary {
+                await allow("boundary")
+                return
+            }
+            if policy.sandbox != nil {
+                let command = input["command"].string ?? ""
+                guard input["dangerouslyDisableSandbox"].bool == true else {
+                    await allow("sandboxed")
+                    return
+                }
+                if policy.trusts(command, cwd: cwd) {
+                    await allow("trusted")
+                    return
+                }
+                let reason = "disableSandboxRequested:" + (policy.trustRejection(command, cwd: cwd) ?? "untrusted")
+                await deny(ClaudeIntegration.unattendedRefusal(outsideSandbox: true), reason: reason)
+                return
+            }
+            await deny(ClaudeIntegration.unattendedRefusal(), reason: "unattended")
+        case "WebFetch", "WebSearch":
+            if profile.network || (name == "WebSearch" && profile.webSearch) {
+                await allow("roleAllows")
+            } else {
+                await deny(ClaudeIntegration.unattendedRefusal(), reason: "network")
+            }
+        default:
+            if name.hasPrefix("mcp__switchboard_chats__") || name.hasPrefix("mcp__") && profile.filesystem == .unrestricted {
+                await allow("roleAllows")
+            } else if profile.filesystem == .unrestricted {
+                await allow("unrestricted")
+            } else {
+                await deny(ClaudeIntegration.unattendedRefusal(), reason: "unattended")
+            }
+        }
+    }
+
+    public static func looksLikeAuthError(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        return lower.contains("authentication_failed")
+            || lower.contains("invalid api key")
+            || lower.contains("not logged in")
+            || lower.contains("please run /login")
+            || lower.contains("oauth token has expired")
+            || lower.contains("401 unauthorized")
+    }
+
+    private static func captureGitSummary(cwd: String) async -> (files: [String], stat: String) {
+        await Task.detached(priority: .utility) {
+            func runGit(_ args: [String]) -> String {
+                let process = Process()
+                let pipe = Pipe()
+                process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+                process.arguments = ["-C", cwd] + args
+                process.standardOutput = pipe
+                process.standardError = FileHandle.nullDevice
+                process.standardInput = FileHandle.nullDevice
+                do { try process.run() } catch { return "" }
+                let deadline = Date().addingTimeInterval(5)
+                while process.isRunning && Date() < deadline {
+                    Thread.sleep(forTimeInterval: 0.05)
+                }
+                if process.isRunning {
+                    process.terminate()
+                    return ""
+                }
+                guard process.terminationStatus == 0 else { return "" }
+                return String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            let statusRaw = runGit(["status", "--short"])
+            let files = statusRaw
+                .split(whereSeparator: \.isNewline)
+                .map { String($0).trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+            let stat = runGit(["diff", "--stat"])
+            return (files, stat)
+        }.value
+    }
+}

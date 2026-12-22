@@ -526,6 +526,11 @@ enum AgentIntegrationFactory {
         }
         return map
     }()
+    static var codingWorkerConnection: AgentConnectionID { .appClaude }
+
+    static func makeCodingWorkerRunner() -> any CodingWorkerExecuting {
+        ClaudeCodingWorkerRunner()
+    }
 }
 
 extension DeskModel {

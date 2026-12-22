@@ -880,6 +880,126 @@ def backlog_write_available(options):
     return backlog_read_available(options) and bool(getattr(options, "backlog_allow_writes", False))
 
 
+CODING_WORKER_TOOL = {
+    "name": "run_coding_worker",
+    "description": "Delegate a non-trivial coding task to Switchboard's sandboxed Claude CLI worker in this chat's workspace. "
+                   "Provide a tight specification (goal, exact files, architectural decisions, constraints, verification command). "
+                   "Returns immediately (`wakeup: true`): end your turn without editing files; Switchboard runs the worker under "
+                   "the same project sandbox and wakes you with a structured report. / "
+                   "Делегировать сложную задачу кодирования воркеру Claude CLI в workspace этого чата с той же песочницей. "
+                   "Возвращается сразу (`wakeup: true`): заверши ход без правок файлов, Switchboard разбудит чат с отчётом.",
+    "inputSchema": {"type": "object", "properties": {
+        "goal": {"type": "string", "description": "Concrete coding specification and acceptance criteria"},
+        "files": {"type": "array", "items": {"type": "string"}, "description": "Exact relative file paths to inspect or modify"},
+        "decisions": {"type": "array", "items": {"type": "string"}, "description": "Architectural and API decisions already made"},
+        "constraints": {"type": "array", "items": {"type": "string"}, "description": "Constraints, invariants, or out-of-scope boundaries"},
+        "verification_command": {"type": "string", "description": "Optional build/test command for the worker to run inside the sandbox"},
+        "max_turns": {"type": "integer", "minimum": 5, "maximum": 50},
+        "timeout_seconds": {"type": "integer", "minimum": 60, "maximum": 1200}},
+        "required": ["goal"], "additionalProperties": False},
+    "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False},
+}
+
+
+def coding_worker_available(options):
+    return bool(getattr(options, "coding_worker", None) and getattr(options, "chat", ""))
+
+
+def _validate_string_list(value, field, max_items=40, max_item_chars=500):
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ValueError(f"{field} must be a list of strings")
+    if len(value) > max_items:
+        raise ValueError(f"{field} exceeds maximum of {max_items} items")
+    cleaned = []
+    for item in value:
+        if not isinstance(item, str):
+            raise ValueError(f"{field} items must be strings")
+        text = item.strip()
+        if not text:
+            continue
+        if len(text) > max_item_chars:
+            raise ValueError(f"{field} item exceeds {max_item_chars} characters")
+        cleaned.append(text)
+    return cleaned
+
+
+def run_coding_worker(options, arguments):
+    allowed = {"goal", "files", "decisions", "constraints", "verification_command", "max_turns", "timeout_seconds"}
+    unknown = sorted(set(arguments.keys()) - allowed)
+    if unknown:
+        raise ValueError(f"Unknown arguments: {', '.join(unknown)}")
+    goal = arguments.get("goal")
+    if not isinstance(goal, str) or not goal.strip():
+        raise ValueError("goal must be a non-empty string")
+    goal = goal.strip()
+    if len(goal) > 4000:
+        raise ValueError("goal exceeds 4000 characters")
+    files = _validate_string_list(arguments.get("files"), "files")
+    decisions = _validate_string_list(arguments.get("decisions"), "decisions")
+    constraints = _validate_string_list(arguments.get("constraints"), "constraints")
+    verification_command = arguments.get("verification_command")
+    if verification_command is not None:
+        if not isinstance(verification_command, str):
+            raise ValueError("verification_command must be a string")
+        verification_command = verification_command.strip()
+        if len(verification_command) > 600:
+            raise ValueError("verification_command exceeds 600 characters")
+        if not verification_command:
+            verification_command = None
+    max_turns = arguments.get("max_turns")
+    if max_turns is not None:
+        if isinstance(max_turns, bool) or not isinstance(max_turns, int) or max_turns < 5 or max_turns > 50:
+            raise ValueError("max_turns must be an integer between 5 and 50")
+    timeout_seconds = arguments.get("timeout_seconds")
+    if timeout_seconds is not None:
+        if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, int) or timeout_seconds < 60 or timeout_seconds > 1200:
+            raise ValueError("timeout_seconds must be an integer between 60 and 1200")
+
+    worker_dir = Path(options.coding_worker)
+    worker_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(worker_dir, 0o700)
+    if (worker_dir / "active.json").exists() or any(worker_dir.glob("*.request.json")):
+        raise ValueError(
+            "A coding worker is already running or queued for this chat. End your turn and wait for its wakeup result. / "
+            "Кодер уже запущен или поставлен в очередь для этого чата. Заверши ход и дождись отчёта."
+        )
+    worker_id = f"cw-{uuid.uuid4().hex[:12]}"
+    payload = {
+        "id": worker_id,
+        "chat_id": options.chat,
+        "goal": goal,
+        "files": files,
+        "decisions": decisions,
+        "constraints": constraints,
+        "verification_command": verification_command,
+        "max_turns": max_turns,
+        "timeout_seconds": timeout_seconds,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    target = worker_dir / f"{worker_id}.request.json"
+    fd, tmp_path = tempfile.mkstemp(prefix=".cw-", suffix=".tmp", dir=str(worker_dir))
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(encoded)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, target)
+    except Exception:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_path)
+        raise
+    return {
+        "status": "started",
+        "worker_id": worker_id,
+        "wakeup": True,
+        "message": "Coding worker started. End your turn now without editing workspace files; Switchboard will wake you with the structured result when the worker finishes.",
+    }
+
+
 
 def host_application(project, executable, subsystem):
     return load_sibling("host_tools").host_application(project, executable, subsystem)
@@ -953,7 +1073,8 @@ def handle(request, options):
                 + ([LIST_BACKLOG_TOOL] if backlog_read_available(options) else [])
                 + ([ADD_BACKLOG_ITEM_TOOL, CLOSE_BACKLOG_ITEM_TOOL] if backlog_write_available(options) else [])
                 + (APP_STATE_TOOLS if app_state_available(options) else [])
-                + (SCHEDULE_WRITE_TOOLS if schedule_write_available(options) else [])}
+                + (SCHEDULE_WRITE_TOOLS if schedule_write_available(options) else [])
+                + ([CODING_WORKER_TOOL] if coding_worker_available(options) else [])}
     if method == "tools/call":
         name, arguments = params.get("name"), params.get("arguments")
         arguments = {} if arguments is None else arguments
@@ -966,6 +1087,10 @@ def handle(request, options):
                 if not cross_review_start_available(options):
                     raise ValueError("Unknown tool")
                 result = start_cross_review(options, arguments)
+            elif name == "run_coding_worker":
+                if not coding_worker_available(options):
+                    raise ValueError("Unknown tool")
+                result = run_coding_worker(options, arguments)
             elif name == "list_projects":
                 if not handoff_available(options):
                     raise ValueError("Unknown tool")
@@ -1109,6 +1234,8 @@ def main():
                         help="enable read-only Switchboard state tools for approved interactive roles (requires --root, no --references)")
     parser.add_argument("--schedule-control",
                         help="owner-only schedule-control directory enabling create_scheduled_job and update_scheduled_job (Operator only)")
+    parser.add_argument("--coding-worker",
+                        help="owner-only per-chat directory enabling run_coding_worker for Antigravity chats")
     options = parser.parse_args()
     if options.max_observation_bytes is not None and options.max_observation_bytes < 512:
         parser.error("--max-observation-bytes must be >= 512")

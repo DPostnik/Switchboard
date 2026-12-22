@@ -16,6 +16,7 @@ import AgentContract
                     await self.refreshSettingsProposalsAsync()
                     await self.refreshHandoffProposalsAsync()
                     await self.processCrossReviewRequestsAsync()
+                    await self.processCodingWorkerRequestsAsync()
                     await self.refreshHandoffPlansAsync()
                     guard !Task.isCancelled else { return }
                 }
@@ -207,6 +208,7 @@ import AgentContract
         if let mcpServers { state.projects[index].mcpServers = mcpServers.isEmpty ? nil : mcpServers }
         state.projects[index].reconcileGrantOrigins(previous: previous, source: "settings")
         for chat in state.chats where chat.projectID == id { revokeUserChromeIfNeeded(chat) }
+        stopCodingWorkers(forProject: id)
         persist()
     }
     /// Folders for every project that may be applied (`SharedRoots.usable`); empty until the user adds one.
@@ -249,6 +251,30 @@ import AgentContract
         let kept = choices.filter { !$0.value.isEmpty }
         guard state.projects[index].chatModels ?? [:] != kept else { return }
         state.projects[index].chatModels = kept.isEmpty ? nil : kept
+        persist()
+    }
+
+    var codingWorkerSettings: CodingWorkerSettings {
+        state.resolvedCodingWorker
+    }
+
+    func resolvedCodingWorker(for project: Project?) -> CodingWorkerSettings {
+        guard let override = project?.codingWorker else { return state.resolvedCodingWorker }
+        return override.resolved(against: state.resolvedCodingWorker)
+    }
+
+    func updateCodingWorkerSettings(_ settings: CodingWorkerSettings) {
+        let clamped = settings.clamped
+        guard state.resolvedCodingWorker != clamped else { return }
+        state.codingWorker = clamped
+        persist()
+    }
+
+    func updateProjectCodingWorker(_ id: UUID, _ override: CodingWorkerOverride?) {
+        guard let index = state.projects.firstIndex(where: { $0.id == id }) else { return }
+        let normalized = override.flatMap { $0.isEmpty ? nil : $0 }
+        guard state.projects[index].codingWorker != normalized else { return }
+        state.projects[index].codingWorker = normalized
         persist()
     }
 }

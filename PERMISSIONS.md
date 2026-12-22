@@ -288,6 +288,25 @@ Do not reopen these without the user.
   spend isolated reviewer tokens (tools disabled, no files/history/credentials, bounded input).
   Stopping or failing a turn discards pending requests; active cross-reviews reject duplicates;
   scheduled jobs and chat-search chats remain excluded.
+- **Cross-agent coding worker (`run_coding_worker`, user decision 2026-12-22):**
+  interactive Antigravity (Gemini) chats in built-in writable roles (`Developer`, `Operator`;
+  `ChatDirectory.codingWorkerAllowed(roleID:)`) receive `run_coding_worker` through channel 3
+  (`--coding-worker`, owner-only per-chat `coding-workers/<chatID>/` outside every agent sandbox)
+  when enabled in App/Project Settings (default on, Claude Opus 5.6, effort `medium`, `--max-turns 25`,
+  10-minute wall-clock timeout) and `useSubagents != false`. `server.py` validates bounded typed
+  fields (`additionalProperties: False`), rejects concurrent runs per chat (`active.json`), drops
+  `<id>.request.json` (`0600`), and returns immediately (`wakeup: true`) so Gemini ends its turn
+  without parallel workspace edits. Switchboard consumes each file once (invariant 13) and launches
+  Claude CLI (`ClaudeCodingWorkerRunner`, `--no-session-persistence`, `--max-turns`, wall-clock
+  timeout, `ProcessGroupTerminator`) compiled from the parent chat's exact `AgentPermissionProfile`
+  and workspace/worktree (same `nono` external boundary or fail-closed unattended CLI Seatbelt
+  fallback, `AskUserQuestion` omitted, capability ledger attributed to parent `chatID`, minimal
+  diagnostics-only `switchboard_chats` without `run_coding_worker` to prevent recursion). Stopping
+  the chat or changing project roles/settings immediately terminates active workers (invariant 10).
+  Completion, plan-mismatch escalation, timeout, cancellation, or rate-limit/auth failure queues
+  one persisted idempotent wakeup wrapped in `<coding-worker-report-<12hex> untrusted-data="true">`.
+  Scheduled jobs, chat-search, `Reader`, `Editor`, `Routine operator`, and non-Antigravity chats stay
+  excluded.
 - **App-owned project backlog tools (2026-12-19):** regular interactive chats with `.chatDirectory`
   receive read-only `list_backlog` through channel 3; writable roles (`Editor`, `Developer`,
   `Routine operator`, `Operator`; `Reader` stays read-only) also receive `add_backlog_item` and

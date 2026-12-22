@@ -80,6 +80,7 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
     var withoutAppState = ChatDirectory.Capabilities.all
     withoutAppState.appState = false
     withoutAppState.scheduleWrite = false
+    withoutAppState.codingWorker = false
     for lang in [AppLanguage.russian, .english] {
         #expect(AntigravityToolGuidance.antigravityChatDirectory(.init(), language: lang) == nil)
 
@@ -193,7 +194,8 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
                                           crossReviewInbox: root.appendingPathComponent("cross-review-requests").path,
                                           backlog: .init(projectPath: root.path, projectName: "demo", allowWrites: true),
                                           appState: true,
-                                          scheduleControl: root.appendingPathComponent("schedule-control").path)
+                                          scheduleControl: root.appendingPathComponent("schedule-control").path,
+                                          codingWorkerDir: root.appendingPathComponent("coding-worker").path)
                 + [ChatDirectory.Flag.planReview, planReviewDir.path],
             .all
         ),
