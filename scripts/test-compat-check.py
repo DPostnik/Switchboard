@@ -13,7 +13,7 @@ compat = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(compat)
 
 NOW = datetime.datetime(2026, 11, 2, 3, 40, tzinfo=datetime.timezone.utc)
-VERIFIED = {'codex': ['0.160.0'], 'claude': ['2.1.292'], 'antigravity': ['1.5.26']}
+VERIFIED = {'codex': ['0.160.0'], 'claude': ['2.1.292'], 'antigravity': ['1.6.2']}
 
 
 class CompatCheckTests(unittest.TestCase):
@@ -66,19 +66,19 @@ class CompatCheckTests(unittest.TestCase):
         verified = compat.verified_versions(compat.ROOT)
         self.assertEqual(verified['codex'], ['0.160.0'])
         self.assertEqual(len(verified['claude']), 1)
-        self.assertEqual(verified['antigravity'], ['1.5.26'])
+        self.assertEqual(verified['antigravity'], ['1.5.26', '1.6.2'])
 
     def test_antigravity_live_check_skips_cleanly_when_binary_is_absent(self):
-        self.assertEqual(compat.AGENTS['antigravity']['version'].match('1.5.26')[1], '1.5.26')
+        self.assertEqual(compat.AGENTS['antigravity']['version'].match('1.6.2')[1], '1.6.2')
         with mock.patch.object(compat, 'executable', return_value=None), \
              mock.patch.object(compat.subprocess, 'run') as run:
             self.assertIsNone(compat.run_live('antigravity', compat.ROOT))
             run.assert_not_called()
-            versions, latest = {'antigravity': '1.5.27'}, {'antigravity': '1.6.0'}
+            versions, latest = {'antigravity': '1.6.3'}, {'antigravity': '1.7.0'}
             line, findings, state = compat.evaluate({}, VERIFIED, versions, latest, lambda a, v: compat.run_live(a, compat.ROOT), NOW)
-        self.assertIn('antigravity 1.5.27 same-minor, live tests not run, latest 1.6.0 (unsupported)', line)
+        self.assertIn('antigravity 1.6.3 same-minor, live tests not run, latest 1.7.0 (unsupported)', line)
         self.assertEqual(state['checked'].get('antigravity', {}), {})
-        self.assertEqual([k for k, _ in findings], ['antigravity:published:1.6'])
+        self.assertEqual([k for k, _ in findings], ['antigravity:published:1.7'])
 
     def test_antigravity_live_check_runs_handshake_test_when_binary_is_present(self):
         with mock.patch.object(compat, 'executable', return_value='/tmp/fake-antigravity'), \
@@ -92,11 +92,11 @@ class CompatCheckTests(unittest.TestCase):
         with mock.patch.object(compat, 'executable', return_value='/tmp/fake-antigravity'), \
              mock.patch.object(compat.subprocess, 'run', return_value=mock.Mock(returncode=1)):
             self.assertEqual(compat.run_live('antigravity', compat.ROOT), 'failed')
-        line, findings, state = compat.evaluate({}, VERIFIED, {'antigravity': '1.5.27'}, {}, lambda a, v: 'passed', NOW)
+        line, findings, state = compat.evaluate({}, VERIFIED, {'antigravity': '1.6.3'}, {}, lambda a, v: 'passed', NOW)
         self.assertTrue(line.startswith('ok '), line)
-        self.assertIn('antigravity 1.5.27 same-minor, live tests passed', line)
-        self.assertEqual(state['checked']['antigravity']['1.5.27']['result'], 'passed')
-        self.assertEqual([k for k, _ in findings], ['antigravity:1.5.27:passed'])
+        self.assertIn('antigravity 1.6.3 same-minor, live tests passed', line)
+        self.assertEqual(state['checked']['antigravity']['1.6.3']['result'], 'passed')
+        self.assertEqual([k for k, _ in findings], ['antigravity:1.6.3:passed'])
 
     def test_live_tests_run_once_per_new_unverified_version(self):
         calls = []

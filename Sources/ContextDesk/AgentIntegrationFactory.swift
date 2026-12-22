@@ -458,7 +458,7 @@ enum AgentIntegrationFactory {
             isInstalled: { (try? AntigravityProfile.profile.executable(home: AntigravityProfile.home)) != nil },
             missing: { L10n.text("Antigravity не установлен", "Antigravity not installed") },
             hint: {
-                let version = AntigravityProfile.verifiedVersions.joined(separator: ", ")
+                let version = AntigravityProfile.verifiedVersions[0]
                 guard AntigravityProfile.pinnedArchive != nil else {
                     return L10n.text("Для этого Mac нет проверенной сборки Antigravity (нужен Apple silicon).",
                                      "There is no verified Antigravity build for this Mac (Apple silicon is required).")

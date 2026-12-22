@@ -5,22 +5,23 @@ import ContextCore
 /// Google Antigravity CLI over ACP: `antigravity acp` (the `agy acp` of Google's docs), which serves a Google AI Pro or
 /// Ultra subscription.
 ///
-/// Checked on the 1.5.26 binary without sign-in (2026-12-08): `--version` prints `1.5.26`; `initialize` answers
-/// protocolVersion 1, `agentInfo.version` 1.5.26, the agent-type auth methods `oauth-personal`, `oauth-business`,
-/// `gemini-api-key` and `agent-platform`, `auth.logout`, `loadSession` and session resume; `session/new` answers
-/// -32000 "Authentication required".
+/// Checked on the 1.6.2 binary without sign-in (2026-12-22): `--version` prints `1.6.2`; `initialize` answers
+/// protocolVersion 1, `agentInfo.version` 1.6.2, the agent-type auth methods `oauth-personal`, `gemini-api-key` and
+/// `agent-platform`, `auth.logout`, `loadSession`, session resume/fork and `_meta.antigravity.systemPrompt.append`;
+/// `session/new` answers -32000 "Authentication required".
 ///
-/// Dedicated Switchboard profile (updated 2026-12-08, PERMISSIONS.md): `--gemini-dir <home>/.gemini` keeps all
+/// Dedicated Switchboard profile (updated 2026-12-08, verified on 1.6.2 2026-12-22, PERMISSIONS.md): `--gemini-dir <home>/.gemini` keeps all
 /// Antigravity settings, sessions and state under `Switchboard/antigravity/.gemini/`, and
 /// `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true` stores OAuth tokens in `<home>/.gemini/antigravity-cli/antigravity-oauth-token`
-/// instead of the shared macOS login Keychain (verified live on 1.5.26, 2026-12-08). That lets eligible restricted chats
+/// instead of the shared macOS login Keychain. That lets eligible restricted chats
 /// run inside Switchboard's `nono` external boundary with the Keychain and `~/.gemini` closed, matching Codex's file-based
 /// home isolation. Sign-in and sign-out stay local to Switchboard and never touch the user's `~/.gemini` or Keychain.
 public enum AntigravityProfile {
     public static let agent = AgentID(rawValue: "antigravity")
     public static let connection = AgentConnectionID(agent: agent, id: UUID(uuidString: "F0362513-6DDA-4E2A-9F74-807F29BCE004")!)
-    /// `agentInfo.version` builds verified live (initialize without sign-in or inference, 2026-12-08).
-    public static let verifiedVersions = ["1.5.26"]
+    /// `agentInfo.version` builds verified live (1.6.2 verified 2026-12-22; 1.5.26 kept verified so existing installs
+    /// stay connected until the user clicks Update to 1.6.2 in Settings → Accounts). The first entry is the pinned install version.
+    public static let verifiedVersions = ["1.6.2", "1.5.26"]
     /// Sign-in with a personal Google account in the browser, the account a Google AI subscription belongs to.
     public static let signInMethod = "oauth-personal"
 
@@ -44,8 +45,8 @@ public enum AntigravityProfile {
     public static var pinnedArchive: AgentCatalogBinary? {
         #if arch(arm64)
         return AgentCatalogBinary(
-            archive: URL(string: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.26-5842117080252416/darwin-arm/cli_mac_arm64.tar.gz")!,
-            sha256: "20149228cba6b4a08fd78251c64ab60db17265495a2fb3d03d1596bc29ac5ab5", cmd: "./antigravity", args: baseArguments)
+            archive: URL(string: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.2-5702762789470208/darwin-arm/cli_mac_arm64.tar.gz")!,
+            sha256: "4efcdc73c64d8b4021f0eab2b448da902fad8d7398c632fc32de66964e82e59a", cmd: "./antigravity", args: baseArguments)
         #else
         return nil
         #endif
@@ -100,7 +101,7 @@ public enum AntigravityProfile {
     /// outside the boundary; the integration itself adds the prompts requirement.
     static let roleRequirements: Set<AgentRoleRequirement> = [.fileWrites, .shell, .network]
 
-    /// `antigravity usage --json`, checked signed in on 1.5.26 (2026-12-08): one JSON line with `status` and
+    /// `antigravity usage --json`, checked signed in on 1.6.2 (2026-12-22): one JSON line with `status` and
     /// `command.data.groups[]` (`name`, `buckets[]` with `id`, `window` "weekly" or "5h", `remaining_fraction` 0...1 and
     /// `reset_time` in ISO 8601, the epoch for a group never used). The command makes no model call.
     /// `usage` has no `--gemini-dir` flag; setting `HOME` to `home` makes it read `<home>/.gemini/antigravity-cli/antigravity-oauth-token`.

@@ -4,14 +4,14 @@ import ContextCore
 import Foundation
 import Testing
 
-@Test(arguments: [("1.5.26", true as Bool?), ("1.5.27", false), ("1.6.0", nil), ("0.0.0", nil)])
+@Test(arguments: [("1.6.2", true as Bool?), ("1.5.26", true as Bool?), ("1.6.3", false), ("1.7.0", nil), ("0.0.0", nil)])
 func antigravityVersionPolicyMatchesContract(version: String, verified: Bool?) {
     let engine = ACPIntegration.engine(version, verified: AntigravityProfile.verifiedVersions)
     switch verified {
     case .some(true):
         #expect(engine == AgentEngineVersion(version: version, verified: true))
     case .some(false):
-        #expect(engine == AgentEngineVersion(version: version, verified: false, nearestVerified: "1.5.26"))
+        #expect(engine == AgentEngineVersion(version: version, verified: false, nearestVerified: "1.6.2"))
     case nil:
         #expect(engine == nil)
     }

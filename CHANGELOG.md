@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Updated the pinned Antigravity CLI compatibility and official darwin_arm64 archive from 1.5.26 to 1.6.2.
+
 - Added seamless cross-agent coding delegation for Antigravity (Gemini) chats via `switchboard_chats:run_coding_worker`: global App Settings toggle (on by default, targeting Claude Opus 5.6 at medium effort, `--max-turns 25`, 10-minute wall-clock timeout) with per-project overrides in Project Settings → Model, live `<switchboard-current-turn-context>` delegation rules, sandboxed Claude CLI execution under the parent chat's exact `nono` / project permission boundary, live `CodingWorkerBar` progress with Stop control, and one-shot wakeup reporting for completion, plan-mismatch escalation, timeouts, and rate-limit fallbacks.
 
 - Defaulted `prepare_handoff` guidance in `AgentAutonomy` to `worktree: false` (reserving `worktree: true` for explicit separate-branch requests or parallel edits in the same repo) and added a one-time `SavedState` migration moving saved app and project Claude defaults from `claude-opus-5-5` to `claude-opus-5-6`.

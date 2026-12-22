@@ -342,7 +342,7 @@ private final class Flag: @unchecked Sendable { var value = false }
     #if arch(arm64)
     let link = try #require(installation.catalog)
     // Pinned official release archive only; no remote registry lookup.
-    #expect(link.id == "antigravity-cli" && link.version == "1.5.26")
+    #expect(link.id == "antigravity-cli" && link.version == "1.6.2")
     #expect(link.binary.sha256 != nil && link.binary.archive.host == "storage.googleapis.com")
     #endif
 }
