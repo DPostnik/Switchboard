@@ -268,7 +268,7 @@ enum HandoffModelValidationOutcome: Equatable {
         if let catalog = modelCatalog(agent) {
             return catalog.runnable.map { HandoffSelectionOption(id: $0.id, title: $0.menuTitle) }
         }
-        return agentState(agent).models.map { HandoffSelectionOption(id: $0.id, title: $0.displayName) }
+        return selectableModels(for: agent).map { HandoffSelectionOption(id: $0.id, title: $0.displayName) }
     }
 
     func handoffEffortOptions(for agent: AgentConnectionID, model: String?, project: UUID?) -> [HandoffSelectionOption] {

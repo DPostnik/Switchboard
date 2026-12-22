@@ -454,7 +454,7 @@ struct ProjectSettingsView: View {
     private func modelOptions(_ agent: AgentConnectionID) -> [ModelOption] {
         var options: [ModelOption]
         if let catalog = model.modelCatalog(agent) { options = catalog.runnable.map { ModelOption(id: $0.id, title: $0.menuTitle) } }
-        else { options = model.agentState(agent).models.map { ModelOption(id: $0.id, title: $0.displayName) } }
+        else { options = model.selectableModels(for: agent).map { ModelOption(id: $0.id, title: $0.displayName) } }
         // A saved model the list no longer offers stays visible verbatim.
         if let saved = chatModels[agent.agent.rawValue]?.model, !options.contains(where: { $0.id == saved }) { options.append(ModelOption(id: saved, title: saved)) }
         return options

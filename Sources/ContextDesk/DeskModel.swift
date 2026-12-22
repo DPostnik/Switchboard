@@ -470,6 +470,14 @@ struct ChatRunState: Equatable {
     }
     /// Models the current agent's engine listed; empty for catalog agents.
     var models: [AgentModelInfo] { agentState(currentAgent).models }
+    /// Discovered models shown in model pickers (omitting `AgentProfile.hiddenModels`, which stay in `models` for internal features).
+    func selectableModels(for id: AgentConnectionID?) -> [AgentModelInfo] {
+        guard let id else { return [] }
+        let hidden = profile(id)?.hiddenModels ?? []
+        let list = agentState(id).models
+        return hidden.isEmpty ? list : list.filter { !hidden.contains($0.id) }
+    }
+    var selectableModels: [AgentModelInfo] { selectableModels(for: currentAgent) }
     @Published var draftEffort = "medium"
     var effort: String {
         get {

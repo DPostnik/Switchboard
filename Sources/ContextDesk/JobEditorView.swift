@@ -59,7 +59,7 @@ struct JobEditor: View {
     /// Model and effort choices come from the selected agent's catalog or discovered model list.
     private var catalog: AgentModelCatalog? { model.modelCatalog(model.connection(for: job.engine)) }
     private var catalogModels: Bool { catalog != nil }
-    private var listedModels: [AgentModelInfo] { model.agentState(model.connection(for: job.engine)).models }
+    private var listedModels: [AgentModelInfo] { model.selectableModels(for: model.connection(for: job.engine)) }
     private var effortLevels: [AgentModelCatalog.Level] {
         if let catalog { return catalog.efforts }
         let selected = job.model.isEmpty

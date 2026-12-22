@@ -347,6 +347,30 @@ private final class Flag: @unchecked Sendable { var value = false }
     #endif
 }
 
+@Test @MainActor func antigravityHidesSecondaryModelsFromPickersWhileKeepingRawModelsForInternalUse() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("antigravity-hidden-models-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let model = model(root: root, third: ThirdAgent())
+    let antigravity = AgentIntegrationFactory.antigravityProfile.connection
+    model.agentStates[antigravity]?.models = [
+        AgentModelInfo(id: "gemini-4-neon", displayName: "Gemini Neon", isDefault: true, defaultEffort: "high", efforts: ["low", "medium", "high", "xhigh"]),
+        AgentModelInfo(id: "gemini-4-carbon", displayName: "Gemini Carbon", isDefault: false, defaultEffort: "high", efforts: ["low", "medium", "high"]),
+        AgentModelInfo(id: "gemini-helium", displayName: "Gemini Helium", isDefault: false, defaultEffort: "high", efforts: ["low", "medium", "high", "xhigh"]),
+        AgentModelInfo(id: "gemini-4-hydrogen", displayName: "Gemini Hydrogen", isDefault: false, defaultEffort: "high", efforts: ["low", "medium", "high", "xhigh"]),
+        AgentModelInfo(id: "gemini-pro-orchestrator-neon", displayName: "Orchestrator (Neon)", isDefault: false, defaultEffort: "high", efforts: ["high"]),
+        AgentModelInfo(id: "gemini-pro-orchestrator", displayName: "Orchestrator (Carbon)", isDefault: false, defaultEffort: "high", efforts: ["high"]),
+        AgentModelInfo(id: "claude-opus-5-5", displayName: "Claude Opus 5.5", isDefault: false, defaultEffort: "high", efforts: ["low", "medium", "high"]),
+        AgentModelInfo(id: "claude-sonnet-5-5", displayName: "Claude Sonnet 5.5", isDefault: false, defaultEffort: "high", efforts: ["low", "medium", "high"]),
+    ]
+    #expect(model.selectableModels(for: antigravity).map(\.id) == ["gemini-4-neon", "claude-opus-5-5", "claude-sonnet-5-5"])
+    #expect(model.remoteNewChatModels(antigravity).map(\.id) == ["gemini-4-neon", "claude-opus-5-5", "claude-sonnet-5-5"])
+    #expect(model.handoffModelOptions(for: antigravity).map(\.id) == ["gemini-4-neon", "claude-opus-5-5", "claude-sonnet-5-5"])
+    // Raw discovered models stay intact for internal features such as TurnProgressMonitor.
+    #expect(model.agentState(antigravity).models.contains { $0.id == "gemini-helium" })
+    await model.shutdown()
+}
+
 @Test @MainActor func permissionPresentationIsProviderNeutralAndDeduplicated() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("permission-presentation-" + UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }

@@ -245,11 +245,12 @@ struct ModelChip: View {
                 if let featured = profile?.featuredComposerModels, !featured.isEmpty {
                     groupedModelOptions(featured, previousExpanded: previousExpanded)
                 } else {
+                    let listed = model.selectableModels
                     modelOption(L10n.text("Авто", "Auto"), id: "")
-                    if !model.currentModel.isEmpty && !model.models.contains(where: { $0.id == model.currentModel }) {
+                    if !model.currentModel.isEmpty && !listed.contains(where: { $0.id == model.currentModel }) {
                         modelOption(model.currentModel, id: model.currentModel)
                     }
-                    ForEach(model.models, id: \.id) { modelOption($0.displayName, id: $0.id) }
+                    ForEach(listed, id: \.id) { modelOption($0.displayName, id: $0.id) }
                 }
             }
         }
@@ -330,7 +331,7 @@ struct ModelChip: View {
         let id = model.currentModel
         if let catalog { return catalog.previous.contains { $0.id == id } }
         guard let featured = profile?.featuredComposerModels, !featured.isEmpty else { return false }
-        return !featured.contains(id) && model.models.contains { $0.id == id }
+        return !featured.contains(id) && model.selectableModels.contains { $0.id == id }
     }
 
     /// A new model or level invalidates the "Make default" confirmation.
@@ -340,10 +341,11 @@ struct ModelChip: View {
     }
 
     @ViewBuilder private func groupedModelOptions(_ featuredIDs: [String], previousExpanded: Bool) -> some View {
-        let featured = featuredIDs.compactMap { id in model.models.first { $0.id == id } }
-        let previous = model.models.filter { !featuredIDs.contains($0.id) }
+        let listed = model.selectableModels
+        let featured = featuredIDs.compactMap { id in listed.first { $0.id == id } }
+        let previous = listed.filter { !featuredIDs.contains($0.id) }
         modelOption(L10n.text("Авто", "Auto"), id: "")
-        if !model.currentModel.isEmpty && !model.models.contains(where: { $0.id == model.currentModel }) {
+        if !model.currentModel.isEmpty && !listed.contains(where: { $0.id == model.currentModel }) {
             modelOption(discoveredModelTitle(model.currentModel), id: model.currentModel)
         }
         ForEach(featured, id: \.id) { modelOption(discoveredModelTitle($0.id, displayName: $0.displayName), id: $0.id) }

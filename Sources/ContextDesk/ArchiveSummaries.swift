@@ -47,7 +47,7 @@ extension DeskModel {
                     append(connection, model: entry.id, label: entry.name, provider: profile.name)
                 }
             } else {
-                let discovered = agentState(connection).models
+                let discovered = selectableModels(for: connection)
                 if !discovered.isEmpty {
                     for id in profile.featuredComposerModels {
                         if let info = discovered.first(where: { $0.id == id }) {

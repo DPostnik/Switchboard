@@ -236,7 +236,7 @@ struct RemoteChatCacheKey: Equatable {
         }
         // Existing chats' settings list the models of the agent whose chats the phone may configure.
         let settingsOptions = remoteSettingsAgent.map { agent in
-            agentState(agent).models.map { remoteModelOption($0, agent: agent) }
+            selectableModels(for: agent).map { remoteModelOption($0, agent: agent) }
         } ?? []
         // New-chat models of every ready agent: the default agent's first, then the others in registration order.
         let lists = agentIDs.map { id in (id, remoteReady(id) ? remoteNewChatModels(id) : []) }.filter { !$0.1.isEmpty }
@@ -475,7 +475,7 @@ struct RemoteChatCacheKey: Equatable {
                                   efforts: efforts.isEmpty ? nil : efforts, defaultEffort: defaultEffort)
             }
         }
-        return agentState(id).models.map { remoteModelOption($0, agent: id, tag: tag) }
+        return selectableModels(for: id).map { remoteModelOption($0, agent: id, tag: tag) }
     }
     private var canCreateRemoteChat: Bool { agentIDs.contains(where: remoteReady) }
 }

@@ -108,6 +108,8 @@ struct AgentProfile: Sendable {
     var sessionDefault: (model: String, effort: String)? = nil
     /// Discovered models to show first in the composer, with remaining models in a submenu.
     var featuredComposerModels: [String] = []
+    /// Discovered model IDs omitted from model pickers while kept in `models` for internal features and existing chats.
+    var hiddenModels: Set<String> = []
     /// Composer labels keyed by the provider's model ID.
     var composerModelTitles: [String: String] = [:]
     /// Reasoning levels omitted from the composer's discovered-model menu.

@@ -474,6 +474,13 @@ enum AgentIntegrationFactory {
             }),
         systemImage: "sparkle",
         sessionDefault: (model: AntigravityProfile.defaultModel, effort: AntigravityProfile.defaultEffort),
+        hiddenModels: [
+            "gemini-4-carbon",
+            "gemini-helium",
+            "gemini-4-hydrogen",
+            "gemini-pro-orchestrator",
+            "gemini-pro-orchestrator-neon",
+        ],
         subagentsByDefault: { AgentModelContext.delegatesByDefault(model: $0, provider: .antigravity) })
 
     /// The Claude adapter's model, effort and advisor catalog in the app's neutral form.
