@@ -238,10 +238,12 @@ $ swift test
     #expect(fileLinks.contains { $0.0.hasSuffix("View.swift:3") && !$0.0.contains("/") })
     #expect(!view.transcript.string.contains(directory.path))
     #expect(storage.attribute(.link, at: location(of: "Missing.swift", in: view), effectiveRange: nil) == nil)
-    // A long bare URL is shortened but opens the full address.
-    let site = location(of: "example.com/very/long/…", in: view)
+    // A long bare URL stays complete in the rendered text and opens the full address.
+    let fullURL = "https://example.com/very/long/path/that/keeps/going/and/going/on"
+    let site = location(of: fullURL, in: view)
     try #require(site != NSNotFound)
-    #expect((storage.attribute(.link, at: site, effectiveRange: nil) as? URL)?.absoluteString.hasSuffix("/and/going/on") == true)
+    #expect(!view.transcript.string.contains("example.com/very/long/…"))
+    #expect((storage.attribute(.link, at: site, effectiveRange: nil) as? URL)?.absoluteString == fullURL)
     // Without a project, relative paths stay text.
     let plain = renderedView("Sources/View.swift:12")
     #expect(plain.transcript.textStorage?.attribute(.link, at: 0, effectiveRange: nil) == nil)

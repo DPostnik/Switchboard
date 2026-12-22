@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Stopped truncating long bare URLs with `…` in native macOS chat transcripts (including blockquotes and wide tables), so full URLs from all agent families stay visible as written.
+
 - Hid secondary Antigravity models (`Gemini Carbon`, `Gemini Helium`, `Gemini Hydrogen`, `Orchestrator (Carbon)`, and `Orchestrator (Neon)`) from Switchboard model pickers across macOS and Web while keeping raw discovered models intact for internal progress summaries and existing chats.
 
 - Updated the pinned Antigravity CLI compatibility and official darwin_arm64 archive from 1.5.26 to 1.6.2.

@@ -24,15 +24,13 @@ extension NSAttributedString.Key {
 
     /// How agent text is decorated in the transcript. Defaults keep the literal text.
     public struct Options {
-        /// File links get an icon and a compact name; long bare URLs are shortened to their host.
+        /// File links get an icon and a compact name.
         public var chips = false
         /// Relative paths in prose and inline code resolve against this directory.
         public var baseDirectory: URL?
         public var fileExists: @MainActor (String) -> Bool = { TranscriptLinks.cachedFileExists($0) }
         /// The document being shown, if any: `[[wiki links]]` resolve from it.
         public var source: URL?
-        /// Bare URLs longer than this show as host and first path segments.
-        public var urlDisplayLimit = 48
         public init(chips: Bool = false, baseDirectory: URL? = nil, source: URL? = nil) {
             self.chips = chips; self.baseDirectory = baseDirectory; self.source = source
         }
@@ -255,13 +253,7 @@ extension NSAttributedString.Key {
         } else {
             style[.underlineStyle] = NSUnderlineStyle.single.rawValue
             style[.underlineColor] = DeskPalette.ns.accentDeep.withAlphaComponent(0.35)
-            var title = text
-            if text == url.absoluteString, text.count > options.urlDisplayLimit, let host = url.host {
-                let path = url.path.split(separator: "/").prefix(2).joined(separator: "/")
-                title = host.replacingOccurrences(of: #"^www\."#, with: "", options: .regularExpression)
-                    + (path.isEmpty ? "" : "/" + path) + "/…"
-            }
-            result.append(NSAttributedString(string: title, attributes: style))
+            result.append(NSAttributedString(string: text, attributes: style))
         }
         return result
     }

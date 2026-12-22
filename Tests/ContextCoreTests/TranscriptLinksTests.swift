@@ -98,6 +98,15 @@ import ContextTranscript
     #expect(rendered.attribute(.link, at: 7, effectiveRange: nil) as? URL == URL(string: "https://example.com"))
 }
 
+@Test @MainActor func longBareURLsRenderInFullWithChips() throws {
+    let urlString = "https://github.com/acedia-studio/acedia-desk-v2/pull/1?tab=files&diff=unified#discussion_r123"
+    let rendered = TranscriptLinks.render("PR: \(urlString)", attributes: [:], options: TranscriptLinks.Options(chips: true))
+    #expect(rendered.string == "PR: \(urlString)")
+    #expect(!rendered.string.contains("…"))
+    let link = try #require(rendered.attribute(.link, at: 4, effectiveRange: nil) as? URL)
+    #expect(link.absoluteString == urlString)
+}
+
 @Test @MainActor func pastedImagePathsBecomeThumbnailsWithFileLinks() throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("images-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

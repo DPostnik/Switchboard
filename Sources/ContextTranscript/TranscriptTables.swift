@@ -18,10 +18,8 @@ extension NSAttributedString.Key {
         table.hidesEmptyCells = false
         table.setContentWidth(100, type: .percentageValueType)
         let alignments = model.displayAlignments
-        // Wide tables: smaller type and short URLs keep columns readable in narrow panes.
+        // Wide tables: smaller type keeps columns readable in narrow panes.
         let wide = model.alignments.count >= 5
-        var options = options
-        if wide { options.urlDisplayLimit = 24 }
         let size: CGFloat = wide ? 12 : 13.5
         for (rowIndex, row) in model.rows.enumerated() {
             for (column, value) in row.enumerated() {
