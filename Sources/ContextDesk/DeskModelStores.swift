@@ -79,7 +79,7 @@ import ContextCore
     private(set) var noticesRevision: UInt64 = 0
     private(set) var unreadResponseItems: [String: String] = [:]
     private(set) var showingAttention = false
-    /// The project chip chosen on the Overview page; nil shows all projects.
+    /// The project whose page Overview shows; nil shows the tiles of all projects.
     var overviewProjectID: UUID?
     @ObservationIgnored let changes = PassthroughSubject<Void, Never>()
 

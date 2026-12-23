@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import SwiftUI
 import Testing
+import ContextTranscript
 @testable import ContextCore
 @testable import ContextDesk
 
@@ -103,12 +104,12 @@ private let exampleFile = URL(fileURLWithPath: #filePath).deletingLastPathCompon
     ]
     #expect(fixture.rows == ["ordinary", "pinned", "joined", "elsewhere"])
     #expect(fixture.sidebar.favorites.map(\.id) == ["pinned"])
-    #expect(model.overviewChats.allSatisfy { $0.progress == nil } && Set(model.overviewChats.map(\.id)) == fixture.rows)
+    #expect(model.overviewChats.allSatisfy { $0.state == .done } && Set(model.overviewChats.map(\.id)) == fixture.rows)
 
     // Hidden from the start of a run, while Overview shows that it works.
     model.runs["routine", default: ChatRunState()].running = true
     #expect(!fixture.rows.contains("routine") && fixture.sidebar.projects.first?.runningChatTitles == [])
-    #expect(model.overviewChats.first { $0.id == "routine" }?.progress == .running)
+    #expect(model.overviewChats.first { $0.id == "routine" }?.state == .inProgress(.running))
     model.runs["routine"]?.running = false
 
     // A hidden chat that needs the user is on the page and marks its project.
@@ -142,8 +143,81 @@ private let exampleFile = URL(fileURLWithPath: #filePath).deletingLastPathCompon
         fixture.chat("unseen"),
     ]
     let ids = model.state.chats.map(\.id)
-    #expect(!model.overviewChats.contains { $0.id == "asks" })
+    #expect(model.overviewChats.first { $0.id == "asks" }?.state == .waiting(.reply))
     #expect(Set(model.archivableDoneChats(ids.filter { $0 != "unseen" })) == ["read", "checked"])
+}
+
+@Test @MainActor func aTileShowsTheThreeMostUrgentChatsAndCountsTheRest() throws {
+    let fixture = try OverviewFixture(enabled: false), now = Date()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    func entry(_ id: String, _ state: ChatState, age: TimeInterval = 0, unread: Bool = false) -> OverviewChat {
+        OverviewChat(chat: fixture.chat(id) { $0.updated = now.addingTimeInterval(-age); $0.unreadCompletionID = unread ? "c" : nil }, state: state)
+    }
+    let all = [entry("read", .done, age: 60), entry("done", .done, unread: true), entry("queued", .inProgress(.queued)), entry("server", .inProgress(.background)),
+               entry("old run", .inProgress(.running), age: 60), entry("run", .inProgress(.running)),
+               entry("reply", .waiting(.reply)), entry("approval", .waiting(.approval), age: 60)]
+    #expect(OverviewChat.ordered(all).map(\.id) == ["approval", "reply", "run", "old run", "server", "queued", "done", "read"])
+    // "N more" leaves out the answer the user has read.
+    let tile = OverviewTile.make(fixture.project, chats: all)
+    #expect(tile.rows.map(\.id) == ["approval", "reply", "run"] && tile.more == 4 && tile.waiting == 2 && !tile.isQuiet)
+    let three = OverviewTile.make(fixture.project, chats: Array(all[1...3]))
+    #expect(three.rows.map(\.id) == ["server", "queued", "done"] && three.more == 0 && three.waiting == 0)
+    #expect(OverviewTile.make(fixture.project, chats: []).isQuiet && OverviewTile.make(fixture.project, chats: [all[0]]).isQuiet)
+    #expect(!OverviewTile.make(fixture.project, chats: [], entries: 1).isQuiet)
+}
+
+@Test @MainActor func aRowCountsStepsOnlyWhenTheAgentKeepsAList() throws {
+    let fixture = try OverviewFixture(enabled: false), now = Date()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let chat = fixture.chat("run") { $0.updated = now }
+    let steps = (1...5).map { TurnProgressStep(title: "Step \($0)", status: $0 <= 3 ? .completed : $0 == 4 ? .inProgress : .pending) }
+    var progress = TurnProgressState(turnID: "t", steps: steps, activeToolTitle: "Read file")
+    let running = OverviewChat(chat: chat, state: .inProgress(.running))
+    #expect(running.status(progress, short: true) == L10n.text("3 из 5", "3 of 5") && progress.currentAction == "Step 4")
+    progress.steps = []
+    #expect(running.status(progress, short: true) == ChatState.Progress.running.title && progress.currentAction == "Read file")
+    #expect(running.status(nil, short: false) == ChatState.Progress.running.title && TurnProgressState(turnID: "t").currentAction == nil)
+    #expect(OverviewChat(chat: chat, state: .inProgress(.limit)).status(nil, short: false) == ChatState.Progress.limit.title)
+    #expect(OverviewChat(chat: chat, state: .waiting(.failed)).status(nil, short: true) == ChatState.Waiting.failed.title)
+    let done = OverviewChat(chat: chat, state: .done)
+    #expect(done.status(nil, short: true, now: now) != done.status(nil, short: true, now: now.addingTimeInterval(48 * 3600)))
+}
+
+@Test @MainActor func aDoneChatLeavesItsTileAfterTheUserReadsIt() async throws {
+    let fixture = try OverviewFixture(), model = fixture.model, center = model.projectOverviews
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    model.state.chats = [
+        fixture.chat("done", in: fixture.other) { $0.unreadCompletionID = "c" },
+        fixture.chat("asks") { $0.turnCheck = TurnCheck(checkedUpdatedAt: $0.updated, waits: true, summary: "Which?") },
+        fixture.chat("run", in: fixture.other),
+    ]
+    model.runs["run", default: ChatRunState()].running = true
+    func tiles() -> [OverviewTile] { model.overviewTiles(model.overviewWaiting) }
+    #expect(tiles().map(\.id) == [fixture.project.id, fixture.other.id] && tiles()[1].rows.map(\.id) == ["run", "done"])
+    // The question is a row of the tile, not a second entry.
+    #expect(tiles()[0].waiting == 1 && tiles()[0].entries == 0)
+
+    // Steps of a running turn reach only the row's status text: neither the page nor a tile reads them.
+    let fired = FiredFlag()
+    withObservationTracking { _ = tiles(); _ = model.overviewWaiting } onChange: { fired.set() }
+    model.activity.setTurnProgress(TurnProgressState(turnID: "t", steps: [.init(title: "Read", status: .inProgress)]), for: "run")
+    #expect(!fired.value)
+
+    let index = try #require(model.state.chats.firstIndex { $0.id == "done" })
+    model.state.chats[index].unreadCompletionID = nil
+    #expect(tiles()[1].rows.map(\.id) == ["run"] && tiles()[1].more == 0)
+    #expect(model.overviewChats.contains { $0.id == "done" && $0.state == .done })
+    model.runs["run"]?.running = false
+    #expect(tiles()[1].isQuiet)
+
+    // Project cards keep a tile without chats.
+    model.state.chats = []
+    try fixture.write()
+    center.start(model: model)
+    #expect(await fixture.eventually { center.snapshots[fixture.project.id]?.cards.count == 3 })
+    #expect(tiles()[0].entries == 3 && tiles()[0].rows.isEmpty && !tiles()[0].isQuiet && tiles()[1].isQuiet)
+    _ = model.state.hideProject(fixture.other.id)
+    #expect(tiles().map(\.id) == [fixture.project.id])
 }
 
 @Test @MainActor func theWebClientGetsTheSamePageAndMayRunOnlyListedRoutines() async throws {
@@ -236,6 +310,34 @@ private let exampleFile = URL(fileURLWithPath: #filePath).deletingLastPathCompon
         model.updateProjectOverview(fixture.project.id, OverviewModule(enabled: true))
         try capture(ProjectSettingsView(model: model, project: model.state.projects[0], section: .overview), size: NSSize(width: 780, height: 560), theme,
                     to: folder.appendingPathComponent("settings-\(theme.isDark ? "dark" : "light")-\(language).png"))
+    }
+    // The common page in a 1280x800 window next to the sidebar: six projects, three questions.
+    model.updateProjectOverview(fixture.project.id, OverviewModule(enabled: false))
+    await center.refresh()
+    let names = ["codex-headroom-client", "job-search", "nextjs-sanity-platform", "acedia-desk-v2", "super-wiki", "psy-wiki"]
+    let projects = names.map { Project(path: fixture.root.appendingPathComponent($0).path) }
+    model.state.projects = projects; model.state.overviewActions = []; model.jobLedger.jobs = []; model.jobLedger.runs = []
+    func asks(_ title: String, _ project: Project, _ question: String) -> Chat {
+        fixture.chat(title, in: project) { $0.turnCheck = TurnCheck(checkedUpdatedAt: $0.updated, waits: true, summary: question) }
+    }
+    model.state.chats = [
+        asks("Find what makes the app slow", projects[0], "Start with the long chats? They stutter because of the minimap; the agent found the cause and proposes the order of work."),
+        asks("Applications", projects[1], "Help with two applications? One needs a button and a check that only you can pass, the other needs a code from a letter. Both close on 26 December, so there are three days left for them."),
+        asks("Where the project goes next", projects[2], "Where should the trial site live?"),
+        fixture.chat("Coordinator design with a long title that does not fit", in: projects[0]), fixture.chat("Fix the header", in: projects[0]),
+    ] + (1...3).map { number in fixture.chat("Done \(number)", in: projects[0]) { $0.unreadCompletionID = "c"; $0.recap = "The change is ready." } }
+      + (4...5).map { number in fixture.chat("Done \(number)", in: projects[number - 1]) { $0.unreadCompletionID = "c"; $0.updated = Date().addingTimeInterval(-90_000) } }
+      + [fixture.chat("Read before", in: projects[0]) { $0.recap = "Nothing to do." }]
+    for id in ["Coordinator design with a long title that does not fit", "Fix the header"] { model.runs[id, default: ChatRunState()].running = true }
+    model.activity.setTurnProgress(TurnProgressState(turnID: "t", steps: (1...5).map { .init(title: "Step \($0)", status: $0 <= 3 ? .completed : $0 == 4 ? .inProgress : .pending) }), for: "Fix the header")
+    defer { InterfaceZoom.shared.set(1) }
+    for (theme, zoom) in [(AppTheme.swissZinc, 1), (.midnightSlate, 1), (.swissZinc, 1.4)] as [(AppTheme, Double)] {
+        AppThemeStore.shared.set(theme); InterfaceZoom.shared.set(zoom)
+        for (name, project) in [("tiles", nil), ("project", projects[0].id)] as [(String, UUID?)] {
+            model.attentionState.overviewProjectID = project
+            try capture(OverviewView(model: model), size: NSSize(width: 995, height: 748), theme,
+                        to: folder.appendingPathComponent("\(name)-\(theme.isDark ? "dark" : "light")-\(zoom)-\(language).png"))
+        }
     }
     AppThemeStore.shared.set(.defaultTheme)
 }

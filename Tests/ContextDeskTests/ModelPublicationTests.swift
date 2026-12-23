@@ -168,7 +168,7 @@ private func completion(_ turn: String) -> AgentTurnCompletion {
     } == false)
 }
 
-private final class FiredFlag: @unchecked Sendable {
+final class FiredFlag: @unchecked Sendable {
     private let lock = NSLock()
     private var fired = false
     func set() { lock.withLock { fired = true } }

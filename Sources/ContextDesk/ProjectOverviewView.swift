@@ -250,47 +250,35 @@ struct BuildQueueStrip: View {
     @ObservedObject var model: DeskModel
     @ObservedObject var observer: VerificationQueueObserver
     let project: Project
-    let showsProject: Bool
 
-    /// The chosen project shows its queue even when it is idle; the common page lists only queues with work.
-    static func projects(model: DeskModel, only selected: Project?) -> [Project] {
-        model.state.visibleProjects.filter { project in
-            guard selected == nil || selected?.id == project.id, let summary = summary(model.verificationObserver.snapshots[project.path]) else { return false }
-            return selected != nil || !summary.isIdle || restartPending(project, model: model)
-        }
-    }
-
-    private static func summary(_ snapshot: ProjectVerificationSnapshot?) -> VerificationStatus.Summary? {
-        snapshot.flatMap { $0.status?.summary(forceReleasedSlotIDs: $0.forceReleasedSlotIDs, removedWaitlistIDs: $0.removedWaitlistIDs) }
-    }
-    private static func restartPending(_ project: Project, model: DeskModel) -> Bool {
-        model.restartRequested && model.verificationObserver.runningBuild.hostProject(in: model)?.id == project.id
+    private var summary: VerificationStatus.Summary? {
+        observer.snapshots[project.path].flatMap { $0.status?.summary(forceReleasedSlotIDs: $0.forceReleasedSlotIDs, removedWaitlistIDs: $0.removedWaitlistIDs) }
     }
 
     var body: some View {
-        Button { ProjectVerificationWindow.show(path: project.path, model: model) } label: {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Image(systemName: "hammer.fill").font(.ui(size: 11, weight: .semibold)).foregroundStyle(DeskPalette.accent).frame(width: 12)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text([L10n.text("Очередь сборки", "Build queue"), showsProject ? project.name : nil].compactMap { $0 }.joined(separator: " · "))
-                        .font(.ui(.body).weight(.medium)).foregroundStyle(DeskPalette.ink)
-                    Text(verbatim: line).font(.ui(.caption)).foregroundStyle(.secondary).lineLimit(2)
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right").font(.ui(.caption).weight(.semibold)).foregroundStyle(.tertiary)
-            }.accessibilityElement(children: .combine)
+        if let summary {
+            Button { ProjectVerificationWindow.show(path: project.path, model: model) } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Image(systemName: "hammer.fill").font(.ui(size: 11, weight: .semibold)).foregroundStyle(DeskPalette.accent).frame(width: 12)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(L10n.text("Очередь сборки", "Build queue")).font(.ui(.body).weight(.medium)).foregroundStyle(DeskPalette.ink)
+                        Text(verbatim: line(summary)).font(.ui(.caption)).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.ui(.caption).weight(.semibold)).foregroundStyle(.tertiary)
+                }.accessibilityElement(children: .combine)
+            }
+            .buttonStyle(OverviewCardStyle(wash: DeskPalette.accentWash))
+            .help(L10n.text("Открыть очередь проверок", "Open the verification queue"))
         }
-        .buttonStyle(OverviewCardStyle(wash: DeskPalette.accentWash))
-        .help(L10n.text("Открыть очередь проверок", "Open the verification queue"))
     }
 
-    private var line: String {
-        guard let summary = Self.summary(observer.snapshots[project.path]) else { return "" }
+    private func line(_ summary: VerificationStatus.Summary) -> String {
         var parts: [String] = []
         if let current = summary.current { parts.append("\(current.stage): \(current.title)") }
         if summary.waiting > 0 { parts.append(L10n.text("ждут: \(summary.waiting)", "waiting: \(summary.waiting)")) }
         if summary.needsLiveCheck > 0 { parts.append(L10n.text("нужна проверка в приложении: \(summary.needsLiveCheck)", "need a check in the app: \(summary.needsLiveCheck)")) }
-        if Self.restartPending(project, model: model) { parts.append(L10n.text("ждёт перезапуска приложения", "waiting for the app restart")) }
+        if model.restartRequested, model.verificationObserver.runningBuild.hostProject(in: model)?.id == project.id { parts.append(L10n.text("ждёт перезапуска приложения", "waiting for the app restart")) }
         return parts.isEmpty ? L10n.text("Свободна", "Free") : parts.joined(separator: " · ")
     }
 }

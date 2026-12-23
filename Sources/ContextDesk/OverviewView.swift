@@ -2,9 +2,9 @@ import SwiftUI
 import ContextTranscript
 import ContextCore
 
-/// The Overview page: what waits for the user, what is in progress and what is done, for all projects or for one.
-/// A project with the Overview module also shows the blocks from its data file and its routines (`ProjectOverviewBlocks`).
-/// Important messages stay until the user marks them resolved; empty sections are hidden.
+/// The Overview page. The common page shows what needs the user and one tile per project
+/// (`OverviewTile`). The page of a project (`attentionState.overviewProjectID`) lists all its chats, the blocks of its
+/// Overview module and its routines (`ProjectOverviewBlocks`). Important messages stay until the user marks them resolved.
 struct OverviewView: View {
     @ObservedObject var model: DeskModel
     @State private var showingResolved = false
@@ -13,44 +13,148 @@ struct OverviewView: View {
     private static let doneLimit = 10
 
     var body: some View {
-        let projects = model.state.visibleProjects
-        let project = projects.first { $0.id == model.attentionState.overviewProjectID }
+        let project = model.state.visibleProjects.first { $0.id == model.attentionState.overviewProjectID }
         let everything = model.overviewWaiting
-        let waiting = everything.filter { project == nil || $0.project == project?.id }
-        let chats = model.overviewChats.filter { project == nil || $0.chat.projectID == project?.id }
         ScrollView {
-            VStack(alignment: .leading, spacing: 32) {
-                VStack(alignment: .leading, spacing: 14) {
-                    Label(L10n.text("Обзор", "Overview"), systemImage: "tray.full")
-                        .font(.ui(.title2).weight(.semibold)).foregroundStyle(DeskPalette.ink)
-                    chips(projects, selected: project, waiting: everything)
-                }
-                moduleNotices(project)
-                waitingSection(waiting, project: project)
-                if let project, project.hasOverviewModule {
-                    ProjectOverviewBlocks(model: model, project: project, overview: model.projectOverviews.snapshots[project.id]?.overview)
-                }
-                progressSection(chats.filter { $0.progress != nil }, project: project)
-                doneSection(chats.filter { $0.progress == nil }.map(\.chat), project: project)
-            }.padding(24).frame(maxWidth: 760, alignment: .leading).frame(maxWidth: .infinity)
+            Group {
+                if let project { projectPage(project, waiting: everything.filter { $0.project == project.id }) } else { commonPage(everything) }
+            }.padding(.horizontal, .ui(24)).padding(.vertical, .ui(16)).frame(maxWidth: .infinity)
         }
+        // Each page starts at its top.
+        .id(project?.id)
         .background(DeskPalette.canvas)
         .onChange(of: project?.id) { showingAllDone = false }
     }
 
-    private func chips(_ projects: [Project], selected: Project?, waiting: [(project: UUID?, item: OverviewWaitingItem)]) -> some View {
-        let counts = waiting.reduce(into: [UUID: Int]()) { counts, entry in if let id = entry.project { counts[id, default: 0] += 1 } }
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: .ui(6)) {
-                ProjectChip(title: L10n.text("Все", "All"), count: waiting.count, selected: selected == nil) { model.attentionState.overviewProjectID = nil }
-                ForEach(projects) { project in
-                    ProjectChip(title: project.name, count: counts[project.id, default: 0], selected: selected?.id == project.id) {
-                        model.attentionState.overviewProjectID = project.id
-                    }.help(project.path)
+    private func openProject(_ id: UUID?) { model.attentionState.overviewProjectID = id }
+
+    // MARK: Common page
+
+    private func commonPage(_ waiting: [(project: UUID?, item: OverviewWaitingItem)]) -> some View {
+        let tiles = model.overviewTiles(waiting), quiet = tiles.filter(\.isQuiet)
+        return VStack(alignment: .leading, spacing: .ui(22)) {
+            moduleNotices(nil)
+            waitingSection(waiting, project: nil)
+            VStack(alignment: .leading, spacing: .ui(8)) {
+                pageHeader(L10n.text("Проекты", "Projects"))
+                if quiet.count < tiles.count {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: .ui(290)), spacing: .ui(10), alignment: .top)], spacing: .ui(10)) {
+                        ForEach(tiles.filter { !$0.isQuiet }) { OverviewTileView(tile: $0, model: model).equatable() }
+                    }
                 }
-            }.padding(1)
+                if !quiet.isEmpty { quietLine(quiet.map(\.project)) }
+            }
+        }.frame(maxWidth: .ui(1080), alignment: .leading)
+    }
+
+    private func quietLine(_ projects: [Project]) -> some View {
+        WrapLayout(spacing: .ui(2)) {
+            Text(L10n.text("Без изменений:", "No changes:")).font(.ui(.callout)).foregroundStyle(DeskPalette.muted).padding(.vertical, .ui(6))
+            ForEach(projects) { project in
+                Button { openProject(project.id) } label: { Text(verbatim: project.name).lineLimit(1) }
+                    .buttonStyle(DeskButtonStyle(kind: .text, compact: true)).help(project.path)
+            }
         }
     }
+
+    // MARK: Project page
+
+    private func projectPage(_ project: Project, waiting: [(project: UUID?, item: OverviewWaitingItem)]) -> some View {
+        let chats = OverviewChat.ordered(model.overviewChats.filter { $0.chat.projectID == project.id })
+        // The list below names the waiting chats, so the section keeps only the cards.
+        let cards = waiting.filter { if case .chat = $0.item { false } else { true } }
+        return VStack(alignment: .leading, spacing: .ui(24)) {
+            VStack(alignment: .leading, spacing: .ui(6)) {
+                Button { openProject(nil) } label: { Label(L10n.text("Обзор", "Overview"), systemImage: "chevron.left") }
+                    .buttonStyle(DeskButtonStyle(kind: .text, compact: true)).padding(.leading, .ui(-6))
+                    .help(L10n.text("Ко всем проектам", "Back to all projects")).accessibilityLabel(L10n.text("Назад к обзору", "Back to Overview"))
+                HStack(spacing: .ui(8)) {
+                    Text(verbatim: project.name).font(.ui(.title2).weight(.semibold)).foregroundStyle(DeskPalette.ink).lineLimit(1)
+                        .help(project.path).accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: .ui(8))
+                    archiveDoneButton(chats)
+                    Button { model.selectProject(project.id); model.focusComposer() } label: {
+                        Label(L10n.text("Новый чат", "New chat"), systemImage: "square.and.pencil")
+                    }.buttonStyle(DeskButtonStyle(kind: .primary, compact: true)).fixedSize()
+                }
+            }
+            moduleNotices(project)
+            if !cards.isEmpty || model.attention.resolved.contains(where: { model.projectID(of: $0) == project.id }) { waitingSection(cards, project: project) }
+            BuildQueueStrip(model: model, observer: model.verificationObserver, project: project)
+            chatsSection(chats)
+            if project.hasOverviewModule {
+                ProjectOverviewBlocks(model: model, project: project, overview: model.projectOverviews.snapshots[project.id]?.overview)
+            }
+        }.frame(maxWidth: .ui(760), alignment: .leading)
+    }
+
+    @ViewBuilder private func archiveDoneButton(_ chats: [OverviewChat]) -> some View {
+        if chats.contains(where: { $0.state == .done }) {
+            let archivable = model.archivableDoneChats(chats.map(\.id)), disabled = archivable.isEmpty || archiving
+            Button(L10n.text("Архивировать готовое (\(archivable.count))", "Archive all done (\(archivable.count))")) {
+                archiving = true
+                Task { await model.archiveDoneChats(archivable); archiving = false }
+            }
+            .buttonStyle(DeskButtonStyle(compact: true)).disabled(disabled).foregroundStyle(disabled ? DeskPalette.muted : DeskPalette.ink).fixedSize()
+            .help(L10n.text("Кроме закреплённых, защищённых от архива, чатов незаконченного плана и новых ответов, которые ещё не проверены на вопрос к тебе. Полный вывод инструментов в архиве сокращается и не возвращается.",
+                            "Except pinned and protected chats, chats of an unfinished plan and new answers not yet checked for a question to you. Full tool output is reduced in the archive and is not restored."))
+        }
+    }
+
+    private func chatsSection(_ chats: [OverviewChat]) -> some View {
+        let active = chats.filter { $0.state != .done }, done = chats.filter { $0.state == .done }
+        return VStack(alignment: .leading, spacing: .ui(6)) {
+            pageHeader(L10n.text("Чаты", "Chats"), count: chats.count)
+            if chats.isEmpty {
+                Text(L10n.text("В этом проекте нет активных чатов.", "This project has no active chats.")).font(.ui(.callout)).foregroundStyle(.secondary)
+            }
+            VStack(alignment: .leading, spacing: .ui(2)) {
+                ForEach(active) { chatRow($0) }
+                ForEach(showingAllDone ? done[...] : done.prefix(Self.doneLimit)) { chatRow($0) }
+            }.padding(.horizontal, .ui(-14)) // The rows' icons line up with the headers; only the hover fill sticks out.
+            if done.count > Self.doneLimit {
+                Button(showingAllDone ? L10n.text("Показать меньше", "Show less") : L10n.text("Показать все готовые (\(done.count))", "Show all done (\(done.count))")) {
+                    showingAllDone.toggle()
+                }.buttonStyle(DeskButtonStyle(kind: .text, compact: true))
+            }
+        }
+    }
+
+    private func chatRow(_ entry: OverviewChat) -> some View {
+        let chat = entry.chat, done = entry.state == .done, archiveWidth: CGFloat = .ui(34)
+        return chatButton(chat, wash: .clear) {
+            HStack(alignment: .top, spacing: .ui(10)) {
+                OverviewStateIcon(state: entry.state)
+                VStack(alignment: .leading, spacing: .ui(2)) {
+                    HStack(spacing: .ui(6)) {
+                        Text(chat.title).font(.ui(.body).weight(.medium)).foregroundStyle(DeskPalette.ink).lineLimit(1)
+                        if chat.hasUnreadResponse {
+                            Circle().fill(DeskPalette.unread).frame(width: .ui(7), height: .ui(7))
+                                .accessibilityLabel(L10n.text("Непрочитанный ответ", "Unread response"))
+                        }
+                    }
+                    if entry.state == .inProgress(.running) {
+                        OverviewChatAction(chatID: chat.id, activity: model.activity)
+                    } else if let line = model.attentionDetail(chat) {
+                        Text(line).font(.ui(.callout)).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                }
+                Spacer(minLength: .ui(8))
+                OverviewChatStatus(entry: entry, activity: model.activity, short: false).padding(.top, .ui(2))
+            }.padding(.trailing, done ? archiveWidth : 0)
+        }
+        .overlay(alignment: .trailing) {
+            if done {
+                Button { Task { await model.archiveChats([chat.id]) } } label: { Image(systemName: "archivebox") }
+                    .buttonStyle(SidebarIconButtonStyle(width: archiveWidth))
+                    .disabled(!model.canDeleteChat(chat.id))
+                    .help(L10n.text("Архивировать", "Archive")).accessibilityLabel(L10n.text("Архивировать: \(chat.title)", "Archive: \(chat.title)"))
+                    .padding(.trailing, .ui(8))
+            }
+        }
+    }
+
+    // MARK: Pieces
 
     /// Why a project's own data is missing, old or incomplete.
     @ViewBuilder private func moduleNotices(_ project: Project?) -> some View {
@@ -68,7 +172,7 @@ struct OverviewView: View {
         }
     }
 
-    // MARK: Waiting for you
+    // MARK: Needs you
 
     private func waitingSection(_ entries: [(project: UUID?, item: OverviewWaitingItem)], project: Project?) -> some View {
         var cards: [ProjectOverviewCardRow.Entry] = [], browser: [BrowserAssistCenter.Item] = [], pullRequests: [PullRequestAlert] = []
@@ -85,9 +189,10 @@ struct OverviewView: View {
             }
         }
         let resolved = model.attention.resolved.filter { project == nil || model.projectID(of: $0) == project?.id }
-        return VStack(alignment: .leading, spacing: 20) {
-            pageHeader(L10n.text("Ждёт тебя", "Waiting for you"), count: entries.count)
-            if entries.isEmpty { calm }
+        return VStack(alignment: .leading, spacing: .ui(14)) {
+            // A project page without entries shows only its resolved messages here.
+            if project == nil || !entries.isEmpty { pageHeader(L10n.text("Нужно от тебя", "Needs you"), count: entries.isEmpty ? nil : entries.count) }
+            if project == nil, entries.isEmpty { calm }
             if !browser.isEmpty { BrowserAssistSection(model: model, items: browser) }
             if !cards.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
@@ -95,124 +200,35 @@ struct OverviewView: View {
                     ForEach(cards) { ProjectOverviewCardRow(model: model, entry: $0) }
                 }
             }
-            if !chats.isEmpty { waitingChats(chats, showsProject: project == nil) }
+            if !chats.isEmpty { waitingChats(chats, titled: chats.count < entries.count) }
             if !pullRequests.isEmpty { PullRequestAlertsSection(model: model, alerts: pullRequests) }
             if !important.isEmpty || !resolved.isEmpty { importantSection(open: important, resolved: resolved) }
             if !notices.isEmpty { notificationsSection(notices) }
         }
     }
 
-    // MARK: In progress
-
-    @ViewBuilder private func progressSection(_ chats: [OverviewChat], project: Project?) -> some View {
-        let strips = BuildQueueStrip.projects(model: model, only: project)
-        if !chats.isEmpty || !strips.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                pageHeader(L10n.text("В работе", "In progress"), count: chats.count)
-                ForEach(strips) { BuildQueueStrip(model: model, observer: model.verificationObserver, project: $0, showsProject: project == nil) }
-                ForEach(chats) { entry in
-                    chatButton(entry.chat) {
-                        HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            Image(systemName: "circle.dotted").font(.ui(size: 11, weight: .semibold)).foregroundStyle(DeskPalette.accent).frame(width: 12)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(entry.chat.title).font(.ui(.body).weight(.medium)).foregroundStyle(DeskPalette.ink).lineLimit(1)
-                                Text([entry.progress?.title, project == nil ? model.project(entry.chat.projectID)?.name : nil].compactMap { $0 }.joined(separator: " · "))
-                                    .font(.ui(.caption)).foregroundStyle(.secondary)
-                            }
-                            Spacer(minLength: 0)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // MARK: Done
-
-    @ViewBuilder private func doneSection(_ chats: [Chat], project: Project?) -> some View {
-        if !chats.isEmpty {
-            let archivable = model.archivableDoneChats(chats.map(\.id))
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    pageHeader(L10n.text("Готово", "Done"), count: chats.count)
-                    Spacer()
-                    Button(L10n.text("Архивировать готовое (\(archivable.count))", "Archive all done (\(archivable.count))")) {
-                        archiving = true
-                        Task { await model.archiveDoneChats(archivable); archiving = false }
-                    }
-                    .buttonStyle(DeskButtonStyle(compact: true)).disabled(archivable.isEmpty || archiving).foregroundStyle(archivable.isEmpty || archiving ? DeskPalette.muted : DeskPalette.ink)
-                    .help(L10n.text("Кроме закреплённых, защищённых от архива, чатов незаконченного плана и новых ответов, которые ещё не проверены на вопрос к тебе. Полный вывод инструментов в архиве сокращается и не возвращается.",
-                                    "Except pinned and protected chats, chats of an unfinished plan and new answers not yet checked for a question to you. Full tool output is reduced in the archive and is not restored."))
-                }
-                ForEach(showingAllDone ? chats[...] : chats.prefix(Self.doneLimit)) { chat in
-                    doneRow(chat, showsProject: project == nil)
-                }
-                if chats.count > Self.doneLimit {
-                    Button(showingAllDone ? L10n.text("Показать меньше", "Show less") : L10n.text("Показать все (\(chats.count))", "Show all (\(chats.count))")) {
-                        showingAllDone.toggle()
-                    }.buttonStyle(DeskButtonStyle(kind: .text, compact: true))
-                }
-            }
-        }
-    }
-
-    private func doneRow(_ chat: Chat, showsProject: Bool) -> some View {
-        chatButton(chat) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Image(systemName: "checkmark").font(.ui(size: 11, weight: .semibold)).foregroundStyle(DeskPalette.positive).frame(width: 12)
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(chat.title).font(.ui(.body).weight(.medium)).foregroundStyle(DeskPalette.ink).lineLimit(1)
-                        if chat.hasUnreadResponse {
-                            Circle().fill(DeskPalette.unread).frame(width: .ui(7), height: .ui(7))
-                                .accessibilityLabel(L10n.text("Непрочитанный ответ", "Unread response"))
-                        }
-                    }
-                    Text([showsProject ? model.project(chat.projectID)?.name : nil, L10n.date(chat.updated)].compactMap { $0 }.joined(separator: " · "))
-                        .font(.ui(.caption)).foregroundStyle(.secondary)
-                    if let line = chat.currentTurnCheck?.summary ?? chat.recap {
-                        Text(line).font(.ui(.callout)).foregroundStyle(.secondary).lineLimit(2)
-                    }
-                }
-                Spacer(minLength: .ui(44))
-            }
-        }
-        .overlay(alignment: .trailing) {
-            Button { Task { await model.archiveChats([chat.id]) } } label: { Image(systemName: "archivebox") }
-                .buttonStyle(SidebarIconButtonStyle())
-                .disabled(!model.canDeleteChat(chat.id))
-                .help(L10n.text("Архивировать", "Archive")).accessibilityLabel(L10n.text("Архивировать: \(chat.title)", "Archive: \(chat.title)"))
-                .padding(.trailing, 10)
-        }
-    }
-
-    private func chatButton(_ chat: Chat, @ViewBuilder label: () -> some View) -> some View {
+    private func chatButton(_ chat: Chat, wash: Color = DeskPalette.subtle, @ViewBuilder label: () -> some View) -> some View {
         Button { Task { await model.openChat(chat) } } label: { label().accessibilityElement(children: .combine) }
-            .buttonStyle(OverviewCardStyle())
+            .buttonStyle(OverviewCardStyle(wash: wash))
             .help(L10n.text("Открыть чат", "Open chat"))
     }
 
-    // MARK: Pieces
-
-    private func pageHeader(_ title: String, count: Int) -> some View {
+    private func pageHeader(_ title: String, count: Int? = nil) -> some View {
         HStack(spacing: 8) {
             Text(title).font(.ui(.title3).weight(.semibold)).foregroundStyle(DeskPalette.ink)
-            Text("\(count)").font(.ui(.callout)).foregroundStyle(.secondary).monospacedDigit()
+            if let count { Text("\(count)").font(.ui(.callout)).foregroundStyle(.secondary).monospacedDigit() }
         }
         .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
     }
 
     private var calm: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                Image(systemName: "checkmark.seal").foregroundStyle(.secondary)
-                Text(L10n.text("Сейчас ничего не ждёт тебя", "Nothing needs you right now")).font(.ui(.body).weight(.medium))
-            }
-            Text(L10n.text("Здесь появятся чаты, которые ждут ответа или одобрения, карточки проектов, важные сообщения рутин и уведомления.",
-                           "Chats waiting for an answer or approval, project cards, important messages from routines and notifications appear here."))
-                .font(.ui(.callout)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: .ui(6)) {
+            HStack(spacing: .ui(8)) {
+                Image(systemName: "checkmark.seal").accessibilityHidden(true)
+                Text(L10n.text("Сейчас ничего не ждёт тебя", "Nothing needs you right now"))
+            }.font(.ui(.body)).foregroundStyle(DeskPalette.muted)
             if !model.notificationsAllowed { enableNotifications }
-        }.padding(.vertical, 4)
+        }
     }
 
     private func sectionHeader(_ title: String, count: Int) -> some View {
@@ -222,49 +238,41 @@ struct OverviewView: View {
         }
     }
 
-    private func waitingChats(_ waiting: [(chat: Chat, waiting: ChatState.Waiting)], showsProject: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            sectionHeader(L10n.text("Чаты", "Chats"), count: waiting.count)
+    /// Only the common page lists waiting chats here, so each row names its project.
+    private func waitingChats(_ waiting: [(chat: Chat, waiting: ChatState.Waiting)], titled: Bool) -> some View {
+        VStack(alignment: .leading, spacing: .ui(6)) {
+            if titled { sectionHeader(L10n.text("Чаты", "Chats"), count: waiting.count) }
             ForEach(waiting, id: \.chat.id) { entry in
-                chatButton(entry.chat) { waitingRow(entry.chat, entry.waiting, showsProject: showsProject) }
+                chatButton(entry.chat) { waitingRow(entry.chat, entry.waiting) }
             }
         }
     }
 
-    private func waitingRow(_ chat: Chat, _ waiting: ChatState.Waiting, showsProject: Bool) -> some View {
-        let project = showsProject ? model.project(chat.projectID)?.name : nil
-        return HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: waiting.symbol)
-                .font(.ui(size: 11, weight: .semibold))
-                .foregroundStyle(waiting.tint)
-                .frame(width: 12)
-                .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
-            VStack(alignment: .leading, spacing: 3) {
-                Text(chat.title).font(.ui(.body).weight(.medium)).foregroundStyle(DeskPalette.ink).lineLimit(1)
-                Text([waiting.title, project].compactMap { $0 }.joined(separator: " · "))
-                    .font(.ui(.caption).weight(.semibold)).foregroundStyle(waiting == .failed ? DeskPalette.problemInk : DeskPalette.attentionInk)
+    private func waitingRow(_ chat: Chat, _ waiting: ChatState.Waiting) -> some View {
+        HStack(alignment: .top, spacing: .ui(10)) {
+            OverviewStateIcon(state: .waiting(waiting))
+            VStack(alignment: .leading, spacing: .ui(3)) {
+                HStack(alignment: .firstTextBaseline, spacing: .ui(10)) {
+                    Text(chat.title).font(.ui(.body).weight(.medium)).foregroundStyle(DeskPalette.ink).lineLimit(1)
+                    Spacer(minLength: 0)
+                    if let project = model.project(chat.projectID)?.name {
+                        Text(verbatim: project).font(.ui(.caption)).foregroundStyle(DeskPalette.muted).lineLimit(1)
+                    }
+                    Text(waiting.title).font(.ui(.caption).weight(.semibold)).foregroundStyle(waiting.ink).fixedSize()
+                }
                 if let detail = model.attentionDetail(chat) {
                     Text(detail).font(.ui(.callout)).foregroundStyle(.secondary).lineLimit(2)
                 }
             }
-            Spacer(minLength: 0)
-            Image(systemName: "chevron.right").font(.ui(.caption).weight(.semibold)).foregroundStyle(.tertiary)
         }
     }
 
     private func importantSection(open: [AttentionItem], resolved: [AttentionItem]) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 6) {
+            if !open.isEmpty {
                 sectionHeader(L10n.text("Важное", "Important"), count: open.count)
-                Text(L10n.text("Блокеры из отчётов заданий по расписанию и неудачные запуски. Сообщение остаётся здесь, пока ты не отметишь его решённым. Неудачный запуск закрывается сам после следующего успешного запуска того же задания.",
-                               "Blockers from scheduled task reports and failed runs. A message stays here until you mark it resolved. A failed run clears itself after the next successful run of the same task."))
-                    .font(.ui(.callout)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            if open.isEmpty {
-                HStack(spacing: 10) {
-                    Image(systemName: "checkmark.seal").foregroundStyle(.secondary)
-                    Text(L10n.text("Нерешённых проблем нет", "No unresolved problems")).foregroundStyle(.secondary)
-                }.padding(.vertical, 4)
+                    .help(L10n.text("Блокеры из отчётов заданий по расписанию и неудачные запуски. Сообщение остаётся здесь, пока ты не отметишь его решённым. Неудачный запуск закрывается сам после следующего успешного запуска того же задания.",
+                                    "Blockers from scheduled task reports and failed runs. A message stays here until you mark it resolved. A failed run clears itself after the next successful run of the same task."))
             }
             ForEach(open) { item in card(item) }
             if !resolved.isEmpty {
@@ -372,19 +380,149 @@ struct OverviewView: View {
     }
 }
 
+/// A project on the common page. Compared by value, so publications of the model that do not change the tile skip it.
+struct OverviewTileView: View, Equatable {
+    let tile: OverviewTile
+    let model: DeskModel
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.tile == rhs.tile && lhs.model === rhs.model }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: .ui(8)) {
+                Button(action: openProject) {
+                    Text(verbatim: tile.project.name).font(.ui(.body).weight(.semibold)).foregroundStyle(DeskPalette.ink).lineLimit(1)
+                }
+                .buttonStyle(PointerButtonStyle(base: .plain)).help(tile.project.path)
+                .accessibilityHint(L10n.text("Открыть страницу проекта", "Open the project page"))
+                Spacer(minLength: 0)
+                if tile.waiting > 0 {
+                    Text("\(tile.waiting)").font(.ui(.caption).weight(.semibold)).monospacedDigit().foregroundStyle(DeskPalette.attentionBadgeText)
+                        .padding(.horizontal, .ui(7)).padding(.vertical, .ui(1)).background(DeskPalette.attention, in: Capsule())
+                        .accessibilityLabel(L10n.text("Ждут тебя: \(tile.waiting)", "Waiting for you: \(tile.waiting)"))
+                }
+            }.padding(.horizontal, .ui(8)).padding(.top, .ui(3)).padding(.bottom, .ui(5))
+            ForEach(tile.rows) { row($0) }
+            if tile.entries > 0 {
+                Button(action: openProject) {
+                    HStack(spacing: .ui(8)) {
+                        Image(systemName: "tray.full").font(.ui(size: 11, weight: .semibold)).foregroundStyle(DeskPalette.attention).frame(width: .ui(14))
+                        Text(L10n.text("Карточки и сообщения", "Cards and messages")).font(.ui(.body)).foregroundStyle(DeskPalette.ink).lineLimit(1)
+                        Spacer(minLength: 0)
+                        Text("\(tile.entries)").font(.ui(.caption)).monospacedDigit().foregroundStyle(DeskPalette.attentionInk)
+                    }.accessibilityElement(children: .combine)
+                }.buttonStyle(OverviewCardStyle(wash: .clear, compact: true)).help(L10n.text("Открыть страницу проекта", "Open the project page"))
+            }
+            if tile.more > 0 {
+                Button(L10n.text("Ещё \(tile.more)", "\(tile.more) more"), action: openProject)
+                    .buttonStyle(PointerButtonStyle(base: .plain)).font(.ui(.caption)).foregroundStyle(DeskPalette.muted)
+                    .padding(.leading, .ui(30)).padding(.vertical, .ui(4))
+                    .help(L10n.text("Открыть страницу проекта", "Open the project page"))
+            }
+        }
+        .padding(.ui(6)).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(DeskPalette.subtle, in: RoundedRectangle(cornerRadius: 12))
+        .accessibilityElement(children: .contain)
+    }
+
+    private func openProject() { model.attentionState.overviewProjectID = tile.id }
+
+    private func row(_ entry: OverviewChat) -> some View {
+        let quiet = entry.state == .done || entry.state == .inProgress(.queued)
+        return Button { Task { await model.openChat(entry.chat) } } label: {
+            HStack(spacing: .ui(8)) {
+                OverviewStateIcon(state: entry.state)
+                Text(entry.chat.title).font(.ui(.body)).foregroundStyle(quiet ? DeskPalette.inkSoft : DeskPalette.ink).lineLimit(1)
+                Spacer(minLength: 0)
+                OverviewChatStatus(entry: entry, activity: model.activity, short: true)
+            }.accessibilityElement(children: .combine)
+        }.buttonStyle(OverviewCardStyle(wash: .clear, compact: true)).help(entry.chat.title)
+    }
+}
+
+/// The state's shape; the row's status text names the state for VoiceOver.
+private struct OverviewStateIcon: View {
+    let state: ChatState
+    var body: some View {
+        Group {
+            switch state {
+            case .waiting(let waiting): Image(systemName: waiting.symbol).foregroundStyle(waiting.tint)
+            case .inProgress(.running): ProgressView().progressViewStyle(DeskSpinnerProgressViewStyle(diameter: .ui(12)))
+            case .inProgress(.queued): Image(systemName: "clock").foregroundStyle(DeskPalette.muted)
+            case .inProgress: Image(systemName: "hourglass").foregroundStyle(DeskPalette.muted)
+            case .done: Image(systemName: "checkmark").foregroundStyle(DeskPalette.muted)
+            }
+        }
+        .font(.ui(size: 11, weight: .semibold)).frame(width: .ui(14), height: .ui(16)).accessibilityHidden(true)
+    }
+}
+
+/// The right side of a chat's row. It reads the running turn's steps itself, so a step renders only this text, not the page.
+private struct OverviewChatStatus: View {
+    let entry: OverviewChat
+    let activity: ChatActivityStore
+    let short: Bool
+
+    var body: some View {
+        let running = entry.state == .inProgress(.running)
+        let text = entry.status(running ? activity.turnProgress[entry.id] : nil, short: short)
+        Text(text).font(.ui(.caption)).monospacedDigit().foregroundStyle(ink).lineLimit(1).fixedSize()
+            .accessibilityLabel(entry.state == .done ? L10n.text("Готово, \(text)", "Done, \(text)")
+                                : running && text != ChatState.Progress.running.title ? L10n.text("Работает, шаги: \(text)", "Working, steps: \(text)") : text)
+    }
+    private var ink: Color { if case .waiting(let waiting) = entry.state { waiting.ink } else { DeskPalette.muted } }
+}
+
+/// What a running chat does now; a leaf for the same reason.
+private struct OverviewChatAction: View {
+    let chatID: String
+    let activity: ChatActivityStore
+    var body: some View {
+        if let action = activity.turnProgress[chatID]?.currentAction ?? activity.statuses[chatID] {
+            Text(verbatim: action).font(.ui(.callout)).foregroundStyle(.secondary).lineLimit(2)
+        }
+    }
+}
+
+/// Lays its subviews out in lines, like words.
+private struct WrapLayout: Layout {
+    let spacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        place(subviews, width: proposal.width ?? .infinity) { _, _, _ in }
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        _ = place(subviews, width: bounds.width) { view, origin, size in
+            view.place(at: CGPoint(x: bounds.minX + origin.x, y: bounds.minY + origin.y), proposal: ProposedViewSize(size))
+        }
+    }
+    private func place(_ subviews: Subviews, width: CGFloat, _ put: (LayoutSubview, CGPoint, CGSize) -> Void) -> CGSize {
+        var x: CGFloat = 0, y: CGFloat = 0, line: CGFloat = 0, widest: CGFloat = 0
+        for view in subviews {
+            let ideal = view.sizeThatFits(.unspecified), size = CGSize(width: min(ideal.width, width), height: ideal.height)
+            if x > 0, x + size.width > width { x = 0; y += line + spacing; line = 0 }
+            put(view, CGPoint(x: x, y: y), size)
+            widest = max(widest, x + size.width); x += size.width + spacing; line = max(line, size.height)
+        }
+        return CGSize(width: widest, height: y + line)
+    }
+}
+
 /// A clickable card on the Overview page: a tonal fill that deepens under the pointer and on press.
 struct OverviewCardStyle: ButtonStyle {
     var wash = DeskPalette.subtle
-    func makeBody(configuration: Configuration) -> some View { StyledBody(configuration: configuration, wash: wash) }
+    /// A one-line row inside a tile.
+    var compact = false
+    func makeBody(configuration: Configuration) -> some View { StyledBody(configuration: configuration, wash: wash, compact: compact) }
 
     private struct StyledBody: View {
         let configuration: ButtonStyleConfiguration
         let wash: Color
+        let compact: Bool
         @State private var hovering = false
         var body: some View {
-            let shape = RoundedRectangle(cornerRadius: 12)
+            let shape = RoundedRectangle(cornerRadius: compact ? 8 : 12)
             configuration.label
-                .padding(.horizontal, 14).padding(.vertical, 12)
+                .padding(.horizontal, .ui(compact ? 8 : 14)).padding(.vertical, .ui(compact ? 5 : 10))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(shape.fill(wash).overlay(shape.fill(DeskPalette.accentDeep.opacity(configuration.isPressed ? 0.1 : hovering ? 0.05 : 0))))
                 .contentShape(shape)

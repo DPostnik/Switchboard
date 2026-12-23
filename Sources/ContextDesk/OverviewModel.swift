@@ -1,12 +1,66 @@
 import Foundation
 import ContextCore
 
-/// A chat of the "In progress" or "Done" section.
+/// A chat on the Overview page with its state.
 struct OverviewChat: Identifiable, Equatable {
     let chat: Chat
-    /// Nil when the chat is done.
-    let progress: ChatState.Progress?
+    let state: ChatState
     var id: String { chat.id }
+
+    /// Waits for the user, works, continues by itself later, done.
+    private var rank: Int {
+        switch state {
+        case .waiting: 0
+        case .inProgress(.running): 1
+        case .inProgress(.background): 2
+        case .inProgress(.limit), .inProgress(.restart), .inProgress(.queued): 3
+        case .done: 4
+        }
+    }
+
+    /// Page order: by state, waiting chats by urgency, then the newest first.
+    static func ordered(_ chats: [OverviewChat]) -> [OverviewChat] {
+        chats.sorted {
+            if $0.rank != $1.rank { return $0.rank < $1.rank }
+            if case .waiting(let left) = $0.state, case .waiting(let right) = $1.state, left != right { return left < right }
+            return $0.chat.updated > $1.chat.updated
+        }
+    }
+
+    /// The right side of the chat's row: finished steps of a running turn that has a step list, otherwise the state, or the time of a done chat.
+    func status(_ progress: TurnProgressState?, short: Bool, now: Date = Date()) -> String {
+        switch state {
+        case .waiting(let waiting): return short ? waiting.shortTitle : waiting.title
+        case .inProgress(.running):
+            guard let progress, !progress.steps.isEmpty else { return ChatState.Progress.running.title }
+            return L10n.text("\(progress.completedStepCount) из \(progress.steps.count)", "\(progress.completedStepCount) of \(progress.steps.count)")
+        case .inProgress(let progress): return short ? progress.shortTitle : progress.title
+        case .done: return L10n.shortDate(chat.updated, now: now)
+        }
+    }
+}
+
+/// A project on the common Overview page: its most urgent chats and what is left out.
+struct OverviewTile: Identifiable, Equatable {
+    static let rowLimit = 3
+    let project: Project
+    let rows: [OverviewChat]
+    /// Chats behind "N more".
+    let more: Int
+    /// Chats that wait for the user.
+    let waiting: Int
+    /// Entries of "Needs you" that no waiting chat of the project stands for: project cards and messages.
+    let entries: Int
+    var id: UUID { project.id }
+    /// The project goes to the "No changes" line.
+    var isQuiet: Bool { rows.isEmpty && entries == 0 }
+
+    /// A done chat stays only until the user has read its answer.
+    static func make(_ project: Project, chats: [OverviewChat], entries: Int = 0) -> OverviewTile {
+        let listed = OverviewChat.ordered(chats.filter { $0.state != .done || $0.chat.hasUnreadResponse })
+        return OverviewTile(project: project, rows: Array(listed.prefix(rowLimit)), more: max(0, listed.count - rowLimit),
+                            waiting: listed.count { if case .waiting = $0.state { true } else { false } }, entries: entries)
+    }
 }
 
 struct OverviewChatsMemoKey: Equatable {
@@ -18,6 +72,17 @@ struct OverviewChatsMemoKey: Equatable {
 enum OverviewWaitingItem {
     case card(ProjectOverview.Card), browser(BrowserAssistCenter.Item), chat(Chat, ChatState.Waiting)
     case pullRequest(PullRequestAlert), important(AttentionItem), notice(DeskNotice)
+
+    var chatID: String? {
+        switch self {
+        case .card: nil
+        case .browser(let item): item.chatID
+        case .chat(let chat, _): chat.id
+        case .pullRequest(let alert): alert.chatID
+        case .important(let item): item.threadID
+        case .notice(let notice): notice.threadID
+        }
+    }
 }
 
 extension DeskModel {
@@ -47,7 +112,18 @@ extension DeskModel {
         item.threadID.flatMap(chat)?.projectID ?? item.jobID.flatMap { id in jobLedger.jobs.first { $0.id == id }?.projectID }
     }
 
-    /// Chats that work or are done, newest first. Finished routine chats the sidebar hides stay in their routines block.
+    /// The tiles of the common page in sidebar order, quiet projects included.
+    func overviewTiles(_ waiting: [(project: UUID?, item: OverviewWaitingItem)]) -> [OverviewTile] {
+        let chats = Dictionary(grouping: overviewChats, by: \.chat.projectID)
+        let rows = Set(overviewChats.lazy.filter { if case .waiting = $0.state { true } else { false } }.map(\.id))
+        let entries = waiting.reduce(into: [UUID: Int]()) { counts, entry in
+            guard let project = entry.project, entry.item.chatID.map(rows.contains) != true else { return }
+            counts[project, default: 0] += 1
+        }
+        return state.visibleProjects.map { .make($0, chats: chats[$0.id] ?? [], entries: entries[$0.id] ?? 0) }
+    }
+
+    /// Active chats of visible projects, newest first. Finished routine chats the sidebar hides stay in their routines block.
     var overviewChats: [OverviewChat] {
         let background = backgroundWorkChatIDs
         let key = OverviewChatsMemoKey(chats: AttentionChatsMemoKey(
@@ -57,11 +133,8 @@ extension DeskModel {
         let hidden = Set(state.projects.filter(\.isHidden).map(\.id)), context = chatStateContext()
         let computed = state.chats.compactMap { chat -> OverviewChat? in
             guard !chat.isArchived, !hidden.contains(chat.projectID) else { return nil }
-            switch chatState(chat, context) {
-            case .waiting: return nil
-            case .inProgress(let progress): return OverviewChat(chat: chat, progress: progress)
-            case .done: return state.sidebarHides(chat) ? nil : OverviewChat(chat: chat, progress: nil)
-            }
+            let current = chatState(chat, context)
+            return current == .done && state.sidebarHides(chat) ? nil : OverviewChat(chat: chat, state: current)
         }.sorted { $0.chat.updated > $1.chat.updated }
         overviewChatsCache = (key, computed)
         return computed
@@ -73,7 +146,7 @@ extension DeskModel {
         let wanted = Set(ids)
         return overviewChats.compactMap { entry in
             let chat = entry.chat
-            guard wanted.contains(chat.id), entry.progress == nil,
+            guard wanted.contains(chat.id), entry.state == .done,
                   !chat.isPinned, !chat.isProtectedFromAutoArchive, chat.job?.isActive != true,
                   !(chat.id == chatID && composer.hasMessage), !isChatInActiveHandoffPlan(chat),
                   !chat.hasUnreadResponse || chat.currentTurnCheck != nil || isRoutineChat(chat.id),
@@ -119,6 +192,15 @@ extension ChatState.Progress {
         case .restart: L10n.text("Ждёт перезапуска приложения", "Waiting for the app restart")
         case .queued: L10n.text("В очереди", "Queued")
         case .background: L10n.text("Ждёт фоновые задачи", "Waiting for background tasks")
+        }
+    }
+    /// `title` for the narrow rows of a project tile.
+    var shortTitle: String {
+        switch self {
+        case .running, .queued: title
+        case .limit: L10n.text("Ждёт лимит", "Limit")
+        case .restart: L10n.text("Ждёт перезапуска", "Restart")
+        case .background: L10n.text("Фоновые задачи", "Background")
         }
     }
 }

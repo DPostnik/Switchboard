@@ -108,18 +108,10 @@ struct TurnProgressBar: View {
     }
 
     private func headline(for progress: TurnProgressState) -> String {
-        if let current = progress.latest?.currentStep, !current.isEmpty {
-            return current
-        }
-        if progress.isRefreshing {
+        if progress.isRefreshing, progress.latest?.currentStep.isEmpty != false {
             return L10n.text("Готовит AI-сводку хода…", "Preparing AI progress summary…")
         }
-        if let active = progress.steps.first(where: { $0.status == .inProgress }) {
-            return active.title
-        }
-        if let tool = progress.activeToolTitle, !tool.isEmpty {
-            return tool
-        }
+        if let action = progress.currentAction { return action }
         if let error = progress.lastError, !error.isEmpty {
             return L10n.text("Сводка недоступна — нажми «Обновить»", "Summary unavailable — click Refresh")
         }

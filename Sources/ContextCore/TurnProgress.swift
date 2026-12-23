@@ -88,6 +88,11 @@ public struct TurnProgressState: Equatable, Sendable {
 
     public var completedStepCount: Int { steps.filter { $0.status == .completed }.count }
 
+    /// What the agent does now: the digest's current step, then the checklist's active entry, then the running tool.
+    public var currentAction: String? {
+        [latest?.currentStep, steps.first { $0.status == .inProgress }?.title, activeToolTitle].lazy.compactMap { $0 }.first { !$0.isEmpty }
+    }
+
     public var hasVisibleContent: Bool {
         latest != nil || isRefreshing || lastError != nil || !steps.isEmpty || activeToolTitle != nil
     }

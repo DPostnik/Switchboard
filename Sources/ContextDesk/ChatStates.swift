@@ -81,4 +81,17 @@ extension ChatState.Waiting {
         }
     }
     @MainActor var tint: Color { self == .failed ? DeskPalette.problem : DeskPalette.attention }
+    @MainActor var ink: Color { self == .failed ? DeskPalette.problemInk : DeskPalette.attentionInk }
+    /// `title` for the narrow rows of a project tile.
+    var shortTitle: String {
+        switch self {
+        case .approval: L10n.text("Одобрение", "Approval")
+        case .question: L10n.text("Вопрос", "Question")
+        case .browser: L10n.text("Браузер", "Browser")
+        case .failed: title
+        case .reply: L10n.text("Ждёт ответа", "Reply")
+        case .important: L10n.text("Важное", "Important")
+        case .pullRequest: L10n.text("Пул-реквест", "Pull request")
+        }
+    }
 }

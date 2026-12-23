@@ -752,7 +752,7 @@ private struct ArchiveChatRow: View, Equatable {
     }
 }
 
-/// A project filter of the archive and the Overview page: name and count, highlighted while selected.
+/// A project filter of the archive: name and count, highlighted while selected.
 struct ProjectChip: View {
     let title: String
     let count: Int

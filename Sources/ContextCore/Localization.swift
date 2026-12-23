@@ -39,6 +39,12 @@ public enum L10n {
     public static func date(_ date: Date) -> String {
         date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(locale))
     }
+    /// The time of today's date, otherwise its day and month.
+    public static func shortDate(_ date: Date, now: Date = Date()) -> String {
+        Calendar.current.isDate(date, inSameDayAs: now)
+            ? date.formatted(Date.FormatStyle(date: .omitted, time: .shortened).locale(locale))
+            : date.formatted(Date.FormatStyle().day().month(.abbreviated).locale(locale))
+    }
 }
 
 private final class LanguageBox: @unchecked Sendable {
