@@ -253,9 +253,10 @@ import ContextCore
 }
 
 @MainActor extension DeskModel {
-    /// Chats of older builds carry no job ID and are found through the run history.
+    /// A chat nobody watches: a scheduled run's or a project's handler chat. Chats of older builds carry no job ID and are
+    /// found through the run history.
     func isRoutineChat(_ id: String) -> Bool {
-        chat(id)?.scheduledJobID != nil || isScheduledRecord(id) || jobLedger.runs.contains { $0.threadID == id }
+        chat(id)?.scheduledJobID != nil || chat(id)?.isOverviewHandler == true || isScheduledRecord(id) || jobLedger.runs.contains { $0.threadID == id }
     }
     func isRoutineRunning(_ id: String) -> Bool {
         isBusy(threadID: id) || jobLedger.runs.contains { $0.threadID == id && $0.status.active }

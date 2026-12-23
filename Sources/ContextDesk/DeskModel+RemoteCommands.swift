@@ -87,6 +87,22 @@ import AgentContract
             // `launchJob` returns when the run ends; the routines block reports the run itself.
             Task { await launchJob(id) }
             return "submitted"
+        case RemoteControl.cardAction:
+            guard let project = overviewModuleProjects.first(where: { $0.id.uuidString == command.project }), let card = control.card,
+                  let action = control.cardAction, let digest = control.digest, command.chat == RemoteControl.cardChatPrefix + digest else { throw RemoteFailure.invalidCommand }
+            // What the web could show: a body that did not fit into the published copy was never read there.
+            let published = remoteOverview(project, RoutineRunIndex(runs: jobLedger.runs, selectedJobID: nil)).cards?.first { $0.id == card }
+            let request = OverviewActionRequest(id: command.id.lowercased(), projectID: project.id, cardID: card, actionID: action, digest: digest, input: control.input)
+            do { try await overviewActions.submit(request, remote: true, bodyVisible: published != nil && published?.bodyOnMac != true) } catch {
+                AppLog.remote.notice("Card action from the web refused: \(String(describing: error), privacy: .public)")
+                throw RemoteFailure.invalidCommand
+            }
+            return "submitted"
+        case RemoteControl.unlockCard:
+            guard let request = control.request, let digest = control.digest, command.chat == RemoteControl.cardChatPrefix + digest,
+                  overviewActions.records.contains(where: { $0.id == request && $0.projectID.uuidString == command.project && $0.digest == digest }),
+                  overviewActions.unlock(request) else { throw RemoteFailure.invalidCommand }
+            return "submitted"
         default: throw RemoteFailure.invalidCommand
         }
     }

@@ -105,6 +105,8 @@ export const attentionResolvePrefix = 'attention-resolve:'
 export const attentionChatPrefix = 'attention:'
 /** Synthetic chat column of a `control` command about a scheduled job. */
 export const jobChatPrefix = 'job:'
+/** Synthetic chat column of a `control` command about a project card, followed by the card's digest. */
+export const cardChatPrefix = 'card:'
 export const progressRefreshPrefix = 'progress-refresh:'
 export const crossReviewDismissPrefix = 'cross-review-dismiss:'
 export const handoffDismissPrefix = 'handoff-dismiss:'
@@ -273,6 +275,14 @@ export const commands = {
   runJob(base: Base, job: string): RemoteCommand {
     const id = job.toLowerCase()
     return make(base, jobChatPrefix + id, 'control', { text: JSON.stringify({ action: 'run_job', job: id }) })
+  },
+  /** One click on a project card. The Mac refuses it when the card no longer has this digest. */
+  cardAction(base: Base, card: string, digest: string, cardAction: string, input: string | null): RemoteCommand {
+    return make(base, cardChatPrefix + digest, 'control', { text: JSON.stringify({ action: 'card_action', card, digest, cardAction, ...(input === null ? {} : { input }) }) })
+  },
+  /** The user checked an unconfirmed card action, or takes back one that has not started. */
+  unlockCard(base: Base, digest: string, request: string): RemoteCommand {
+    return make(base, cardChatPrefix + digest, 'control', { text: JSON.stringify({ action: 'unlock_card', digest, request }) })
   },
   /** Requests an immediate live progress digest refresh on the Mac for the observed running turn. */
   refreshProgress(base: Base, chat: string, turnID: string): RemoteCommand {

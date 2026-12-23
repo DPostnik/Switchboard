@@ -3,7 +3,7 @@ import type { EngineLike } from '../components/engineLike'
 import type { AttachmentUpload } from '../protocol/attachment'
 import { commands, isQueueControlText, validateCommand } from '../protocol/commands'
 import { chatKey, receiptKey } from '../protocol/receipts'
-import type { RemoteChat, RemoteCommand, RemoteDevice } from '../protocol/types'
+import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteOverviewCard } from '../protocol/types'
 import { idleVoice, type EngineState } from '../sync/engine'
 import { previewOwner, previewState } from './fixtures'
 
@@ -153,14 +153,18 @@ export class PreviewEngine implements EngineLike {
         }
         break
       case 'control': {
-        const { job } = JSON.parse(command.text) as { job: string }
+        const { action, job, card, cardAction } = JSON.parse(command.text) as { action: string; job?: string; card?: string; cardAction?: string }
+        const digest = command.chat.slice('card:'.length)
+        const runs = (value: RemoteOverviewCard): RemoteOverviewCard => (action === 'card_action' && value.id === card
+          ? { ...value, run: { id: command.id, state: 'running', label: value.actions?.find((entry) => entry.id === cardAction)?.label ?? '' } }
+          : action === 'unlock_card' && value.digest === digest ? { ...value, run: null } : value)
         this.set({
           devices: this.state.devices.map((device) => ({
             ...device,
             snapshot: {
               ...device.snapshot,
               projects: device.snapshot.projects.map((project) => (project.overview
-                ? { ...project, overview: { ...project.overview, routines: project.overview.routines.map((routine) => (routine.id === job ? { ...routine, status: 'running', at: now, blocker: 'running' } : routine)) } }
+                ? { ...project, overview: { ...project.overview, cards: project.overview.cards?.map(runs), routines: project.overview.routines.map((routine) => (routine.id === job ? { ...routine, status: 'running', at: now, blocker: 'running' } : routine)) } }
                 : project)),
             },
           })),

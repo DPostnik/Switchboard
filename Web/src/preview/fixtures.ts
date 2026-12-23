@@ -82,9 +82,19 @@ The first one is already open in the browser.`
 const overview: RemoteOverview = {
   generatedAt: ago(300),
   cards: [
-    { id: 'R-0172', kind: 'reply', title: 'Reply to Example Recruiter', summary: 'Asks about rate and start date.', body: 'Hi! Thanks for reaching out.\n\nMy rate is 100 per hour and I can start in two weeks.', url: 'https://example.com/thread/1', createdAt: ago(14_000) },
-    { id: 'V-1521', kind: 'browser_assist', title: 'Example company: CAPTCHA', summary: 'The form is ready to submit. It needs your CAPTCHA.', createdAt: ago(9_000), expiresAt: ago(-250_000) },
-    { id: 'M-0008', kind: 'meeting', title: 'Interview with Example Studio', summary: 'Choose a time slot.', bodyOnMac: true, createdAt: ago(6_000) },
+    { id: 'R-0172', kind: 'reply', title: 'Reply to Example Recruiter', summary: 'Asks about rate and start date.', body: 'Hi! Thanks for reaching out.\n\nMy rate is 100 per hour and I can start in two weeks.', url: 'https://example.com/thread/1', createdAt: ago(14_000), digest: 'a'.repeat(64),
+      actions: [
+        { id: 'send_reply', label: 'Send', style: 'primary', usesBody: true, input: { type: 'text', prefillsBody: true, required: true } },
+        { id: 'dismiss', label: 'Do not reply', confirm: true },
+      ] },
+    { id: 'V-1521', kind: 'browser_assist', title: 'Example company: CAPTCHA', summary: 'The form is ready to submit. It needs your CAPTCHA.', createdAt: ago(9_000), expiresAt: ago(-250_000), digest: 'b'.repeat(64),
+      actions: [{ id: 'assist_open', label: 'Open and fill', style: 'primary', blocker: 'mac' }, { id: 'skip', label: 'Skip' }],
+      run: { id: '5b1f2c1e-0000-4000-8000-0000000000aa', state: 'notConfirmed', label: 'Open and fill', message: 'The handler finished, but the card did not change.', chat: 'web:44444444-4444-4444-8444-444444444444' } },
+    { id: 'M-0008', kind: 'meeting', title: 'Interview with Example Studio', summary: 'Choose a time slot.', bodyOnMac: true, createdAt: ago(6_000), digest: 'c'.repeat(64),
+      actions: [
+        { id: 'pick_slot', label: 'Confirm slot', input: { type: 'choice', required: true, options: [{ id: 'mon', label: 'Monday 10:00' }, { id: 'tue', label: 'Tuesday 15:00' }] } },
+        { id: 'accept', label: 'Accept as written', usesBody: true },
+      ] },
   ],
   metrics: { title: 'Funnel', columns: ['Today', '7 days', 'Total'], rows: [{ label: 'Submitted', values: [4, 21, 12_310] }, { label: 'Replies', values: [1, 3, 28] }] },
   events: [

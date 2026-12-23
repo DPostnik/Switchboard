@@ -1,8 +1,9 @@
 import Foundation
 
 extension RemoteOverview {
-    /// `cards` are the overview's cards that have not expired; their actions stay on the Mac.
-    public init(overview: ProjectOverview?, failure: ProjectOverviewFile.Failure?, file: String, cards: [ProjectOverview.Card], routines: [Routine]) {
+    /// `cards` are the overview's cards that have not expired; `records` are the project's started actions.
+    public init(overview: ProjectOverview?, failure: ProjectOverviewFile.Failure?, file: String, cards: [ProjectOverview.Card],
+                records: [OverviewActionRecord] = [], hasScript: Bool = true, routines: [Routine]) {
         self.init(routines: routines)
         if let failure { (problem, problemDetail) = failure.remote(file: file) }
         guard let overview else { return }
@@ -11,8 +12,12 @@ extension RemoteOverview {
         skippedEvents = overview.skippedEvents > 0 ? overview.skippedEvents : nil
         metricsInvalid = overview.metricsInvalid ? true : nil
         self.cards = overview.cards.map { _ in
-            cards.map { Card(id: $0.id, kind: $0.kind.rawValue, title: $0.title, summary: $0.summary, body: $0.body, url: $0.url?.absoluteString,
-                             createdAt: $0.createdAt?.ISO8601Format(), expiresAt: $0.expiresAt?.ISO8601Format()) }
+            cards.map { card in
+                Card(id: card.id, kind: card.kind.rawValue, title: card.title, summary: card.summary, body: card.body, url: card.url?.absoluteString,
+                     createdAt: card.createdAt?.ISO8601Format(), expiresAt: card.expiresAt?.ISO8601Format(), digest: card.digest,
+                     actions: card.actions.isEmpty ? nil : card.actions.map { Action($0, of: card, hasScript: hasScript) },
+                     run: records.first { $0.cardID == card.id }.map { Run(id: $0.id, state: $0.state.rawValue, label: $0.label, message: $0.message, chat: $0.chatID) })
+            }
         }
         metrics = overview.metrics.map { Metrics(title: $0.title, columns: $0.columns, rows: $0.rows.map { .init(label: $0.label, values: $0.values) }) }
         events = overview.events?.map { Event(id: $0.id, at: $0.at.ISO8601Format(), text: $0.text, tone: $0.tone.rawValue, url: $0.url?.absoluteString) }
@@ -36,6 +41,25 @@ extension RemoteOverview {
             result.cards?.removeLast(); result.droppedCards = (result.droppedCards ?? 0) + 1
         }
         return result
+    }
+}
+
+extension RemoteOverview.Action {
+    init(_ action: ProjectOverview.Action, of card: ProjectOverview.Card, hasScript: Bool) {
+        id = action.id; label = action.label
+        style = action.style == .normal ? nil : action.style.rawValue
+        confirm = action.confirm ? true : nil
+        usesBody = card.usesBody(action) ? true : nil
+        blocker = switch action.handler {
+        case nil: "unknown"
+        case .script where !hasScript: "noScript"
+        default: action.requiresMac ? "mac" : nil
+        }
+        input = switch action.input {
+        case nil: nil
+        case .text(let prefillsBody, let required): Input(type: "text", prefillsBody: prefillsBody ? true : nil, required: required ? true : nil)
+        case .choice(let options, let required): Input(type: "choice", required: required ? true : nil, options: options.map { .init(id: $0.id, label: $0.label) })
+        }
     }
 }
 

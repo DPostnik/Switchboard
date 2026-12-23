@@ -290,6 +290,38 @@ public struct RemoteOverview: Codable, Sendable, Equatable {
         public var url: String?
         public var createdAt: String?
         public var expiresAt: String?
+        /// Names the version of the card the user sees (`ProjectOverview.Card.digest`); an action carries it back.
+        public var digest: String?
+        public var actions: [Action]?
+        public var run: Run?
+    }
+    public struct Action: Codable, Identifiable, Sendable, Equatable {
+        public struct Input: Codable, Sendable, Equatable {
+            public struct Option: Codable, Identifiable, Sendable, Equatable { public var id: String; public var label: String }
+            /// `text` or `choice`.
+            public var type: String
+            public var prefillsBody: Bool?
+            public var required: Bool?
+            public var options: [Option]?
+        }
+        public var id: String
+        public var label: String
+        /// `primary` or `destructive`; nil for an ordinary button.
+        public var style: String?
+        public var confirm: Bool?
+        /// The user must be able to read the whole body first (`ProjectOverview.Card.usesBody`).
+        public var usesBody: Bool?
+        public var input: Input?
+        /// Why it cannot start from the web: `mac`, `noScript` or `unknown`.
+        public var blocker: String?
+    }
+    /// The card's started action (`OverviewActionRecord`).
+    public struct Run: Codable, Sendable, Equatable {
+        public var id: String
+        public var state: String
+        public var label: String
+        public var message: String?
+        public var chat: String?
     }
     public struct Metrics: Codable, Sendable, Equatable {
         public struct Row: Codable, Sendable, Equatable {
@@ -344,6 +376,8 @@ public struct RemoteOverview: Codable, Sendable, Equatable {
     public var metrics: Metrics?
     public var events: [Event]?
     public var routines: [Routine]
+    /// The chat that carries out card actions.
+    public var handlerChat: String?
     /// Left out to fit into `byteLimit`; they are on the Mac.
     public var droppedCards: Int?
     public var droppedEvents: Int?
@@ -1900,6 +1934,12 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
         let text = String(decoding: try JSONEncoder().encode(RemoteControl(action: RemoteControl.runJob, job: job.lowercased())), as: UTF8.self)
         return Self(owner: owner, device: device, project: project, chat: RemoteControl.jobChatPrefix + job.lowercased(), kind: controlKind, text: text)
     }
+    /// A click on a project card. The command's own ID is the request ID, so the Mac runs it at most once.
+    public static func cardAction(owner: String, device: String, project: String, card: String, action: String, digest: String, input: String?) throws -> Self {
+        let control = RemoteControl(action: RemoteControl.cardAction, card: card, cardAction: action, digest: digest, input: input)
+        return Self(owner: owner, device: device, project: project, chat: RemoteControl.cardChatPrefix + digest, kind: controlKind,
+                    text: String(decoding: try JSONEncoder().encode(control), as: UTF8.self))
+    }
     public func control() throws -> RemoteControl {
         guard kind == Self.controlKind, text.utf8.count <= RemoteControl.textBytes,
               let control = try? JSONDecoder().decode(RemoteControl.self, from: Data(text.utf8)) else { throw RemoteFailure.invalidCommand }
@@ -2049,9 +2089,22 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public static let textBytes = 65_536
     public static let runJob = "run_job"
     public static let jobChatPrefix = "job:"
+    public static let cardAction = "card_action"
+    /// The user checked an unconfirmed card action, or takes back one that has not started.
+    public static let unlockCard = "unlock_card"
+    /// Followed by the card's digest.
+    public static let cardChatPrefix = "card:"
     public var action: String
     public var job: String?
-    public init(action: String, job: String? = nil) { self.action = action; self.job = job }
+    public var card: String?
+    public var cardAction: String?
+    public var digest: String?
+    public var input: String?
+    /// `OverviewActionRecord.id`.
+    public var request: String?
+    public init(action: String, job: String? = nil, card: String? = nil, cardAction: String? = nil, digest: String? = nil, input: String? = nil, request: String? = nil) {
+        self.action = action; self.job = job; self.card = card; self.cardAction = cardAction; self.digest = digest; self.input = input; self.request = request
+    }
 }
 public enum RemoteFailure: Error, LocalizedError {
     case configuration, signedOut, request(Int), invalidCommand, uncertain, duplicate

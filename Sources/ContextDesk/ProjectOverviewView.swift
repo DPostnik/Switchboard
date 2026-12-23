@@ -43,7 +43,7 @@ extension ProjectOverviewFile.Failure {
     }
 }
 
-/// A project's action card, read-only: its text, its link and its dates. All text is the project's own data, shown plain.
+/// A project's action card: its text, its link, its dates and its actions. All text is the project's own data, shown plain.
 struct ProjectOverviewCardRow: View {
     struct Entry: Identifiable {
         let card: ProjectOverview.Card
@@ -52,11 +52,15 @@ struct ProjectOverviewCardRow: View {
         /// Card IDs are unique only inside their project's file.
         var id: String { (project?.uuidString ?? "") + ":" + card.id }
     }
+    @ObservedObject var model: DeskModel
     let entry: Entry
-    @State private var showingBody = false
+    /// Nil until the user shows or hides the text.
+    @State private var showsBody: Bool?
 
     var body: some View {
         let card = entry.card
+        // A button that uses the text without showing it in its own form needs the text on screen.
+        let showingBody = showsBody ?? card.actions.contains { card.usesBody($0) && !$0.showsBody }
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: symbol(card.kind)).font(.ui(.title3)).foregroundStyle(AttentionPalette.accent).frame(width: .ui(22))
             VStack(alignment: .leading, spacing: 6) {
@@ -73,12 +77,15 @@ struct ProjectOverviewCardRow: View {
                             .frame(maxWidth: .infinity, alignment: .leading).padding(12)
                             .background(DeskPalette.surface, in: RoundedRectangle(cornerRadius: 10))
                     }
-                    Button(showingBody ? L10n.text("Скрыть текст", "Hide text") : L10n.text("Показать текст", "Show text")) { showingBody.toggle() }
+                    Button(showingBody ? L10n.text("Скрыть текст", "Hide text") : L10n.text("Показать текст", "Show text")) { showsBody = !showingBody }
                         .buttonStyle(DeskButtonStyle(kind: .text, compact: true)).padding(.leading, -6)
                 }
                 HStack(spacing: 10) {
                     Text(verbatim: details(card)).font(.ui(.caption)).foregroundStyle(.secondary)
                     if let url = card.url { OverviewLink(url: url) }
+                }
+                if let project = entry.project, !card.actions.isEmpty {
+                    ProjectOverviewCardActions(model: model, card: card, project: project, bodyVisible: showingBody)
                 }
             }
             Spacer(minLength: 0)
@@ -191,6 +198,21 @@ struct ProjectOverviewBlocks: View {
             } else {
                 VStack(alignment: .leading, spacing: 12) { ForEach(jobs) { routine($0, index) } }
             }
+            if let handler = model.overviewActions.handlerChat(of: project.id) { handlerRow(handler) }
+        }
+    }
+
+    /// The hidden chat that carries out card actions; this row is the way to it.
+    private func handlerRow(_ chat: Chat) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: "hand.tap").font(.ui(.caption)).foregroundStyle(DeskPalette.muted).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(L10n.text("Обработчик карточек", "Card handler")).font(.ui(.callout).weight(.medium)).foregroundStyle(DeskPalette.ink)
+                Text((model.isBusy(threadID: chat.id) ? L10n.text("работает", "working") : L10n.text("ждёт действий", "idle")) + " · " + L10n.date(chat.updated))
+                    .font(.ui(.caption)).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            Button(L10n.text("Открыть чат", "Open chat")) { Task { await model.openChat(chat) } }.buttonStyle(DeskButtonStyle(compact: true)).foregroundStyle(DeskPalette.ink)
         }
     }
 

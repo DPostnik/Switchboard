@@ -1660,6 +1660,13 @@ button:disabled { cursor: default; }
 .overview-card-body { padding: 10px 12px; border-radius: 10px; background: var(--surface); font-size: 13.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .overview-link { display: inline-flex; align-items: center; gap: 4px; color: var(--accent-deep); }
 .overview-more { align-self: flex-start; margin-left: -10px; }
+.overview-card-run { display: flex; align-items: flex-start; gap: 8px; font-size: 13.5px; overflow-wrap: anywhere; }
+.overview-card-run .icon { flex: none; margin-top: 3px; color: var(--attention); }
+.overview-card-run.failed .icon { color: var(--problem); }
+.overview-card-input { width: 100%; padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--surface); font-size: 13.5px; line-height: 1.5; resize: vertical; }
+.overview-card-choice { display: grid; gap: 6px; margin: 0; padding: 0; border: 0; font-size: 13.5px; }
+.overview-card-choice legend { margin-bottom: 6px; padding: 0; font-weight: 600; }
+.overview-card-choice label { display: flex; align-items: center; gap: 8px; min-height: 28px; }
 
 @media (max-width: 640px) {
   .attention-page { padding: 14px 12px 24px; gap: 20px; }

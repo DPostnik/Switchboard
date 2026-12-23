@@ -305,6 +305,17 @@ public struct BrowserProfileStore: Sendable {
             c.profiles[p.id.uuidString.lowercased()] = p
         }
     }
+    /// The named profile for the next chat of the same purpose, so its site sign-ins survive the chat. It must be free, or
+    /// owned by one of `owners` (the earlier chats), whose Chrome must be closed. Nil when there is no such profile yet.
+    public func handOver(name: String, project: String, connection: AgentConnectionID, owners: [AgentSessionReference],
+                         verifyClosed: (URL) throws -> Void) throws -> AgentBrowserProfile? {
+        guard let saved = try profiles(project: project, connection: connection).first(where: { $0.name == name }) else { return nil }
+        if saved.owner != nil {
+            guard let owner = owners.first(where: { owns(saved, session: $0) }) else { throw BrowserProfileError.busy }
+            try release(session: owner, verifyClosed: verifyClosed)
+        }
+        return .init(id: saved.id)
+    }
     public func humanControl(session: AgentSessionReference, take: Bool) throws {
         try change { c, held in
             let key = Self.key(session)

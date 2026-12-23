@@ -364,6 +364,7 @@ struct ChatRunState: Equatable {
     let verificationObserver = VerificationQueueObserver()
     var browserAssist = BrowserAssistCenter()
     let projectOverviews = ProjectOverviewCenter()
+    lazy var overviewActions = OverviewActionCenter(model: self)
     /// Something that waits for the user may have changed. Not part of `changes`: its other followers do not show these sources.
     let overviewChanges = PassthroughSubject<Void, Never>()
     /// Full-text index of chat dialogue for the archive search and the chat-search tools (`ChatSearch.swift`).
@@ -903,6 +904,7 @@ struct ChatRunState: Equatable {
         if isAppBundle {
             verificationObserver.start(model: self)
             browserAssist.start(model: self)
+            overviewActions.recoverAfterRestart()
             projectOverviews.start(model: self)
         }
         photoCleanupTask = Task { [weak self] in

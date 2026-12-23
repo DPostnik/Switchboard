@@ -4,9 +4,14 @@ import Testing
 
 private let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Fixtures/overview")
 
-private func example(_ routines: [RemoteOverview.Routine] = []) throws -> RemoteOverview {
-    let overview = try ProjectOverview.parse(Data(contentsOf: fixtures.appendingPathComponent("overview-v1.json")))
-    return RemoteOverview(overview: overview, failure: nil, file: "runtime/overview.json", cards: overview.cards ?? [], routines: routines)
+private func example(_ routines: [RemoteOverview.Routine] = [], hasScript: Bool = true) throws -> RemoteOverview {
+    let overview = try ProjectOverview.parse(Data(contentsOf: fixtures.appendingPathComponent("overview-v1.json"))), card = try #require(overview.cards?[1])
+    var record = OverviewActionRecord(.init(id: "5b1f2c1e-0000-4000-8000-0000000000aa", projectID: UUID(), cardID: card.id, actionID: "assist_open",
+                                            digest: card.digest, input: nil), action: card.actions[0])
+    record.state = .notConfirmed; record.message = "The handler finished, but the card did not change."; record.chatID = "handler-chat"
+    var published = RemoteOverview(overview: overview, failure: nil, file: "runtime/overview.json", cards: overview.cards ?? [], records: [record], hasScript: hasScript, routines: routines)
+    published.handlerChat = "handler-chat"
+    return published
 }
 private func bytes(_ overview: RemoteOverview) throws -> Int { try JSONEncoder().encode(overview).count }
 
@@ -20,6 +25,7 @@ private func bytes(_ overview: RemoteOverview) throws -> Int { try JSONEncoder()
     let expected = try JSONSerialization.jsonObject(with: Data(contentsOf: fixtures.appendingPathComponent("overview-v1-published.json"))) as? NSDictionary
     #expect(try JSONSerialization.jsonObject(with: JSONEncoder().encode(published)) as? NSDictionary == expected)
     #expect(published.limited() == published)
+    #expect(try example(hasScript: false).cards?.map { $0.actions?.map(\.blocker) } == [[nil, "noScript"], ["mac", "noScript"], [nil]])
 }
 
 @Test func overviewOverTheLimitLosesOldEventsThenBodiesThenTheRest() throws {
@@ -91,4 +97,12 @@ private func bytes(_ overview: RemoteOverview) throws -> Int { try JSONEncoder()
         change(&bad)
         #expect(throws: RemoteFailure.self) { try bad.validate() }
     }
+}
+
+@Test func aCardClickNamesTheCardVersionTheUserSaw() throws {
+    let digest = String(repeating: "a", count: 64), project = UUID().uuidString
+    let command = try RemoteCommand.cardAction(owner: "o", device: "d", project: project, card: "R-0172", action: "send_reply", digest: digest, input: "Hello")
+    try command.validate()
+    #expect(command.chat == "card:" + digest && !command.createsChat)
+    #expect(try command.control() == RemoteControl(action: "card_action", card: "R-0172", cardAction: "send_reply", digest: digest, input: "Hello"))
 }

@@ -656,6 +656,8 @@ public enum ExternalSandboxPlanner {
         public var extraWrites: [String] = []
         /// Grant the worker's own `settings.json` read-only (Claude reads its launch settings from that file).
         public var settingsFile = false
+        /// The process reaches app-owned MCP servers through the relay; a bare script gets neither the relay nor its socket.
+        public var appServers = true
         /// Mediate `pgrep`: inside the session it sees only sandboxed processes (B1 probe, check 4).
         public var mediateProcessList = false
         /// Refuse the boundary when a trusted project command cannot run inside it (`trustedCommandOutside`).
@@ -803,8 +805,10 @@ public enum ExternalSandboxPlanner {
         add(.read, input.home.appendingPathComponent(".config/git").path)
         let temporary = worker.appendingPathComponent("tmp", isDirectory: true)
         grants.append(.init(.allow, temporary.path))
-        grants.append(.init(.readFile, resources.appendingPathComponent("SandboxRuntime/mcp_relay.py").path))
-        grants.append(.init(.unixSocket, socket.path))
+        if input.appServers {
+            grants.append(.init(.readFile, resources.appendingPathComponent("SandboxRuntime/mcp_relay.py").path))
+            grants.append(.init(.unixSocket, socket.path))
+        }
         if input.settingsFile { grants.append(.init(.readFile, worker.appendingPathComponent("settings.json").path)) }
         var executableDirectories: [String] = []
         for tree in toolchainTrees.prefix(2) {

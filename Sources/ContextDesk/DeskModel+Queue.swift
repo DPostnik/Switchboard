@@ -215,6 +215,7 @@ import AgentContract
         if archiveSummaryQueueUpdating {
             reasons.insert(L10n.text("Сохранение очереди сводок", "Saving archive summary queue"))
         }
+        if overviewActions.isWorking { reasons.insert(L10n.text("Действие карточки проекта", "Project card action")) }
         // Keep restart reasons clean without legacy handoff preparation.
         if !deletingChatIDs.isEmpty || !archivingChatIDs.isEmpty { reasons.insert(L10n.text("Архивирование или удаление чатов", "Archiving or deleting chats")) }
         for name in verificationObserver.activeExecutorProjects(in: state.projects) {

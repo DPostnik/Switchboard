@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -48,6 +49,8 @@ public struct ProjectOverview: Equatable, Sendable {
         public static let fileBytes = 256 * 1024
         public static let cards = 30, actions = 4
         public static let title = 120, summary = 300, body = 2_000
+        /// The text a user sends with an action; it usually starts from a body.
+        public static let input = 4_000
         public static let metricRows = 8, metricColumns = 4
         public static let events = 20
     }
@@ -66,6 +69,18 @@ public struct ProjectOverview: Equatable, Sendable {
         public let createdAt: Date?
         public let expiresAt: Date?
         public let actions: [Action]
+        /// SHA-256 over everything above. An action names the digest of the card the user saw, so a changed card is refused.
+        public let digest: String
+
+        init(id: String, kind: Kind, title: String, summary: String?, body: String?, url: URL?, createdAt: Date?, expiresAt: Date?, actions: [Action]) {
+            self.id = id; self.kind = kind; self.title = title; self.summary = summary; self.body = body; self.url = url
+            self.createdAt = createdAt; self.expiresAt = expiresAt; self.actions = actions
+            func time(_ date: Date?) -> String? { date.map { String(Int($0.timeIntervalSince1970)) } }
+            let fields = [id, kind.rawValue, title, summary, body, url?.absoluteString, time(createdAt), time(expiresAt)] + actions.flatMap(\.digestFields)
+            // An encoded list keeps the fields apart, whatever text they hold.
+            let data = (try? JSONEncoder().encode(fields)) ?? Data()
+            digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        }
     }
 
     public struct Action: Identifiable, Equatable, Sendable {
@@ -87,6 +102,15 @@ public struct ProjectOverview: Equatable, Sendable {
         public let confirm: Bool
         public let requiresMac: Bool
         public let input: Input?
+
+        fileprivate var digestFields: [String?] {
+            let form: [String?] = switch input {
+            case nil: ["none"]
+            case .text(let prefillsBody, let required): ["text", "\(prefillsBody)", "\(required)"]
+            case .choice(let options, let required): ["choice", "\(required)", "\(options.count)"] + options.flatMap { [$0.id, $0.label] }
+            }
+            return [id, label, handler?.rawValue, style.rawValue, "\(confirm)", "\(requiresMac)"] + form
+        }
     }
 
     public struct Metrics: Equatable, Sendable {

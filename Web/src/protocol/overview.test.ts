@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { chatState, doneChats, isStale, progressChats, safeLink, waitingCount, waitingEntries } from './overview'
+import { actionBlocker, chatState, doneChats, isStale, progressChats, safeLink, waitingCount, waitingEntries } from './overview'
 import type { RemoteChat, RemoteDevice, RemoteOverview } from './types'
 
 /** Also read by RemoteOverviewTests.swift: the Mac must publish exactly this. */
@@ -53,6 +53,22 @@ describe('overview data', () => {
     expect(chatState(chat('a', { running: true, approvals: [{ id: 'x', details: '', canAllow: true }] }))).toEqual({ section: 'waiting', reason: 'approval' })
     expect(chatState(chat('b', { running: true })).section).toBe('progress')
     expect(chatState(chat('c')).section).toBe('done')
+  })
+
+  it('keeps a button off when the Mac or a hidden text forbids it', () => {
+    const [reply, captcha, meeting] = overview.cards!
+    const reasons = (card: typeof reply, bodyVisible: boolean) => card.actions!.map((action) => actionBlocker(card, action, bodyVisible))
+    // The form of `send_reply` shows the whole body itself.
+    expect(reasons(reply, false)).toEqual([null, null])
+    expect(reasons({ ...reply, body: null, bodyOnMac: true }, true)).toEqual(['bodyOnMac', null])
+    expect(reasons(captcha, true)).toEqual(['mac', null])
+    expect(reasons(meeting, true)).toEqual([null])
+    const [send] = reply.actions!
+    expect(actionBlocker(reply, { ...send, input: null }, false)).toBe('bodyHidden')
+    expect(actionBlocker(reply, { ...send, input: null }, true)).toBeNull()
+    expect(actionBlocker(reply, { ...send, input: { type: 'file' } }, true)).toBe('unknown')
+    expect(actionBlocker(reply, { ...send, blocker: 'later' }, true)).toBe('unknown')
+    expect(captcha.run?.state).toBe('notConfirmed')
   })
 
   it('opens https links only', () => {

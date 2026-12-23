@@ -92,7 +92,7 @@ struct OverviewView: View {
             if !cards.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     sectionHeader(L10n.text("Карточки проекта", "Project cards"), count: cards.count)
-                    ForEach(cards) { ProjectOverviewCardRow(entry: $0) }
+                    ForEach(cards) { ProjectOverviewCardRow(model: model, entry: $0) }
                 }
             }
             if !chats.isEmpty { waitingChats(chats, showsProject: project == nil) }

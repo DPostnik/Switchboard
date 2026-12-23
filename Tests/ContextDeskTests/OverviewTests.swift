@@ -220,6 +220,11 @@ private let exampleFile = URL(fileURLWithPath: #filePath).deletingLastPathCompon
     try fixture.write()
     center.start(model: model)
     #expect(await fixture.eventually { !center.snapshots.isEmpty })
+    let captcha = try #require(center.snapshots[fixture.project.id]?.cards.first { $0.id == "V-1521" })
+    var unclear = OverviewActionRecord(.init(projectID: fixture.project.id, cardID: captcha.id, actionID: "assist_open", digest: captcha.digest, input: nil), action: captcha.actions[0])
+    unclear.state = .notConfirmed; unclear.message = "The handler finished, but the card did not change."; unclear.chatID = "handler"
+    model.state.chats.append(fixture.chat("handler") { $0.overviewHandler = true })
+    model.state.overviewActions = [unclear]
     for theme in [AppTheme.swissZinc, .midnightSlate] {
         AppThemeStore.shared.set(theme)
         for (name, project, enabled) in [("all", nil, true), ("module-on", fixture.project.id, true), ("module-off", fixture.project.id, false)] as [(String, UUID?, Bool)] {

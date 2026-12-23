@@ -122,6 +122,34 @@ export interface RemoteOverviewCard {
   url?: string | null
   createdAt?: string | null
   expiresAt?: string | null
+  /** Names the version of the card the user sees; an action carries it back. Absent from older Macs, which run no actions. */
+  digest?: string | null
+  actions?: RemoteOverviewAction[] | null
+  /** The card's started action. */
+  run?: RemoteOverviewRun | null
+}
+
+export interface RemoteOverviewAction {
+  id: string
+  label: string
+  /** `primary` or `destructive`. */
+  style?: string | null
+  confirm?: boolean | null
+  /** The user must be able to read the whole body first. */
+  usesBody?: boolean | null
+  input?: { type: string; prefillsBody?: boolean | null; required?: boolean | null; options?: { id: string; label: string }[] | null } | null
+  /** Why it cannot start from the web: `mac`, `noScript` or `unknown`. */
+  blocker?: string | null
+}
+
+export interface RemoteOverviewRun {
+  /** The request ID: the ID of the command that started it, when the web did. */
+  id: string
+  /** `waiting`, `running`, `failed` or `notConfirmed`. */
+  state: string
+  label: string
+  message?: string | null
+  chat?: string | null
 }
 
 export interface RemoteOverviewEvent {
@@ -160,6 +188,8 @@ export interface RemoteOverview {
   metrics?: { title?: string | null; columns: string[]; rows: { label: string; values: number[] }[] } | null
   events?: RemoteOverviewEvent[] | null
   routines: RemoteOverviewRoutine[]
+  /** The chat that carries out card actions. */
+  handlerChat?: string | null
   /** Left out of the published copy; they are on the Mac. */
   droppedCards?: number | null
   droppedEvents?: number | null

@@ -356,14 +356,34 @@ Do not reopen these without the user.
 - **Project Overview module (channel 3, 2026-12-23, `ProjectOverview.swift`, `ProjectOverviewCenter.swift`):** off by
   default; only the user turns it on in the project settings. The app reads one JSON file inside the project (relative
   path, no `..`, no symlink in any component, regular file, size limit) and shows it as data: text is never Markdown or a
-  command, and links are `https` only and open by a click. It grants nothing to agents. The stored action script and
-  handler model are not run or used yet; running them needs its own decision here first.
+  command, and links are `https` only and open by a click. It grants nothing to agents.
+- **Project card actions (2026-12-23, design approved by the user; `OverviewAction.swift`, `OverviewActionCenter.swift`,
+  `OverviewActionScript.swift`):** a button on a card starts one action, from the Mac or the web. Only a person's click
+  starts it; no agent tool does. The click names the card's digest; the app reads the project's file again and refuses a
+  changed card, an unknown action, a card with an open action, and an action that uses a text the user cannot see in
+  full. The request is saved before anything runs and is never repeated: a timeout, a restart, an uncertain delivery or
+  an unchanged card gives "not confirmed", and only the user unlocks the card.
+  - **Script (channel 1):** the fixed file from the project settings (inside the project, no symlink, regular file), chosen
+    only by the user. No shell; the request is JSON on standard input; at most 30 s; one at a time per project. It runs
+    inside the external boundary with the project's role for background jobs as written: an `audit` role is not widened
+    here, a role without a shell is refused, and without the boundary nothing runs. Its boundary has no relay, no app
+    servers and no provider home, and its environment holds no app variables. Each run is a ledger row: tool
+    `overview_action`, source `overviewMac` or `overviewWeb`, reason `overviewAction` or `overviewActionRefused`.
+    The job precondition runner is not used, because it runs with the app's rights.
+  - **Handler chat:** one hidden chat per project with the project's chat role and add-ons, like any new chat of the
+    project; it gets nothing more, and its approvals reach the user in "Waiting for you". The app writes one message per
+    click: the action ID, the exact text the user approved, and the card in a marked block of untrusted data with a new
+    marker each time. The click authorizes one action on one card. Actions do not share a turn: the next one waits until
+    the turn, its background work, approvals and parked tabs are over. The browser profile of an archived handler chat
+    passes to the next one of the same project and agent, and only when its Chrome is closed.
 - **Overview on the web (2026-12-23, `RemoteOverview.swift`, `runRemoteControl`):** for a visible project with the module
-  on, the Mac publishes its cards, metrics, events and routines (at most 48 KB per project) to the owner's Supabase, next
-  to the chats it already publishes; the web shows them as data, read-only. The owner may start a routine from the web
+  on, the Mac publishes its cards with their actions, metrics, events and routines (at most 48 KB per project) to the owner's
+  Supabase, next to the chats it already publishes; the web shows them as data. The owner may start a routine from the web
   with a `control` command (`run_job`). It is the Mac's own `Run now`: only a routine listed on that project's page, with
   the job's stored prompt, role and limits, and never while the routine cannot start. The command carries no prompt,
-  role or option; any other action is rejected.
+  role or option. `card_action` starts a card action through the same checks as the Mac, and `unlock_card` releases a card
+  after an unconfirmed one. The Mac refuses actions marked for the Mac, and actions that use a text that did not fit into
+  the published copy. Any other action is rejected.
 - **User activity:** the app reads only which app is in front and the time since the last input event
   (`CGEventSource`); it never reads keys, clicks or page content, and needs no macOS permission.
 - **Grant review:** grants are reviewed about twice a week (section 7).
@@ -678,6 +698,7 @@ Removals go out as settings proposals (`removePresets`, `removeFolders`, `remove
 | Claude wiring | `Sources/ClaudeAdapter/ClaudePermissions.swift` (`ClaudeLaunchPolicy`), `ClaudeIntegration.swift` (`permission()`, `hook()`), `ClaudeBoundary.swift` |
 | Antigravity (ACP) wiring | `Sources/ACPAdapter/ACPIntegration.swift` (`decide`), `AntigravityProfile.swift`, `ACPGeneration.swift` |
 | App-owned tools | `ChatDirectoryRuntime/` (`server.py`, `_common.py`, `chats.py`, `jobs.py`, `projects.py`, `usage.py`, `ledger.py`, `host_tools.py`, `handoff.py`, `backlog.py`; gates `ChatDirectory.appStateAllowed` and `ChatDirectory.hostApplication`, restart continuation `AppRestart.swift`, Antigravity cheat sheet `AntigravityToolGuidance.swift`), `BrowserRuntime/` (parked tabs: `assist.py`, `Sources/ContextCore/BrowserAssist.swift`, `Sources/ContextDesk/BrowserAssistCenter.swift`), `UserChromeRuntime/`, `MailRuntime/` |
+| Project card actions | `Sources/ContextCore/OverviewAction.swift`, `OverviewActionScript.swift`, `Sources/ContextDesk/OverviewActionCenter.swift`, `runRemoteControl` in `DeskModel+RemoteCommands.swift` |
 | Settings proposals | `Sources/ContextCore/SettingsProposals.swift` (inbox, shared instructions, `SettingsProposalOutcome`), `Sources/ContextCore/SettingsProposalBoundary.swift`, `Sources/ContextDesk/SettingsProposalView.swift`, `Sources/ContextDesk/DeskModel+SettingsProposals.swift` |
 | Settings UI | `Sources/ContextDesk/ProjectSettingsView.swift`, `ProjectPermissionsView.swift`, `SharedRootsSettings.swift` |
 | Ledger and review | `Sources/ContextCore/CapabilityLedger.swift`, `Sources/AgentContract/AgentRuntimeEvents.swift`, `.agents/skills/access-review/` |

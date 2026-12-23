@@ -262,7 +262,10 @@ public struct Chat: Identifiable, Codable, Hashable, Sendable {
     public var isScheduledRecord: Bool { scheduledRecord != nil }
     /// The scheduled job whose run started this chat; stays after the job or its run history is gone.
     public var scheduledJobID: UUID?
-    /// The user wrote in this scheduled run's chat, so the sidebar lists it like any other chat.
+    /// The project's background chat that carries out card actions (`OverviewActionCenter`).
+    public var overviewHandler: Bool?
+    public var isOverviewHandler: Bool { overviewHandler == true }
+    /// The user wrote in this scheduled run's or handler chat, so the sidebar lists it like any other chat.
     public var userJoined: Bool?
     public var id: String
     public var projectID: UUID
@@ -412,6 +415,8 @@ public struct SavedState: Codable, Sendable {
     public var codexSol62DefaultApplied: Bool?
     /// One-time move of Claude Opus 5.5 defaults to Opus 5.6 (`applyClaudeOpus56Default`).
     public var claudeOpus56DefaultApplied: Bool?
+    /// Actions the user started on project cards, until the project's data shows their result.
+    public var overviewActions: [OverviewActionRecord]?
     /// App-owned control state for multi-step `/handoff-plan` workflows, keyed by lowercase `planID`.
     public var handoffPlanControls: [String: HandoffPlanControl]?
     /// Global default for delegating Antigravity (Gemini) coding tasks to a Claude CLI worker (`run_coding_worker`).

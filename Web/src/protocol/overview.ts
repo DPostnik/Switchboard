@@ -1,7 +1,7 @@
 // The Overview page's data. The Mac decides where a chat stands (`RemoteChat.state`) and publishes everything else that
 // waits for the user; this file only groups it, so both pages show the same list.
 import { findProject, openAttentionItems } from './snapshot'
-import type { RemoteAttentionItem, RemoteChat, RemoteChatState, RemoteDevice, RemoteOverview, RemoteOverviewCard, RemoteProject, RemoteWaitingItem } from './types'
+import type { RemoteAttentionItem, RemoteChat, RemoteChatState, RemoteDevice, RemoteOverview, RemoteOverviewAction, RemoteOverviewCard, RemoteProject, RemoteWaitingItem } from './types'
 
 /** Older than this, a project's data is out of date (`ProjectOverview.staleAfter`). */
 export const staleAfter = 24 * 3_600_000
@@ -39,6 +39,16 @@ function chatsIn(device: RemoteDevice, section: string): Array<{ chat: RemoteCha
 /** The cards that have not expired; the snapshot may be older than their expiry. */
 export function activeCards(overview: RemoteOverview | null | undefined, now: number): RemoteOverviewCard[] {
   return (overview?.cards ?? []).filter((card) => !card.expiresAt || !(Date.parse(card.expiresAt) <= now))
+}
+
+/** Why a card's button cannot start now: the Mac's own reason, or a text the user cannot read here. */
+export function actionBlocker(card: RemoteOverviewCard, action: RemoteOverviewAction, bodyVisible: boolean): 'mac' | 'noScript' | 'unknown' | 'bodyOnMac' | 'bodyHidden' | null {
+  if (action.blocker) return action.blocker === 'mac' || action.blocker === 'noScript' ? action.blocker : 'unknown'
+  if (action.input && action.input.type !== 'text' && action.input.type !== 'choice') return 'unknown'
+  if (action.usesBody === true && card.bodyOnMac === true) return 'bodyOnMac'
+  // An action whose form starts from the body shows all of it there.
+  if (action.usesBody === true && !(action.input?.prefillsBody === true) && !bodyVisible) return 'bodyHidden'
+  return null
 }
 
 export function isStale(overview: RemoteOverview, now: number): boolean {

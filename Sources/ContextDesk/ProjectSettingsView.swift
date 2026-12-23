@@ -448,8 +448,8 @@ struct ProjectSettingsView: View {
                 Divider()
                 overviewPath(L10n.text("Файл данных", "Data file"), $overview.dataFile, default: OverviewModule.defaultDataFile, allowsEmpty: false)
                 overviewPath(L10n.text("Скрипт действий", "Action script"), $overview.actionScript, default: OverviewModule.defaultActionScript, allowsEmpty: true)
-                hint(L10n.text("Пути внутри проекта. Скрипт и модель обработчика понадобятся кнопкам карточек; сейчас карточки только для чтения.",
-                               "Paths inside the project. Card buttons will use the script and the handler model; cards are read-only for now."))
+                hint(L10n.text("Пути внутри проекта. Кнопки карточек запускают этот скрипт внутри внешней границы с ролью фоновых задач, до 30 секунд, или пишут в чат обработчика с ролью чатов проекта. Одно нажатие разрешает одно действие.",
+                               "Paths inside the project. Card buttons run this script inside the external boundary with the role for background jobs, for up to 30 seconds, or write to the handler chat, which has the project's chat role. One click authorizes one action."))
                 Divider()
                 overviewHandler
             }

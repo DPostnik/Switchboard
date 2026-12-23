@@ -1,11 +1,11 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { locale, t } from '../i18n'
 import { s, type StringKey } from '../i18n/strings'
-import { attentionChatPrefix, commands, jobChatPrefix } from '../protocol/commands'
-import { doneChats, isStale, progressChats, safeLink, waitingEntries, type WaitingEntry } from '../protocol/overview'
+import { attentionChatPrefix, cardChatPrefix, commands, jobChatPrefix } from '../protocol/commands'
+import { actionBlocker, doneChats, isStale, progressChats, safeLink, waitingEntries, type WaitingEntry } from '../protocol/overview'
 import { chatKey } from '../protocol/receipts'
 import { isChatUnread } from '../protocol/snapshot'
-import type { RemoteAttentionItem, RemoteChat, RemoteCommand, RemoteDevice, RemoteOverview, RemoteOverviewCard, RemoteOverviewEvent, RemoteOverviewRoutine, RemoteProject, RemoteWaitingItem } from '../protocol/types'
+import type { RemoteAttentionItem, RemoteChat, RemoteCommand, RemoteDevice, RemoteOverview, RemoteOverviewAction, RemoteOverviewCard, RemoteOverviewEvent, RemoteOverviewRoutine, RemoteProject, RemoteWaitingItem } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
 import { DeliveryNotice } from './Dock'
 import type { EngineLike } from './engineLike'
@@ -28,8 +28,7 @@ type Progress = 'idle' | 'busy' | 'failed'
 const projectKey = 'switchboard.overviewProject'
 const doneLimit = 10
 
-/** The Mac's Overview page: project chips, then what waits for the user, a project's own blocks, chats in progress and done.
- *  Project cards are read-only here. */
+/** The Mac's Overview page: project chips, then what waits for the user, a project's own blocks, chats in progress and done. */
 export function OverviewPage({ engine, state, device, onOpen }: Props) {
   const now = useNow(60_000)
   const [selectedID, setSelectedID] = useState(() => stored(projectKey))
@@ -134,7 +133,23 @@ export function OverviewPage({ engine, state, device, onOpen }: Props) {
             {itemSection('browser', 'browserHelp')}
             {cards.length > 0 && (
               <Group title={s('projectCards')} count={cards.length}>
-                {cards.map((entry) => <ProjectCard key={entry.project.id + entry.card.id} card={entry.card} projectName={project ? null : entry.project.name} />)}
+                {cards.map(({ card, project: owner }) => {
+                  const chat = cardChatPrefix + (card.digest ?? '')
+                  const command = state.commands.find((value) => value.id === sent[chat])
+                  return (
+                    <div key={owner.id + card.id}>
+                      <ProjectCard card={card} projectName={project ? null : owner.name} online={state.macs.has(device.id.toLowerCase())}
+                        blocked={engine.isBlocked(chatKey(device.id, chat))}
+                        // The Mac took it: from here the card's own state tells the rest.
+                        send={command?.status === 'submitted' ? 'idle' : progressOf(chat)}
+                        onAction={(digest, action, input) => perform((base) => commands.cardAction(base, card.id, digest, action, input), owner.id)}
+                        onUnlock={(digest, request) => void perform((base) => commands.unlockCard(base, digest, request), owner.id)}>
+                        {openButton(card.run?.chat, true, owner.id, 'openChat')}
+                      </ProjectCard>
+                      <DeliveryNotice engine={engine} state={state} keyValue={chatKey(device.id, chat)} />
+                    </div>
+                  )
+                })}
               </Group>
             )}
             {chats.length > 0 && (
@@ -201,6 +216,16 @@ export function OverviewPage({ engine, state, device, onOpen }: Props) {
                       </div>
                     )
                   })}
+                  {project.overview.handlerChat && (
+                    <div className="overview-routine">
+                      <Icon name="bubbles" size={14} />
+                      <div className="attention-waiting-body">
+                        <span className="attention-waiting-title"><span className="ellipsis">{s('cardHandler')}</span></span>
+                        <span className="overview-summary">{s('cardHandlerHint')}</span>
+                      </div>
+                      <div className="overview-routine-actions">{openButton(project.overview.handlerChat, true, project.id, 'openChat')}</div>
+                    </div>
+                  )}
                 </div>
               </Section>
             </>
@@ -298,9 +323,24 @@ function ChatRow({ chat, tone, meta, summary, unread = false, onOpen }: {
   )
 }
 
-/** A project's card. Its text is the project's own data, shown plain; its actions are on the Mac. */
-function ProjectCard({ card, projectName }: { card: RemoteOverviewCard; projectName: string | null }) {
-  const [showingBody, setShowingBody] = useState(false)
+interface CardProps {
+  card: RemoteOverviewCard
+  projectName: string | null
+  online: boolean
+  blocked: boolean
+  send: Progress
+  /** Null when the command did not leave this page. */
+  onAction: (digest: string, action: string, input: string | null) => Promise<RemoteCommand | null>
+  onUnlock: (digest: string, request: string) => void
+  children: ReactNode
+}
+
+/** A project's card. Its text is the project's own data, shown plain. */
+function ProjectCard({ card, projectName, online, blocked, send, onAction, onUnlock, children }: CardProps) {
+  const [bodyChoice, setBodyChoice] = useState<boolean | null>(null)
+  // A button that uses the text without showing it in its own form needs the text on screen.
+  const showingBody = bodyChoice ?? (card.actions ?? []).some((action) => action.usesBody === true && action.input?.prefillsBody !== true)
+  const setShowingBody = setBodyChoice
   const expires = dateText(card.expiresAt)
   return (
     <article className="attention-card blocker">
@@ -319,8 +359,86 @@ function ProjectCard({ card, projectName }: { card: RemoteOverviewCard; projectN
           {[projectName, dateText(card.createdAt), expires && t(`до ${expires}`, `until ${expires}`)].filter(Boolean).join(' · ')}
           <SiteLink url={card.url} />
         </div>
+        {card.digest && <CardActions card={card} digest={card.digest} bodyVisible={showingBody} online={online} blocked={blocked} send={send} onAction={onAction} onUnlock={onUnlock}>{children}</CardActions>}
       </div>
     </article>
+  )
+}
+
+const runTexts: Record<string, StringKey> = { waiting: 'cardWaiting', running: 'cardRunning', failed: 'cardFailed' }
+const actionBlockerTexts = { mac: 'cardOnlyMac', noScript: 'cardNoScript', unknown: 'cardUnknownAction', bodyOnMac: 'cardBodyOnMac', bodyHidden: 'cardBodyHidden' } as const
+
+function CardActions({ card, digest, bodyVisible, online, blocked, send, onAction, onUnlock, children }: Omit<CardProps, 'projectName'> & { digest: string; bodyVisible: boolean }) {
+  // The card as it was when the user opened the form or the question: the Mac refuses the action if the card changed since.
+  const [open, setOpen] = useState<{ action: RemoteOverviewAction; digest: string } | null>(null)
+  const [confirming, setConfirming] = useState(false)
+  const [input, setInput] = useState('')
+  const run = card.run
+  const locked = run != null && run.state !== 'failed'
+  const unavailable = !online || blocked || send === 'busy'
+  const close = () => { setOpen(null); setConfirming(false) }
+  const submit = async (action: RemoteOverviewAction, seen: string) => {
+    if (await onAction(seen, action.id, action.input ? (action.input.type === 'choice' && !input ? null : input) : null)) close()
+  }
+  const start = (action: RemoteOverviewAction) => {
+    setInput(action.input?.prefillsBody === true ? card.body ?? '' : '')
+    if (!action.input && action.confirm !== true) return void submit(action, digest)
+    setConfirming(!action.input)
+    setOpen({ action, digest })
+  }
+  const missing = open?.action.input?.required === true && input.trim() === ''
+  return (
+    <>
+      {run && (
+        <div className={'overview-card-run' + (run.state === 'failed' ? ' failed' : '')} role="status">
+          {run.state === 'waiting' || run.state === 'running' ? <span className="spinner small" aria-hidden="true" /> : <Icon name="warning" size={14} />}
+          <div>
+            <div>{s(runTexts[run.state] ?? 'cardNotConfirmed')}: {run.label}</div>
+            {run.message && <div className="attention-card-detail">{run.message}</div>}
+          </div>
+        </div>
+      )}
+      {!locked && open?.action.input && (open.action.input.type === 'choice' ? (
+        <fieldset className="overview-card-choice">
+          <legend>{open.action.label}</legend>
+          {(open.action.input.options ?? []).map((option) => (
+            <label key={option.id}><input type="radio" name={'card-' + digest} checked={input === option.id} onChange={() => setInput(option.id)} />{option.label}</label>
+          ))}
+        </fieldset>
+      ) : (
+        <textarea className="overview-card-input" aria-label={open.action.label} rows={6} maxLength={4_000} value={input} onChange={(event) => setInput(event.target.value)} />
+      ))}
+      {!locked && open && confirming && <div className="attention-card-detail">{s('cardConfirm')}</div>}
+      <div className="attention-card-actions">
+        {!locked && open && (
+          <>
+            <button type="button" className="button small primary" disabled={unavailable || missing}
+              onClick={() => (open.action.confirm === true && !confirming ? setConfirming(true) : void submit(open.action, open.digest))}>
+              <span>{open.action.label}</span>
+            </button>
+            <button type="button" className="button text small" onClick={close}><span>{s('cancel')}</span></button>
+          </>
+        )}
+        {!locked && !open && (card.actions ?? []).map((action) => {
+          const blocker = !online ? s('macOffline') : ((reason) => reason && s(actionBlockerTexts[reason]))(actionBlocker(card, action, bodyVisible))
+          return (
+            <button key={action.id} type="button" className={'button small' + (action.style === 'primary' ? ' primary' : '')} disabled={blocker !== null || unavailable}
+              title={blocker ?? undefined} onClick={() => start(action)}>
+              <span>{action.label}</span>
+            </button>
+          )
+        })}
+        {children}
+        {run && (run.state === 'waiting' || (locked && run.state !== 'running')) && (
+          <button type="button" className="button text small" disabled={unavailable} title={run.state === 'waiting' ? undefined : s('cardUnlockHint')} onClick={() => onUnlock(digest, run.id)}>
+            <span>{s(run.state === 'waiting' ? 'cancel' : 'cardUnlock')}</span>
+          </button>
+        )}
+        {send === 'busy' && !locked && <span className="attention-card-detail">{s('cardSending')}</span>}
+        {send === 'failed' && <span className="attention-error">{s('cardRefused')}</span>}
+      </div>
+      {!locked && !open && (card.actions ?? []).some((action) => actionBlocker(card, action, bodyVisible) === 'mac') && <div className="attention-card-detail">{s('cardOnlyMac')}</div>}
+    </>
   )
 }
 

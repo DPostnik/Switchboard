@@ -212,6 +212,17 @@ describe('command validation mirrors RemoteCommand.validate()', () => {
     invalid({ ...command, turn: 'turn-1' })
   })
 
+  it('builds a card action with the card version the user saw', () => {
+    const digest = 'a'.repeat(64)
+    const send = commands.cardAction(base, 'R-0172', digest, 'send_reply', 'Hello')
+    expect(send.chat).toBe('card:' + digest)
+    expect(JSON.parse(send.text)).toEqual({ action: 'card_action', card: 'R-0172', digest, cardAction: 'send_reply', input: 'Hello' })
+    expect(JSON.parse(commands.cardAction(base, 'R-0172', digest, 'dismiss', null).text)).not.toHaveProperty('input')
+    const unlock = commands.unlockCard(base, digest, 'request-1')
+    expect(JSON.parse(unlock.text)).toEqual({ action: 'unlock_card', digest, request: 'request-1' })
+    for (const command of [send, unlock]) validateCommand(command)
+  })
+
   it('builds and validates resolveAttention commands', () => {
     const attentionID = '55555555-6666-4777-8888-999999999999'
     const command = commands.resolveAttention(base, attentionID.toUpperCase())

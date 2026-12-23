@@ -239,6 +239,7 @@ extension DeskModel {
             && !hasInFlightCrossReview
             && !hasActiveCodingWorker
             && handoffPlanCountdowns.isEmpty
+            && !overviewActions.isWorking
             && !verificationObserver.hasPendingDirectivesWrite
             && verificationObserver.activeExecutorProjects(in: state.projects).isEmpty
     }

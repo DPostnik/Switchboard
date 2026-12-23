@@ -60,8 +60,15 @@ struct ProjectOverviewSnapshot: Equatable, Sendable {
                 snapshots = next
                 model.refreshDockBadge()
             }
+            model.overviewActions.reconcile()
             schedule(now: now)
         } while refreshAgain
+    }
+
+    /// Returns after a read that began after this call, so a file written before it is taken into account.
+    func reread() async {
+        while refreshing { try? await Task.sleep(for: .milliseconds(20)) }
+        await refresh()
     }
 
     private func schedule(now: Date) {

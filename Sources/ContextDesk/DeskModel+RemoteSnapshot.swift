@@ -355,7 +355,7 @@ struct RemoteChatCacheKey: Equatable {
         }
         return result
     }
-    private func remoteOverview(_ project: Project, _ index: RoutineRunIndex) -> RemoteOverview {
+    func remoteOverview(_ project: Project, _ index: RoutineRunIndex) -> RemoteOverview {
         let snapshot = projectOverviews.snapshots[project.id]
         let routines = overviewJobs(of: project.id, snapshot?.overview).map { job in
             let run = index.shownRun(of: job.id), chat = latestRunChat(of: job.id)
@@ -366,8 +366,11 @@ struct RemoteChatCacheKey: Equatable {
                 canRestoreChat: chat.flatMap { remoteCanRestore($0, in: project.id) },
                 blocker: index.runBlocker(job, schedulerReady: schedulerReady)?.rawValue)
         }
-        return RemoteOverview(overview: snapshot?.overview, failure: snapshot?.failure, file: project.overview?.resolvedDataFile ?? "",
-                              cards: snapshot?.cards ?? [], routines: routines).limited()
+        var overview = RemoteOverview(overview: snapshot?.overview, failure: snapshot?.failure, file: project.overview?.resolvedDataFile ?? "",
+                                      cards: snapshot?.cards ?? [], records: overviewActions.records.filter { $0.projectID == project.id },
+                                      hasScript: project.overview?.actionScript != "", routines: routines)
+        overview.handlerChat = overviewActions.handlerChat(of: project.id)?.id
+        return overview.limited()
     }
     /// Full user and assistant messages of a published chat, the latest `limit`: the open chat from memory,
     /// others from the store, decoded again only when the stored transcript changed. Nil for an unknown chat.

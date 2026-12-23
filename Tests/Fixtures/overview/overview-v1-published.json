@@ -8,7 +8,26 @@
       "summary": "Asks about rate and start date.",
       "body": "Hi! Thanks for reaching out.\n\nMy rate is 100 per hour and I can start in two weeks.",
       "url": "https://example.com/thread/1",
-      "createdAt": "2026-12-23T08:14:00Z"
+      "createdAt": "2026-12-23T08:14:00Z",
+      "digest": "158562c516a2f5215600ef82a01f216cb0548d87d8ebd902fce7e8df47b9ab05",
+      "actions": [
+        {
+          "id": "send_reply",
+          "label": "Send",
+          "style": "primary",
+          "usesBody": true,
+          "input": {
+            "type": "text",
+            "prefillsBody": true,
+            "required": true
+          }
+        },
+        {
+          "id": "dismiss",
+          "label": "Do not reply",
+          "confirm": true
+        }
+      ]
     },
     {
       "id": "V-1521",
@@ -16,14 +35,55 @@
       "title": "Example company: CAPTCHA",
       "summary": "The form is ready to submit. It needs your CAPTCHA.",
       "createdAt": "2026-12-23T10:20:00Z",
-      "expiresAt": "2026-12-26T10:20:00Z"
+      "expiresAt": "2026-12-26T10:20:00Z",
+      "digest": "1f82573efd324f40702db6132e1f50b8f2cc1b41223fb64112094fcfb5496df5",
+      "actions": [
+        {
+          "id": "assist_open",
+          "label": "Open and fill",
+          "style": "primary",
+          "blocker": "mac"
+        },
+        {
+          "id": "skip",
+          "label": "Skip"
+        }
+      ],
+      "run": {
+        "id": "5b1f2c1e-0000-4000-8000-0000000000aa",
+        "state": "notConfirmed",
+        "label": "Open and fill",
+        "message": "The handler finished, but the card did not change.",
+        "chat": "handler-chat"
+      }
     },
     {
       "id": "M-0008",
       "kind": "meeting",
       "title": "Interview with Example Studio",
       "summary": "Choose a time slot.",
-      "createdAt": "2026-12-23T11:05:00Z"
+      "createdAt": "2026-12-23T11:05:00Z",
+      "digest": "40e927da84e60944cbbe5007e4e93ee68a24cce88d6a80d2167a612002b3e6d1",
+      "actions": [
+        {
+          "id": "pick_slot",
+          "label": "Confirm slot",
+          "input": {
+            "type": "choice",
+            "required": true,
+            "options": [
+              {
+                "id": "mon",
+                "label": "Monday 10:00"
+              },
+              {
+                "id": "tue",
+                "label": "Tuesday 15:00"
+              }
+            ]
+          }
+        }
+      ]
     }
   ],
   "metrics": {
@@ -85,5 +145,6 @@
       "manual": true,
       "blocker": "limit"
     }
-  ]
+  ],
+  "handlerChat": "handler-chat"
 }
