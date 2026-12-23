@@ -162,4 +162,6 @@ import Testing
     }
 
     #expect(TurnTriage.instructions.contains("passive, optional, or conditional closing notes"))
+    #expect(TurnTriage.instructions(language: .english).contains("in English, even when the conversation is in another language"))
+    #expect(TurnTriage.instructions(language: .russian).contains("in Russian, even when the conversation is in another language"))
 }

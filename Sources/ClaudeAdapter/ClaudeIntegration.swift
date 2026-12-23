@@ -1831,7 +1831,7 @@ public actor ClaudeIntegration: AgentIntegration {
                 schema = PlanReview.schema
             case .turnTriageV1:
                 input = request.historicalInput
-                instructions = TurnTriage.instructions + "\nWrite the summary in " + languageLine
+                instructions = TurnTriage.instructions(language: language)
                 schema = TurnTriage.schema
             case .archiveSummaryV1:
                 guard let directory = environment.recipeDirectory else { return .rejected(.invalidInput) }

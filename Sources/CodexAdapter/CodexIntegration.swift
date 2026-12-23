@@ -703,9 +703,8 @@ public actor CodexIntegration: AgentIntegration {
                     do { output = .planReview(try PlanReview.findings(answer.text)) }
                     catch { throw SummaryRunFailure(uncertain: false, message: error.localizedDescription) }
                 case .turnTriageV1:
-                    let languageLine = (AppLanguage(rawValue: request.language) ?? .english) == .russian ? "Russian." : "English."
                     let answer = try await runner.structured(input: request.historicalInput,
-                        instructions: TurnTriage.instructions + "\nWrite the summary in " + languageLine,
+                        instructions: TurnTriage.instructions(language: AppLanguage(rawValue: request.language) ?? .english),
                         schema: TurnTriage.schema, model: request.model.model, route: route,
                         responseTimeout: Self.generationTimeout(for: request.recipe),
                         executable: executable, home: environment.home, workspace: environment.workspace,
