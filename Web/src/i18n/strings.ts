@@ -266,6 +266,13 @@ export const strings = {
   updateAvailableTitle: ['Доступна новая версия', 'Update available'],
   updateAvailableText: ['Обнови приложение, чтобы загрузить последние изменения.', 'Reload to load the latest version of Switchboard.'],
   updateReload: ['Обновить', 'Reload'],
+  versionDetails: ['Версии веба и приложения на Mac', 'Web and Mac app versions'],
+  versionWeb: ['Веб', 'Web'],
+  versionUnknown: ['неизвестно', 'unknown'],
+  versionChecking: ['Проверяем версию веба…', 'Checking the web version…'],
+  versionLatest: ['Загружена последняя версия веба.', 'The latest web version is loaded.'],
+  versionOutdated: ['На сервере есть новая версия веба.', 'A newer web version is on the server.'],
+  versionCheckFailed: ['Не удалось проверить версию веба.', 'Could not check the web version.'],
 
   // Needs you / Important messages
   needsYou: ['Ждёт тебя', 'Needs you'],

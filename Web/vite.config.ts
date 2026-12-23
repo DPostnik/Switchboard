@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -13,6 +14,35 @@ const preview: Plugin = {
     const url = new URL(context.originalUrl ?? context.path, 'http://localhost')
     return url.searchParams.get('preview') === '1' ? html.replace('/src/main.tsx', '/src/preview/main.tsx') : html
   },
+}
+
+function buildVersion(): string {
+  try {
+    return readFileSync(resolve(import.meta.dirname, '../VERSION'), 'utf8').trim()
+  } catch {
+    return 'dev'
+  }
+}
+
+function buildCommit(): string {
+  const sha = process.env.VERCEL_GIT_COMMIT_SHA
+  if (sha) return sha.slice(0, 8)
+  try {
+    return execFileSync('git', ['rev-parse', '--short=8', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+  } catch {
+    return ''
+  }
+}
+
+/** Writes the release identity into `index.html`, not into the bundle: a commit that leaves the web code unchanged
+ *  must keep the asset names, or every deploy would offer an update. `src/version.ts` reads it. */
+const stampBuild: Plugin = {
+  name: 'switchboard-stamp-build',
+  transformIndexHtml: () => [{
+    tag: 'meta',
+    attrs: { name: 'switchboard-build', content: buildVersion(), 'data-commit': buildCommit(), 'data-built': new Date().toISOString() },
+    injectTo: 'head',
+  }],
 }
 
 /** Stamps `dist/sw.js` with a deterministic hash of the built assets so every Vercel deploy triggers a SW update. */
@@ -39,7 +69,7 @@ const stampServiceWorker: Plugin = {
 }
 
 export default defineConfig({
-  plugins: [react(), preview, stampServiceWorker],
+  plugins: [react(), preview, stampBuild, stampServiceWorker],
   // One bundle (React, supabase-js, marked, DOMPurify) of about 170 KB gzipped.
   build: { sourcemap: false, target: 'es2022', chunkSizeWarningLimit: 800 },
 })

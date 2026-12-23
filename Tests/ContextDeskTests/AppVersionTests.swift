@@ -29,6 +29,34 @@ import ContextCore
         #expect(dirty.report(language: .english) == "Switchboard 1.0.0 (264), abc1234+")
     }
 
+    @Test func carriesCommitAndBuildTimeToTheWeb() {
+        let app = AppVersion(info: ["CFBundleShortVersionString": "1.0.0", "CFBundleVersion": "264"],
+                             record: ["commit": "abc1234", "dirty": true, "builtAt": "2026-10-31T14:28:20.323830+00:00"])
+        #expect(app.remote == RemoteAppVersion(label: "1.0.0 (264)", commit: "abc1234+", builtAt: "2026-10-31T14:28:20Z"))
+        #expect(RestartContinuation.message.contains(AppVersion.current.label))
+    }
+
+    @Test func readsTheStagedBuildAndItsReplacementAtTheSamePath() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let bundle = root.appendingPathComponent("Switchboard.app")
+        #expect(AppVersion.pending(for: bundle) == nil)
+        let contents = AppRestartController.pendingBundleURL(for: bundle).appendingPathComponent("Contents")
+        for folder in ["MacOS", "Resources"] {
+            try FileManager.default.createDirectory(at: contents.appendingPathComponent(folder), withIntermediateDirectories: true)
+        }
+        // Only the executable bit is checked; nothing runs this file.
+        #expect(FileManager.default.createFile(atPath: contents.appendingPathComponent("MacOS/Switchboard").path, contents: Data(),
+                                               attributes: [.posixPermissions: 0o755]))
+        for build in ["264", "265"] {
+            let info = try PropertyListSerialization.data(fromPropertyList: ["CFBundleShortVersionString": "1.0.0", "CFBundleVersion": build],
+                                                          format: .xml, options: 0)
+            try info.write(to: contents.appendingPathComponent("Info.plist"))
+            try Data(#"{"commit": "c\#(build)", "dirty": false}"#.utf8).write(to: contents.appendingPathComponent("Resources/build-info.json"))
+            #expect(AppVersion.pending(for: bundle)?.summary() == "1.0.0 (\(build)), c\(build)")
+        }
+    }
+
     @Test func theRunningBundleReportsItsVersion() {
         // Under the test runner the bundle has no Info.plist of its own; the fallbacks must hold.
         let app = AppVersion(bundle: .main)

@@ -168,7 +168,7 @@ const chats: RemoteChat[] = [
 
 export const previewDevice: RemoteDevice = {
   id: deviceID, owner: previewOwner, name: 'MacBook Pro', seen: ago(20), projects: [switchboard, wiki, archiveSite], revision: 1,
-  snapshot: { version: 1, projects: [project(switchboard, 'switchboard', true, 1), project(wiki, 'super-wiki', false), { ...project(archiveSite, 'old-landing', false), hidden: true }], chats },
+  snapshot: { version: 1, projects: [{ ...project(switchboard, 'switchboard', true, 1), appVersion: { label: '1.2.0 (845)', commit: 'f739bcf9+', builtAt: ago(600) } }, project(wiki, 'super-wiki', false), { ...project(archiveSite, 'old-landing', false), hidden: true }], chats },
 }
 
 export function previewState(): EngineState {

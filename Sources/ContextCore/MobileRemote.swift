@@ -220,9 +220,21 @@ public struct RemoteProject: Codable, Identifiable, Sendable, Equatable {
     public var supportsVerifyBuild: Bool?
     /// True when the project is hidden in the Mac sidebar: the web lists it in a separate section. Absent otherwise.
     public var hidden: Bool?
+    /// The Switchboard build running on the Mac, the same for every project: `patch_remote_snapshot` carries only
+    /// projects and chats. Absent on older hosts.
+    public var appVersion: RemoteAppVersion?
     public init(id: String, name: String, canCreateChat: Bool? = nil) {
         self.id = id; self.name = name; self.canCreateChat = canCreateChat
     }
+}
+public struct RemoteAppVersion: Codable, Sendable, Equatable {
+    /// "1.0.0 (263)"
+    public var label: String
+    /// Short commit, with "+" when the build has uncommitted changes.
+    public var commit: String?
+    /// ISO 8601.
+    public var builtAt: String?
+    public init(label: String, commit: String?, builtAt: String?) { self.label = label; self.commit = commit; self.builtAt = builtAt }
 }
 public struct RemoteAudioJob: Codable, Equatable, Sendable, Identifiable {
     public let id: String

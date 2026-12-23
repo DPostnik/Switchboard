@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Added version display in the Mac app and Switchboard Web: the Mac sidebar shows the running version, build and build time, plus the staged build while a restart waits; the web sidebar shows the loaded web version and the Mac app's version, and opening it checks whether the server has a newer web version. The message a chat receives after a requested restart now names the running version.
+
 - Added Antigravity (Gemini) models as cross-review reviewers: ask for a cross-review with Gemini 4 Neon in any chat, or use `/cross-review --reviewer=neon:high`. The review runs isolated from project files, tools and chat history; default reviewers are unchanged.
 
 - Fixed the agent browser staying open after `browser_close`: the scheduled quit now also runs when the chat's agent process ends within the 90-second grace period, and later browser calls no longer cancel it. `browser_status` with the closed session reports whether the browser quit, was kept (and why), or the quit was interrupted; `browser_close` can then be repeated.

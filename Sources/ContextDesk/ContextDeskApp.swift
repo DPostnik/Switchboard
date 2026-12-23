@@ -210,7 +210,7 @@ private struct MainWindowContent: View {
             if !menu.ready {
                 StartupLoadingView()
             } else {
-                DeskView(model: model)
+                DeskView(model: model, restart: delegate.restart)
                     .overlay { CommandPaletteHost(model: model, navigation: model.navigation) }
             }
         }

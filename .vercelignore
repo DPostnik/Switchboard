@@ -1,8 +1,9 @@
-# Only the static web client in Web/ is deployed to Vercel.
+# Only the static web client in Web/ is deployed to Vercel; its build reads the release number from VERSION.
 # Exclude everything else at the repository root (including .build/, build/,
 # Swift sources, docs/, and local artifacts) so Vercel CLI never scans or
 # uploads them.
 /*
+!VERSION
 !Web
 !Web/**
 Web/node_modules

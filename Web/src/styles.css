@@ -507,6 +507,17 @@ button:disabled { cursor: default; }
 }
 .sidebar-push-note span { flex: 1; min-width: 0; }
 .sidebar-push-note .icon-button { width: 22px; height: 22px; flex: none; }
+.version-info { border-top: 1px solid var(--border); font-size: var(--fs-caption); line-height: 1.4; color: var(--muted); }
+.version-toggle {
+  display: flex; align-items: center; gap: 6px; width: 100%; min-height: 32px; padding: 4px 12px; border: none;
+  background: transparent; color: inherit; font: inherit; text-align: left; font-variant-numeric: tabular-nums;
+}
+.version-toggle:hover { background: var(--row-hover); }
+.version-details { padding: 2px 12px 8px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.version-details dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; margin: 0 0 6px; }
+.version-details dd { margin: 0; color: var(--ink-soft); }
+.version-details p { margin: 0; }
+.version-details .button { margin-top: 6px; }
 .sidebar-dock {
   display: flex; align-items: center; gap: 2px;
   padding: 8px 10px calc(10px + env(safe-area-inset-bottom));

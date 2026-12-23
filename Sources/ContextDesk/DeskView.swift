@@ -6,6 +6,8 @@ import ContextTranscript
 
 struct DeskView: View {
     @ObservedObject var model: DeskModel
+    /// Observed only by the version line; the default is an idle controller for hosts without an app delegate.
+    var restart = AppRestartController()
     @State private var search = ""
     /// The search the list applies: the field's text 100 ms after the last key, so typing a word filters once.
     @State private var appliedSearch = ""
@@ -181,6 +183,7 @@ struct DeskView: View {
                 DeskPalette.border.frame(height: 0.5).opacity(sidebarContentHeight > sidebarViewportHeight ? 1 : 0)
                 if !selection.isEmpty { selectionBar.transition(DeskMotion.slide(from: .bottom, reduceMotion)) }
                 sidebarDock
+                SidebarVersionLine(restart: restart).padding(.horizontal, .ui(16)).padding(.bottom, .ui(10))
             }.background(DeskPalette.sidebar)
                 .animation(sidebarAnimation, value: selection.isEmpty)
                 .navigationSplitViewColumnWidth(.ui(285))
@@ -308,7 +311,7 @@ struct DeskView: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(status)
         }
-        .padding(.horizontal, .ui(10)).padding(.bottom, .ui(10))
+        .padding(.horizontal, .ui(10)).padding(.bottom, .ui(4))
     }
 
     /// Distinguishes connected, sign-in required, and offline states by shape as well as colour.

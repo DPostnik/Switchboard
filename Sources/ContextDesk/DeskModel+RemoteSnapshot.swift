@@ -280,10 +280,12 @@ struct RemoteChatCacheKey: Equatable {
             ))
             attentionByProject[projectID] = list
         }
+        let appVersion = AppVersion.current.remote
         return RemoteSnapshot(projects: selected.map {
             let defaultModel = defaultModel($0.id)
             var project = RemoteProject(id: $0.id.uuidString, name: $0.name, canCreateChat: canCreateRemoteChat)
             project.canSearchChats = canStartChatSearch ? true : nil
+            project.appVersion = appVersion
             project.models = settingsOptions
             project.newChatModels = newChatModels
             let projectRole = $0.chatRole(roleCatalog)

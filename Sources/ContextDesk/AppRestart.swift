@@ -18,9 +18,11 @@ struct RestartContinuation: Codable, Equatable {
     static let chatKey = "chat"
     static let maximumAge: TimeInterval = 600
     static var file: URL { Locations.root.appendingPathComponent("restart-continuation.json") }
+    /// Names the build that is running now, so the chat shows whether the new build loaded.
     static var message: String {
-        L10n.text("Switchboard перезапущен по твоему запросу. Продолжай задачу с того места, где остановился.",
-                  "Switchboard restarted at your request. Continue the task from where you left off.")
+        let version = AppVersion.current.summary()
+        return L10n.text("Switchboard перезапущен по твоему запросу. Текущая версия: \(version). Продолжай задачу с того места, где остановился.",
+                  "Switchboard restarted at your request. Current version: \(version). Continue the task from where you left off.")
     }
     var chatIDs: [String]
     var requestedAt: Date

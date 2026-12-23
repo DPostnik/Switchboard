@@ -21,6 +21,7 @@ import type { View } from './Workspace'
 import { store, stored } from './storage'
 import type { ThemeController } from './theme'
 import { ThemePicker } from './ThemePicker'
+import { VersionInfo } from './VersionInfo'
 
 const connectionText: Record<Connection, StringKey> = {
   connecting: 'connConnecting', syncing: 'connSyncing', connected: 'connConnected', retrying: 'connRetrying',
@@ -204,6 +205,7 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
           </button>
         </div>
       )}
+      <VersionInfo mac={projects.find((project) => project.appVersion)?.appVersion} />
       <div className="sidebar-dock">
         <ThemePicker theme={theme} variant="dock" />
         <button type="button" className="dock-button" onClick={onToggleLanguage} title={s('languageToggleHint')} aria-label={s('languageToggleHint')}>

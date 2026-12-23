@@ -78,6 +78,16 @@ export interface RemoteProject {
   supportsVerifyBuild?: boolean | null
   /** True when the project is hidden in the Mac sidebar; the sidebar lists it in a separate section. */
   hidden?: boolean | null
+  /** The Switchboard build running on the Mac, the same for every project; absent on older hosts. */
+  appVersion?: RemoteAppVersion | null
+}
+
+export interface RemoteAppVersion {
+  /** "1.0.0 (263)" */
+  label: string
+  /** Short commit, with "+" when the build has uncommitted changes. */
+  commit?: string | null
+  builtAt?: string | null
 }
 
 /** Bounded previews delivered by the authenticated host, never arbitrary Markdown URLs. */

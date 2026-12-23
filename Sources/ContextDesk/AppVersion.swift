@@ -33,15 +33,38 @@ struct AppVersion: Equatable {
         self.init(info: bundle.infoDictionary ?? [:], record: record)
     }
 
+    /// Reads the files directly: `Bundle` caches by path, and a staged bundle is replaced at the same path.
+    init?(appBundle url: URL) {
+        func contents(_ path: String) -> Data? { try? Data(contentsOf: url.appendingPathComponent(path)) }
+        guard let plist = contents("Contents/Info.plist"),
+              let info = try? PropertyListSerialization.propertyList(from: plist, format: nil) as? [String: Any] else { return nil }
+        let record = contents("Contents/Resources/build-info.json").flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        self.init(info: info, record: record ?? [:])
+    }
+
+    /// The build staged beside the running bundle; it starts at the next restart.
+    static func pending(for bundle: URL = Bundle.main.bundleURL) -> AppVersion? {
+        guard AppRestartController.hasPendingBundle(for: bundle) else { return nil }
+        return AppVersion(appBundle: AppRestartController.pendingBundleURL(for: bundle))
+    }
+
     /// "1.0.0 (263)"
     var label: String { "\(version) (\(build))" }
 
+    /// The commit, with "+" when the build has uncommitted changes.
+    var commitLabel: String? { commit.map { dirty ? "\($0)+" : $0 } }
+
+    /// "1.0.0 (263), 47b3984, Oct 31, 2026 at 3:28 PM"
+    func summary(language: AppLanguage = L10n.language) -> String {
+        [label, commitLabel, builtAt.map { AppVersion.formatted($0, language: language) }].compactMap { $0 }.joined(separator: ", ")
+    }
+
     /// One line for bug reports: version, build, commit and build time.
-    func report(language: AppLanguage = L10n.language) -> String {
-        var parts = ["Switchboard \(label)"]
-        if let commit { parts.append(dirty ? "\(commit)+" : commit) }
-        if let builtAt { parts.append(AppVersion.formatted(builtAt, language: language)) }
-        return parts.joined(separator: ", ")
+    func report(language: AppLanguage = L10n.language) -> String { "Switchboard \(summary(language: language))" }
+
+    /// What the web client shows as the Mac's version.
+    var remote: RemoteAppVersion {
+        RemoteAppVersion(label: label, commit: commitLabel, builtAt: builtAt.map { ISO8601DateFormatter().string(from: $0) })
     }
 
     static func formatted(_ date: Date, language: AppLanguage) -> String {
@@ -92,6 +115,38 @@ struct AboutSettings: View {
             Text(L10n.text("Версия приложения и номер сборки (число коммитов) также видны в меню Switchboard → О программе.",
                            "The app version and build number (commit count) are also shown in Switchboard → About."))
                 .font(.ui(.caption)).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// Bottom line of the sidebar: the running build and, while a restart waits, the build that starts next.
+struct SidebarVersionLine: View {
+    @ObservedObject var restart: AppRestartController
+    @State private var pending: AppVersion?
+
+    var body: some View {
+        let app = AppVersion.current
+        let built = app.builtAt.map { " · " + AppVersion.formatted($0, language: L10n.language) } ?? ""
+        let next = pending.map { L10n.text("После перезапуска: \($0.summary())", "After restart: \($0.summary())") }
+        let running = L10n.text("Работает \(app.report())", "Running \(app.report())")
+        SettingsLink {
+            VStack(alignment: .leading, spacing: .ui(1)) {
+                Text(app.label + built)
+                if let next { Text(next).foregroundStyle(DeskPalette.attention) }
+            }
+            .font(.ui(.caption2)).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help([running, next].compactMap { $0 }.joined(separator: "\n"))
+        .accessibilityLabel([running, next].compactMap { $0 }.joined(separator: ". "))
+        .task(id: restart.requested) {
+            // Another chat can stage a newer build while the restart waits for idle chats.
+            while restart.requested, !Task.isCancelled {
+                pending = AppVersion.pending()
+                try? await Task.sleep(for: .seconds(10))
+            }
+            if !restart.requested { pending = nil }
         }
     }
 }
