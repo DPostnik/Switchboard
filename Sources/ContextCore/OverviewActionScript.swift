@@ -34,7 +34,8 @@ public struct OverviewActionScript: Sendable {
             case .noScript: L10n.text("В настройках проекта не указан скрипт действий.", "The project settings name no action script.")
             case .badPath(let path): L10n.text("Путь к скрипту действий должен вести внутрь проекта: \(path).", "The action script path must stay inside the project: \(path).")
             case .notFound(let path): L10n.text("Скрипт действий не найден или это не обычный файл: \(path).", "The action script was not found or is not a regular file: \(path).")
-            case .noShell: L10n.text("Роль фоновых задач проекта не разрешает команды.", "The project's role for background jobs does not allow commands.")
+            case .noShell: L10n.text("Роль фоновых задач проекта не разрешает команды. Её можно сменить: Настройки проекта → Что можно агентам.",
+                                             "The project's role for background jobs does not allow commands. You can change it in Project settings → What agents may do.")
             case .boundary(let reason): L10n.text("Скрипт работает только внутри внешней границы, а она недоступна: \(reason.description()).",
                                                   "The script runs only inside the external boundary, which is unavailable: \(reason.description()).")
             }

@@ -93,7 +93,8 @@ import Foundation
 
     private func drain(_ lane: Lane) {
         guard lanes.insert(lane).inserted else { return }
-        Task {
+        // The action must not outlive the model it reports to.
+        Task { [model] in
             while !model.shuttingDown, let next = records.first(where: { $0.projectID == lane.project && $0.usesHandler == lane.handler && $0.state == .waiting }) {
                 await perform(next.id)
             }

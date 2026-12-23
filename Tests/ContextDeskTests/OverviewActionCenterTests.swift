@@ -279,3 +279,21 @@ func theCardShowsWhetherTheHandlerGotTheMessage(_ submit: SubmitCase) async thro
     #expect(await fixture.agent.submitted.isEmpty)
     #expect(await fixture.submit(try fixture.request("R-7", "send_reply", "Hello")) == nil)
 }
+
+/// Without its own hold on the model, an action that ends after the model is gone stops the whole process.
+@Test @MainActor func aRunningActionKeepsItsModelUntilItEnds() async throws {
+    let script: ScriptProbe
+    weak var model: DeskModel?
+    do {
+        let fixture = try await ActionFixture()
+        defer { fixture.remove() }
+        (script, model) = (fixture.script, fixture.model)
+        await script.hold()
+        #expect(await fixture.submit(try fixture.request("V-1521", "skip")) == nil)
+        #expect(await fixture.eventually { await !script.requests.isEmpty })
+    }
+    #expect(model != nil)
+    await script.release()
+    for _ in 0..<500 where model?.overviewActions.isWorking == true { try? await Task.sleep(for: .milliseconds(10)) }
+    #expect(model?.overviewActions.isWorking != true)
+}

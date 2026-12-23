@@ -55,9 +55,12 @@ private let boundaryAvailable: Bool = {
     let environment = ProcessInfo.processInfo.environment
     return FileManager.default.isExecutableFile(atPath: repository.appendingPathComponent(".build/nono/nono").path)
         && environment["SWITCHBOARD_EXTERNAL_SANDBOX"] == nil && environment["SANDBOX_RUNTIME"] == nil
+        && !ExternalSandboxLocations.root.resolvingSymlinksInPath().path.hasPrefix(FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path)
 }()
 
-/// The real boundary. macOS refuses a sandbox inside another one, so this runs only outside an agent's sandbox (nightly tests).
+/// The real boundary. macOS refuses a sandbox inside another one, so this runs only outside an agent's sandbox.
+/// nono also refuses a state folder under the system's temporary folder, which `scripts/test.sh` uses: set SWITCHBOARD_DATA_ROOT
+/// to a folder elsewhere to run it.
 @Test(.enabled(if: boundaryAvailable))
 func bareScriptRunsInsideTheRealBoundaryWithTheJobRole() async throws {
     let helper = ExternalSandboxHelper.verifiedCached(executable: repository.appendingPathComponent(".build/nono/nono"),
