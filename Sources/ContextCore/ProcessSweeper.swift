@@ -144,6 +144,12 @@ public enum ProcessTable {
         // p_stat 5 is SZOMB (sys/proc.h).
         return Info(parent: proc.kp_eproc.e_ppid, uid: proc.kp_eproc.e_ucred.cr_uid, started: started, zombie: proc.kp_proc.p_stat == 5)
     }
+    /// Builds, test runs and performance probes running now, for the verification queue's limit of two. Commands are
+    /// anchored, so an agent prompt that mentions a build does not count.
+    public static func heavyJobCount(in records: [ProcessRecord] = current()) -> Int {
+        let heavy = #/^(?:\S*/)?(?:[Pp]ython[0-9.]*(?: -\w+)* (?:\S*/)?(?:swift-task\.py(?: |$)|scripts/perf/\S)|xcodebuild(?: |$))/#
+        return records.count(where: { $0.command.prefixMatch(of: heavy) != nil })
+    }
     /// The identity (PID + start time) is still the same live process.
     public static func isAlive(_ record: ProcessRecord) -> Bool {
         guard let info = info(record.pid), !info.zombie else { return false }

@@ -4,7 +4,9 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -12,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from verification_queue import VerificationQueue
+from verification_queue import REQUESTER_ENV, VerificationQueue
 
 spec = importlib.util.spec_from_file_location('verify_project_integration', Path(__file__).with_name('verify-project.py'))
 project = importlib.util.module_from_spec(spec)
@@ -40,6 +42,10 @@ class VerificationIntegrationTests(unittest.TestCase):
         self.state = self.repo / '.build/verification'
         self.queue = VerificationQueue(self.state)
         self.addCleanup(self.queue.close)
+        # The chat that runs this suite must not become a requester of the fixture tasks.
+        self.enterContext(patch.dict('os.environ'))
+        for name, _ in REQUESTER_ENV:
+            os.environ.pop(name, None)
         self.calls = []
         self.return_code = 0
         self.flaky = False
@@ -75,6 +81,12 @@ class VerificationIntegrationTests(unittest.TestCase):
         if argv[0] == 'codesign':
             self.calls.append(('codesign', None))
             return subprocess.CompletedProcess(argv, 0)
+        # Simulated remote: the sandbox refuses git's file transport.
+        if argv[0] == 'git' and 'push' in argv:
+            self.remote_main = argv[-1].split(':')[0]
+            return subprocess.CompletedProcess(argv, 0, b'', b'')
+        if argv[0] == 'git' and 'ls-remote' in argv:
+            return subprocess.CompletedProcess(argv, 0, f'{self.remote_main}\t{argv[-1]}\n'.encode(), b'')
         if argv[0] not in ('git', 'cp'):
             self.fail('Unexpected subprocess in lightweight acceptance test: ' + repr(argv))
         return REAL_RUN(argv, **kwargs)
@@ -630,6 +642,125 @@ class VerificationIntegrationTests(unittest.TestCase):
              patch.object(project, 'request_restart', return_value={'restart': 'requested'}):
             res = project.install_batch(self.queue, self.repo, self.state, b2['id'], now=lambda: self.clock + 20, requester=req)
         self.assertEqual(res['state'], 'waiting_for_restart')
+
+    # App code: needs_live default, stale-app report after publication, and install of a published batch.
+
+    def submit_files(self, *args):
+        argv = ['verify-project.py', '--repo', str(self.repo), '--state-dir', str(self.state),
+                'submit-files', '--title', 'App code', *args]
+        output = io.StringIO()
+        with patch.object(sys, 'argv', argv), contextlib.redirect_stdout(output):
+            project.main()
+        return json.loads(output.getvalue())
+
+    def test_submit_files_defaults_needs_live_and_build_for_app_code(self):
+        (self.repo / 'Sources').mkdir()
+        (self.repo / 'Sources/App.swift').write_text('let app = 1\n')
+        (self.repo / 'a').write_text('script change\n')
+        kinds = lambda response: [c['kind'] for c in response['spec']['checks']]
+
+        app = self.submit_files('--verification-tests', '--files', 'Sources/App.swift', 'a')
+        self.assertTrue(app['app_code'] and app['spec']['needs_live'])
+        self.assertIn('Sources/App.swift', app['app_code_note'])
+        self.assertIn('build', kinds(app))
+
+        opted_out = self.submit_files('--build', '--no-live', '--files', 'Sources/App.swift')
+        self.assertFalse(opted_out['spec']['needs_live'])
+        self.assertIn('request_app_restart', opted_out['app_code_note'])
+
+        other = self.submit_files('--verification-tests', '--files', 'a')
+        self.assertFalse(other['app_code'] or other['spec']['needs_live'])
+        self.assertNotIn('app_code_note', other)
+        self.assertEqual(kinds(other), ['verification-tests'])
+        self.assertTrue(self.submit_files('--build', '--needs-live', '--files', 'a')['spec']['needs_live'])
+
+    def publishable(self, *files):
+        """A verified `--no-live` batch for `files`, based on main."""
+        self.restarts, self.clock = [], 1_900_000_000.0
+        self.git('branch', '-M', 'main')
+        for name in files:
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('changed by the task\n')
+        self.submit_files('--build', '--no-live', '--files', *files)
+        batch = self.run_batch()
+        self.assertEqual(batch['status'], 'verified')
+        return batch
+
+    def publish_through(self, batch):
+        with contextlib.redirect_stderr(io.StringIO()) as stderr:
+            result = project.publish_batch(self.queue, self.repo, self.state, batch['id'], None, self.base, 'main', message='Publish it')
+        self.assertEqual(result['state'], 'published')
+        return result, stderr.getvalue()
+
+    def test_publish_reports_a_stale_app_and_the_published_tip_installs(self):
+        batch = self.publishable('Sources/App.swift')
+        result, printed = self.publish_through(batch)
+        self.assertEqual(result['installed_app']['state'], 'stale')
+        self.assertIn(f"install {batch['id']}", result['installed_app']['next'])
+        self.assertIn('request_app_restart', result['installed_app']['next'])
+        self.assertIn('do not contain this change', result['installed_app']['note'])
+        self.assertEqual(printed.strip(), result['installed_app']['note'])
+        installed, _ = self.install(batch)
+        self.assertEqual((installed['state'], installed['next']), ('waiting_for_restart', 'project_diagnostics app'))
+        self.assertEqual(self.installed_build_info(), self.archived_build_info(batch))
+        self.assertEqual(self.restarts, [batch['id']])
+        # The restart attempt stays single-use.
+        with self.assertRaises(FileExistsError):
+            self.install(batch)
+        self.assertEqual(self.restarts, [batch['id']])
+
+    def test_publish_after_install_reports_the_app_as_installed(self):
+        batch = self.publishable('Sources/App.swift')
+        self.assertEqual(self.install(batch)[0]['next'], 'publish')
+        result, printed = self.publish_through(batch)
+        self.assertEqual(result['installed_app'], {'state': 'installed'})
+        self.assertEqual(printed, '')
+
+    def test_publish_without_app_code_says_nothing_about_the_app(self):
+        result, printed = self.publish_through(self.publishable('a'))
+        self.assertNotIn('installed_app', result)
+        self.assertEqual(printed, '')
+
+    def refuse_published_install(self, batch):
+        with self.assertRaisesRegex(ValueError, 'is published.*scripts/build-app.sh') as caught:
+            self.install(batch)
+        self.assertEqual(self.restarts, [])
+        self.assertFalse((self.repo / 'build/Switchboard.app').exists())
+        self.assertFalse((self.state / 'batches' / batch['id'] / 'install-attempt.json').exists())
+        return str(caught.exception)
+
+    def test_published_batch_behind_main_is_not_installed(self):
+        batch = self.publishable('Sources/App.swift')
+        self.publish_through(batch)
+        published = self.remote_main
+        # Another commit reached the remote; local main has not fetched it.
+        self.remote_main = self.base
+        self.assertIn('not the tip of main', self.refuse_published_install(batch))
+        # A newer local commit that is not pushed yet.
+        self.remote_main = published
+        (self.repo / 'b').write_text('newer\n')
+        self.git('commit', '-qam', 'newer')
+        self.assertIn('not the tip of main', self.refuse_published_install(batch))
+
+    def test_published_batch_without_an_artifact_names_the_build_step(self):
+        batch = self.publishable('Sources/App.swift')
+        shutil.rmtree(self.state / 'batches' / batch['id'] / 'artifact')
+        result, _ = self.publish_through(batch)
+        self.assertIn('scripts/build-app.sh', result['installed_app']['next'])
+        self.assertIn('no archived native build', self.refuse_published_install(batch))
+
+    def test_install_refusal_names_the_batch_status(self):
+        self.submit('one')
+        self.return_code = 1
+        batch = self.run_batch()
+        with self.assertRaisesRegex(ValueError, f"batch {batch['id']} is failed"):
+            self.install_only(batch['id'])
+        with self.assertRaisesRegex(ValueError, 'unknown batch'):
+            self.install_only('missing')
+
+    def install_only(self, batch_id):
+        return project.install_batch(self.queue, self.repo, self.state, batch_id)
 
 
 if __name__ == '__main__':

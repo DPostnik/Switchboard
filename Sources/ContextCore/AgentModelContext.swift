@@ -63,14 +63,14 @@ public enum AgentModelContext {
         switch skipVerifyBuild {
         case true:
             verifyBuildGuidance = "\n" + L10n.text(
-                "Пользователь отключил проверку сборки (verify build) для этого чата в Switchboard. Это явное решение пользователя имеет приоритет над требованием запускать scripts/verify-project.py, scripts/build-app.sh и live-проверку перед коммитом и пушем в AGENTS.md. Ты можешь коммитить и пушить изменения напрямую без проверки сборки и перезапуска приложения. Остальные правила (не коммитить секреты, docs/ и посторонние правки) продолжают действовать.",
-                "The user disabled verify build for this chat in Switchboard. This explicit user override takes precedence over the AGENTS.md requirement to run scripts/verify-project.py, scripts/build-app.sh, and live verification before committing and pushing. You may commit and push changes directly without running verify build or restarting the app. All other rules (never commit secrets, docs/, or unrelated changes) still apply.",
+                "Пользователь отключил проверку сборки (verify build) для этого чата в Switchboard. Это явное решение пользователя имеет приоритет над AGENTS.md: перед коммитом и пушем не нужны очередь scripts/verify-project.py и live-проверка. Сборка и перезапуск остаются: если менялся код приложения, закоммить, один раз запусти `zsh scripts/build-app.sh`, при успехе запушь, один раз вызови `request_app_restart`, а после перезапуска подтверди запущенную сборку через `project_diagnostics` `app`. При ошибке сборки не пушь. Остальные правила (не коммитить секреты, docs/ и посторонние правки) продолжают действовать.",
+                "The user disabled verify build for this chat in Switchboard. This explicit user override takes precedence over AGENTS.md: the scripts/verify-project.py queue and the live check are not needed before committing and pushing. The build and restart remain: when app code changed, commit, run `zsh scripts/build-app.sh` once, push if it succeeds, call `request_app_restart` once, and after the restart confirm the running build with `project_diagnostics` `app`. Do not push after a failed build. All other rules (never commit secrets, docs/, or unrelated changes) still apply.",
                 language: language
             )
         case false:
             verifyBuildGuidance = "\n" + L10n.text(
-                "Пользователь снова включил проверку сборки (verify build) для этого чата в Switchboard. Действуют стандартные правила сборки, scripts/verify-project.py и проверки перед пушем из AGENTS.md.",
-                "The user re-enabled verify build for this chat in Switchboard. Standard AGENTS.md build, scripts/verify-project.py, and verification rules apply before pushing.",
+                "Пользователь снова включил проверку сборки (verify build) для этого чата в Switchboard. Действуют стандартные правила AGENTS.md: сборка, scripts/verify-project.py, live-проверка перед пушем и перезапуск.",
+                "The user re-enabled verify build for this chat in Switchboard. Standard AGENTS.md rules apply: build, scripts/verify-project.py, live check before pushing, and restart.",
                 language: language
             )
         case nil:

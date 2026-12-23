@@ -395,17 +395,21 @@ def publish_plan(repo, plan, attempt_path, remote='origin', runner=None):
     return record
 
 
+def remote_tip(repo, remote, ref, runner=None):
+    """The commit a remote ref names now, or None when the ref does not exist."""
+    result = (runner or subprocess.run)(['git', '-C', str(repo), 'ls-remote', '--refs', remote, ref],
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if result.returncode:
+        raise SnapshotError('Cannot read the remote branch: ' + result.stderr.decode(errors='replace'))
+    lines = result.stdout.decode().splitlines()
+    return lines[0].split()[0] if len(lines) == 1 else None
+
+
 def reconcile_publication(repo, attempt_path, runner=None):
     attempt_path = Path(attempt_path)
     record = json.loads(attempt_path.read_text())
     plan = record['plan']
-    run = runner or subprocess.run
-    result = run(['git', '-C', str(repo), 'ls-remote', '--refs', record['remote'], plan['target_ref']],
-                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    if result.returncode:
-        raise SnapshotError('Cannot reconcile publication: ' + result.stderr.decode(errors='replace'))
-    lines = result.stdout.decode().splitlines()
-    tip = lines[0].split()[0] if len(lines) == 1 else None
+    tip = remote_tip(repo, record['remote'], plan['target_ref'], runner)
     record['observed_remote_tip'] = tip
     if tip == plan['head']:
         record['state'] = 'published'

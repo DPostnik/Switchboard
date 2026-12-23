@@ -3,7 +3,6 @@
 import argparse
 import copy
 import ctypes
-from datetime import datetime
 import fcntl
 import hashlib
 import json
@@ -27,6 +26,21 @@ WAIT_FETCH_TIMEOUT_SECONDS = 15
 ALLOWED_ENV_TEMPLATES = frozenset(('.env.example', '.env.sample', '.env.template'))
 FORBIDDEN_SUBMIT_TOP_DIRS = frozenset(('docs', '.build', 'build', '.git'))
 GLOB_CHARS = frozenset(('*?[]'))
+# "App code": the inputs of scripts/build-app.sh. A change here changes the built Switchboard.app, so it must end with
+# the new build installed and the app restarted.
+APP_CODE_DIRS = ('Sources', 'Assets', 'BrowserRuntime', 'ChatDirectoryRuntime', 'MailRuntime', 'NonoRuntime',
+                 'SandboxRuntime', 'UserChromeExtension', 'UserChromeRuntime', 'Skills', '.agents/skills/cross-review')
+APP_CODE_FILES = frozenset(('Package.swift', 'Package.resolved', 'VERSION', 'scripts/build-app.sh', 'scripts/build-icon.sh',
+                            'scripts/prepare-nono.py', 'scripts/swift-task.py'))
+NOT_APP_CODE = re.compile(r'(?:^|/)(?:README\.md|test_[^/]+\.py|[^/]+\.test\.js)$')
+BUILD_FROM_MAIN_STEP = 'run `zsh scripts/build-app.sh` from main, then call request_app_restart once'
+
+
+def is_app_code(path):
+    """Whether a repo-relative path changes the built app. Docs and tests inside the runtime folders do not."""
+    if path in APP_CODE_FILES:
+        return True
+    return path.startswith(tuple(d + '/' for d in APP_CODE_DIRS)) and not NOT_APP_CODE.search(path)
 
 
 LEASE_GUARD = '''
@@ -77,37 +91,45 @@ def command_for(check, scope_reason=None):
 
 
 HEAVY_JOB = re.compile(r'(?:python[0-9.]* (?:-I )?\S*(?:swift-task\.py|scripts/perf/)|(?:^|/)xcodebuild(?: |$))', re.I)
-JOBS_NOT_COUNTED = ('heavy jobs not counted: ps cannot run here (for example under the external boundary); '
-                    'the shared build lock still runs builds and tests one at a time')
+JOBS_NOT_COUNTED = ('heavy jobs not counted: ps cannot run here (for example under the external boundary) and Switchboard '
+                    'reported no fresh count; the shared build lock still runs builds and tests one at a time')
 
 
-def heavy_job_count():
-    """Running heavy jobs, or None when `ps` cannot run (it is setuid; nono refuses it)."""
+def heavy_job_count(state_dir=None, since=0.0):
+    """Running heavy jobs, or None when nobody can count them. `ps` is setuid and nono refuses it, so under the
+    external boundary the count comes from the running app (`heavyJobCount` in host-directives.json)."""
     try:
         processes = subprocess.check_output(['ps', '-axo', 'pid,command'], text=True, stderr=subprocess.DEVNULL)
     except (OSError, subprocess.CalledProcessError):
-        return None
+        return app_heavy_job_count(state_dir, since)
     return sum(bool(HEAVY_JOB.search(line)) for line in processes.splitlines())
 
 
-# shortcut: remove the temporary build load exception after the deadline.
-LOAD_PAUSE_END = datetime.fromisoformat("2026-12-08T15:07:00+01:00").timestamp()
+def app_heavy_job_count(state_dir, since=0.0):
+    """The app samples the count about every 30 s. A sample from before `since` (the end of this batch's previous
+    check) can still count that finished check, so it is not used."""
+    if state_dir is None:
+        return None
+    from verification_queue import read_host_directives
+    directives = read_host_directives(state_dir)
+    if not directives or not directives['_app_alive'] or directives['observerAliveAt'] < since:
+        return None
+    count = directives.get('heavyJobCount')
+    return count if type(count) is int and count >= 0 else None
 
 
-def preflight():
-    """A courtesy load check before heavy checks, not a security control. Load comes from the kernel without a
-    subprocess, so it also works under the external boundary; builds and tests still run inside it."""
+def preflight(state_dir=None, since=0.0):
+    """A courtesy check before heavy checks, not a security control: at most two heavy jobs on this Mac. The 1-minute
+    load is reported but never defers, because it stays high for a minute after the last job ends."""
     if platform.system() != 'Darwin':
         raise ValueError('heavy verification requires the configured macOS host')
-    one = os.getloadavg()[0]
-    cores = os.cpu_count() or 1
-    count = heavy_job_count()
-    if (one > cores and time.time() >= LOAD_PAUSE_END) or (count is not None and count >= 2):
-        from verification_queue import VerificationDeferred
-        jobs = f'heavy jobs {count}' if count is not None else JOBS_NOT_COUNTED
-        raise VerificationDeferred(f'host busy: load {one:.2f}, cores {cores}, {jobs}; no check launched')
+    host = f'load {os.getloadavg()[0]:.2f}, cores {os.cpu_count() or 1}'
+    count = heavy_job_count(state_dir, since)
     if count is None:
-        print(f'preflight: load {one:.2f}, cores {cores}; {JOBS_NOT_COUNTED}', file=sys.stderr, flush=True)
+        print(f'preflight: {host}; {JOBS_NOT_COUNTED}', file=sys.stderr, flush=True)
+    elif count >= 2:
+        from verification_queue import VerificationDeferred
+        raise VerificationDeferred(f'host busy: heavy jobs {count}, {host}; no check launched')
 
 
 def fingerprint(checkout):
@@ -567,7 +589,10 @@ def handle_submit_files(queue, repo, state_dir, args, requester, directives, now
     if not checks:
         raise ValueError('submit-files requires at least one check flag (--build, --native-tests, --web-build, --web-tests, --verification-tests)')
 
-    needs_live = bool(args.needs_live and not args.no_live)
+    app_code = [f for f in rel_files if is_app_code(f)]
+    if app_code and not any(c['kind'] in ('build', 'native-tests') for c in checks):
+        checks.insert(0, {'kind': 'build', 'filters': []})
+    needs_live = bool(args.needs_live or (app_code and not args.no_live))
     caller_key = requester_key(requester)
     previous_attempt = None
     deduplicated = False
@@ -644,7 +669,11 @@ def handle_submit_files(queue, repo, state_dir, args, requester, directives, now
         else:
             submitted = submit_task_object(queue, repo, state_dir, task, requester=requester)
 
-    response = dict(submitted, omitted_dirty_files=omitted_dirty)
+    response = dict(submitted, omitted_dirty_files=omitted_dirty, app_code=bool(app_code))
+    if app_code and not args.needs_live:
+        response['app_code_note'] = (
+            '--no-live: no live check, but still install this batch and call request_app_restart once.' if args.no_live else
+            'needs_live defaulted to true because the files include app code (for example ' + app_code[0] + ').')
     if previous_attempt is not None:
         response['previous_attempt'] = previous_attempt
     if deduplicated:
@@ -677,8 +706,10 @@ def main():
     sf.add_argument('--web-tests', nargs='+', action='extend', default=[])
     sf.add_argument('--verification-tests', action='store_true')
     sf.add_argument('--scope-reason', default=None)
-    sf.add_argument('--needs-live', action='store_true')
-    sf.add_argument('--no-live', action='store_true')
+    live_choice = sf.add_mutually_exclusive_group()
+    live_choice.add_argument('--needs-live', action='store_true', help='require a live check; the default when --files include app code')
+    live_choice.add_argument('--no-live', action='store_true',
+                             help='app code without a live check: only when the running app cannot show the change; install and restart still apply')
     sf.add_argument('--dep', action='append', default=[])
     sf.add_argument('--run', action='store_true')
     status_cmd = subs.add_parser('status')
@@ -811,6 +842,7 @@ def main():
                         if queue.status(task_id)['status'] == 'verified':
                             queue.transition(task_id, 'published', 'Publication confirmed from remote tip')
                     queue.complete_slot_for_batch(args.batch_id, now=time.time())
+                    report_installed_app(args.repo, args.state_dir, args.batch_id, result)
                 else:
                     queue.advance_slot_stage(args.batch_id, 'publishing', now=time.time(), requester=requester)
                 emit(result)
@@ -1249,6 +1281,65 @@ def bundle_running_and_supports_staged_swap(destination):
         return False
 
 
+def require_published_tip(repo, directory, batch_id):
+    """A published batch may be installed only while no newer commit is on main, locally or on the remote."""
+    from verification_snapshot import remote_tip
+    record = json.loads((directory / 'publication-attempt.json').read_text())
+    plan = record['plan']
+    head = plan['head']
+    newer = subprocess.run(['git', '-C', str(repo), 'rev-list', '--count', f'{head}..refs/heads/main'],
+                           capture_output=True, text=True, env=_git_env())
+    if newer.returncode:
+        raise ValueError('cannot compare the published commit with main: ' + newer.stderr.strip())
+    if plan['target_ref'] != 'refs/heads/main' or newer.stdout.strip() != '0' or remote_tip(repo, record['remote'], plan['target_ref']) != head:
+        raise ValueError(f'batch {batch_id} is published, but its commit {head[:12]} is not the tip of main, so its bundle '
+                         f'is older than main; {BUILD_FROM_MAIN_STEP}')
+
+
+def bundle_contains(repo, bundle, head):
+    """Whether a clean bundle was built from `head`, a later commit, or a snapshot with the same app code."""
+    try:
+        info = json.loads((bundle / 'Contents/Resources/build-info.json').read_text())
+    except (OSError, ValueError):
+        return False
+    commit = info.get('commit')
+    if info.get('dirty') is not False or not isinstance(commit, str) or not re.fullmatch(r'[0-9a-f]{7,40}', commit):
+        return False
+    git = ['git', '-C', str(repo)]
+    if subprocess.run([*git, 'merge-base', '--is-ancestor', head, commit], capture_output=True, env=_git_env()).returncode == 0:
+        return True
+    changed = changed_app_code(repo, commit, head)
+    return changed is not None and not changed
+
+
+def changed_app_code(repo, old, new):
+    """App code files that differ between two commits, or None when git cannot compare them."""
+    result = subprocess.run(['git', '-C', str(repo), 'diff', '--name-only', '--no-renames', '-z', old, new, '--'],
+                            capture_output=True, env=_git_env())
+    if result.returncode:
+        return None
+    return [f for f in result.stdout.decode('utf-8', errors='surrogateescape').split('\x00') if f and is_app_code(f)]
+
+
+def report_installed_app(repo, state_dir, batch_id, result, plan=None):
+    """Add `installed_app` to a publication result with app code: whether the bundle that loads next contains it."""
+    plan = plan or result['plan']
+    if changed_app_code(repo, plan['expected_remote_base'], plan['head']) == []:
+        return
+    build = repo / 'build'
+    pending = (build / '.pending/Switchboard.app').is_dir()
+    if bundle_contains(repo, build / ('.pending/Switchboard.app' if pending else 'Switchboard.app'), plan['head']):
+        result['installed_app'] = {'state': 'restart_pending' if pending else 'installed'}
+        return
+    directory = state_dir / 'batches' / batch_id
+    installable = (directory / 'artifact/Switchboard.app/Contents/MacOS/Switchboard').is_file() and not (directory / 'install-attempt.json').exists()
+    step = (f'run `python3 scripts/verify-project.py install {batch_id}`, then call request_app_restart once'
+            if installable else BUILD_FROM_MAIN_STEP)
+    note = f'Published, but the installed and running app do not contain this change. Next: {step}.'
+    result['installed_app'] = {'state': 'stale', 'next': step, 'note': note}
+    print(note, file=sys.stderr, flush=True)
+
+
 def install_batch(queue, repo, state_dir, batch_id, take_over=False, now=time.time, requester=None, directives=None):
     """Publish bundle locally once; stage beside a live bundle that promotes on exit, else retain old bundle."""
     with queue.executor():
@@ -1256,14 +1347,19 @@ def install_batch(queue, repo, state_dir, batch_id, take_over=False, now=time.ti
         if not take_over:
             queue.check_slot_ownership(batch_id, requester=requester, now=ts, directives=directives, require_slot_for_live=False)
         batch = queue.batch(batch_id)
-        if not batch or batch['status'] not in ('verified', 'awaiting_live'):
-            raise ValueError('installation requires completed machine checks')
+        if not batch:
+            raise ValueError('unknown batch: ' + batch_id)
+        if batch['status'] not in ('verified', 'awaiting_live', 'published'):
+            raise ValueError(f"batch {batch_id} is {batch['status']}; installation requires completed machine checks (verified, awaiting_live or published)")
         displaced = claim_install_lease(queue, batch_id, ts, take_over)
         directory = state_dir / 'batches' / batch_id
         artifact = directory / 'artifact/Switchboard.app'
         executable = artifact / 'Contents/MacOS/Switchboard'
         if not executable.is_file():
-            raise ValueError('batch has no archived native build')
+            raise ValueError(f"batch {batch_id} is {batch['status']} and has no archived native build"
+                             + (f'; {BUILD_FROM_MAIN_STEP}' if batch['status'] == 'published' else ''))
+        if batch['status'] == 'published':
+            require_published_tip(repo, directory, batch_id)
         archived = json.loads((directory / 'artifact/identity.json').read_text())
         from verification_snapshot import bundle_digest, verify_build_info, verify_snapshot
         manifest = verify_snapshot(repo, directory / 'snapshot/manifest.json')
@@ -1343,7 +1439,8 @@ def install_batch(queue, repo, state_dir, batch_id, take_over=False, now=time.ti
         result = request_restart(repo, directory / 'restart-attempt.json')
         if displaced:
             result['displaced'] = displaced
-        response = {'state': 'waiting_for_restart', 'batch_id': batch_id, 'artifact': str(destination), 'next': 'confirm-live', **result}
+        after_restart = {'awaiting_live': 'confirm-live', 'verified': 'publish', 'published': 'project_diagnostics app'}[batch['status']]
+        response = {'state': 'waiting_for_restart', 'batch_id': batch_id, 'artifact': str(destination), 'next': after_restart, **result}
         if staged_for_restart:
             response['staged_pending'] = str(pending)
         return response
@@ -1402,11 +1499,13 @@ def publish_batch(queue, repo, state_dir, batch_id, messages_path=None, expected
                 queue.transition(task_id, 'published', 'Published exact verified snapshot')
             queue.complete_slot_for_batch(batch_id, now=time.time())
             result['note'] = 'Local branch already fast-forwarded; do NOT run git reset --hard.'
+            report_installed_app(repo, state_dir, batch_id, result, plan)
         return result
 
 
 def make_runner(repo, state_dir, queue=None):
     prepared = {}
+    last_check_ended = 0.0
     def prepare(batch):
         from verification_snapshot import create_snapshot, prepare_checkout
         batch_id = batch['id']
@@ -1447,6 +1546,7 @@ def make_runner(repo, state_dir, queue=None):
         return resolved
 
     def runner(batch, check, log_path):
+        nonlocal last_check_ended
         from verification_snapshot import verify_checkout
         batch_id = batch['id']
         checkout, manifest, identity = prepare(batch)
@@ -1457,7 +1557,7 @@ def make_runner(repo, state_dir, queue=None):
         reason = next((t.get('scope_reason') for t in batch['tasks'] if t.get('scope_reason')), None)
         argv, relative = command_for(check, reason)
         if check['kind'] != 'verification-tests':
-            preflight()
+            preflight(state_dir, since=last_check_ended)
         if relative == 'Web' and not (checkout / 'Web/node_modules').is_dir():
             raise ValueError('web dependency installation requires an explicit authorized preparation step in the verification checkout')
         log = Path(log_path)
@@ -1490,14 +1590,14 @@ def make_runner(repo, state_dir, queue=None):
                 (artifact.parent / 'identity.json').write_text(json.dumps({'tree': manifest['tree'], 'bundle_sha256': bundle_digest(artifact), 'executable_sha256': record['artifact_sha256']}))
             return process.returncode
         finally:
-            record['finished_at'] = time.time()
+            record['finished_at'] = last_check_ended = time.time()
             record['elapsed_seconds'] = record['finished_at'] - start
             # Preserve the full native test log before the next check overwrites it.
             native_log = checkout / '.build/local-build/test-last.log'
             if check['kind'] == 'native-tests' and native_log.exists():
                 shutil.copyfile(native_log, str(log) + '.native.log')
             metadata.write_text(json.dumps(record, indent=2, default=str))
-    runner.admit = lambda batch: preflight() if any(c['kind'] != 'verification-tests' for c in batch['checks']) else None
+    runner.admit = lambda batch: preflight(state_dir, since=last_check_ended) if any(c['kind'] != 'verification-tests' for c in batch['checks']) else None
     runner.resolve_identity = resolve_identity
     return runner
 

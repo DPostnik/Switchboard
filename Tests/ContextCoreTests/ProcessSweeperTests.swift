@@ -27,6 +27,23 @@ private func record(_ pid: Int32, parent: Int32 = 1, chat: String? = nil, instan
     #expect(selected.map(\.pid) == [10, 16])
 }
 
+@Test func heavyJobCountMatchesCommandsAndNotPrompts() {
+    func command(_ text: String) -> ProcessRecord {
+        ProcessRecord(pid: 1, parent: 1, started: now, path: "", command: text)
+    }
+    let heavy = [
+        "python3 scripts/swift-task.py build", "/opt/homebrew/Python.app/Contents/MacOS/Python -I /repo/scripts/swift-task.py test --filter A",
+        "python3 -B scripts/perf/profile-memory.py", "/usr/bin/xcodebuild -scheme x", "xcodebuild"
+    ]
+    let light = [
+        "claude --print run python3 scripts/swift-task.py build", "zsh scripts/build-app.sh", "python3 scripts/verify-project.py run",
+        "python3 scripts/swift-task.pyc", "vim scripts/perf/profile-memory.py", "codex xcodebuild prompt", ""
+    ]
+    for text in heavy { #expect(ProcessTable.heavyJobCount(in: [command(text)]) == 1, "\(text)") }
+    #expect(ProcessTable.heavyJobCount(in: light.map(command)) == 0)
+    #expect(ProcessTable.heavyJobCount(in: (heavy + light).map(command)) == heavy.count)
+}
+
 @Test func selectionForEndedChatKeepsProcessesStartedAfterTheEnd() {
     let later = now.addingTimeInterval(1)
     let table = [record(10, chat: "a", started: now.addingTimeInterval(-5)), record(11, chat: "a", started: later.addingTimeInterval(1)),

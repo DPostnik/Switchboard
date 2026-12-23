@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Agents working on Switchboard now always install the new build and request one restart after changing app code: the verification queue asks for a live check by default, reports when a published change is missing from the installed app, and no longer waits for a high 1-minute load to fall when fewer than two heavy jobs run. Turning verify build off now skips the queue and the live check, but keeps one build and one restart.
+
 - Fixed false-positive "Unfinished" auto-archive holds on completed chats whose final summary includes passive or conditional closing notes (such as background CI still running or "let me know if it fails later").
 
 - Chats and projects now load after going back to an older build even when a newer build stored a status it does not know: an unknown status reads as stopped or paused, so nothing resumes on its own. This protects builds from this version on.

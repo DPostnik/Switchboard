@@ -447,7 +447,8 @@ Injectable OAuth token test seam: `ClaudeBoundaryToken.resolve(_:now:minimumLife
   - `verify-project.py`: `submit-files` runs index-free (`GIT_OPTIONAL_LOCKS=0`), rejects secrets/
     `docs/`/build artifacts; `confirm-live` auto-assembles `live-evidence.json` via `libproc` and
     mediated `codesign --verify --deep --strict`, enforcing `restart_pending == false`, matching
-    `install_lease`, and `process_started_at >= install_lease.installed_at`.
+    `install_lease`, and `process_started_at >= install_lease.installed_at`. The app writes the number
+    of heavy jobs (a count, no commands) to `host-directives.json`, because `ps` cannot run there.
 - **Modular prompt delivery (`AgentAutonomy`):** compact core + capability-gated addenda
   (`heavyWork`, `browsers`, granular `switchboardTools`, 2-line boundary hint), synced with
   `AntigravityToolGuidance` and `SettingsProposalInbox.instructions(shellEnabled:)`.

@@ -223,6 +223,11 @@ import ClaudeAdapter
 
     let disabledRU = AgentModelContext.instructions(model: "gemini-4-neon", provider: .antigravity, skipVerifyBuild: true, language: .russian)
     #expect(disabledRU.contains("отключил проверку сборки (verify build)"))
+    // Verify build off skips the queue and the live check; app code still gets one build and one restart.
+    for text in [disabledEN, disabledRU] {
+        #expect(text.contains("`zsh scripts/build-app.sh`") && text.contains("`request_app_restart`") && text.contains("`project_diagnostics` `app`"))
+    }
+    #expect(!disabledEN.contains("without running verify build") && !disabledRU.contains("без проверки сборки"))
 
     let reenabledEN = AgentModelContext.instructions(model: "gemini-4-neon", provider: .antigravity, skipVerifyBuild: false, language: .english)
     #expect(reenabledEN.contains("re-enabled verify build"))

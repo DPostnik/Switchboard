@@ -45,6 +45,8 @@ struct VerificationHostDirectives: Codable, Equatable, Sendable {
     var removedWaitlistIds: [String]
     var demotedWaitlistIds: [DemotedEntry]
     var reservedWaitlist: ReservedWaitlist?
+    /// Heavy jobs on this Mac, sampled at or after `observerAliveAt`. The queue cannot run `ps` under the external boundary.
+    var heavyJobCount: Int?
 }
 
 struct VerificationHostProjectState: Codable, Equatable, Sendable {
@@ -705,6 +707,7 @@ enum VerificationQueuePolicy {
         for path in Array(snapshots.keys) where !validPaths.contains(path) {
             snapshots.removeValue(forKey: path)
         }
+        var heavyJobCount: Int?
         let scannedByPath = Dictionary(uniqueKeysWithValues: scannedProjects.map { ($0.path, $0) })
 
         for project in model.state.projects {
@@ -766,6 +769,7 @@ enum VerificationQueuePolicy {
             }
 
             if directivesChanged || !wakesToDeliver.isEmpty {
+                if heavyJobCount == nil { heavyJobCount = await onIOQueue { ProcessTable.heavyJobCount() } }
                 let directives = VerificationHostDirectives(
                     appPid: ProcessInfo.processInfo.processIdentifier,
                     supportsQueueWake: true,
@@ -775,7 +779,8 @@ enum VerificationQueuePolicy {
                     forceReleasedSlots: projectState.forceReleasedSlots,
                     removedWaitlistIds: projectState.removedWaitlistIds,
                     demotedWaitlistIds: projectState.demotedWaitlistIds,
-                    reservedWaitlist: projectState.reservedWaitlist
+                    reservedWaitlist: projectState.reservedWaitlist,
+                    heavyJobCount: heavyJobCount
                 )
                 let rev = nextDirectivesRevision(for: path)
                 await writeHostDirectives(projectPath: path, directives: directives, revision: rev)

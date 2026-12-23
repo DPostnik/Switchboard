@@ -2,6 +2,7 @@
 """Cheap CLI command policy checks; never launches a build."""
 import importlib.util
 import fcntl
+import json
 import os
 import sys
 import time
@@ -92,6 +93,34 @@ class CommandPolicyTests(unittest.TestCase):
 
 
 
+class AppCodeTests(unittest.TestCase):
+    def test_app_code_covers_every_bundle_input_of_the_build_script(self):
+        script = Path(module.__file__).with_name('build-app.sh').read_text()
+        sources = set(module.re.findall(r'^\s*cp (?:-R )?((?!-c)[^\s{*"]+)', script, module.re.M))
+        self.assertIn('MailRuntime/server.py', sources)
+        for source in sources:
+            if source.startswith('.build/'):
+                continue
+            path = source if Path(source).suffix else source.rstrip('/') + '/file'
+            with self.subTest(source=source):
+                self.assertTrue(module.is_app_code(path))
+
+    def test_app_code_classification(self):
+        for path in ('Sources/ContextDesk/ChatView.swift', 'Package.swift', 'VERSION', 'ChatDirectoryRuntime/server.py',
+                     'Skills/verify-app/SKILL.md', '.agents/skills/cross-review/SKILL.md', 'scripts/build-app.sh'):
+            self.assertTrue(module.is_app_code(path), path)
+        for path in ('Tests/ContextCoreTests/CoreTests.swift', 'scripts/verify-project.py', 'scripts/test.sh', 'AGENTS.md', 'CHANGELOG.md',
+                     'Web/src/App.tsx', '.github/workflows/ci.yml', 'SandboxRuntime/test_mcp_host.py', 'SandboxRuntime/README.md',
+                     'UserChromeExtension/controller.test.js', '.agents/skills/access-review/SKILL.md', 'SourcesOld/x.swift'):
+            self.assertFalse(module.is_app_code(path), path)
+
+    def test_live_flags_are_mutually_exclusive(self):
+        result = subprocess.run([sys.executable, '-B', str(Path(module.__file__)), 'submit-files', '--title', 't', '--files', 'a',
+                                 '--needs-live', '--no-live'], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('not allowed with', result.stderr)
+
+
 class ExecutorLeaseTests(unittest.TestCase):
     def wait_for(self, predicate):
         deadline = time.monotonic() + 10
@@ -169,14 +198,13 @@ class BoundaryTests(unittest.TestCase):
         from verification_queue import VerificationDeferred
         self.deferred = VerificationDeferred
 
-    def preflight(self, load, ps, seconds_from_deadline=0):
+    def preflight(self, load, ps, state_dir=None, since=0.0):
         with patch.object(module.platform, 'system', return_value='Darwin'), \
              patch.object(module.os, 'getloadavg', return_value=(load, 0.0, 0.0)), \
-             patch.object(module.time, 'time', return_value=module.LOAD_PAUSE_END + seconds_from_deadline), \
              patch.object(module.os, 'cpu_count', return_value=8), \
              patch.object(module.subprocess, 'check_output', side_effect=ps) as check, \
              patch('sys.stderr') as stderr:
-            module.preflight()
+            module.preflight(state_dir, since)
         return check, ''.join(str(call.args[0]) for call in stderr.write.call_args_list)
 
     def test_load_comes_from_the_kernel_and_ps_is_optional(self):
@@ -192,16 +220,40 @@ class BoundaryTests(unittest.TestCase):
 
     def test_busy_host_defers_with_or_without_ps(self):
         two = lambda argv, **kwargs: '1 python3 scripts/swift-task.py build\n2 /usr/bin/xcodebuild -scheme x\n'
-        self.preflight(9.5, lambda *args, **kwargs: '', seconds_from_deadline=-1)
-        self.preflight(9.5, PermissionError('ps'), seconds_from_deadline=-1)
-        with self.assertRaisesRegex(self.deferred, 'heavy jobs 2'):
-            self.preflight(9.5, two, seconds_from_deadline=-1)
-        with self.assertRaisesRegex(self.deferred, 'heavy jobs 2'):
-            self.preflight(1.0, two)
-        with self.assertRaisesRegex(self.deferred, 'load 9.50, cores 8, heavy jobs not counted'):
-            self.preflight(9.5, PermissionError(1, 'Operation not permitted', 'ps'))
-        with self.assertRaisesRegex(self.deferred, 'heavy jobs 0'):
-            self.preflight(9.5, lambda argv, **kwargs: '')
+        for load in (1.0, 9.5):
+            with self.assertRaisesRegex(self.deferred, 'heavy jobs 2'):
+                self.preflight(load, two)
+
+    def test_high_load_alone_never_defers(self):
+        one = lambda argv, **kwargs: '1 python3 scripts/swift-task.py build\n'
+        for ps in (lambda argv, **kwargs: '', one):
+            _, note = self.preflight(99.0, ps)
+            self.assertEqual(note, '')
+        _, note = self.preflight(99.0, PermissionError(1, 'Operation not permitted', 'ps'))
+        self.assertIn('load 99.00, cores 8; heavy jobs not counted', note)
+
+    def test_without_ps_the_running_app_counts_heavy_jobs(self):
+        no_ps = PermissionError(1, 'Operation not permitted', 'ps')
+        with tempfile.TemporaryDirectory() as directory:
+            def app_reports(count, age=0.0, pid=os.getpid()):
+                sampled = time.time() - age
+                (Path(directory) / 'host-directives.json').write_text(json.dumps(
+                    {'schemaVersion': 1, 'appPid': pid, 'observerAliveAt': sampled, 'heavyJobCount': count}))
+                return sampled
+            for count in (0, 1):
+                app_reports(count)
+                self.assertEqual(self.preflight(99.0, no_ps, directory)[1], '')
+            sampled = app_reports(2)
+            with self.assertRaisesRegex(self.deferred, 'heavy jobs 2'):
+                self.preflight(1.0, no_ps, directory)
+            # A sample from before the previous check ended may count that finished check.
+            self.assertIn('not counted', self.preflight(1.0, no_ps, directory, since=sampled + 1)[1])
+            for stale in (dict(age=600), dict(pid=-1)):
+                app_reports(2, **stale)
+                self.assertIn('not counted', self.preflight(1.0, no_ps, directory)[1])
+            for invalid in (None, True, -1, '2'):
+                app_reports(invalid)
+                self.assertIn('not counted', self.preflight(1.0, no_ps, directory)[1])
 
     def test_install_under_the_boundary_leaves_the_restart_to_the_app_tool(self):
         with tempfile.TemporaryDirectory() as directory:

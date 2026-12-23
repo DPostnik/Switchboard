@@ -40,12 +40,14 @@ the lease until the check command finishes, including after coordinator exit. Th
 command and its persistent helpers do not inherit the lease. If the guard itself
 is forcibly killed, this protection no longer applies. Native scripts
 still acquire the existing global build lock; the CLI never acquires that lock itself.
-Until December 8, 2026 at 15:07 Warsaw time, high CPU load alone does not defer a check.
-It checks host load and active heavy jobs before every check. A busy host leaves admission planned without consuming an attempt; it does not launch
-a background retry. Load comes from the kernel (`os.getloadavg`), so the check also works under
-Switchboard's external boundary. Heavy jobs are counted with `ps`; where `ps` cannot run (under the
-boundary it is refused) the count is skipped and the deferral or diagnostic text says so; the shared
-build lock still serializes builds. The load check is a courtesy, not a security control: builds and
+It counts active heavy jobs before every check and defers when 2 or more run. The 1-minute load
+is printed for information and never defers a check: it stays high for a minute after the last job ends.
+A busy host leaves admission planned without consuming an attempt; it does not launch
+a background retry. Heavy jobs are counted with `ps`. Under Switchboard's external boundary `ps` cannot
+run, so the count comes from the running app: `heavyJobCount` in `host-directives.json`, sampled about
+every 30 seconds. A sample older than 120 seconds, or older than the end of the batch's previous check, is
+not used. Without a count the check starts and the diagnostic text says so; the shared
+build lock still serializes builds. The count is a courtesy, not a security control: builds and
 tests always run inside the chat's boundary. Capacity loss after completed checks blocks the batch rather than
 replaying its build. A later explicit run can admit still-planned work.
 
@@ -70,6 +72,27 @@ Each successful native build archives its signed bundle under the batch director
 with its verified tree, executable SHA-256, and digest of all bundle resources and modes. Later batches cannot overwrite that
 archive. Exact machine-check cache reuse includes tree, toolchain, scripts and check
 scope. A flaky native result is flagged and does not become a cached pass.
+
+## App code: install, restart and live check
+
+App code is every input of `scripts/build-app.sh`; `is_app_code` in `scripts/verify-project.py` is the
+only definition. Every app code change ends with the new build installed and one restart request. The
+live check is a separate question:
+
+- `submit-files` with app code defaults to `needs_live: true` and adds a `build` check when none is given.
+- `--needs-live` requests a live check for files outside app code.
+- `--no-live` opts out of the live check. Use it only when the running app cannot show the change (for
+  example a refactoring that tests cover) or when the user asked to skip the check. Then run `install`
+  and request the restart anyway, before `publish`.
+- A manifest passed to `submit` states `needs_live` itself; there is no default.
+
+After publishing app code, `publish` and `reconcile` add `installed_app` to the result. `state` is
+`installed`, `restart_pending` (the bundle waits in `build/.pending`) or `stale`. `stale` means that the
+installed and running app do not contain the change; `next` and `note` name the exact next step. That step
+is `install BATCH_ID`, or `zsh scripts/build-app.sh` from `main` when the batch cannot be installed any more.
+
+`install` accepts a `published` batch only while its commit is the tip of `main`, both locally and on
+the remote. Otherwise its bundle is older than `main` and the install is refused.
 
 A task with `needs_live` remains `awaiting_live`. The explicit lifecycle is:
 
@@ -119,7 +142,7 @@ restart and publication, `needs_live: true` cycles are serialized through a sing
 
 ```sh
 python3 scripts/verify-project.py wait --title "Short task title" [--worktree PATH] [--fetch]
-python3 scripts/verify-project.py submit-files --title "Short title" --files path/a path/b [--worktree PATH] [--build] [--native-tests Filter] [--verification-tests] [--needs-live] [--run]
+python3 scripts/verify-project.py submit-files --title "Short title" --files path/a path/b [--worktree PATH] [--build] [--native-tests Filter] [--verification-tests] [--needs-live | --no-live] [--run]
 python3 scripts/verify-project.py status [--full | --batch ID | --task ID]
 python3 scripts/verify-project.py release-slot [--force] [--reason "..."]
 python3 scripts/verify-project.py dequeue [ENTRY_ID]

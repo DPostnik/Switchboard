@@ -263,6 +263,11 @@ private func decodeStatus(_ json: String) throws -> VerificationStatus {
     defer { observer.stop() }
     await observer.reconcileAllAsync(forceWritePaths: [root.path])
 
+    // The queue reads the heavy-job count from the app, because `ps` cannot run under the external boundary.
+    let written = try JSONDecoder().decode(VerificationHostDirectives.self,
+                                           from: Data(contentsOf: verifDir.appendingPathComponent("host-directives.json")))
+    #expect((written.heavyJobCount ?? -1) >= 0)
+
     // Immediately after our own write, the self-write filter matches (inode, mtime, contentDigest).
     #expect(await observer.shouldFilterEventForTesting(projectPath: root.path) == true)
 
