@@ -241,13 +241,20 @@ class ChromeHost:
 
     def close_target(self, owner, target):
         """One close request for one recorded page target. Never retried by this host."""
+        return self.target_request(owner, 'close', target)
+
+    def activate_target(self, owner, target):
+        """Select one recorded page target in its window; does not bring Chrome to the front."""
+        return self.target_request(owner, 'activate', target)
+
+    def target_request(self, owner, verb, target):
         if not isinstance(target, str) or not re.fullmatch(r'[0-9A-F]{32}', target):
             return False
         base = self.endpoint(owner)
         if not base:
             return False
         try:
-            with self.opener.open(base + '/json/close/' + target, timeout=2) as response:
+            with self.opener.open(base + '/json/' + verb + '/' + target, timeout=2) as response:
                 return response.status == 200
         except (OSError, ValueError):
             return False
@@ -561,6 +568,10 @@ if __name__ == '__main__':
     mode.add_argument('--close-if-idle', action='store_true')
     mode.add_argument('--prepare-cookie-import', action='store_true')
     mode.add_argument('--profile-idle', action='store_true')
+    mode.add_argument('--assist-show', metavar='SESSION')
+    mode.add_argument('--assist-check', metavar='SESSION')
+    mode.add_argument('--assist-close', metavar='SESSION')
+    mode.add_argument('--close-task-tabs', action='store_true')
     parser.add_argument('--profile-lease')
     parser.add_argument('--max-browsers', type=int, choices=range(1, 9), default=2)
     args = parser.parse_args()
@@ -575,6 +586,12 @@ if __name__ == '__main__':
         elif args.prepare_cookie_import:
             # Cookie importer holds operation.lock and validates its captured lease.
             print(json.dumps(host.prepare_cookie_import()))
+        elif args.assist_show:
+            # No operation.lock: selecting a tab must work while the agent uses another one.
+            import assist
+            from profiles import validate
+            validate(host.root, args.profile_lease, allow_human=True, language=args.language)
+            print(json.dumps(assist.show(host, args.assist_show)))
         else:
             from profiles import validate
             host.root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -582,11 +599,20 @@ if __name__ == '__main__':
                 try:
                     fcntl.flock(operation_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
-                    raise host.error('Браузер выполняет операцию. Действие управления не отправлено.',
-                                     'The browser is performing an operation. No control action was sent.')
+                    busy = host.error('Браузер выполняет операцию. Действие управления не отправлено.',
+                                      'The browser is performing an operation. No control action was sent.')
+                    busy.code = 'busy'
+                    raise busy
                 validate(host.root, args.profile_lease, allow_human=True, language=args.language)
                 if args.close_if_idle:
                     print(json.dumps(host.close_if_idle()))
+                elif args.assist_check or args.assist_close:
+                    import assist
+                    print(json.dumps(assist.close_parked(host, args.assist_check or args.assist_close,
+                                                         expired=bool(args.assist_close))))
+                elif args.close_task_tabs:
+                    import assist
+                    print(json.dumps(assist.close_task_tabs(host)))
                 else:
                     print(json.dumps(host.control_owned(args.close) if host.record.exists() else {'running': False}))
     except Exception as error:

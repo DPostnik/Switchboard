@@ -37,7 +37,7 @@ cp ChatDirectoryRuntime/*.py "$app/Contents/Resources/ChatDirectoryRuntime/"
 mkdir -p "$app/Contents/Resources/MailRuntime"
 cp MailRuntime/server.py "$app/Contents/Resources/MailRuntime/"
 mkdir -p "$app/Contents/Resources/BrowserRuntime"
-cp BrowserRuntime/{server.py,broker.py,transport.py,chrome_host.py,profiles.py,cdp.py,page_input.py,install.py,cards.js,page_read.js,page_tree.js,runtime.lock.json,README.md} "$app/Contents/Resources/BrowserRuntime/"
+cp BrowserRuntime/{server.py,broker.py,assist.py,transport.py,chrome_host.py,profiles.py,cdp.py,page_input.py,install.py,cards.js,page_read.js,page_tree.js,runtime.lock.json,README.md} "$app/Contents/Resources/BrowserRuntime/"
 mkdir -p "$app/Contents/Resources/SandboxRuntime"
 cp SandboxRuntime/{mcp_host.py,mcp_relay.py,README.md} "$app/Contents/Resources/SandboxRuntime/"
 # The pinned nono helper (checksum, arm64 and vendor signature verified; the app verifies again before each use).

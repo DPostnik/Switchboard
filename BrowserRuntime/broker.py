@@ -28,7 +28,7 @@ LIMIT = 8_000_000
 
 def revision():
     digest = hashlib.sha256()
-    for name in ('broker.py', 'server.py', 'transport.py', 'chrome_host.py', 'profiles.py', 'cdp.py', 'page_input.py', 'page_read.js', 'page_tree.js', 'runtime.lock.json'):
+    for name in ('broker.py', 'server.py', 'assist.py', 'transport.py', 'chrome_host.py', 'profiles.py', 'cdp.py', 'page_input.py', 'page_read.js', 'page_tree.js', 'runtime.lock.json'):
         digest.update(Path(__file__).with_name(name).read_bytes())
     return digest.hexdigest()
 
@@ -216,6 +216,9 @@ class RemoteBrowser:
         # The executor keeps the authoritative failed state and decides per tool
         # (browser_close and browser_open can recover); only a lost wire stops this client.
         require(not self.stopped.is_set(), 'executor_stopped_outcome_may_be_unknown')
+        if name == 'browser_assist' and isinstance(arguments, dict) and arguments.get('action') in ('status', 'wait'):
+            import assist
+            return assist.observe(self.root, arguments, self.stopped)
         if self.wire is None:
             self.connect()
         self.counter += 1

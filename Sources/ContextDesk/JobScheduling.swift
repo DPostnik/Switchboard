@@ -245,6 +245,7 @@ import ContextCore
         Task.detached {
             let result = ScheduledBrowserCleanup.close(session: session, runtime: runtime, idleOnly: true)
             AppLog.delivery.info("Idle browser cleanup after scheduled run \(id, privacy: .public): \(String(describing: result), privacy: .public)")
+            await MainActor.run { self.browserAssist.routineCheckDue = true }
         }
     }
     func stopJob(_ run: JobRun) async {

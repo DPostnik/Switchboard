@@ -344,7 +344,7 @@ def main():
     if args.task == 'build':
         digest = hashlib.sha256()
         browser_resources = [ROOT / 'BrowserRuntime' / name for name in
-                             ('server.py', 'broker.py', 'transport.py', 'chrome_host.py', 'profiles.py', 'cdp.py', 'page_input.py', 'install.py', 'cards.js', 'page_read.js', 'page_tree.js', 'runtime.lock.json', 'README.md')]
+                             ('server.py', 'broker.py', 'assist.py', 'transport.py', 'chrome_host.py', 'profiles.py', 'cdp.py', 'page_input.py', 'install.py', 'cards.js', 'page_read.js', 'page_tree.js', 'runtime.lock.json', 'README.md')]
         for path in sorted([ROOT / 'Package.swift', ROOT / 'Package.resolved'] + list((ROOT / 'Sources').rglob('*')) + list((ROOT / 'Skills').rglob('*')) + list((ROOT / '.agents/skills/cross-review').rglob('*')) + browser_resources + sorted((ROOT / 'ChatDirectoryRuntime').glob('*.py')) + [ROOT / 'MailRuntime/server.py']):
             if path.is_file():
                 digest.update(str(path.relative_to(ROOT)).encode() + b'\0' + path.read_bytes())

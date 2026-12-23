@@ -2,7 +2,7 @@ import SwiftUI
 import ContextTranscript
 import ContextCore
 
-/// The "Needs you" page: chats waiting for the user, unresolved important messages and notifications, in that order.
+/// The "Needs you" page: parked browser tabs, chats waiting for the user, unresolved important messages and notifications, in that order.
 /// Important messages stay until the user marks them resolved; empty sections are hidden.
 struct AttentionView: View {
     @ObservedObject var model: DeskModel
@@ -14,7 +14,8 @@ struct AttentionView: View {
             VStack(alignment: .leading, spacing: 28) {
                 Label(L10n.text("Ждёт тебя", "Needs you"), systemImage: "tray.full")
                     .font(.ui(.title2).weight(.semibold)).foregroundStyle(DeskPalette.ink)
-                if waiting.isEmpty && open.isEmpty && notices.isEmpty && pullRequestAlerts.isEmpty { calm }
+                if waiting.isEmpty && open.isEmpty && notices.isEmpty && pullRequestAlerts.isEmpty && model.browserAssist.items.isEmpty { calm }
+                if !model.browserAssist.items.isEmpty { BrowserAssistSection(model: model) }
                 if !waiting.isEmpty { waitingSection(waiting) }
                 PullRequestAlertsSection(model: model)
                 if !open.isEmpty || !resolved.isEmpty { importantSection(open: open, resolved: resolved) }

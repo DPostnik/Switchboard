@@ -361,6 +361,7 @@ struct ChatRunState: Equatable {
     }
     /// Observes `.build/verification/status.json` across projects, writes outbound host directives, and wakes waiting chats.
     let verificationObserver = VerificationQueueObserver()
+    var browserAssist = BrowserAssistCenter()
     /// Full-text index of chat dialogue for the archive search and the chat-search tools (`ChatSearch.swift`).
     let chatSearchIndex: ChatSearchIndex
     var chatIndexTask: Task<Void, Never>?
@@ -893,6 +894,7 @@ struct ChatRunState: Equatable {
         }
         if isAppBundle {
             verificationObserver.start(model: self)
+            browserAssist.start(model: self)
         }
         photoCleanupTask = Task { [weak self] in
             while !Task.isCancelled {

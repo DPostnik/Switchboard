@@ -1,0 +1,270 @@
+import AppKit
+import Foundation
+import Observation
+import UserNotifications
+import ContextCore
+
+/// Parked tabs on the "Needs you" page, and the 10-minute limit of unattended browser tabs.
+/// The app owns the clock; `chrome_host.py` closes a tab under the runtime's operation lock, so never during a tool call.
+@MainActor @Observable final class BrowserAssistCenter {
+    struct Item: Identifiable, Equatable {
+        var tab: ParkedTab
+        var chatID: String?
+        var pid: Int32?
+        var deadline: Date
+        var done: Bool
+        var id: String { tab.session }
+    }
+    private(set) var items: [Item] = []
+
+    @ObservationIgnored private weak var model: DeskModel?
+    @ObservationIgnored private let store: ParkedTabStore
+    @ObservationIgnored private let profiles: BrowserProfileStore
+    @ObservationIgnored private let runtime: URL?
+    /// Authoritative while the app runs: a refresh that read older files must not undo Done.
+    @ObservationIgnored private var clocks: [String: ParkedTabClock] = [:]
+    /// Session -> whether the helper was asked to close the tab (true) or only to check that it still exists.
+    @ObservationIgnored private var requests: [String: Bool] = [:]
+    @ObservationIgnored private var watcher: DispatchSourceFileSystemObject?
+    @ObservationIgnored private var timer: Task<Void, Never>?
+    @ObservationIgnored private var refreshing = false
+    @ObservationIgnored private var refreshAgain = false
+    @ObservationIgnored private var ticks = 0
+    private static let interval: TimeInterval = 5
+
+    /// Routine chats whose turn ended while their Chrome still runs.
+    @ObservationIgnored private var idleRoutines: [String: (since: Date, lastActivity: Date?, asked: Bool)] = [:]
+    /// Makes the browser monitor look once although the app is in the background: at launch and after a run that left tabs open.
+    @ObservationIgnored var routineCheckDue = true
+
+    init(root: URL = BrowserEnvironmentStore.directory, runtime: URL? = Bundle.main.resourceURL?.appendingPathComponent("BrowserRuntime")) {
+        store = ParkedTabStore(root: root); profiles = BrowserProfileStore(root: root); self.runtime = runtime
+    }
+
+    func start(model: DeskModel) {
+        self.model = model
+        try? FileManager.default.createDirectory(at: store.directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let descriptor = open(store.directory.path, O_EVTONLY)
+        if descriptor >= 0 {
+            let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor, eventMask: .write, queue: .main)
+            source.setEventHandler { [weak self] in Task { @MainActor in await self?.refresh() } }
+            source.setCancelHandler { close(descriptor) }
+            watcher = source
+            source.resume()
+        }
+        Task { await refresh() }
+    }
+
+    // MARK: Parked tabs
+
+    /// `sampling` also reads user activity; only the timer does, because each saved clock triggers the folder watcher.
+    func refresh(sampling: Bool = false) async {
+        guard !refreshing else { refreshAgain = true; return }
+        refreshing = true
+        defer { refreshing = false }
+        repeat {
+            refreshAgain = false
+            let store = store, profiles = profiles
+            let (loaded, owners, running) = await Task.detached(priority: .utility) {
+                let loaded = store.load()
+                guard !loaded.isEmpty else { return (loaded, [UUID: String](), [String: Int32]()) }
+                return (loaded, profiles.owners(of: loaded.map(\.tab.environment)), profiles.runningBrowsers())
+            }.value
+            apply(loaded, owners: owners, running: running, sampling: sampling)
+        } while refreshAgain
+        if items.isEmpty {
+            timer?.cancel(); timer = nil; ticks = 0
+        } else if timer == nil {
+            timer = Task { [weak self] in
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .seconds(Self.interval)) } catch { return }
+                    await self?.refresh(sampling: true)
+                }
+            }
+        }
+    }
+
+    private func apply(_ loaded: [(tab: ParkedTab, clock: ParkedTabClock?)], owners: [UUID: String], running: [String: Int32], sampling: Bool) {
+        guard let model else { return }
+        if sampling { ticks += 1 }
+        let chats = loaded.isEmpty ? [:] : Dictionary(model.state.chats.compactMap { chat in chat.nativeSession.map { (BrowserProfileStore.key($0), chat.id) } },
+                                                      uniquingKeysWith: { first, _ in first })
+        let now = Date()
+        var next: [Item] = []
+        for (tab, saved) in loaded {
+            // A profile without an owner was released or deleted, which requires its Chrome to be closed.
+            guard let owner = owners[tab.environment] else { continue }
+            let pid = running[owner], chatID = chats[owner]
+            // An unconfirmed close needs the user only while that Chrome still runs.
+            if tab.state == ParkedTab.closeUncertain, pid == nil { continue }
+            let known = clocks[tab.session] ?? saved
+            var clock = known ?? ParkedTabClock(tab: tab)
+            clock.refresh(tab: tab, activity: sampling ? pid.flatMap { Self.activityAge(of: $0) }.map { now.addingTimeInterval(-$0) } : nil)
+            var continues = tab.state == ParkedTab.waiting && clock.doneAt != nil && clock.continuationQueuedAt == nil
+                && chatID.map { model.canContinueParkedTab(in: $0) } == true
+            if continues { clock.continuationQueuedAt = now }
+            clocks[tab.session] = clock
+            if clock != known || saved == nil {
+                do { try store.save(clock, session: tab.session) }
+                catch {
+                    AppLog.browser.error("Parked tab state was not saved: \(error.localizedDescription, privacy: .public)")
+                    if continues { clocks[tab.session]?.continuationQueuedAt = nil; continues = false }
+                }
+            }
+            if continues, let chatID { model.queueContinuation(chatID, text: Self.continuation(tab)) }
+            next.append(Item(tab: tab, chatID: chatID, pid: pid, deadline: clock.deadlineAt, done: clock.doneAt != nil))
+            if known == nil { notify(tab, chat: chatID.flatMap { model.chat($0)?.title }) }
+            guard tab.state == ParkedTab.waiting else { continue }
+            if now >= clock.deadlineAt { request(tab, close: true) }
+            // Every 30 s: the user may have closed the tab or Chrome.
+            else if pid == nil || (sampling && ticks % 6 == 0) { request(tab, close: false) }
+        }
+        let ended = Set(items.map(\.id)).subtracting(next.map(\.id))
+        for session in ended { clocks[session] = nil }
+        withdrawNotifications(ended)
+        if items != next { items = next; model.refreshDockBadge() }
+    }
+
+    /// The helper rechecks the entry under the operation lock and records a close before sending it, so asking again never closes twice.
+    private func request(_ tab: ParkedTab, close: Bool) {
+        guard requests[tab.session] == nil, let runtime else { return }
+        requests[tab.session] = close
+        let profiles = profiles
+        Task { [weak self] in
+            let outcome = await Task.detached(priority: .utility) {
+                Result { try BrowserProfileControl.parkedTab(close ? .close : .check, session: tab.session, environment: tab.environment,
+                                                             profiles: profiles, runtime: runtime) }
+            }.value
+            guard let self else { return }
+            requests[tab.session] = nil
+            switch outcome {
+            case .success(let result) where result.code == "busy": break  // The next tick asks again; nothing was sent.
+            case .success(let result):
+                if result.state != ParkedTab.waiting {
+                    AppLog.browser.notice("Parked tab ended: \(result.state ?? "unknown", privacy: .public), Chrome running: \(result.running == true, privacy: .public)")
+                }
+                await refresh()
+            case .failure(let error):
+                AppLog.browser.error("Parked tab request failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    /// Done is app state that the runtime reads; it reaches read-only runs too.
+    func finish(_ session: String) async {
+        guard var clock = clocks[session], clock.doneAt == nil, let item = items.first(where: { $0.id == session }) else { return }
+        guard requests[session] != true else { model?.error = Self.closingText; return }
+        clock.doneAt = Date(); clock.refresh(tab: item.tab)
+        do { try store.save(clock, session: session) } catch { model?.error = error.localizedDescription; return }
+        clocks[session] = clock
+        await refresh()
+    }
+
+    /// For a tab nobody will take back: its run has ended.
+    func closeNow(_ session: String) {
+        guard let item = items.first(where: { $0.id == session }) else { return }
+        request(item.tab, close: true)
+    }
+
+    func show(_ session: String) async {
+        guard let item = items.first(where: { $0.id == session }), let runtime else { return }
+        let profiles = profiles
+        do {
+            let result = try await Task.detached {
+                try BrowserProfileControl.parkedTab(.show, session: session, environment: item.tab.environment, profiles: profiles, runtime: runtime)
+            }.value
+            guard let pid = result.pid, let app = NSRunningApplication(processIdentifier: pid),
+                  app.bundleIdentifier == "com.google.chrome.for.testing" else { throw BrowserProfileError.closeFirst }
+            app.unhide()
+            app.activate(options: [])
+        } catch {
+            model?.error = L10n.text("Не удалось показать вкладку: ", "Could not show the tab: ") + error.localizedDescription
+            request(item.tab, close: false)
+        }
+    }
+
+    private static var closingText: String {
+        L10n.text("Время вышло: вкладка уже закрывается.", "Time is up: the tab is already closing.")
+    }
+    static func continuation(_ tab: ParkedTab) -> String {
+        L10n.text("Пользователь закончил с припаркованной вкладкой. Верни её через `browser_assist` (action=resume, session=\(tab.session)) и продолжи с того места, где остановился.",
+                  "The user finished with the parked tab. Take it back with `browser_assist` (action=resume, session=\(tab.session)) and continue where you stopped.")
+    }
+
+    // MARK: Routine chats without a running turn
+
+    /// Called by the browser monitor with every chat whose Chrome runs.
+    func limitRoutines(_ running: [String: Int32], now: Date = Date()) {
+        guard let model else { return }
+        idleRoutines = idleRoutines.filter { running[$0.key] != nil }
+        for (chatID, pid) in running {
+            guard model.isRoutineChat(chatID), !model.isRoutineRunning(chatID) else { idleRoutines[chatID] = nil; continue }
+            var idle = idleRoutines[chatID] ?? (since: now, lastActivity: nil, asked: false)
+            if let age = Self.activityAge(of: pid) { idle.lastActivity = now.addingTimeInterval(-age) }
+            if !idle.asked, now >= BrowserWaitLimit.deadline(since: idle.since, lastActivity: idle.lastActivity) {
+                idle.asked = true
+                closeTaskTabs(of: chatID)
+            }
+            idleRoutines[chatID] = idle
+        }
+    }
+
+    private func closeTaskTabs(of chatID: String) {
+        guard let runtime, let session = model?.chat(chatID)?.nativeSession else { return }
+        let profiles = profiles
+        Task { [weak self] in
+            let outcome = await Task.detached(priority: .utility) {
+                Result { try BrowserProfileControl.closeTaskTabs(session: session, profiles: profiles, runtime: runtime) }
+            }.value
+            switch outcome {
+            case .success(let result):
+                if result.code == "busy" { self?.idleRoutines[chatID]?.asked = false }  // Nothing was sent.
+                AppLog.browser.notice("Idle routine browser: \(result.code ?? (result.running == true ? "kept" : "closed"), privacy: .public)")
+            case .failure(let error):
+                AppLog.browser.error("Idle routine browser was not closed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    /// Seconds since keyboard or mouse input while this Chrome is the front app; covers CAPTCHA frames that page scripts cannot see.
+    private static func activityAge(of pid: Int32) -> TimeInterval? {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid, let any = CGEventType(rawValue: ~0) else { return nil }
+        let age = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: any)
+        return age <= 2 * interval ? age : nil
+    }
+
+    // MARK: Notifications
+
+    private func notify(_ tab: ParkedTab, chat: String?) {
+        guard Bundle.main.bundleURL.pathExtension == "app" else { return }
+        let content = UNMutableNotificationContent()
+        content.title = L10n.text("Нужна помощь в браузере: \(tab.site)", "Browser needs you: \(tab.site)")
+        content.subtitle = chat ?? ""
+        content.body = tab.reason
+        content.sound = .default
+        content.userInfo = ["attentionID": tab.session]
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: Self.notificationID(tab.session), content: content, trigger: nil), withCompletionHandler: nil)
+    }
+    private func withdrawNotifications(_ sessions: Set<String>) {
+        guard !sessions.isEmpty, Bundle.main.bundleURL.pathExtension == "app" else { return }
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: sessions.map(Self.notificationID))
+    }
+    private static func notificationID(_ session: String) -> String { "browser-assist:" + session }
+}
+
+@MainActor extension DeskModel {
+    func isRoutineChat(_ id: String) -> Bool { isScheduledRecord(id) || jobLedger.runs.contains { $0.threadID == id } }
+    func isRoutineRunning(_ id: String) -> Bool {
+        isBusy(threadID: id) || jobLedger.runs.contains { $0.threadID == id && $0.status.active }
+    }
+    /// An idle chat that can receive the continuation; a running turn sees Done by itself.
+    func canContinueParkedTab(in id: String) -> Bool {
+        guard let chat = chat(id) else { return false }
+        return !chat.isArchived && !chat.isScheduledRecord && !isRoutineRunning(id) && chatIsAvailable(id)
+    }
+    /// False when the run that parked the tab ended and its chat is read-only or archived.
+    func parkedTabHasAgent(_ item: BrowserAssistCenter.Item) -> Bool {
+        guard let id = item.chatID, let chat = chat(id) else { return false }
+        return isRoutineRunning(id) || (!chat.isArchived && !chat.isScheduledRecord)
+    }
+}

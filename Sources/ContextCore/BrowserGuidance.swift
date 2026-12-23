@@ -65,6 +65,8 @@ public enum BrowserGuidance {
         ToolSpec(tool: "browser_screenshot", topLevelKeys: ["session"], shape: "browser_screenshot: {\"session\":\"...\"}"),
         ToolSpec(tool: "browser_eval", topLevelKeys: ["session", "expectedURL", "expression", "timeout"],
                  shape: "browser_eval: {\"session\":\"...\",\"expectedURL\":\"...\",\"expression\":\"...\",\"timeout\":5}"),
+        ToolSpec(tool: "browser_assist", topLevelKeys: ["action", "session", "reason", "seconds"],
+                 shape: "browser_assist: {\"action\":\"park|status|wait|resume\",\"session\":\"...\",\"reason\":\"...\",\"seconds\":60}"),
         ToolSpec(tool: "browser_close", topLevelKeys: ["session"], shape: "browser_close: {\"session\":\"...\"}"),
     ]
 

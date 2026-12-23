@@ -232,6 +232,18 @@ public struct BrowserProfileStore: Sendable {
             catalog.profiles[id] = p; catalog.bindings[key] = grant
         }
     }
+    /// Session keys that own these environments; an environment without an owner is absent.
+    public func owners(of environments: [UUID]) -> [UUID: String] {
+        guard let catalog = try? read() else { return [:] }
+        return Dictionary(environments.compactMap { id in catalog.profiles[id.uuidString.lowercased()]?.owner.map { (id, $0) } },
+                          uniquingKeysWith: { first, _ in first })
+    }
+    /// The current lease of an environment, for the app's own requests about it.
+    public func grant(environment: UUID, allowHuman: Bool) throws -> BrowserProfileGrant {
+        guard let profile = try read().profiles[environment.uuidString.lowercased()], profile.owner != nil,
+              profile.state == .active || (allowHuman && profile.state == .human) else { throw BrowserProfileError.released }
+        return profile.grant
+    }
     public func ownedGrant(session: AgentSessionReference, allowHuman: Bool = false) throws -> BrowserProfileGrant {
         let c = try read(), key = Self.key(session)
         guard let b = c.bindings[key], let p = c.profiles[b.environment.uuidString.lowercased()],

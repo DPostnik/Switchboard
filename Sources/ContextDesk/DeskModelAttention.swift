@@ -42,6 +42,6 @@ extension DeskModel {
 
     /// Use the same entries for the badge and the Needs you page.
     var needsYouCount: Int {
-        attentionChats.count + openAttentionCount + attentionNotices.count + pullRequests.openAlerts.count
+        attentionChats.count + browserAssist.items.count + openAttentionCount + attentionNotices.count + pullRequests.openAlerts.count
     }
 }

@@ -189,6 +189,7 @@ upload roots, import permissions and action journals still apply.
 | `browser_read`, `browser_find`, `browser_screenshot`, `browser_verify`, `browser_snapshot`, `browser_logs` | yes | no | Fixed observations; no caller-provided scripts or input events. |
 | `browser_status` | yes | no | Local metrics/checkpoint only; also `openWorldHint=false`. |
 | `browser_open` | no | no | Creates and navigates an agent-owned tab. |
+| `browser_assist` | no | no | Changes who owns a tab; never sends input to the page or closes it. |
 | `browser_cards` | no | no | Scrolls the owned page and can trigger lazy loading. |
 | `browser_input`, `browser_action`, `browser_next` | no | yes | Their general action surface can submit data or trigger site behavior. |
 | `browser_eval` | no | yes | Arbitrary page JavaScript can mutate the page or make network requests. |
@@ -423,6 +424,23 @@ the last outcome without URLs or titles: `scheduled` (with `dueAt`), `quitting`,
 A hard kill (SIGKILL, crash, power loss) can still lose the quit: the next executor marks it
 `interrupted`, and `browser_close` with the same token schedules it again. Nothing quits that
 Chrome until the chat uses its browser tools again.
+
+Parked tabs (2026-12-23). `browser_assist action=park` leaves the task tab open for the user
+(a CAPTCHA, a sign-in) and ends the agent's ownership, so `browser_open` works again in the same
+Chrome. At most 5 tabs wait at once. The state lives in `<browser root>/assist/`:
+`<session>.json` is written by this runtime under `operation.lock`, `<session>.app.json` only by
+the app (Done, user activity, deadline). `status` and `wait` read those files in the MCP front end
+and never occupy the executor. `resume` needs Done, an unowned client and the same environment; it
+works from a later connection of the chat, never launches Chrome, and finds the DevTools page ID by
+a temporary mark set through the recorded CDP target, because two tabs can share an address.
+The app owns the clock: 10 minutes without user activity, 30 minutes at most, 10 minutes after Done.
+It calls `chrome_host.py --assist-check|--assist-close SESSION`, which take `operation.lock` without
+waiting, so nothing closes during a tool call (`code: busy`, nothing sent). A close is recorded as
+`close_uncertain` before its single request and is never repeated; only the tab inventory confirms
+it. When only blank tabs remain, Chrome quits and frees its slot, unless an unknown outcome is
+fenced. `--close-task-tabs` applies the same limit to tabs a routine left open with no turn running:
+it closes recorded task tabs with a known outcome and keeps parked tabs and tabs of a person.
+`browser_close` after an unknown outcome still quits the chat's Chrome, parked tabs included.
 
 Aborted `browser_open` (2026-10-29). When the agent's client aborts a silent
 `browser_open` (Claude Code's MCP idle timeout), the tab may already exist but its

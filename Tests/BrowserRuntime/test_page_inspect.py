@@ -70,7 +70,7 @@ class PageInspectTests(unittest.TestCase):
                      'browser_find', 'browser_logs', 'browser_status'):
             self.assertTrue(tools[name]['annotations']['readOnlyHint'], name)
             self.assertFalse(tools[name]['annotations']['destructiveHint'], name)
-        for name in ('browser_open', 'browser_cards'):
+        for name in ('browser_open', 'browser_cards', 'browser_assist'):
             self.assertFalse(tools[name]['annotations']['readOnlyHint'], name)
             self.assertFalse(tools[name]['annotations']['destructiveHint'], name)
         for name in ('browser_eval', 'browser_input', 'browser_action', 'browser_next',

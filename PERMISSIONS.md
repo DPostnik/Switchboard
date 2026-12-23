@@ -346,6 +346,15 @@ Do not reopen these without the user.
   - Chrome IndexedDB transfer (`browser_import_indexeddb`, `ChromeIndexedDB*`) removed (D6).
     `browser_import_session` (cookies + Local Storage), `switchboard_user_chrome`, and
     `switchboard_mail` remain unaffected.
+- **Parked browser tabs (channel 3, 2026-12-23):** `browser_assist` is available with the browser itself, to
+  every role and to unattended runs. It grants nothing: it only hands the chat's own tab to the user and back.
+  "Done" is app state that only the app writes, not an approval and not a chat message; an idle ordinary chat
+  also gets one fixed continuation. The app may close a tab that agents left: a parked tab after 10 minutes
+  without user activity (30 at most), and recorded task tabs of a routine chat with no running turn. It does so
+  under `operation.lock` with the profile's current lease, never during a tool call, never repeats a close, and
+  never closes a tab of a person, a profile under user control, or a browser with an unknown outcome.
+- **User activity:** the app reads only which app is in front and the time since the last input event
+  (`CGEventSource`); it never reads keys, clicks or page content, and needs no macOS permission.
 - **Grant review:** grants are reviewed about twice a week (section 7).
 - **Sub-agents:** inherit the parent's rights; role caps limit tool names only.
 - **Boundary eligibility:** a project whose trusted commands nono cannot mediate is ineligible for
@@ -657,7 +666,7 @@ Removals go out as settings proposals (`removePresets`, `removeFolders`, `remove
 | Codex wiring | `Sources/CodexAdapter/CodexIntegration.swift` (`boundary`), `CodexClient.swift`, `CodexConnection.swift`, `CodexConfiguration.swift` |
 | Claude wiring | `Sources/ClaudeAdapter/ClaudePermissions.swift` (`ClaudeLaunchPolicy`), `ClaudeIntegration.swift` (`permission()`, `hook()`), `ClaudeBoundary.swift` |
 | Antigravity (ACP) wiring | `Sources/ACPAdapter/ACPIntegration.swift` (`decide`), `AntigravityProfile.swift`, `ACPGeneration.swift` |
-| App-owned tools | `ChatDirectoryRuntime/` (`server.py`, `_common.py`, `chats.py`, `jobs.py`, `projects.py`, `usage.py`, `ledger.py`, `host_tools.py`, `handoff.py`, `backlog.py`; gates `ChatDirectory.appStateAllowed` and `ChatDirectory.hostApplication`, restart continuation `AppRestart.swift`, Antigravity cheat sheet `AntigravityToolGuidance.swift`), `BrowserRuntime/`, `UserChromeRuntime/`, `MailRuntime/` |
+| App-owned tools | `ChatDirectoryRuntime/` (`server.py`, `_common.py`, `chats.py`, `jobs.py`, `projects.py`, `usage.py`, `ledger.py`, `host_tools.py`, `handoff.py`, `backlog.py`; gates `ChatDirectory.appStateAllowed` and `ChatDirectory.hostApplication`, restart continuation `AppRestart.swift`, Antigravity cheat sheet `AntigravityToolGuidance.swift`), `BrowserRuntime/` (parked tabs: `assist.py`, `Sources/ContextCore/BrowserAssist.swift`, `Sources/ContextDesk/BrowserAssistCenter.swift`), `UserChromeRuntime/`, `MailRuntime/` |
 | Settings proposals | `Sources/ContextCore/SettingsProposals.swift` (inbox, shared instructions, `SettingsProposalOutcome`), `Sources/ContextCore/SettingsProposalBoundary.swift`, `Sources/ContextDesk/SettingsProposalView.swift`, `Sources/ContextDesk/DeskModel+SettingsProposals.swift` |
 | Settings UI | `Sources/ContextDesk/ProjectSettingsView.swift`, `ProjectPermissionsView.swift`, `SharedRootsSettings.swift` |
 | Ledger and review | `Sources/ContextCore/CapabilityLedger.swift`, `Sources/AgentContract/AgentRuntimeEvents.swift`, `.agents/skills/access-review/` |

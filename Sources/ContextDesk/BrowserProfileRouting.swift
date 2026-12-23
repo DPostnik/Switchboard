@@ -12,7 +12,8 @@ extension DeskModel {
                 guard let self else { return }
                 if state.browserEnabled != true {
                     if !runningBrowserChats.isEmpty { runningBrowserChats = [:] }
-                } else if NSApplication.shared.isActive || !runningBrowserChats.isEmpty {
+                } else if NSApplication.shared.isActive || !runningBrowserChats.isEmpty || browserAssist.routineCheckDue {
+                    browserAssist.routineCheckDue = false
                     let running = await Task.detached(priority: .utility) { BrowserProfileStore().runningBrowsers() }.value
                     let chats: [String: Int32]
                     if running.isEmpty {
@@ -23,6 +24,7 @@ extension DeskModel {
                         chats = Dictionary(running.compactMap { key, pid in keys[key].map { ($0, pid) } }, uniquingKeysWith: { first, _ in first })
                     }
                     if chats != runningBrowserChats { runningBrowserChats = chats }
+                    browserAssist.limitRoutines(chats)
                 }
                 do { try await Task.sleep(for: .seconds(10)) } catch { return }
             }
