@@ -716,6 +716,7 @@ class VerificationIntegrationTests(unittest.TestCase):
         result, printed = self.publish_through(batch)
         self.assertEqual(result['installed_app'], {'state': 'installed'})
         self.assertEqual(printed, '')
+        self.assertEqual(self.queue.projection()['tasks'][-1]['commit'], result['plan']['head'])
 
     def test_publish_without_app_code_says_nothing_about_the_app(self):
         result, printed = self.publish_through(self.publishable('a'))

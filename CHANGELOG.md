@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- The Mac sidebar now shows when the running Switchboard build lacks app code that is already in `main`, and how many commits it is behind. If a chat published app code without installing a build or requesting a restart, Switchboard sends that chat one message to do so; Switchboard never builds or restarts on its own because of this check.
+
 - Agents working on Switchboard now always install the new build and request one restart after changing app code: the verification queue asks for a live check by default, reports when a published change is missing from the installed app, and no longer waits for a high 1-minute load to fall when fewer than two heavy jobs run. Turning verify build off now skips the queue and the live check, but keeps one build and one restart.
 
 - Fixed false-positive "Unfinished" auto-archive holds on completed chats whose final summary includes passive or conditional closing notes (such as background CI still running or "let me know if it fails later").

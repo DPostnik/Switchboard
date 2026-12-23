@@ -4,7 +4,7 @@ The single reference for roles, project access settings, the command sandbox, th
 and approvals. Read it before any change in these areas, including a one-line fix. If a change makes
 a statement here false, update this file in the same commit.
 
-State described: 2026-12-21. Sections 1-4 are the model and change rarely. Section 5 is the current
+State described: 2026-12-23. Sections 1-4 are the model and change rarely. Section 5 is the current
 implementation state and changes with every delivered step.
 
 Historical rollout diaries and retired-surface logs (2026-11 – 2026-12) live in
@@ -449,6 +449,18 @@ Injectable OAuth token test seam: `ClaudeBoundaryToken.resolve(_:now:minimumLife
     mediated `codesign --verify --deep --strict`, enforcing `restart_pending == false`, matching
     `install_lease`, and `process_started_at >= install_lease.installed_at`. The app writes the number
     of heavy jobs (a count, no commands) to `host-directives.json`, because `ps` cannot run there.
+- **Running build check (app-owned message, 2026-12-23, `RunningBuild.swift`, `RunningBuildMonitor.swift`):** in the
+  project that builds the running app (the condition of `request_app_restart`), the app compares its own build with
+  `main` by read-only git and may queue one fixed RU/EN continuation to the chat that moved `main`. It belongs to
+  channel 3: the app acts on its own state, and the message reaches the chat like the queue wake
+  (`VerificationQueueObserver.deliverWake`, saved before it is sent). It gives no tool, right or approval
+  (invariants 1 and 5); the only variable part is a commit identifier from git. At most one message per chat per `main`
+  tip, never after a stopped or failed turn (invariant 13), during a pending restart, queue work or the chat's own work.
+  The chat comes from the queue's publication record, or from being the only working chat that can commit in the project;
+  otherwise only the sidebar shows the state. The app never builds, installs or restarts because of this check.
+  Accepted limits: `status.json` is agent-writable, so a forged record can cost another chat of the same project one
+  such message per tip; a commit the user makes by hand while exactly one chat works is credited to that chat, and the
+  message tells it to do nothing then.
 - **Modular prompt delivery (`AgentAutonomy`):** compact core + capability-gated addenda
   (`heavyWork`, `browsers`, granular `switchboardTools`, 2-line boundary hint), synced with
   `AntigravityToolGuidance` and `SettingsProposalInbox.instructions(shellEnabled:)`.

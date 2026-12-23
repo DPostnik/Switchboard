@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Lightweight queue tests; all checks use fake runners."""
 import importlib.util
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -411,6 +412,16 @@ class ReleaseSlotAndWaitlistTests(unittest.TestCase):
         with self.assertRaises(module.SlotDisplaced) as caught:
             self.queue.acquire_slot(self.req_a, 'Task A', now=self.t + 10, stage='building')
         self.assertIn('recover', str(caught.exception))
+
+    def test_status_names_the_requester_and_the_published_commit(self):
+        self.task('a', requester=self.req_a)
+        self.task('b')
+        self.queue.execute_next(lambda *args: 0)
+        self.assertNotIn('commit', self.queue.projection()['tasks'][0])
+        self.queue.transition('a', 'published', 'ok', commit='c' * 40)
+        published, other = json.loads((self.queue.root / 'status.json').read_text())['tasks']
+        self.assertEqual((published['requester'], published['commit']), (self.req_a, 'c' * 40))
+        self.assertFalse({'requester', 'commit'} & set(other))
 
     def test_mixed_version_db_and_status_json_compatibility(self):
         repo_root = Path(__file__).resolve().parent.parent

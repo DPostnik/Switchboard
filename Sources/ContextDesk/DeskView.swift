@@ -183,7 +183,7 @@ struct DeskView: View {
                 DeskPalette.border.frame(height: 0.5).opacity(sidebarContentHeight > sidebarViewportHeight ? 1 : 0)
                 if !selection.isEmpty { selectionBar.transition(DeskMotion.slide(from: .bottom, reduceMotion)) }
                 sidebarDock
-                SidebarVersionLine(restart: restart).padding(.horizontal, .ui(16)).padding(.bottom, .ui(10))
+                SidebarVersionLine(restart: restart, monitor: model.verificationObserver.runningBuild).padding(.horizontal, .ui(16)).padding(.bottom, .ui(10))
             }.background(DeskPalette.sidebar)
                 .animation(sidebarAnimation, value: selection.isEmpty)
                 .navigationSplitViewColumnWidth(.ui(285))

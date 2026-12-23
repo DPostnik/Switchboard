@@ -75,8 +75,8 @@ scope. A flaky native result is flagged and does not become a cached pass.
 
 ## App code: install, restart and live check
 
-App code is every input of `scripts/build-app.sh`; `is_app_code` in `scripts/verify-project.py` is the
-only definition. Every app code change ends with the new build installed and one restart request. The
+App code is every input of `scripts/build-app.sh`; `is_app_code` in `scripts/verify-project.py`
+defines it, and `RunningBuild.isAppCode` in the app repeats the list (a Swift test compares them). Every app code change ends with the new build installed and one restart request. The
 live check is a separate question:
 
 - `submit-files` with app code defaults to `needs_live: true` and adds a `build` check when none is given.
@@ -134,6 +134,15 @@ Re-running `install` for the holder batch still stops at its existing attempt. `
 `install_lease` (holder, tasks, `age_seconds`, `holds`, `expired`, `expires_in_seconds`, `displaced`),
 plus `slot_generation`, `release_slot`, and `waitlist` (also projected into `status.json` as optional
 `schemaVersion: 1` fields).
+
+## The app's check of the running build
+
+Each task in `status.json` carries `requester` (the chat session that submitted it) and, after publication, `commit`.
+The running app compares its own build with `main` (app code only). When `main` has app code that the build lacks, the
+Mac sidebar shows it. The app also wakes the chat that moved `main`, once per `main` tip, unless that chat installed a
+build, requested a restart, still works or has a batch in the queue. The chat comes from `requester` and `commit`; for a
+commit pushed without the queue it must be the only chat of the project that was working at that moment. The app never
+builds, installs or restarts because of this check.
 
 ## Release slot and FIFO waitlist
 

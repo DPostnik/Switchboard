@@ -58,6 +58,7 @@ struct VerificationHostProjectState: Codable, Equatable, Sendable {
     var deliveredWakes: [String: Double] = [:]
     /// Key: "<projectID>:<chatID>" -> last automatic wake timestamp (60s rate limit)
     var lastWakeByChat: [String: Double] = [:]
+    var runningBuild: RunningBuildMemory?
 }
 
 struct VerificationHostState: Codable, Equatable, Sendable {
@@ -575,6 +576,7 @@ enum VerificationQueuePolicy {
     }
 
     @Published private(set) var snapshots: [String: ProjectVerificationSnapshot] = [:]
+    let runningBuild: RunningBuildMonitor
     private weak var model: DeskModel?
     private let hostStateURL: URL
     private let ioQueue = DispatchQueue(label: "local.daniil.switchboard.verification-queue-io", qos: .utility)
@@ -594,8 +596,9 @@ enum VerificationQueuePolicy {
     private var pendingDirectiveWriteCount = 0
     var onCancelPendingRestart: (() -> Void)?
 
-    init(hostStateURL: URL = VerificationHostState.file) {
+    init(hostStateURL: URL = VerificationHostState.file, runningBuild: RunningBuildMonitor = RunningBuildMonitor()) {
         self.hostStateURL = hostStateURL
+        self.runningBuild = runningBuild
     }
 
     var hasPendingDirectivesWrite: Bool { pendingDirectiveWriteCount > 0 }
@@ -803,6 +806,29 @@ enum VerificationQueuePolicy {
                 snapshots[path] = nextSnapshot
             }
         }
+        await checkRunningBuild(in: model)
+    }
+
+    /// A finished turn may have moved `main` past the running build.
+    func turnEnded(in chatID: String, stopped: Bool) {
+        guard let model, let project = runningBuild.hostProject(in: model), model.chat(chatID)?.projectID == project.id else { return }
+        runningBuild.turnEnded(in: chatID, stopped: stopped)
+        reconcileAll()
+    }
+
+    private func checkRunningBuild(in model: DeskModel) async {
+        guard let project = runningBuild.hostProject(in: model) else { return }
+        let key = project.id.uuidString
+        let stored = hostState.projects[key]?.runningBuild
+        var memory = stored ?? RunningBuildMemory()
+        let wakes = await runningBuild.check(project, status: snapshots[project.path]?.status, memory: &memory, in: model)
+        if memory != stored {
+            // Persist-before-send, as for the queue wakes above.
+            hostState.projects[key, default: VerificationHostProjectState()].runningBuild = memory
+            hostStateRevision &+= 1
+            await persistHostState(hostState, revision: hostStateRevision)
+        }
+        for wake in wakes { deliverWake(wake, in: model) }
     }
 
     // MARK: - User-initiated UI controls

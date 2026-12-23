@@ -510,7 +510,7 @@ import AgentContract
     #expect(!model.handoffPlanControl(for: plan.id).skippedStepIDs.contains(step3.id))
 }
 
-private actor PlanModelTestAgent: AgentIntegration {
+actor PlanModelTestAgent: AgentIntegration {
     nonisolated let events: AsyncStream<AgentEvent>
     private let sink: AsyncStream<AgentEvent>.Continuation
     let connection: AgentConnectionID
@@ -518,6 +518,7 @@ private actor PlanModelTestAgent: AgentIntegration {
     private var advertisedModels: [AgentModelInfo]
     private var postPrepareModels: [AgentModelInfo]?
     private var failSubmit: Bool
+    private let failConnect: Bool
     private(set) var prepared: [AgentExecutionRequest] = []
     private(set) var submitted: [AgentExecutionRequest] = []
 
@@ -525,13 +526,15 @@ private actor PlanModelTestAgent: AgentIntegration {
         connection: AgentConnectionID,
         models: [AgentModelInfo],
         postPrepareModels: [AgentModelInfo]? = nil,
-        failSubmit: Bool = false
+        failSubmit: Bool = false,
+        failConnect: Bool = false
     ) {
         self.connection = connection
         self.context = AgentContext(connection: connection, accountRevision: UUID())
         self.advertisedModels = models
         self.postPrepareModels = postPrepareModels
         self.failSubmit = failSubmit
+        self.failConnect = failConnect
         (events, sink) = AsyncStream.makeStream()
     }
 
@@ -549,7 +552,7 @@ private actor PlanModelTestAgent: AgentIntegration {
         )
     }
 
-    func connect(_ configuration: AgentConnectionConfiguration) async -> AgentResult<AgentDescriptor> { .success(descriptorValue) }
+    func connect(_ configuration: AgentConnectionConfiguration) async -> AgentResult<AgentDescriptor> { failConnect ? .unavailable : .success(descriptorValue) }
     func descriptor() async -> AgentResult<AgentDescriptor> { .success(descriptorValue) }
     func disconnect() async {}
     func observe(sessions: [AgentSessionReference]) async {}

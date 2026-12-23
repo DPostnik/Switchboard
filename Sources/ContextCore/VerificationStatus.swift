@@ -64,6 +64,10 @@ public struct VerificationStatus: Decodable, Equatable, Sendable {
         public let status: String
         public let blocker: String?
         public let batch_id: String?
+        /// The chat session that submitted the task.
+        public let requester: [String: String]?
+        /// The commit that published the task.
+        public let commit: String?
     }
     public static func decode(_ data: Data) throws -> Self {
         let value = try JSONDecoder().decode(Self.self, from: data)

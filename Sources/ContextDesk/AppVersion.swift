@@ -119,9 +119,34 @@ struct AboutSettings: View {
     }
 }
 
-/// Bottom line of the sidebar: the running build and, while a restart waits, the build that starts next.
+enum RunningBuildText {
+    static func line(_ comparison: RunningBuild.Comparison, language: AppLanguage = L10n.language) -> String? {
+        switch comparison {
+        case .current: nil
+        case .unknown: L10n.text("Сверка с main: неизвестно", "Compared with main: unknown", language: language)
+        case .behind(let commits):
+            L10n.text("Отстаёт от main, коммитов: \(commits.count)",
+                      "Behind main by \(commits.count) commit\(commits.count == 1 ? "" : "s")", language: language)
+        }
+    }
+    static func help(_ comparison: RunningBuild.Comparison, language: AppLanguage = L10n.language) -> String? {
+        switch comparison {
+        case .current: nil
+        case .unknown:
+            L10n.text("Сборка сделана с незакоммиченными изменениями, или git не нашёл её коммит.",
+                      "The build has uncommitted changes, or git cannot find its commit.", language: language)
+        case .behind:
+            L10n.text("В main есть код приложения, которого нет в работающей сборке. Нужны сборка и перезапуск.",
+                      "main has app code that the running build lacks. A build and a restart are needed.", language: language)
+        }
+    }
+}
+
+/// Bottom line of the sidebar: the running build, whether it lacks app code from `main` and, while a restart waits, the
+/// build that starts next.
 struct SidebarVersionLine: View {
     @ObservedObject var restart: AppRestartController
+    @ObservedObject var monitor: RunningBuildMonitor
     @State private var pending: AppVersion?
 
     var body: some View {
@@ -129,17 +154,20 @@ struct SidebarVersionLine: View {
         let built = app.builtAt.map { " · " + AppVersion.formatted($0, language: L10n.language) } ?? ""
         let next = pending.map { L10n.text("После перезапуска: \($0.summary())", "After restart: \($0.summary())") }
         let running = L10n.text("Работает \(app.report())", "Running \(app.report())")
+        let main = monitor.comparison.flatMap { RunningBuildText.line($0) }
+        let mainHelp = monitor.comparison.flatMap { RunningBuildText.help($0) }
         SettingsLink {
             VStack(alignment: .leading, spacing: .ui(1)) {
                 Text(app.label + built)
+                if let main { Text(main).foregroundStyle(monitor.comparison == .unknown ? Color.secondary : DeskPalette.attention) }
                 if let next { Text(next).foregroundStyle(DeskPalette.attention) }
             }
             .font(.ui(.caption2)).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
             .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help([running, next].compactMap { $0 }.joined(separator: "\n"))
-        .accessibilityLabel([running, next].compactMap { $0 }.joined(separator: ". "))
+        .help([running, mainHelp, next].compactMap { $0 }.joined(separator: "\n"))
+        .accessibilityLabel([running, main, next].compactMap { $0 }.joined(separator: ". "))
         .task(id: restart.requested) {
             // Another chat can stage a newer build while the restart waits for idle chats.
             while restart.requested, !Task.isCancelled {

@@ -228,6 +228,8 @@ class VerificationQueue:
             INSERT OR IGNORE INTO queue_meta VALUES (1, 1);
             CREATE TABLE IF NOT EXISTS task_requesters (
               task_id TEXT PRIMARY KEY, requester TEXT);
+            CREATE TABLE IF NOT EXISTS publications (
+              task_id TEXT PRIMARY KEY, commit_id TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS release_slot (
               singleton INTEGER PRIMARY KEY CHECK(singleton=1),
               slot_id TEXT NOT NULL, generation INTEGER NOT NULL,
@@ -802,6 +804,9 @@ class VerificationQueue:
     def projection(self, now=None):
         now = time.time() if now is None else float(now)
         tasks = []
+        # The app reads these two to find the chat behind a commit on main (RunningBuild.swift).
+        requesters = {r['task_id']: json.loads(r['requester']) for r in self.db.execute('SELECT * FROM task_requesters') if r['requester']}
+        commits = {r['task_id']: r['commit_id'] for r in self.db.execute('SELECT * FROM publications')}
         for row in self.status():
             times = self.db.execute('SELECT * FROM state_times WHERE entity=?', ('task:' + row['id'],)).fetchone()
             display_status = row['status']
@@ -812,7 +817,9 @@ class VerificationQueue:
                 display_status = 'waiting_dependencies'
             tasks.append(dict(id=row['id'], title=row['spec'].get('title', row['id']),
                 status=display_status, blocker=row['detail'], batch_id=row['batch_id'],
-                created_at=row['created'], updated_at=times['updated'] if times else row['created']))
+                created_at=row['created'], updated_at=times['updated'] if times else row['created'],
+                **({'requester': requesters[row['id']]} if row['id'] in requesters else {}),
+                **({'commit': commits[row['id']]} if row['id'] in commits else {})))
         batches = []
         for row in self.db.execute('SELECT * FROM batches ORDER BY created,id'):
             item = self._record(row)
@@ -857,14 +864,16 @@ class VerificationQueue:
             key = self.result_key(snapshot_identity, spec['checks'], spec['toolchain'], spec['restrictions'])
             self.db.execute('INSERT OR IGNORE INTO results VALUES (?,?)', (key, batch_id))
 
-    def transition(self, task_id, status, detail=None):
-        """Explicit live-verification/publication gates, never automatic publication."""
+    def transition(self, task_id, status, detail=None, commit=None):
+        """Explicit live-verification/publication gates, never automatic publication. `commit` is the published commit."""
         allowed = {'awaiting_live': {'verified', 'blocked'}, 'verified': {'published'}}
         with self.transaction():
             task = self.status(task_id)
             if task is None or status not in allowed.get(task['status'], set()):
                 raise ValueError('Invalid task state transition')
             self.db.execute('UPDATE tasks SET status=?,detail=? WHERE id=?', (status, detail, task_id))
+            if commit:
+                self.db.execute('INSERT OR REPLACE INTO publications VALUES (?,?)', (task_id, commit))
             if task['batch_id']:
                 states = [row[0] for row in self.db.execute('SELECT status FROM tasks WHERE batch_id=?', (task['batch_id'],))]
                 aggregate = 'published' if all(s == 'published' for s in states) else ('verified' if all(s in ('verified', 'published') for s in states) else ('blocked' if 'blocked' in states else None))

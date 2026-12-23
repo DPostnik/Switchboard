@@ -27,7 +27,8 @@ ALLOWED_ENV_TEMPLATES = frozenset(('.env.example', '.env.sample', '.env.template
 FORBIDDEN_SUBMIT_TOP_DIRS = frozenset(('docs', '.build', 'build', '.git'))
 GLOB_CHARS = frozenset(('*?[]'))
 # "App code": the inputs of scripts/build-app.sh. A change here changes the built Switchboard.app, so it must end with
-# the new build installed and the app restarted.
+# the new build installed and the app restarted. `RunningBuild.isAppCode` in the app has the same list; a Swift test
+# compares them.
 APP_CODE_DIRS = ('Sources', 'Assets', 'BrowserRuntime', 'ChatDirectoryRuntime', 'MailRuntime', 'NonoRuntime',
                  'SandboxRuntime', 'UserChromeExtension', 'UserChromeRuntime', 'Skills', '.agents/skills/cross-review')
 APP_CODE_FILES = frozenset(('Package.swift', 'Package.resolved', 'VERSION', 'scripts/build-app.sh', 'scripts/build-icon.sh',
@@ -838,9 +839,10 @@ def main():
                 result = reconcile_publication(args.repo, args.state_dir / 'batches' / args.batch_id / 'publication-attempt.json')
                 if result['state'] == 'published':
                     batch = queue.batch(args.batch_id)
+                    commits = {c['id']: c['commit'] for c in result['plan']['commits']}
                     for task_id in batch['spec']['task_ids']:
                         if queue.status(task_id)['status'] == 'verified':
-                            queue.transition(task_id, 'published', 'Publication confirmed from remote tip')
+                            queue.transition(task_id, 'published', 'Publication confirmed from remote tip', commit=commits.get(task_id))
                     queue.complete_slot_for_batch(args.batch_id, now=time.time())
                     report_installed_app(args.repo, args.state_dir, args.batch_id, result)
                 else:
@@ -1495,8 +1497,9 @@ def publish_batch(queue, repo, state_dir, batch_id, messages_path=None, expected
                                 expected_base, branch=branch, checkout=state_dir / 'worktree')
         result = publish_plan(repo, plan, directory / 'publication-attempt.json')
         if result['state'] == 'published':
+            commits = {c['id']: c['commit'] for c in plan['commits']}
             for task_id in batch['spec']['task_ids']:
-                queue.transition(task_id, 'published', 'Published exact verified snapshot')
+                queue.transition(task_id, 'published', 'Published exact verified snapshot', commit=commits.get(task_id))
             queue.complete_slot_for_batch(batch_id, now=time.time())
             result['note'] = 'Local branch already fast-forwarded; do NOT run git reset --hard.'
             report_installed_app(repo, state_dir, batch_id, result, plan)
