@@ -170,6 +170,8 @@ public struct NativeTranscript: NSViewRepresentable {
     let minimap = TranscriptMinimapView()
     let minimapPreview = TranscriptMinimapPreviewView()
     private(set) var minimapEntries: [TranscriptMinimapEntry] = []
+    /// Previews of the shown entries by item ID; comparing an unchanged text is a pointer check, rebuilding its preview is not.
+    private var minimapPreviews: [String: (text: String, preview: String)] = [:]
     private var hoveredMinimapTick: TranscriptMinimapTick?
     private var hoveredMinimapCenterY: CGFloat = 0
     /// True from a trackpad gesture's start through its momentum. Moving the clip view meanwhile fought the
@@ -326,7 +328,7 @@ public struct NativeTranscript: NSViewRepresentable {
         workingTimer?.invalidate(); workingTimer = nil
         afterClick.removeAll()
         clearHistoryBacklog(); previous = []; ranges = []
-        minimapEntries = []; minimap.clearHover(); minimap.configure(ticks: [], totalEntries: 0); minimap.isHidden = true
+        minimapEntries = []; minimapPreviews = [:]; minimap.clearHover(); minimap.configure(ticks: [], totalEntries: 0); minimap.isHidden = true
         minimapPreview.setShown(false)
         groupingMemo = nil; actionGroups = [:]; renderCache.removeAll(); incrementalState = nil
         releaseRenderedChats()
@@ -1017,7 +1019,14 @@ public struct NativeTranscript: NSViewRepresentable {
             return
         }
         let allItems = historyBacklog.isEmpty ? previous : (historyBacklog + previous)
-        let next = TranscriptMinimapLayout.entries(from: allItems)
+        var previews: [String: (text: String, preview: String)] = [:]
+        let next = TranscriptMinimapLayout.entries(from: allItems) { item in
+            let known = minimapPreviews[item.id].flatMap { $0.text == item.text ? $0.preview : nil }
+            let preview = known ?? TranscriptMinimapLayout.previewText(item.text)
+            previews[item.id] = (item.text, preview)
+            return preview
+        }
+        minimapPreviews = previews
         guard next != minimapEntries else { return }
         minimapEntries = next
         if hoveredMinimapTick != nil {

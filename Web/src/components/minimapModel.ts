@@ -32,29 +32,31 @@ export interface VisibleTickRange {
   end: number
 }
 
-/** Strips Markdown block markers and collapses whitespace into a compact single-line preview. */
+/** Strips Markdown block markers and collapses whitespace into a compact single-line preview; reads only the lines it shows. */
 export function formatMinimapPreview(raw: string, limit = 96): string {
-  const trimmed = raw.trim()
-  if (!trimmed) return ''
-  const prose: string[] = []
-  const codeFallback: string[] = []
+  let prose = ''
+  let codeFallback = ''
   let inFence = false
-  for (const rawLine of trimmed.split(/\r?\n/)) {
-    let line = rawLine.trim()
+  const append = (text: string, line: string) =>
+    text.length > limit ? text : (text ? text + ' ' : '') + line.replace(/\s+/g, ' ')
+  for (let start = 0; start < raw.length && prose.length <= limit; ) {
+    const newline = raw.indexOf('\n', start)
+    const end = newline < 0 ? raw.length : newline
+    let line = raw.slice(start, end).trim()
+    start = end + 1
     if (line.startsWith('```')) {
       inFence = !inFence
       continue
     }
     if (!line) continue
     if (inFence) {
-      codeFallback.push(line)
+      codeFallback = append(codeFallback, line)
       continue
     }
     line = line.replace(/^[#>\s]+/, '').replace(/^[-*+]\s+/, '').trim()
-    if (line) prose.push(line)
+    if (line) prose = append(prose, line)
   }
-  const chosen = prose.length > 0 ? prose : codeFallback
-  const collapsed = chosen.join(' ').replace(/\s+/g, ' ').trim()
+  const collapsed = prose || codeFallback
   if (collapsed.length <= limit) return collapsed
   return collapsed.slice(0, Math.max(1, limit - 1)).trimEnd() + '…'
 }

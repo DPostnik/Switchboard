@@ -91,8 +91,8 @@ public actor AgentClient {
     }
     public func resume(_ session: AgentSessionReference, projectPath: String, permissions: AgentPermissionProfile, route: RequestRoute,
                        kind: AgentExecutionRequest.Kind = .interactive, userChromeGrant: AgentUserChromeGrant? = nil,
-                       mailGrant: AgentMailGrant? = nil) async throws {
-        let request = try await request(prompt: "", session: session, projectPath: projectPath, permissions: permissions, model: "", route: route, kind: kind, userChromeGrant: userChromeGrant, mailGrant: mailGrant)
+                       mailGrant: AgentMailGrant? = nil, chatDirectory: [String]? = nil) async throws {
+        let request = try await request(prompt: "", session: session, projectPath: projectPath, permissions: permissions, model: "", route: route, kind: kind, chatDirectory: chatDirectory, userChromeGrant: userChromeGrant, mailGrant: mailGrant)
         _ = try await integration.prepare(request).value(); sessionRoutes[session] = route; sessionContexts[session] = request.model.context
     }
     public func send(_ text: String, to session: AgentSessionReference, projectPath: String, permissions: AgentPermissionProfile,

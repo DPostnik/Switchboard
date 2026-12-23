@@ -87,6 +87,25 @@ public enum Perf {
 
     static var openIntervalCount: Int { openLock.withLock { openIntervals.count } }
 
+    /// Consecutive phases of one operation, written as one `app_log(category="perf")` line: `send.timing session=812 submit=95 total=1034`.
+    /// Always on: made for operations that run a few times a minute.
+    public struct Phases: Sendable {
+        private let start = ContinuousClock.now
+        private var last = ContinuousClock.now
+        private(set) var text = ""
+        public init() {}
+        /// Closes the phase that began at the previous mark.
+        public mutating func mark(_ name: String) {
+            let now = ContinuousClock.now
+            text += "\(name)=\(Self.milliseconds(now - last)) "
+            last = now
+        }
+        public func log(_ operation: String) {
+            Perf.log.notice("\(operation, privacy: .public) \(text, privacy: .public)total=\(Self.milliseconds(.now - start), privacy: .public)")
+        }
+        private static func milliseconds(_ duration: Duration) -> Int { Int((duration / .milliseconds(1)).rounded()) }
+    }
+
     // MARK: Watchdogs
 
     private static let heartbeat = StallDetector(monitored: .main, timerQueue: DispatchQueue(label: "local.daniil.switchboard.perf", qos: .utility)) { seconds in

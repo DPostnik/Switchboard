@@ -509,6 +509,7 @@ public actor CodexIntegration: AgentIntegration {
                 preparedAt: Date())
             return
         }
+        var timing = Perf.Phases()
         let fresh = try await worker(for: request.route).isolatedSibling(
             permissionArguments: scope.permissions.codexProcessArguments(projectPath: scope.project),
             boundary: decision.launch, projectSkills: projectSkills(scope.project))
@@ -528,6 +529,8 @@ public actor CodexIntegration: AgentIntegration {
             }
             await fresh.stop(); throw error
         }
+        timing.mark("start")
+        timing.log("worker.start agent=codex session=\(session.nativeID)")
         noteFallback(decision.fallback, session: session)
         if let text = decision.launch?.plan.foldersNotice() { sink.yield(.init(session: session, payload: .warning(text))) }
         preparedBoundaries[session] = PreparedBoundary(

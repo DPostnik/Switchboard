@@ -421,6 +421,29 @@ func explicitSignOutStopsDedicatedWorkerWithoutAccountNotification(mode: String)
     await app.stop()
 }
 
+@Test func resumeWithTheScopeOfTheNextTurnKeepsItsWorker() async throws {
+    let (root, executable) = try workerFixture()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let scope = ["/app/server.py", "--chat", "caller", "--root", "/app/data"]
+    let warm = AgentClient(integration: CodexIntegration())
+    _ = try await warm.start(.init(executable: executable, home: root))
+    let session = try await warm.createSession(projectPath: root.path, permissions: .unrestricted, model: "", route: .direct, chatDirectory: scope)
+    await warm.stop()
+
+    let calls = root.appendingPathComponent("calls.jsonl")
+    try Data().write(to: calls)
+    let app = AgentClient(integration: CodexIntegration())
+    _ = try await app.start(.init(executable: executable, home: root))
+    try await app.resume(session, projectPath: root.path, permissions: .unrestricted, route: .direct, chatDirectory: scope)
+    _ = try await app.send("children", to: session, projectPath: root.path, permissions: .unrestricted, model: "", effort: "", chatDirectory: scope)
+    let logged = try String(contentsOf: calls, encoding: .utf8)
+        .split(separator: "\n").map { try JSONDecoder().decode(JSONValue.self, from: Data($0.utf8)) }
+    let resumes = logged.filter { $0["method"].string == "thread/resume" }
+    #expect(resumes.count == 1)
+    #expect(resumes.first?["pid"] == logged.first { $0["method"].string == "turn/start" }?["pid"])
+    await app.stop()
+}
+
 @Test func failedWorkerReplacementDoesNotKeepDeadScopeOrReplayTheTurn() async throws {
     let (root, executable) = try workerFixture()
     defer { try? FileManager.default.removeItem(at: root) }

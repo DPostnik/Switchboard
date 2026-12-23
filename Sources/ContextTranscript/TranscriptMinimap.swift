@@ -64,7 +64,9 @@ public enum TranscriptMinimapLayout {
     /// Extracts navigable entries from full grouped transcript rows (`historyBacklog + previous`).
     /// Each user message is one entry; each contiguous assistant response segment (commentary, collapsed
     /// tool groups, final answer, changes card) collapses into one assistant entry targeting its final answer.
-    public static func entries(from items: [TranscriptItem], language: AppLanguage = L10n.language) -> [TranscriptMinimapEntry] {
+    /// `preview` lets the transcript, which asks again on every streaming update, reuse previews of unchanged messages.
+    public static func entries(from items: [TranscriptItem], language: AppLanguage = L10n.language,
+                               preview: (TranscriptItem) -> String = { previewText($0.text) }) -> [TranscriptMinimapEntry] {
         var result: [TranscriptMinimapEntry] = []
         var segmentStart: Int?
         var segmentEnd: Int = -1
@@ -86,7 +88,7 @@ public enum TranscriptMinimapLayout {
                 id: target.id,
                 isUser: false,
                 speaker: target.speakerName,
-                preview: previewText(target.text),
+                preview: preview(target),
                 rowRange: start...segmentEnd,
                 ordinal: result.count + 1
             ))
@@ -99,7 +101,7 @@ public enum TranscriptMinimapLayout {
                     id: item.id,
                     isUser: true,
                     speaker: L10n.text("Ты", "You", language: language),
-                    preview: previewText(item.text),
+                    preview: preview(item),
                     rowRange: index...index,
                     ordinal: result.count + 1
                 ))
@@ -108,7 +110,7 @@ public enum TranscriptMinimapLayout {
             if segmentStart == nil { segmentStart = index }
             segmentEnd = index
             if item.kind == "assistant" {
-                let hasText = !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let hasText = item.text.contains { !$0.isWhitespace }
                 if hasText {
                     if item.phase == "final_answer" { finalAnswer = item }
                     if item.phase != "commentary" { nonCommentary = item }
@@ -228,21 +230,27 @@ public enum TranscriptMinimapLayout {
     }
 
     /// Collapses whitespace and strips leading Markdown syntax for compact single-line previews.
+    /// Reads only as many lines as the preview shows.
     public static func previewText(_ raw: String, limit: Int = 96) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "" }
-        var prose: [String] = []
-        var codeFallback: [String] = []
+        var prose = "", codeFallback = ""
         var inFence = false
-        for rawLine in trimmed.components(separatedBy: .newlines) {
-            var s = rawLine.trimmingCharacters(in: .whitespaces)
+        var rest = raw[...]
+        func append(_ line: String, to text: inout String) {
+            guard text.count <= limit else { return }
+            if !text.isEmpty { text += " " }
+            text += line.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+        }
+        while !rest.isEmpty, prose.count <= limit {
+            let end = rest.firstIndex(where: \.isNewline) ?? rest.endIndex
+            var s = rest[..<end].trimmingCharacters(in: .whitespaces)
+            rest = rest[end...].dropFirst()
             if s.hasPrefix("```") {
                 inFence.toggle()
                 continue
             }
             guard !s.isEmpty else { continue }
             if inFence {
-                codeFallback.append(s)
+                append(s, to: &codeFallback)
                 continue
             }
             while let first = s.first, first == "#" || first == ">" {
@@ -252,12 +260,9 @@ public enum TranscriptMinimapLayout {
             if s.hasPrefix("- ") || s.hasPrefix("* ") || s.hasPrefix("+ ") {
                 s = String(s.dropFirst(2)).trimmingCharacters(in: .whitespaces)
             }
-            if !s.isEmpty { prose.append(s) }
+            if !s.isEmpty { append(s, to: &prose) }
         }
-        let chosen = prose.isEmpty ? codeFallback : prose
-        let cleaned = chosen.joined(separator: " ")
-            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleaned = (prose.isEmpty ? codeFallback : prose).trimmingCharacters(in: .whitespacesAndNewlines)
         guard cleaned.count > limit else { return cleaned }
         let cutoff = cleaned.index(cleaned.startIndex, offsetBy: max(1, limit - 1))
         return String(cleaned[..<cutoff]).trimmingCharacters(in: .whitespacesAndNewlines) + "…"

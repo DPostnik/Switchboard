@@ -26,6 +26,8 @@ import ContextCore
     private(set) var stalledSubagents: [String: Set<String>] = [:]
     /// Thread ID -> live Russian/English turn progress digest and checklist while the turn runs; never persisted.
     private(set) var turnProgress: [String: TurnProgressState] = [:]
+    /// Thread ID -> latest step of its running coding worker. `Chat.codingWorker` gets it when the run ends.
+    private(set) var codingWorkerProgress: [String: CodingWorkerProgress] = [:]
     /// Fires after every change.
     @ObservationIgnored let changes = PassthroughSubject<Void, Never>()
 
@@ -51,6 +53,11 @@ import ContextCore
         guard turnProgress[chatID] != state else { return }
         turnProgress[chatID] = state
         changed("turnProgress")
+    }
+    func setCodingWorkerProgress(_ progress: CodingWorkerProgress?, for chatID: String) {
+        guard codingWorkerProgress[chatID] != progress else { return }
+        codingWorkerProgress[chatID] = progress
+        changed("codingWorkerProgress")
     }
 
     /// Number of active background items (running sub-agents, running background tasks, or explicit background waits)

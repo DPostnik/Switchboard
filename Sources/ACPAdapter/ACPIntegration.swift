@@ -1149,7 +1149,10 @@ public actor ACPIntegration: AgentIntegration {
             }
             await stopWorker(session)
             live.remove(session)
+            var timing = Perf.Phases()
             let started = try await startBoundaryWorker(launch)
+            timing.mark("start")
+            timing.log("worker.start agent=\(profile.agent.rawValue) session=\(session)")
             bindWorker(started, session: session, scope: scope, plan: launch.plan, inbox: launch.settingsInbox)
             preparedBoundaries[session] = prepared
             noteFallback(nil, session: session)

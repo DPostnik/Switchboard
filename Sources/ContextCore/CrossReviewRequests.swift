@@ -156,7 +156,7 @@ public enum CrossReviewRequestInbox {
             at: directory,
             includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey],
             options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
-        ) else { return [] }
+        ), entries.contains(where: { $0.pathExtension == "json" }) else { return [] }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let activeChats = Dictionary(

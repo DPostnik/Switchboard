@@ -100,6 +100,13 @@ import ContextCore
     #expect(preview.count <= 48)
     #expect(preview.hasSuffix("…"))
 
+    #expect(TranscriptMinimapLayout.previewText("```\nlet x = 1\n\n  let   y\n```\n") == "let x = 1 let y")
+    #expect(TranscriptMinimapLayout.previewText(" \r\n\n") == "")
+    #expect(TranscriptMinimapLayout.previewText("One\r\n\r\n* two\tthree\u{2028}four") == "One two three four")
+    // The text after the shown part changes nothing.
+    let start = String(repeating: "word ", count: 40)
+    #expect(TranscriptMinimapLayout.previewText(start) == TranscriptMinimapLayout.previewText(start + "\n" + String(repeating: "tail\n", count: 5_000)))
+
     let single = TranscriptMinimapTick(
         index: 1, targetID: "a1", isUser: false, isBucketed: false,
         speaker: "Codex", preview: "Done", rowRange: 1...1, entryRange: 1...1

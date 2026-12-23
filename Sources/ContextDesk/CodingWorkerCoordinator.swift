@@ -128,6 +128,7 @@ import ContextTranscript
 
         let run = CodingWorkerRun(id: request.id, projectID: project.id)
         codingWorkers[chatID] = run
+        activity.setCodingWorkerProgress(nil, for: chatID)
         let projectID = project.id
         let roleID = role.id
         let ledger = capabilityLedger
@@ -176,13 +177,12 @@ import ContextTranscript
         }
     }
 
-    private func updateCodingWorkerProgress(chatID: String, workerID: String, progress: CodingWorkerProgress) {
-        guard let index = state.chats.firstIndex(where: { $0.id == chatID }),
-              state.chats[index].codingWorker?.id == workerID else { return }
-        state.chats[index].codingWorker?.updateProgress(turn: progress.turn, activity: progress.activity)
+    func updateCodingWorkerProgress(chatID: String, workerID: String, progress: CodingWorkerProgress) {
+        guard codingWorkers[chatID]?.id == workerID else { return }
+        activity.setCodingWorkerProgress(progress, for: chatID)
     }
 
-    private func finishCodingWorker(chatID: String, workerID: String, result: CodingWorkerResult) {
+    func finishCodingWorker(chatID: String, workerID: String, result: CodingWorkerResult) {
         if codingWorkers[chatID]?.id == workerID {
             codingWorkers.removeValue(forKey: chatID)
         }
@@ -192,6 +192,7 @@ import ContextTranscript
               var current = state.chats[index].codingWorker,
               current.id == workerID else { return }
 
+        activity.setCodingWorkerProgress(nil, for: chatID)
         current.finish(result: result)
         guard !shuttingDown, !state.chats[index].isArchived else {
             state.chats[index].codingWorker = current
@@ -243,6 +244,9 @@ import ContextTranscript
             run.stop()
             CodingWorkerInbox.removeActiveMarker(chatID: chatID)
             if let index = state.chats.firstIndex(where: { $0.id == chatID }) {
+                if let progress = activity.codingWorkerProgress[chatID] {
+                    state.chats[index].codingWorker?.updateProgress(turn: progress.turn, activity: progress.activity)
+                }
                 state.chats[index].codingWorker?.markInterruptedForRestart()
             }
         }
@@ -275,7 +279,11 @@ struct CodingWorkerBar: View {
     let columnWidth: CGFloat
 
     private var worker: CodingWorkerState? {
-        model.state.chats.first(where: { $0.id == chatID })?.codingWorker
+        var worker = model.state.chats.first(where: { $0.id == chatID })?.codingWorker
+        if let progress = model.activity.codingWorkerProgress[chatID] {
+            worker?.updateProgress(turn: progress.turn, activity: progress.activity)
+        }
+        return worker
     }
 
     var body: some View {

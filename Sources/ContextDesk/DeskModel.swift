@@ -1869,7 +1869,8 @@ struct ChatRunState: Equatable {
                     allowed: state.userChromeEnabled != false && access.effective.browser == .appAndUserChrome)
                 let mailGrant = try await MailBroker.shared.grant(chat: thread, connectors: access.effective.connectors, scheduled: false)
                 try await client.resume(session, projectPath: workingDirectory, permissions: access, route: .direct,
-                                        kind: .interactive, userChromeGrant: userChromeGrant, mailGrant: mailGrant)
+                                        kind: .interactive, userChromeGrant: userChromeGrant, mailGrant: mailGrant,
+                                        chatDirectory: chatDirectoryArguments(for: thread))
                 loadedThreads.insert(thread)
             }
             try await client.compact(session)
@@ -1888,6 +1889,7 @@ struct ChatRunState: Equatable {
         var cleanupFence: String?
         var reviewChat: String?
         var pendingCrossReviewState: CrossReviewState?
+        var timing = Perf.Phases()
         var checkpointTask: Task<Void, Never>?
         var checkpointChatID: String?
         defer {
@@ -2063,6 +2065,7 @@ struct ChatRunState: Equatable {
             }
             if threadID == nil, !isRegistered(newConnection) { throw ConversationIdentity.unavailable }
             guard let client = try threadID.map({ try clientForChat($0) }) ?? self.client(newConnection) else { throw ConversationIdentity.unavailable }
+            timing.mark("setup")
             // Start the git turn-start checkpoint concurrently with grant, session creation/resume and state save.
             checkpointChatID = reservedChatID
             checkpointTask = Task { @MainActor [weak self] in
@@ -2139,7 +2142,9 @@ struct ChatRunState: Equatable {
             if !loadedThreads.contains(id), handoffContext == nil {
                 try await client.resume(sessionForChat(id), projectPath: workingDirectory, permissions: access, route: route,
                                         kind: scheduledRun == nil ? .interactive : .scheduled, userChromeGrant: userChromeGrant,
-                                        mailGrant: mailGrant)
+                                        mailGrant: mailGrant,
+                                        // The same scope as the send below: another one stops this worker and starts a second.
+                                        chatDirectory: chatDirectoryArguments(for: id, scheduled: scheduledRun != nil))
                 loadedThreads.insert(id)
             }
             if let scheduledRun {
@@ -2178,7 +2183,9 @@ struct ChatRunState: Equatable {
             if mobileRemote.attachmentsEnabled, let chat = chat(id), state.remoteProjectIDs.contains(chat.projectID.uuidString) {
                 await RemoteSlideArchive.shared.begin(chat: id, path: workingDirectory)
             }
+            timing.mark("session")
             await checkpointTask?.value
+            timing.mark("checkpoint")
             if let scheduledRun {
                 try Task.checkCancellation()
                 let scheduledConnection = try sessionForChat(id).connection
@@ -2238,6 +2245,8 @@ struct ChatRunState: Equatable {
                                                           mailGrant: mailGrant, useSubagents: useSubagents, skipVerifyBuild: skipVerifyBuild,
                                                           codingWorkerTarget: codingWorkerTarget)
             } catch { outcome = DeliveryOutcome(sendFailure: error); throw error }
+            timing.mark("submit")
+            timing.log("send.timing agent=\(targetConnection.agent.rawValue) chat=\(id) \(threadID == nil ? "new" : "existing")")
             // Set before the steps below: their failure must not read as "not sent".
             outcome = submittedTurn == nil ? .unknown : .accepted
             if threadID == nil && scheduledRun == nil {

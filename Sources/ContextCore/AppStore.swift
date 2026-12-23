@@ -352,13 +352,17 @@ public actor AppStore {
         try withDatabase { conn in try cachedApp(conn).state ?? SavedState() }
     }
     public func save(_ state: SavedState) throws {
+        var timing = Perf.Phases()
         let migrated = try ConversationIdentity.migrated(state)
         let bytes = try Self.stableEncoder.encode(migrated)
+        timing.mark("encode")
         try withDatabase { conn in
             if try cachedApp(conn).bytes == bytes { return }
             try putApp(conn, bytes: bytes, state: migrated)
             app = CachedApp(bytes: bytes, state: migrated)
         }
+        timing.mark("write")
+        timing.log("state.save bytes=\(bytes.count)")
     }
     public func saveDeletingChat(_ state: SavedState, threadID: String, handoffID: UUID? = nil) throws {
         let migrated = try ConversationIdentity.migrated(state)

@@ -93,6 +93,11 @@ describe('chatMinimap pure logic', () => {
     expect(preview.startsWith('Title Point')).toBe(true)
     expect(preview.length).toBeLessThanOrEqual(40)
     expect(preview.endsWith('…')).toBe(true)
+    expect(formatMinimapPreview('```\nlet x = 1\n\n  let   y\n```\n')).toBe('let x = 1 let y')
+    expect(formatMinimapPreview(' \r\n\n')).toBe('')
+    expect(formatMinimapPreview('One\r\n\r\n* two\tthree')).toBe('One two three')
+    const start = 'word '.repeat(40)
+    expect(formatMinimapPreview(start + '\n' + 'tail\n'.repeat(5000))).toBe(formatMinimapPreview(start))
   })
 })
 

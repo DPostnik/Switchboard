@@ -323,6 +323,28 @@ final class FiredFlag: @unchecked Sendable {
     #expect(modelPublishes == 0 && combined == 9)
 }
 
+@Test @MainActor func codingWorkerStepsPublishOnlyTheActivityStore() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = publicationModel(root, store: AppStore(file: root.appendingPathComponent("state.sqlite")))
+    var chat = Chat(id: "coder", projectID: UUID(), title: "Chat", model: "fixture")
+    chat.archived = true
+    chat.codingWorker = CodingWorkerState(id: "worker", goal: "Goal", model: "fixture", effort: "low", maxTurns: 5, timeoutSeconds: 60)
+    model.state.chats = [chat]
+    model.codingWorkers["coder"] = CodingWorkerRun(id: "worker", projectID: chat.projectID)
+    var publications = 0
+    let observer = model.objectWillChange.sink { publications += 1 }
+    defer { observer.cancel() }
+    model.updateCodingWorkerProgress(chatID: "coder", workerID: "worker", progress: .init(turn: 2, activity: "Reading"))
+    model.updateCodingWorkerProgress(chatID: "coder", workerID: "older", progress: .init(turn: 9, activity: "Stale"))
+    #expect(model.activity.codingWorkerProgress["coder"] == .init(turn: 2, activity: "Reading"))
+    #expect(publications == 0)
+    model.finishCodingWorker(chatID: "coder", workerID: "worker", result: .init(
+        workerID: "worker", status: .completed, model: "fixture", effort: "low", turnsUsed: 3, maxTurns: 5, elapsedSeconds: 1, summary: "Done"))
+    #expect(model.activity.codingWorkerProgress.isEmpty)
+    #expect(model.state.chats[0].codingWorker?.currentTurn == 3)
+}
+
 @Test @MainActor func chatHistoryStateIgnoresUnrelatedModelPublishesAndTracksSelection() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
