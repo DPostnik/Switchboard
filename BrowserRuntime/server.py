@@ -1668,7 +1668,8 @@ class Browser:
             page.send('Runtime.evaluate', {'expression': slot + ' = ' + json.dumps(token)})
             inventory = self.text(self.native('list_pages', {}))
             found = []
-            for number in re.findall(r'^(\d+): ' + re.escape(url) + r'(?:\s|$)', inventory, re.M):
+            # A page with a title is listed as "Title (address)"; the mark, not the title, decides.
+            for number in re.findall(r'^(\d+): (?:.* \()?' + re.escape(url) + r'\)?(?:\s|$)', inventory, re.M):
                 self.page = int(number)
                 if self.evaluate('() => ({mark: ' + slot + ' ?? null})').get('mark') == token:
                     found.append(self.page)

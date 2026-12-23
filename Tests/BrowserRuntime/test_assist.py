@@ -46,7 +46,10 @@ class Chrome:
         elif name == 'close_page':
             del self.pages[args['pageId']]
         elif name == 'list_pages':
-            text = '## Pages\n' + '\n'.join(str(n) + ': ' + p[1] for n, p in self.pages.items())
+            # Upstream 1.10.1 (`McpResponse.ts`): a page with a title is listed as "Title (address)".
+            text = '## Pages\n' + '\n'.join(
+                str(n) + ': ' + (p[1] if p[1].startswith('about:') else 'Apply (now) (' + p[1] + ')') + (' [selected]' if n == 1 else '')
+                for n, p in self.pages.items())
         elif name == 'evaluate_script':
             value = {'mark': page[2]} if 'parked' in args['function'] else {'url': page[1], 'readyState': 'complete'}
             text = '```json\n' + json.dumps(value) + '\n```'
