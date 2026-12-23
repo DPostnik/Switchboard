@@ -66,7 +66,6 @@ extension DeskModel {
         var chat = state.chats[index]
         chat.lastTurnFailed = nil
         if var check = chat.currentTurnCheck { check.waits = false; chat.turnCheck = check }
-        chat.autoArchiveHold = nil
         guard chat != state.chats[index] else { return }
         state.chats[index] = chat
         persist(); refreshDockBadge()

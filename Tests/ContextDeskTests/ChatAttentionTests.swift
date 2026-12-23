@@ -51,19 +51,17 @@ private func state(_ set: (inout ChatState.Facts) -> Void) -> ChatState {
 
 @Test func chatsSavedBeforeTurnChecksStillLoad() throws {
     var chat = Chat(id: "old", projectID: UUID(), title: "Old", model: "")
-    chat.autoArchiveHold = AutoArchiveHold(checkedUpdatedAt: chat.updated, reason: "Which option?")
     var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(chat)) as? [String: Any])
     #expect(json["turnCheck"] == nil)
-    var loaded = try JSONDecoder().decode(Chat.self, from: JSONSerialization.data(withJSONObject: json))
-    // The old "Unfinished" mark is a check that waits, until a later turn makes it stale.
-    #expect(loaded.currentTurnCheck == TurnCheck(checkedUpdatedAt: loaded.updated, waits: true, summary: "Which option?"))
+    // The "Unfinished" mark of older builds is ignored: the chat is checked again.
+    json["autoArchiveHold"] = ["checkedUpdatedAt": json["updated"], "reason": "Which option?"]
+    #expect(try JSONDecoder().decode(Chat.self, from: JSONSerialization.data(withJSONObject: json)).currentTurnCheck == nil)
+    // A stored check survives a save and lasts until a later turn.
+    chat.turnCheck = TurnCheck(checkedUpdatedAt: chat.updated, waits: false, summary: "Fixed.")
+    var loaded = try JSONDecoder().decode(Chat.self, from: JSONEncoder().encode(chat))
+    #expect(loaded.currentTurnCheck == chat.turnCheck)
     loaded.updated = loaded.updated.addingTimeInterval(1)
     #expect(loaded.currentTurnCheck == nil)
-    json["autoArchiveHold"] = nil
-    #expect(try JSONDecoder().decode(Chat.self, from: JSONSerialization.data(withJSONObject: json)).currentTurnCheck == nil)
-    // A stored check survives a save.
-    chat.turnCheck = TurnCheck(checkedUpdatedAt: chat.updated, waits: false, summary: "Fixed.")
-    #expect(try JSONDecoder().decode(Chat.self, from: JSONEncoder().encode(chat)).currentTurnCheck == chat.turnCheck)
 }
 
 @Test func turnTriageWithoutAModelTakesTheQuestionOrTheStartOfTheWholeAnswer() throws {

@@ -69,7 +69,6 @@ extension DeskModel {
               let index = state.chats.firstIndex(where: { $0.id == id }), state.chats[index].updated == chat.updated else { return nil }
         let check = TurnCheck(checkedUpdatedAt: chat.updated, waits: outcome.decision == .waiting, summary: outcome.summary)
         state.chats[index].turnCheck = check
-        state.chats[index].autoArchiveHold = nil
         persist(); refreshDockBadge()
         return check
     }

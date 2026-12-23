@@ -18,14 +18,3 @@ public enum AutoArchiveTimeout: Int, Codable, CaseIterable, Hashable, Sendable {
         }
     }
 }
-
-/// Stored by builds before `TurnCheck`; `Chat.currentTurnCheck` reads it as a check that waits for the user.
-public struct AutoArchiveHold: Codable, Hashable, Sendable {
-    public var checkedUpdatedAt: Date
-    public var reason: String
-
-    public init(checkedUpdatedAt: Date, reason: String) {
-        self.checkedUpdatedAt = checkedUpdatedAt
-        self.reason = reason
-    }
-}

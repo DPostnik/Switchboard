@@ -1577,7 +1577,6 @@ struct ChatRunState: Equatable {
                 clearChatNotifications(id)
             }
             state.chats[index].archived = archived
-            state.chats[index].autoArchiveHold = nil
             state.chats[index].autoArchivedAt = archived ? autoArchivedAt : nil
             if archived { state.chats[index].limitResume = nil }
             // Further turns add bodies to the history file; the next archive pass reads it again.
@@ -2253,7 +2252,6 @@ struct ChatRunState: Equatable {
             }
             if let i = state.chats.firstIndex(where: { $0.id == id }) {
                 state.chats[i].updated = Date()
-                state.chats[i].autoArchiveHold = nil
                 if let jobNote { state.chats[i].job?.markAnnounced(jobNote) }
                 persist()
             }
@@ -2352,7 +2350,6 @@ struct ChatRunState: Equatable {
         runs[threadID, default: ChatRunState()].stopRequested = false
         if let i = state.chats.firstIndex(where: { $0.id == threadID }) {
             state.chats[i].updated = Date()
-            state.chats[i].autoArchiveHold = nil
             scheduleTurnCheck(threadID)
         }
         if let priority = runs[threadID]?.priorityMessageID, (status == .cancelled || status == .completed) && !hasError {
