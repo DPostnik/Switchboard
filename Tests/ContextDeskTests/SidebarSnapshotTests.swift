@@ -44,7 +44,7 @@ import ContextCore
     #expect(filtered.projects.first?.runningChatTitles == ["One"])
     model.pending.append(PendingAction(interaction: AgentInteraction(id: UUID(), session: session, turn: "t", kind: .approval(canAllow: true),
                                                                      reason: "Run", details: "ls", canAllowTurn: false), threadID: "one"))
-    #expect(row("one")?.pending == true && project(a.id)?.waiting == true)
+    #expect(row("one")?.waiting == .approval && project(a.id)?.waiting == true)
     model.pending.removeAll()
     model.restartWaitingChatIDs = ["two"]
     #expect(row("two")?.restartWaiting == true && project(a.id)?.waiting == true)

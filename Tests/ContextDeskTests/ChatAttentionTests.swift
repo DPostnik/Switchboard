@@ -3,15 +3,80 @@ import Testing
 @testable import ContextCore
 @testable import ContextDesk
 
-@Test func chatAttentionOrdersWhatTheUserMustDo() {
-    #expect(ChatAttention.of(approval: true, question: true, running: true, unread: true, failed: true) == .needsApproval)
-    #expect(ChatAttention.of(approval: false, question: true, running: true, unread: false, failed: false) == .needsAnswer)
-    // A running chat with an old unread result waits for nobody yet.
-    #expect(ChatAttention.of(approval: false, question: false, running: true, unread: true, failed: false) == nil)
-    #expect(ChatAttention.of(approval: false, question: false, running: false, unread: true, failed: true) == .failed)
-    #expect(ChatAttention.of(approval: false, question: false, running: false, unread: true, failed: false) == .finishedUnread)
-    #expect(ChatAttention.of(approval: false, question: false, running: false, unread: false, failed: true) == nil)
-    #expect(ChatAttention.needsApproval < .needsAnswer && ChatAttention.failed < .finishedUnread)
+private func state(_ set: (inout ChatState.Facts) -> Void) -> ChatState {
+    var facts = ChatState.Facts(); set(&facts)
+    return ChatState.of(facts)
+}
+
+@Test func chatStateCoversEveryRuleOfTheSectionTable() {
+    #expect(state { _ in } == .done)
+    // Each fact alone.
+    #expect(state { $0.approval = true } == .waiting(.approval))
+    #expect(state { $0.question = true } == .waiting(.question))
+    #expect(state { $0.browser = true } == .waiting(.browser))
+    #expect(state { $0.failed = true } == .waiting(.failed))
+    #expect(state { $0.asks = true } == .waiting(.reply))
+    #expect(state { $0.important = true } == .waiting(.important))
+    #expect(state { $0.pullRequest = true } == .waiting(.pullRequest))
+    #expect(state { $0.running = true } == .inProgress(.running))
+    #expect(state { $0.limit = true } == .inProgress(.limit))
+    #expect(state { $0.restart = true } == .inProgress(.restart))
+    #expect(state { $0.queued = true } == .inProgress(.queued))
+    #expect(state { $0.background = true } == .inProgress(.background))
+}
+
+@Test func chatStateOrdersWhatTheUserMustDo() {
+    #expect(state { $0.approval = true; $0.question = true; $0.running = true; $0.failed = true } == .waiting(.approval))
+    #expect(state { $0.question = true; $0.running = true } == .waiting(.question))
+    #expect(state { $0.browser = true; $0.running = true } == .waiting(.browser))
+    // A running chat with an old result waits for nobody yet.
+    #expect(state { $0.running = true; $0.failed = true; $0.asks = true; $0.important = true } == .inProgress(.running))
+    // It continues by itself after the limit resets; without that, a failure waits even with a paused queue.
+    #expect(state { $0.limit = true; $0.failed = true } == .inProgress(.limit))
+    #expect(state { $0.failed = true; $0.queued = true } == .waiting(.failed))
+    #expect(state { $0.queued = true; $0.asks = true } == .inProgress(.queued))
+    // A dev server that keeps running does not hide the question.
+    #expect(state { $0.asks = true; $0.background = true } == .waiting(.reply))
+    #expect(state { $0.asks = true; $0.important = true } == .waiting(.reply))
+    #expect(ChatState.Waiting.approval < .question && ChatState.Waiting.failed < .reply)
+}
+
+@Test func chatDirectoryKeepsItsStateNames() {
+    #expect(ChatDirectory.state(.waiting(.approval), unread: false) == "needs-approval")
+    #expect(ChatDirectory.state(.waiting(.reply), unread: true) == "needs-answer")
+    #expect(ChatDirectory.state(.waiting(.failed), unread: false) == "failed")
+    #expect(ChatDirectory.state(.inProgress(.running), unread: true) == "working")
+    #expect(ChatDirectory.state(.done, unread: true) == "unread" && ChatDirectory.state(.done, unread: false) == "idle")
+}
+
+@Test func chatsSavedBeforeTurnChecksStillLoad() throws {
+    var chat = Chat(id: "old", projectID: UUID(), title: "Old", model: "")
+    chat.autoArchiveHold = AutoArchiveHold(checkedUpdatedAt: chat.updated, reason: "Which option?")
+    var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(chat)) as? [String: Any])
+    #expect(json["turnCheck"] == nil)
+    var loaded = try JSONDecoder().decode(Chat.self, from: JSONSerialization.data(withJSONObject: json))
+    // The old "Unfinished" mark is a check that waits, until a later turn makes it stale.
+    #expect(loaded.currentTurnCheck == TurnCheck(checkedUpdatedAt: loaded.updated, waits: true, summary: "Which option?"))
+    loaded.updated = loaded.updated.addingTimeInterval(1)
+    #expect(loaded.currentTurnCheck == nil)
+    json["autoArchiveHold"] = nil
+    #expect(try JSONDecoder().decode(Chat.self, from: JSONSerialization.data(withJSONObject: json)).currentTurnCheck == nil)
+    // A stored check survives a save.
+    chat.turnCheck = TurnCheck(checkedUpdatedAt: chat.updated, waits: false, summary: "Fixed.")
+    #expect(try JSONDecoder().decode(Chat.self, from: JSONEncoder().encode(chat)).currentTurnCheck == chat.turnCheck)
+}
+
+@Test func turnTriageWithoutAModelTakesTheQuestionOrTheStartOfTheWholeAnswer() throws {
+    let long = "Fixed the crash. Tests pass.\n\n" + String(repeating: "Detail line.\n", count: 400)
+    let turn = AgentHistoryTurn(id: "t", items: [TranscriptItem(id: "u", kind: "user", text: "Fix it"), TranscriptItem(id: "a", kind: "assistant", text: long)],
+                                startedAt: nil, completedAt: nil, duration: nil, isComplete: true)
+    let excerpt = TurnTriage.excerpt(title: "Fix", turns: [turn])
+    let last = try #require(excerpt.messages.last?.text)
+    // The model gets the start and the tail of a long answer within the limit.
+    #expect(last.count == TurnTriage.maximumMessageChars && last.hasPrefix("Fixed the crash.") && last.hasSuffix("Detail line."))
+    #expect(TurnTriage.heuristic(excerpt, answer: long) == .init(decision: .done, summary: "Fixed the crash. Tests pass."))
+    let asking = TurnTriage.Excerpt(title: "Plan", messages: [.init(role: "assistant", text: "Two options.\n\nWhich one do you want?")])
+    #expect(TurnTriage.heuristic(asking) == .init(decision: .waiting, summary: "Which one do you want?"))
 }
 
 @Test func turnRecapTakesTheQuestionOrTheFirstSentences() {
@@ -55,26 +120,28 @@ import Testing
     let two = try #require(model.state.chats.first { $0.id == second.id })
     #expect(one.recap == "Done. The badge works." && one.lastTurnFailed == nil)
     #expect(two.recap == "Claude connection closed. Not retried." && two.lastTurnFailed == true)
-    // Failed results lead; the detail line is the recap.
-    #expect(model.attentionChats.map(\.chat.id) == [second.id, first.id])
-    #expect(model.attentionChats.map(\.attention) == [.failed, .finishedUnread])
+    // Only the failed result waits; a finished one that asks nothing is done although nobody read it.
+    #expect(model.attentionChats.map(\.chat.id) == [second.id])
+    #expect(model.attentionChats.map(\.waiting) == [.failed])
     #expect(model.attentionDetail(one) == "Done. The badge works.")
-    // Each completed chat has a notice too, but appears and counts only once.
+    // Each completed chat has a notice too, but it is neither listed nor counted.
     #expect(model.notices.count == 2)
     #expect(model.attentionNotices.isEmpty)
-    #expect(model.needsYouCount == 2)
+    #expect(model.needsYouCount == 1)
     model.notices.append(DeskNotice(threadID: "other", title: "Standalone", detail: ""))
     #expect(model.attentionNotices.map(\.threadID) == ["other"])
-    #expect(model.needsYouCount == 3)
+    #expect(model.needsYouCount == 2)
     // Replayed completion must not add another notification or badge entry.
     await finish(first, turn: "t1", answer: "Done.", failed: false)
     #expect(model.notices.count == 3)
-    #expect(model.needsYouCount == 3)
-    // A successful next turn clears the failure; a read result leaves the list.
+    #expect(model.needsYouCount == 2)
+    // A failed ordinary chat waits even after it was read.
+    if let index = model.state.chats.firstIndex(where: { $0.id == second.id }) { model.state.chats[index].unreadCompletionID = nil }
+    #expect(model.attentionChats.map(\.chat.id) == [second.id])
+    // A successful next turn clears the failure.
     await finish(second, turn: "t3", answer: "Fixed now.", failed: false)
     #expect(model.state.chats.first { $0.id == second.id }?.lastTurnFailed == nil)
-    if let index = model.state.chats.firstIndex(where: { $0.id == first.id }) { model.state.chats[index].unreadCompletionID = nil }
-    #expect(model.attentionChats.map(\.chat.id) == [second.id])
+    #expect(model.attentionChats.isEmpty)
 }
 
 @Test @MainActor func archivedAndClearedNotificationsDoNotReturnAfterRestart() async throws {
@@ -88,6 +155,7 @@ import Testing
 
     var activeUnread = Chat(session: .init(connection: .appClaude, nativeID: "active-unread"), projectID: visible.id, title: "Active", model: "claude")
     activeUnread.unreadCompletionID = "turn:\(activeUnread.id):1"
+    activeUnread.turnCheck = TurnCheck(checkedUpdatedAt: activeUnread.updated, waits: true, summary: "Which option?")
 
     var archivedUnread = Chat(id: "archived-unread", projectID: visible.id, title: "Archived", model: "claude")
     archivedUnread.archived = true
@@ -103,6 +171,7 @@ import Testing
     var toArchive = Chat(id: "to-archive", projectID: visible.id, title: "Scheduled", model: "claude")
     toArchive.scheduledRecord = UUID()
     toArchive.unreadCompletionID = "turn:to-archive:1"
+    toArchive.turnCheck = TurnCheck(checkedUpdatedAt: toArchive.updated, waits: true, summary: "Which option?")
 
     let activeRead = Chat(id: "active-read", projectID: visible.id, title: "Read", model: "claude")
 
@@ -137,6 +206,10 @@ import Testing
         history: AgentHistoryTurn(id: "t2", items: [], startedAt: nil, completedAt: nil, duration: nil, isComplete: true)))))
     #expect(!model.isBusy(threadID: activeUnread.id))
     #expect(model.attentionNotices.isEmpty)
+    // The new turn made the old check stale; its own check says the chat waits again.
+    #expect(model.attentionChats.isEmpty)
+    let index = try #require(model.state.chats.firstIndex { $0.id == activeUnread.id })
+    model.state.chats[index].turnCheck = TurnCheck(checkedUpdatedAt: model.state.chats[index].updated, waits: true, summary: "And now?")
 
     // Clearing Notifications removes only visible attentionNotices and keeps waiting chats intact.
     model.notices.append(DeskNotice(threadID: "standalone", title: "Standalone", detail: ""))

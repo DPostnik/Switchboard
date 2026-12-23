@@ -21,6 +21,15 @@ enum AgentIntegrationFactory {
         connection == antigravityProfile.connection ? AntigravityProfile.progressSummaryModels : []
     }
 
+    /// Light models that check a finished turn (`TurnTriage`), preferred first. `haiku` is Claude Code's alias of its current Haiku.
+    static func turnTriageModels(for connection: AgentConnectionID) -> [String] {
+        switch connection {
+        case claudeProfile.connection: ["haiku"]
+        case codexProfile.connection: ["gpt-6-luna", "gpt-5.6-luna"]
+        default: []
+        }
+    }
+
     static func progressSummaryEffort(for connection: AgentConnectionID) -> String? {
         connection == antigravityProfile.connection ? AntigravityProfile.progressSummaryEffort : nil
     }

@@ -756,7 +756,7 @@ private actor HandoffTestAgent: AgentIntegration {
 
     model.refreshHandoffProposals()
     #expect(model.currentHandoffProposals.count == 2)
-    #expect(model.attentionChats.contains { $0.chat.id == sourceChat.id && $0.attention == .needsApproval })
+    #expect(model.attentionChats.contains { $0.chat.id == sourceChat.id && $0.waiting == .approval })
     #expect(model.attentionDetail(sourceChat)?.contains("Fix bug in switchboard") == true)
 
     // Dismiss the second card without creating a chat.

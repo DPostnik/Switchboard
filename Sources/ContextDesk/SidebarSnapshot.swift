@@ -7,7 +7,8 @@ struct SidebarChatRow: Equatable, Identifiable {
     let chat: Chat
     var id: String { chat.id }
     let busy: Bool
-    let pending: Bool
+    /// What the chat needs from the user (`ChatState`).
+    let waiting: ChatState.Waiting?
     let restartWaiting: Bool
     let browserOpen: Bool
     /// Being deleted, archived or reconfigured: the row is disabled.
@@ -118,6 +119,7 @@ struct SidebarSnapshotMemoKey: Equatable {
     let pendingRevision: UInt64
     let runsRevision: UInt64
     let proposalsRevision: UInt64
+    let signals: ChatStateSignals
     let sidebarInputsRevision: UInt64
     let chatID: String?
     let projectID: UUID?
@@ -131,12 +133,14 @@ extension DeskModel {
 
     func sidebarSnapshot(_ listing: SidebarListing) -> SidebarSnapshot {
         let pageOpen = showingJobs || showingAttention || showingArchive
+        let signals = chatStateSignals
         let key = SidebarSnapshotMemoKey(
             listing: listing,
             stateRevision: stateRevision,
             pendingRevision: pendingRevision,
             runsRevision: runsRevision,
             proposalsRevision: proposalsStore.attentionInputsRevision,
+            signals: signals,
             sidebarInputsRevision: sidebarInputsRevision,
             chatID: chatID,
             projectID: projectID,
@@ -145,12 +149,14 @@ extension DeskModel {
         if let cached = sidebarSnapshotCache, cached.key == key {
             return cached.value
         }
-        // A chat with an access request card waits like one with an approval (amber dot).
-        let pendingChats = Set(pending.map(\.threadID)).union(settingsProposalsByChat.keys).union(handoffProposalsByChat.keys), restartWaiting = Set(restartWaitingChatIDs)
+        let context = chatStateContext(), restartWaiting = signals.restart
+        func waiting(_ chat: Chat) -> ChatState.Waiting? {
+            if case .waiting(let waiting) = chatState(chat, context) { waiting } else { nil }
+        }
         func row(_ chat: Chat, favorite: Bool) -> SidebarChatRow {
             Self.sidebarRowBuildCount += 1
             let project = favorite ? project(chat.projectID) : nil
-            return SidebarChatRow(chat: chat, busy: isBusy(threadID: chat.id), pending: pendingChats.contains(chat.id),
+            return SidebarChatRow(chat: chat, busy: isBusy(threadID: chat.id), waiting: waiting(chat),
                                   restartWaiting: restartWaiting.contains(chat.id), browserOpen: runningBrowserChats[chat.id] != nil,
                                   changing: isChangingChat(chat.id), workingDirectory: favorite ? nil : workingDirectory(forChat: chat.id),
                                   projectName: project?.name, projectPath: project?.path)
@@ -170,7 +176,7 @@ extension DeskModel {
                                      runningChatTitles: busyChats.map(\.title),
                                      runningChatIDs: Set(busyChats.map(\.id)),
                                      projectChats: chats.map { SidebarProjectChat(id: $0.id, title: $0.title) },
-                                     waiting: chats.contains { pendingChats.contains($0.id) || restartWaiting.contains($0.id) },
+                                     waiting: chats.contains { waiting($0) != nil || restartWaiting.contains($0.id) },
                                      unread: chats.contains(where: \.hasUnreadResponse), missing: projectFolderMissing(section.project))
         }
         snapshot.hiddenProjects = state.hiddenProjects
@@ -183,6 +189,7 @@ extension DeskModel {
             pendingRevision: pendingRevision,
             runsRevision: runsRevision,
             proposalsRevision: proposalsStore.attentionInputsRevision,
+            signals: signals,
             sidebarInputsRevision: sidebarInputsRevision,
             chatID: chatID,
             projectID: projectID,

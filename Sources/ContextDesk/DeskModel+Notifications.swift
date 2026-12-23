@@ -20,42 +20,31 @@ import AgentContract
         state.chats[index].lastTurnFailed = failed ? true : nil
         if let recap = TurnRecap.make((failed ? error : nil) ?? answer ?? "") { state.chats[index].recap = recap }
     }
-    /// Chats that wait for the user: approvals and questions first, then failed and unread results.
-    /// Memoized per `(stateRevision, pendingRevision, runsRevision, proposalsRevision)` so repeated reads
-    /// in `needsYouCount`, `attentionNotices`, and `AttentionView` do not re-scan and re-sort `state.chats`.
-    var attentionChats: [(chat: Chat, attention: ChatAttention)] {
+    /// Chats that wait for the user (`ChatState`), most urgent first, without those whose reason has its own card on the page.
+    /// Memoized per `AttentionChatsMemoKey` so repeated reads in `needsYouCount`, `attentionNotices`, and `AttentionView`
+    /// do not re-scan and re-sort `state.chats`.
+    var attentionChats: [(chat: Chat, waiting: ChatState.Waiting)] {
         let key = AttentionChatsMemoKey(
             stateRevision: stateRevision,
             pendingRevision: pendingRevision,
             runsRevision: runsRevision,
-            proposalsRevision: proposalsStore.attentionInputsRevision
+            proposalsRevision: proposalsStore.attentionInputsRevision,
+            signals: chatStateSignals
         )
         if let cached = attentionChatsCache, cached.key == key {
             return cached.value
         }
         let hidden = Set(state.projects.filter(\.isHidden).map(\.id))
-        let proposals = settingsProposalsByChat
-        let handoffs = handoffProposalsByChat
-        var pendingByChat: [String: (hasApproval: Bool, hasAny: Bool)] = [:]
-        for item in pending {
-            var entry = pendingByChat[item.threadID] ?? (false, false)
-            entry.hasAny = true
-            if case .approval = item.interaction.kind { entry.hasApproval = true }
-            pendingByChat[item.threadID] = entry
-        }
-        let computed = state.chats.compactMap { chat -> (chat: Chat, attention: ChatAttention)? in
-            guard !chat.isArchived, !hidden.contains(chat.projectID) else { return nil }
-            let req = pendingByChat[chat.id]
-            let approval = (req?.hasApproval == true) || proposals[chat.id] != nil || handoffs[chat.id] != nil
-            guard let attention = ChatAttention.of(approval: approval, question: (req?.hasAny == true) && !approval, running: isBusy(threadID: chat.id),
-                                                   unread: chat.hasUnreadResponse && chat.limitResume?.isArmed != true,
-                                                   failed: chat.lastTurnFailed == true) else { return nil }
-            return (chat: chat, attention: attention)
-        }.sorted { $0.attention != $1.attention ? $0.attention < $1.attention : $0.chat.updated > $1.chat.updated }
+        let context = chatStateContext()
+        let computed = state.chats.compactMap { chat -> (chat: Chat, waiting: ChatState.Waiting)? in
+            guard !chat.isArchived, !hidden.contains(chat.projectID),
+                  case .waiting(let waiting) = chatState(chat, context), !waiting.hasOwnCard else { return nil }
+            return (chat: chat, waiting: waiting)
+        }.sorted { $0.waiting != $1.waiting ? $0.waiting < $1.waiting : $0.chat.updated > $1.chat.updated }
         attentionChatsCache = (key, computed)
         return computed
     }
-    /// Second line of a waiting chat: what the request asks, otherwise the turn's recap.
+    /// Second line of a waiting chat: what the request asks, otherwise the turn's summary or recap.
     func attentionDetail(_ chat: Chat) -> String? {
         if let request = pending.first(where: { $0.threadID == chat.id }) {
             let reason = (request.interaction.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -66,7 +55,7 @@ import AgentContract
             return L10n.text("Хендофф в \(handoff.targetProjectName): \(handoff.title)",
                              "Handoff to \(handoff.targetProjectName): \(handoff.title)")
         }
-        return chat.recap
+        return chat.currentTurnCheck?.summary ?? chat.recap
     }
     func postNotice(threadID: String, title: String, identifier: String, completionID: String? = nil, actionID: String? = nil, body: String? = nil) {
         let chat = state.chats.first { $0.id == threadID }

@@ -130,7 +130,7 @@ import AgentContract
         }
         let activeIDs = Set(state.chats.lazy.filter { !$0.isArchived && !$0.isScheduledRecord }.map(\.id))
         directoryHistoryCache = directoryHistoryCache.filter { activeIDs.contains($0.key) }
-        let attention = Dictionary(attentionChats.map { ($0.chat.id, $0.attention) }, uniquingKeysWith: { first, _ in first })
+        let context = chatStateContext()
         var entries: [ChatDirectory.Entry] = []
         for chat in state.chats where !chat.isArchived && !chat.isScheduledRecord {
             let messages: [TranscriptItem]
@@ -142,7 +142,7 @@ import AgentContract
             let running = isBusy(threadID: chat.id)
             entries.append(.init(id: chat.id, title: chat.title, project: state.projects.first { $0.id == chat.projectID }?.name ?? "",
                                  agent: agentName(chat.nativeSession?.connection),
-                                 state: ChatDirectory.state(attention[chat.id], running: running), detail: attentionDetail(chat),
+                                 state: ChatDirectory.state(chatState(chat, context), unread: chat.hasUnreadResponse), detail: attentionDetail(chat),
                                  activity: running ? runActivity(threadID: chat.id).status : nil, updated: chat.updated,
                                  messages: messages.map { .init(role: $0.kind, text: $0.text) }))
         }

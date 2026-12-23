@@ -1,0 +1,85 @@
+import SwiftUI
+import ContextTranscript
+import ContextCore
+
+/// Chats with a parked tab, a pending app restart or an open message or alert. Compared by value in the memo keys,
+/// because these sources have no revision of their own.
+struct ChatStateSignals: Equatable {
+    var browser: Set<String> = []
+    var restart: Set<String> = []
+    var important: Set<String> = []
+    var quota: Set<String> = []
+    var pullRequests: Set<String> = []
+}
+
+/// Per-chat lookups for `DeskModel.chatState`, built once per pass over the chats.
+struct ChatStateContext {
+    var signals: ChatStateSignals
+    var approvals: Set<String>
+    var questions: Set<String>
+    var queued: Set<String>
+    var background: Set<String>
+}
+
+extension DeskModel {
+    var chatStateSignals: ChatStateSignals {
+        var signals = ChatStateSignals(browser: Set(browserAssist.items.compactMap(\.chatID)), restart: Set(restartWaitingChatIDs),
+                                       pullRequests: Set(pullRequests.openAlerts.map(\.chatID)))
+        for item in attention.items where item.isOpen {
+            guard let id = item.threadID else { continue }
+            if item.kind == .quotaWait { signals.quota.insert(id) } else { signals.important.insert(id) }
+        }
+        return signals
+    }
+
+    func chatStateContext() -> ChatStateContext {
+        var approvals = Set(settingsProposalsByChat.keys).union(handoffProposalsByChat.keys), questions: Set<String> = []
+        for item in pending {
+            if case .approval = item.interaction.kind { approvals.insert(item.threadID) } else { questions.insert(item.threadID) }
+        }
+        return ChatStateContext(signals: chatStateSignals, approvals: approvals, questions: questions,
+                                queued: Set(queuedMessages.map(\.threadID)), background: backgroundWorkChatIDs)
+    }
+
+    func chatState(_ chat: Chat, _ context: ChatStateContext) -> ChatState {
+        let id = chat.id
+        var facts = ChatState.Facts()
+        facts.approval = context.approvals.contains(id)
+        facts.question = context.questions.contains(id)
+        facts.browser = context.signals.browser.contains(id)
+        facts.running = isBusy(threadID: id)
+        facts.limit = chat.limitResume?.isArmed == true || context.signals.quota.contains(id)
+        facts.restart = context.signals.restart.contains(id)
+        // The important message of a failed routine run outlives reading its chat; the chat itself then waits for nobody.
+        facts.failed = chat.lastTurnFailed == true && (chat.hasUnreadResponse || !isRoutineChat(id))
+        facts.queued = context.queued.contains(id)
+        facts.asks = chat.currentTurnCheck?.waits == true
+        facts.important = context.signals.important.contains(id)
+        facts.pullRequest = context.signals.pullRequests.contains(id)
+        facts.background = context.background.contains(id)
+        return ChatState.of(facts)
+    }
+
+    /// The user settles a failed or asking chat without a reply; a later turn is judged anew.
+    func clearChatWaiting(_ id: String) {
+        guard let index = state.chats.firstIndex(where: { $0.id == id }) else { return }
+        var chat = state.chats[index]
+        chat.lastTurnFailed = nil
+        if var check = chat.currentTurnCheck { check.waits = false; chat.turnCheck = check }
+        chat.autoArchiveHold = nil
+        guard chat != state.chats[index] else { return }
+        state.chats[index] = chat
+        persist(); refreshDockBadge()
+    }
+}
+
+extension ChatState.Waiting {
+    var symbol: String {
+        switch self {
+        case .approval, .question, .browser, .important, .pullRequest: "exclamationmark.circle.fill"
+        case .failed: "xmark.octagon.fill"
+        case .reply: "ellipsis.message.fill"
+        }
+    }
+    @MainActor var tint: Color { self == .failed ? DeskPalette.problem : DeskPalette.attention }
+}

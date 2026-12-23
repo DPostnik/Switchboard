@@ -509,12 +509,12 @@ private func parallelChatFixture() throws -> (URL, URL) {
     var attentionChat = Chat(id: "attention", projectID: project.id, title: "Attention", model: ""); attentionChat.updated = twoHoursAgo
     model.state.chats = [stale, unreadChat, pinnedChat, activeJobChat, failedChat, unfinishedChat, unarmedLimit, armedLimit, protectedChat, fresh, busyChat, typingChat, queuedChat, attentionChat]
     var triageCalls: [String] = []
-    model.autoArchiveTriageOverride = { chat in
+    model.turnTriageOverride = { chat in
         triageCalls.append(chat.id)
         if chat.id == "unfinished" {
-            return .init(decision: .keepOpen, reason: "Waiting for plan option choice")
+            return .init(decision: .waiting, summary: "Waiting for plan option choice")
         }
-        return .init(decision: .archive, reason: "Finished")
+        return .init(decision: .done, summary: "Finished")
     }
     model.toggleChatKeepActive(protectedChat.id)
     #expect(model.state.chats.first { $0.id == protectedChat.id }?.isProtectedFromAutoArchive == true)
@@ -534,7 +534,7 @@ private func parallelChatFixture() throws -> (URL, URL) {
     #expect(!model.isArchived("active-job"))
     #expect(!model.isArchived("failed"))
     #expect(!model.isArchived("unfinished"))
-    #expect(model.state.chats.first { $0.id == "unfinished" }?.autoArchiveHold?.reason == "Waiting for plan option choice")
+    #expect(model.state.chats.first { $0.id == "unfinished" }?.currentTurnCheck?.summary == "Waiting for plan option choice")
     #expect(!model.isArchived("armed-limit"))
     #expect(!model.isArchived("protected"))
     #expect(!model.isArchived("fresh"))
@@ -558,9 +558,11 @@ private func parallelChatFixture() throws -> (URL, URL) {
     #expect(archivedAfterResolve.contains("attention"))
     #expect(model.isArchived("attention"))
     #expect(triageCalls.filter { $0 == "unfinished" }.count == 1)
-    // Clearing the hold allows re-evaluation on the next pass.
-    model.clearAutoArchiveHold("unfinished")
-    #expect(model.state.chats.first { $0.id == "unfinished" }?.autoArchiveHold == nil)
+    // "No reply needed" settles the chat, and the next pass archives it without asking the model again.
+    model.clearChatWaiting("unfinished")
+    #expect(model.state.chats.first { $0.id == "unfinished" }?.currentTurnCheck?.waits == false)
+    #expect(await model.runAutoArchivePass(now: now) == ["unfinished"])
+    #expect(triageCalls.filter { $0 == "unfinished" }.count == 1)
     // Turning the setting off skips even stale, unprotected chats.
     model.setAutoArchiveEnabled(false)
     model.toggleChatKeepActive(protectedChat.id)
@@ -603,11 +605,11 @@ private func parallelChatFixture() throws -> (URL, URL) {
         JobRun(jobID: readJob.id, engine: .codex, name: readJob.name, started: twoHoursAgo, finished: twoHoursAgo, status: .completed, threadID: readDone.id),
         JobRun(jobID: readJob.id, engine: .codex, name: readJob.name, started: twoHoursAgo, finished: twoHoursAgo, status: .completed, threadID: readNeedsUser.id),
     ]
-    model.autoArchiveTriageOverride = { chat in
+    model.turnTriageOverride = { chat in
         if chat.id == "read-needs-user" {
-            return .init(decision: .keepOpen, reason: "Needs user answer")
+            return .init(decision: .waiting, summary: "Needs user answer")
         }
-        return .init(decision: .archive, reason: "Nothing needed from user")
+        return .init(decision: .done, summary: "Nothing needed from user")
     }
 
     let archived = await model.runAutoArchivePass(now: now)
@@ -616,7 +618,7 @@ private func parallelChatFixture() throws -> (URL, URL) {
     #expect(!model.isArchived("read-unread"))
     #expect(model.isArchived("read-done"))
     #expect(!model.isArchived("read-needs-user"))
-    #expect(model.state.chats.first { $0.id == "read-needs-user" }?.autoArchiveHold?.reason == "Needs user answer")
+    #expect(model.state.chats.first { $0.id == "read-needs-user" }?.currentTurnCheck?.summary == "Needs user answer")
 
     // Once the unread wait-until-read chat is read, the next pass archives it when nothing is needed.
     if let index = model.state.chats.firstIndex(where: { $0.id == "read-unread" }) {
@@ -628,7 +630,7 @@ private func parallelChatFixture() throws -> (URL, URL) {
     await connection.stop()
 }
 
-@Test @MainActor func autoArchiveTriageTargetsResolveCatalogAndFallBackAcrossProviders() async {
+@Test @MainActor func turnTriageTargetsResolveCatalogAndFallBackAcrossProviders() async {
     let model = DeskModel(summaryResources: nil)
     let codex = AgentIntegrationFactory.codexProfile.connection
     let claude = AgentIntegrationFactory.claudeProfile.connection
@@ -651,43 +653,52 @@ private func parallelChatFixture() throws -> (URL, URL) {
         model: "gemini-4-neon"
     )
     antigravityChat.nativeSession = AgentSessionReference(connection: AgentIntegrationFactory.antigravityProfile.connection, nativeID: "native-1")
-    let targets = model.autoArchiveTriageTargets(for: antigravityChat)
+    let targets = model.turnTriageTargets(for: antigravityChat)
     // Legacy archiveSummariesUseCodex resolves stale CodexModelDefaults.model against live Codex catalog, then falls back to Claude.
     #expect(targets.count == 2)
-    #expect(targets[0] == DeskModel.AutoArchiveTriageTarget(connection: codex, model: "gpt-6-luna", route: .direct))
+    #expect(targets[0] == DeskModel.TurnTriageTarget(connection: codex, model: "gpt-6-luna", route: .direct))
     #expect(targets[1].connection == claude)
-    #expect(!targets[1].model.isEmpty)
+    #expect(targets[1].model == "haiku")
 
     // When the primary provider fails, triage falls back to the next ready provider.
-    let closedExcerpt = AutoArchiveTriage.Excerpt(
+    let closedExcerpt = TurnTriage.Excerpt(
         title: "Done",
         messages: [.init(role: "user", text: "Add item"), .init(role: "assistant", text: "Added to backlog.")]
     )
     var attempted: [AgentConnectionID] = []
-    let recovered = await model.runAutoArchiveTriageTargets(chatID: antigravityChat.id, excerpt: closedExcerpt, targets: targets) { target in
+    let recovered = await model.runTurnTriageTargets(chatID: antigravityChat.id, excerpt: closedExcerpt, targets: targets) { target in
         attempted.append(target.connection)
         if target.connection == codex {
             throw ClientFailure("Summary turn ended without a result (status=failed: usageLimitExceeded)")
         }
-        return AutoArchiveTriage.Outcome(decision: .archive, reason: "Completed")
+        return TurnTriage.Outcome(decision: .done, summary: "Completed")
     }
     #expect(attempted == [codex, claude])
-    #expect(recovered == AutoArchiveTriage.Outcome(decision: .archive, reason: "Completed"))
+    #expect(recovered == TurnTriage.Outcome(decision: .done, summary: "Completed"))
 
-    // When all providers fail, triage stays fail-closed (nil) for archive heuristic, but honors keepOpen heuristic.
-    let allFailedClosed = await model.runAutoArchiveTriageTargets(chatID: antigravityChat.id, excerpt: closedExcerpt, targets: targets) { _ in
+    // A request that reached a provider is the turn's only call; the heuristic answers instead of the next provider.
+    attempted = []
+    let afterDelivery = await model.runTurnTriageTargets(chatID: antigravityChat.id, excerpt: closedExcerpt, targets: targets) { target in
+        attempted.append(target.connection)
+        throw AgentOperationFailure(rejection: nil, failure: .init(delivery: .confirmed, diagnostic: "usageLimitExceeded"))
+    }
+    #expect(attempted == [codex])
+    #expect(afterDelivery == TurnTriage.Outcome(decision: .done, summary: "Added to backlog."))
+
+    // Without any provider the heuristic decides in both directions.
+    let allFailedClosed = await model.runTurnTriageTargets(chatID: antigravityChat.id, excerpt: closedExcerpt, targets: targets) { _ in
         throw ClientFailure("Unavailable")
     }
-    #expect(allFailedClosed == nil)
+    #expect(allFailedClosed.decision == .done)
 
-    let questionExcerpt = AutoArchiveTriage.Excerpt(
+    let questionExcerpt = TurnTriage.Excerpt(
         title: "Question",
         messages: [.init(role: "user", text: "Plan"), .init(role: "assistant", text: "Which option do you prefer?")]
     )
-    let allFailedOpen = await model.runAutoArchiveTriageTargets(chatID: antigravityChat.id, excerpt: questionExcerpt, targets: targets) { _ in
+    let allFailedOpen = await model.runTurnTriageTargets(chatID: antigravityChat.id, excerpt: questionExcerpt, targets: targets) { _ in
         throw ClientFailure("Unavailable")
     }
-    #expect(allFailedOpen?.decision == AutoArchiveTriage.Decision.keepOpen)
+    #expect(allFailedOpen.decision == .waiting)
 }
 
 @Test @MainActor func messagesSentWhileTheAppQuitsAreHeldAndReleasedOnTheNextLaunch() async throws {

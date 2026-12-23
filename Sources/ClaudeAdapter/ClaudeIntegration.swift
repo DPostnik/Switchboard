@@ -1829,10 +1829,10 @@ public actor ClaudeIntegration: AgentIntegration {
             case .planReviewV1:
                 input = request.historicalInput; instructions = PlanReview.instructions + "\nWrite in " + languageLine
                 schema = PlanReview.schema
-            case .autoArchiveTriageV1:
+            case .turnTriageV1:
                 input = request.historicalInput
-                instructions = AutoArchiveTriage.instructions + "\nWrite reason in " + languageLine
-                schema = AutoArchiveTriage.schema
+                instructions = TurnTriage.instructions + "\nWrite the summary in " + languageLine
+                schema = TurnTriage.schema
             case .archiveSummaryV1:
                 guard let directory = environment.recipeDirectory else { return .rejected(.invalidInput) }
                 let fragments = try JSONDecoder().decode([AgentSummaryFragment].self, from: Data(request.historicalInput.utf8))
@@ -1844,16 +1844,12 @@ public actor ClaudeIntegration: AgentIntegration {
                 instructions = loaded.instructions + "\nWrite summary text in " + languageLine; schema = loaded.schema
             case .turnProgressV1:
                 return .rejected(.unsupported(.liveProgressSummary))
-            case .autoArchiveTriageV1:
-                input = request.historicalInput
-                instructions = AutoArchiveTriage.instructions + "\nWrite reason in " + languageLine
-                schema = AutoArchiveTriage.schema
             }
             // Re-read the account so a changed login never receives another account's history.
             guard try await probeAccount(allowCache: true).value().authenticated, request.model.context == context else { return .rejected(.staleContext) }
             if let source = request.source {
                 _ = try peek(source.nativeID)
-            } else if request.recipe != .planReviewV1 && request.recipe != .archiveSummaryV1 && request.recipe != .autoArchiveTriageV1 { return .rejected(.wrongConnection) }
+            } else if request.recipe != .planReviewV1 && request.recipe != .archiveSummaryV1 && request.recipe != .turnTriageV1 { return .rejected(.wrongConnection) }
         } catch { return failed(error) }
         guard let effort = Self.generationEffort(for: request) else { return .rejected(.invalidInput) }
         let runner = ClaudeGenerationRunner()
@@ -1878,9 +1874,10 @@ public actor ClaudeIntegration: AgentIntegration {
                 switch request.recipe {
                 case .chatTitleV1: return .success(.title(try ChatTitle.validate(output.text)))
                 case .planReviewV1: return .success(.planReview(try PlanReview.findings(output.text)))
-                case .autoArchiveTriageV1:
-                    let outcome = try AutoArchiveTriage.validate(output.text)
-                    return .success(.autoArchiveTriage(keepOpen: outcome.decision == .keepOpen, reason: outcome.reason))
+                case .turnTriageV1:
+                    let outcome = try TurnTriage.validate(output.text)
+                    return .success(.turnTriage(waits: outcome.decision == .waiting, summary: outcome.summary,
+                                                usage: output.usage.map { .init(input: $0.input, cachedInput: $0.cached, output: $0.output) }))
                 case .archiveSummaryV1:
                     guard let recipe, let chunk else { return .rejected(.invalidInput) }
                     let content = try recipe.validate(output.text, chunk: chunk)
@@ -1888,9 +1885,6 @@ public actor ClaudeIntegration: AgentIntegration {
                     return .success(.summary(summary, usage: output.usage.map { .init(input: $0.input, cachedInput: $0.cached, output: $0.output) }, seconds: output.seconds))
                 case .turnProgressV1:
                     return .rejected(.unsupported(.liveProgressSummary))
-                case .autoArchiveTriageV1:
-                    let outcome = try AutoArchiveTriage.validate(output.text)
-                    return .success(.autoArchiveTriage(keepOpen: outcome.decision == .keepOpen, reason: outcome.reason))
                 }
             } catch { return .failed(.init(delivery: .confirmed, diagnostic: error.localizedDescription)) }
         } catch let failure as ClaudeGenerationFailure {
@@ -1915,7 +1909,7 @@ public actor ClaudeIntegration: AgentIntegration {
     /// Wall-clock timeout per isolated generation recipe (titles stay short; high-effort plan reviews get 10 min).
     public static func generationTimeout(for recipe: AgentGenerationRequest.Recipe) -> TimeInterval {
         switch recipe {
-        case .chatTitleV1, .autoArchiveTriageV1, .turnProgressV1: 30
+        case .chatTitleV1, .turnTriageV1, .turnProgressV1: 30
         case .planReviewV1: 600
         case .archiveSummaryV1: 180
         }

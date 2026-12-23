@@ -222,9 +222,9 @@ private struct CommandPalette: View {
     }
 
     private func chatEntry(_ chat: Chat, project: Project?) -> PaletteEntry {
+        let waiting = if case .waiting = model.chatState(chat, model.chatStateContext()) { true } else { false }
         let status: PaletteEntry.Status? =
-            model.pending.contains { $0.threadID == chat.id } || model.restartWaitingChatIDs.contains(chat.id)
-                || model.settingsProposalsByChat[chat.id] != nil || model.handoffProposalsByChat[chat.id] != nil ? .needsYou
+            waiting || model.restartWaitingChatIDs.contains(chat.id) ? .needsYou
             : model.isBusy(threadID: chat.id) || model.activity.hasRunningSubagents(for: chat.id) ? .running
             : chat.hasUnreadResponse ? .unread
             : model.activity.hasBackgroundTaskActivity(for: chat.id) ? .background : nil

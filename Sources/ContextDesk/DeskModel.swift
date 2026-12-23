@@ -227,7 +227,7 @@ struct ChatRunState: Equatable {
     private(set) var pendingRevision: UInt64 = 0
     private(set) var runsRevision: UInt64 = 0
     private(set) var sidebarInputsRevision: UInt64 = 0
-    var attentionChatsCache: (key: AttentionChatsMemoKey, value: [(chat: Chat, attention: ChatAttention)])?
+    var attentionChatsCache: (key: AttentionChatsMemoKey, value: [(chat: Chat, waiting: ChatState.Waiting)])?
     var attentionNoticesCache: (key: AttentionNoticesMemoKey, value: [DeskNotice])?
     var sidebarSnapshotCache: (key: SidebarSnapshotMemoKey, value: SidebarSnapshot)?
     /// Narrow `@Observable` slice read by `ChatHistoryView` instead of observing `DeskModel.objectWillChange`.
@@ -389,7 +389,11 @@ struct ChatRunState: Equatable {
     var autoArchiveWakeDelay: Duration = .seconds(30)
     var autoArchiveInterval: Duration = .seconds(3600)
     var autoArchivePassRunning = false
-    var autoArchiveTriageOverride: (@MainActor (Chat) async -> AutoArchiveTriage.Outcome?)?
+    /// Waiting and running checks of finished turns by chat, and the last of them, which the next one waits for (`TurnChecks.swift`).
+    var turnCheckTimers: [String: Task<Void, Never>] = [:]
+    var lastTurnCheck: Task<Void, Never>?
+    var turnCheckDelay: Duration = .seconds(120)
+    var turnTriageOverride: (@MainActor (Chat) async -> TurnTriage.Outcome)?
     var autoArchiveInactivityThreshold: TimeInterval { state.resolvedAutoArchiveTimeout.interval }
     /// One-time launch pass that reduces the tool bodies of archived chats (`ActivityCleanup.swift`).
     var activityCleanupTask: Task<Void, Never>?
@@ -936,6 +940,7 @@ struct ChatRunState: Equatable {
         startActivityCleanup()
         if isAppBundle {
             startAutoArchiveClock()
+            resumeTurnChecks()
             remoteReadyTask = Task { @MainActor [weak self] in
                 guard let self else { return }
                 await self.mobileRemote.restoreOnLaunch(model: self)
@@ -1585,6 +1590,7 @@ struct ChatRunState: Equatable {
             }
             state.chats[index].sidebarOrder = nil
             loadedThreads.remove(id)
+            if archived { cancelTurnCheck(id) }
             if archived { offerWorktreeRemoval(state.chats[index]) }
             // A summary from an earlier archive may no longer match the conversation.
             if archived, var record = archiveSummaries[id], record.status == .ready {
@@ -1593,6 +1599,7 @@ struct ChatRunState: Equatable {
                 archiveSummaries[id] = record
             }
         }
+        refreshDockBadge()
     }
     private func saveArchived(_ ids: [String]) async {
         guard !ids.isEmpty else { return }
@@ -2346,6 +2353,7 @@ struct ChatRunState: Equatable {
         if let i = state.chats.firstIndex(where: { $0.id == threadID }) {
             state.chats[i].updated = Date()
             state.chats[i].autoArchiveHold = nil
+            scheduleTurnCheck(threadID)
         }
         if let priority = runs[threadID]?.priorityMessageID, (status == .cancelled || status == .completed) && !hasError {
             runs[threadID, default: ChatRunState()].queuePaused = false
@@ -2490,6 +2498,7 @@ struct ChatRunState: Equatable {
         for slot in slots.values { slot.historyBackfillTask?.cancel() }
         activityCleanupTask?.cancel()
         stopAutoArchiveClock()
+        stopTurnChecks()
         openChatHistoryTask?.cancel(); openChatHistoryTask = nil
         for task in historyRefreshTasks.values { task.cancel() }
         let archiveWorkers = Array(summaryWorkers.values)
@@ -2766,6 +2775,8 @@ struct ChatRunState: Equatable {
                 if runs[thread] != run { runs[thread] = run }
                 activity.setStatus(nil, for: thread)
                 if backgroundWaits[thread] != nil { backgroundWaits[thread] = nil }
+                cancelTurnCheck(thread)
+                refreshDockBadge()
                 noteTurnStarted(chatID: thread, turnID: turn)
                 beginTurnProgress(chatID: thread, turnID: turn, connection: id, startedAt: turnStarts[thread + ":" + turn] ?? Date())
             }

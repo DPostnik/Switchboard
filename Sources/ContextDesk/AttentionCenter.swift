@@ -97,9 +97,9 @@ import ContextCore
         }
     }
 
-    /// One badge for everything waiting on the user: pending approvals plus unresolved important messages.
+    /// The Dock shows the same number as the sidebar's "Needs you" row.
     func refreshDockBadge() {
-        let count = pending.count + settingsProposals.count + handoffProposals.count + browserAssist.items.count + openAttentionCount + pullRequests.openAlerts.count
+        let count = needsYouCount
         NSApplication.shared.dockTile.badgeLabel = count == 0 ? nil : String(count)
     }
 

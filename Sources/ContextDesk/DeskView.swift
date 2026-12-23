@@ -572,10 +572,10 @@ struct DeskView: View {
             SidebarMenuAction(title: L10n.text("Не архивировать автоматически", "Keep from auto-archiving"),
                               state: chat.isProtectedFromAutoArchive ? .on : .off) { model.toggleChatKeepActive(chat.id) },
         ]
-        if chat.autoArchiveHold != nil {
-            actions.append(SidebarMenuAction(title: L10n.text("Снять пометку «Не завершён»", "Clear “Unfinished” mark")) {
-                model.clearAutoArchiveHold(chat.id)
-            })
+        switch model.chatState(chat, model.chatStateContext()) {
+        case .waiting(.failed), .waiting(.reply):
+            actions.append(SidebarMenuAction(title: L10n.text("Ответ не нужен", "No reply needed")) { model.clearChatWaiting(chat.id) })
+        default: break
         }
         actions += [
             SidebarMenuAction(title: L10n.text("Переименовать…", "Rename…")) { renaming = chat; newTitle = chat.title },
@@ -773,10 +773,11 @@ struct DeskView: View {
                         .help(L10n.text("Ждёт перезапуска приложения", "Waiting for the app restart"))
                         .accessibilityLabel(L10n.text("Ждёт перезапуска приложения", "Waiting for the app restart"))
                 }
-                if row.pending {
-                    Image(systemName: "exclamationmark.circle.fill").font(.ui(.caption)).foregroundStyle(DeskPalette.attention)
-                        .help(L10n.text("Требуется действие", "Action required"))
-                        .accessibilityLabel(L10n.text("Требуется действие", "Action required"))
+                if let waiting = row.waiting {
+                    let summary = waiting == .reply ? chat.currentTurnCheck?.summary : nil
+                    Image(systemName: waiting.symbol).font(.ui(.caption)).foregroundStyle(waiting.tint)
+                        .help([waiting.title, summary].compactMap { $0 }.joined(separator: ": "))
+                        .accessibilityLabel(waiting.title)
                 } else if let due = chat.limitResume?.continueAt {
                     // An armed continuation replaces the unread dot: the chat continues on its own.
                     let text = LimitResume.armedText(due, now: Date())
@@ -785,10 +786,6 @@ struct DeskView: View {
                     DeskView.unreadStatusIndicator(differentiateWithoutColor: list.differentiateWithoutColor)
                         .help(L10n.text("Непрочитанный ответ", "Unread response"))
                         .accessibilityLabel(L10n.text("Непрочитанный ответ", "Unread response"))
-                } else if let hold = chat.autoArchiveHold {
-                    Image(systemName: "ellipsis.message.fill").font(.ui(.caption)).foregroundStyle(DeskPalette.attention)
-                        .help(L10n.text("Не завершён (защищён от автоархивации): ", "Unfinished (kept from auto-archive): ") + hold.reason)
-                        .accessibilityLabel(L10n.text("Не завершён", "Unfinished"))
                 }
                 SidebarChatActivityBadges(chatID: chat.id, busy: row.busy, activity: model.activity)
             }.font(.ui(.callout)).padding(.horizontal, .ui(12)).padding(.vertical, .ui(6))

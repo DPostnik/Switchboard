@@ -694,25 +694,26 @@ public actor CodexIntegration: AgentIntegration {
                         route: route, executable: executable, home: environment.home, workspace: environment.workspace,
                         providerArguments: [], willStart: start))
                 case .planReviewV1:
-                    let text = try await runner.structured(input: request.historicalInput,
+                    let answer = try await runner.structured(input: request.historicalInput,
                         instructions: PlanReview.instructions + (request.language == "ru" ? "\nWrite in Russian." : "\nWrite in English."),
                         schema: PlanReview.schema, model: request.model.model, route: route, effort: request.model.effort ?? "high",
                         responseTimeout: Self.generationTimeout(for: request.recipe),
                         executable: executable, home: environment.home, workspace: environment.workspace,
                         providerArguments: [], willStart: start)
-                    do { output = .planReview(try PlanReview.findings(text)) }
+                    do { output = .planReview(try PlanReview.findings(answer.text)) }
                     catch { throw SummaryRunFailure(uncertain: false, message: error.localizedDescription) }
-                case .autoArchiveTriageV1:
+                case .turnTriageV1:
                     let languageLine = (AppLanguage(rawValue: request.language) ?? .english) == .russian ? "Russian." : "English."
-                    let text = try await runner.structured(input: request.historicalInput,
-                        instructions: AutoArchiveTriage.instructions + "\nWrite reason in " + languageLine,
-                        schema: AutoArchiveTriage.schema, model: request.model.model, route: route,
+                    let answer = try await runner.structured(input: request.historicalInput,
+                        instructions: TurnTriage.instructions + "\nWrite the summary in " + languageLine,
+                        schema: TurnTriage.schema, model: request.model.model, route: route,
                         responseTimeout: Self.generationTimeout(for: request.recipe),
                         executable: executable, home: environment.home, workspace: environment.workspace,
                         providerArguments: [], willStart: start)
                     do {
-                        let outcome = try AutoArchiveTriage.validate(text)
-                        output = .autoArchiveTriage(keepOpen: outcome.decision == .keepOpen, reason: outcome.reason)
+                        let outcome = try TurnTriage.validate(answer.text)
+                        output = .turnTriage(waits: outcome.decision == .waiting, summary: outcome.summary,
+                                             usage: answer.tokens.map { .init(input: $0.input, cachedInput: $0.cached, output: $0.output) })
                     } catch { throw SummaryRunFailure(uncertain: false, message: error.localizedDescription) }
                 case .archiveSummaryV1:
                     guard let directory = environment.recipeDirectory else { return .rejected(.invalidInput) }
@@ -748,7 +749,7 @@ public actor CodexIntegration: AgentIntegration {
     /// Wall-clock timeout per isolated generation recipe (titles stay short; high-effort plan reviews get 10 min).
     public static func generationTimeout(for recipe: AgentGenerationRequest.Recipe) -> Duration {
         switch recipe {
-        case .chatTitleV1, .autoArchiveTriageV1, .turnProgressV1: .seconds(30)
+        case .chatTitleV1, .turnTriageV1, .turnProgressV1: .seconds(30)
         case .planReviewV1: .seconds(600)
         case .archiveSummaryV1: .seconds(180)
         }

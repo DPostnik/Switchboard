@@ -240,9 +240,16 @@ public struct Chat: Identifiable, Codable, Hashable, Sendable {
     /// When true, the hourly auto-archive pass skips this chat regardless of inactivity.
     public var keepActive: Bool?
     public var isProtectedFromAutoArchive: Bool { keepActive == true }
-    /// Set by auto-archive triage when an inactive chat is unfinished or waiting for the user.
+    /// The check of the latest finished turn; read it through `currentTurnCheck`.
+    public var turnCheck: TurnCheck?
+    /// Written by builds before `turnCheck`.
     public var autoArchiveHold: AutoArchiveHold?
-    public var isHeldFromAutoArchive: Bool { autoArchiveHold != nil }
+    /// The check of this version of the chat; nil once a later turn changed it.
+    public var currentTurnCheck: TurnCheck? {
+        if let turnCheck, turnCheck.checkedUpdatedAt == updated { return turnCheck }
+        guard let hold = autoArchiveHold, hold.checkedUpdatedAt == updated else { return nil }
+        return TurnCheck(checkedUpdatedAt: updated, waits: true, summary: hold.reason)
+    }
     public var archived: Bool?
     public var isArchived: Bool { archived == true }
     /// Non-nil when this chat was archived automatically by the hourly pass; cleared on restore or manual archive.

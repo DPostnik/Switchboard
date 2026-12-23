@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- `Needs you`, its badge, the Dock badge, the sidebar icon and auto-archive now use one state per chat. About 2 minutes after an agent's reply, a light model checks whether the reply asks you something and writes a one- or two-sentence summary; auto-archive reuses that answer. A finished chat that asks nothing no longer appears on `Needs you`, even if you have not read it; a chat with a failed turn stays there until you continue or archive it, or choose `No reply needed` in its sidebar menu.
+
 - Agents can now leave a browser tab for you when a site asks for a CAPTCHA or a sign-in, and continue in another tab. A card on `Needs you` offers `Show browser` and `Done`; after `Done` the agent takes the tab back. Without your activity the tab closes after 10 minutes (30 at most), and the same limit closes tabs that a scheduled task left open after its run.
 
 - Fixed `browser_cards` and `browser_next` in the agent browser: every call failed, so agents could not read a list of cards or go to its next page with them.

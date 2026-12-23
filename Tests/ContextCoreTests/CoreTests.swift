@@ -88,7 +88,7 @@ import Testing
     #expect(CodexDecoding.transcriptItem(.object(["id": .string("unknown"), "type": .string("future")])) == nil)
 }
 
-@Test func autoArchiveTriageContractTimeoutAndHeuristic() throws {
+@Test func turnTriageContractTimeoutAndHeuristic() throws {
     var state = SavedState()
     #expect(state.resolvedAutoArchiveTimeout == .oneHour)
     state.autoArchiveTimeoutHours = 24
@@ -97,26 +97,26 @@ import Testing
     #expect(AutoArchiveTimeout.fourHours.title(language: .english) == "4h")
     #expect(AutoArchiveTimeout.fourHours.title(language: .russian) == "4 ч")
 
-    let validated = try AutoArchiveTriage.validate(#"{"decision":"keep_open","reason":"Waiting for plan options\nfrom user"}"#)
-    #expect(validated == AutoArchiveTriage.Outcome(decision: .keepOpen, reason: "Waiting for plan options from user"))
-    let archived = try AutoArchiveTriage.validate(#"{"decision":"archive","reason":"Done"}"#)
-    #expect(archived == AutoArchiveTriage.Outcome(decision: .archive, reason: "Done"))
-    #expect(throws: Error.self) { try AutoArchiveTriage.validate(#"{"decision":"keep_open","reason":"   "}"#) }
+    let validated = try TurnTriage.validate(#"{"decision":"waiting","summary":"Waiting for plan options\nfrom user"}"#)
+    #expect(validated == TurnTriage.Outcome(decision: .waiting, summary: "Waiting for plan options from user"))
+    let archived = try TurnTriage.validate(#"{"decision":"done","summary":"Done"}"#)
+    #expect(archived == TurnTriage.Outcome(decision: .done, summary: "Done"))
+    #expect(throws: Error.self) { try TurnTriage.validate(#"{"decision":"waiting","summary":"   "}"#) }
 
-    let questionExcerpt = AutoArchiveTriage.Excerpt(title: "Plan", messages: [
+    let questionExcerpt = TurnTriage.Excerpt(title: "Plan", messages: [
         .init(role: "user", text: "Let's design MCP"),
         .init(role: "assistant", text: "Option 1 or Option 2?\nНапиши выбранные варианты.")
     ])
-    #expect(AutoArchiveTriage.heuristic(questionExcerpt, language: .english).decision == .keepOpen)
+    #expect(TurnTriage.heuristic(questionExcerpt, language: .english).decision == .waiting)
 
-    let doneExcerpt = AutoArchiveTriage.Excerpt(title: "Fix", messages: [
+    let doneExcerpt = TurnTriage.Excerpt(title: "Fix", messages: [
         .init(role: "user", text: "Fix build"),
         .init(role: "assistant", text: "Fixed the build and pushed commit abc1234.")
     ])
-    #expect(AutoArchiveTriage.heuristic(doneExcerpt, language: .english).decision == .archive)
+    #expect(TurnTriage.heuristic(doneExcerpt, language: .english).decision == .done)
 
     // Completed reports with passive/conditional closing notes or past-tense words must not trigger a hold.
-    let conditionalCaveatExcerpts: [AutoArchiveTriage.Excerpt] = [
+    let conditionalCaveatExcerpts: [TurnTriage.Excerpt] = [
         .init(title: "Gemini reviewer", messages: [
             .init(role: "user", text: "2"),
             .init(role: "assistant", text: "Готово: изменения закоммичены и отправлены в main, коммит a84eb53f. Проверка в GitHub CI ещё идёт.\nЧто не проверено: ревью от настоящего Gemini. Если раунд завершится ошибкой, пришли мне её текст.")
@@ -139,11 +139,11 @@ import Testing
         ])
     ]
     for excerpt in conditionalCaveatExcerpts {
-        #expect(AutoArchiveTriage.heuristic(excerpt, language: .english).decision == .archive)
+        #expect(TurnTriage.heuristic(excerpt, language: .english).decision == .done)
     }
 
     // Genuine blocking prompts and confirmation requests must stay open.
-    let blockingExcerpts: [AutoArchiveTriage.Excerpt] = [
+    let blockingExcerpts: [TurnTriage.Excerpt] = [
         .init(title: "Confirm push", messages: [
             .init(role: "user", text: "Prepare release"),
             .init(role: "assistant", text: "Ready to push. Please confirm before I continue.")
@@ -158,8 +158,8 @@ import Testing
         ])
     ]
     for excerpt in blockingExcerpts {
-        #expect(AutoArchiveTriage.heuristic(excerpt, language: .english).decision == .keepOpen)
+        #expect(TurnTriage.heuristic(excerpt, language: .english).decision == .waiting)
     }
 
-    #expect(AutoArchiveTriage.instructions.contains("passive, optional, or conditional closing notes"))
+    #expect(TurnTriage.instructions.contains("passive, optional, or conditional closing notes"))
 }

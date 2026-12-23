@@ -368,8 +368,8 @@ struct ArchiveView: View {
                     )
                     .disabled(!model.state.isAutoArchiveEnabled)
                 }
-                Text(L10n.text("Раз в час проверяет неактивные чаты. Пропускает закреплённые, непрочитанные, занятые, с ошибкой, активной задачей, ожидающие действия и незавершённые обсуждения (проверяет моделью сводок).",
-                               "Checks inactive chats every hour. Skips pinned, unread, busy, failed, active-job, action-waiting, and unfinished chats (checked with the summary model)."))
+                Text(L10n.text("Раз в час проверяет неактивные чаты. Пропускает закреплённые, непрочитанные, занятые, с ошибкой, активной задачей, ожидающие действия и твоего ответа. Ждёт ли чат ответа, проверяет выбранная модель сводок или лёгкая модель, примерно через 2 минуты после ответа агента.",
+                               "Checks inactive chats every hour. Skips pinned, unread, busy, failed, active-job, and action-waiting chats, and chats waiting for your reply. About 2 minutes after an agent's reply, the chosen summary model or a light model checks whether the chat waits for you."))
                     .font(.ui(.caption))
                     .foregroundStyle(DeskPalette.muted)
                     .fixedSize(horizontal: false, vertical: true)

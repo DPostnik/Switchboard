@@ -1,0 +1,122 @@
+import Foundation
+import Testing
+import AgentContract
+@testable import ContextCore
+@testable import ContextDesk
+
+@MainActor private func turnCheckModel(_ root: URL, chats ids: [String]) throws -> DeskModel {
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("store.sqlite")), summaryResources: nil)
+    let project = Project(path: root.path)
+    model.state.projects = [project]; model.projectID = project.id
+    model.state.chats = ids.map { Chat(session: .init(connection: .appClaude, nativeID: $0), projectID: project.id, title: $0, model: "claude") }
+    model.turnCheckDelay = .milliseconds(50)
+    return model
+}
+
+@MainActor private func run(_ model: DeskModel, _ chat: Chat, turn: String, answer: String, failed: Bool = false) async {
+    await model.receive(.init(session: chat.nativeSession, payload: .started(turn: turn)))
+    var item = TranscriptItem(id: "assistant:" + turn, kind: "assistant", text: answer); item.turnID = turn
+    await model.receive(.init(session: chat.nativeSession, payload: .item(item)))
+    await model.receive(.init(session: chat.nativeSession, payload: .completed(.init(id: turn, status: failed ? .failed : .completed, hasError: failed,
+        error: failed ? "Failed" : nil,
+        history: AgentHistoryTurn(id: turn, items: [], startedAt: nil, completedAt: nil, duration: nil, isComplete: true)))))
+}
+
+@MainActor private func eventually(_ condition: () -> Bool) async throws {
+    for _ in 0..<300 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(condition())
+}
+
+@Test @MainActor func aFinishedTurnIsCheckedOnceAndAutoArchiveReusesTheAnswer() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = try turnCheckModel(root, chats: ["asks", "done"])
+    let asks = model.state.chats[0], done = model.state.chats[1]
+    var calls: [String] = []
+    model.turnTriageOverride = { chat in
+        calls.append(chat.title)
+        return chat.title == "asks" ? .init(decision: .waiting, summary: "Choose a storage.") : .init(decision: .done, summary: "The crash is fixed.")
+    }
+    await run(model, asks, turn: "t1", answer: "SQLite or a file?")
+    await run(model, done, turn: "t2", answer: "Fixed.")
+    try await eventually { model.state.chats.allSatisfy { $0.currentTurnCheck != nil } }
+
+    // Both are unread; only the question waits, and the summary replaces the recap.
+    #expect(model.attentionChats.map(\.chat.id) == [asks.id] && model.attentionChats.first?.waiting == .reply)
+    #expect(model.needsYouCount == 1)
+    #expect(model.attentionDetail(try #require(model.chat(asks.id))) == "Choose a storage.")
+    #expect(model.chatState(try #require(model.chat(done.id)), model.chatStateContext()) == .done)
+
+    // Auto-archive asks nothing again.
+    #expect(await model.checkTurn(done.id)?.summary == "The crash is fixed.")
+    #expect(calls.sorted() == ["asks", "done"])
+    // An unread ordinary chat is never archived.
+    #expect(!model.autoArchiveCandidates(now: Date().addingTimeInterval(7 * 24 * 3600)).contains(done.id))
+
+    // The next turn makes the answer stale and gets its own check.
+    await run(model, asks, turn: "t3", answer: "Stored in SQLite.")
+    #expect(model.attentionChats.isEmpty)
+    try await eventually { calls.count == 3 }
+}
+
+@Test @MainActor func aNewTurnCancelsAPendingAndARunningCheck() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = try turnCheckModel(root, chats: ["chat"])
+    let chat = model.state.chats[0]
+    var calls = 0, cancelled = 0
+    model.turnTriageOverride = { _ in
+        calls += 1
+        do { try await Task.sleep(for: .seconds(30)) } catch { cancelled += 1 }
+        return .init(decision: .waiting, summary: "Stale")
+    }
+    model.turnCheckDelay = .seconds(30)
+    await run(model, chat, turn: "t1", answer: "One?")
+    #expect(model.turnCheckTimers.count == 1)
+    await model.receive(.init(session: chat.nativeSession, payload: .started(turn: "t2")))
+    #expect(model.turnCheckTimers.isEmpty && calls == 0)
+
+    model.turnCheckDelay = .milliseconds(10)
+    await run(model, chat, turn: "t2", answer: "Two?")
+    try await eventually { calls == 1 }
+    await model.receive(.init(session: chat.nativeSession, payload: .started(turn: "t3")))
+    try await eventually { cancelled == 1 }
+    await model.lastTurnCheck?.value
+    #expect(model.state.chats[0].turnCheck == nil)
+}
+
+@Test @MainActor func exactRulesAndRoutinesUseNoModel() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = try turnCheckModel(root, chats: ["failed", "queued", "routine", "alert"])
+    let chats = model.state.chats, project = chats[0].projectID
+    model.turnCheckDelay = .seconds(30)
+    model.state.chats[0].lastTurnFailed = true
+    #expect(!model.needsTurnCheck(chats[0].id))
+    model.state.queuedMessages = [QueuedMessage(id: "q", threadID: chats[1].id, projectID: project, text: "Later", model: "", effort: "")]
+    #expect(!model.needsTurnCheck(chats[1].id))
+    var job = ManagedJob(); job.projectID = project
+    model.jobLedger.jobs = [job]
+    model.jobLedger.runs = [JobRun(jobID: job.id, engine: .claude, name: "Routine", started: Date(), finished: Date(), status: .completed, threadID: chats[2].id)]
+    #expect(!model.needsTurnCheck(chats[2].id))
+    model.scheduleTurnCheck(chats[2].id)
+    #expect(model.turnCheckTimers.isEmpty)
+    // The page shows the message itself, so the chat is not listed twice.
+    model.attention.items = [AttentionItem(kind: .blocker, text: "Reply", jobID: nil, jobName: "Mail", runID: nil, threadID: chats[3].id, now: Date())]
+    #expect(model.chatState(chats[3], model.chatStateContext()) == .waiting(.important))
+    #expect(model.attentionChats.map(\.chat.id) == [chats[0].id] && model.needsYouCount == 2)
+
+    // A failed routine run waits while it is unread; afterwards only its important message does.
+    model.state.chats[2].lastTurnFailed = true; model.state.chats[2].unreadCompletionID = "turn"
+    #expect(model.chatState(model.state.chats[2], model.chatStateContext()) == .waiting(.failed))
+    model.state.chats[2].unreadCompletionID = nil
+    #expect(model.chatState(model.state.chats[2], model.chatStateContext()) == .done)
+
+    // After a relaunch only chats without a check are taken up again.
+    model.state.chats[3].turnCheck = TurnCheck(checkedUpdatedAt: model.state.chats[3].updated, waits: false, summary: "Done.")
+    model.state.chats[1].updated = Date().addingTimeInterval(-3 * 24 * 3600)
+    model.resumeTurnChecks()
+    #expect(Set(model.turnCheckTimers.keys) == [chats[0].id])
+    model.stopTurnChecks()
+}

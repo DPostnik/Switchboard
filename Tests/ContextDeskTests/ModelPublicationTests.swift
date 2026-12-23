@@ -372,6 +372,7 @@ private final class FiredFlag: @unchecked Sendable {
     let project = Project(path: "/tmp/proj")
     var unread = Chat(id: "u1", projectID: project.id, title: "Unread", model: "")
     unread.unreadCompletionID = "turn:u1:1"
+    unread.turnCheck = TurnCheck(checkedUpdatedAt: unread.updated, waits: true, summary: "Which option?")
     let calm = Chat(id: "c2", projectID: project.id, title: "Calm", model: "")
     model.state.projects = [project]
     model.state.chats = [unread, calm]

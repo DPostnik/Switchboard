@@ -55,13 +55,13 @@ public enum ChatDirectory {
         }
     }
 
-    public static func state(_ attention: ChatAttention?, running: Bool) -> String {
-        switch attention {
-        case .needsApproval: "needs-approval"
-        case .needsAnswer: "needs-answer"
-        case .failed: "failed"
-        case .finishedUnread: "unread"
-        case nil: running ? "working" : "idle"
+    public static func state(_ state: ChatState, unread: Bool) -> String {
+        switch state {
+        case .waiting(.approval): "needs-approval"
+        case .waiting(.question), .waiting(.browser), .waiting(.reply): "needs-answer"
+        case .waiting(.failed): "failed"
+        case .inProgress(.running): "working"
+        case .waiting(.important), .waiting(.pullRequest), .inProgress, .done: unread ? "unread" : "idle"
         }
     }
 

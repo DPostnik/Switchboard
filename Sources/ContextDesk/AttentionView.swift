@@ -44,36 +44,31 @@ struct AttentionView: View {
         }
     }
 
-    private func waitingSection(_ waiting: [(chat: Chat, attention: ChatAttention)]) -> some View {
+    private func waitingSection(_ waiting: [(chat: Chat, waiting: ChatState.Waiting)]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             sectionHeader(L10n.text("Ждущие чаты", "Waiting chats"), count: waiting.count)
             ForEach(waiting, id: \.chat.id) { entry in
-                Button { Task { await model.openChat(entry.chat) } } label: { waitingRow(entry.chat, entry.attention) }
+                Button { Task { await model.openChat(entry.chat) } } label: { waitingRow(entry.chat, entry.waiting) }
                     .buttonStyle(AttentionRowStyle())
                     .help(L10n.text("Открыть чат", "Open chat"))
             }
         }
     }
 
-    private func waitingRow(_ chat: Chat, _ attention: ChatAttention) -> some View {
-        let (icon, iconColor, captionColor): (String, Color, Color) = switch attention {
-        case .needsApproval, .needsAnswer: ("exclamationmark.circle.fill", DeskPalette.attention, DeskPalette.attentionInk)
-        case .failed: ("xmark.octagon.fill", DeskPalette.problem, DeskPalette.problemInk)
-        case .finishedUnread: ("circle.fill", DeskPalette.unread, DeskPalette.muted)
-        }
+    private func waitingRow(_ chat: Chat, _ waiting: ChatState.Waiting) -> some View {
         let project = model.state.projects.first { $0.id == chat.projectID }?.name
         return HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: icon)
-                .font(.ui(size: attention == .finishedUnread ? 7 : 11, weight: .semibold))
-                .foregroundStyle(iconColor)
+            Image(systemName: waiting.symbol)
+                .font(.ui(size: 11, weight: .semibold))
+                .foregroundStyle(waiting.tint)
                 .frame(width: 12)
                 .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
             VStack(alignment: .leading, spacing: 3) {
                 Text(chat.title).font(.ui(.body).weight(.medium)).foregroundStyle(DeskPalette.ink).lineLimit(1)
-                Text([attention.title, project].compactMap { $0 }.joined(separator: " · "))
-                    .font(.ui(.caption).weight(.semibold)).foregroundStyle(captionColor)
+                Text([waiting.title, project].compactMap { $0 }.joined(separator: " · "))
+                    .font(.ui(.caption).weight(.semibold)).foregroundStyle(waiting == .failed ? DeskPalette.problemInk : DeskPalette.attentionInk)
                 if let detail = model.attentionDetail(chat) {
-                    Text(detail).font(.ui(.callout)).foregroundStyle(.secondary).lineLimit(1)
+                    Text(detail).font(.ui(.callout)).foregroundStyle(.secondary).lineLimit(2)
                 }
             }
             Spacer(minLength: 0)

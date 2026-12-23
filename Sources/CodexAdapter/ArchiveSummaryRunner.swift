@@ -54,10 +54,10 @@ public actor ArchiveSummaryRunner {
     public func structured(input: String, instructions: String, schema: JSONValue, model: String, route: RequestRoute,
                            effort: String = "low", responseTimeout: Duration = .seconds(180),
                            executable: URL, home: URL, workspace: URL, providerArguments: [String],
-                           willStart: @Sendable () async throws -> Void) async throws -> String {
+                           willStart: @Sendable () async throws -> Void) async throws -> Output {
         try await generate(input: input, instructions: instructions, schema: schema, model: model, route: route,
                            executable: executable, home: home, workspace: workspace, providerArguments: providerArguments,
-                           effort: effort, responseTimeout: responseTimeout, willStart: willStart).text
+                           effort: effort, responseTimeout: responseTimeout, willStart: willStart)
     }
 
     private func generate(input: String, instructions: String, schema: JSONValue, model: String,
@@ -137,7 +137,7 @@ public actor ArchiveSummaryRunner {
         }
     }
 
-    private struct Output: Sendable { var text: String; var tokens: TokenCounters? }
+    public struct Output: Sendable { public var text: String; public var tokens: TokenCounters? }
 
     private static func collect(connection: CodexConnection, threadID: String, turnID: String, timeout: Duration) async throws -> Output {
         try await withThrowingTaskGroup(of: Output.self) { group in

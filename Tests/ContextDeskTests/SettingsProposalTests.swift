@@ -353,7 +353,7 @@ private func proposalTurnTexts(_ messages: [String]) -> [String] {
     #expect(Set(model.settingsProposalsByChat.keys) == ["a", "b"])
     #expect(Set(model.globalSettingsProposals.map(\.id)) == ["p3.json", "p4.json"])
     // Both requesting chats wait like a chat with an approval; nothing is sent before the user decides.
-    #expect(Set(model.attentionChats.filter { $0.attention == .needsApproval }.map(\.chat.id)) == ["a", "b"])
+    #expect(Set(model.attentionChats.filter { $0.waiting == .approval }.map(\.chat.id)) == ["a", "b"])
     model.chatID = "a"
     #expect(model.currentSettingsProposal?.id == "p1.json")
     let before = try await turnTexts(connection)
@@ -381,7 +381,7 @@ private func proposalTurnTexts(_ messages: [String]) -> [String] {
     model.applySettingsProposal("p3.json")
     #expect(model.state.projects[0].accessPresets == ["node"])
     model.rejectSettingsProposal("p4.json")
-    #expect(model.settingsProposals.isEmpty && model.attentionChats.allSatisfy { $0.attention != .needsApproval })
+    #expect(model.settingsProposals.isEmpty && model.attentionChats.allSatisfy { $0.waiting != .approval })
     try await Task.sleep(for: .milliseconds(100))
     let after = try await turnTexts(connection)
     #expect(after.count == 2)
