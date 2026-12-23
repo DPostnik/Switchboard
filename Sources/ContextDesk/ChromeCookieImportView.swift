@@ -48,12 +48,12 @@ struct ChromeCookieImportView: View {
                 .font(.ui(.caption)).foregroundStyle(.secondary)
             Divider()
             Text(L10n.text("Импорт сессии агентом", "Agent session import")).font(.ui(.headline))
-            Toggle(L10n.text("Любой сайт", "Any site"), isOn: $automaticAnySite).disabled(importing)
+            Toggle(L10n.text("Любой сайт", "Any site"), isOn: $automaticAnySite).pointingHandCursor().disabled(importing)
             if !automaticAnySite {
                 TextField(L10n.text("Домен сайта, например linkedin.com", "Site domain, for example linkedin.com"), text: $automaticSite)
                     .disabled(importing)
             }
-            Toggle(L10n.text("Во всех чатах", "In every chat"), isOn: $automaticAllChats).disabled(importing)
+            Toggle(L10n.text("Во всех чатах", "In every chat"), isOn: $automaticAllChats).pointingHandCursor().disabled(importing)
             Text(L10n.text("Разреши агенту переносить сессию сайта из выбранного профиля Chrome при отсутствии входа: cookies и localStorage открытой страницы (там некоторые сайты держат токен входа). Для одного сайта переносятся cookies сайта и его поддоменов; для любого сайта — только cookies, которые Chrome отправил бы открытой странице. localStorage переносится только для origin открытой вкладки. Разрешение для чата действует для этого браузерного профиля, включая чаты, которым он будет передан; разрешение для всех чатов — для каждого браузера чата. Обычный Chrome можно не закрывать.",
                            "Allow the agent to import the site session from the selected Chrome profile when sign-in is missing: cookies and the open page’s local storage (where some sites keep the login token). For one site, cookies of the site and its subdomains are imported; for any site, only the cookies Chrome would send to the open page. Local storage is transferred only for the open tab’s origin. Chat permission applies to this browser profile, including chats it is handed to; every-chat permission applies to each chat browser. Regular Chrome can stay open."))
                 .font(.ui(.caption)).foregroundStyle(.secondary)

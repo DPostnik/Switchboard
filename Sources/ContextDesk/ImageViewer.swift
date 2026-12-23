@@ -106,7 +106,7 @@ struct ImageViewerOverlay: View {
 
     private func button(_ symbol: String, _ help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) { Image(systemName: symbol).font(.system(size: 15, weight: .medium)).frame(width: 28, height: 28) }
-            .buttonStyle(.plain).contentShape(Rectangle()).help(help).accessibilityLabel(help)
+            .buttonStyle(PointerButtonStyle(base: .plain)).contentShape(Rectangle()).help(help).accessibilityLabel(help)
     }
 }
 

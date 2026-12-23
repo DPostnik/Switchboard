@@ -151,7 +151,7 @@ private struct CommandPalette: View {
             .background(selected ? DeskPalette.selection : .clear, in: RoundedRectangle(cornerRadius: 8))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PointerButtonStyle(base: .plain))
         .onHover { if $0 { selectedID = entry.id } }
         .accessibilityAddTraits(selected ? .isSelected : [])
     }

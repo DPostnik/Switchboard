@@ -115,7 +115,7 @@ struct PullRequestPopover: View {
                                      set: { _ in Task { await model.togglePullRequestWatch(chatID: chatID) } })) {
                     Text(L10n.text("Следить за PR", "Watch PR"))
                 }
-                .toggleStyle(.switch).controlSize(.small)
+                .toggleStyle(.switch).pointingHandCursor().controlSize(.small)
                 .help(L10n.text("Пока PR открыт, Switchboard проверяет его раз в 3 минуты и сообщает этому чату о падении проверок, успешных проверках, новых отзывах, конфликте, слиянии или закрытии. Агенту ничего не отправляется без твоего нажатия.",
                                 "While the PR is open, Switchboard checks it every 3 minutes and tells this chat about failing or passing checks, new reviews, a conflict, a merge or a close. Nothing is sent to the agent unless you click."))
             }

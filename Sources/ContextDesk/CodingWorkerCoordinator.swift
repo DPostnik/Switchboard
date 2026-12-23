@@ -326,7 +326,7 @@ struct CodingWorkerBar: View {
                             Image(systemName: "xmark")
                                 .font(.ui(size: 11, weight: .semibold))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PointerButtonStyle(base: .plain))
                         .foregroundStyle(.secondary)
                         .help(L10n.text("Скрыть статус кодера", "Dismiss coding worker status"))
                     }

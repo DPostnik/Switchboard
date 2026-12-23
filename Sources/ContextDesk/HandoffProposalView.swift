@@ -342,7 +342,7 @@ struct HandoffProposalCard: View {
 
             HStack(alignment: .center, spacing: .ui(12)) {
                 Toggle(L10n.text("Отдельная ветка (worktree)", "Separate branch (worktree)"), isOn: $useWorktree)
-                    .toggleStyle(.checkbox)
+                    .toggleStyle(.checkbox).pointingHandCursor()
                     .font(.ui(.callout))
                     .foregroundStyle(DeskPalette.ink)
                 ForEach(RoleAddOn.allCases) { addOn in
@@ -357,7 +357,7 @@ struct HandoffProposalCard: View {
                             .font(.ui(.callout))
                             .foregroundStyle(DeskPalette.ink)
                     }
-                    .toggleStyle(.checkbox)
+                    .toggleStyle(.checkbox).pointingHandCursor()
                 }
                 if model.projectSupportsVerifyBuild(projectID) {
                     Toggle(isOn: $skipVerifyBuild) {
@@ -365,7 +365,7 @@ struct HandoffProposalCard: View {
                             .font(.ui(.callout))
                             .foregroundStyle(DeskPalette.ink)
                     }
-                    .toggleStyle(.checkbox)
+                    .toggleStyle(.checkbox).pointingHandCursor()
                     .help(L10n.text("Разрешить коммит и пуш без проверки сборки (verify-project.py) в запущенном чате.",
                                     "Allow committing and pushing without verify build (verify-project.py) in the launched chat."))
                 }

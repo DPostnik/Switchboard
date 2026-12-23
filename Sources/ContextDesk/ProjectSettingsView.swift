@@ -440,7 +440,7 @@ struct ProjectSettingsView: View {
     private var overviewPane: some View {
         VStack(alignment: .leading, spacing: .ui(14)) {
             VStack(alignment: .leading, spacing: .ui(6)) {
-                Toggle(L10n.text("Модуль обзора", "Overview module"), isOn: $overview.enabled).toggleStyle(.switch)
+                Toggle(L10n.text("Модуль обзора", "Overview module"), isOn: $overview.enabled).toggleStyle(.switch).pointingHandCursor()
                 hint(L10n.text("Страница «Обзор» показывает карточки, показатели и события из файла проекта и его рутины. Чаты рутин скрыты из боковой панели, пока ты не закрепишь такой чат или не напишешь в нём. Ошибки и запросы одобрения остаются в «Ждёт тебя». Выключение вернёт чаты и ничего не удалит.",
                                "The Overview page shows cards, metrics and events from the project's file, and its routines. Routine chats are hidden from the sidebar until you pin one or write in it. Failures and approval requests stay in Waiting for you. Turning this off brings the chats back and deletes nothing."))
             }
@@ -560,7 +560,7 @@ struct ProjectSettingsView: View {
                         .font(.ui(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .toggleStyle(.switch)
+            .toggleStyle(.switch).pointingHandCursor()
             .settingsAnchor("sandbox.toggle", highlighted: highlightedAnchor, cornerRadius: 10)
 
             Toggle(isOn: $developmentEnvFiles) {
@@ -571,7 +571,7 @@ struct ProjectSettingsView: View {
                         .font(.ui(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .toggleStyle(.switch).disabled(!sandboxEnabled)
+            .toggleStyle(.switch).pointingHandCursor().disabled(!sandboxEnabled)
             .settingsAnchor("sandbox.env", highlighted: highlightedAnchor, cornerRadius: 10)
 
             Divider()
@@ -814,7 +814,7 @@ struct ProjectSettingsView: View {
             }
             ForEach(projectServers, id: \.name) { server in
                 VStack(alignment: .leading, spacing: 2) {
-                    Toggle(server.name, isOn: approval(server)).toggleStyle(.checkbox)
+                    Toggle(server.name, isOn: approval(server)).toggleStyle(.checkbox).pointingHandCursor()
                     Text(server.summary).font(.ui(.caption)).foregroundStyle(DeskPalette.muted).lineLimit(2).truncationMode(.middle)
                         .help(server.summary)
                     if let saved = mcpServers[server.name], saved != server.fingerprint {

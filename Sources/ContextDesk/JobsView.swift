@@ -438,7 +438,7 @@ struct JobsView: View {
                         .font(.ui(.caption).weight(.medium))
                         .foregroundStyle(job.enabled ? DeskPalette.ink : DeskPalette.muted)
                 }
-                .toggleStyle(.switch).controlSize(.small)
+                .toggleStyle(.switch).pointingHandCursor().controlSize(.small)
                 .disabled(active != nil || !model.schedulerReady)
                 .help(job.enabled ? L10n.text("Поставить рутину на паузу", "Pause routine") : L10n.text("Включить расписание", "Enable schedule"))
             }

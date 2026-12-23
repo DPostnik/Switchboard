@@ -13,7 +13,7 @@ struct DictationSettings: View {
     var body: some View {
         DeskSettingsCard(L10n.text("Голосовой ввод", "Voice input")) {
             Toggle(L10n.text("Кнопка диктовки в поле сообщения", "Dictation button in the message field"), isOn: $enabled)
-                .toggleStyle(.switch)
+                .toggleStyle(.switch).pointingHandCursor()
             if enabled {
                 DeskLabeledSelect(
                     title: L10n.text("Язык диктовки", "Dictation language"),

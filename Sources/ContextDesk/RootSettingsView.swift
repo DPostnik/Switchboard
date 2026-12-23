@@ -302,7 +302,7 @@ struct SettingsView: View {
             DeskSettingsCard(L10n.text("Мой Chrome", "My Chrome")) {
                 Toggle(L10n.text("Разрешить подключение моего Chrome", "Allow my Chrome to connect"),
                        isOn: Binding(get: { model.state.userChromeEnabled != false }, set: { model.selectUserChromeEnabled($0) }))
-                    .toggleStyle(.switch)
+                    .toggleStyle(.switch).pointingHandCursor()
                 UserChromeSetupView(enabled: model.state.userChromeEnabled != false)
             }
             .settingsAnchor("browser.mychrome", highlighted: highlightedAnchor)
@@ -312,7 +312,7 @@ struct SettingsView: View {
                        isOn: Binding(get: { model.state.browserEnabled == true }, set: {
                            model.selectBrowserEnabled($0); browserApply.schedule(model: model)
                        }))
-                    .toggleStyle(.switch)
+                    .toggleStyle(.switch).pointingHandCursor()
                 Text(L10n.text("Изолированный Chrome со своим профилем для каждого чата. Войти на сайты можно вручную или импортировать входы через меню браузера чата.",
                                "An isolated Chrome with its own profile for each chat. Sign in manually or import sign-ins from the chat’s browser menu."))
                     .font(.ui(.callout)).foregroundStyle(.secondary)
@@ -407,7 +407,7 @@ private struct CodingWorkerSettingsCard: View {
                     }
                 )
             )
-            .toggleStyle(.switch)
+            .toggleStyle(.switch).pointingHandCursor()
             Text(L10n.text(
                 "В чатах Antigravity (Gemini) простые правки выполняются напрямую, а многофайловый код и рефакторинг делегируются в Claude CLI в той же песочнице проекта. Переопределить для конкретного проекта можно в Настройках проекта → Модель.",
                 "In Antigravity (Gemini) chats, simple edits run directly while multi-file coding and refactors delegate to Claude CLI under the same project sandbox. Override per project in Project Settings → Model."

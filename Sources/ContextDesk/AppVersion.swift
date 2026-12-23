@@ -165,7 +165,7 @@ struct SidebarVersionLine: View {
             .font(.ui(.caption2)).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
             .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PointerButtonStyle(base: .plain))
         .help([running, mainHelp, next].compactMap { $0 }.joined(separator: "\n"))
         .accessibilityLabel([running, main, next].compactMap { $0 }.joined(separator: ". "))
         .task(id: restart.requested) {

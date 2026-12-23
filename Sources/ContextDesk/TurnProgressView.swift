@@ -382,7 +382,7 @@ struct TurnProgressSettings: View {
                 L10n.text("Автоматическая AI-сводка каждые 60 с (Antigravity)",
                           "Automatic AI summary every 60s (Antigravity)"),
                 isOn: $autoSummaryEnabled
-            )
+            ).pointingHandCursor()
             Text(L10n.text(
                 "Когда выключено, панель прогресса работает с нулевым расходом токенов (шаги, активный инструмент и таймер), а AI-сводку можно запросить вручную кнопкой ↻.",
                 "When off, the progress bar uses zero tokens (steps, active tool, and timer), and you can still request an AI summary manually with ↻."

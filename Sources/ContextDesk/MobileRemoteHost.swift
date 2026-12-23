@@ -853,7 +853,7 @@ struct MobileRemoteSettings: View {
         DeskSettingsCard(L10n.text("Телефон и веб · Supabase", "Phone & web · Supabase")) {
             Group {
             Toggle(L10n.text("Принимать оригиналы файлов", "Accept original files"), isOn: $host.attachmentsEnabled)
-                .toggleStyle(.switch)
+                .toggleStyle(.switch).pointingHandCursor()
             TextField("Supabase URL", text: $host.url).textFieldStyle(.roundedBorder)
             SecureField(L10n.text("Публичный ключ", "Public key"), text: $host.key).textFieldStyle(.roundedBorder)
             TextField(L10n.text("Почта Supabase", "Supabase email"), text: $host.email).textFieldStyle(.roundedBorder)
@@ -862,9 +862,9 @@ struct MobileRemoteSettings: View {
             Text(L10n.text("В вебе видны все проекты, скрытые - отдельным списком.", "The web shows every project; hidden ones are in a separate list."))
                 .font(.ui(.caption)).foregroundStyle(.secondary)
             Toggle(L10n.text("Включать доступ при запуске приложения", "Enable access when the app launches"), isOn: $host.autoEnable)
-                .toggleStyle(.switch)
+                .toggleStyle(.switch).pointingHandCursor()
             Toggle(L10n.text("Редкие обновления, пока телефон не используется", "Infrequent updates while the phone is not in use"), isOn: $host.quietPublishing)
-                .toggleStyle(.switch)
+                .toggleStyle(.switch).pointingHandCursor()
             if host.quietPublishing {
                 DeskLabeledSelect(
                     title: L10n.text("Интервал без телефона", "Interval without the phone"),
@@ -923,11 +923,11 @@ struct MobilePushSettings: View {
         Group {
             Text(L10n.text("Web Push-уведомления", "Web Push notifications")).font(.ui(.headline))
             Toggle(L10n.text("Отправлять уведомления", "Send notifications"), isOn: $host.pushEnabled)
-                .toggleStyle(.switch)
+                .toggleStyle(.switch).pointingHandCursor()
             Text(L10n.text("Ключ VAPID создаётся на Mac автоматически.", "A VAPID key is generated on your Mac automatically."))
                 .font(.ui(.caption)).foregroundStyle(.secondary)
-            Toggle(L10n.text("Только пока я отошёл от Mac", "Only while I am away from the Mac"), isOn: $host.pushOnlyAway)
-            Toggle(L10n.text("Включать название чата и текст", "Include chat title and text"), isOn: $host.pushDetail)
+            Toggle(L10n.text("Только пока я отошёл от Mac", "Only while I am away from the Mac"), isOn: $host.pushOnlyAway).pointingHandCursor()
+            Toggle(L10n.text("Включать название чата и текст", "Include chat title and text"), isOn: $host.pushDetail).pointingHandCursor()
             Text(L10n.text("Web Push шифруется до браузера. По умолчанию передаются только тип события и название проекта.", "Web Push is end-to-end encrypted to the browser. By default, only the event type and project name are sent."))
                 .font(.ui(.caption)).foregroundStyle(.secondary)
             Button(L10n.text("Отправить тестовое уведомление", "Send test notification")) { push.test() }

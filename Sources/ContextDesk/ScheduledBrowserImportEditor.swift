@@ -22,7 +22,7 @@ struct ScheduledBrowserImportEditor: View {
                 options: profiles.map { DeskSelectOption(value: $0.id, title: $0.name + " (" + $0.id + ")") }
             )
             Toggle(L10n.text("Любой сайт", "Any site"), isOn: $anySite)
-                .toggleStyle(.switch)
+                .toggleStyle(.switch).pointingHandCursor()
             if !anySite { TextField(L10n.text("Домен сайта", "Site domain"), text: $site).textFieldStyle(.roundedBorder) }
             HStack(spacing: .ui(8)) {
                 Button(L10n.text("Разрешить для всех запусков", "Allow for every run")) {

@@ -33,7 +33,7 @@ struct FolderRootsEditor: View {
                         }
                     }
                     Spacer(minLength: .ui(8))
-                    Toggle(L10n.text("Запись", "Write"), isOn: $roots[index].writable).toggleStyle(.checkbox)
+                    Toggle(L10n.text("Запись", "Write"), isOn: $roots[index].writable).toggleStyle(.checkbox).pointingHandCursor()
                     Button { roots.remove(at: index) } label: { Image(systemName: "minus.circle") }
                         .buttonStyle(PointerButtonStyle(base: .plain))
                         .accessibilityLabel(L10n.text("Убрать папку", "Remove folder"))

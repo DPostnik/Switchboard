@@ -75,7 +75,7 @@ struct MainWindowScreenSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: .ui(6)) {
             Toggle(L10n.text("Открывать окно на встроенном экране Mac", "Open the window on the built-in Mac display"), isOn: $onBuiltIn)
-                .toggleStyle(.switch)
+                .toggleStyle(.switch).pointingHandCursor()
             Text(L10n.text("При запуске окно всегда появляется на экране ноутбука. Выключи, чтобы macOS выбирала монитор сама.",
                            "At launch, the window appears on the MacBook screen. Turn off to let macOS choose the display."))
                 .font(.ui(.caption)).foregroundStyle(.secondary)

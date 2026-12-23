@@ -54,7 +54,7 @@ private struct ComposerAttachmentTile: View {
                     .background(Capsule().fill(Color.black.opacity(0.55))).padding(4)
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PointerButtonStyle(base: .plain))
         .help(url.path + "\n" + L10n.text("\(label): нажмите, чтобы открыть", "\(label): click to open"))
         .overlay(alignment: .topTrailing) {
             Button(action: remove) {
@@ -62,7 +62,7 @@ private struct ComposerAttachmentTile: View {
                     .frame(width: 18, height: 18).background(Circle().fill(Color.black.opacity(0.65)))
                     .overlay(Circle().stroke(Color.white.opacity(0.9), lineWidth: 1))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PointerButtonStyle(base: .plain))
             .help(L10n.text("Убрать из сообщения", "Remove from the message"))
             .accessibilityLabel(L10n.text("Убрать \(label) из сообщения", "Remove \(label) from the message"))
             .offset(x: 6, y: -6)

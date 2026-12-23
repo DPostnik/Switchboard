@@ -269,7 +269,7 @@ private struct HandoffPlanPopover: View {
                                 .font(.ui(.callout).weight(.medium))
                                 .foregroundStyle(DeskPalette.ink)
                         }
-                        .toggleStyle(.switch)
+                        .toggleStyle(.switch).pointingHandCursor()
                         .controlSize(.small)
                         .disabled(!control.autoAdvanceEnabled && operatorBlocked)
                         Spacer(minLength: 0)
@@ -304,7 +304,7 @@ private struct HandoffPlanPopover: View {
                                 .font(.ui(.caption))
                                 .foregroundStyle(DeskPalette.inkSoft)
                         }
-                        .toggleStyle(.checkbox)
+                        .toggleStyle(.checkbox).pointingHandCursor()
                         .controlSize(.small)
                     }
 
@@ -684,7 +684,7 @@ private struct HandoffPlanStepInlineControls: View {
                             .font(.ui(.caption))
                             .foregroundStyle(DeskPalette.inkSoft)
                     }
-                    .toggleStyle(.checkbox)
+                    .toggleStyle(.checkbox).pointingHandCursor()
                     .controlSize(.small)
                 }
                 if model.projectSupportsVerifyBuild(step.targetProjectID) {
@@ -703,7 +703,7 @@ private struct HandoffPlanStepInlineControls: View {
                             .font(.ui(.caption))
                             .foregroundStyle(DeskPalette.inkSoft)
                     }
-                    .toggleStyle(.checkbox)
+                    .toggleStyle(.checkbox).pointingHandCursor()
                     .controlSize(.small)
                 }
                 Spacer(minLength: 0)
@@ -964,7 +964,7 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
                                 .font(.ui(.caption))
                                 .foregroundStyle(DeskPalette.ink)
                         }
-                        .toggleStyle(.checkbox)
+                        .toggleStyle(.checkbox).pointingHandCursor()
                     }
                     let verifyBuildSteps = remaining.filter { model.projectSupportsVerifyBuild($0.targetProjectID) }
                     if !verifyBuildSteps.isEmpty {
@@ -979,11 +979,11 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
                                 .font(.ui(.caption))
                                 .foregroundStyle(DeskPalette.ink)
                         }
-                        .toggleStyle(.checkbox)
+                        .toggleStyle(.checkbox).pointingHandCursor()
                     }
                     Spacer(minLength: 0)
                     Toggle(L10n.text("Открывать чат после автозапуска", "Open chat after auto-launch"), isOn: $openChatAfterAutoLaunch)
-                        .toggleStyle(.checkbox)
+                        .toggleStyle(.checkbox).pointingHandCursor()
                         .font(.ui(.caption))
                         .foregroundStyle(DeskPalette.ink)
                 }
@@ -1134,7 +1134,7 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
                                             .font(.ui(.caption))
                                             .foregroundStyle(DeskPalette.inkSoft)
                                     }
-                                    .toggleStyle(.checkbox)
+                                    .toggleStyle(.checkbox).pointingHandCursor()
                                     .controlSize(.small)
                                 }
                                 if model.projectSupportsVerifyBuild(step.targetProjectID) {
@@ -1150,7 +1150,7 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
                                             .font(.ui(.caption))
                                             .foregroundStyle(DeskPalette.inkSoft)
                                     }
-                                    .toggleStyle(.checkbox)
+                                    .toggleStyle(.checkbox).pointingHandCursor()
                                     .controlSize(.small)
                                 }
                                 Spacer(minLength: 0)
@@ -1350,7 +1350,7 @@ private struct HandoffPlanStepEditSheet: View {
                     options: projects.map { DeskSelectOption(value: $0.id, title: $0.name) }
                 )
                 Toggle(L10n.text("Отдельная ветка (worktree)", "Separate branch (worktree)"), isOn: $useWorktree)
-                    .toggleStyle(.checkbox)
+                    .toggleStyle(.checkbox).pointingHandCursor()
                     .font(.ui(.callout))
                     .foregroundStyle(DeskPalette.ink)
                 Spacer(minLength: 0)
@@ -1401,7 +1401,7 @@ private struct HandoffPlanStepEditSheet: View {
                             .font(.ui(.callout))
                             .foregroundStyle(DeskPalette.ink)
                     }
-                    .toggleStyle(.checkbox)
+                    .toggleStyle(.checkbox).pointingHandCursor()
                 }
                 Spacer(minLength: 0)
             }

@@ -259,7 +259,7 @@ struct JobEditor: View {
                         Text(intervalFreq == "HOURLY"
                              ? L10n.text("Каждые \(scheduleInterval.wrappedValue) ч.", "Every \(scheduleInterval.wrappedValue) hr")
                              : L10n.text("Каждые \(scheduleInterval.wrappedValue) мин.", "Every \(scheduleInterval.wrappedValue) min"))
-                    }
+                    }.pointingHandCursor()
                 }
 
                 Text(RoutineScheduleCache.readable(job.schedule.rule))
@@ -273,13 +273,13 @@ struct JobEditor: View {
                                "Import transfers instructions only. Disable the original schedule before enabling this one."))
                     .font(.ui(.caption)).foregroundStyle(DeskPalette.muted)
                 Toggle(L10n.text("Исходное расписание отключено", "I disabled the original schedule"), isOn: $job.sourceDisabled)
-                    .toggleStyle(.switch)
+                    .toggleStyle(.switch).pointingHandCursor()
             }
 
             if mode != .manual {
                 DeskPalette.border.frame(height: 1)
                 Toggle(L10n.text("Включить расписание", "Enable schedule"), isOn: $job.enabled)
-                    .toggleStyle(.switch)
+                    .toggleStyle(.switch).pointingHandCursor()
             }
         }
         .animation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0), value: mode)
@@ -424,7 +424,7 @@ struct JobEditor: View {
             L10n.text("Не архивировать до прочтения", "Wait until read before auto-archiving"),
             isOn: Binding(get: { job.keepsChatsFromAutoArchive }, set: { job.keepChatsActive = $0 ? true : nil })
         )
-        .toggleStyle(.switch)
+        .toggleStyle(.switch).pointingHandCursor()
         Text(L10n.text("Чаты этого задания не архивируются, пока ты их не прочитаешь. После прочтения они архивируются, если от тебя ничего не нужно. Чаты с BLOCKER и ошибками не архивируются в любом случае.",
                        "Run chats stay active until you read them. Once read, they auto-archive if nothing is needed from you. Chats with BLOCKER items or run errors are never auto-archived anyway."))
             .font(.ui(.caption)).foregroundStyle(DeskPalette.muted)
@@ -478,7 +478,7 @@ struct JobEditor: View {
                     step: 5
                 ) {
                     Text(L10n.text("Лимит времени: \(Int(job.precondition?.timeout ?? 60)) с", "Time limit: \(Int(job.precondition?.timeout ?? 60)) s"))
-                }
+                }.pointingHandCursor()
             }
             Text(L10n.text("Выполняется без модели: код 0 запускает агента с выводом команды, код 1 пропускает запуск без траты лимитов, другой код требует внимания. Агенты не могут менять это поле.",
                            "Runs without a model: exit 0 starts the agent with the output, exit 1 skips without using limits, any other exit flags attention. Agents cannot edit this field."))

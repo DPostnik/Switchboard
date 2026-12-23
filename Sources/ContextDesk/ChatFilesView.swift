@@ -458,7 +458,7 @@ struct ChatFilesSidebar: View {
                     }
                     .font(.system(size: 10.5)).foregroundStyle(DeskPalette.accentDeep)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PointerButtonStyle(base: .plain))
                 .help(L10n.text("Перейти к упоминанию в чате; повторное нажатие — к более раннему",
                                 "Go to the mention in the chat; click again for an earlier one"))
             } action: {
@@ -513,7 +513,7 @@ struct ChatFilesSidebar: View {
         Button(expanded.wrappedValue ? L10n.text("Свернуть", "Show less") : L10n.text("Ещё \(hidden)", "\(hidden) more")) {
             withAnimation(Self.motion) { expanded.wrappedValue.toggle() }
         }
-        .buttonStyle(.plain).font(.ui(size: 11.5)).foregroundStyle(DeskPalette.accentDeep)
+        .buttonStyle(PointerButtonStyle(base: .plain)).font(.ui(size: 11.5)).foregroundStyle(DeskPalette.accentDeep)
         .padding(.horizontal, 16).padding(.top, 4)
     }
 
@@ -814,7 +814,7 @@ private struct ChatChangeDiffView: View {
             .help(L10n.text("Изменения этого хода: комментарии для агента и возврат файлов",
                             "This turn's changes: comments for the agent and restoring files"))
         }
-        .buttonStyle(.borderless).controlSize(.small)
+        .buttonStyle(PointerButtonStyle(base: .borderless)).controlSize(.small)
         .padding(.horizontal, 12).padding(.vertical, 7)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(DeskPalette.subtle)

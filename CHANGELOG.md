@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- The hand cursor now appears over every checkbox, switch and stepper on the Mac, and over the buttons that lacked it: the document preview, the command palette, the image viewer, attachments, the model list and the chat files.
+
 - A question in `Needs you` on the Mac now says what to decide, what happened and why it matters, with up to three buttons for the replies the agent itself offered. A button sends exactly its text to the chat, once: a chat that changed meanwhile gets nothing, and when the outcome is unclear the page says so and does not offer the reply again. Permission requests, question forms and launch cards are answered as before. `Not relevant` removes a question until the next reply in its chat, more than three waiting chats fold under `N more`, and a chat that only asked you to launch its card stops waiting once you did. A scheduled task's message shows its request first and the reason below, and a message that a project card already asks about is no longer listed twice. The questions come from the same check that ran before, so a finished turn still costs one light model call; chats that already wait are checked once more after the update.
 - A chat whose launch card you already launched no longer stays in `Needs you` with the request to launch it.
 

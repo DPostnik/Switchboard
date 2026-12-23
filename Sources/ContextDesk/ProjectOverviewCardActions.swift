@@ -59,7 +59,7 @@ struct ProjectOverviewCardActions: View {
             Picker(selection: $input) {
                 ForEach(options) { Text(verbatim: $0.label).tag($0.id) }
             } label: { Text(verbatim: action.label) }
-            .pickerStyle(.radioGroup).labelsHidden().accessibilityLabel(Text(verbatim: action.label))
+            .pickerStyle(.radioGroup).labelsHidden().pointingHandCursor().accessibilityLabel(Text(verbatim: action.label))
         default:
             TextEditor(text: $input).font(.ui(.body)).scrollContentBackground(.hidden)
                 .frame(minHeight: .ui(110), maxHeight: .ui(260)).padding(8)

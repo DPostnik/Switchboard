@@ -1,26 +1,6 @@
-import AppKit
 import ContextCore
 import ContextTranscript
 import SwiftUI
-
-extension View {
-    func pointingHandCursor() -> some View {
-        modifier(ControlPointerModifier())
-    }
-}
-
-private struct ControlPointerModifier: ViewModifier {
-    @Environment(\.isEnabled) private var isEnabled
-
-    @ViewBuilder func body(content: Content) -> some View {
-        if #available(macOS 15.0, *) {
-            // Let SwiftUI own cursor priority and restoration alongside its controls.
-            content.pointerStyle(isEnabled ? .link : nil)
-        } else {
-            content.overlay(ControlCursorRegion())
-        }
-    }
-}
 
 /// Apply the cursor only to the disclosure's clickable header, not its selectable text.
 struct PointerDisclosureStyle: DisclosureGroupStyle {
@@ -69,31 +49,5 @@ struct PointerButtonStyle<Base: PrimitiveButtonStyle>: PrimitiveButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         base.makeBody(configuration: configuration).pointingHandCursor()
-    }
-}
-
-private struct ControlCursorRegion: NSViewRepresentable {
-    @Environment(\.isEnabled) private var isEnabled
-
-    func makeNSView(context: Context) -> CursorView { CursorView() }
-
-    func updateNSView(_ view: CursorView, context: Context) {
-        guard view.isControlEnabled != isEnabled else { return }
-        view.isControlEnabled = isEnabled
-        view.window?.invalidateCursorRects(for: view)
-    }
-
-    final class CursorView: NSView {
-        var isControlEnabled = true
-
-        // The region supplies a cursor only; clicks still reach the SwiftUI control.
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-        override func resetCursorRects() {
-            super.resetCursorRects()
-            if isControlEnabled && !visibleRect.isEmpty {
-                addCursorRect(visibleRect, cursor: .pointingHand)
-            }
-        }
     }
 }

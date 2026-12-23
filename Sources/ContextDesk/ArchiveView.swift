@@ -351,7 +351,7 @@ struct ArchiveView: View {
                         .font(.ui(.callout).weight(.medium))
                         .foregroundStyle(DeskPalette.ink)
                 }
-                .toggleStyle(.switch)
+                .toggleStyle(.switch).pointingHandCursor()
                 .controlSize(.small)
                 HStack(spacing: .ui(8)) {
                     Text(L10n.text("Через", "After"))

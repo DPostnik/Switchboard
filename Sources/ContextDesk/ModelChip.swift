@@ -187,7 +187,7 @@ struct ModelChip: View {
                     get: { model.currentChatUsesSubagents },
                     set: { model.setCurrentChatUsesSubagents($0) }
                 ))
-                .toggleStyle(.checkbox)
+                .toggleStyle(.checkbox).pointingHandCursor()
                 .font(.ui(.callout))
                 .padding(.horizontal, .ui(6)).padding(.vertical, .ui(4))
                 .help(L10n.text("Делегирование реализации для этого чата.", "Delegate implementation in this chat."))
@@ -198,7 +198,7 @@ struct ModelChip: View {
                     get: { model.currentChatSkipsVerifyBuild },
                     set: { model.setCurrentChatSkipsVerifyBuild($0) }
                 ))
-                .toggleStyle(.checkbox)
+                .toggleStyle(.checkbox).pointingHandCursor()
                 .font(.ui(.callout))
                 .padding(.horizontal, .ui(6)).padding(.vertical, .ui(4))
                 .help(L10n.text("Разрешить коммит и пуш без проверки сборки (verify-project.py) в этом чате.",
@@ -434,7 +434,7 @@ private struct ModelMenuRow: View {
                         in: RoundedRectangle(cornerRadius: .ui(5)))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PointerButtonStyle(base: .plain))
         .onHover { hovering = $0 }
         .accessibilityAddTraits(selected ? .isSelected : [])
     }

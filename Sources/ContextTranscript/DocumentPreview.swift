@@ -384,13 +384,13 @@ public struct DocumentPreviewView: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 if let onShowFiles, !session.expanded {
-                    Button(action: onShowFiles) { Image(systemName: "list.bullet.indent") }
+                    Button(action: onShowFiles) { Image(systemName: "list.bullet.indent") }.pointingHandCursor()
                         .help(L10n.text("К файлам проекта", "Back to project files"))
                 }
-                Button { session.goBack() } label: { Image(systemName: "chevron.left") }
+                Button { session.goBack() } label: { Image(systemName: "chevron.left") }.pointingHandCursor()
                     .disabled(!session.canGoBack).help(L10n.text("Назад", "Back"))
                     .keyboardShortcut("[", modifiers: .command)
-                Button { session.goForward() } label: { Image(systemName: "chevron.right") }
+                Button { session.goForward() } label: { Image(systemName: "chevron.right") }.pointingHandCursor()
                     .disabled(!session.canGoForward).help(L10n.text("Вперёд", "Forward"))
                     .keyboardShortcut("]", modifiers: .command)
                 Image(nsImage: NSWorkspace.shared.icon(forFile: model.url.path))
@@ -400,7 +400,7 @@ public struct DocumentPreviewView: View {
                     .help(model.url.path)
                 Spacer(minLength: 8)
                 if model.text != nil {
-                    Button { model.showFind() } label: { Image(systemName: "magnifyingglass") }
+                    Button { model.showFind() } label: { Image(systemName: "magnifyingglass") }.pointingHandCursor()
                         .help(L10n.text("Найти в документе (⌘F)", "Find in document (⌘F)"))
                 }
                 Menu {
@@ -408,19 +408,19 @@ public struct DocumentPreviewView: View {
                 } label: { Image(systemName: "arrow.up.forward.app") } primaryAction: {
                     EditorLauncher.open(model.url.path, line: model.line)
                 }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().pointingHandCursor()
                     .help(EditorLauncher.openTitle + (model.line.map { L10n.text(" на строке \($0)", " at line \($0)") } ?? ""))
-                Button { NSWorkspace.shared.activateFileViewerSelecting([model.url]) } label: { Image(systemName: "folder") }
+                Button { NSWorkspace.shared.activateFileViewerSelecting([model.url]) } label: { Image(systemName: "folder") }.pointingHandCursor()
                     .help(L10n.text("Показать в Finder", "Show in Finder"))
                 Button { session.expanded.toggle() } label: {
                     Image(systemName: session.expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                }
+                }.pointingHandCursor()
                     .help(session.expanded ? L10n.text("Вернуть рядом с чатом (⇧⌘↩)", "Back beside the chat (⇧⌘↩)")
                                            : L10n.text("Развернуть на всё окно (⇧⌘↩)", "Expand to the whole window (⇧⌘↩)"))
                     .accessibilityLabel(session.expanded ? L10n.text("Вернуть рядом с чатом", "Back beside the chat")
                                                          : L10n.text("Развернуть на всё окно", "Expand to the whole window"))
                     .keyboardShortcut(.return, modifiers: [.command, .shift])
-                Button { if session.expanded { session.expanded = false } else { session.close() } } label: { Image(systemName: "xmark") }
+                Button { if session.expanded { session.expanded = false } else { session.close() } } label: { Image(systemName: "xmark") }.pointingHandCursor()
                     .help(session.expanded ? L10n.text("Вернуть рядом с чатом (Esc)", "Back beside the chat (Esc)") : L10n.text("Закрыть предпросмотр", "Close preview"))
                     .keyboardShortcut(.cancelAction)
             }

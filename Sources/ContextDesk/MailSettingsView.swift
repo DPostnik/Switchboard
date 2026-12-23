@@ -25,7 +25,7 @@ struct MailSettingsView: View {
                 .foregroundStyle(DeskPalette.inkSoft)
                 .fixedSize(horizontal: false, vertical: true)
 
-                Toggle(L10n.text("Включить почтовый коннектор", "Enable mail connector"), isOn: $config.enabled)
+                Toggle(L10n.text("Включить почтовый коннектор", "Enable mail connector"), isOn: $config.enabled).pointingHandCursor()
 
                 Picker(L10n.text("Провайдер", "Provider"), selection: Binding(
                     get: { config.preset },
@@ -35,7 +35,7 @@ struct MailSettingsView: View {
                         Text(preset.title).tag(preset)
                     }
                 }
-                .pickerStyle(.segmented)
+                .pickerStyle(.segmented).pointingHandCursor()
 
                 VStack(alignment: .leading, spacing: 6) {
                     Text(L10n.text("Адрес почты", "Email address"))
@@ -101,7 +101,7 @@ struct MailSettingsView: View {
                     Button(L10n.text("Сохранить", "Save")) {
                         Task { await save() }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(PointerButtonStyle(base: .borderedProminent))
 
                     Button(isTesting ? L10n.text("Проверка…", "Testing…") : L10n.text("Проверить подключение", "Test connection")) {
                         Task { await testConnection() }

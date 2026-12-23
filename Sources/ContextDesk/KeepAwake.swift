@@ -183,11 +183,11 @@ struct KeepAwakeSettings: View {
         VStack(alignment: .leading, spacing: .ui(6)) {
             Toggle(L10n.text("Не давать Mac засыпать", "Keep Mac awake"),
                    isOn: Binding(get: { controller.enabled }, set: { controller.setEnabled($0) }))
-                .toggleStyle(.switch)
+                .toggleStyle(.switch).pointingHandCursor()
             if controller.enabled {
                 Toggle(L10n.text("Также при питании от батареи", "Also on battery power"),
                        isOn: Binding(get: { controller.allowOnBattery }, set: { controller.setAllowOnBattery($0) }))
-                    .toggleStyle(.switch)
+                    .toggleStyle(.switch).pointingHandCursor()
             }
             Text(controller.allowOnBattery
                  ? L10n.text(
