@@ -64,7 +64,9 @@ import ContextCore
         return turn?.items.last { $0.kind == "assistant" }?.text
     }
 
-    func openAttention() {
+    /// A notification opens all projects, so the item it is about is on the page.
+    func openAttention(keepingProject: Bool = false) {
+        if !keepingProject { attentionState.overviewProjectID = nil }
         showingArchive = false; archiveViewingChat = false; showingJobs = false
         showingAttention = true
     }
@@ -97,7 +99,7 @@ import ContextCore
         }
     }
 
-    /// The Dock shows the same number as the sidebar's "Needs you" row.
+    /// The Dock shows the same number as the sidebar's Overview row.
     func refreshDockBadge() {
         let count = needsYouCount
         NSApplication.shared.dockTile.badgeLabel = count == 0 ? nil : String(count)

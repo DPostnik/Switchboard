@@ -375,7 +375,7 @@ extension DeskModel {
 
     private func notifyPullRequestAlerts(_ alerts: [PullRequestAlert]) {
         refreshDockBadge()
-        // System notifications need an app bundle; headless hosts (tests) keep the "Needs you" item only.
+        // System notifications need an app bundle; headless hosts (tests) keep the Overview item only.
         guard Bundle.main.bundleURL.pathExtension == "app" else { return }
         for alert in alerts {
             let chat = state.chats.first { $0.id == alert.chatID }
@@ -384,7 +384,7 @@ extension DeskModel {
             if let chat { content.subtitle = chat.title }
             content.body = PullRequestText.alert(alert)
             content.sound = .default
-            // Opens "Needs you", where the alert offers its actions.
+            // Opens Overview, where the alert offers its actions.
             content.userInfo = ["attentionID": alert.id.uuidString, "threadID": alert.chatID]
             UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "pull-request:" + alert.id.uuidString, content: content, trigger: nil),
                                                    withCompletionHandler: nil)

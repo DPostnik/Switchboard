@@ -1,6 +1,6 @@
 import Foundation
 
-/// Where a chat stands for the user. The "Needs you" page, the badge, the sidebar icon and auto-archive read this one answer.
+/// Where a chat stands for the user. The Overview page, the badge, the sidebar icon and auto-archive read this one answer.
 public enum ChatState: Equatable, Sendable {
     /// What the chat needs from the user, most urgent first.
     public enum Waiting: Int, Comparable, Sendable {

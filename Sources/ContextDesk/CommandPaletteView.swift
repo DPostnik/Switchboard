@@ -251,8 +251,8 @@ private struct CommandPalette: View {
             // The open panel is modal; let the palette close first.
             DispatchQueue.main.async { model.openProject() }
         })
-        actions.append(PaletteAction(id: "needs-you", icon: "tray", title: L10n.text("Ждёт тебя", "Needs you"),
-                                     keywords: "needs you attention inbox ждёт тебя внимание") { [model] in model.openAttention() })
+        actions.append(PaletteAction(id: "overview", icon: "tray", title: L10n.text("Обзор", "Overview"),
+                                     keywords: "overview needs you waiting attention inbox done обзор ждёт тебя внимание готово") { [model] in model.openAttention(keepingProject: true) })
         actions.append(PaletteAction(id: "schedule", icon: "calendar", title: L10n.text("Расписание", "Schedule"),
                                      keywords: "schedule scheduled jobs расписание задания") { [model] in model.openSchedule() })
         actions.append(PaletteAction(id: "archive", icon: "archivebox", title: L10n.text("Архив", "Archive"),

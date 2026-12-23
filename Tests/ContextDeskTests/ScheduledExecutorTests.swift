@@ -191,7 +191,7 @@ private actor ScriptedScheduledExecutor: AgentScheduledExecutor {
     let run = try #require(model.jobLedger.runs.first)
     #expect(run.status == .blocked)
     let chat = try #require(model.state.chats.first { $0.scheduledRecord == run.id })
-    #expect(run.threadID == chat.id && chat.title == "Morning" && chat.unreadCompletionID != nil)
+    #expect(run.threadID == chat.id && chat.scheduledJobID == job.id && chat.title == "Morning" && chat.unreadCompletionID != nil)
 
     // Opening never contacts an engine (Claude is not connected here) and nothing is dispatched.
     try FileManager.default.removeItem(at: root.appendingPathComponent("sent"))

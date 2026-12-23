@@ -353,6 +353,11 @@ Do not reopen these without the user.
   without user activity (30 at most), and recorded task tabs of a routine chat with no running turn. It does so
   under `operation.lock` with the profile's current lease, never during a tool call, never repeats a close, and
   never closes a tab of a person, a profile under user control, or a browser with an unknown outcome.
+- **Project Overview module (channel 3, 2026-12-23, `ProjectOverview.swift`, `ProjectOverviewCenter.swift`):** off by
+  default; only the user turns it on in the project settings. The app reads one JSON file inside the project (relative
+  path, no `..`, no symlink in any component, regular file, size limit) and shows it as data: text is never Markdown or a
+  command, and links are `https` only and open by a click. It grants nothing to agents. The stored action script and
+  handler model are not run or used yet; running them needs its own decision here first.
 - **User activity:** the app reads only which app is in front and the time since the last input event
   (`CGEventSource`); it never reads keys, clicks or page content, and needs no macOS permission.
 - **Grant review:** grants are reviewed about twice a week (section 7).

@@ -47,6 +47,9 @@ public struct Project: Identifiable, Codable, Hashable, Sendable {
     public var chatModels: [String: ModelChoice]?
     /// Optional per-project override for delegating Antigravity (Gemini) coding tasks to a Claude CLI worker.
     public var codingWorker: CodingWorkerOverride?
+    /// The Overview module; nil means off. Set only by the user in the project settings.
+    public var overview: OverviewModule?
+    public var hasOverviewModule: Bool { overview?.enabled == true }
     public init(path: String) {
         self.id = UUID(); self.path = URL(fileURLWithPath: path).standardizedFileURL.path
         self.name = URL(fileURLWithPath: path).lastPathComponent
@@ -257,6 +260,10 @@ public struct Chat: Identifiable, Codable, Hashable, Sendable {
     /// its transcript exists only in local history and it never dispatches or resumes work.
     public var scheduledRecord: UUID?
     public var isScheduledRecord: Bool { scheduledRecord != nil }
+    /// The scheduled job whose run started this chat; stays after the job or its run history is gone.
+    public var scheduledJobID: UUID?
+    /// The user wrote in this scheduled run's chat, so the sidebar lists it like any other chat.
+    public var userJoined: Bool?
     public var id: String
     public var projectID: UUID
     public var title: String

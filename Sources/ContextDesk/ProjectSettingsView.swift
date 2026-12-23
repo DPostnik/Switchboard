@@ -9,7 +9,7 @@ import ContextTranscript
 /// request can never change them. Every edit applies on Save.
 struct ProjectSettingsView: View {
     enum Pane: String, CaseIterable, Identifiable, Hashable, Sendable {
-        case roles, model, sandbox, browser, advanced
+        case roles, model, sandbox, browser, overview, advanced
         var id: String { rawValue }
         var title: String {
             switch self {
@@ -17,6 +17,7 @@ struct ProjectSettingsView: View {
             case .model: L10n.text("Модель", "Model")
             case .sandbox: L10n.text("Песочница команд", "Command sandbox")
             case .browser: L10n.text("Браузер и вход", "Browser & sign-in")
+            case .overview: L10n.text("Обзор", "Overview")
             case .advanced: L10n.text("MCP-серверы", "MCP servers")
             }
         }
@@ -26,6 +27,7 @@ struct ProjectSettingsView: View {
             case .model: "cpu"
             case .sandbox: "lock.square"
             case .browser: "globe"
+            case .overview: "tray.full"
             case .advanced: "puzzlepiece.extension"
             }
         }
@@ -35,7 +37,7 @@ struct ProjectSettingsView: View {
     let project: Project
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var section: Pane = .roles
+    @State private var section: Pane
     @State private var search = ""
     @State private var sidebarHover = SidebarHover()
     @State private var scrollTarget: String?
@@ -79,9 +81,11 @@ struct ProjectSettingsView: View {
     /// Agent ID -> the project's default model and effort for new chats.
     @State private var chatModels: [String: ModelChoice]
     @State private var codingWorkerOverride: CodingWorkerOverride
+    @State private var overview: OverviewModule
 
-    init(model: DeskModel, project: Project) {
+    init(model: DeskModel, project: Project, section: Pane = .roles) {
         self.model = model; self.project = project
+        _section = State(initialValue: section)
         let catalog = model.roleCatalog
         _chatRole = State(initialValue: project.chatRole(catalog).id)
         _jobRole = State(initialValue: project.jobRole(catalog).id)
@@ -99,6 +103,7 @@ struct ProjectSettingsView: View {
         _mcpServers = State(initialValue: project.mcpServers ?? [:])
         _chatModels = State(initialValue: project.chatModels ?? [:])
         _codingWorkerOverride = State(initialValue: project.codingWorker ?? CodingWorkerOverride())
+        _overview = State(initialValue: project.overview ?? OverviewModule())
         projectServers = ProjectMCPServers.servers(projectPath: project.path)
     }
 
@@ -140,6 +145,7 @@ struct ProjectSettingsView: View {
                                 case .model: modelPane
                                 case .sandbox: sandboxPane
                                 case .browser: browserPane
+                                case .overview: overviewPane
                                 case .advanced: advancedPane
                                 }
                             }
@@ -431,6 +437,74 @@ struct ProjectSettingsView: View {
         .settingsAnchor("model.codingWorker", highlighted: highlightedAnchor, cornerRadius: 10)
     }
 
+    private var overviewPane: some View {
+        VStack(alignment: .leading, spacing: .ui(14)) {
+            VStack(alignment: .leading, spacing: .ui(6)) {
+                Toggle(L10n.text("Модуль обзора", "Overview module"), isOn: $overview.enabled).toggleStyle(.switch)
+                hint(L10n.text("Страница «Обзор» показывает карточки, показатели и события из файла проекта и его рутины. Чаты рутин скрыты из боковой панели, пока ты не закрепишь такой чат или не напишешь в нём. Ошибки и запросы одобрения остаются в «Ждёт тебя». Выключение вернёт чаты и ничего не удалит.",
+                               "The Overview page shows cards, metrics and events from the project's file, and its routines. Routine chats are hidden from the sidebar until you pin one or write in it. Failures and approval requests stay in Waiting for you. Turning this off brings the chats back and deletes nothing."))
+            }
+            if overview.enabled {
+                Divider()
+                overviewPath(L10n.text("Файл данных", "Data file"), $overview.dataFile, default: OverviewModule.defaultDataFile, allowsEmpty: false)
+                overviewPath(L10n.text("Скрипт действий", "Action script"), $overview.actionScript, default: OverviewModule.defaultActionScript, allowsEmpty: true)
+                hint(L10n.text("Пути внутри проекта. Скрипт и модель обработчика понадобятся кнопкам карточек; сейчас карточки только для чтения.",
+                               "Paths inside the project. Card buttons will use the script and the handler model; cards are read-only for now."))
+                Divider()
+                overviewHandler
+            }
+        }
+        .settingsAnchor("overview.module", highlighted: highlightedAnchor, cornerRadius: 10)
+    }
+
+    private func overviewPath(_ title: String, _ value: Binding<String?>, default standard: String, allowsEmpty: Bool) -> some View {
+        let path = (value.wrappedValue ?? standard).trimmingCharacters(in: .whitespacesAndNewlines)
+        let valid = path.isEmpty || OverviewModule.components(path) != nil
+        return VStack(alignment: .leading, spacing: .ui(4)) {
+            Text(title).font(.ui(.callout)).foregroundStyle(DeskPalette.ink)
+            TextField(title, text: Binding(get: { value.wrappedValue ?? standard }, set: { value.wrappedValue = $0 }), prompt: Text(verbatim: allowsEmpty ? "" : standard))
+                .textFieldStyle(.roundedBorder).font(.ui(.callout).monospaced()).labelsHidden()
+            if !valid {
+                Text(L10n.text("Путь должен вести внутрь проекта, без «..» и «/» в начале.", "The path must stay inside the project, without .. or a leading /."))
+                    .font(.ui(.caption)).foregroundStyle(DeskPalette.problemInk)
+            } else if path.isEmpty, allowsEmpty {
+                hint(L10n.text("Без скрипта: такие действия будут недоступны.", "No script: such actions will be unavailable."))
+            }
+        }
+    }
+
+    @ViewBuilder private var overviewHandler: some View {
+        let agent = modelAgents.first { $0.agent.rawValue == overview.handlerAgent }
+        let standard = DeskSelectOption(value: "", title: L10n.text("По умолчанию", "Default"))
+        row(L10n.text("Агент обработчика", "Handler agent"), L10n.text("Для чата, который выполняет действия карточек", "For the chat that carries out card actions")) {
+            DeskSelect(title: L10n.text("Агент обработчика", "Handler agent"),
+                       selection: Binding(get: { overview.handlerAgent ?? "" }, set: { overview.handlerAgent = $0.isEmpty ? nil : $0; overview.handler = nil }),
+                       options: [standard] + modelAgents.map { DeskSelectOption(value: $0.agent.rawValue, title: model.agentName($0)) })
+        }
+        if let agent {
+            row(L10n.text("Модель", "Model"), L10n.text("Для чата обработчика", "For the handler chat")) {
+                DeskSelect(title: L10n.text("Модель", "Model"), selection: handlerChoice(\.model),
+                           options: [standard] + modelOptions(agent, saved: overview.handler?.model).map { DeskSelectOption(value: $0.id, title: $0.title) })
+            }
+            let efforts = effortOptions(agent, saved: overview.handler)
+            if !efforts.isEmpty {
+                row(L10n.text("Рассуждение", "Reasoning"), L10n.text("Для чата обработчика", "For the handler chat")) {
+                    DeskSelect(title: L10n.text("Рассуждение", "Reasoning"), selection: handlerChoice(\.effort),
+                               options: [standard] + efforts.map { DeskSelectOption(value: $0.id, title: $0.title) })
+                }
+            }
+        }
+    }
+
+    private func handlerChoice(_ field: WritableKeyPath<ModelChoice, String?>) -> Binding<String> {
+        Binding(get: { overview.handler?[keyPath: field] ?? "" },
+                set: { value in
+                    var choice = overview.handler ?? ModelChoice()
+                    choice[keyPath: field] = value.isEmpty ? nil : value
+                    overview.handler = choice.isEmpty ? nil : choice
+                })
+    }
+
     private func choice(_ agent: AgentConnectionID, _ field: WritableKeyPath<ModelChoice, String?>) -> Binding<String> {
         let key = agent.agent.rawValue
         return Binding(get: { chatModels[key]?[keyPath: field] ?? "" },
@@ -441,23 +515,27 @@ struct ProjectSettingsView: View {
                        })
     }
 
-    private func modelOptions(_ agent: AgentConnectionID) -> [ModelOption] {
+    private func modelOptions(_ agent: AgentConnectionID) -> [ModelOption] { modelOptions(agent, saved: chatModels[agent.agent.rawValue]?.model) }
+
+    private func modelOptions(_ agent: AgentConnectionID, saved: String?) -> [ModelOption] {
         var options: [ModelOption]
         if let catalog = model.modelCatalog(agent) { options = catalog.runnable.map { ModelOption(id: $0.id, title: $0.menuTitle) } }
         else { options = model.selectableModels(for: agent).map { ModelOption(id: $0.id, title: $0.displayName) } }
         // A saved model the list no longer offers stays visible verbatim.
-        if let saved = chatModels[agent.agent.rawValue]?.model, !options.contains(where: { $0.id == saved }) { options.append(ModelOption(id: saved, title: saved)) }
+        if let saved, !options.contains(where: { $0.id == saved }) { options.append(ModelOption(id: saved, title: saved)) }
         return options
     }
 
-    private func effortOptions(_ agent: AgentConnectionID) -> [ModelOption] {
+    private func effortOptions(_ agent: AgentConnectionID) -> [ModelOption] { effortOptions(agent, saved: chatModels[agent.agent.rawValue]) }
+
+    private func effortOptions(_ agent: AgentConnectionID, saved choice: ModelChoice?) -> [ModelOption] {
         var options: [ModelOption]
         if let catalog = model.modelCatalog(agent) { options = catalog.efforts.map { ModelOption(id: $0.id, title: $0.title) } }
         else {
-            let selected = chatModels[agent.agent.rawValue]?.model ?? model.resolvedDefaultModel(agent)
+            let selected = choice?.model ?? model.resolvedDefaultModel(agent)
             options = (model.agentState(agent).models.first { $0.id == selected }?.efforts ?? []).map { ModelOption(id: $0, title: $0) }
         }
-        if let saved = chatModels[agent.agent.rawValue]?.effort, !options.contains(where: { $0.id == saved }) { options.append(ModelOption(id: saved, title: saved)) }
+        if let saved = choice?.effort, !options.contains(where: { $0.id == saved }) { options.append(ModelOption(id: saved, title: saved)) }
         return options
     }
 
@@ -810,6 +888,7 @@ struct ProjectSettingsView: View {
                                  proxyCredentials: proxyCredentials)
         model.updateProjectChatModels(project.id, chatModels)
         model.updateProjectCodingWorker(project.id, codingWorkerOverride.isEmpty ? nil : codingWorkerOverride)
+        model.updateProjectOverview(project.id, overview)
         dismiss()
     }
 

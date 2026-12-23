@@ -128,6 +128,31 @@ public struct VerificationStatus: Decodable, Equatable, Sendable {
             return false
         }
     }
+    /// The queue in one line for the Overview page.
+    public struct Summary: Equatable, Sendable {
+        /// What holds the release slot or is being verified, with its stage.
+        public var current: (title: String, stage: String)?
+        public var waiting = 0
+        public var needsLiveCheck = 0
+        public var isIdle: Bool { current == nil && waiting == 0 && needsLiveCheck == 0 }
+        public static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.current?.title == rhs.current?.title && lhs.current?.stage == rhs.current?.stage
+                && lhs.waiting == rhs.waiting && lhs.needsLiveCheck == rhs.needsLiveCheck
+        }
+    }
+    public func summary(forceReleasedSlotIDs: Set<String> = [], removedWaitlistIDs: Set<String> = [], language: AppLanguage = L10n.language) -> Summary {
+        let active = activeQueueTasks(forceReleasedSlotIDs: forceReleasedSlotIDs, limit: tasks.count)
+        var summary = Summary()
+        if let slot = release_slot, !forceReleasedSlotIDs.contains(slot.slot_id) {
+            summary.current = (slot.holder_title, Self.stageTitle(slot.stage, language: language))
+        } else if let running = active.first(where: { $0.status == "running" }) {
+            summary.current = (running.title ?? running.id, Self.title(running.status, language: language))
+        }
+        summary.waiting = (waitlist ?? []).filter { !removedWaitlistIDs.contains($0.id) }.count
+            + active.filter { Self.isActiveTaskStatus($0.status) && $0.status != "running" }.count
+        summary.needsLiveCheck = active.filter { !Self.isActiveTaskStatus($0.status) }.count
+        return summary
+    }
     /// Returns only tasks truly in the live queue right now: queued/planned/running tasks,
     /// plus `awaiting_live` tasks belonging to the current active `release_slot` batch.
     /// Historical `verified` and abandoned `awaiting_live` tasks from earlier batches are excluded.

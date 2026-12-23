@@ -21,7 +21,7 @@ import AgentContract
         if let recap = TurnRecap.make((failed ? error : nil) ?? answer ?? "") { state.chats[index].recap = recap }
     }
     /// Chats that wait for the user (`ChatState`), most urgent first, without those whose reason has its own card on the page.
-    /// Memoized per `AttentionChatsMemoKey` so repeated reads in `needsYouCount`, `attentionNotices`, and `AttentionView`
+    /// Memoized per `AttentionChatsMemoKey` so repeated reads in `overviewWaiting`, `attentionNotices`, and `OverviewView`
     /// do not re-scan and re-sort `state.chats`.
     var attentionChats: [(chat: Chat, waiting: ChatState.Waiting)] {
         let key = AttentionChatsMemoKey(
@@ -129,7 +129,7 @@ import AgentContract
         }
     }
 
-    /// Clears the notifications shown on the Needs you page and persists acknowledgement of any backing unread completions.
+    /// Clears the notifications shown on the Overview page and persists acknowledgement of any backing unread completions.
     func clearAttentionNotices() {
         let visible = attentionNotices
         guard !visible.isEmpty else { return }

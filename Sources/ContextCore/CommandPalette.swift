@@ -136,9 +136,16 @@ extension SavedState {
         search.isEmpty || projectMatches(project, search: search) || chat.title.localizedCaseInsensitiveContains(search)
     }
 
-    /// Active chats per project in sidebar order (`orderedChats`), grouped in one pass over the chats.
+    /// A scheduled run's chat in a project with the Overview module: the project's routines block lists it instead.
+    /// Pinning it or writing in it brings it to the sidebar. Runs from builds that did not mark their chat stay listed.
+    public func sidebarHides(_ chat: Chat) -> Bool {
+        guard chat.scheduledJobID != nil || chat.isScheduledRecord, !chat.isPinned, chat.userJoined != true else { return false }
+        return projects.contains { $0.id == chat.projectID && $0.hasOverviewModule }
+    }
+
+    /// Active chats per project in sidebar order (`orderedChats`), grouped in one pass over the chats, without `sidebarHides`.
     public func activeChatsByProject() -> [UUID: [Chat]] {
-        Dictionary(grouping: chats.filter { !$0.isArchived }, by: \.projectID).mapValues(Self.sidebarOrdered)
+        Dictionary(grouping: chats.filter { !$0.isArchived && !sidebarHides($0) }, by: \.projectID).mapValues(Self.sidebarOrdered)
     }
 
     /// The listed projects and their chats; `chatsByProject` is `activeChatsByProject()`, which callers may keep

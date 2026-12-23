@@ -39,8 +39,6 @@ extension DeskModel {
         return computed
     }
 
-    /// Use the same entries for the sidebar and Dock badges and the Needs you page.
-    var needsYouCount: Int {
-        attentionChats.count + browserAssist.items.count + openAttentionCount + attentionNotices.count + pullRequests.openAlerts.count
-    }
+    /// Use the same entries for the sidebar and Dock badges and the Overview page.
+    var needsYouCount: Int { overviewWaiting.count }
 }

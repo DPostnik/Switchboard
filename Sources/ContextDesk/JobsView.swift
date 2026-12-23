@@ -239,24 +239,15 @@ struct JobsView: View {
         }
     }
 
-    private func statusDotColor(for job: ManagedJob, active: JobRun?, waiting: JobRun?, latest: JobRun?) -> Color {
-        if active != nil { return DeskPalette.accent }
-        if waiting != nil { return DeskPalette.attention }
-        if let latest, [.failed, .blocked].contains(latest.status) { return DeskPalette.problem }
-        if latest?.status == .uncertain { return DeskPalette.attention }
-        return job.enabled ? DeskPalette.positive : DeskPalette.muted.opacity(0.45)
-    }
-
     private func sidebarRow(_ job: ManagedJob, projectsByID: [UUID: Project], runIndex: RoutineRunIndex) -> some View {
         let active = runIndex.activeByJob[job.id]
         let waiting = runIndex.waitingByJob[job.id]
-        let latest = runIndex.latestByJob[job.id]
         let projectName = job.projectID.flatMap { projectsByID[$0]?.name }
         let subtitleParts = [shortSchedule(job), projectFilter == nil ? projectName : nil].compactMap { $0 }
 
         return HStack(alignment: .center, spacing: .ui(8)) {
             Circle()
-                .fill(statusDotColor(for: job, active: active, waiting: waiting, latest: latest))
+                .fill(runIndex.dotColor(for: job))
                 .frame(width: .ui(7), height: .ui(7))
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: .ui(4)) {
@@ -319,20 +310,6 @@ struct JobsView: View {
 
     private func jobDate(_ date: Date, zone: String) -> String {
         RoutineDateCache.format(date, zone: zone)
-    }
-
-    /// Why "Run now" is unavailable, or nil when the task can start.
-    private func runBlocker(_ job: ManagedJob, active: Bool, runIndex: RoutineRunIndex) -> String? {
-        if active { return L10n.text("Рутина уже выполняется", "The routine is already running") }
-        if runIndex.blockingJobIDs.contains(job.id) {
-            return L10n.text("Рутина ожидает восстановления лимита. Проверь лимит или отмени ожидание.",
-                             "The routine is waiting for quota. Check quota or cancel the wait.")
-        }
-        if !model.schedulerReady { return L10n.text("Планировщик недоступен", "The scheduler is unavailable") }
-        if runIndex.activeCount >= 3 {
-            return L10n.text("Уже выполняются три задания. Дождись, пока одно закончится.", "Three tasks are already running. Wait for one to finish.")
-        }
-        return nil
     }
 
     private func managedDetail(_ job: ManagedJob, projectsByID: [UUID: Project], runIndex: RoutineRunIndex) -> some View {
@@ -428,7 +405,7 @@ struct JobsView: View {
     }
 
     private func detailHeader(_ job: ManagedJob, active: JobRun?, waiting: JobRun?, runIndex: RoutineRunIndex) -> some View {
-        let blocker = runBlocker(job, active: active != nil, runIndex: runIndex)
+        let blocker = runIndex.runBlocker(job, schedulerReady: model.schedulerReady)
         let manualOnly = job.schedule.rule.isEmpty && job.schedule.once == nil
         return HStack(alignment: .center, spacing: .ui(10)) {
             HStack(spacing: .ui(8)) {
@@ -691,7 +668,7 @@ struct JobsView: View {
 }
 
 /// Single-pass O(runs) index built once per ledger/selection change instead of scanning `jobLedger.runs` per render.
-private struct RoutineRunIndex {
+struct RoutineRunIndex {
     var activeByJob: [UUID: JobRun] = [:]
     var waitingByJob: [UUID: JobRun] = [:]
     var latestByJob: [UUID: JobRun] = [:]
@@ -725,6 +702,29 @@ private struct RoutineRunIndex {
             selectedRuns.sort { $0.started > $1.started }
         }
         groupedEntries = RunHistoryEntry.group(selectedRuns)
+    }
+
+    /// Why "Run now" is unavailable, or nil when the task can start.
+    func runBlocker(_ job: ManagedJob, schedulerReady: Bool) -> String? {
+        if activeByJob[job.id] != nil { return L10n.text("Рутина уже выполняется", "The routine is already running") }
+        if blockingJobIDs.contains(job.id) {
+            return L10n.text("Рутина ожидает восстановления лимита. Проверь лимит или отмени ожидание.",
+                             "The routine is waiting for quota. Check quota or cancel the wait.")
+        }
+        if !schedulerReady { return L10n.text("Планировщик недоступен", "The scheduler is unavailable") }
+        if activeCount >= 3 {
+            return L10n.text("Уже выполняются три задания. Дождись, пока одно закончится.", "Three tasks are already running. Wait for one to finish.")
+        }
+        return nil
+    }
+
+    @MainActor func dotColor(for job: ManagedJob) -> Color {
+        if activeByJob[job.id] != nil { return DeskPalette.accent }
+        if waitingByJob[job.id] != nil { return DeskPalette.attention }
+        let latest = latestByJob[job.id]
+        if let latest, [.failed, .blocked].contains(latest.status) { return DeskPalette.problem }
+        if latest?.status == .uncertain { return DeskPalette.attention }
+        return job.enabled ? DeskPalette.positive : DeskPalette.muted.opacity(0.45)
     }
 }
 

@@ -69,7 +69,7 @@ import ContextCore
     }
 }
 
-/// UI attention state (important messages ledger, notices, unread response anchors, and Needs-you page toggle).
+/// UI attention state (important messages ledger, notices, unread response anchors, and Overview page toggle).
 /// Distinct from `ContextCore.AttentionStore` (the disk persistence actor).
 @MainActor @Observable final class DeskAttentionStore {
     private(set) var attention = AttentionLedger()
@@ -79,6 +79,8 @@ import ContextCore
     private(set) var noticesRevision: UInt64 = 0
     private(set) var unreadResponseItems: [String: String] = [:]
     private(set) var showingAttention = false
+    /// The project chip chosen on the Overview page; nil shows all projects.
+    var overviewProjectID: UUID?
     @ObservationIgnored let changes = PassthroughSubject<Void, Never>()
 
     func replaceAttention(_ value: AttentionLedger) {

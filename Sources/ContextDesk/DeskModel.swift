@@ -228,6 +228,7 @@ struct ChatRunState: Equatable {
     private(set) var runsRevision: UInt64 = 0
     private(set) var sidebarInputsRevision: UInt64 = 0
     var attentionChatsCache: (key: AttentionChatsMemoKey, value: [(chat: Chat, waiting: ChatState.Waiting)])?
+    var overviewChatsCache: (key: OverviewChatsMemoKey, value: [OverviewChat])?
     var attentionNoticesCache: (key: AttentionNoticesMemoKey, value: [DeskNotice])?
     var sidebarSnapshotCache: (key: SidebarSnapshotMemoKey, value: SidebarSnapshot)?
     /// Narrow `@Observable` slice read by `ChatHistoryView` instead of observing `DeskModel.objectWillChange`.
@@ -362,6 +363,7 @@ struct ChatRunState: Equatable {
     /// Observes `.build/verification/status.json` across projects, writes outbound host directives, and wakes waiting chats.
     let verificationObserver = VerificationQueueObserver()
     var browserAssist = BrowserAssistCenter()
+    let projectOverviews = ProjectOverviewCenter()
     /// Full-text index of chat dialogue for the archive search and the chat-search tools (`ChatSearch.swift`).
     let chatSearchIndex: ChatSearchIndex
     var chatIndexTask: Task<Void, Never>?
@@ -724,7 +726,7 @@ struct ChatRunState: Equatable {
     /// The queued message being edited in place, at most one at a time.
     @Published var queueEdit: QueueEditSession?
     @Published var notificationStatus = L10n.text("Уведомления не включены", "Notifications are off")
-    /// macOS allows the app's notifications; the "Needs you" page offers to enable them otherwise.
+    /// macOS allows the app's notifications; the Overview page offers to enable them otherwise.
     @Published var notificationsAllowed = false
     var loadedThreads: Set<String> = []
     private var selectionGeneration = UUID() {
@@ -899,6 +901,7 @@ struct ChatRunState: Equatable {
         if isAppBundle {
             verificationObserver.start(model: self)
             browserAssist.start(model: self)
+            projectOverviews.start(model: self)
         }
         photoCleanupTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -1785,6 +1788,7 @@ struct ChatRunState: Equatable {
         if let thread = chatID {
             await cancelScheduledQuota(in: thread); dropLimitResume(thread) // The user's own message replaces a planned continuation.
             noteUserActivityInChatForHandoffPlan(thread)
+            noteUserJoined(thread)
         }
         // A quit is in progress: a new chat cannot be created any more, so its text stays in the composer.
         if shuttingDown && chatID == nil { return }
@@ -2108,7 +2112,7 @@ struct ChatRunState: Equatable {
                 loadedThreads.insert(created)
                 chat.route = route
                 if let scheduledRun, let run = jobLedger.runs.first(where: { $0.id == scheduledRun }) {
-                    chat.title = run.name
+                    chat.title = run.name; chat.scheduledJobID = run.jobID
                 }
                 if let pendingCrossReviewState {
                     chat.crossReview = pendingCrossReviewState

@@ -173,21 +173,19 @@ struct PullRequestTracking: ViewModifier {
     }
 }
 
-/// The "Needs you" section for watched PRs: one card per open alert, with "Send to agent" for failing checks
+/// The Overview section for watched PRs: one card per open alert, with "Send to agent" for failing checks
 /// and new reviews.
 struct PullRequestAlertsSection: View {
     @ObservedObject var model: DeskModel
+    let alerts: [PullRequestAlert]
 
     var body: some View {
-        let alerts = model.pullRequests.openAlerts
-        if !alerts.isEmpty {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 8) {
-                    Text(L10n.text("Пул-реквесты", "Pull requests")).font(.ui(.headline)).foregroundStyle(DeskPalette.ink)
-                    Text("\(alerts.count)").font(.ui(.callout)).foregroundStyle(.secondary).monospacedDigit()
-                }
-                ForEach(alerts) { alert in card(alert) }
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Text(L10n.text("Пул-реквесты", "Pull requests")).font(.ui(.headline)).foregroundStyle(DeskPalette.ink)
+                Text("\(alerts.count)").font(.ui(.callout)).foregroundStyle(.secondary).monospacedDigit()
             }
+            ForEach(alerts) { alert in card(alert) }
         }
     }
 

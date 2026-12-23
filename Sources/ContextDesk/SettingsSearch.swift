@@ -605,6 +605,15 @@ enum ProjectSettingsCatalog {
                 keywords: ["профили", "profiles", "браузер", "browser", "chrome", "сессия"]
             ),
             .init(
+                id: "overview.module",
+                target: .init(pane: .overview, anchor: "overview.module"),
+                title: L10n.text("Модуль обзора", "Overview module"),
+                subtitle: L10n.text("Карточки, показатели и рутины проекта на странице «Обзор»", "The project's cards, metrics and routines on the Overview page"),
+                location: ProjectSettingsView.Pane.overview.title,
+                icon: "tray.full",
+                keywords: ["обзор", "overview", "карточки", "cards", "рутины", "routines", "overview.json", "модуль", "module"]
+            ),
+            .init(
                 id: "mcp.servers",
                 target: .init(pane: .advanced, anchor: "mcp.servers"),
                 title: L10n.text("MCP-серверы проекта", "Project MCP servers"),

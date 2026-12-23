@@ -5,14 +5,15 @@ import ContextCore
 /// Tabs that agents parked for the user: a CAPTCHA, a sign-in or another step only a person can do.
 struct BrowserAssistSection: View {
     @ObservedObject var model: DeskModel
+    let items: [BrowserAssistCenter.Item]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Text(L10n.text("Помощь в браузере", "Help in the browser")).font(.ui(.headline)).foregroundStyle(DeskPalette.ink)
-                Text("\(model.browserAssist.items.count)").font(.ui(.callout)).foregroundStyle(.secondary).monospacedDigit()
+                Text("\(items.count)").font(.ui(.callout)).foregroundStyle(.secondary).monospacedDigit()
             }
-            ForEach(model.browserAssist.items) { card($0) }
+            ForEach(items) { card($0) }
         }
     }
 

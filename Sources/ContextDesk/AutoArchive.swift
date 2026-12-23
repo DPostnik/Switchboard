@@ -40,9 +40,10 @@ extension DeskModel {
         let threshold = autoArchiveInactivityThreshold
         return state.chats.compactMap { chat in
             let lastActivity = max(chat.updated, chat.webSince ?? .distantPast)
-            let isScheduledChat = chat.isScheduledRecord || scheduledRunChats.contains(chat.id)
+            let isScheduledChat = chat.isScheduledRecord || chat.scheduledJobID != nil || scheduledRunChats.contains(chat.id)
             let waitUntilRead = waitUntilReadChats.contains(chat.id)
                 || chat.scheduledRecord.map { waitUntilReadRecords.contains($0) } == true
+                || chat.scheduledJobID.map { waitUntilReadJobIDs.contains($0) } == true
             let canArchiveUnread = isScheduledChat && !waitUntilRead
             guard !chat.isArchived,
                   !chat.isProtectedFromAutoArchive,

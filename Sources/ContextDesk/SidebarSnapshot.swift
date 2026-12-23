@@ -87,7 +87,7 @@ struct SidebarSnapshot: Equatable {
     var hiddenProjects: [Project] = []
     var chatID: String?
     var projectID: UUID?
-    /// The schedule, "Needs you" or archive page is open: no chat or project row is selected.
+    /// The schedule, Overview or archive page is open: no chat or project row is selected.
     var pageOpen = false
 }
 
@@ -168,6 +168,8 @@ extension DeskModel {
         let listed = sidebarSections(listing)
         snapshot.matching = listed.matching; snapshot.hidden = listed.hidden
         let byProject = activeChatsByProject
+        // A hidden routine chat still raises its project's mark when it needs the user.
+        let hiddenWaiting = Set(state.chats.lazy.filter { !$0.isArchived && self.state.sidebarHides($0) && waiting($0) != nil }.map(\.projectID))
         snapshot.projects = listed.sections.map { section in
             let chats = byProject[section.project.id] ?? []
             let busyChats = chats.filter { isBusy(threadID: $0.id) }
@@ -176,7 +178,7 @@ extension DeskModel {
                                      runningChatTitles: busyChats.map(\.title),
                                      runningChatIDs: Set(busyChats.map(\.id)),
                                      projectChats: chats.map { SidebarProjectChat(id: $0.id, title: $0.title) },
-                                     waiting: chats.contains { waiting($0) != nil || restartWaiting.contains($0.id) },
+                                     waiting: hiddenWaiting.contains(section.project.id) || chats.contains { waiting($0) != nil || restartWaiting.contains($0.id) },
                                      unread: chats.contains(where: \.hasUnreadResponse), missing: projectFolderMissing(section.project))
         }
         snapshot.hiddenProjects = state.hiddenProjects

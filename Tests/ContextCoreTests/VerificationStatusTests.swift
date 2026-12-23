@@ -102,3 +102,17 @@ import ContextCore
     #expect(queueStatus.activeQueueTasks().map(\.id) == ["cur-running", "cur-awaiting"])
     #expect(queueStatus.activeQueueTasks(forceReleasedSlotIDs: ["11111111-1111-1111-1111-111111111111"]).map(\.id) == ["cur-running"])
 }
+
+@Test func verificationSummaryNamesTheBuildAndCountsWhatWaits() throws {
+    let slot = #"{"slot_id":"s","generation":1,"holder_title":"Voice input","batch_id":"b1","stage":"awaiting_restart","acquired_at":1,"stage_updated_at":1}"#
+    let tasks = #"[{"id":"a","status":"awaiting_live","batch_id":"b1"},{"id":"old","status":"awaiting_live","batch_id":"b0"},{"id":"q","status":"queued"},{"id":"r","title":"Fix","status":"running"},{"id":"p","status":"published"}]"#
+    let waitlist = #"[{"id":"w1","kind":"release","requester":{},"title":"Next","queued_at":1,"attempts":0,"status":"waiting"},{"id":"w2","kind":"release","requester":{},"title":"Gone","queued_at":1,"attempts":0,"status":"waiting"}]"#
+    let status = try VerificationStatus.decode(Data(#"{"schemaVersion":1,"tasks":\#(tasks),"release_slot":\#(slot),"waitlist":\#(waitlist)}"#.utf8))
+    let summary = status.summary(removedWaitlistIDs: ["w2"], language: .english)
+    #expect(summary.current?.title == "Voice input" && summary.current?.stage == "Awaiting restart and live check")
+    #expect(summary.waiting == 2 && summary.needsLiveCheck == 1 && !summary.isIdle)
+    // A slot the user released no longer counts; the running task is what builds.
+    let released = status.summary(forceReleasedSlotIDs: ["s"], language: .english)
+    #expect(released.current?.title == "Fix" && released.needsLiveCheck == 0)
+    #expect(try VerificationStatus.decode(Data(#"{"schemaVersion":1,"tasks":[{"id":"p","status":"published"}]}"#.utf8)).summary().isIdle)
+}

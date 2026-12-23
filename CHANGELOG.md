@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- `Overview` replaces `Needs you` on the Mac: project chips on top, then what waits for you, what is in progress (with the build queue) and what is done, with `Archive` and `Archive all done`. A project can turn on the Overview module in its settings (off by default): the page then also shows cards, metrics and events from a JSON file in the project, plus the project's routines with `Open chat` and `Run now`. Chats of routines in such a project stay out of the sidebar until you pin them or write in them; failures and approval requests still appear under `Waiting for you`. Cards are read-only for now, and Switchboard Web keeps its `Needs you` page.
+
 - `Needs you`, its badge, the Dock badge, the sidebar icon and auto-archive now use one state per chat. About 2 minutes after an agent's reply, a light model checks whether the reply asks you something and writes a one- or two-sentence summary; auto-archive reuses that answer. A finished chat that asks nothing no longer appears on `Needs you`, even if you have not read it, and neither does a chat whose agent will continue by itself, for example after a build; a chat with a failed turn stays there until you continue or archive it, or choose `No reply needed` in its sidebar menu.
 
 - Agents can now leave a browser tab for you when a site asks for a CAPTCHA or a sign-in, and continue in another tab. A card on `Needs you` offers `Show browser` and `Done`; after `Done` the agent takes the tab back. Without your activity the tab closes after 10 minutes (30 at most), and the same limit closes tabs that a scheduled task left open after its run.

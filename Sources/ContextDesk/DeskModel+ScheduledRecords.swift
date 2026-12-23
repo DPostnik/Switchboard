@@ -39,7 +39,7 @@ import AgentContract
         let session = AgentSessionReference(connection: connection, nativeID: "scheduled-" + run.id.uuidString.lowercased())
         guard !state.chats.contains(where: { $0.nativeSession == session }) else { throw ConversationIdentity.invalidStorage }
         var chat = Chat(session: session, projectID: project.id, title: run.name, model: job.model)
-        chat.effort = job.effort; chat.route = .direct; chat.scheduledRecord = run.id
+        chat.effort = job.effort; chat.route = .direct; chat.scheduledRecord = run.id; chat.scheduledJobID = run.jobID
         let role = job.role(project: project, catalog: roleCatalog)
         chat.accessMode = role.legacyAccessMode; chat.roleID = role.id; chat.inheritsProjectAccess = false
         state.chats.append(chat)

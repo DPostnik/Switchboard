@@ -546,6 +546,7 @@ import AgentContract
         case "send":
             guard !isBusy(threadID: chat.id), runs[chat.id]?.sending != true,
                   !queuedMessages.contains(where: { $0.threadID == chat.id }), !pending.contains(where: { $0.threadID == chat.id }) else { throw RemoteFailure.invalidCommand }
+            noteUserJoined(chat.id)
             // Existing delivery preserves routing, project permissions and the desktop's selected chat.
             let prompt = try command.photoPrompt(directory: Locations.root.appendingPathComponent("mobile-photos", isDirectory: true))
             let outcome = await deliver(text: prompt, project: project, threadID: chat.id,
@@ -579,6 +580,7 @@ import AgentContract
             let id = Self.phoneQueuePrefix + command.id.lowercased()
             guard !queuedMessages.contains(where: { $0.id == id }) else { throw RemoteFailure.invalidCommand }
             let prompt = try command.photoPrompt(directory: Locations.root.appendingPathComponent("mobile-photos", isDirectory: true))
+            noteUserJoined(chat.id)
             // As on the desktop: a message joining a waiting (paused) queue waits too; an empty queue starts moving.
             if !queuedMessages.contains(where: { $0.threadID == chat.id }) { runs[chat.id, default: ChatRunState()].queuePaused = false }
             state.queuedMessages = queuedMessages + [QueuedMessage(id: id, threadID: chat.id, projectID: chat.projectID, text: prompt,

@@ -4,7 +4,7 @@ import Observation
 import UserNotifications
 import ContextCore
 
-/// Parked tabs on the "Needs you" page, and the 10-minute limit of unattended browser tabs.
+/// Parked tabs on the Overview page, and the 10-minute limit of unattended browser tabs.
 /// The app owns the clock; `chrome_host.py` closes a tab under the runtime's operation lock, so never during a tool call.
 @MainActor @Observable final class BrowserAssistCenter {
     struct Item: Identifiable, Equatable {
@@ -253,7 +253,10 @@ import ContextCore
 }
 
 @MainActor extension DeskModel {
-    func isRoutineChat(_ id: String) -> Bool { isScheduledRecord(id) || jobLedger.runs.contains { $0.threadID == id } }
+    /// Chats of older builds carry no job ID and are found through the run history.
+    func isRoutineChat(_ id: String) -> Bool {
+        chat(id)?.scheduledJobID != nil || isScheduledRecord(id) || jobLedger.runs.contains { $0.threadID == id }
+    }
     func isRoutineRunning(_ id: String) -> Bool {
         isBusy(threadID: id) || jobLedger.runs.contains { $0.threadID == id && $0.status.active }
     }

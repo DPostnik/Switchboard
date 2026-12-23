@@ -73,7 +73,7 @@ public struct PullRequestWatch: Codable, Equatable, Sendable {
     }
 }
 
-/// A PR event waiting on the "Needs you" page until the user resolves it.
+/// A PR event waiting on the Overview page until the user resolves it.
 public struct PullRequestAlert: Codable, Identifiable, Equatable, Sendable {
     public enum Kind: String, Codable, Sendable { case checksFailed, checksPassed, newActivity, conflict, merged, closed }
     public var id = UUID()

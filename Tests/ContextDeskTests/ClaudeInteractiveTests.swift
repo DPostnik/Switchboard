@@ -1315,11 +1315,13 @@ func claudeBashUnderTheSandboxFollowsTheCLIFlag(_ command: String, _ flag: Bool,
     let chat = try #require(model.state.chats.first)
     #expect(run.threadID == chat.id && !chat.isScheduledRecord && chat.title == "Morning")
     #expect(chat.nativeSession?.connection == .appClaude && chat.accessMode == .fullAccess)
+    #expect(chat.scheduledJobID == job.id && chat.userJoined == nil)
     await model.openChat(chat)
     #expect(model.items.map(\.kind) == ["user", "assistant"])
     model.draft = "hello"
     #expect(model.canSend)
     await model.send()
+    #expect(model.chat(chat.id)?.userJoined == true)
     for _ in 0..<1500 where !(!model.isBusy(threadID: chat.id) && model.items.filter { $0.kind == "user" }.count == 2) { try await Task.sleep(for: .milliseconds(10)) }
     let launches = try String(contentsOf: home.appendingPathComponent("submitted"), encoding: .utf8).split(separator: "\n")
     try #require(launches.count == 2)

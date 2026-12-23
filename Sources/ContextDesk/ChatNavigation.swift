@@ -33,7 +33,7 @@ extension DeskModel {
         showingArchive = false; showingAttention = false; showingJobs = true
     }
 
-    /// True while a page (archive, schedule, needs you) covers the chat.
+    /// True while a page (archive, schedule, Overview) covers the chat.
     private var showingPage: Bool { showingArchive || showingJobs || showingAttention }
 
     /// Cmd+1…9: the N-th most recently updated chat, the order of the command palette's ⌘1…⌘9 hints.

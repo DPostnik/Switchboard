@@ -110,16 +110,7 @@ struct DeskView: View {
         }
         // The chat shortcuts and the command palette (`ChatNavigation.swift`).
         .onChange(of: sidebarListing, initial: true) { _, listing in model.navigation.sidebar = listing }
-        .onReceive(model.navigation.requests) { request in
-            switch request {
-            case .usage:
-                // The usage popover hangs from the sidebar dock.
-                if columnVisibility == .detailOnly { columnVisibility = .all }
-                DispatchQueue.main.async { limitsPlacement = limitsAnchor.placement; showingLimits = true }
-            case .projectSettings(let id):
-                permissionsProject = model.state.projects.first { $0.id == id }
-            }
-        }
+        .onReceive(model.navigation.requests, perform: open)
         .sheet(item: $permissionsProject) { project in ProjectSettingsView(model: model, project: project) }
         // A proposal without a valid chat opens by itself, oldest first; it closes only through Apply or Reject, which remove
         // its file. A proposal that names one of this app's chats is a card in that chat instead (`SettingsProposalCard`).
@@ -154,6 +145,16 @@ struct DeskView: View {
         }
         .modifier(WorktreeRemovalAlert(model: model))
     }
+    private func open(_ request: DeskViewRequest) {
+        switch request {
+        case .usage:
+            // The usage popover hangs from the sidebar dock.
+            if columnVisibility == .detailOnly { columnVisibility = .all }
+            DispatchQueue.main.async { limitsPlacement = limitsAnchor.placement; showingLimits = true }
+        case .projectSettings(let id):
+            permissionsProject = model.state.projects.first { $0.id == id }
+        }
+    }
     private var sidebar: some View {
             VStack(spacing: .ui(12)) {
                 HStack {
@@ -162,7 +163,7 @@ struct DeskView: View {
                 }.padding(.horizontal, .ui(16)).padding(.top, .ui(16))
                 DeskSearchField(prompt: L10n.text("Найти проект или чат", "Find a project or chat"), text: $search, clearable: true)
                     .padding(.horizontal, .ui(12))
-                NeedsYouRow(model: model, sidebarAnimation: sidebarAnimation).padding(.horizontal, .ui(12))
+                OverviewRow(model: model, sidebarAnimation: sidebarAnimation).padding(.horizontal, .ui(12))
                 ScrollView {
                     // Rendered from values only: a publication that changes neither skips every row (`SidebarSnapshot`).
                     SidebarRowsList(snapshot: model.sidebarSnapshot(sidebarListing), state: sidebarListState) { snapshot, list in
@@ -370,7 +371,7 @@ struct DeskView: View {
                 if model.showingArchive {
                     ArchiveView(model: model)
                 } else if model.showingAttention {
-                    AttentionView(model: model)
+                    OverviewView(model: model)
                 } else if model.showingJobs {
                     JobsView(model: model)
                 } else if model.selectedProject == nil {
@@ -384,7 +385,7 @@ struct DeskView: View {
                 .modifier(ToolbarBreadcrumbTitle(project: detailBreadcrumbProject, title: detailTitle, note: detailBreadcrumbNote))
     }
     private var detailTitle: String {
-        model.showingArchive ? L10n.text("Архив", "Archive") : model.showingAttention ? L10n.text("Ждёт тебя", "Needs you") : model.showingJobs ? L10n.text("Расписание", "Schedule") : (model.selectedChat?.title ?? L10n.text("Новый чат", "New chat"))
+        model.showingArchive ? L10n.text("Архив", "Archive") : model.showingAttention ? L10n.text("Обзор", "Overview") : model.showingJobs ? L10n.text("Расписание", "Schedule") : (model.selectedChat?.title ?? L10n.text("Новый чат", "New chat"))
     }
     private var detailBreadcrumbProject: String? {
         guard !(model.showingArchive || model.showingJobs || model.showingAttention) else { return nil }
@@ -406,7 +407,7 @@ struct DeskView: View {
         ProjectMenu.actions(path: project.path, hasChats: model.state.chats.contains { $0.projectID == project.id && !$0.isArchived },
                             settings: { permissionsProject = project }, newChat: { startChat(in: project) },
                             rename: { startRenaming(project) },
-                            selectAllChats: { selection.select(model.state.orderedChats(projectID: project.id, archived: false).map(\.id)) },
+                            selectAllChats: { selection.select((model.activeChatsByProject[project.id] ?? []).map(\.id)) },
                             remove: { Task { await model.hideProject(project.id) } },
                             moved: { model.chooseMovedProjectFolder(project.id) }, delete: { deletingProject = project },
                             folderMissing: model.projectFolderMissing(project)) + [
@@ -548,8 +549,7 @@ struct DeskView: View {
     private func revealSelectedChat() {
         guard let chat = model.selectedChat, !chat.isArchived else { return }
         expandedProjects.insert(chat.projectID)
-        let siblings = model.state.orderedChats(projectID: chat.projectID, archived: chat.isArchived)
-        guard let index = siblings.firstIndex(where: { $0.id == chat.id }) else { return }
+        guard let index = model.activeChatsByProject[chat.projectID]?.firstIndex(where: { $0.id == chat.id }) else { return }
         let limit = (index / chatPageSize + 1) * chatPageSize
         visibleChatCounts[chat.projectID] = max(visibleChatCounts[chat.projectID] ?? chatPageSize, limit)
     }
@@ -606,7 +606,7 @@ struct DeskView: View {
     }
     /// Move up/down within the project, offered to VoiceOver as custom actions.
     private func chatReorderActions(_ chat: Chat) -> [SidebarMenuAction] {
-        let siblings = model.state.orderedChats(projectID: chat.projectID, archived: chat.isArchived)
+        let siblings = model.activeChatsByProject[chat.projectID] ?? []
         guard let index = siblings.firstIndex(where: { $0.id == chat.id }) else { return [] }
         return [(-1, L10n.text("Переместить выше", "Move up")), (1, L10n.text("Переместить ниже", "Move down"))].compactMap { offset, title in
             guard siblings.indices.contains(index + offset) else { return nil }
@@ -643,7 +643,7 @@ struct DeskView: View {
                         }, select: { gesture in
                             switch gesture {
                             case .toggle: selection.toggle(chat.id, current: model.chatID, eligible: activeChatIDs)
-                            case .extend: selection.extend(to: chat.id, in: model.state.orderedChats(projectID: chat.projectID, archived: false).map(\.id), current: model.chatID)
+                            case .extend: selection.extend(to: chat.id, in: (model.activeChatsByProject[chat.projectID] ?? []).map(\.id), current: model.chatID)
                             }
                         }, move: { model.moveChat($0, to: chat.id) }, targeted: { targeted in
                             if targeted { dropTargetChatID = chat.id }
@@ -1026,16 +1026,16 @@ private struct SidebarDisclosureLayout: Layout {
     }
 }
 
-/// Leaf view for the sidebar "Needs you" row so `@Observable` attention/proposal/PR updates only re-render this row.
-private struct NeedsYouRow: View {
+/// Leaf view for the sidebar "Overview" row so `@Observable` attention/proposal/PR updates only re-render this row.
+private struct OverviewRow: View {
     @ObservedObject var model: DeskModel
     let sidebarAnimation: Animation?
 
     var body: some View {
         let count = model.needsYouCount
-        let title = L10n.text("Ждёт тебя", "Needs you")
+        let title = L10n.text("Обзор", "Overview")
         let selected = model.showingAttention && !model.showingArchive
-        Button { model.openAttention() } label: {
+        Button { model.openAttention(keepingProject: true) } label: {
             HStack(spacing: .ui(8)) {
                 Image(systemName: count > 0 ? "tray.full.fill" : "tray")
                     .foregroundStyle(count > 0 ? DeskPalette.attention : Color.secondary)
@@ -1053,10 +1053,10 @@ private struct NeedsYouRow: View {
             .foregroundStyle(count > 0 ? DeskPalette.attentionInk : DeskPalette.ink)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .buttonStyle(NeedsYouRowStyle(active: count > 0, selected: selected))
+        .buttonStyle(OverviewRowStyle(active: count > 0, selected: selected))
         .animation(sidebarAnimation, value: count)
-        .help(L10n.text("Чаты, которые ждут тебя, важные сообщения и уведомления", "Chats waiting for you, important messages and notifications"))
-        .accessibilityLabel(count > 0 ? "\(title): \(count)" : title)
+        .help(L10n.text("Что ждёт тебя, что в работе и что готово", "What waits for you, what is in progress and what is done"))
+        .accessibilityLabel(count > 0 ? L10n.text("Обзор, ждёт тебя: \(count)", "Overview, waiting for you: \(count)") : title)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

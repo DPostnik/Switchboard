@@ -237,8 +237,8 @@ struct SidebarIconButtonStyle: ButtonStyle {
     }
 }
 
-/// The "Needs you" row: an amber wash while anything waits, otherwise a plain sidebar item.
-struct NeedsYouRowStyle: ButtonStyle {
+/// The "Overview" row: an amber wash while anything waits, otherwise a plain sidebar item.
+struct OverviewRowStyle: ButtonStyle {
     let active: Bool
     let selected: Bool
     func makeBody(configuration: Configuration) -> some View { StyledBody(configuration: configuration, active: active, selected: selected) }
