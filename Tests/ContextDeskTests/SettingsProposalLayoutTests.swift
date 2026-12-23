@@ -120,6 +120,7 @@ private let languageSwitchAllowed: [String: String] = [
     "ClaudeModelSelectorTests.swift": "opt-in render probe, run alone",
     "ProjectVisibilityTests.swift": "opt-in render probe, run alone",
     "JobSchedulerTests.swift": "opt-in render probe, run alone",
+    "OverviewTests.swift": "opt-in render probe, run alone via SWITCHBOARD_OVERVIEW_CAPTURE",
     "PublicDemoCaptureTests.swift": "opt-in demo capture, run alone via SWITCHBOARD_PUBLIC_CAPTURE=1",
 ]
 
