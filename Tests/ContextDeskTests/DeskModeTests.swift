@@ -250,6 +250,19 @@ import ContextTranscript
     }
 }
 
+/// A SwiftUI animation of the thumb stood still while the choice laid out the window.
+@Test @MainActor func theThumbMovesInCoreAnimation() {
+    func thumb(at x: CGFloat, animated: Bool = true) -> SlidingThumb {
+        SlidingThumb(frame: CGRect(x: x, y: 0, width: 80, height: 30), radius: 6, fill: .white, border: .gray, shadow: .black, animated: animated)
+    }
+    let view = SlidingThumb.ThumbView()
+    view.show(thumb(at: 0)); #expect(view.thumb.animationKeys() == nil) // Appears in place.
+    view.show(thumb(at: 0)); #expect(view.thumb.animationKeys() == nil)
+    view.show(thumb(at: 90)); #expect(view.thumb.animationKeys() == ["slide"] && view.thumb.frame.minX == 90)
+    view.thumb.removeAllAnimations()
+    view.show(thumb(at: 0, animated: false)); #expect(view.thumb.animationKeys() == nil && view.thumb.frame.minX == 0)
+}
+
 /// The whole window with its toolbar: SWITCHBOARD_OVERVIEW_CAPTURE=<folder> SWITCHBOARD_OVERVIEW_LANGUAGE=ru|en.
 /// The sidebar must keep the user's choice of Chats across Overview.
 @Test(.enabled(if: ProcessInfo.processInfo.environment["SWITCHBOARD_OVERVIEW_CAPTURE"] != nil))

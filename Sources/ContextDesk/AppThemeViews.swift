@@ -242,7 +242,8 @@ struct DeskSegmentedControl<Selection: Hashable>: View {
     let title: String
     @Binding var selection: Selection
     let options: [DeskSelectOption<Selection>]
-    /// Larger than in a form, and it stops growing with the interface zoom where the fixed toolbar height ends.
+    /// Larger than in a form, and it stops growing with the interface zoom where the fixed toolbar height ends. Its thumb
+    /// moves in Core Animation (`SlidingThumb`), because the choice lays out the whole window.
     var inToolbar = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var thumb
@@ -262,6 +263,8 @@ struct DeskSegmentedControl<Selection: Hashable>: View {
                             .font(.system(size: px(inToolbar ? 13 : 12), weight: selected ? .semibold : .regular))
                             .foregroundStyle(selected ? DeskPalette.ink : DeskPalette.muted)
                             .lineLimit(1)
+                            // As wide as when selected, so the segments keep their places.
+                            .frame(minWidth: inToolbar ? selectedWidth(option.title) : nil)
                         if option.badge > 0 {
                             Text("\(option.badge)").font(.system(size: px(10), weight: .semibold)).monospacedDigit()
                                 .foregroundStyle(DeskPalette.attentionBadgeText)
@@ -274,7 +277,7 @@ struct DeskSegmentedControl<Selection: Hashable>: View {
                         .frame(height: px(inToolbar ? 30 : 26))
                         .frame(maxWidth: .infinity)
                         .background {
-                            if selected {
+                            if selected, !inToolbar {
                                 RoundedRectangle(cornerRadius: px(6), style: .continuous)
                                     .fill(DeskPalette.surface)
                                     .overlay(RoundedRectangle(cornerRadius: px(6), style: .continuous)
@@ -286,16 +289,87 @@ struct DeskSegmentedControl<Selection: Hashable>: View {
                         .contentShape(RoundedRectangle(cornerRadius: px(6), style: .continuous))
                 }
                 .buttonStyle(PointerButtonStyle(base: .plain))
+                .anchorPreference(key: ThumbBounds.self, value: .bounds) { selected && inToolbar ? $0 : nil }
                 .disabled(option.disabled)
                 .help(option.help)
                 .accessibilityLabel(option.accessibilityLabel ?? option.title)
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
+        .backgroundPreferenceValue(ThumbBounds.self) { bounds in
+            if let bounds {
+                GeometryReader { proxy in
+                    SlidingThumb(frame: proxy[bounds], radius: px(6), fill: DeskPalette.surface, border: DeskPalette.border,
+                                 shadow: DeskPalette.shadow, animated: !reduceMotion)
+                }.allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
         .padding(px(3))
         .background(DeskPalette.subtle, in: RoundedRectangle(cornerRadius: px(8), style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(title)
+    }
+
+    private func selectedWidth(_ title: String) -> CGFloat {
+        (title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: px(13), weight: .semibold)]).width.rounded(.up)
+    }
+}
+
+private struct ThumbBounds: PreferenceKey {
+    static let defaultValue: Anchor<CGRect>? = nil
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = value ?? nextValue() }
+}
+
+/// The selected segment's background. Core Animation moves it outside the app, so it keeps moving while the main thread is busy.
+struct SlidingThumb: NSViewRepresentable {
+    let frame: CGRect
+    let radius: CGFloat
+    let fill: Color, border: Color, shadow: Color
+    let animated: Bool
+
+    func makeNSView(context: Context) -> ThumbView { ThumbView() }
+    func updateNSView(_ view: ThumbView, context: Context) { view.show(self) }
+
+    final class ThumbView: NSView {
+        let thumb = CALayer()
+        private var shown: SlidingThumb?
+        init() {
+            super.init(frame: .zero)
+            wantsLayer = true
+            thumb.cornerCurve = .continuous; thumb.borderWidth = 1
+            thumb.shadowOpacity = 1; thumb.shadowRadius = 1.5; thumb.shadowOffset = .zero
+            layer?.masksToBounds = false; layer?.addSublayer(thumb)
+        }
+        required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override var isFlipped: Bool { true }
+        override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); shown.map(paint) }
+
+        func show(_ next: SlidingThumb) {
+            let old = shown?.frame
+            shown = next
+            CATransaction.begin(); CATransaction.setDisableActions(true)
+            thumb.frame = next.frame; thumb.cornerRadius = next.radius
+            paint(next)
+            CATransaction.commit()
+            guard next.animated, let old, abs(old.minX - next.frame.minX) > 1 else { return }
+            // From where it is on screen, also in the middle of an earlier move.
+            let from = thumb.animation(forKey: "slide") == nil ? nil : thumb.presentation()
+            let position = CABasicAnimation(keyPath: "position"), bounds = CABasicAnimation(keyPath: "bounds")
+            position.fromValue = from?.position ?? CGPoint(x: old.midX, y: old.midY); position.toValue = thumb.position
+            bounds.fromValue = from?.bounds ?? CGRect(origin: .zero, size: old.size); bounds.toValue = thumb.bounds
+            let slide = CAAnimationGroup()
+            slide.animations = [position, bounds]; slide.duration = 0.24
+            slide.timingFunction = CAMediaTimingFunction(controlPoints: 0.25, 0.8, 0.3, 1)
+            thumb.add(slide, forKey: "slide")
+        }
+
+        private func paint(_ style: SlidingThumb) {
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                thumb.backgroundColor = NSColor(style.fill).cgColor; thumb.borderColor = NSColor(style.border).cgColor
+                thumb.shadowColor = NSColor(style.shadow).cgColor
+            }
+        }
     }
 }
 

@@ -108,7 +108,7 @@ struct DeskModeSwitch: View {
             title: L10n.text("Режим окна", "Window mode"),
             selection: Binding(get: { chosen ?? model.mode }, set: { target in
                 chosen = target
-                // The switch answers the click first; the window's layout holds the main thread.
+                // The thumb starts to move first; the window's layout then holds the main thread.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { model.showMode(target); chosen = nil }
             }),
             options: [
