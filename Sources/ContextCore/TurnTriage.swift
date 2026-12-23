@@ -46,10 +46,13 @@ public enum TurnTriage {
     public struct Excerpt: Codable, Equatable, Sendable {
         public let title: String
         public let messages: [Message]
+        /// The chat's own background tasks still run; the agent usually goes on when they end.
+        public let backgroundWork: Bool
 
-        public init(title: String, messages: [Message]) {
+        public init(title: String, messages: [Message], backgroundWork: Bool = false) {
             self.title = title
             self.messages = messages
+            self.backgroundWork = backgroundWork
         }
     }
 
@@ -72,7 +75,8 @@ public enum TurnTriage {
     - The chat is an open discussion, brainstorm, or plan with no final decision or completed outcome yet.
     - Work paused midway and is explicitly blocked waiting on the user to act or reply.
     Choose "done" when the user's request or question was resolved and concluded, or the chat is a completed task or status report with no blocking user decision — even if the assistant adds passive, optional, or conditional closing notes (for example: "if X fails later, let me know", "CI is still running in the background", "check it when convenient", "not yet tested live — send the error if it breaks", or "let me know if you need anything else").
-    Write a summary of one or two short sentences, under 200 characters in total, no Markdown. When waiting, say what the user must decide or do. When done, say what was achieved.
+    An assistant that will continue by itself (after its own command, build, timer, restart, or another chat) does not wait for the user: choose "done" and say what it is waiting for. The same holds when "backgroundWork" is true, because its own tasks are still running. Only a direct question or request to the user in the final message makes such a chat "waiting".
+    Write a summary of one or two short sentences, under 200 characters in total, no Markdown. When waiting, say what the user must decide or do. When done, say what was achieved or what still runs.
     Return only the JSON object required by the schema.
     """
 
@@ -86,7 +90,7 @@ public enum TurnTriage {
     ])
 
     /// Builds a bounded excerpt of the latest user/assistant exchanges for triage.
-    public static func excerpt(title: String, turns: [AgentHistoryTurn]) -> Excerpt {
+    public static func excerpt(title: String, turns: [AgentHistoryTurn], backgroundWork: Bool = false) -> Excerpt {
         var collected: [Message] = []
         for turn in turns {
             for item in turn.items where item.kind == "user" || item.kind == "assistant" {
@@ -103,7 +107,7 @@ public enum TurnTriage {
                 : String(message.text.prefix(maximumMessageChars - 1)) + "…"
             return Message(role: message.role, text: clipped)
         }
-        return Excerpt(title: title, messages: recent)
+        return Excerpt(title: title, messages: recent, backgroundWork: backgroundWork)
     }
 
     public static func encode(_ excerpt: Excerpt) throws -> String {

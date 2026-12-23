@@ -79,7 +79,7 @@ extension DeskModel {
         if turns.isEmpty, let stored = try? await store.recentMessages(conversationID: chat.id, limit: TurnTriage.maximumMessages), !stored.isEmpty {
             turns = [AgentHistoryTurn(id: "", items: stored, startedAt: nil, completedAt: nil, duration: nil, isComplete: true)]
         }
-        let excerpt = TurnTriage.excerpt(title: chat.title, turns: turns)
+        let excerpt = TurnTriage.excerpt(title: chat.title, turns: turns, backgroundWork: backgroundWorkChatIDs.contains(chat.id))
         let answer = turns.last?.items.last { $0.kind == "assistant" }?.text
         guard !excerpt.messages.isEmpty, let encoded = try? TurnTriage.encode(excerpt) else { return TurnTriage.heuristic(excerpt, answer: answer) }
         let sourceSession = try? sessionForChat(chat.id)

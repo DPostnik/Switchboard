@@ -162,6 +162,10 @@ import Testing
     }
 
     #expect(TurnTriage.instructions.contains("passive, optional, or conditional closing notes"))
+    #expect(TurnTriage.instructions.contains("will continue by itself") && TurnTriage.instructions.contains("\"backgroundWork\" is true"))
+    let running = TurnTriage.excerpt(title: "Build", turns: [], backgroundWork: true)
+    #expect(try TurnTriage.encode(running).contains("\"backgroundWork\":true"))
+    #expect(try TurnTriage.encode(TurnTriage.excerpt(title: "Build", turns: [])).contains("\"backgroundWork\":false"))
     #expect(TurnTriage.instructions(language: .english).contains("in English, even when the conversation is in another language"))
     #expect(TurnTriage.instructions(language: .russian).contains("in Russian, even when the conversation is in another language"))
 }
