@@ -233,18 +233,19 @@ import ContextTranscript
     window.orderBack(nil); defer { window.orderOut(nil) }
     func find<T: NSView>(_ type: T.Type, in view: NSView?) -> T? { view.flatMap { root in (root as? T) ?? root.subviews.lazy.compactMap { find(type, in: $0) }.first } }
     func sidebarShown() -> Bool? { (find(NSSplitView.self, in: window.contentView)?.delegate as? NSSplitViewController)?.splitViewItems.first.map { !$0.isCollapsed } }
-    func middle() -> CGFloat? {
+    /// From the middle of the window, which is narrower than asked for on a small screen, as in CI.
+    func offCenter() -> CGFloat? {
         window.contentView?.superview?.layoutSubtreeIfNeeded()
-        return find(TitlebarModeSwitch.SwitchHost.self, in: window.contentView?.superview).map { $0.convert($0.bounds, to: nil).midX }
+        return find(TitlebarModeSwitch.SwitchHost.self, in: window.contentView?.superview).map { $0.convert($0.bounds, to: nil).midX - window.frame.width / 2 }
     }
-    #expect(await fixture.eventually { sidebarShown() == true && middle().map { abs($0 - 600) <= 1 } == true })
+    #expect(await fixture.eventually { sidebarShown() == true && offCenter().map { abs($0) <= 1 } == true })
     for _ in 0..<2 {
         model.showMode(.overview)
         #expect(await fixture.eventually { sidebarShown() == false })
-        #expect(abs(try #require(middle()) - 600) <= 1)
+        #expect(abs(try #require(offCenter())) <= 1)
         model.showMode(.chats)
         #expect(await fixture.eventually { sidebarShown() == true })
-        #expect(abs(try #require(middle()) - 600) <= 1)
+        #expect(abs(try #require(offCenter())) <= 1)
     }
 }
 
