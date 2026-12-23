@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Fixed false-positive "Unfinished" auto-archive holds on completed chats whose final summary includes passive or conditional closing notes (such as background CI still running or "let me know if it fails later").
+
 - Chats and projects now load after going back to an older build even when a newer build stored a status it does not know: an unknown status reads as stopped or paused, so nothing resumes on its own. This protects builds from this version on.
 
 - Fixed browser instructions for Antigravity chats: the agent browser's action for choosing an option is `select`, not `set_value`.

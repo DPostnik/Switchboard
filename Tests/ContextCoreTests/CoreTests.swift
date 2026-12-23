@@ -114,4 +114,52 @@ import Testing
         .init(role: "assistant", text: "Fixed the build and pushed commit abc1234.")
     ])
     #expect(AutoArchiveTriage.heuristic(doneExcerpt, language: .english).decision == .archive)
+
+    // Completed reports with passive/conditional closing notes or past-tense words must not trigger a hold.
+    let conditionalCaveatExcerpts: [AutoArchiveTriage.Excerpt] = [
+        .init(title: "Gemini reviewer", messages: [
+            .init(role: "user", text: "2"),
+            .init(role: "assistant", text: "Готово: изменения закоммичены и отправлены в main, коммит a84eb53f. Проверка в GitHub CI ещё идёт.\nЧто не проверено: ревью от настоящего Gemini. Если раунд завершится ошибкой, пришли мне её текст.")
+        ]),
+        .init(title: "Build version", messages: [
+            .init(role: "user", text: "Continue"),
+            .init(role: "assistant", text: "Версии теперь видны. Новая сборка установлена, код опубликован.\nВзгляни на обе строки сам. Если вместо версии Mac там будет «неизвестно», напиши мне.")
+        ]),
+        .init(title: "Conditional reply", messages: [
+            .init(role: "user", text: "Deploy"),
+            .init(role: "assistant", text: "Committed and pushed to main. CI is still running; if it fails later, reply with the error.")
+        ]),
+        .init(title: "Past tense", messages: [
+            .init(role: "user", text: "Cherry-pick fix"),
+            .init(role: "assistant", text: "Cherry-picked onto main, confirmed tests pass, and pushed.")
+        ]),
+        .init(title: "Russian past tense", messages: [
+            .init(role: "user", text: "Проверь фикс"),
+            .init(role: "assistant", text: "Подтвердил, что фикс работает, и отправил в main.")
+        ])
+    ]
+    for excerpt in conditionalCaveatExcerpts {
+        #expect(AutoArchiveTriage.heuristic(excerpt, language: .english).decision == .archive)
+    }
+
+    // Genuine blocking prompts and confirmation requests must stay open.
+    let blockingExcerpts: [AutoArchiveTriage.Excerpt] = [
+        .init(title: "Confirm push", messages: [
+            .init(role: "user", text: "Prepare release"),
+            .init(role: "assistant", text: "Ready to push. Please confirm before I continue.")
+        ]),
+        .init(title: "Pick option", messages: [
+            .init(role: "user", text: "Plan"),
+            .init(role: "assistant", text: "Reply with 1 or 2 to proceed.")
+        ]),
+        .init(title: "Russian confirm", messages: [
+            .init(role: "user", text: "Задеплой"),
+            .init(role: "assistant", text: "Всё собрано. Подтверди запуск деплоя.")
+        ])
+    ]
+    for excerpt in blockingExcerpts {
+        #expect(AutoArchiveTriage.heuristic(excerpt, language: .english).decision == .keepOpen)
+    }
+
+    #expect(AutoArchiveTriage.instructions.contains("passive, optional, or conditional closing notes"))
 }
