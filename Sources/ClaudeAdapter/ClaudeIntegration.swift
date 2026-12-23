@@ -202,7 +202,7 @@ public actor ClaudeIntegration: AgentIntegration {
     }
     public func descriptor() -> AgentResult<AgentDescriptor> {
         guard home != nil, executable != nil else { return .unavailable }
-        var capabilities: Set<AgentCapability> = [.interactiveSessions, .scheduledExecution, .isolatedGeneration, .history, .streaming, .usage, .approvals, .userQuestions, .interruption, .taskCancellation, .authenticationManagement, .accountLimits, .archive]
+        var capabilities: Set<AgentCapability> = [.interactiveSessions, .scheduledExecution, .isolatedGeneration, .planReview, .history, .streaming, .usage, .approvals, .userQuestions, .interruption, .taskCancellation, .authenticationManagement, .accountLimits, .archive]
         if browserResources != nil { capabilities.insert(.browserProfiles) }
         return .success(.init(context: context, identityMode: .appOwnedHome, capabilities: capabilities,
             permissions: permissionSupport, routes: [.direct], engine: engine))

@@ -142,6 +142,12 @@ for line in sys.stdin:
         elif text == 'hang': pending[session] = i
         elif text == 'exit': sys.exit(3)
         elif text == 'refuse': reply(i, {'stopReason': 'refusal'})
+        elif config.get('reviewToolCall') and 'Plan review JSON' in text:
+            update(session, {'sessionUpdate': 'tool_call', 'toolCallId': 'bad3', 'title': 'Read plan', 'kind': 'read', 'status': 'in_progress'})
+            pending[session] = i
+        elif config.get('reviewResponse') and 'Plan review JSON' in text:
+            update(session, {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': config['reviewResponse']}})
+            reply(i, {'stopReason': 'end_turn'})
         elif config.get('progressToolCall') and 'Turn observation JSON' in text:
             update(session, {'sessionUpdate': 'tool_call', 'toolCallId': 'bad1', 'title': 'Read secret', 'kind': 'read', 'status': 'in_progress'})
             pending[session] = i
@@ -2261,6 +2267,74 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     await badAdapter.disconnect()
 }
 
+@Test func acpPlanReviewUsesTheExactReviewerAndFailsClosed() async throws {
+    let configOptions: [[String: Any]] = [
+        ["id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "gemini-helium",
+         "options": [["value": "gemini-4-neon", "name": "Gemini Neon"], ["value": "gemini-helium", "name": "Gemini Helium"]]],
+        ["id": "thought_level", "name": "Thinking Level", "category": "thought_level", "type": "select", "currentValue": "low",
+         "options": [["value": "low", "name": "Low"], ["value": "high", "name": "High"]]]
+    ]
+    // Longer than a progress digest may be; the answer is Markdown, not JSON.
+    let findings = "1. The plan has no \"rollback\" step.\n" + String(repeating: "x", count: TurnProgress.maxOutputBytes)
+    let fixture = try ACPFixture(["configOptions": configOptions, "reviewResponse": findings,
+                                  "capabilities": ["loadSession": true, "sessionCapabilities": ["delete": [String: String]()]]],
+                                 connection: AntigravityProfile.connection, supportsExternalBoundary: true)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    try ACPAccountState(authenticated: true).save(home: fixture.home)
+    let workspace = fixture.root.appendingPathComponent(".plan-review-workspace", isDirectory: true)
+    let info = ACPImplementation(name: "SwitchboardTest", version: "1.0")
+    func review(_ fixture: ACPFixture, model: String = "gemini-4-neon", effort: String = "high") async throws -> String {
+        let runner = ACPGenerationRunner(purpose: .planReview, profile: fixture.profile, clientInfo: info)
+        let result: Result<String, any Error>
+        do {
+            result = .success(try await runner.generate(
+                id: UUID(), input: #"{"material":"plan"}"#, instructions: PlanReview.plainTextInstructions(language: .english),
+                model: model, effort: effort, home: fixture.home, executable: fixture.executable, workspace: workspace,
+                resources: nil, boundaryHelper: nil, willStart: {}))
+        } catch { result = .failure(error) }
+        await runner.stop()
+        return try result.get()
+    }
+
+    #expect(try await review(fixture) == findings)
+    let configured = fixture.received().filter { $0["method"].string == "session/set_config_option" }.compactMap { $0["params"]["value"].string }
+    #expect(configured == ["gemini-4-neon", "high"])
+    #expect(try #require(fixture.received().first { $0["method"].string == "session/new" })["params"]["mcpServers"].array.isEmpty)
+    #expect(fixture.methods().contains("session/delete"))
+
+    // A model or effort the session does not offer never falls back to another reviewer.
+    let prompts = fixture.methods().filter { $0 == "session/prompt" }.count
+    await #expect(throws: ACPGenerationFailure.self) { try await review(fixture, model: "gemini-4-carbon") }
+    await #expect(throws: ACPGenerationFailure.self) { try await review(fixture, effort: "xhigh") }
+    #expect(fixture.methods().filter { $0 == "session/prompt" }.count == prompts)
+
+    let toolFixture = try ACPFixture(["configOptions": configOptions, "reviewToolCall": true], connection: AntigravityProfile.connection)
+    defer { try? FileManager.default.removeItem(at: toolFixture.root) }
+    await #expect(throws: ACPGenerationFailure.self) { try await review(toolFixture) }
+
+    // The adapter offers a review only with the external boundary, and sends nothing when the boundary cannot start.
+    let request = { (context: AgentContext) in
+        AgentGenerationRequest(source: nil, recipe: .planReviewV1, historicalInput: #"{"material":"plan"}"#,
+                               model: .init(context: context, model: "gemini-4-neon", effort: "high"), route: .direct, language: "en")
+    }
+    let env = AgentGenerationEnvironment(executable: fixture.executable, home: fixture.home, workspace: workspace)
+    let open = ACPIntegration(profile: fixture.profile, drift: fixture.drift, boundaryHelper: nil)
+    let openDescriptor = try await open.connect(.init(executable: fixture.executable, home: fixture.home)).value()
+    guard case .rejected(.unsupported(.planReview)) = await open.generate(request(openDescriptor.context), environment: env, willStart: {}) else {
+        Issue.record("Expected no review without the boundary"); return
+    }
+    await open.disconnect()
+    let bounded = ACPIntegration(profile: fixture.profile, drift: fixture.drift, boundaryHelper: { .failure(.missing("test")) })
+    let descriptor = try await bounded.connect(.init(executable: fixture.executable, home: fixture.home)).value()
+    #expect(descriptor.capabilities.contains(.planReview))
+    guard case .failed(let failure) = await bounded.generate(request(descriptor.context), environment: env, willStart: {}) else {
+        Issue.record("Expected a boundary failure"); return
+    }
+    #expect(failure.delivery == .notSent)
+    #expect(fixture.methods().filter { $0 == "session/prompt" }.count == prompts)
+    await bounded.disconnect()
+}
+
 private actor LiveProgressStubAgent: AgentIntegration {
     nonisolated let events: AsyncStream<AgentEvent>
     private let sink: AsyncStream<AgentEvent>.Continuation
@@ -2465,7 +2539,7 @@ private actor LiveProgressStubAgent: AgentIntegration {
         maxSessionReuses: 2,
         reuseDisabled: { false }
     )
-    _ = try await runner.generateTurnProgress(
+    _ = try await runner.generate(
         id: UUID(), input: "{\"tick\":1}", instructions: instructions, model: "gemini-helium", effort: "low",
         home: fixture.home, executable: fixture.executable, workspace: workspace, resources: nil,
         boundaryHelper: nil, scopeKey: "scope-A", willStart: {}
@@ -2475,7 +2549,7 @@ private actor LiveProgressStubAgent: AgentIntegration {
     #expect(newsAfter1 == 1)
 
     // Tick 2 on same scope reuses the cached session (no new session/new) and rolls over at maxSessionReuses == 2.
-    _ = try await runner.generateTurnProgress(
+    _ = try await runner.generate(
         id: UUID(), input: "{\"tick\":2}", instructions: instructions, model: "gemini-helium", effort: "low",
         home: fixture.home, executable: fixture.executable, workspace: workspace, resources: nil,
         boundaryHelper: nil, scopeKey: "scope-A", willStart: {}
@@ -2485,7 +2559,7 @@ private actor LiveProgressStubAgent: AgentIntegration {
     #expect(await runner.cachedSessionCount == 0) // Rolled over after 2nd reuse.
 
     // Tick 3 opens a fresh session.
-    _ = try await runner.generateTurnProgress(
+    _ = try await runner.generate(
         id: UUID(), input: "{\"tick\":3}", instructions: instructions, model: "gemini-helium", effort: "low",
         home: fixture.home, executable: fixture.executable, workspace: workspace, resources: nil,
         boundaryHelper: nil, scopeKey: "scope-A", willStart: {}
@@ -2494,12 +2568,12 @@ private actor LiveProgressStubAgent: AgentIntegration {
     #expect(await runner.cachedSessionCount == 1)
 
     // LRU cap (maxCachedSessions = 2): adding scope-B and scope-C evicts LRU scope-A.
-    _ = try await runner.generateTurnProgress(
+    _ = try await runner.generate(
         id: UUID(), input: "{\"tick\":1}", instructions: instructions, model: "gemini-helium", effort: "low",
         home: fixture.home, executable: fixture.executable, workspace: workspace, resources: nil,
         boundaryHelper: nil, scopeKey: "scope-B", willStart: {}
     )
-    _ = try await runner.generateTurnProgress(
+    _ = try await runner.generate(
         id: UUID(), input: "{\"tick\":1}", instructions: instructions, model: "gemini-helium", effort: "low",
         home: fixture.home, executable: fixture.executable, workspace: workspace, resources: nil,
         boundaryHelper: nil, scopeKey: "scope-C", willStart: {}
@@ -2508,7 +2582,7 @@ private actor LiveProgressStubAgent: AgentIntegration {
 
     // Release during in-flight tick: tombstone prevents caching back after await.
     let tombstoneScope = "scope-tombstone"
-    _ = try await runner.generateTurnProgress(
+    _ = try await runner.generate(
         id: UUID(), input: "{\"tick\":1}", instructions: instructions, model: "gemini-helium", effort: "low",
         home: fixture.home, executable: fixture.executable, workspace: workspace, resources: nil,
         boundaryHelper: nil, scopeKey: tombstoneScope,
@@ -2527,7 +2601,7 @@ private actor LiveProgressStubAgent: AgentIntegration {
         maxSessionReuses: 4,
         reuseDisabled: { false }
     )
-    _ = try await ttlRunner.generateTurnProgress(
+    _ = try await ttlRunner.generate(
         id: UUID(), input: "{\"tick\":1}", instructions: instructions, model: "gemini-helium", effort: "low",
         home: fixture.home, executable: fixture.executable, workspace: workspace, resources: nil,
         boundaryHelper: nil, scopeKey: "scope-ttl", willStart: {}
@@ -2547,12 +2621,12 @@ private actor LiveProgressStubAgent: AgentIntegration {
         reuseDisabled: { true }
     )
     let beforeOff = fixture.received().filter { $0["method"].string == "session/new" }.count
-    _ = try await offRunner.generateTurnProgress(
+    _ = try await offRunner.generate(
         id: UUID(), input: "{\"tick\":1}", instructions: instructions, model: "gemini-helium", effort: "low",
         home: fixture.home, executable: fixture.executable, workspace: workspace, resources: nil,
         boundaryHelper: nil, scopeKey: "scope-off", willStart: {}
     )
-    _ = try await offRunner.generateTurnProgress(
+    _ = try await offRunner.generate(
         id: UUID(), input: "{\"tick\":2}", instructions: instructions, model: "gemini-helium", effort: "low",
         home: fixture.home, executable: fixture.executable, workspace: workspace, resources: nil,
         boundaryHelper: nil, scopeKey: "scope-off", willStart: {}

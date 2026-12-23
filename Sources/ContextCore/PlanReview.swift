@@ -208,11 +208,25 @@ public enum PlanReview {
         "additionalProperties": .bool(false)
     ])
 
+    /// For an engine without structured output: the findings are the whole answer, not a JSON field.
+    public static func plainTextInstructions(language: AppLanguage) -> String {
+        instructions + "\n" + """
+        Do not call any tools, read files, run commands, search the web or spawn subagents: everything you may use is in the JSON.
+        Answer with the findings as plain Markdown text of at most 3000 words, without a preamble.
+        Write in \(language == .russian ? "Russian" : "English").
+        """
+    }
+
+    public static let maximumFindingsBytes = 32 * 1024
+
     public static func findings(_ json: String) throws -> String {
         struct Review: Decodable { let findings: String }
-        let text = try JSONDecoder().decode(Review.self, from: Data(json.utf8)).findings
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, text.utf8.count <= 32 * 1024 else {
+        return try validatedFindings(JSONDecoder().decode(Review.self, from: Data(json.utf8)).findings)
+    }
+
+    public static func validatedFindings(_ raw: String) throws -> String {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text.utf8.count <= maximumFindingsBytes else {
             throw AgentOperationFailure(rejection: .invalidResponse, failure: nil)
         }
         return text

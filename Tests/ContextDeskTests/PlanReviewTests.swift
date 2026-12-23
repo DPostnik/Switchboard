@@ -60,83 +60,127 @@ import AgentContract
         let defaults: (AgentConnectionID) -> String = { $0 == antigravity ? "medium" : "medium" }
 
         // Defaults: Antigravity & Codex -> Fable 5.2 High; Claude -> GPT-6.2 Astra High.
-        #expect(AgentIntegrationFactory.planReviewer(for: antigravity) == .init(connection: claude, model: "claude-fable-5-2", effort: "high"))
-        #expect(AgentIntegrationFactory.planReviewer(for: codex) == .init(connection: claude, model: "claude-fable-5-2", effort: "high"))
-        #expect(AgentIntegrationFactory.planReviewer(for: claude) == .init(connection: codex, model: "gpt-6.2-astra", effort: "high"))
+        #expect(AgentIntegrationFactory.planReview.defaultReviewer(for: antigravity) == .init(connection: claude, model: "claude-fable-5-2", effort: "high"))
+        #expect(AgentIntegrationFactory.planReview.defaultReviewer(for: codex) == .init(connection: claude, model: "claude-fable-5-2", effort: "high"))
+        #expect(AgentIntegrationFactory.planReview.defaultReviewer(for: claude) == .init(connection: codex, model: "gpt-6.2-astra", effort: "high"))
 
         // Antigravity effort floor raises low/medium/empty to high, keeps high/xhigh, honors explicit medium.
-        let bumped = try AgentIntegrationFactory.resolvePlanAuthor(
+        let bumped = try AgentIntegrationFactory.planReview.resolveAuthor(
             existingChat: antigravity, currentConnection: antigravity, currentModel: "gemini-4-neon", currentEffort: "medium",
             spec: nil, defaultEffort: defaults, models: models, installed: { _ in true })
         #expect(bumped == .init(connection: antigravity, model: "gemini-4-neon", effort: "high"))
 
-        let keptXHigh = try AgentIntegrationFactory.resolvePlanAuthor(
+        let keptXHigh = try AgentIntegrationFactory.planReview.resolveAuthor(
             existingChat: antigravity, currentConnection: antigravity, currentModel: "gemini-4-neon", currentEffort: "xhigh",
             spec: nil, defaultEffort: defaults, models: models, installed: { _ in true })
         #expect(keptXHigh == .init(connection: antigravity, model: "gemini-4-neon", effort: "xhigh"))
 
-        let explicitMedium = try AgentIntegrationFactory.resolvePlanAuthor(
+        let explicitMedium = try AgentIntegrationFactory.planReview.resolveAuthor(
             existingChat: antigravity, currentConnection: antigravity, currentModel: "gemini-4-neon", currentEffort: "xhigh",
             spec: .init(model: "neon", effort: "medium"), defaultEffort: defaults, models: models, installed: { _ in true })
         #expect(explicitMedium == .init(connection: antigravity, model: "gemini-4-neon", effort: "medium"))
 
         // Existing chat keeps same-provider override and refuses switching providers.
-        let sameProvider = try AgentIntegrationFactory.resolvePlanAuthor(
+        let sameProvider = try AgentIntegrationFactory.planReview.resolveAuthor(
             existingChat: antigravity, currentConnection: antigravity, currentModel: "gemini-4-neon", currentEffort: "medium",
             spec: .init(model: "carbon", effort: "xhigh"), defaultEffort: defaults, models: models, installed: { _ in true })
         #expect(sameProvider == .init(connection: antigravity, model: "gemini-4-carbon", effort: "xhigh"))
 
         #expect(throws: ClientFailure.self) {
-            _ = try AgentIntegrationFactory.resolvePlanAuthor(
+            _ = try AgentIntegrationFactory.planReview.resolveAuthor(
                 existingChat: antigravity, currentConnection: antigravity, currentModel: "gemini-4-neon", currentEffort: "high",
                 spec: .init(model: "fable", effort: "high"), defaultEffort: defaults, models: models, installed: { _ in true })
         }
 
         // New chat can switch provider and bumps Antigravity default effort to high.
-        let switchedToNeon = try AgentIntegrationFactory.resolvePlanAuthor(
+        let switchedToNeon = try AgentIntegrationFactory.planReview.resolveAuthor(
             existingChat: nil, currentConnection: claude, currentModel: "claude-opus-5-5", currentEffort: "medium",
             spec: .init(model: "neon", effort: nil), defaultEffort: defaults, models: models, installed: { _ in true })
         #expect(switchedToNeon == .init(connection: antigravity, model: "gemini-4-neon", effort: "high"))
 
-        let switchedToFable = try AgentIntegrationFactory.resolvePlanAuthor(
+        let switchedToFable = try AgentIntegrationFactory.planReview.resolveAuthor(
             existingChat: nil, currentConnection: antigravity, currentModel: "gemini-4-neon", currentEffort: "xhigh",
             spec: .init(model: "fable", effort: nil), defaultEffort: defaults, models: models, installed: { _ in true })
         #expect(switchedToFable == .init(connection: claude, model: "claude-fable-5-2", effort: "medium"))
 
         #expect(throws: ClientFailure.self) {
-            _ = try AgentIntegrationFactory.resolvePlanAuthor(
+            _ = try AgentIntegrationFactory.planReview.resolveAuthor(
                 existingChat: nil, currentConnection: claude, currentModel: "claude-opus-5-5", currentEffort: "medium",
                 spec: .init(model: "neon", effort: "high"), defaultEffort: defaults, models: models, installed: { $0 != antigravity })
         }
         #expect(throws: ClientFailure.self) {
-            _ = try AgentIntegrationFactory.resolvePlanAuthor(
+            _ = try AgentIntegrationFactory.planReview.resolveAuthor(
                 existingChat: nil, currentConnection: antigravity, currentModel: "gemini-4-neon", currentEffort: "high",
                 spec: .init(model: "neon", effort: "max"), defaultEffort: defaults, models: models, installed: { _ in true })
         }
 
-        // Reviewer overrides: Claude Opus resolves to Claude even when Antigravity also lists it; Gemini as reviewer fails closed.
-        let opusReviewer = try AgentIntegrationFactory.resolvePlanReviewer(
+        // Reviewer overrides: Claude Opus resolves to Claude even when Antigravity also lists it.
+        let opusReviewer = try AgentIntegrationFactory.planReview.resolveReviewer(
             for: antigravity, spec: .init(model: "claude-opus-5-5", effort: "xhigh"), models: models)
         #expect(opusReviewer == .init(connection: claude, model: "claude-opus-5-5", effort: "xhigh"))
-        let opusAliasReviewer = try AgentIntegrationFactory.resolvePlanReviewer(
+        let opusAliasReviewer = try AgentIntegrationFactory.planReview.resolveReviewer(
             for: antigravity, spec: .init(model: "opus", effort: "high"), models: models)
         #expect(opusAliasReviewer == .init(connection: claude, model: "claude-opus-5-6", effort: "high"))
 
-        let astraReviewer = try AgentIntegrationFactory.resolvePlanReviewer(
+        let astraReviewer = try AgentIntegrationFactory.planReview.resolveReviewer(
             for: antigravity, spec: .init(model: "astra", effort: nil), models: models)
         #expect(astraReviewer == .init(connection: codex, model: "gpt-6.2-astra", effort: "high"))
 
-        let effortOnly = try AgentIntegrationFactory.resolvePlanReviewer(
+        let effortOnly = try AgentIntegrationFactory.planReview.resolveReviewer(
             for: antigravity, spec: .init(model: nil, effort: "max"), models: models)
         #expect(effortOnly == .init(connection: claude, model: "claude-fable-5-2", effort: "max"))
 
-        #expect(throws: ClientFailure.self) {
-            _ = try AgentIntegrationFactory.resolvePlanReviewer(
-                for: claude, spec: .init(model: "gemini-4-neon", effort: "high"), models: models)
+        for (raw, effort) in [("gemini-4-neon", "high"), ("neon", nil), ("gemini", "high")] {
+            let geminiReviewer = try AgentIntegrationFactory.planReview.resolveReviewer(
+                for: claude, spec: .init(model: raw, effort: effort), models: models)
+            #expect(geminiReviewer == .init(connection: antigravity, model: "gemini-4-neon", effort: "high"))
         }
         #expect(throws: ClientFailure.self) {
-            _ = try AgentIntegrationFactory.resolvePlanReviewer(
+            _ = try AgentIntegrationFactory.planReview.resolveReviewer(
+                for: claude, spec: .init(model: "neon", effort: "max"), models: models)
+        }
+        #expect(throws: ClientFailure.self) {
+            _ = try AgentIntegrationFactory.planReview.resolveReviewer(
                 for: antigravity, spec: .init(model: "unknown-model", effort: "high"), models: models)
+        }
+    }
+
+    /// The registered providers against the contract a new one must meet.
+    @Test func registeredProvidersAreCompleteAndDoNotConflict() throws {
+        let directory = AgentIntegrationFactory.planReview
+        #expect(directory.providers.map(\.connection) == AgentIntegrationFactory.profiles.filter { !$0.legacy }.map(\.connection))
+        var owners: [String: String] = [:]
+        for provider in directory.providers {
+            #expect(provider.defaultReviewer.connection != provider.connection)
+            #expect(directory.providers.contains { $0.connection == provider.defaultReviewer.connection })
+            #expect(!provider.names.isEmpty && !provider.examples.isEmpty && provider.examples.allSatisfy { provider.aliases[$0] != nil })
+            for name in provider.names { #expect(owners.updateValue(provider.name, forKey: name + "/") == nil, "\(name) names two providers") }
+            for (alias, model) in provider.aliases {
+                #expect(alias == alias.lowercased())
+                #expect(owners.updateValue(provider.name, forKey: alias) == nil, "\(alias) names models of two providers")
+                #expect(try directory.resolveReviewer(for: provider.connection, spec: .init(model: alias), models: { _ in [] })
+                    == .init(connection: provider.connection, model: model))
+            }
+        }
+    }
+
+    /// One more provider value is enough: nothing else names providers.
+    @Test func anUnknownProviderJoinsWithItsOwnValueOnly() throws {
+        let fourth = AgentConnectionID(agent: AgentID(rawValue: "fourth"), id: UUID())
+        let provider = PlanReviewProvider(connection: fourth, name: "Fourth", defaultReviewer: .init(connection: .appClaude, model: "claude-fable-5-2"),
+                                          names: ["fourth"], aliases: ["quark": "fourth-quark"], examples: ["quark"], modelPrefix: "fourth-",
+                                          fallbackEfforts: ["high"], titles: ["fourth-quark": "Fourth Quark"])
+        let directory = PlanReviewDirectory(providers: AgentIntegrationFactory.planReview.providers + [provider])
+        func reviewer(_ raw: String, effort: String? = nil) throws -> PlanReviewer {
+            try directory.resolveReviewer(for: .appClaude, spec: .init(model: raw, effort: effort), models: { _ in [] })
+        }
+        for raw in ["quark", "fourth/quark", "fourth-quark"] { #expect(try reviewer(raw) == .init(connection: fourth, model: "fourth-quark")) }
+        #expect(throws: ClientFailure.self) { try reviewer("quark", effort: "max") }
+        #expect(try reviewer("neon").model == "gemini-4-neon")
+        #expect(directory.defaultReviewer(for: fourth)?.model == "claude-fable-5-2" && directory.title(of: "fourth-quark") == "Fourth Quark")
+        do { _ = try reviewer("nothing"); Issue.record("Expected an unknown model") } catch { #expect(error.localizedDescription.contains("quark")) }
+        #expect(throws: ClientFailure.self) {
+            try AgentIntegrationFactory.planReview.resolveReviewer(for: .appClaude, spec: .init(model: "quark"), models: { _ in [] })
         }
     }
 
@@ -154,12 +198,12 @@ import AgentContract
         #expect(ClaudeIntegration.generationEffort(for: request(recipe: .chatTitleV1, effort: "xhigh")) == .low)
     }
 
-    @Test(arguments: [AgentConnectionID.appClaude, .originalCodex])
+    @Test(arguments: [AgentConnectionID.appClaude, .originalCodex, AgentIntegrationFactory.antigravityProfile.connection])
     func isolatedReviewKeepsDirectAccountAndPayloadBoundaries(_ connection: AgentConnectionID) {
         let context = AgentContext(connection: connection, accountRevision: UUID())
         let external = AgentRoute.externalConfiguration
         let descriptor = AgentDescriptor(context: context, identityMode: .appOwnedHome,
-            capabilities: [.isolatedGeneration], permissions: .init(roleProfiles: true, enforced: []), routes: [.direct, external])
+            capabilities: [.planReview], permissions: .init(roleProfiles: true, enforced: []), routes: [.direct, external])
         func request(route: AgentRoute = .direct, input: String = "fixture",
                      account: AgentContext? = nil) -> AgentGenerationRequest {
             .init(source: nil, recipe: .planReviewV1, historicalInput: input,
@@ -181,7 +225,7 @@ import AgentContract
         let bundled = skills.appendingPathComponent("cross-review")
         try FileManager.default.copyItem(at: project.appendingPathComponent(".agents/skills/cross-review"), to: bundled)
         let author = rounds == 2 ? AgentIntegrationFactory.antigravityProfile : AgentIntegrationFactory.claudeProfile
-        let reviewer = try #require(AgentIntegrationFactory.planReviewer(for: author.connection))
+        let reviewer = try #require(AgentIntegrationFactory.planReview.defaultReviewer(for: author.connection))
         #expect(reviewer.model == (rounds == 2 ? "claude-fable-5-2" : "gpt-6.2-astra"))
         #expect(reviewer.effort == "high")
         let syntax = try #require(SkillSuggestions.syntax(for: author.connection.agent))
@@ -231,11 +275,11 @@ import AgentContract
 
         // Unlocked review: round 1 overrides reviewer to Astra xhigh; round 2 omits override and stays sticky; input JSON keeps only `material`.
         let invocation = try #require(PlanReview.Invocation("/cross-review Plan"))
-        let defaultReviewer = try #require(AgentIntegrationFactory.planReviewer(for: antigravity))
+        let defaultReviewer = try #require(AgentIntegrationFactory.planReview.defaultReviewer(for: antigravity))
         let review = try CrossReview(invocation, reviewer: defaultReviewer, resources: root)
         defer { review.stop() }
         var seenInputs: [String] = []
-        var resolvedPerRound: [AgentIntegrationFactory.PlanReviewer] = []
+        var resolvedPerRound: [PlanReviewer] = []
         review.start { request in
             seenInputs.append(request.input)
             let resolved = try review.resolveRoundReviewer(overrideModel: request.reviewer, overrideEffort: request.effort,
@@ -295,7 +339,7 @@ import AgentContract
                                          to: skills.appendingPathComponent("cross-review"))
 
         let author = AgentIntegrationFactory.antigravityProfile.connection
-        let reviewer = try #require(AgentIntegrationFactory.planReviewer(for: author))
+        let reviewer = try #require(AgentIntegrationFactory.planReview.defaultReviewer(for: author))
         let invocation = try #require(PlanReview.Invocation("/cross-review Durable tracker"))
         var state = CrossReviewState.start(
             task: invocation.task, totalRounds: 2, authorModel: "gemini-4-neon", authorEffort: "high",
@@ -396,7 +440,7 @@ import AgentContract
             let model = DeskModel()
             let project = Project(path: root.path)
             let chatID = "chat-\(author.agent.rawValue)"
-            let reviewer = try #require(AgentIntegrationFactory.planReviewer(for: author))
+            let reviewer = try #require(AgentIntegrationFactory.planReview.defaultReviewer(for: author))
             let invocation = try #require(PlanReview.Invocation("/cross-review --rounds=2 Async wakeup test"))
             let reviewState = CrossReviewState.start(
                 task: invocation.task, totalRounds: 2, authorModel: "author-override", authorEffort: "xhigh",

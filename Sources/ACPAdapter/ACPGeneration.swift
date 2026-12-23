@@ -12,11 +12,37 @@ struct ACPGenerationRejection: Error, Sendable {
     let reason: AgentRejection
 }
 
-/// Dedicated, read-only, tool-free ACP generation worker for lightweight Antigravity live progress digests.
+/// Dedicated, read-only, tool-free ACP generation worker for Antigravity live progress digests and isolated plan reviews.
 /// Runs inside a minimal `nono` external boundary when available (empty `0o700` workspace, no project access,
 /// no shell, no MCP servers, no Keychain) and fails closed on any tool call or permission prompt.
 actor ACPGenerationRunner {
-    static let defaultTimeout: Duration = .seconds(45)
+    /// What the worker generates: limits, output contract and user-facing wording.
+    enum Purpose: Sendable {
+        case turnProgress, planReview
+
+        var timeout: Duration { self == .planReview ? .seconds(600) : .seconds(45) }
+        var maxOutputBytes: Int { self == .planReview ? PlanReview.maximumFindingsBytes : TurnProgress.maxOutputBytes }
+        /// The input's heading in the prompt, with and without the instructions in the system prompt.
+        var inputHeading: (withSystemPrompt: String, inline: String) {
+            switch self {
+            case .turnProgress: ("Summarize the following turn observation JSON into the required JSON object:", "Turn observation JSON:")
+            case .planReview: ("Review the implementation plan in the following JSON and answer with the findings only:", "Plan review JSON:")
+            }
+        }
+        var ru: (name: String, genitive: String) {
+            self == .planReview ? ("Проверка плана", "проверки плана") : ("Сводка хода", "сводки хода")
+        }
+        var en: (name: String, inline: String) {
+            self == .planReview ? ("Plan review", "plan review") : ("Progress summary", "progress summary")
+        }
+        func validate(_ text: String) throws {
+            switch self {
+            case .turnProgress: _ = try TurnProgress.validate(text)
+            case .planReview: _ = try PlanReview.validatedFindings(text)
+            }
+        }
+    }
+
     static let defaultIdleTimeout: Duration = .seconds(180)
     static let defaultSessionIdleTTL: Duration = .seconds(180)
     static let defaultMaxCachedSessions = 4
@@ -45,6 +71,7 @@ actor ACPGenerationRunner {
         let workerID: ObjectIdentifier
     }
 
+    private let purpose: Purpose
     private let profile: ACPLaunchProfile
     private let clientInfo: ACPImplementation
     private let idleTimeout: Duration
@@ -66,12 +93,13 @@ actor ACPGenerationRunner {
     private var releasedScopes: [String] = []
     private var releasedScopeSet: Set<String> = []
 
-    init(profile: ACPLaunchProfile, clientInfo: ACPImplementation,
+    init(purpose: Purpose = .turnProgress, profile: ACPLaunchProfile, clientInfo: ACPImplementation,
          idleTimeout: Duration = defaultIdleTimeout,
          sessionIdleTTL: Duration = defaultSessionIdleTTL,
          maxCachedSessions: Int = defaultMaxCachedSessions,
          maxSessionReuses: Int = defaultMaxSessionReuses,
          reuseDisabled: @escaping @Sendable () -> Bool = { TurnProgress.isSessionReuseDisabled }) {
+        self.purpose = purpose
         self.profile = profile
         self.clientInfo = clientInfo
         self.idleTimeout = idleTimeout
@@ -120,18 +148,17 @@ actor ACPGenerationRunner {
         return nil
     }
 
-    func generateTurnProgress(
+    func generate(
         id: UUID, input: String, instructions: String, model: String, effort: String?,
         home: URL, executable: URL, workspace: URL, resources: URL?,
         boundaryHelper: (@Sendable () -> Result<ExternalSandboxHelper, ExternalSandboxHelper.Failure>)?,
         scopeKey: String? = nil,
-        timeout: Duration = defaultTimeout,
         willStart: @Sendable () async throws -> Void
     ) async throws -> String {
         guard !cancelledIDs.contains(id) else { throw CancellationError() }
         guard !busy else {
             throw ACPGenerationFailure(delivery: .notSent,
-                                       message: L10n.text("Сводка хода уже обновляется.", "A turn progress summary is already running."))
+                                       message: L10n.text("\(purpose.ru.name) уже выполняется.", "\(purpose.en.name) is already running."))
         }
         busy = true
         idleTask?.cancel(); idleTask = nil
@@ -184,17 +211,20 @@ actor ACPGenerationRunner {
                 timeout: profile.sessionTimeout, closeOnTimeout: true)
             guard let openedID = sessionRaw["sessionId"].string, !openedID.isEmpty else {
                 throw ACPGenerationFailure(delivery: .notSent,
-                                           message: L10n.text("Агент не открыл сессию для сводки хода.", "The agent did not open a progress summary session."))
+                                           message: L10n.text("Агент не открыл сессию для \(purpose.ru.genitive).", "The agent did not open a \(purpose.en.inline) session."))
             }
             sessionID = openedID
-            if let options = ACPConfigOption.session(sessionRaw) {
+            if purpose == .planReview {
+                try await configureExactly(sessionID: sessionID, options: ACPConfigOption.session(sessionRaw) ?? [],
+                                           model: model, effort: effort, on: worker)
+            } else if let options = ACPConfigOption.session(sessionRaw) {
                 try await configure(sessionID: sessionID, options: options, model: model, effort: effort, on: worker)
             }
         }
 
-        var keepSessionCached = false
+        var sessionSettled = false
         defer {
-            if !keepSessionCached, connection === worker {
+            if !sessionSettled, connection === worker {
                 Task { [weak self] in await self?.cleanupSession(sessionID, on: worker) }
             }
         }
@@ -206,13 +236,14 @@ actor ACPGenerationRunner {
         guard !cancelledIDs.contains(id) else { throw CancellationError() }
 
         let promptText = meta != nil
-            ? "Summarize the following turn observation JSON into the required JSON object:\n" + input
-            : instructions + "\n\nTurn observation JSON:\n" + input
+            ? purpose.inputHeading.withSystemPrompt + "\n" + input
+            : instructions + "\n\n" + purpose.inputHeading.inline + "\n" + input
         let params = try ACPCodec.encode(ACPPromptRequest(sessionId: sessionID, prompt: [.text(promptText)]))
 
         active = ActivePrompt(id: id, sessionID: sessionID, scopeKey: effectiveScopeKey)
         earlyResponses.removeAll()
         var dispatched = false
+        let timeout = purpose.timeout
         let deadlineTask = Task { [weak self] in
             do { try await Task.sleep(for: timeout) } catch { return }
             await self?.timeoutActive(id: id)
@@ -234,7 +265,13 @@ actor ACPGenerationRunner {
                 Task { await self.cancel(id: id) }
             }
             // Validate strictly at the adapter boundary before returning or caching the session.
-            _ = try TurnProgress.validate(rawText)
+            try purpose.validate(rawText)
+            if purpose == .planReview {
+                // The caller stops this one-shot worker next; delete the session with the plan text before that.
+                sessionSettled = true
+                await cleanupSession(sessionID, on: worker)
+                return rawText
+            }
 
             let nextReuseCount = (reusedSession?.reuseCount ?? 0) + 1
             // Check tombstone (`releasedScopeSet`) AFTER every await before caching back.
@@ -248,7 +285,7 @@ actor ACPGenerationRunner {
                     sessionID: sessionID, model: model, effort: effort, instructions: instructions,
                     reuseCount: nextReuseCount, lastUsedAt: ContinuousClock.now, workerID: workerID
                 )
-                keepSessionCached = true
+                sessionSettled = true
                 scheduleSessionSweep()
             }
             return rawText
@@ -386,7 +423,7 @@ actor ACPGenerationRunner {
             case .success(let planned): launch = planned
             case .failure(let reason):
                 throw ACPGenerationFailure(delivery: .notSent,
-                                           message: L10n.text("Не удалось изолировать процесс сводки хода: ", "Could not isolate the progress summary worker: ") + reason.description())
+                                           message: L10n.text("Не удалось изолировать процесс \(purpose.ru.genitive): ", "Could not isolate the \(purpose.en.inline) worker: ") + reason.description())
             }
         }
 
@@ -415,8 +452,8 @@ actor ACPGenerationRunner {
                   ACPIntegration.engine(version, verified: profile.verifiedVersions) != nil else {
                 task.cancel(); await worker.stop()
                 throw ACPGenerationFailure(delivery: .notSent,
-                                           message: L10n.text("Несовместимая версия \(profile.productName) для сводки хода.",
-                                                              "Incompatible \(profile.productName) version for progress summary."))
+                                           message: L10n.text("Несовместимая версия \(profile.productName) для \(purpose.ru.genitive).",
+                                                              "Incompatible \(profile.productName) version for \(purpose.en.inline)."))
             }
             connection = worker
             reader = task
@@ -428,6 +465,26 @@ actor ACPGenerationRunner {
             if let failure = error as? ACPGenerationFailure { throw failure }
             let detail = [error.localizedDescription, startup].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ": ")
             throw ACPGenerationFailure(delivery: .notSent, message: detail)
+        }
+    }
+
+    /// Sets exactly the requested reviewer. A model or effort the session does not offer fails before anything is sent:
+    /// a review never falls back to another reviewer.
+    private func configureExactly(sessionID: String, options: [ACPConfigOption], model: String, effort: String?, on worker: ACPConnection) async throws {
+        var options = options
+        for (category, value) in [("model", model), ("thought_level", effort ?? "")] {
+            guard let option = options.first(where: { $0.category == category && $0.type == "select" }),
+                  option.options.contains(where: { $0.value == value }) else {
+                throw ACPGenerationFailure(delivery: .notSent,
+                                           message: L10n.text("Ревьюер \(model) (\(effort ?? "—")) недоступен в \(profile.productName).",
+                                                              "Reviewer \(model) (\(effort ?? "—")) is unavailable in \(profile.productName)."))
+            }
+            guard option.currentValue.string != value else { continue }
+            let raw = try await worker.request("session/set_config_option",
+                params: .object(["sessionId": .string(sessionID), "configId": .string(option.id), "value": .string(value)]),
+                timeout: profile.sessionTimeout)
+            // Another model can offer other effort levels.
+            if let updated = ACPConfigOption.session(raw), updated.contains(where: { $0.category == "thought_level" }) { options = updated }
         }
     }
 
@@ -486,7 +543,7 @@ actor ACPGenerationRunner {
         guard active?.id == id else { return }
         let sessionID = active?.sessionID
         settleActive(.failure(ACPGenerationFailure(delivery: .uncertain,
-            message: L10n.text("Истекло время ожидания сводки хода.", "Turn progress summary timed out."))))
+            message: L10n.text("Истекло время ожидания \(purpose.ru.genitive).", "\(purpose.en.name) timed out."))))
         await abortWorker(sessionID: sessionID)
     }
 
@@ -504,7 +561,7 @@ actor ACPGenerationRunner {
             let reason = value["stopReason"].string ?? ""
             guard reason == ACPStopReason.endTurn else {
                 settleActive(.failure(ACPGenerationFailure(delivery: .confirmed,
-                    message: L10n.text("Сводка хода завершилась без результата.", "Turn progress summary ended without a result."))))
+                    message: L10n.text("\(purpose.ru.name) завершилась без результата.", "\(purpose.en.name) ended without a result."))))
                 return
             }
             settleActive(.success(current.text))
@@ -542,7 +599,7 @@ actor ACPGenerationRunner {
             cachedSessions.removeAll()
             if active != nil {
                 settleActive(.failure(ACPGenerationFailure(delivery: .uncertain,
-                    message: reason ?? L10n.text("Соединение для сводки хода закрылось.", "The progress summary connection closed."))))
+                    message: reason ?? L10n.text("Соединение для \(purpose.ru.genitive) закрылось.", "The \(purpose.en.inline) connection closed."))))
             }
         case .malformed:
             break
@@ -559,12 +616,12 @@ actor ACPGenerationRunner {
             let requestID = raw["id"]
             if requestID != .null {
                 // Fail closed on any agent request (including session/request_permission and elicitations).
-                try? await source.respondError(id: requestID, code: -32601, message: "Prohibited in isolated progress summary")
+                try? await source.respondError(id: requestID, code: -32601, message: "Prohibited in isolated \(purpose.en.inline)")
                 if active != nil {
                     let sessionID = active?.sessionID
                     settleActive(.failure(ACPGenerationFailure(delivery: .confirmed,
-                        message: L10n.text("Сводка хода запросила запрещённое действие; запрос остановлен.",
-                                           "Progress summary requested a prohibited action; stopped."))))
+                        message: L10n.text("\(purpose.ru.name) запросила запрещённое действие; запрос остановлен.",
+                                           "\(purpose.en.name) requested a prohibited action; stopped."))))
                     await abortWorker(sessionID: sessionID)
                 }
                 return
@@ -578,9 +635,9 @@ actor ACPGenerationRunner {
             case "agent_message_chunk":
                 let chunk = ACPTurn.chunkText(update)
                 guard !chunk.isEmpty else { return }
-                if current.text.utf8.count + chunk.utf8.count > TurnProgress.maxOutputBytes {
+                if current.text.utf8.count + chunk.utf8.count > purpose.maxOutputBytes {
                     settleActive(.failure(ACPGenerationFailure(delivery: .confirmed,
-                        message: L10n.text("Ответ сводки хода превысил допустимый размер.", "Progress summary output exceeded the size limit."))))
+                        message: L10n.text("Ответ \(purpose.ru.genitive) превысил допустимый размер.", "\(purpose.en.name) output exceeded the size limit."))))
                     await abortWorker(sessionID: sessionID)
                     return
                 }
@@ -588,8 +645,8 @@ actor ACPGenerationRunner {
                 active = current
             case "tool_call", "tool_call_update":
                 settleActive(.failure(ACPGenerationFailure(delivery: .confirmed,
-                    message: L10n.text("Сводка хода попыталась вызвать инструмент; запрос остановлен.",
-                                       "Progress summary attempted a tool call; stopped."))))
+                    message: L10n.text("\(purpose.ru.name) попыталась вызвать инструмент; запрос остановлен.",
+                                       "\(purpose.en.name) attempted a tool call; stopped."))))
                 await abortWorker(sessionID: sessionID)
             default:
                 break

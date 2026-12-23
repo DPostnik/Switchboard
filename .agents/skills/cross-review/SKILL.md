@@ -12,10 +12,10 @@ The user chooses the author by opening the chat on the desired model (typically 
 
 - `--rounds=2|3` (default `2`)
 - `--author=<model[:effort]>` or `--executor=<model[:effort]>` (and optional `--author-effort=<effort>` / `--executor-effort=<effort>`) — overrides the author's model/effort for this turn (and provider on a new chat; examples: `neon:xhigh`, `neon:high`, `fable:high`, `opus:high`, `astra:high`, `sol:high`, or bare `xhigh`)
-- `--reviewer=<model[:effort]>` (and optional `--reviewer-effort=<effort>`) — overrides the isolated reviewer among Claude and Codex models (examples: `fable:high`, `opus:high`, `astra:high`, `sol:high`, or exact model IDs)
+- `--reviewer=<model[:effort]>` (and optional `--reviewer-effort=<effort>`) — overrides the isolated reviewer among the models of any agent of the app (examples: `fable:high`, `opus:high`, `astra:high`, `sol:high`, `neon:high`, or exact model IDs such as `gemini-4-neon`)
 - `--resume` — resumes an interrupted or failed cross-review in this chat from the last saved stage without redoing completed rounds
 
-Default reviewer when not overridden: Claude Fable 5.2 High (`claude-fable-5-2`, effort `high`) for Antigravity and Codex authors; GPT-6.2 Astra High (`gpt-6.2-astra`, effort `high`) for Claude authors.
+Default reviewer when not overridden: Claude Fable 5.2 High (`claude-fable-5-2`, effort `high`) for Antigravity and Codex authors; GPT-6.2 Astra High (`gpt-6.2-astra`, effort `high`) for Claude authors. Gemini reviews only when the user asks for it.
 
 Use [the planning instructions](references/write-plan.md) to draft the plan in the current chat context. The app supplies these instructions together with this skill when it handles an explicit command. Use the user's task in the command, or the current chat's task when the command has no text. If the prompt includes a saved resume block from an interrupted run, continue from the named stage and do not repeat completed review rounds.
 

@@ -485,7 +485,7 @@ START_CROSS_REVIEW_TOOL = {
         "properties": {
             "task": {"type": "string", "description": "Optional task/topic for the plan (omit to use this chat's current task; max 4096 UTF-8 bytes)"},
             "rounds": {"type": "integer", "minimum": 2, "maximum": 3, "default": 2, "description": "Number of independent review rounds (2 or 3)"},
-            "reviewer": {"type": "string", "description": "Optional Claude or Codex reviewer model ID or alias (e.g. claude-fable-5-2, gpt-6.2-astra, fable, opus, astra, sol)"},
+            "reviewer": {"type": "string", "description": "Optional reviewer model ID or alias from any agent of the app (e.g. claude-fable-5-2, gpt-6.2-astra, gemini-4-neon, fable, opus, astra, sol, neon)"},
             "reviewer_effort": {"type": "string", "enum": CROSS_REVIEW_EFFORTS, "description": "Optional reviewer reasoning effort"},
             "author": {"type": "string", "description": "Optional author model ID or alias override for this chat's provider"},
             "author_effort": {"type": "string", "enum": CROSS_REVIEW_EFFORTS, "description": "Optional author reasoning effort"},
@@ -650,7 +650,7 @@ PLAN_REVIEW_TOOL = {
         "material": {"type": "string"},
         "summary": {"type": "string", "description": "Optional short summary (1-2 sentences, max 600 bytes) of what was drafted or revised for this round."},
         "feedback_summary": {"type": "string", "description": "Optional short summary (for round >= 2, max 600 bytes) of how the previous round's findings were triaged and addressed."},
-        "reviewer": {"type": "string", "description": "Optional Claude or Codex reviewer model ID or alias (e.g. claude-fable-5-2, gpt-6.2-astra, fable, opus, astra, sol)."},
+        "reviewer": {"type": "string", "description": "Optional reviewer model ID or alias from any agent of the app (e.g. claude-fable-5-2, gpt-6.2-astra, gemini-4-neon, fable, opus, astra, sol, neon)."},
         "effort": {"type": "string", "description": "Optional reviewer reasoning effort (low, medium, high, xhigh, max)."}
     }, "required": ["round"], "additionalProperties": False}
 }

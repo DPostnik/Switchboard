@@ -63,7 +63,7 @@ public enum AgentIdentityMode: String, Codable, Sendable {
 }
 
 public enum AgentCapability: String, Codable, CaseIterable, Sendable {
-    case interactiveSessions, scheduledExecution, isolatedGeneration, liveProgressSummary
+    case interactiveSessions, scheduledExecution, isolatedGeneration, planReview, liveProgressSummary
     case history, archive, streaming, approvals, userQuestions, interruption, taskCancellation, contextCompaction
     case authenticationManagement, modelDiscovery, usage, accountLimits
     case toolRegistration, workflowRegistration
@@ -116,12 +116,15 @@ public struct AgentDescriptor: Sendable {
             guard source.connection == context.connection else { return .wrongConnection }
         } else {
             let canReview = request.recipe == .planReviewV1 && request.route == .direct
-                && (context.connection.agent == .codex || context.connection.agent == .claudeCode)
             let canSummarize = (request.recipe == .archiveSummaryV1 || request.recipe == .autoArchiveTriageV1)
                 && (context.connection.agent == .codex || context.connection.agent == .claudeCode)
             guard canReview || canSummarize else { return .wrongConnection }
         }
-        let requiredCapability: AgentCapability = request.recipe == .turnProgressV1 ? .liveProgressSummary : .isolatedGeneration
+        let requiredCapability: AgentCapability = switch request.recipe {
+        case .turnProgressV1: .liveProgressSummary
+        case .planReviewV1: .planReview
+        case .chatTitleV1, .archiveSummaryV1, .autoArchiveTriageV1: .isolatedGeneration
+        }
         guard capabilities.contains(requiredCapability) else { return .unsupported(requiredCapability) }
         guard routes.contains(request.route) else { return .routeUnavailable }
         guard !request.model.model.isEmpty,

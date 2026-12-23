@@ -37,10 +37,10 @@ import ContextCore
     let prompt: String
     let authorModel: String?
     let authorEffort: String?
-    let reviewer: AgentIntegrationFactory.PlanReviewer
+    let reviewer: PlanReviewer
     let reviewerModelLocked: Bool
     let reviewerEffortLocked: Bool
-    private(set) var activeReviewer: AgentIntegrationFactory.PlanReviewer
+    private(set) var activeReviewer: PlanReviewer
     private(set) var activeRound: Int?
     private var claimedWakeRounds: Set<Int> = []
     var targetContexts: [AgentConnectionID: AgentContext] = [:]
@@ -64,7 +64,7 @@ import ContextCore
         try? FileManager.default.removeItem(at: target)
     }
 
-    init(_ invocation: PlanReview.Invocation, reviewer: AgentIntegrationFactory.PlanReviewer, resources: URL,
+    init(_ invocation: PlanReview.Invocation, reviewer: PlanReviewer, resources: URL,
          authorModel: String? = nil, authorEffort: String? = nil,
          reviewerModelLocked: Bool = false, reviewerEffortLocked: Bool = false,
          reviewID: String = UUID().uuidString, chatID: String? = nil,
@@ -133,13 +133,13 @@ import ContextCore
     }
 
     func resolveRoundReviewer(overrideModel: String?, overrideEffort: String?, author: AgentConnectionID,
-                              models: (AgentConnectionID) -> [AgentModelInfo]) throws -> AgentIntegrationFactory.PlanReviewer {
+                              models: (AgentConnectionID) -> [AgentModelInfo]) throws -> PlanReviewer {
         if overrideModel == nil && overrideEffort == nil { return activeReviewer }
         guard let spec = PlanReview.ModelSpec.combine(model: overrideModel, effort: overrideEffort) else {
             throw ClientFailure(L10n.text("Недопустимые параметры ревьюера в review_plan.",
                                           "Invalid reviewer arguments in review_plan."))
         }
-        let candidate = try AgentIntegrationFactory.resolvePlanReviewer(for: author, spec: spec, base: activeReviewer, models: models)
+        let candidate = try AgentIntegrationFactory.planReview.resolveReviewer(for: author, spec: spec, base: activeReviewer, models: models)
         if reviewerModelLocked, candidate.connection != reviewer.connection || candidate.model != reviewer.model {
             throw ClientFailure(L10n.text("Модель ревьюера зафиксирована командой (\(reviewer.model)). Не переопределяй её в review_plan.",
                                           "Reviewer model was fixed by command (\(reviewer.model)). Do not override it in review_plan."))
@@ -395,7 +395,7 @@ extension DeskModel {
             guard handledChats.insert(chatID).inserted else { continue }
             guard let chat = state.chats.first(where: { $0.id == chatID && !$0.isArchived && !$0.isScheduledRecord && $0.chatSearch != true }),
                   let connection = chat.nativeSession?.connection,
-                  AgentIntegrationFactory.planReviewer(for: connection) != nil,
+                  AgentIntegrationFactory.planReview.defaultReviewer(for: connection) != nil,
                   runs[chatID]?.stopRequested != true,
                   crossReviews[chatID] == nil,
                   !hasQueuedCrossReviewRequest(chatID: chatID),
@@ -566,14 +566,7 @@ extension DeskModel {
                 return found.displayName
             }
         }
-        switch modelID {
-        case "claude-fable-5-2": return "Claude Fable 5.2"
-        case "claude-opus-4-6": return "Claude Opus 4.6"
-        case "gpt-6.2-astra": return "GPT-6.2 Astra"
-        case "gpt-6.2-sol": return "GPT-6.2 Sol"
-        case "gemini-4-neon": return "Gemini 4 Neon"
-        default: return modelID
-        }
+        return AgentIntegrationFactory.planReview.title(of: modelID) ?? modelID
     }
 
     func runPlanReview(_ request: CrossReview.RoundRequest, author: AgentConnectionID, authorContext: AgentContext?,
@@ -601,6 +594,9 @@ extension DeskModel {
             let available: Bool
             if let catalog = modelCatalog(target) {
                 available = catalog.runnable.contains { $0.id == model } && catalog.efforts.contains { $0.id == effort }
+            } else if traits(target).contains(.sessionModels), agentState(target).models.isEmpty {
+                // No session has listed the models yet; the adapter checks the exact model and effort before it sends anything.
+                available = true
             } else {
                 available = agentState(target).models.contains { $0.id == model && $0.efforts.contains(effort) }
             }

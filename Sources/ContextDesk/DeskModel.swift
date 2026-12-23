@@ -1943,7 +1943,7 @@ struct ChatRunState: Equatable {
                 } else {
                     resumingState = nil
                 }
-                let resolvedAuthor = try AgentIntegrationFactory.resolvePlanAuthor(
+                let resolvedAuthor = try AgentIntegrationFactory.planReview.resolveAuthor(
                     existingChat: threadID.flatMap(connectionOfChat),
                     currentConnection: newConnection,
                     currentModel: selectedModel,
@@ -1966,7 +1966,7 @@ struct ChatRunState: Equatable {
                 let reviewerSpec: PlanReview.ModelSpec? = invocation.reviewer ?? resumingState.map {
                     PlanReview.ModelSpec(model: $0.defaultReviewerModel, effort: $0.defaultReviewerEffort)
                 }
-                let reviewer = try AgentIntegrationFactory.resolvePlanReviewer(
+                let reviewer = try AgentIntegrationFactory.planReview.resolveReviewer(
                     for: author, spec: reviewerSpec, models: { self.agentState($0).models }
                 )
                 guard let resources = Bundle.main.resourceURL else {

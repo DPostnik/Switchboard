@@ -162,7 +162,7 @@ public actor CodexIntegration: AgentIntegration {
         if !engine.verified { CompatibilityDrift.shared.noteUnverified(.codex, version: engine.version) }
         let epoch = await client.transport.accountEpoch
         return .success(AgentDescriptor(context: .init(connection: .originalCodex, accountRevision: epoch), identityMode: .appOwnedHome,
-            capabilities: Set<AgentCapability>([.interactiveSessions, .scheduledExecution, .isolatedGeneration, .history, .archive, .streaming,
+            capabilities: Set<AgentCapability>([.interactiveSessions, .scheduledExecution, .isolatedGeneration, .planReview, .history, .archive, .streaming,
                            .approvals, .userQuestions, .interruption, .taskCancellation, .contextCompaction, .authenticationManagement, .modelDiscovery,
                            .usage, .accountLimits, .workflowRegistration]).union(browserProfilesEnabled ? [.browserProfiles] : []), permissions: permissionSupport, routes: routes, engine: engine))
     }

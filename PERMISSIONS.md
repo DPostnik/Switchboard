@@ -462,11 +462,15 @@ Codex chat authorizes that run to call the fixed channel 3 `review_plan` tool. I
 exchange folder stays outside project grants;
 arguments carry only bounded text, round number, optional typed `summary`/`feedback_summary`
 (`<= 600` B), and optional `reviewer`/`effort` (locked when set by CLI flags; unknown targets fail
-closed; Antigravity is author-only). Submission/status return immediately (`wakeup: true`) and
+closed). Submission/status return immediately (`wakeup: true`) and
 Switchboard queues one idempotent app-owned wakeup per completed/failed round (invariant 13),
 mirroring bounded state into `cross-reviews/<chatID>/<reviewID>` (`0700`) and `Chat.crossReview`.
 The reviewer runs isolated with tools disabled and no automatic access to chat history, files, or
-credentials. Stopping, failing, finishing, or resetting immediately revokes `review_plan`. Scheduled
+credentials. Any Claude, Codex, or Antigravity model can review on explicit request (Antigravity since
+the user decision 2026-12-23). The Antigravity CLI has no flag that disables tools, so
+`ACPGenerationRunner` runs `planReviewV1` one-shot in the same `nono` worker as `turnProgressV1`, stops
+on the first tool call or permission request, and offers no review without the boundary
+(`AntigravityExternalBoundaryOff`). Stopping, failing, finishing, or resetting immediately revokes `review_plan`. Scheduled
 turns receive no review grant.
 
 ### ACP agent: Antigravity
@@ -492,7 +496,7 @@ turns receive no review grant.
   `--dangerously-skip-permissions`).
 - **Elicitation & live turn progress:** interactive attended turns answer `elicitation/create`
   (`.form`/`.link`, failing closed on non-HTTPS/unknown schemas); unattended turns decline
-  (`unattended`). `turnProgressV1` (`ACPGenerationRunner`) summarizes long turns inside a read-only,
+  (`unattended`). `turnProgressV1` (`ACPGenerationRunner`, shared with `planReviewV1`) summarizes long turns inside a read-only,
   shell-off, network-restricted `nono` worker (`0o700` `.turn-progress-workspace`) and fails closed
   on any tool call or permission request.
 - **Roles:** Developer, Routine operator, and Operator are accepted; Reader and Editor stay refused
