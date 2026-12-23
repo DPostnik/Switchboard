@@ -4,15 +4,28 @@ import Network
 public struct RemoteSnapshotPatch: Encodable, Sendable {
     public let device_id: String
     public let device_name: String
-    public let project_list: [RemoteProject]
+    /// Nil keeps the list the cloud already has.
+    public let project_list: [RemoteProject]?
     public let chat_order: [String]
     public let changed_chats: [RemoteChat]
-    public init(device: RemoteDevice, previous: RemoteSnapshot?) {
-        device_id = device.id; device_name = device.name; project_list = device.snapshot.projects
+    private enum CodingKeys: String, CodingKey { case device_id, device_name, project_list, chat_order, changed_chats }
+    /// `keepsProjects` leaves out a list equal to `previous`; only a schema with `remote_overview_version` accepts that.
+    public init(device: RemoteDevice, previous: RemoteSnapshot?, keepsProjects: Bool = false) {
+        device_id = device.id; device_name = device.name
+        project_list = keepsProjects && previous?.projects == device.snapshot.projects ? nil : device.snapshot.projects
         chat_order = device.snapshot.chats.map(\.id)
         changed_chats = device.snapshot.chats.filter { chat in
             previous?.chats.first(where: { $0.id == chat.id }) != chat
         }
+    }
+    /// PostgREST finds the function by its argument names, so a kept list is an explicit null, not a missing key.
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(device_id, forKey: .device_id)
+        try container.encode(device_name, forKey: .device_name)
+        try container.encode(project_list, forKey: .project_list)
+        try container.encode(chat_order, forKey: .chat_order)
+        try container.encode(changed_chats, forKey: .changed_chats)
     }
 }
 

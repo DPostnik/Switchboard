@@ -47,6 +47,7 @@ export function classifyInsert(status: number): 'stored' | 'notStored' | 'uncert
 
 export class RemoteAPI {
   readonly client: SupabaseClient
+  private readsUpdates = true
   constructor(client: SupabaseClient) {
     this.client = client
   }
@@ -66,6 +67,7 @@ export class RemoteAPI {
     const result = await this.client.rpc('remote_protocol_version').abortSignal(this.signal())
     if (result.status === 404) throw new RemoteError('setup', 404)
     if (check(result as Result<number>) !== 2) throw new RemoteError('setup')
+    this.readsUpdates = true
   }
 
   async devices(): Promise<RemoteDevice[]> {
@@ -75,7 +77,14 @@ export class RemoteAPI {
 
   async changes(device: string, since: number): Promise<RemoteSnapshotDelta | null> {
     if (!isUUID(device)) throw new RemoteError('invalid')
-    const result = await this.client.rpc('read_remote_changes', { device_id: device, since_revision: since }).abortSignal(this.signal())
+    const range = { device_id: device, since_revision: since }
+    if (this.readsUpdates) {
+      const result = await this.client.rpc('read_remote_updates', range).abortSignal(this.signal())
+      if (result.status !== 404) return check(result as Result<RemoteSnapshotDelta | null>) ?? null
+      // shortcut: a cloud without migration 202612230001 always sends the whole project list; delete once it is applied everywhere.
+      this.readsUpdates = false
+    }
+    const result = await this.client.rpc('read_remote_changes', range).abortSignal(this.signal())
     return check(result as Result<RemoteSnapshotDelta | null>) ?? null
   }
 

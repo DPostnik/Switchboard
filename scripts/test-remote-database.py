@@ -61,6 +61,7 @@ with tempfile.TemporaryDirectory(prefix='context-remote-db-', dir='/tmp') as dir
         sql((root/'supabase/migrations/202612070001_remote_command_text.sql').read_text())
         assert sql("select pg_get_constraintdef(oid) from pg_constraint where conname = 'remote_commands_text_check';") \
             == 'CHECK ((octet_length(text) <= 1000000))'
+        sql((root/'supabase/migrations/202612020001_remote_restart.sql').read_text())
         assert sql("""select public.valid_remote_options('{"model":"m","role":"reader","addOns":["mail","userChrome"]}'),
             public.valid_remote_options('{"model":"m","access":null,"role":null,"addOns":null}'),
             public.valid_remote_options('{"model":"m","role":""}'), public.valid_remote_options('{"model":"m","role":5}'),
@@ -352,6 +353,83 @@ with tempfile.TemporaryDirectory(prefix='context-remote-db-', dir='/tmp') as dir
         assert sql('select count(*) from public.remote_web_messages;') == '0'
         assert sql(owner + 'select public.remote_web_version();').endswith('1')
         sql(owner + 'delete from public.remote_devices;')
+        # Overview: `control` commands and a project list that travels only when it changed. Rows written before the
+        # migration, an older Mac (always sends the list) and an older web client (reads the whole list) keep working.
+        projects = [{'id': 'project', 'name': 'Project', 'models': [{'id': f'model-{n}', 'name': f'Model {n}'} for n in range(40)]}]
+        def publish(project_list, text, chats=('a', 'b')):
+            listed = 'null' if project_list is None else "'" + json.dumps(project_list).replace("'", "''") + "'::jsonb"
+            changed = json.dumps([{'id': chats[0], 'text': text}])
+            order = 'array[' + ','.join(f"'{n}'" for n in chats) + ']'
+            return f"select public.patch_remote_snapshot('{device}','Mac',{listed},{order},'{changed}'::jsonb);"
+        def updates(since, who=owner):
+            result = sql(who + f"select public.read_remote_updates('{device}',{since});").splitlines()[-1]
+            return json.loads(result) if result.startswith('{') else None
+        rejects(owner + 'select public.remote_overview_version();')
+        rejects(owner + command_row('control', text='{"action":"run_job"}')[1])
+        sql(owner + publish(projects, 'before the migration'))
+        old_revision = delta(-1)['device']['revision']
+        sql((root/'supabase/migrations/202612230001_remote_overview.sql').read_text())
+        assert sql(owner + 'select public.remote_overview_version();').endswith('1')
+        rejects('set role anon; select public.remote_overview_version();')
+        rejects(f"set role anon; select public.read_remote_updates('{device}',-1);")
+        # A client that read an earlier revision still gets the list stored before the migration.
+        assert updates(old_revision - 1)['device']['snapshot']['projects'] == projects
+        assert 'projects' not in updates(old_revision)['device']['snapshot']
+        assert updates(-1, other) is None
+        # New Mac: null keeps the list. New web: no list. Old web: the whole list, the same chats and order.
+        sql(owner + publish(None, 'typical update'))
+        new, old = updates(old_revision), delta(old_revision)
+        assert new['chats'] == old['chats'] == [{'id': 'a', 'text': 'typical update'}] and new['order'] == old['order']
+        assert old['device']['snapshot']['projects'] == projects and 'projects' not in new['device']['snapshot']
+        assert new['device']['revision'] > old_revision and new['device']['projects'] == ['project']
+        assert len(json.dumps(new)) < len(json.dumps(old)) / 3
+        # JSON null (what PostgREST may pass) means the same.
+        sql(owner + publish(None, 'json null').replace(",null,", ",'null'::jsonb,"))
+        assert delta(-1)['device']['snapshot']['projects'] == projects
+        # Old Mac: sends the same list every time, which does not count as a change.
+        current = updates(-1)['device']['revision']
+        sql(owner + publish(projects, 'old mac'))
+        assert 'projects' not in updates(current)['device']['snapshot']
+        # A changed list reaches clients behind it, and only them.
+        renamed = [{**projects[0], 'name': 'Renamed'}, {'id': 'second', 'name': 'Second'}]
+        sql(owner + publish(renamed, 'renamed'))
+        assert updates(current)['device']['snapshot']['projects'] == renamed
+        latest = updates(-1)['device']
+        assert latest['projects'] == ['project', 'second'] and 'projects' not in updates(latest['revision'])['device']['snapshot']
+        sql(owner + publish(None, 'after rename'))
+        assert updates(current)['device']['snapshot']['projects'] == renamed
+        # Clients cannot move the marker.
+        sql(owner + "update public.remote_devices set projects_revision = 999999999;")
+        assert updates(current)['device']['snapshot']['projects'] == renamed
+        rejects(other + publish(None, 'foreign'))
+        # control: a JSON object with an action name, nothing else, owner only, never blocked by an uncertain message.
+        run_job = json.dumps({'action': 'run_job', 'job': str(uuid.uuid4())})
+        for bad in ['', 'run_job', '[]', 'null', '{}', '{"action":1}', '{"action":"Run Job"}', '{"action":"' + 'a' * 41 + '"}',
+                    '{"action":"run_job","note":"' + 'x' * 65536 + '"}']:
+            rejects(owner + command_row('control', text=bad)[1])
+        for extra in [dict(approval=handle), dict(turn='t'), dict(answers=answers), dict(photos=photo),
+                      dict(settings=json.dumps({'options': {'model': 'm'}})), dict(project='private')]:
+            rejects(owner + command_row('control', text=run_job, **extra)[1])
+        rejects(other + command_row('control', text=run_job)[1])
+        sent, insert_sent = command_row('send', chat='job:1', text='first')
+        sql(owner + insert_sent)
+        assert sql(owner + f"select kind from public.claim_remote_command('{device}');").endswith('send')
+        sql(owner + f"update public.remote_commands set status='uncertain' where id='{sent}';")
+        control, insert_control = command_row('control', chat='job:1', text=run_job)
+        sql(owner + insert_control)
+        rejects(owner + insert_control)
+        assert sql(owner + f"select id::text from public.claim_remote_command('{device}');").endswith(control)
+        # The earlier kinds still pass the replaced check, restart included.
+        for kind, fields in [('send', dict(text='hi')), ('stop', dict(turn='t')), ('restore', {}), ('file', dict(text='docs/plan.md'))]:
+            sql(owner + command_row(kind, **fields)[1])
+        restart = str(uuid.uuid4())
+        sql(owner + f"insert into public.remote_commands(id,device,project,chat,kind) values ('{restart}','{device}','project','app:{restart}','restart');")
+        sql(owner + 'delete from public.remote_devices;')
+        rejects(owner + publish(None, 'no stored list'))
+        sql(owner + publish(projects, 'enabled again'))
+        assert updates(latest['revision'])['device']['snapshot']['projects'] == projects
+        sql(owner + 'delete from public.remote_devices;')
+        print('PASS: overview (project list only when changed, null keeps the stored list, older Mac and web calls unchanged, rows from before the migration, marker owned by the trigger, control validation and isolation, control claimed past an uncertain message, version gate)')
         # Push devices: owner-only rows, validated values, one row per token, at most 8 installations, cascade on Auth delete.
         def register(who, installation, token, environment='development', topic='com.contextdesk.mobile', language='ru'):
             return sql(who + f"select public.register_remote_push('{installation}','{token}','{environment}','{topic}','{language}');")

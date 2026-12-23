@@ -71,11 +71,31 @@ import AgentContract
         if outcome.isAcceptedOrQueued { generateChatTitle(chat.id, firstMessage: command.text, model: model, route: route) }
         return outcome.isAcceptedOrQueued ? "submitted" : "uncertain"
     }
+    /// App actions outside chats. Each one checks its own object; an unknown action is rejected.
+    private func runRemoteControl(_ command: RemoteCommand) async throws -> String {
+        let control = try command.control()
+        switch control.action {
+        case RemoteControl.runJob:
+            await ensureSchedulerReady()
+            // The routines the page shows: a visible project with the Overview module, without the hidden jobs.
+            guard let id = control.job.flatMap(UUID.init(uuidString:)), command.chat == RemoteControl.jobChatPrefix + id.uuidString.lowercased(),
+                  let project = overviewModuleProjects.first(where: { $0.id.uuidString == command.project }),
+                  let job = overviewJobs(of: project.id, projectOverviews.snapshots[project.id]?.overview).first(where: { $0.id == id }),
+                  RoutineRunIndex(runs: jobLedger.runs, selectedJobID: nil).runBlocker(job, schedulerReady: schedulerReady) == nil,
+                  !scheduledQuota.launching.contains(id) else { throw RemoteFailure.invalidCommand }
+            AppLog.remote.notice("Remote client starts scheduled job \(id.uuidString, privacy: .public)")
+            // `launchJob` returns when the run ends; the routines block reports the run itself.
+            Task { await launchJob(id) }
+            return "submitted"
+        default: throw RemoteFailure.invalidCommand
+        }
+    }
     func executeRemote(_ command: RemoteCommand) async throws -> String {
         try command.validate()
         if command.kind == "search" { return try await startRemoteChatSearch(command) }
         if command.kind == "restore" { return try await restoreWebChat(command) }
         if command.createsChat { return try await createRemoteChat(command) }
+        if command.kind == RemoteCommand.controlKind { return try await runRemoteControl(command) }
         // Settings decisions belong to the user, not a provider connection. A stopped/disconnected
         // agent must not prevent the phone from resolving a project access request.
         if ["allow", "deny"].contains(command.kind) {
@@ -223,7 +243,7 @@ import AgentContract
                 guard let attentionID = UUID(uuidString: rawID),
                       command.chat == RemoteCommand.attentionChatPrefix + attentionID.uuidString.lowercased(),
                       let item = attention.open.first(where: { $0.id == attentionID }),
-                      let projectID = attentionProjectID(for: item),
+                      let projectID = projectID(of: item),
                       projectID.uuidString.caseInsensitiveCompare(command.project) == .orderedSame else {
                     throw RemoteFailure.invalidCommand
                 }

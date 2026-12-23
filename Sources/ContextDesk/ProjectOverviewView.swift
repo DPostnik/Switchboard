@@ -183,8 +183,7 @@ struct ProjectOverviewBlocks: View {
     }
 
     private var routinesBlock: some View {
-        let hidden = overview?.hiddenJobs ?? []
-        let jobs = model.jobLedger.jobs.filter { $0.projectID == project.id && !hidden.contains($0.name) }
+        let jobs = model.overviewJobs(of: project.id, overview)
         let index = RoutineRunIndex(runs: model.jobLedger.runs, selectedJobID: nil)
         return block(L10n.text("Рутины", "Routines")) {
             if jobs.isEmpty {
@@ -196,8 +195,8 @@ struct ProjectOverviewBlocks: View {
     }
 
     private func routine(_ job: ManagedJob, _ index: RoutineRunIndex) -> some View {
-        let blocker = index.runBlocker(job, schedulerReady: model.schedulerReady)
-        let run = index.activeByJob[job.id] ?? index.waitingByJob[job.id] ?? index.latestByJob[job.id]
+        let blocker = index.runBlocker(job, schedulerReady: model.schedulerReady)?.text
+        let run = index.shownRun(of: job.id)
         let chat = model.latestRunChat(of: job.id)
         return HStack(alignment: .center, spacing: 10) {
             Circle().fill(index.dotColor(for: job)).frame(width: .ui(7), height: .ui(7)).accessibilityHidden(true)
@@ -218,7 +217,7 @@ struct ProjectOverviewBlocks: View {
     }
 
     private func nextRun(_ job: ManagedJob) -> String {
-        if job.schedule.rule.isEmpty && job.schedule.once == nil { return L10n.text("вручную", "manual") }
+        if job.isManual { return L10n.text("вручную", "manual") }
         guard job.enabled else { return L10n.text("на паузе", "paused") }
         return job.nextRun.map { L10n.text("следующий: ", "next: ") + L10n.date($0) } ?? L10n.text("следующего запуска нет", "no next run")
     }

@@ -47,7 +47,8 @@ describe('routing', () => {
     expect(parseHash('')).toEqual({ kind: 'none' })
     expect(parseHash('#/new')).toEqual({ kind: 'new' })
     expect(parseHash('#/search')).toEqual({ kind: 'search' })
-    expect(parseHash('#/attention')).toEqual({ kind: 'attention' })
+    expect(parseHash('#/overview')).toEqual({ kind: 'overview' })
+    expect(parseHash('#/attention')).toEqual({ kind: 'overview' })
     expect(parseHash('#/chat/abc%20123')).toEqual({ kind: 'chat', id: 'abc 123' })
     expect(parseHash('#/chat/')).toEqual({ kind: 'none' })
     expect(parseHash('#/chat/%E0%A4%A')).toEqual({ kind: 'none' })
@@ -55,7 +56,7 @@ describe('routing', () => {
     expect(hashOf({ kind: 'none' })).toBe('')
     expect(hashOf({ kind: 'new' })).toBe('#/new')
     expect(hashOf({ kind: 'search' })).toBe('#/search')
-    expect(hashOf({ kind: 'attention' })).toBe('#/attention')
+    expect(hashOf({ kind: 'overview' })).toBe('#/overview')
     expect(hashOf({ kind: 'chat', id: 'abc 123' })).toBe('#/chat/abc%20123')
   })
 

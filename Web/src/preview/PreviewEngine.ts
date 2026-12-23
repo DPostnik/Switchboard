@@ -152,6 +152,21 @@ export class PreviewEngine implements EngineLike {
             : chat))
         }
         break
+      case 'control': {
+        const { job } = JSON.parse(command.text) as { job: string }
+        this.set({
+          devices: this.state.devices.map((device) => ({
+            ...device,
+            snapshot: {
+              ...device.snapshot,
+              projects: device.snapshot.projects.map((project) => (project.overview
+                ? { ...project, overview: { ...project.overview, routines: project.overview.routines.map((routine) => (routine.id === job ? { ...routine, status: 'running', at: now, blocker: 'running' } : routine)) } }
+                : project)),
+            },
+          })),
+        })
+        break
+      }
     }
     this.setStatus(command.id, 'submitted')
   }

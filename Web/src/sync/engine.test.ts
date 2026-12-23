@@ -288,7 +288,7 @@ function createMockSupabase(
     rpc: (name: string, params?: Record<string, unknown>) => ({
       abortSignal: async () => {
         if (name === 'remote_protocol_version') return { data: 2, error: null, status: 200 }
-        if (name === 'read_remote_changes') {
+        if (name === 'read_remote_updates') {
           const targetID = String(params?.device_id ?? '')
           const found = currentDevices().find((d) => d.id === targetID)
           if (!found) return { data: null, error: null, status: 200 }
@@ -1320,7 +1320,7 @@ describe('Engine Wave 4A-2 IndexedDB transcript cache & bounded prefetch', () =>
       rpc: (name: string) => ({
         abortSignal: async () => {
           if (name === 'remote_protocol_version') return { data: 2, error: null, status: 200 }
-          if (name === 'read_remote_changes') {
+          if (name === 'read_remote_updates') {
             const d = currentDevices[0]!
             return {
               data: { device: { ...d, snapshot: { ...d.snapshot, chats: [] } }, chats: d.snapshot.chats, order: d.snapshot.chats.map((c) => c.id) },

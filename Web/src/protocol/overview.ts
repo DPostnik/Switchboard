@@ -1,0 +1,84 @@
+// The Overview page's data. The Mac decides where a chat stands (`RemoteChat.state`) and publishes everything else that
+// waits for the user; this file only groups it, so both pages show the same list.
+import { findProject, openAttentionItems } from './snapshot'
+import type { RemoteAttentionItem, RemoteChat, RemoteChatState, RemoteDevice, RemoteOverview, RemoteOverviewCard, RemoteProject, RemoteWaitingItem } from './types'
+
+/** Older than this, a project's data is out of date (`ProjectOverview.staleAfter`). */
+export const staleAfter = 24 * 3_600_000
+
+export type WaitingEntry =
+  | { kind: 'card'; project: RemoteProject; card: RemoteOverviewCard }
+  | { kind: 'item'; project: RemoteProject; item: RemoteWaitingItem }
+  | { kind: 'chat'; project: RemoteProject | undefined; chat: RemoteChat; state: RemoteChatState }
+  | { kind: 'important'; project: RemoteProject; item: RemoteAttentionItem }
+
+/** Most urgent first, as `ChatState.Waiting`. */
+const reasonOrder = ['approval', 'question', 'browser', 'failed', 'reply', 'important', 'pullRequest']
+
+export function chatState(chat: RemoteChat): RemoteChatState {
+  if (chat.state) return chat.state
+  // shortcut: Macs before 2026-12-23 publish no state; delete when no Mac runs such a build.
+  if (chat.approvals.length > 0 || (chat.handoffs ?? []).length > 0) return { section: 'waiting', reason: 'approval' }
+  if ((chat.interactions ?? []).length > 0) return { section: 'waiting', reason: 'question' }
+  return chat.running ? { section: 'progress', reason: 'running' } : { section: 'done' }
+}
+
+const time = (value: string | null | undefined): number => {
+  const parsed = value ? Date.parse(value) : Number.NaN
+  return Number.isFinite(parsed) ? parsed : 0
+}
+
+/** Chats of one section, without those of hidden projects. */
+function chatsIn(device: RemoteDevice, section: string): Array<{ chat: RemoteChat; state: RemoteChatState; project: RemoteProject | undefined }> {
+  return device.snapshot.chats
+    .map((chat) => ({ chat, state: chatState(chat), project: findProject(device, chat.project) }))
+    .filter((entry) => entry.state.section === section && entry.project?.hidden !== true)
+    .sort((a, b) => time(b.chat.updated) - time(a.chat.updated))
+}
+
+/** The cards that have not expired; the snapshot may be older than their expiry. */
+export function activeCards(overview: RemoteOverview | null | undefined, now: number): RemoteOverviewCard[] {
+  return (overview?.cards ?? []).filter((card) => !card.expiresAt || !(Date.parse(card.expiresAt) <= now))
+}
+
+export function isStale(overview: RemoteOverview, now: number): boolean {
+  return overview.generatedAt != null && now - Date.parse(overview.generatedAt) > staleAfter
+}
+
+/** Everything that waits for the user, in the order of the Mac's page. */
+export function waitingEntries(device: RemoteDevice | undefined, now: number): WaitingEntry[] {
+  if (!device) return []
+  const projects = device.snapshot.projects
+  const chats = chatsIn(device, 'waiting').filter((entry) => entry.state.ownCard !== true)
+    .sort((a, b) => reasonOrder.indexOf(a.state.reason ?? '') - reasonOrder.indexOf(b.state.reason ?? ''))
+  return [
+    ...projects.flatMap((project) => activeCards(project.overview, now).map((card): WaitingEntry => ({ kind: 'card', project, card }))),
+    ...projects.flatMap((project) => (project.waiting ?? []).map((item): WaitingEntry => ({ kind: 'item', project, item }))),
+    ...chats.map((entry): WaitingEntry => ({ kind: 'chat', ...entry })),
+    ...openAttentionItems(device).map((entry): WaitingEntry => ({ kind: 'important', ...entry })),
+  ]
+}
+
+export function waitingCount(device: RemoteDevice | undefined, now = Date.now()): number {
+  return waitingEntries(device, now).length
+}
+
+export function progressChats(device: RemoteDevice): Array<{ chat: RemoteChat; state: RemoteChatState; project: RemoteProject | undefined }> {
+  return chatsIn(device, 'progress')
+}
+
+/** Finished routine chats stay in their project's routines block. */
+export function doneChats(device: RemoteDevice): Array<{ chat: RemoteChat; state: RemoteChatState; project: RemoteProject | undefined }> {
+  return chatsIn(device, 'done').filter((entry) => entry.state.routine !== true)
+}
+
+/** Only `https` links open from the page. */
+export function safeLink(value: string | null | undefined): URL | null {
+  if (!value) return null
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' && url.hostname ? url : null
+  } catch {
+    return null
+  }
+}

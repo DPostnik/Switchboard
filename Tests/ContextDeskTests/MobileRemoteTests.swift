@@ -1305,6 +1305,27 @@ private final class BlockingPublishProtocol: URLProtocol, @unchecked Sendable {
     #expect(remoteHost.lastPublishedSnapshot == nil)
 }
 
+@Test @MainActor func overviewAndAKeptProjectListWaitForTheirSchema() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("remote-overview-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let model = DeskModel(store: AppStore(file: folder.appendingPathComponent("metadata.sqlite")), summaryResources: nil)
+    var project = Project(path: folder.path); project.overview = OverviewModule(enabled: true)
+    model.state.projects = [project]
+    model.state.chats = [Chat(id: "c", projectID: project.id, title: "First", model: "m")]
+    let host = MobileRemoteHost(setupFile: folder.appendingPathComponent("setup.json"), configFile: folder.appendingPathComponent("config.json"))
+    let hostName = UUID().uuidString.lowercased() + ".invalid"
+    defer { PushURLProtocol.registry.set(hostName, nil) }
+    let api = try pushAPI(PushRecorder(), host: hostName), device = UUID().uuidString.lowercased()
+
+    host.attachForTesting(model: model, api: api, device: device)
+    try await host.publishCurrentNow()
+    #expect(host.lastPublishedSnapshot?.projects.first?.overview == nil)
+    host.attachForTesting(model: model, api: api, device: device, overviewReady: true)
+    try await host.publishCurrentNow()
+    #expect(host.lastPublishedSnapshot?.projects.first?.overview != nil)
+}
+
 @Test @MainActor func mobileRemoteHostOffMainIOHasZeroMainThreadHits() async throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("remote-offmain-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

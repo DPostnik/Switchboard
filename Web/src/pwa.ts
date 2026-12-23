@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import { listedChats } from './protocol/snapshot'
+import { waitingCount } from './protocol/overview'
 import type { RemoteDevice } from './protocol/types'
 
 export type ServiceWorkerLike = {
@@ -54,13 +54,7 @@ export function isStandaloneDisplay(
 }
 
 export function attentionBadgeCount(devices: readonly RemoteDevice[]): number {
-  let count = 0
-  for (const device of devices) {
-    for (const chat of listedChats(device)) {
-      if (chat.approvals.length > 0 || (chat.interactions ?? []).length > 0) count += 1
-    }
-  }
-  return count
+  return devices.reduce((count, device) => count + waitingCount(device), 0)
 }
 
 export function syncAppBadge(

@@ -358,6 +358,12 @@ Do not reopen these without the user.
   path, no `..`, no symlink in any component, regular file, size limit) and shows it as data: text is never Markdown or a
   command, and links are `https` only and open by a click. It grants nothing to agents. The stored action script and
   handler model are not run or used yet; running them needs its own decision here first.
+- **Overview on the web (2026-12-23, `RemoteOverview.swift`, `runRemoteControl`):** for a visible project with the module
+  on, the Mac publishes its cards, metrics, events and routines (at most 48 KB per project) to the owner's Supabase, next
+  to the chats it already publishes; the web shows them as data, read-only. The owner may start a routine from the web
+  with a `control` command (`run_job`). It is the Mac's own `Run now`: only a routine listed on that project's page, with
+  the job's stored prompt, role and limits, and never while the routine cannot start. The command carries no prompt,
+  role or option; any other action is rejected.
 - **User activity:** the app reads only which app is in front and the time since the last input event
   (`CGEventSource`); it never reads keys, clicks or page content, and needs no macOS permission.
 - **Grant review:** grants are reviewed about twice a week (section 7).

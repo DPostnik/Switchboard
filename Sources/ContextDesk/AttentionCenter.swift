@@ -99,8 +99,10 @@ import ContextCore
         }
     }
 
-    /// The Dock shows the same number as the sidebar's Overview row.
+    /// The Dock shows the same number as the sidebar's Overview row. Every source of that number calls this after a change,
+    /// so web sync follows it too.
     func refreshDockBadge() {
+        overviewChanges.send()
         let count = needsYouCount
         NSApplication.shared.dockTile.badgeLabel = count == 0 ? nil : String(count)
     }

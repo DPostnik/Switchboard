@@ -405,8 +405,8 @@ struct JobsView: View {
     }
 
     private func detailHeader(_ job: ManagedJob, active: JobRun?, waiting: JobRun?, runIndex: RoutineRunIndex) -> some View {
-        let blocker = runIndex.runBlocker(job, schedulerReady: model.schedulerReady)
-        let manualOnly = job.schedule.rule.isEmpty && job.schedule.once == nil
+        let blocker = runIndex.runBlocker(job, schedulerReady: model.schedulerReady)?.text
+        let manualOnly = job.isManual
         return HStack(alignment: .center, spacing: .ui(10)) {
             HStack(spacing: .ui(8)) {
                 Text(job.name)
@@ -704,19 +704,30 @@ struct RoutineRunIndex {
         groupedEntries = RunHistoryEntry.group(selectedRuns)
     }
 
-    /// Why "Run now" is unavailable, or nil when the task can start.
-    func runBlocker(_ job: ManagedJob, schedulerReady: Bool) -> String? {
-        if activeByJob[job.id] != nil { return L10n.text("Рутина уже выполняется", "The routine is already running") }
-        if blockingJobIDs.contains(job.id) {
-            return L10n.text("Рутина ожидает восстановления лимита. Проверь лимит или отмени ожидание.",
-                             "The routine is waiting for quota. Check quota or cancel the wait.")
+    /// The raw values travel to the web client (`RemoteOverview.Routine.blocker`), which has its own copy for them.
+    enum Blocker: String {
+        case running, quota, scheduler, limit
+        var text: String {
+            switch self {
+            case .running: L10n.text("Рутина уже выполняется", "The routine is already running")
+            case .quota: L10n.text("Рутина ожидает восстановления лимита. Проверь лимит или отмени ожидание.",
+                                   "The routine is waiting for quota. Check quota or cancel the wait.")
+            case .scheduler: L10n.text("Планировщик недоступен", "The scheduler is unavailable")
+            case .limit: L10n.text("Уже выполняются три задания. Дождись, пока одно закончится.", "Three tasks are already running. Wait for one to finish.")
+            }
         }
-        if !schedulerReady { return L10n.text("Планировщик недоступен", "The scheduler is unavailable") }
-        if activeCount >= 3 {
-            return L10n.text("Уже выполняются три задания. Дождись, пока одно закончится.", "Three tasks are already running. Wait for one to finish.")
-        }
-        return nil
     }
+
+    /// Why "Run now" is unavailable, or nil when the task can start.
+    func runBlocker(_ job: ManagedJob, schedulerReady: Bool) -> Blocker? {
+        if activeByJob[job.id] != nil { return .running }
+        if blockingJobIDs.contains(job.id) { return .quota }
+        if !schedulerReady { return .scheduler }
+        return activeCount >= 3 ? .limit : nil
+    }
+
+    /// The run a routine's row is about: the active one, else the one that waits for quota, else the latest.
+    func shownRun(of job: UUID) -> JobRun? { activeByJob[job] ?? waitingByJob[job] ?? latestByJob[job] }
 
     @MainActor func dotColor(for job: ManagedJob) -> Color {
         if activeByJob[job.id] != nil { return DeskPalette.accent }

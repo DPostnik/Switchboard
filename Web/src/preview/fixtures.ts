@@ -1,6 +1,6 @@
 // Dev-only sample data for `?preview=1`: never imported by the production entry.
 import { Receipts } from '../protocol/receipts'
-import type { RemoteChat, RemoteChatSettings, RemoteDevice, RemoteProject } from '../protocol/types'
+import type { RemoteChat, RemoteChatSettings, RemoteChatState, RemoteDevice, RemoteOverview, RemoteProject } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
 
 export const previewOwner = '00000000-0000-4000-8000-000000000001'
@@ -78,6 +78,35 @@ const searchAnswer = `Found three chats about the deploy:
 - [Preview deployments and env keys](switchboard-chat:chat-archived-2) — October 28.
 
 The first one is already open in the browser.`
+
+const overview: RemoteOverview = {
+  generatedAt: ago(300),
+  cards: [
+    { id: 'R-0172', kind: 'reply', title: 'Reply to Example Recruiter', summary: 'Asks about rate and start date.', body: 'Hi! Thanks for reaching out.\n\nMy rate is 100 per hour and I can start in two weeks.', url: 'https://example.com/thread/1', createdAt: ago(14_000) },
+    { id: 'V-1521', kind: 'browser_assist', title: 'Example company: CAPTCHA', summary: 'The form is ready to submit. It needs your CAPTCHA.', createdAt: ago(9_000), expiresAt: ago(-250_000) },
+    { id: 'M-0008', kind: 'meeting', title: 'Interview with Example Studio', summary: 'Choose a time slot.', bodyOnMac: true, createdAt: ago(6_000) },
+  ],
+  metrics: { title: 'Funnel', columns: ['Today', '7 days', 'Total'], rows: [{ label: 'Submitted', values: [4, 21, 12_310] }, { label: 'Replies', values: [1, 3, 28] }] },
+  events: [
+    { id: 'e-901', at: ago(4_000), text: 'Reply sent', tone: 'good' },
+    { id: 'e-900', at: ago(6_200), text: 'Form rejected the CV file', tone: 'problem', url: 'https://example.com/job/900' },
+    { id: 'e-899', at: ago(8_100), text: 'Search finished: 12 new listings', tone: 'neutral' },
+  ],
+  routines: [
+    { id: '5b1f2c1e-0000-4000-8000-000000000001', name: 'Morning search', enabled: true, next: ago(-60_000), status: 'completed', at: ago(1_100), chat: 'web:44444444-4444-4444-8444-444444444444' },
+    { id: '5b1f2c1e-0000-4000-8000-000000000002', name: 'Weekly report', enabled: false, manual: true },
+    { id: '5b1f2c1e-0000-4000-8000-000000000003', name: 'Check replies', enabled: true, next: ago(-3_000), status: 'waitingForQuota', at: ago(2_000), blocker: 'quota' },
+  ],
+}
+
+/** As the Mac decides it, with a one-line summary where the chat has an answer. */
+function withState(chat: RemoteChat): RemoteChat {
+  const summary = chat.messages.findLast((message) => message.role === 'assistant')?.text.split('\n')[0].replace(/[*`#]/g, '').slice(0, 160)
+  const state: RemoteChatState = chat.approvals.length > 0 || (chat.handoffs ?? []).length > 0 ? { section: 'waiting', reason: 'approval' }
+    : (chat.interactions ?? []).length > 0 ? { section: 'waiting', reason: 'question' }
+      : chat.running ? { section: 'progress', reason: 'running' } : { section: 'done', summary }
+  return { ...chat, state }
+}
 
 const chats: RemoteChat[] = [
   {
@@ -168,7 +197,16 @@ const chats: RemoteChat[] = [
 
 export const previewDevice: RemoteDevice = {
   id: deviceID, owner: previewOwner, name: 'MacBook Pro', seen: ago(20), projects: [switchboard, wiki, archiveSite], revision: 1,
-  snapshot: { version: 1, projects: [{ ...project(switchboard, 'switchboard', true, 1), appVersion: { label: '1.2.0 (845)', commit: 'f739bcf9+', builtAt: ago(600) } }, project(wiki, 'super-wiki', false), { ...project(archiveSite, 'old-landing', false), hidden: true }], chats },
+  snapshot: { version: 1, projects: [{ ...project(switchboard, 'switchboard', true, 1), appVersion: { label: '1.2.0 (845)', commit: 'f739bcf9+', builtAt: ago(600) } }, {
+      ...project(wiki, 'super-wiki', false),
+      overview,
+      waiting: [
+        { id: 'tab-1', kind: 'browser', title: 'Morning search', detail: 'Solve the CAPTCHA on example.com' },
+        { id: 'pr-1', kind: 'pullRequest', title: '#42 Update the search page', state: 'checksFailed', url: 'https://github.com/example/site/pull/42' },
+        { id: 'n-1', kind: 'notice', title: 'Weekly report is ready', detail: 'Three sections changed.' },
+      ],
+      attention: [{ id: '77777777-7777-4777-8777-777777777777', kind: 'blocker', text: 'The sign-in for example.com has expired.', jobName: 'Check replies', created: ago(90_000), lastSeen: ago(3_600), occurrences: 3 }],
+    }, { ...project(archiveSite, 'old-landing', false), hidden: true }], chats: chats.map(withState) },
 }
 
 export function previewState(): EngineState {

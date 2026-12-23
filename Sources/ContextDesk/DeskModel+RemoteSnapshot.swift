@@ -30,6 +30,7 @@ struct RemoteChatCacheKey: Equatable {
     var queuePaused: Bool?
     var canQueue: Bool
     var canInterrupt: Bool
+    var state: RemoteChatState
 }
 
 @MainActor extension DeskModel {
@@ -61,7 +62,11 @@ struct RemoteChatCacheKey: Equatable {
         // Beyond the top 20 full-preview chats, publish the remaining active chats (macOS and web) up to the
         // 60-chat snapshot cap with only their latest few messages so the payload stays compact.
         let phoneIDs = Set(phoneChats.map(\.id))
+        // The web page must list every chat the Mac's page lists as waiting.
+        let waitingIDs = Set(attentionChats.map(\.chat.id)), stateContext = chatStateContext()
         let additionalChats = enabled.filter { !phoneIDs.contains($0.id) }.sorted(by: {
+            let lhsWaits = waitingIDs.contains($0.id), rhsWaits = waitingIDs.contains($1.id)
+            if lhsWaits != rhsWaits { return lhsWaits }
             if $0.isPinned != $1.isPinned { return $0.isPinned }
             let lhsBusy = isBusy(threadID: $0.id), rhsBusy = isBusy(threadID: $1.id)
             if lhsBusy != rhsBusy { return lhsBusy }
@@ -157,6 +162,7 @@ struct RemoteChatCacheKey: Equatable {
                 )
             }
             let handoffPlan = remoteHandoffPlan(for: chat)
+            let state = remoteState(chat, stateContext)
             let work = remoteWorkState(chat, pending: chatPending, queued: chatQueued, claimed: claimed, run: run ?? ChatRunState())
             let cacheKey = RemoteChatCacheKey(
                 chat: chat,
@@ -179,7 +185,8 @@ struct RemoteChatCacheKey: Equatable {
                 queueCount: work.queueCount,
                 queuePaused: work.queuePaused,
                 canQueue: work.canQueue,
-                canInterrupt: work.canInterrupt
+                canInterrupt: work.canInterrupt,
+                state: state
             )
             if useCache, let cached = remoteChatCache[chat.id], cached.key == cacheKey {
                 chats.append(cached.value)
@@ -226,6 +233,7 @@ struct RemoteChatCacheKey: Equatable {
             remote.queuePaused = work.queuePaused
             remote.canQueue = work.canQueue
             remote.canInterrupt = work.canInterrupt
+            remote.state = state
             if useCache {
                 remoteChatCache[chat.id] = (cacheKey, remote)
             }
@@ -257,15 +265,10 @@ struct RemoteChatCacheKey: Equatable {
         }
         var attentionByProject: [UUID: [RemoteAttentionItem]] = [:]
         for item in attention.open {
-            guard let projectID = attentionProjectID(for: item),
+            guard let projectID = projectID(of: item),
                   projects.contains(projectID.uuidString) else { continue }
             var list = attentionByProject[projectID] ?? []
             guard list.count < RemoteAttentionItem.projectLimit else { continue }
-            let canRestore: Bool? = item.threadID.flatMap { threadID in
-                guard let chat = chat(threadID), chat.projectID == projectID,
-                      !chat.isScheduledRecord, chat.chatSearch != true else { return nil }
-                return true
-            }
             list.append(RemoteAttentionItem(
                 id: item.id.uuidString.lowercased(),
                 kind: item.kind.rawValue,
@@ -273,7 +276,7 @@ struct RemoteChatCacheKey: Equatable {
                 text: item.text,
                 detail: item.detail,
                 threadID: item.threadID,
-                canRestoreChat: canRestore,
+                canRestoreChat: item.threadID.flatMap(chat).flatMap { remoteCanRestore($0, in: projectID) },
                 created: Self.remoteTimestampFormatter.string(from: item.created),
                 lastSeen: Self.remoteTimestampFormatter.string(from: item.lastSeen),
                 occurrences: item.occurrences
@@ -281,6 +284,7 @@ struct RemoteChatCacheKey: Equatable {
             attentionByProject[projectID] = list
         }
         let appVersion = AppVersion.current.remote
+        let waitingByProject = remoteWaiting(), runIndex = RoutineRunIndex(runs: jobLedger.runs, selectedJobID: nil)
         return RemoteSnapshot(projects: selected.map {
             let defaultModel = defaultModel($0.id)
             var project = RemoteProject(id: $0.id.uuidString, name: $0.name, canCreateChat: canCreateRemoteChat)
@@ -294,6 +298,8 @@ struct RemoteChatCacheKey: Equatable {
                 projectRole: projectRole.id, roles: roles,
                 addOns: Self.remoteAddOnOptions(allowedAddOnsByProject[$0.id] ?? []), projectAddOns: Self.remoteAddOnIDs(Self.projectAddOns($0)))
             project.attention = attentionByProject[$0.id]
+            project.waiting = waitingByProject[$0.id]
+            if $0.hasOverviewModule, !$0.isHidden { project.overview = remoteOverview($0, runIndex) }
             if $0.isHidden { project.hidden = true }
             if ChatDirectory.supportsVerifyBuild(projectPath: $0.path) { project.supportsVerifyBuild = true }
             return project
@@ -316,17 +322,52 @@ struct RemoteChatCacheKey: Equatable {
         }
         return titles
     }
-    /// Resolves the project an `AttentionItem` belongs to, preferring its chat and falling back to its scheduled job.
-    func attentionProjectID(for item: AttentionItem) -> UUID? {
-        if let threadID = item.threadID,
-           let chat = chat(threadID) {
-            return chat.projectID
+    private func remoteState(_ chat: Chat, _ context: ChatStateContext) -> RemoteChatState {
+        let state = chatState(chat, context)
+        let summary: String? = switch state {
+        case .waiting: attentionDetail(chat)
+        case .inProgress: nil
+        case .done: chat.currentTurnCheck?.summary ?? chat.recap
         }
-        if let jobID = item.jobID,
-           let job = jobLedger.jobs.first(where: { $0.id == jobID }) {
-            return job.projectID
+        return RemoteChatState(state, summary: summary, routine: self.state.sidebarHides(chat))
+    }
+    private func remoteCanRestore(_ chat: Chat, in project: UUID) -> Bool? {
+        chat.projectID == project && !chat.isScheduledRecord && chat.chatSearch != true ? true : nil
+    }
+    /// The page's entries that no other published field carries, by project. An entry without a known project stays on the Mac.
+    private func remoteWaiting() -> [UUID: [RemoteWaitingItem]] {
+        var result: [UUID: [RemoteWaitingItem]] = [:]
+        for (project, entry) in overviewWaiting {
+            guard let project, result[project, default: []].count < RemoteWaitingItem.projectLimit else { continue }
+            let item: RemoteWaitingItem
+            switch entry {
+            case .card, .chat, .important: continue
+            case .browser(let tab):
+                item = RemoteWaitingItem(id: tab.id, kind: "browser", title: tab.tab.site, detail: tab.tab.reason,
+                                         state: tab.tab.state == ParkedTab.closeUncertain ? "uncertain" : tab.done ? "done" : nil, chat: tab.chatID)
+            case .pullRequest(let alert):
+                item = RemoteWaitingItem(id: alert.id.uuidString.lowercased(), kind: "pullRequest", title: "#\(alert.number) \(alert.title)",
+                                         state: alert.kind.rawValue, chat: alert.chatID, url: alert.url.isEmpty ? nil : alert.url)
+            case .notice(let notice):
+                item = RemoteWaitingItem(id: notice.id.uuidString.lowercased(), kind: "notice", title: notice.title, detail: notice.detail, chat: notice.threadID)
+            }
+            result[project, default: []].append(item)
         }
-        return nil
+        return result
+    }
+    private func remoteOverview(_ project: Project, _ index: RoutineRunIndex) -> RemoteOverview {
+        let snapshot = projectOverviews.snapshots[project.id]
+        let routines = overviewJobs(of: project.id, snapshot?.overview).map { job in
+            let run = index.shownRun(of: job.id), chat = latestRunChat(of: job.id)
+            return RemoteOverview.Routine(
+                id: job.id.uuidString.lowercased(), name: job.name, enabled: job.enabled, manual: job.isManual ? true : nil,
+                next: job.isManual || !job.enabled ? nil : job.nextRun?.ISO8601Format(), status: run?.status.rawValue,
+                at: run.map { ($0.finished ?? $0.started).ISO8601Format() }, chat: chat?.id,
+                canRestoreChat: chat.flatMap { remoteCanRestore($0, in: project.id) },
+                blocker: index.runBlocker(job, schedulerReady: schedulerReady)?.rawValue)
+        }
+        return RemoteOverview(overview: snapshot?.overview, failure: snapshot?.failure, file: project.overview?.resolvedDataFile ?? "",
+                              cards: snapshot?.cards ?? [], routines: routines).limited()
     }
     /// Full user and assistant messages of a published chat, the latest `limit`: the open chat from memory,
     /// others from the store, decoded again only when the stored transcript changed. Nil for an unknown chat.

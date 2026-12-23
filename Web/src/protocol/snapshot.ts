@@ -15,7 +15,8 @@ export function applyDelta(delta: RemoteSnapshotDelta, previous: RemoteDevice | 
     const chat = available.get(id)
     return chat ? [chat] : []
   })
-  return { ...delta.device, snapshot: { ...delta.device.snapshot, chats } }
+  const projects = delta.device.snapshot.projects ?? previous?.snapshot.projects ?? []
+  return { ...delta.device, snapshot: { ...delta.device.snapshot, projects, chats } }
 }
 
 /** Replaces devices with a full fetch, keeping a newer revision already applied from a delta.
@@ -130,19 +131,6 @@ export function openAttentionItems(device: RemoteDevice | undefined): Array<{ it
     return (Number.isFinite(tb) ? tb : 0) - (Number.isFinite(ta) ? ta : 0)
   })
   return entries
-}
-
-/** Chats in the snapshot waiting for an approval, answer, or handoff (including non-web chats prioritized by the Mac). */
-export function waitingChats(device: RemoteDevice | undefined): Array<{ chat: RemoteChat; project: RemoteProject | undefined }> {
-  if (!device) return []
-  return device.snapshot.chats
-    .filter((chat) => chat.approvals.length > 0 || (chat.interactions ?? []).length > 0 || (chat.handoffs ?? []).length > 0)
-    .map((chat) => ({ chat, project: findProject(device, chat.project) }))
-}
-
-/** Total count of items currently waiting for the user: pending chats plus open important messages. */
-export function needsYouCount(device: RemoteDevice | undefined): number {
-  return waitingChats(device).length + openAttentionItems(device).length
 }
 
 export function findProject(device: RemoteDevice | undefined, id: string | null | undefined): RemoteProject | undefined {

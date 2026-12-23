@@ -38,6 +38,11 @@ extension DeskModel {
     /// Visible projects with the Overview module on.
     var overviewModuleProjects: [Project] { state.projects.filter { $0.hasOverviewModule && !$0.isHidden } }
 
+    /// The project's scheduled jobs without those its data file keeps out of the routines block.
+    func overviewJobs(of project: UUID, _ overview: ProjectOverview?) -> [ManagedJob] {
+        jobLedger.jobs.filter { $0.projectID == project && overview?.hiddenJobs.contains($0.name) != true }
+    }
+
     func projectID(of item: AttentionItem) -> UUID? {
         item.threadID.flatMap(chat)?.projectID ?? item.jobID.flatMap { id in jobLedger.jobs.first { $0.id == id }?.projectID }
     }

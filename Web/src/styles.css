@@ -1432,12 +1432,14 @@ button:disabled { cursor: default; }
   gap: 8px;
 }
 
-.attention-section-head h2 {
+.attention-section-head h2,
+.attention-section-head h3 {
   margin: 0;
   font-size: 15px;
   font-weight: 600;
   color: var(--ink);
 }
+.attention-section-head h3 { font-size: 13px; color: var(--ink-soft); }
 
 .attention-count {
   font-size: 13px;
@@ -1496,6 +1498,10 @@ button:disabled { cursor: default; }
 }
 
 .attention-waiting-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
   font-size: 14px;
   font-weight: 500;
   color: var(--ink);
@@ -1503,8 +1509,10 @@ button:disabled { cursor: default; }
 
 .attention-waiting-meta {
   font-size: 12.5px;
-  color: var(--attention-ink);
+  color: var(--ink-soft);
 }
+.attention-waiting-row.attention .attention-waiting-meta { color: var(--attention-ink); }
+.attention-waiting-row.problem .attention-waiting-meta { color: var(--problem); }
 
 .attention-chevron {
   flex: none;
@@ -1524,6 +1532,9 @@ button:disabled { cursor: default; }
   background: var(--attention-wash);
   border-color: var(--attention-border);
 }
+
+.attention-card.plain { background: var(--subtle); }
+.attention-card.plain .attention-card-icon { color: var(--ink-soft); }
 
 .attention-card.runProblem,
 .attention-card.quotaWait {
@@ -1579,6 +1590,9 @@ button:disabled { cursor: default; }
 }
 
 .attention-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
   font-size: 12px;
   color: var(--ink-soft);
 }
@@ -1591,6 +1605,8 @@ button:disabled { cursor: default; }
   margin-top: 4px;
 }
 
+.attention-card-actions:empty { display: none; }
+
 .attention-card-actions .button.small {
   display: inline-flex;
   align-items: center;
@@ -1602,10 +1618,57 @@ button:disabled { cursor: default; }
   color: var(--problem);
 }
 
+/* Overview: project chips, notices and a project's blocks */
+.overview-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.overview-chip {
+  display: inline-flex; align-items: center; gap: 7px; max-width: 220px; min-height: 32px; padding: 5px 13px;
+  border: 1px solid var(--border); border-radius: 999px; background: var(--subtle); color: var(--ink); font-size: 13px; cursor: pointer;
+}
+.overview-chip:hover { background: var(--row-hover); }
+.overview-chip.selected { background: var(--selection); border-color: var(--border-strong); font-weight: 600; }
+.overview-chip-count { flex: none; color: var(--attention-ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+.overview-notices { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 13px; line-height: 1.45; color: var(--ink-soft); }
+.overview-notices li { display: flex; gap: 8px; }
+.overview-notices .icon { margin-top: 2px; color: var(--attention); }
+.overview-notices span { min-width: 0; overflow-wrap: anywhere; }
+
+.overview-calm { padding: 14px 16px; border: 1px solid var(--border); border-radius: 14px; background: var(--subtle); }
+.overview-calm strong { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 500; }
+.overview-calm .icon, .overview-done, .overview-events .good .icon { color: var(--positive); }
+.overview-calm p { margin: 6px 0 0; font-size: 13px; line-height: 1.45; color: var(--ink-soft); }
+
+.overview-block { border: 1px solid var(--border); border-radius: 14px; background: var(--subtle); padding: 12px 16px; }
+.overview-metrics { overflow-x: auto; }
+.overview-metrics table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.overview-metrics th, .overview-metrics td { padding: 4px 0 4px 16px; text-align: right; }
+.overview-metrics thead th { font-size: 12px; font-weight: 500; color: var(--ink-soft); }
+.overview-metrics tbody th { padding-left: 0; text-align: left; font-weight: 400; }
+.overview-events { list-style: none; margin: 0; display: flex; flex-direction: column; gap: 10px; font-size: 13.5px; line-height: 1.4; }
+.overview-events li { display: flex; gap: 9px; }
+.overview-events li > div { min-width: 0; overflow-wrap: anywhere; }
+.overview-events li > .icon { width: 13px; margin-top: 3px; }
+.overview-events li > .dot { margin: 6px 3px 0; }
+.overview-events .problem > .icon { color: var(--problem); }
+
+.overview-routines { display: flex; flex-direction: column; gap: 12px; }
+.overview-routine { display: flex; align-items: center; gap: 10px; }
+.overview-routine-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.overview-routine-actions .button.small { display: inline-flex; align-items: center; gap: 6px; }
+
+.overview-summary { font-size: 13px; line-height: 1.4; color: var(--ink-soft); overflow-wrap: anywhere; }
+.overview-card-body { padding: 10px 12px; border-radius: 10px; background: var(--surface); font-size: 13.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.overview-link { display: inline-flex; align-items: center; gap: 4px; color: var(--accent-deep); }
+.overview-more { align-self: flex-start; margin-left: -10px; }
+
 @media (max-width: 640px) {
   .attention-page { padding: 14px 12px 24px; gap: 20px; }
   .attention-card { padding: 12px; gap: 10px; }
   .attention-card-actions .button { min-height: 36px; }
+  .overview-chip { min-height: 40px; }
+  .overview-routine { flex-wrap: wrap; }
+  .overview-routine-actions { width: 100%; justify-content: flex-start; padding-left: 17px; }
+  .overview-routine-actions .button, .overview-more { min-height: 40px; }
 }
 
 /* Handoff plan tracker & auto-advance countdown */

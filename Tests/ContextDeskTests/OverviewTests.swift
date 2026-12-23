@@ -146,6 +146,52 @@ private let exampleFile = URL(fileURLWithPath: #filePath).deletingLastPathCompon
     #expect(Set(model.archivableDoneChats(ids.filter { $0 != "unseen" })) == ["read", "checked"])
 }
 
+@Test @MainActor func theWebClientGetsTheSamePageAndMayRunOnlyListedRoutines() async throws {
+    let fixture = try OverviewFixture(), model = fixture.model, center = model.projectOverviews
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    model.schedulerReady = true
+    var listed = ManagedJob(); listed.name = "Morning search"; listed.prompt = "Search"; listed.projectID = fixture.project.id
+    var hidden = listed; hidden.id = UUID(); hidden.name = "Example cleanup"
+    var foreign = listed; foreign.id = UUID(); foreign.projectID = fixture.other.id
+    for job in [listed, hidden, foreign] { #expect(await model.saveJob(job)) }
+    model.state.chats = [
+        fixture.chat("asks") { $0.turnCheck = TurnCheck(checkedUpdatedAt: $0.updated, waits: true, summary: "Which one?") },
+        fixture.chat("routine") { $0.scheduledJobID = listed.id },
+        fixture.chat("done", in: fixture.other) { $0.turnCheck = TurnCheck(checkedUpdatedAt: $0.updated, waits: false, summary: "Tests pass.") },
+    ]
+    try fixture.write()
+    center.start(model: model)
+    #expect(await fixture.eventually { !center.snapshots.isEmpty })
+
+    let shared = Set([fixture.project, fixture.other].map(\.id.uuidString))
+    let snapshot = await model.remoteSnapshot(projects: shared)
+    let states = Dictionary(uniqueKeysWithValues: snapshot.chats.map { ($0.id, $0.state) })
+    #expect(states["asks"] == RemoteChatState(section: "waiting", reason: "reply", summary: "Which one?"))
+    #expect(states["routine"] == RemoteChatState(section: "done", routine: true))
+    #expect(states["done"] == RemoteChatState(section: "done", summary: "Tests pass."))
+    let overview = try #require(snapshot.projects[0].overview)
+    #expect(overview.cards?.count == 3 && overview.routines.map(\.name) == ["Morning search"] && overview.routines[0].chat == "routine")
+    #expect(snapshot.projects[1].overview == nil && snapshot.projects.allSatisfy { $0.waiting == nil })
+    let listedChats = snapshot.chats.filter { $0.state?.section == "waiting" && $0.state?.ownCard != true }.count
+    #expect(listedChats + (overview.cards?.count ?? 0) == model.overviewWaiting.count)
+
+    func run(_ job: UUID, in project: Project, _ change: (inout RemoteCommand) -> Void = { _ in }) async throws -> String {
+        var command = try RemoteCommand.runJob(owner: "o", device: "d", project: project.id.uuidString, job: job.uuidString)
+        change(&command)
+        return try await model.executeRemote(command)
+    }
+    await #expect(throws: RemoteFailure.self) { try await run(hidden.id, in: fixture.project) }
+    await #expect(throws: RemoteFailure.self) { try await run(foreign.id, in: fixture.other) }
+    await #expect(throws: RemoteFailure.self) { try await run(listed.id, in: fixture.other) }
+    await #expect(throws: RemoteFailure.self) { try await run(listed.id, in: fixture.project) { $0.chat = "job:" + hidden.id.uuidString.lowercased() } }
+    await #expect(throws: RemoteFailure.self) { try await run(listed.id, in: fixture.project) { $0.text = #"{"action":"delete_job"}"# } }
+    #expect(model.jobLedger.runs.isEmpty)
+    // No agent is registered here, so the run ends at once and leaves its record.
+    #expect(try await run(listed.id, in: fixture.project) == "submitted")
+    #expect(await fixture.eventually { model.jobLedger.runs.first?.jobID == listed.id })
+    #expect(model.jobLedger.runs.count == 1)
+}
+
 /// Renders the page to PNG files for a visual check. Opt-in: SWITCHBOARD_OVERVIEW_CAPTURE=<folder>, and optionally
 /// SWITCHBOARD_OVERVIEW_LANGUAGE=ru (one language per run, because the process keeps its first one).
 @Test(.enabled(if: ProcessInfo.processInfo.environment["SWITCHBOARD_OVERVIEW_CAPTURE"] != nil))

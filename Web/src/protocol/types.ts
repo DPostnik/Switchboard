@@ -80,6 +80,90 @@ export interface RemoteProject {
   hidden?: boolean | null
   /** The Switchboard build running on the Mac, the same for every project; absent on older hosts. */
   appVersion?: RemoteAppVersion | null
+  /** What waits for the user besides chats, `attention` and `overview.cards`. */
+  waiting?: RemoteWaitingItem[] | null
+  /** The Overview module. Its presence also means that the Mac and the cloud accept `control` commands. */
+  overview?: RemoteOverview | null
+}
+
+export interface RemoteWaitingItem {
+  id: string
+  /** `browser`, `pullRequest` or `notice`. */
+  kind: string
+  title: string
+  detail?: string | null
+  /** Pull request: what happened. Browser tab: `done` or `uncertain`. */
+  state?: string | null
+  chat?: string | null
+  url?: string | null
+}
+
+/** Where a chat stands, decided by the Mac (`ChatState`). */
+export interface RemoteChatState {
+  /** `waiting`, `progress` or `done`. */
+  section: string
+  reason?: string | null
+  summary?: string | null
+  /** The reason has its own card on the page, so the chat is not listed or counted a second time. */
+  ownCard?: boolean | null
+  /** A routine's chat that belongs to the project's routines block, not to the sidebar. */
+  routine?: boolean | null
+}
+
+export interface RemoteOverviewCard {
+  id: string
+  /** `reply`, `browser_assist`, `meeting` or `task`. */
+  kind: string
+  title: string
+  summary?: string | null
+  body?: string | null
+  /** The body did not fit into the published copy. */
+  bodyOnMac?: boolean | null
+  url?: string | null
+  createdAt?: string | null
+  expiresAt?: string | null
+}
+
+export interface RemoteOverviewEvent {
+  id: string
+  at: string
+  text: string
+  /** `neutral`, `good` or `problem`. */
+  tone: string
+  url?: string | null
+}
+
+export interface RemoteOverviewRoutine {
+  id: string
+  name: string
+  enabled: boolean
+  manual?: boolean | null
+  next?: string | null
+  /** `JobRunStatus` of the active, waiting or latest run, and when that run ended or started. */
+  status?: string | null
+  at?: string | null
+  chat?: string | null
+  canRestoreChat?: boolean | null
+  /** Why it cannot start now: `running`, `quota`, `scheduler` or `limit`. */
+  blocker?: string | null
+}
+
+export interface RemoteOverview {
+  generatedAt?: string | null
+  /** Why the newest data file cannot be used, with the file or the field it is about. */
+  problem?: string | null
+  problemDetail?: string | null
+  skippedCards?: number | null
+  skippedEvents?: number | null
+  metricsInvalid?: boolean | null
+  cards?: RemoteOverviewCard[] | null
+  metrics?: { title?: string | null; columns: string[]; rows: { label: string; values: number[] }[] } | null
+  events?: RemoteOverviewEvent[] | null
+  routines: RemoteOverviewRoutine[]
+  /** Left out of the published copy; they are on the Mac. */
+  droppedCards?: number | null
+  droppedEvents?: number | null
+  droppedRoutines?: number | null
 }
 
 export interface RemoteAppVersion {
@@ -411,6 +495,8 @@ export interface RemoteChat {
   crossReview?: RemoteCrossReview | null
   handoffs?: RemoteHandoffProposal[] | null
   handoffPlan?: RemoteHandoffPlan | null
+  /** Absent on older hosts. */
+  state?: RemoteChatState | null
 }
 
 export interface RemoteSnapshot {
@@ -429,17 +515,17 @@ export interface RemoteDevice {
   revision?: number | null
 }
 
-/** Result of `read_remote_changes(device_id, since_revision)`: the device with an empty chat list,
- *  the chats changed after `since_revision`, and the full chat order. */
+/** Result of `read_remote_updates(device_id, since_revision)`: the device with an empty chat list, the chats changed after
+ *  `since_revision`, and the full chat order. `projects` is missing when the list did not change after that revision. */
 export interface RemoteSnapshotDelta {
-  device: RemoteDevice
+  device: Omit<RemoteDevice, 'snapshot'> & { snapshot: Omit<RemoteSnapshot, 'projects'> & Partial<Pick<RemoteSnapshot, 'projects'>> }
   chats: RemoteChat[]
   order: string[]
 }
 
 export type CommandKind =
   | 'send' | 'stop' | 'allow' | 'deny' | 'create' | 'configure' | 'file'
-  | 'answer' | 'queue' | 'interrupt' | 'restore' | 'search'
+  | 'answer' | 'queue' | 'interrupt' | 'restore' | 'search' | 'control'
 
 export type CommandStatus = 'pending' | 'claimed' | 'submitted' | 'stop_requested' | 'rejected' | 'uncertain'
 

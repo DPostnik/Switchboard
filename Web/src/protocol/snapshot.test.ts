@@ -3,7 +3,8 @@ import { mergeTranscript } from './messages'
 import { Receipts, chatKey, creationKey, receiptKey } from './receipts'
 import { parseInvalidation, presentMacs } from './realtime'
 import { commands } from './commands'
-import { agentTitle, applyDelta, changedChats, chatModels, chatRoles, compareSidebarChats, elapsedSeconds, expiryDate, favoriteChats, isChatUnread, listedChats, mergeFetched, needsYouCount, newChatModels, newChatRoles, openAttentionItems, pruneReadCompletions, replaceDevice, waitingChats } from './snapshot'
+import { waitingCount } from './overview'
+import { agentTitle, applyDelta, changedChats, chatModels, chatRoles, compareSidebarChats, elapsedSeconds, expiryDate, favoriteChats, isChatUnread, listedChats, mergeFetched, newChatModels, newChatRoles, openAttentionItems, pruneReadCompletions, replaceDevice } from './snapshot'
 import type { RemoteChat, RemoteDevice, RemoteSnapshotDelta } from './types'
 
 const deviceID = '0a1b2c3d-1111-4222-8333-444455556666'
@@ -30,6 +31,15 @@ describe('favorites', () => {
 })
 
 describe('snapshot delta merge', () => {
+  it('keeps the project list when the Mac did not change it', () => {
+    const previous = device(5, [chat('a')])
+    previous.snapshot.projects = [{ id: 'p', name: 'Demo' }]
+    const unchanged = delta(6, [], ['a'])
+    delete unchanged.device.snapshot.projects
+    expect(applyDelta(unchanged, previous).snapshot.projects).toEqual([{ id: 'p', name: 'Demo' }])
+    expect(applyDelta(delta(7, [], ['a']), previous).snapshot.projects).toEqual([])
+  })
+
   it('overlays changed chats on the previous ones in the published order', () => {
     const previous = device(5, [chat('a', { title: 'old a' }), chat('b')])
     const result = applyDelta(delta(6, [chat('a', { title: 'new a' }), chat('c')], ['c', 'a', 'b']), previous)
@@ -157,8 +167,7 @@ describe('snapshot delta merge', () => {
     }
     expect(listedChats(value).map((c) => c.id)).toEqual(['web-idle', 'desk-approval', 'web-question', 'desk-handoff'])
     expect(openAttentionItems(value).map((entry) => entry.item.id)).toEqual(['att-newer', 'att-older'])
-    expect(waitingChats(value).map((entry) => entry.chat.id)).toEqual(['desk-approval', 'web-question', 'desk-handoff'])
-    expect(needsYouCount(value)).toBe(5)
+    expect(waitingCount(value)).toBe(5)
   })
 
   it('keeps acknowledged unread completions cleared across chat switches and re-shows newer turns', () => {

@@ -3,7 +3,7 @@ export type IconName =
   | 'sidebar' | 'compose' | 'search' | 'folder' | 'folderFill' | 'chevronRight' | 'arrowUp' | 'stop' | 'globe'
   | 'signOut' | 'copy' | 'check' | 'sparkle' | 'lock' | 'lockOpen' | 'desktop' | 'bubbles' | 'warning' | 'diamond'
   | 'hourglass' | 'close' | 'arrowDown' | 'tray' | 'cpu' | 'person' | 'phone' | 'interrupt'
-  | 'sun' | 'moon' | 'paperclip' | 'audio' | 'image' | 'download' | 'external' | 'pencil' | 'pin' | 'bell' | 'bellOff' | 'link' | 'mic' | 'refresh'
+  | 'sun' | 'moon' | 'paperclip' | 'audio' | 'image' | 'download' | 'external' | 'pencil' | 'pin' | 'bell' | 'bellOff' | 'link' | 'mic' | 'refresh' | 'calendar' | 'play'
 
 const paths: Record<IconName, string> = {
   sidebar: 'M2.5 3.5h11a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1ZM6 3.5v9M3.3 5.6h1.3M3.3 7.4h1.3',
@@ -47,9 +47,11 @@ const paths: Record<IconName, string> = {
   link: 'M6.5 5.2H4.8a2.8 2.8 0 0 0 0 5.6h1.7M9.5 5.2h1.7a2.8 2.8 0 0 1 0 5.6H9.5M5.8 8h4.4',
   mic: 'M8 2a2.2 2.2 0 0 0-2.2 2.2v3.6a2.2 2.2 0 0 0 4.4 0V4.2A2.2 2.2 0 0 0 8 2ZM4 7.8a4 4 0 0 0 8 0M8 11.8V14M5.8 14h4.4',
   refresh: 'M13.2 8a5.2 5.2 0 1 1-1.3-3.5M13.2 2.5v2.7h-2.7',
+  calendar: 'M3 3.5h10a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1ZM2 6.5h12M5.2 2v2.5M10.8 2v2.5',
+  play: 'M5 3.2v9.6L12.5 8 5 3.2Z',
 }
 
-const filled = new Set<IconName>(['folderFill', 'stop', 'sparkle', 'moon'])
+const filled = new Set<IconName>(['folderFill', 'stop', 'sparkle', 'moon', 'play'])
 
 export function Icon({ name, size = 16, label, className }: { name: IconName; size?: number; label?: string; className?: string }) {
   const fill = filled.has(name)

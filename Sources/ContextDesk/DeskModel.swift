@@ -364,6 +364,8 @@ struct ChatRunState: Equatable {
     let verificationObserver = VerificationQueueObserver()
     var browserAssist = BrowserAssistCenter()
     let projectOverviews = ProjectOverviewCenter()
+    /// Something that waits for the user may have changed. Not part of `changes`: its other followers do not show these sources.
+    let overviewChanges = PassthroughSubject<Void, Never>()
     /// Full-text index of chat dialogue for the archive search and the chat-search tools (`ChatSearch.swift`).
     let chatSearchIndex: ChatSearchIndex
     var chatIndexTask: Task<Void, Never>?

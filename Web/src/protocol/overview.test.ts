@@ -1,0 +1,62 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import { chatState, doneChats, isStale, progressChats, safeLink, waitingCount, waitingEntries } from './overview'
+import type { RemoteChat, RemoteDevice, RemoteOverview } from './types'
+
+/** Also read by RemoteOverviewTests.swift: the Mac must publish exactly this. */
+const overview = JSON.parse(readFileSync(resolve(__dirname, '../../../Tests/Fixtures/overview/overview-v1-published.json'), 'utf8')) as RemoteOverview
+const now = Date.parse('2026-12-23T13:00:00Z')
+
+function chat(id: string, extra: Partial<RemoteChat> = {}): RemoteChat {
+  return { id, project: 'P1', title: id, running: false, messages: [], approvals: [], ...extra }
+}
+
+const device: RemoteDevice = {
+  id: 'mac', owner: 'o', name: 'Mac', seen: '2026-12-23T13:00:00Z', projects: ['p1', 'p2'], revision: 1,
+  snapshot: {
+    version: 1,
+    projects: [
+      { id: 'p1', name: 'Jobs', overview, waiting: [{ id: 'pr', kind: 'pullRequest', title: '#1 Fix', state: 'checksFailed' }] },
+      { id: 'p2', name: 'Hidden', hidden: true },
+    ],
+    chats: [
+      chat('done-old', { state: { section: 'done', summary: 'All good' }, updated: '2026-12-23T10:00:00Z' }),
+      chat('done-new', { state: { section: 'done' }, updated: '2026-12-23T12:00:00Z' }),
+      chat('failed', { state: { section: 'waiting', reason: 'failed' }, updated: '2026-12-23T12:30:00Z' }),
+      chat('approval', { state: { section: 'waiting', reason: 'approval' }, updated: '2026-12-23T09:00:00Z' }),
+      chat('has-card', { state: { section: 'waiting', reason: 'pullRequest', ownCard: true } }),
+      chat('queued', { state: { section: 'progress', reason: 'queued' } }),
+      chat('routine', { state: { section: 'done', routine: true } }),
+      chat('hidden', { project: 'P2', state: { section: 'waiting', reason: 'question' } }),
+    ],
+  },
+}
+
+describe('overview data', () => {
+  it('lists cards, other items and chats by urgency, each thing once', () => {
+    const entries = waitingEntries(device, now)
+    expect(entries.map((entry) => (entry.kind === 'card' ? entry.card.id : entry.kind === 'chat' ? entry.chat.id : entry.item.id)))
+      .toEqual(['R-0172', 'V-1521', 'M-0008', 'pr', 'approval', 'failed'])
+    expect(progressChats(device).map((entry) => entry.chat.id)).toEqual(['queued'])
+    expect(doneChats(device).map((entry) => entry.chat.id)).toEqual(['done-new', 'done-old'])
+  })
+
+  it('drops an expired card and calls day-old data out of date', () => {
+    const later = Date.parse('2026-12-26T10:20:00Z')
+    expect(waitingCount(device, later)).toBe(waitingCount(device, now) - 1)
+    expect(isStale(overview, now)).toBe(false)
+    expect(isStale(overview, later)).toBe(true)
+  })
+
+  it('works out the state of chats from a Mac that publishes none', () => {
+    expect(chatState(chat('a', { running: true, approvals: [{ id: 'x', details: '', canAllow: true }] }))).toEqual({ section: 'waiting', reason: 'approval' })
+    expect(chatState(chat('b', { running: true })).section).toBe('progress')
+    expect(chatState(chat('c')).section).toBe('done')
+  })
+
+  it('opens https links only', () => {
+    expect(safeLink(overview.cards![0].url)?.hostname).toBe('example.com')
+    for (const url of ['http://example.com', 'javascript:alert(1)', 'file:///etc/passwd', 'nonsense', '', null]) expect(safeLink(url)).toBeNull()
+  })
+})

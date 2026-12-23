@@ -4,8 +4,9 @@ import { t, tx } from '../i18n'
 import { s, type StringKey } from '../i18n/strings'
 import { commands } from '../protocol/commands'
 import { chatReferenceLink, chatReferenceText } from '../protocol/links'
+import { chatState, waitingCount } from '../protocol/overview'
 import { chatKey } from '../protocol/receipts'
-import { expiryDate, favoriteChats, findProject, isChatUnread, listedChats, needsYouCount } from '../protocol/snapshot'
+import { expiryDate, favoriteChats, findProject, isChatUnread, listedChats } from '../protocol/snapshot'
 import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteProject } from '../protocol/types'
 import type { WebPushController } from '../protocol/webPush'
 import type { Connection, EngineState } from '../sync/engine'
@@ -97,7 +98,7 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
   const selectedChat = view.kind === 'chat' ? view.id : null
   const tone = state.connection === 'connected' ? 'ok' : ['failed', 'signedOut', 'offline'].includes(state.connection) ? 'bad' : 'wait'
   const pinnedChats = useMemo(() => favoriteChats(device), [device])
-  const attentionCount = needsYouCount(device)
+  const waiting = waitingCount(device)
   const menuChat = menuTarget && device ? device.snapshot.chats.find((chat) => chat.id === menuTarget.chatID) : undefined
 
   const openChatMenu = useCallback((chat: RemoteChat, point: { x: number; y: number }) => {
@@ -127,7 +128,7 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
   const projectGroup = (device: RemoteDevice, project: RemoteProject) => {
     const chats = listedChats(device, project.id)
     const creations = pending.filter((command) => command.project.toLowerCase() === project.id.toLowerCase())
-    const has = chats.length + creations.length > 0
+    const has = chats.some(inSidebar) || creations.length > 0
     const open = expansion[project.id] ?? has
     return (
       <ProjectGroup key={project.id} deviceID={device.id} project={project} chats={chats} creations={creations} open={open}
@@ -149,11 +150,11 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
       </div>
       {device && <MacCard state={state} device={device} onChooseDevice={onChooseDevice} />}
       <nav className="sidebar-pages">
-        <button type="button" className={'nav-row' + (view.kind === 'attention' ? ' selected' : '')} disabled={!device}
-          aria-current={view.kind === 'attention' ? 'page' : undefined} onClick={() => onView({ kind: 'attention' })}>
+        <button type="button" className={'nav-row' + (view.kind === 'overview' ? ' selected' : '')} disabled={!device}
+          aria-current={view.kind === 'overview' ? 'page' : undefined} onClick={() => onView({ kind: 'overview' })}>
           <Icon name="tray" />
-          <span>{s('needsYou')}</span>
-          {attentionCount > 0 && <span className="nav-badge" aria-label={s('actionRequired')}>{attentionCount}</span>}
+          <span>{s('overview')}</span>
+          {waiting > 0 && <span className="nav-badge" aria-label={t(`Ждёт тебя: ${waiting}`, `Waiting for you: ${waiting}`)}>{waiting}</span>}
         </button>
         <button type="button" className={'nav-row' + (view.kind === 'new' ? ' selected' : '')} disabled={!canCreate}
           aria-current={view.kind === 'new' ? 'page' : undefined} onClick={() => onView({ kind: 'new' })}>
@@ -273,8 +274,9 @@ interface GroupStatusValue { waiting: boolean; running: boolean; unread: boolean
 function groupStatus(projects: RemoteProject[], chats: RemoteChat[], creations: RemoteCommand[], deviceID: string,
   readCompletions: Readonly<Record<string, string>>): GroupStatusValue {
   const waiting = chats.some(needsYou) || projects.some((project) => (project.attention?.length ?? 0) > 0)
-  const running = chats.some((chat) => chat.running) || creations.length > 0
-  const unread = !waiting && !running && chats.some((chat) => isChatUnread(chat, readCompletions[chatKey(deviceID, chat.id)]))
+  const rows = chats.filter(inSidebar)
+  const running = rows.some((chat) => chat.running) || creations.length > 0
+  const unread = !waiting && !running && rows.some((chat) => isChatUnread(chat, readCompletions[chatKey(deviceID, chat.id)]))
   return { waiting, running, unread }
 }
 
@@ -307,6 +309,7 @@ interface GroupProps {
 
 const ProjectGroup = memo(function ProjectGroup({ deviceID, project, chats, creations, open, selected, selectedChat, lastActive, readCompletions, onToggleProject, onNewChatInProject, onView, onOpenMenu }: GroupProps) {
   const status = groupStatus([project], chats, creations, deviceID, readCompletions)
+  const rows = chats.filter(inSidebar)
   const canCreate = project.canUseWeb === true && project.canCreateChat !== false
   const listID = 'project-chats-' + project.id
   return (
@@ -334,11 +337,11 @@ const ProjectGroup = memo(function ProjectGroup({ deviceID, project, chats, crea
               <span className="spinner small" role="img" aria-label={s('starting')} title={s('starting')} />
             </button>
           ))}
-          {chats.map((chat) => (
+          {rows.map((chat) => (
             <ChatRow key={chat.id} chat={chat} unread={isChatUnread(chat, readCompletions[chatKey(deviceID, chat.id)])} selected={selectedChat === chat.id}
               active={lastActive[chat.id] ?? chat.updated ?? undefined} onView={onView} onOpenMenu={onOpenMenu} />
           ))}
-          {chats.length === 0 && creations.length === 0 && <div className="project-empty">{s('noChatsInProject')}</div>}
+          {rows.length === 0 && creations.length === 0 && <div className="project-empty">{s('noChatsInProject')}</div>}
         </div>
       </div>
     </div>
@@ -606,5 +609,10 @@ function ChatContextMenu({ engine, device, chat, point, onClose }: {
 }
 
 function needsYou(chat: RemoteChat): boolean {
-  return chat.approvals.length > 0 || (chat.interactions ?? []).length > 0 || (chat.handoffs ?? []).length > 0
+  return chatState(chat).section === 'waiting'
+}
+
+/** A routine's chat that the project's Overview lists instead of the sidebar. */
+function inSidebar(chat: RemoteChat): boolean {
+  return chatState(chat).routine !== true
 }

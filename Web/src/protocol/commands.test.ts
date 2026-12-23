@@ -199,6 +199,19 @@ describe('command validation mirrors RemoteCommand.validate()', () => {
     invalid(commands.restore(base, ''))
   })
 
+  it('builds a run of a scheduled job as a control command and nothing else', () => {
+    const command = commands.runJob(base, '5B1F2C1E-0000-4000-8000-000000000001')
+    expect(command.kind).toBe('control')
+    expect(command.chat).toBe('job:5b1f2c1e-0000-4000-8000-000000000001')
+    expect(JSON.parse(command.text)).toEqual({ action: 'run_job', job: '5b1f2c1e-0000-4000-8000-000000000001' })
+    validateCommand(command)
+
+    invalid({ ...command, text: 'run_job' })
+    invalid({ ...command, text: 'null' })
+    invalid({ ...command, text: '{"action":"Run Job"}' })
+    invalid({ ...command, turn: 'turn-1' })
+  })
+
   it('builds and validates resolveAttention commands', () => {
     const attentionID = '55555555-6666-4777-8888-999999999999'
     const command = commands.resolveAttention(base, attentionID.toUpperCase())

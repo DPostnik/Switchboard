@@ -42,12 +42,13 @@ export const limits = {
   handoffPromptBytes: 65_536,
   handoffAgentBytes: 64,
   handoffPlanSummaryBytes: 2_048,
+  controlBytes: 65_536,
 } as const
 
 /** Kinds that bring a message to the agent; the cloud queue runs them one at a time per chat. */
 export const messageKinds = new Set(['send', 'create', 'queue', 'interrupt', 'search'])
 export const kinds = new Set([
-  'send', 'stop', 'allow', 'deny', 'create', 'configure', 'file', 'answer', 'queue', 'interrupt', 'restore', 'search',
+  'send', 'stop', 'allow', 'deny', 'create', 'configure', 'file', 'answer', 'queue', 'interrupt', 'restore', 'search', 'control',
 ])
 
 const encoder = new TextEncoder()
@@ -102,6 +103,8 @@ export const chatSkipVerifyBuildPrefix = 'chat-skip-verify-build:'
 export const chatReadPrefix = 'chat-read:'
 export const attentionResolvePrefix = 'attention-resolve:'
 export const attentionChatPrefix = 'attention:'
+/** Synthetic chat column of a `control` command about a scheduled job. */
+export const jobChatPrefix = 'job:'
 export const progressRefreshPrefix = 'progress-refresh:'
 export const crossReviewDismissPrefix = 'cross-review-dismiss:'
 export const handoffDismissPrefix = 'handoff-dismiss:'
@@ -265,6 +268,11 @@ export const commands = {
   resolveAttention(base: Base, attentionID: string): RemoteCommand {
     const id = attentionID.toLowerCase()
     return make(base, attentionChatPrefix + id, 'queue', { text: attentionResolvePrefix + id })
+  },
+  /** The Mac's "Run now" of a scheduled job (`RemoteOverview.routines`). */
+  runJob(base: Base, job: string): RemoteCommand {
+    const id = job.toLowerCase()
+    return make(base, jobChatPrefix + id, 'control', { text: JSON.stringify({ action: 'run_job', job: id }) })
   },
   /** Requests an immediate live progress digest refresh on the Mac for the observed running turn. */
   refreshProgress(base: Base, chat: string, turnID: string): RemoteCommand {
@@ -457,6 +465,16 @@ export function validateCommand(command: RemoteCommand): void {
     }
     if (total > limits.answersTotalBytes) fail('answers size')
   } else if (answers != null) fail('answers')
+  if (kind === 'control') {
+    let action: unknown
+    try {
+      action = (JSON.parse(text) as { action?: unknown } | null)?.action
+    } catch {
+      fail('control json')
+    }
+    if (typeof action !== 'string' || !/^[a-z][a-z0-9_]{0,39}$/.test(action) || utf8Length(text) > limits.controlBytes
+      || approval != null || turn != null || settings != null || (command.attachment_ids?.length ?? 0) > 0) fail('control')
+  }
   if (kind === 'interrupt' && !turn) fail('interrupt turn')
   if ((kind === 'queue' || kind === 'interrupt') && approval != null) fail('approval')
   if (kind === 'queue' && text.startsWith(chatReadPrefix)) {

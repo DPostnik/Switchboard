@@ -1,0 +1,89 @@
+{
+  "generatedAt": "2026-12-23T12:55:00Z",
+  "cards": [
+    {
+      "id": "R-0172",
+      "kind": "reply",
+      "title": "Reply to Example Recruiter",
+      "summary": "Asks about rate and start date.",
+      "body": "Hi! Thanks for reaching out.\n\nMy rate is 100 per hour and I can start in two weeks.",
+      "url": "https://example.com/thread/1",
+      "createdAt": "2026-12-23T08:14:00Z"
+    },
+    {
+      "id": "V-1521",
+      "kind": "browser_assist",
+      "title": "Example company: CAPTCHA",
+      "summary": "The form is ready to submit. It needs your CAPTCHA.",
+      "createdAt": "2026-12-23T10:20:00Z",
+      "expiresAt": "2026-12-26T10:20:00Z"
+    },
+    {
+      "id": "M-0008",
+      "kind": "meeting",
+      "title": "Interview with Example Studio",
+      "summary": "Choose a time slot.",
+      "createdAt": "2026-12-23T11:05:00Z"
+    }
+  ],
+  "metrics": {
+    "title": "Funnel",
+    "columns": [
+      "Today",
+      "7 days",
+      "Total"
+    ],
+    "rows": [
+      {
+        "label": "Submitted",
+        "values": [
+          4,
+          21,
+          310
+        ]
+      },
+      {
+        "label": "Replies",
+        "values": [
+          1,
+          3,
+          28
+        ]
+      }
+    ]
+  },
+  "events": [
+    {
+      "id": "e-901",
+      "at": "2026-12-23T11:47:00Z",
+      "text": "Reply sent",
+      "tone": "good"
+    },
+    {
+      "id": "e-900",
+      "at": "2026-12-23T11:10:00Z",
+      "text": "Form rejected the CV file",
+      "tone": "problem",
+      "url": "https://example.com/job/900"
+    }
+  ],
+  "routines": [
+    {
+      "id": "5b1f2c1e-0000-4000-8000-000000000001",
+      "name": "Morning search",
+      "enabled": true,
+      "next": "2026-12-24T07:00:00Z",
+      "status": "completed",
+      "at": "2026-12-23T12:40:00Z",
+      "chat": "routine-chat",
+      "canRestoreChat": true
+    },
+    {
+      "id": "5b1f2c1e-0000-4000-8000-000000000002",
+      "name": "Weekly report",
+      "enabled": false,
+      "manual": true,
+      "blocker": "limit"
+    }
+  ]
+}

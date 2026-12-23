@@ -163,6 +163,8 @@ import UniformTypeIdentifiers
     /// The cloud schema carries web chats (`WebChats`); checked on every subscription.
     private var webReady = false
     private var webImagesReady = false
+    /// The schema takes `control` commands and a project list only when it changed (`remote_overview_version`).
+    private var overviewReady = false
     /// Set by the app delegate: queues the idle-time restart (`AppRestartController.enqueueRestart`).
     var requestRestart: (() -> Void)?
     private let imagePreviews = RemoteGeneratedImagePreviews()
@@ -278,10 +280,12 @@ import UniformTypeIdentifiers
                 async let interactions = (try? await client.supportsInteractions()) ?? false
                 async let web = (try? await client.supportsWeb()) ?? false
                 async let webImages = (try? await client.supportsWebImages()) ?? false
+                async let overview = (try? await client.supportsOverview()) ?? false
                 self.attachmentsReady = await attachments
                 self.interactionsReady = await interactions
                 self.webReady = await web
                 self.webImagesReady = await webImages
+                self.overviewReady = await overview
                 self.webCloud = self.webReady ? Set(try await client.webChats(device: self.device)) : []
                 try await self.publishCurrent()
             }
@@ -310,7 +314,7 @@ import UniformTypeIdentifiers
                 notePhonePresence(!peers.phones.isEmpty)
                 if phonePresent { requestPublication(immediate: true) }
             }
-            modelChanges = model.changes.merge(with: model.transcript.objectWillChange.map { _ in () }).sink { [weak self] _ in self?.requestPublication() }
+            modelChanges = model.changes.merge(with: model.transcript.objectWillChange.map { _ in () }, model.overviewChanges).sink { [weak self] _ in self?.requestPublication() }
             observePowerAndSleep()
             updateSleepAssertion()
             channel.start()
@@ -331,10 +335,8 @@ import UniformTypeIdentifiers
         }
         push.badge = { [weak self] in
             guard let self, let model else { return 0 }
-            let shared = Set(model.state.chats.filter { !$0.isArchived && projects.contains($0.projectID.uuidString) }.map(\.id))
-            return model.pending.filter { shared.contains($0.threadID) }.count
-                + model.settingsProposals.filter { $0.requestingChat(in: model.state.chats).map { shared.contains($0.id) } == true }.count
-                + model.handoffProposals.filter { shared.contains($0.sourceChatID) }.count
+            // The number the web client shows on its icon for the same Mac.
+            return model.overviewWaiting.filter { $0.project.map { projects.contains($0.uuidString) } == true }.count
         }
         push.detail = pushDetail; push.onlyAway = pushOnlyAway
         pushSetup = Task { guard !Task.isCancelled else { return }; await push.enable(api: api, mac: device) }
@@ -369,7 +371,8 @@ import UniformTypeIdentifiers
     }
 
     func attachForTesting(model: DeskModel, api: RemoteAPI, device: String? = nil, webReady: Bool = true,
-                          attachmentsReady: Bool = false, interactionsReady: Bool = true, webImagesReady: Bool = true) {
+                          attachmentsReady: Bool = false, interactionsReady: Bool = true, webImagesReady: Bool = true,
+                          overviewReady: Bool = false) {
         if let device, device != self.device {
             self.device = device
             invalidatePublishState()
@@ -382,6 +385,7 @@ import UniformTypeIdentifiers
         self.attachmentsReady = attachmentsReady
         self.interactionsReady = interactionsReady
         self.webImagesReady = webImagesReady
+        self.overviewReady = overviewReady
     }
 
     func publishCurrentNow() async throws {
@@ -450,6 +454,8 @@ import UniformTypeIdentifiers
             snapshot.projects[index].attachmentVersion = attachmentsReady && attachmentsEnabled ? 1 : nil
             snapshot.projects[index].canUseWeb = webReady ? true : nil
             if !webReady { snapshot.projects[index].canSearchChats = nil }
+            // Without that schema every update would carry it again.
+            if !overviewReady { snapshot.projects[index].overview = nil }
         }
         Self.applyInteractionSchema(interactionsReady, to: &snapshot)
         for index in snapshot.chats.indices where snapshot.chats[index].running {
@@ -465,7 +471,9 @@ import UniformTypeIdentifiers
         let owner = try await api.owner()
         try Task.checkCancellation()
         guard generation == publishGeneration, enabled, !sleeping else { return }
-        try await api.publishChanges(RemoteDevice(id: targetDevice, owner: owner, snapshot: snapshot), previous: previousPublished)
+        let bytes = try await api.publishChanges(RemoteDevice(id: targetDevice, owner: owner, snapshot: snapshot), previous: previousPublished,
+                                                 keepsProjects: overviewReady)
+        AppLog.remote.info("Snapshot update sent: \(bytes, privacy: .public) bytes, projects \(snapshot.projects == previousPublished?.projects ? "unchanged" : "changed", privacy: .public)")
         try Task.checkCancellation()
         guard generation == publishGeneration, enabled, !sleeping, device == targetDevice else { return }
         lastPublished = snapshot
@@ -721,7 +729,8 @@ import UniformTypeIdentifiers
                         guard projects.contains(command.project), command.device.lowercased() == device.lowercased(),
                               command.owner == (try await api.owner()),
                               interactionsReady || !RemoteCommand.interactionKinds.contains(command.kind),
-                              webReady || !(RemoteCommand.webKinds.contains(command.kind) || command.createsWebChat) else { throw RemoteFailure.invalidCommand }
+                              webReady || !(RemoteCommand.webKinds.contains(command.kind) || command.createsWebChat),
+                              overviewReady || command.kind != RemoteCommand.controlKind else { throw RemoteFailure.invalidCommand }
                         try await journal.begin(command)
                         if command.attachment_ids != nil {
                             guard attachmentsEnabled, attachmentsReady,

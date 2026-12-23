@@ -1,0 +1,512 @@
+import { useEffect, useState, type ReactNode } from 'react'
+import { locale, t } from '../i18n'
+import { s, type StringKey } from '../i18n/strings'
+import { attentionChatPrefix, commands, jobChatPrefix } from '../protocol/commands'
+import { doneChats, isStale, progressChats, safeLink, waitingEntries, type WaitingEntry } from '../protocol/overview'
+import { chatKey } from '../protocol/receipts'
+import { isChatUnread } from '../protocol/snapshot'
+import type { RemoteAttentionItem, RemoteChat, RemoteCommand, RemoteDevice, RemoteOverview, RemoteOverviewCard, RemoteOverviewEvent, RemoteOverviewRoutine, RemoteProject, RemoteWaitingItem } from '../protocol/types'
+import type { EngineState } from '../sync/engine'
+import { DeliveryNotice } from './Dock'
+import type { EngineLike } from './engineLike'
+import { formatDateTime } from './format'
+import { Icon, type IconName } from './Icon'
+import { store, stored } from './storage'
+import { Toolbar } from './Toolbar'
+import { useNow } from './useNow'
+
+interface Props {
+  engine: EngineLike
+  state: EngineState
+  device: RemoteDevice
+  onOpen: (chatID: string) => void
+}
+
+type Of<Kind extends WaitingEntry['kind']> = Extract<WaitingEntry, { kind: Kind }>
+type Progress = 'idle' | 'busy' | 'failed'
+
+const projectKey = 'switchboard.overviewProject'
+const doneLimit = 10
+
+/** The Mac's Overview page: project chips, then what waits for the user, a project's own blocks, chats in progress and done.
+ *  Project cards are read-only here. */
+export function OverviewPage({ engine, state, device, onOpen }: Props) {
+  const now = useNow(60_000)
+  const [selectedID, setSelectedID] = useState(() => stored(projectKey))
+  const [showingAllDone, setShowingAllDone] = useState(false)
+  // Commands this page sent, by the chat column they carry.
+  const [sent, setSent] = useState<Record<string, string>>({})
+  const [opening, setOpening] = useState<string | null>(null)
+
+  const projects = device.snapshot.projects.filter((project) => project.hidden !== true)
+  const project = projects.find((value) => value.id === selectedID)
+  const everything = waitingEntries(device, now)
+  const waiting = project ? everything.filter((entry) => entry.project?.id === project.id) : everything
+  const inScope = (entry: { project: RemoteProject | undefined }) => !project || entry.project?.id === project.id
+  const progress = progressChats(device).filter(inScope)
+  const done = doneChats(device).filter(inScope)
+  const notices = projects.filter((value) => (!project || value.id === project.id) && value.overview)
+    .flatMap((value) => overviewNotices(value.overview!, now).map((text) => (project ? text : `${value.name}: ${text}`)))
+
+  const isListed = (id: string) => device.snapshot.chats.some((chat) => chat.id === id)
+  useEffect(() => {
+    if (!opening || !isListed(opening)) return
+    setOpening(null)
+    onOpen(opening)
+  }, [device.snapshot.chats, opening, onOpen])
+
+  const select = (id: string) => {
+    setSelectedID(id)
+    setShowingAllDone(false)
+    store(projectKey, id)
+  }
+
+  const perform = async (make: (base: { owner: string; device: string; project: string }) => RemoteCommand, projectID: string) => {
+    const command = await engine.perform((owner) => make({ owner, device: device.id, project: projectID }))
+    if (command) setSent((current) => ({ ...current, [command.chat]: command.id }))
+    return command
+  }
+  const progressOf = (chat: string): Progress => {
+    if (state.inFlight.has(chatKey(device.id, chat))) return 'busy'
+    const command = sent[chat] ? state.commands.find((value) => value.id === sent[chat]) : undefined
+    if (!command) return 'idle'
+    return command.status === 'rejected' || command.status === 'uncertain' ? 'failed' : 'busy'
+  }
+  const openState = (chat: string): Progress => (isListed(chat) ? 'idle' : progressOf(chat))
+  const openOrRestore = async (chat: string, projectID: string) => {
+    if (isListed(chat)) onOpen(chat)
+    else if (await perform((base) => commands.restore(base, chat), projectID)) setOpening(chat)
+  }
+  const openButton = (chat: string | null | undefined, canRestore: boolean, projectID: string, label: StringKey) => {
+    if (!chat || !(isListed(chat) || canRestore)) return null
+    const value = openState(chat)
+    return (
+      <button type="button" className="button small" disabled={value === 'busy'} onClick={() => void openOrRestore(chat, projectID)}>
+        <Icon name="bubbles" size={14} />
+        <span>{value === 'busy' ? s('opening') : value === 'failed' ? s('restoreFailed') : s(label)}</span>
+      </button>
+    )
+  }
+
+  const cards = waiting.filter((entry): entry is Of<'card'> => entry.kind === 'card')
+  const chats = waiting.filter((entry): entry is Of<'chat'> => entry.kind === 'chat')
+  const important = waiting.filter((entry): entry is Of<'important'> => entry.kind === 'important')
+  const items = waiting.filter((entry): entry is Of<'item'> => entry.kind === 'item')
+  const itemSection = (kind: string, title: StringKey) => {
+    const listed = items.filter((entry) => entry.item.kind === kind)
+    return listed.length > 0 && (
+      <Group title={s(title)} count={listed.length}>
+        {listed.map(({ item, project: owner }) => (
+          <WaitingItem key={item.id} item={item} projectName={project ? null : owner.name}>
+            {openButton(item.chat, false, owner.id, 'openChat')}
+          </WaitingItem>
+        ))}
+      </Group>
+    )
+  }
+
+  return (
+    <section className="page">
+      <Toolbar title={s('overview')} subtitle={device.name} />
+      <div className="page-body">
+        <div className="attention-page">
+          <div className="overview-chips" role="group" aria-label={s('projects')}>
+            <Chip title={s('allProjects')} count={everything.length} selected={!project} onClick={() => select('')} />
+            {projects.map((value) => (
+              <Chip key={value.id} title={value.name} count={everything.filter((entry) => entry.project?.id === value.id).length}
+                selected={value.id === project?.id} onClick={() => select(value.id)} />
+            ))}
+          </div>
+
+          {notices.length > 0 && (
+            <ul className="overview-notices">
+              {notices.map((notice) => <li key={notice}><Icon name="warning" size={14} /><span>{notice}</span></li>)}
+            </ul>
+          )}
+
+          <Section title={s('waitingForYou')} count={waiting.length}>
+            {waiting.length === 0 && (
+              <div className="overview-calm">
+                <strong><Icon name="check" size={15} />{s('nothingNeedsYou')}</strong>
+                <p>{s('nothingNeedsYouHint')}</p>
+              </div>
+            )}
+            {itemSection('browser', 'browserHelp')}
+            {cards.length > 0 && (
+              <Group title={s('projectCards')} count={cards.length}>
+                {cards.map((entry) => <ProjectCard key={entry.project.id + entry.card.id} card={entry.card} projectName={project ? null : entry.project.name} />)}
+              </Group>
+            )}
+            {chats.length > 0 && (
+              <Group title={s('chats')} count={chats.length}>
+                {chats.map((entry) => (
+                  <ChatRow key={entry.chat.id} chat={entry.chat} tone={entry.state.reason === 'failed' ? 'problem' : 'attention'} summary={entry.state.summary}
+                    meta={[reasonText(entry.state.reason), project ? null : entry.project?.name]} onOpen={onOpen} />
+                ))}
+              </Group>
+            )}
+            {itemSection('pullRequest', 'pullRequests')}
+            {important.length > 0 && (
+              <Group title={s('importantSection')} count={important.length} lead={s('importantLead')}>
+                {important.map(({ item, project: owner }) => {
+                  const value = progressOf(attentionChatPrefix + item.id.toLowerCase())
+                  return (
+                    <article key={item.id} className={'attention-card ' + (item.kind === 'blocker' || item.kind === 'quotaWait' ? item.kind : 'runProblem')}>
+                      <Icon name={kindIcon(item.kind)} size={18} className="attention-card-icon" />
+                      <div className="attention-card-body">
+                        <div className="attention-card-kind">{kindTitle(item.kind)}</div>
+                        <div className="attention-card-text">{item.text}</div>
+                        {item.detail && <div className="attention-card-detail">{item.detail}</div>}
+                        <div className="attention-card-meta">{formatMeta(item, project ? null : owner)}</div>
+                        <div className="attention-card-actions">
+                          <button type="button" className="button primary small" disabled={value === 'busy'}
+                            onClick={() => void perform((base) => commands.resolveAttention(base, item.id), owner.id)}>
+                            <Icon name="check" size={14} />
+                            <span>{value === 'busy' ? s('resolving') : s('markResolved')}</span>
+                          </button>
+                          {openButton(item.threadID, item.canRestoreChat === true, owner.id, 'openReport')}
+                          {value === 'failed' && <span className="attention-error">{s('resolveFailed')}</span>}
+                        </div>
+                      </div>
+                    </article>
+                  )
+                })}
+              </Group>
+            )}
+            {itemSection('notice', 'notificationsSection')}
+          </Section>
+
+          {project?.overview && (
+            <>
+              {project.overview.metrics && <Metrics metrics={project.overview.metrics} />}
+              {(project.overview.events ?? []).length > 0 && (
+                <Section title={s('recentEvents')}>
+                  <ul className="overview-block overview-events">{project.overview.events!.map((event) => <EventRow key={event.id} event={event} />)}</ul>
+                </Section>
+              )}
+              <Section title={s('routines')}>
+                <div className="overview-block overview-routines">
+                  {project.overview.routines.length === 0 && <p className="attention-lead">{s('noRoutines')}</p>}
+                  {project.overview.routines.map((routine) => {
+                    const chat = jobChatPrefix + routine.id.toLowerCase()
+                    return (
+                      <div key={routine.id}>
+                        <RoutineRow routine={routine} online={state.macs.has(device.id.toLowerCase())} start={progressOf(chat)}
+                          submitted={state.commands.find((value) => value.id === sent[chat])?.status === 'submitted'}
+                          blocked={engine.isBlocked(chatKey(device.id, chat))}
+                          onRun={() => void perform((base) => commands.runJob(base, routine.id), project.id)}>
+                          {openButton(routine.chat, routine.canRestoreChat === true, project.id, 'openChat')}
+                        </RoutineRow>
+                        <DeliveryNotice engine={engine} state={state} keyValue={chatKey(device.id, chat)} />
+                      </div>
+                    )
+                  })}
+                </div>
+              </Section>
+            </>
+          )}
+
+          {progress.length > 0 && (
+            <Section title={s('inProgress')} count={progress.length}>
+              <div className="attention-list">
+                {progress.map((entry) => (
+                  <ChatRow key={entry.chat.id} chat={entry.chat} tone="running" meta={[reasonText(entry.state.reason), project ? null : entry.project?.name]} onOpen={onOpen} />
+                ))}
+              </div>
+            </Section>
+          )}
+
+          {done.length > 0 && (
+            <Section title={s('doneSection')} count={done.length}>
+              <div className="attention-list">
+                {(showingAllDone ? done : done.slice(0, doneLimit)).map((entry) => (
+                  <ChatRow key={entry.chat.id} chat={entry.chat} tone="done" summary={entry.state.summary}
+                    unread={isChatUnread(entry.chat, state.readCompletions[chatKey(device.id, entry.chat.id)])}
+                    meta={[project ? null : entry.project?.name, dateText(entry.chat.updated)]} onOpen={onOpen} />
+                ))}
+              </div>
+              {done.length > doneLimit && (
+                <button type="button" className="button text overview-more" onClick={() => setShowingAllDone(!showingAllDone)}>
+                  {showingAllDone ? s('showLess') : t(`Показать все (${done.length})`, `Show all (${done.length})`)}
+                </button>
+              )}
+            </Section>
+          )}
+        </div>
+      </div>
+    </section>
+  )
+}
+
+function Chip({ title, count, selected, onClick }: { title: string; count: number; selected: boolean; onClick: () => void }) {
+  return (
+    <button type="button" className={'overview-chip' + (selected ? ' selected' : '')} aria-pressed={selected} onClick={onClick}>
+      <span className="ellipsis">{title}</span>
+      {count > 0 && <span className="overview-chip-count">{count}</span>}
+    </button>
+  )
+}
+
+function Section({ title, count, children }: { title: string; count?: number; children: ReactNode }) {
+  return (
+    <section className="attention-section">
+      <div className="attention-section-head">
+        <h2>{title}</h2>
+        {count !== undefined && <span className="attention-count">{count}</span>}
+      </div>
+      {children}
+    </section>
+  )
+}
+
+function Group({ title, count, lead, children }: { title: string; count: number; lead?: string; children: ReactNode }) {
+  return (
+    <div className="attention-section">
+      <div className="attention-section-head">
+        <h3>{title}</h3>
+        <span className="attention-count">{count}</span>
+      </div>
+      {lead && <p className="attention-lead">{lead}</p>}
+      <div className="attention-list">{children}</div>
+    </div>
+  )
+}
+
+function ChatRow({ chat, tone, meta, summary, unread = false, onOpen }: {
+  chat: RemoteChat
+  tone: 'attention' | 'problem' | 'running' | 'done'
+  meta: Array<string | null | undefined>
+  summary?: string | null
+  unread?: boolean
+  onOpen: (chatID: string) => void
+}) {
+  return (
+    <button type="button" className={'attention-waiting-row ' + tone} onClick={() => onOpen(chat.id)}>
+      {tone === 'running' ? <span className="spinner small" aria-hidden="true" />
+        : tone === 'done' ? <Icon name="check" size={14} className="overview-done" />
+          : <span className={'dot ' + (tone === 'problem' ? 'bad' : 'attention')} aria-hidden="true" />}
+      <span className="attention-waiting-body">
+        <span className="attention-waiting-title">
+          <span className="ellipsis">{chat.title}</span>
+          {unread && <span className="dot unread" role="img" aria-label={s('unreadResponse')} />}
+        </span>
+        <span className="attention-waiting-meta ellipsis">{meta.filter(Boolean).join(' · ')}</span>
+        {summary && <span className="overview-summary">{summary}</span>}
+      </span>
+      <Icon name="chevronRight" size={14} className="attention-chevron" />
+    </button>
+  )
+}
+
+/** A project's card. Its text is the project's own data, shown plain; its actions are on the Mac. */
+function ProjectCard({ card, projectName }: { card: RemoteOverviewCard; projectName: string | null }) {
+  const [showingBody, setShowingBody] = useState(false)
+  const expires = dateText(card.expiresAt)
+  return (
+    <article className="attention-card blocker">
+      <Icon name={cardIcons[card.kind] ?? 'check'} size={18} className="attention-card-icon" />
+      <div className="attention-card-body">
+        <div className="attention-card-text">{card.title}</div>
+        {card.summary && <div className="attention-card-detail">{card.summary}</div>}
+        {card.body && showingBody && <div className="overview-card-body">{card.body}</div>}
+        {card.body && (
+          <button type="button" className="button text overview-more" aria-expanded={showingBody} onClick={() => setShowingBody(!showingBody)}>
+            {showingBody ? s('hideText') : s('showText')}
+          </button>
+        )}
+        {card.bodyOnMac === true && <div className="attention-card-detail">{s('openOnMac')}</div>}
+        <div className="attention-card-meta">
+          {[projectName, dateText(card.createdAt), expires && t(`до ${expires}`, `until ${expires}`)].filter(Boolean).join(' · ')}
+          <SiteLink url={card.url} />
+        </div>
+      </div>
+    </article>
+  )
+}
+
+/** The site is part of the link's text, so the user sees where it leads. */
+function SiteLink({ url }: { url: string | null | undefined }) {
+  const link = safeLink(url)
+  if (!link) return null
+  return (
+    <a className="overview-link" href={link.href} target="_blank" rel="noopener noreferrer" title={link.href}>
+      <Icon name="external" size={12} />{link.hostname}
+    </a>
+  )
+}
+
+function WaitingItem({ item, projectName, children }: { item: RemoteWaitingItem; projectName: string | null; children: ReactNode }) {
+  const pullRequest = item.kind === 'pullRequest'
+  const problem = item.state === 'checksFailed' || item.state === 'conflict'
+  return (
+    <article className={'attention-card ' + (item.kind === 'browser' ? 'blocker' : problem ? 'runProblem' : 'plain')}>
+      <Icon name={item.kind === 'browser' ? 'globe' : pullRequest ? (problem ? 'warning' : 'link') : 'bubbles'} size={18} className="attention-card-icon" />
+      <div className="attention-card-body">
+        {item.kind !== 'notice' && <div className="attention-card-kind">{item.title}</div>}
+        <div className="attention-card-text">{pullRequest ? pullRequestText(item.state) : item.kind === 'browser' ? item.detail : item.title}</div>
+        {item.kind === 'notice' && item.detail && <div className="attention-card-detail">{item.detail}</div>}
+        {item.kind === 'browser' && (
+          <div className="attention-card-detail">
+            {s(item.state === 'uncertain' ? 'browserCloseUncertain' : item.state === 'done' ? 'browserTabDone' : 'browserOnMac')}
+          </div>
+        )}
+        {(projectName || item.url) && <div className="attention-card-meta">{projectName}<SiteLink url={item.url} /></div>}
+        <div className="attention-card-actions">{children}</div>
+      </div>
+    </article>
+  )
+}
+
+function Metrics({ metrics }: { metrics: NonNullable<RemoteOverview['metrics']> }) {
+  return (
+    <Section title={metrics.title || s('metrics')}>
+      <div className="overview-block overview-metrics">
+        <table>
+          <thead><tr><td />{metrics.columns.map((column, index) => <th key={index} scope="col">{column}</th>)}</tr></thead>
+          <tbody>
+            {metrics.rows.map((row, index) => (
+              <tr key={index}>
+                <th scope="row">{row.label}</th>
+                {row.values.map((value, column) => <td key={column}>{value.toLocaleString(locale())}</td>)}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Section>
+  )
+}
+
+function EventRow({ event }: { event: RemoteOverviewEvent }) {
+  return (
+    <li className={event.tone}>
+      {event.tone === 'good' ? <Icon name="check" size={13} /> : event.tone === 'problem' ? <Icon name="warning" size={13} /> : <span className="dot off" aria-hidden="true" />}
+      <div>
+        <div>{event.text}</div>
+        <div className="attention-card-meta">{dateText(event.at)}<SiteLink url={event.url} /></div>
+      </div>
+    </li>
+  )
+}
+
+function RoutineRow({ routine, online, start, submitted, blocked, onRun, children }: {
+  routine: RemoteOverviewRoutine
+  online: boolean
+  start: Progress
+  /** The Mac took the command; the published run follows. */
+  submitted: boolean
+  blocked: boolean
+  onRun: () => void
+  children: ReactNode
+}) {
+  const status = routine.status
+  const at = dateText(routine.at)
+  const next = dateText(routine.next)
+  const running = status === 'starting' || status === 'running'
+  const tone = running ? 'ok' : status === 'waitingForQuota' || status === 'uncertain' ? 'attention'
+    : status === 'failed' || status === 'blocked' ? 'bad' : routine.enabled ? 'ok' : 'off'
+  // A command to an offline Mac would wait and start the routine at an unexpected time.
+  const blocker = !online ? s('macOffline') : routine.blocker ? s(blockerTexts[routine.blocker] ?? 'routineBlocked') : null
+  return (
+    <div className="overview-routine">
+      <span className={'dot ' + tone} aria-hidden="true" />
+      <div className="attention-waiting-body">
+        <span className="attention-waiting-title"><span className="ellipsis">{routine.name}</span></span>
+        <span className="overview-summary">
+          {[status ? s(runStatusTexts[status] ?? 'runStatusUnknown') : s('noRunsYet'), at,
+            routine.manual ? s('routineManual') : !routine.enabled ? s('routinePaused') : next ? t(`следующий: ${next}`, `next: ${next}`) : s('routineNoNext'),
+          ].filter(Boolean).join(' · ')}
+        </span>
+        {start === 'failed' && <span className="attention-error">{s('routineStartFailed')}</span>}
+      </div>
+      <div className="overview-routine-actions">
+        {children}
+        <button type="button" className="button small" disabled={blocker !== null || blocked || (start === 'busy' && !submitted)} title={blocker ?? s('runNowHint')} onClick={onRun}>
+          <Icon name="play" size={12} />
+          <span>{start === 'busy' && !submitted ? s('starting') : s('runNow')}</span>
+        </button>
+      </div>
+    </div>
+  )
+}
+
+const cardIcons: Record<string, IconName> = { reply: 'bubbles', browser_assist: 'globe', meeting: 'calendar', task: 'check' }
+
+const reasonTexts: Record<string, StringKey> = {
+  approval: 'waitingForApproval', question: 'waitingForAnswer', failed: 'chatFailed', reply: 'waitingForReply',
+  running: 'chatWorking', limit: 'waitingForLimit', restart: 'waitingForRestart', queued: 'chatQueued', background: 'waitingForBackground',
+}
+function reasonText(reason: string | null | undefined): string {
+  return s(reasonTexts[reason ?? ''] ?? 'actionRequired')
+}
+
+const runStatusTexts: Record<string, StringKey> = {
+  starting: 'runStarting', running: 'runRunning', waitingForQuota: 'runWaitingForQuota', completed: 'runCompleted', failed: 'chatFailed',
+  interrupted: 'runInterrupted', uncertain: 'runUncertain', blocked: 'runBlocked', skipped: 'runSkipped',
+}
+const blockerTexts: Record<string, StringKey> = { running: 'routineRunning', quota: 'routineQuota', scheduler: 'routineScheduler', limit: 'routineLimit' }
+
+const pullRequestTexts: Record<string, StringKey> = {
+  checksFailed: 'prChecksFailed', checksPassed: 'prChecksPassed', newActivity: 'prNewActivity', conflict: 'prConflict', merged: 'prMerged', closed: 'prClosed',
+}
+function pullRequestText(kind: string | null | undefined): string {
+  return s(pullRequestTexts[kind ?? ''] ?? 'actionRequired')
+}
+
+function dateText(iso: string | null | undefined): string | null {
+  const value = iso ? Date.parse(iso) : Number.NaN
+  return Number.isFinite(value) ? formatDateTime(new Date(value)) : null
+}
+
+/** What the user should know about a project's data itself. */
+function overviewNotices(overview: RemoteOverview, now: number): string[] {
+  const notices: string[] = []
+  const file = overview.problemDetail ?? ''
+  if (overview.problem) {
+    const text = ({
+      badPath: t(`Путь к файлу данных должен вести внутрь проекта: ${file}.`, `The data file path must stay inside the project: ${file}.`),
+      missing: t(`Файл данных не найден: ${file}.`, `Data file not found: ${file}.`),
+      notReadable: t(`Файл данных нельзя прочитать: ${file}.`, `The data file cannot be read: ${file}.`),
+      tooLarge: t(`Файл данных больше 256 КБ: ${file}.`, `The data file is larger than 256 KB: ${file}.`),
+      unsupportedVersion: t('Формат данных не поддерживается этой версией Switchboard.', 'This version of Switchboard does not support the data format.'),
+      missingField: t(`В файле данных нет верного поля ${file}.`, `The data file has no valid ${file} field.`),
+    } as Record<string, string>)[overview.problem] ?? t(`Файл данных повреждён: ${file}.`, `The data file is damaged: ${file}.`)
+    notices.push(overview.generatedAt ? text + t(' Показаны последние хорошие данные.', ' The last good data is shown.') : text)
+  }
+  if (isStale(overview, now)) {
+    const date = dateText(overview.generatedAt)
+    notices.push(t(`Данные устарели: проект обновил их ${date}.`, `Data is out of date: the project updated it on ${date}.`))
+  }
+  const skipped = (overview.skippedCards ?? 0) + (overview.skippedEvents ?? 0)
+  if (skipped > 0) notices.push(t(`Не удалось прочитать карточек и событий: ${skipped}.`, `Cards and events that could not be read: ${skipped}.`))
+  if (overview.metricsInvalid) notices.push(t('Не удалось прочитать блок показателей.', 'The metrics block could not be read.'))
+  const dropped = (overview.droppedCards ?? 0) + (overview.droppedEvents ?? 0) + (overview.droppedRoutines ?? 0)
+  if (dropped > 0) notices.push(t(`Не поместилось сюда, смотри на Mac: ${dropped}.`, `Did not fit here, see the Mac: ${dropped}.`))
+  return notices
+}
+
+function kindIcon(kind: string): IconName {
+  if (kind === 'quotaWait') return 'hourglass'
+  if (kind === 'blocker') return 'warning'
+  return 'diamond'
+}
+
+function kindTitle(kind: string): string {
+  if (kind === 'quotaWait') return s('attentionQuotaWait')
+  if (kind === 'blocker') return s('attentionBlocker')
+  return s('attentionRunProblem')
+}
+
+function formatMeta(item: RemoteAttentionItem, project: RemoteProject | null): string {
+  const parts = [project?.name, item.jobName]
+  const created = dateText(item.created)
+  if (created) parts.push(t(`впервые ${created}`, `first ${created}`))
+  if (item.occurrences > 1) {
+    const last = dateText(item.lastSeen)
+    parts.push(t(
+      `повторялось: ${item.occurrences}${last ? `, последний раз ${last}` : ''}`,
+      `seen ${item.occurrences} times${last ? `, last ${last}` : ''}`,
+    ))
+  }
+  return parts.filter(Boolean).join(' · ')
+}

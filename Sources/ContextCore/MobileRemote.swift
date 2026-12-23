@@ -223,6 +223,11 @@ public struct RemoteProject: Codable, Identifiable, Sendable, Equatable {
     /// The Switchboard build running on the Mac, the same for every project: `patch_remote_snapshot` carries only
     /// projects and chats. Absent on older hosts.
     public var appVersion: RemoteAppVersion?
+    /// What waits for the user besides chats, `attention` and `overview.cards`; nil when nothing or on older hosts.
+    public var waiting: [RemoteWaitingItem]?
+    /// The Overview module of a visible project that has it on. The host publishes it only to a cloud schema with
+    /// `remote_overview_version`, so its presence also means that the Mac accepts `RemoteCommand.controlKind`.
+    public var overview: RemoteOverview?
     public init(id: String, name: String, canCreateChat: Bool? = nil) {
         self.id = id; self.name = name; self.canCreateChat = canCreateChat
     }
@@ -235,6 +240,115 @@ public struct RemoteAppVersion: Codable, Sendable, Equatable {
     /// ISO 8601.
     public var builtAt: String?
     public init(label: String, commit: String?, builtAt: String?) { self.label = label; self.commit = commit; self.builtAt = builtAt }
+}
+/// A parked browser tab, a pull request alert or an unread completion on the Mac's Overview page.
+public struct RemoteWaitingItem: Codable, Identifiable, Sendable, Equatable {
+    public static let projectLimit = 20
+    public static let textLimit = 500
+    public var id: String
+    /// `browser`, `pullRequest` or `notice`.
+    public var kind: String
+    public var title: String
+    public var detail: String?
+    /// `PullRequestAlert.Kind` of a pull request; `done` or `uncertain` for a tab the user finished or that may not have closed.
+    public var state: String?
+    public var chat: String?
+    public var url: String?
+    public init(id: String, kind: String, title: String, detail: String? = nil, state: String? = nil, chat: String? = nil, url: String? = nil) {
+        self.id = id; self.kind = kind; self.title = String(title.prefix(Self.textLimit))
+        self.detail = detail.map { String($0.prefix(Self.textLimit)) }; self.state = state; self.chat = chat; self.url = url
+    }
+}
+/// The Mac's one answer about where a chat stands (`ChatState`), so clients do not compute their own.
+public struct RemoteChatState: Codable, Sendable, Equatable {
+    public static let summaryLimit = 300
+    /// `waiting`, `progress` or `done`.
+    public var section: String
+    /// `ChatState.Waiting` or `ChatState.Progress` case name; nil for a done chat.
+    public var reason: String?
+    /// What the chat waits for, or how its last turn ended.
+    public var summary: String?
+    /// The reason has its own card on the page, so the chat is not listed or counted a second time.
+    public var ownCard: Bool?
+    /// A routine's chat that the sidebar leaves to the project's routines block.
+    public var routine: Bool?
+    public init(section: String, reason: String? = nil, summary: String? = nil, ownCard: Bool? = nil, routine: Bool? = nil) {
+        self.section = section; self.reason = reason; self.ownCard = ownCard; self.routine = routine
+        self.summary = summary.map { String($0.prefix(Self.summaryLimit)) }
+    }
+}
+/// A project's Overview module as clients show it: read-only copies of its data file and its routines.
+public struct RemoteOverview: Codable, Sendable, Equatable {
+    public struct Card: Codable, Identifiable, Sendable, Equatable {
+        public var id: String
+        public var kind: String
+        public var title: String
+        public var summary: String?
+        public var body: String?
+        /// The body did not fit into `byteLimit` and is only on the Mac.
+        public var bodyOnMac: Bool?
+        public var url: String?
+        public var createdAt: String?
+        public var expiresAt: String?
+    }
+    public struct Metrics: Codable, Sendable, Equatable {
+        public struct Row: Codable, Sendable, Equatable {
+            public var label: String
+            public var values: [Double]
+        }
+        public var title: String?
+        public var columns: [String]
+        public var rows: [Row]
+    }
+    public struct Event: Codable, Identifiable, Sendable, Equatable {
+        public var id: String
+        public var at: String
+        public var text: String
+        public var tone: String
+        public var url: String?
+    }
+    public struct Routine: Codable, Identifiable, Sendable, Equatable {
+        /// `ManagedJob.id`.
+        public var id: String
+        public var name: String
+        public var enabled: Bool
+        /// It has no schedule and starts only by hand.
+        public var manual: Bool?
+        public var next: String?
+        /// `JobRunStatus` of the active, waiting or latest run, and when that run ended or started.
+        public var status: String?
+        public var at: String?
+        /// The chat of the latest run that still has one.
+        public var chat: String?
+        /// The Mac can bring `chat` back when the snapshot does not list it.
+        public var canRestoreChat: Bool?
+        /// `RoutineRunIndex.Blocker` case name: why it cannot start now.
+        public var blocker: String?
+        public init(id: String, name: String, enabled: Bool, manual: Bool? = nil, next: String? = nil, status: String? = nil,
+                    at: String? = nil, chat: String? = nil, canRestoreChat: Bool? = nil, blocker: String? = nil) {
+            self.id = id; self.name = String(name.prefix(120)); self.enabled = enabled; self.manual = manual; self.next = next
+            self.status = status; self.at = at; self.chat = chat; self.canRestoreChat = canRestoreChat; self.blocker = blocker
+        }
+    }
+    /// Encoded JSON, per project.
+    public static let byteLimit = 48 * 1024
+    /// Nil when the project's data could never be read.
+    public var generatedAt: String?
+    /// Why the newest data file cannot be used (`ProjectOverviewFile.Failure`), with the file or the field it is about.
+    public var problem: String?
+    public var problemDetail: String?
+    public var skippedCards: Int?
+    public var skippedEvents: Int?
+    public var metricsInvalid: Bool?
+    public var cards: [Card]?
+    public var metrics: Metrics?
+    public var events: [Event]?
+    public var routines: [Routine]
+    /// Left out to fit into `byteLimit`; they are on the Mac.
+    public var droppedCards: Int?
+    public var droppedEvents: Int?
+    public var droppedRoutines: Int?
+    public init(routines: [Routine] = []) { self.routines = routines }
 }
 public struct RemoteAudioJob: Codable, Equatable, Sendable, Identifiable {
     public let id: String
@@ -304,6 +418,8 @@ public struct RemoteChat: Codable, Identifiable, Sendable, Equatable {
     public var handoffs: [RemoteHandoffProposal]?
     /// Multi-step `/handoff-plan` tracker associated with this chat (step chat or creator chat); nil on older hosts or when absent.
     public var handoffPlan: RemoteHandoffPlan?
+    /// Nil on older hosts.
+    public var state: RemoteChatState?
     public static let activityLimit = 160
     public init(id: String, project: String, title: String, running: Bool, messages: [RemoteMessage], approvals: [RemoteApproval], turn: String? = nil) { self.id = id; self.project = project; self.title = title; self.running = running; self.messages = messages; self.approvals = approvals; self.turn = turn; supportsPhotos = true }
     public static var readOnlyNotice: String {
@@ -1555,7 +1671,10 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
             || text.hasPrefix(handoffPlanCancelPrefix) || text.hasPrefix(handoffPlanStageNextPrefix)
             || text.hasPrefix(handoffPlanStepConfigPrefix)
     }
-    public static let kinds = Set(["send", "stop", "allow", "deny", "create", "configure", "file", "restart"]).union(interactionKinds).union(webKinds)
+    /// An app action whose name and parameters are in `text` (`RemoteControl`). New app actions belong here, not in a new
+    /// `queue` prefix: a Mac that does not know the action rejects it instead of queueing its text as a message.
+    public static let controlKind = "control"
+    public static let kinds = Set(["send", "stop", "allow", "deny", "create", "configure", "file", "restart", controlKind]).union(interactionKinds).union(webKinds)
     /// `restart` belongs to no chat: its chat column holds this prefix and the command ID, and its project is any project the
     /// Mac shares (the cloud accepts commands only for those). Only the restart schema (`remote_restart_version`) accepts it.
     public static let restartChatPrefix = "app:"
@@ -1776,6 +1895,16 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
         command.chat = restartChatPrefix + command.id
         return command
     }
+    /// The Mac's "Run now" of a scheduled job. It belongs to no chat: its chat column holds `RemoteControl.jobChatPrefix` and the job ID.
+    public static func runJob(owner: String, device: String, project: String, job: String) throws -> Self {
+        let text = String(decoding: try JSONEncoder().encode(RemoteControl(action: RemoteControl.runJob, job: job.lowercased())), as: UTF8.self)
+        return Self(owner: owner, device: device, project: project, chat: RemoteControl.jobChatPrefix + job.lowercased(), kind: controlKind, text: text)
+    }
+    public func control() throws -> RemoteControl {
+        guard kind == Self.controlKind, text.utf8.count <= RemoteControl.textBytes,
+              let control = try? JSONDecoder().decode(RemoteControl.self, from: Data(text.utf8)) else { throw RemoteFailure.invalidCommand }
+        return control
+    }
     public init(owner: String, device: String, project: String, chat: String, kind: String, text: String = "", approval: String? = nil, turn: String? = nil, photos: [RemotePhoto] = []) {
         id = UUID().uuidString.lowercased(); self.owner = owner; self.device = device
         self.project = project; self.chat = chat; self.kind = kind; self.text = text
@@ -1874,6 +2003,10 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
             guard chat == Self.restartChatPrefix + id.lowercased(), text.isEmpty, approval == nil, turn == nil,
                   (photos ?? []).isEmpty, settings == nil else { throw RemoteFailure.invalidCommand }
         }
+        if kind == Self.controlKind {
+            _ = try control()
+            guard approval == nil, turn == nil, (photos ?? []).isEmpty, settings == nil else { throw RemoteFailure.invalidCommand }
+        }
         let photos = photos ?? []
         guard photos.count <= RemotePhoto.maximumCount,
               photos.isEmpty || Self.messageKinds.contains(kind), Set(photos.map(\.id)).count == photos.count else { throw RemoteFailure.invalidPhoto }
@@ -1910,6 +2043,15 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
         }
         return text + "\n\n" + L10n.text("Прикреплённые фотографии (открой для обработки):", "Attached photos (open to process):") + "\n" + paths.joined(separator: "\n")
     }
+}
+/// Payload of a `control` command. `DeskModel.executeRemote` rejects an action it does not know.
+public struct RemoteControl: Codable, Sendable, Equatable {
+    public static let textBytes = 65_536
+    public static let runJob = "run_job"
+    public static let jobChatPrefix = "job:"
+    public var action: String
+    public var job: String?
+    public init(action: String, job: String? = nil) { self.action = action; self.job = job }
 }
 public enum RemoteFailure: Error, LocalizedError {
     case configuration, signedOut, request(Int), invalidCommand, uncertain, duplicate
@@ -2117,9 +2259,19 @@ public actor RemoteAPI {
             guard version == 2 else { throw RemoteFailure.realtimeSetup }
         } catch RemoteFailure.request(404) { throw RemoteFailure.realtimeSetup }
     }
-    public func publishChanges(_ device: RemoteDevice, previous: RemoteSnapshot?) async throws {
-        _ = try await request("rest/v1/rpc/patch_remote_snapshot", method: "POST",
-            body: JSONEncoder().encode(RemoteSnapshotPatch(device: device, previous: previous)))
+    /// `keepsProjects`: the schema has `remote_overview_version`, so an unchanged project list stays home.
+    /// Returns the size of the sent body.
+    @discardableResult
+    public func publishChanges(_ device: RemoteDevice, previous: RemoteSnapshot?, keepsProjects: Bool = false) async throws -> Int {
+        let body = try JSONEncoder().encode(RemoteSnapshotPatch(device: device, previous: previous, keepsProjects: keepsProjects))
+        _ = try await request("rest/v1/rpc/patch_remote_snapshot", method: "POST", body: body)
+        return body.count
+    }
+    /// Returns false when the cloud schema has neither `control` commands nor a project list that may be left out.
+    public func supportsOverview() async throws -> Bool {
+        do {
+            return try JSONDecoder().decode(Int.self, from: await request("rest/v1/rpc/remote_overview_version", method: "POST", body: Data("{}".utf8))) == 1
+        } catch RemoteFailure.request(404) { return false }
     }
     public func changes(device: String, since: Int64) async throws -> RemoteSnapshotDelta? {
         struct Query: Encodable { let device_id: String; let since_revision: Int64 }

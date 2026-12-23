@@ -55,6 +55,7 @@ export function commandStatusText(command: Pick<RemoteCommand, 'status' | 'kind'
       case 'restore': return s('statusRestored')
       case 'create':
       case 'search': return s('statusCreated')
+      case 'control': return s('statusRunStarted')
     }
   }
   switch (command.status) {
