@@ -556,7 +556,7 @@ extension DeskModel {
               chat.crossReview?.isResumable == true,
               let project = project(chat.projectID) else { return }
         let localID = "local-user:" + UUID().uuidString
-        await deliver(text: "/cross-review --resume", project: project, threadID: chatID, localID: localID,
+        _ = await deliver(text: "/cross-review --resume", project: project, threadID: chatID, localID: localID,
                       selectedModel: dispatchModel(chat), selectedEffort: dispatchEffort(chat))
     }
 

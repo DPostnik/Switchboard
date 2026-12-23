@@ -484,26 +484,14 @@ import ContextCore
                 await openChat(chat)
             }
             let localID = (markWebVisible ? "local-user:remote:handoff:" : "local-user:handoff:") + id
-            await deliver(text: fullPrompt, project: targetProject, threadID: chat.id,
+            let outcome = await deliver(text: fullPrompt, project: targetProject, threadID: chat.id,
                           localID: localID, selectedModel: model, selectedEffort: effort)
-            if markWebVisible {
-                let submitted = remoteDeliveryResults.removeValue(forKey: localID) == true
-                if !submitted, let snap = planSnapshot {
-                    mutateHandoffPlanControl(for: snap.plan.id) { control in
-                        control.stepLaunchStates[snap.step.id] = .uncertain
-                        if control.autoAdvanceEnabled { control.pausedReason = .uncertainLaunch }
-                    }
-                    try? await store.save(state)
-                }
-                return submitted ? .launched(chat) : .uncertain
-            }
-            let localSubmitted = handoffDeliveryResults.removeValue(forKey: localID) ?? true
-            if !localSubmitted {
+            guard outcome.isAcceptedOrQueued else {
                 if let snap = planSnapshot {
                     mutateHandoffPlanControl(for: snap.plan.id) { control in
                         control.stepLaunchStates[snap.step.id] = .uncertain
                         if control.autoAdvanceEnabled {
-                            control.pausedReason = (normalizedModel != nil || normalizedEffort != nil)
+                            control.pausedReason = !markWebVisible && (normalizedModel != nil || normalizedEffort != nil)
                                 ? .targetUnavailable : .uncertainLaunch
                         }
                     }

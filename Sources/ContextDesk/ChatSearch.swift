@@ -125,9 +125,8 @@ extension DeskModel {
         let query = command.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard command.createsWebChat, !query.isEmpty, canStartChatSearch, !state.chats.contains(where: { $0.id == command.chat }),
               let project = state.projects.first(where: { $0.id.uuidString == command.project }) else { throw RemoteFailure.invalidCommand }
-        let localID = "local-user:remote:" + command.id
-        try await launchChatSearch(query: query, project: project, scoped: true, web: command.chat, localID: localID)
-        return remoteDeliveryResults.removeValue(forKey: localID) == true ? "submitted" : "uncertain"
+        let outcome = try await launchChatSearch(query: query, project: project, scoped: true, web: command.chat, localID: "local-user:remote:" + command.id)
+        return outcome.isAcceptedOrQueued ? "submitted" : "uncertain"
     }
 
     /// Brings a chat of an enabled project back to the web: un-archives it and lists it there for another `WebChats.retention`.
@@ -144,7 +143,7 @@ extension DeskModel {
     }
 
     /// Creates the search chat and sends the request. `web` is the web chat ID: the chat is then not opened on the desktop.
-    private func launchChatSearch(query: String, project: Project, scoped: Bool, web: String?, localID: String) async throws {
+    private func launchChatSearch(query: String, project: Project, scoped: Bool, web: String?, localID: String) async throws -> DeliveryOutcome {
         guard let agent = chatSearchAgent, let client = client(agent) else { throw RemoteFailure.invalidCommand }
         let model = modelCatalog(agent)?.runnable.first { $0.id == Self.chatSearchModel }?.id ?? resolvedDefaultModel(agent, project: project.id)
         let effort = resolvedDefaultEffort(agent, project: project.id)
@@ -168,7 +167,7 @@ extension DeskModel {
         await refreshChatDirectory()
         if web == nil { await openChat(chat) }
         let scope = scoped ? L10n.text("\nПроект: \(project.name)", "\nProject: \(project.name)") : ""
-        await deliver(text: L10n.text("Найди чат: ", "Find the chat: ") + query + scope, project: project, threadID: chat.id,
+        return await deliver(text: L10n.text("Найди чат: ", "Find the chat: ") + query + scope, project: project, threadID: chat.id,
                       localID: localID, selectedModel: model, selectedEffort: effort)
     }
 }

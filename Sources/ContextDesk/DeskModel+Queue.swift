@@ -262,7 +262,7 @@ import AgentContract
             return
         }
         let combinedText = batch.map(\.text).joined(separator: "\n\n")
-        await deliver(text: combinedText, project: project, threadID: threadID, localID: next.id,
+        _ = await deliver(text: combinedText, project: project, threadID: threadID, localID: next.id,
                       selectedModel: next.model, selectedEffort: next.effort, afterInterrupt: afterInterrupt)
     }
     func scheduleQueue(threadID: String) {

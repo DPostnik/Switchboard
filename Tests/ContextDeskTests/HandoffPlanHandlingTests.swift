@@ -517,7 +517,8 @@ actor PlanModelTestAgent: AgentIntegration {
     private let context: AgentContext
     private var advertisedModels: [AgentModelInfo]
     private var postPrepareModels: [AgentModelInfo]?
-    private var failSubmit: Bool
+    /// The answer to `submit`: a turn ID, no turn ID, or a failure. Nil confirms each turn with a new ID.
+    private var submitReply: AgentResult<String?>?
     private let failConnect: Bool
     private(set) var prepared: [AgentExecutionRequest] = []
     private(set) var submitted: [AgentExecutionRequest] = []
@@ -526,21 +527,19 @@ actor PlanModelTestAgent: AgentIntegration {
         connection: AgentConnectionID,
         models: [AgentModelInfo],
         postPrepareModels: [AgentModelInfo]? = nil,
-        failSubmit: Bool = false,
         failConnect: Bool = false
     ) {
         self.connection = connection
         self.context = AgentContext(connection: connection, accountRevision: UUID())
         self.advertisedModels = models
         self.postPrepareModels = postPrepareModels
-        self.failSubmit = failSubmit
         self.failConnect = failConnect
         (events, sink) = AsyncStream.makeStream()
     }
 
     func setModels(_ models: [AgentModelInfo]) { advertisedModels = models }
     func setPostPrepareModels(_ models: [AgentModelInfo]?) { postPrepareModels = models }
-    func setFailSubmit(_ value: Bool) { failSubmit = value }
+    func setSubmitReply(_ value: AgentResult<String?>?) { submitReply = value }
 
     private var descriptorValue: AgentDescriptor {
         AgentDescriptor(
@@ -575,10 +574,14 @@ actor PlanModelTestAgent: AgentIntegration {
     }
     func submit(_ request: AgentExecutionRequest) async -> AgentResult<AgentExecutionHandle> {
         submitted.append(request)
-        if failSubmit {
-            return .rejected(.invalidInput)
+        let turn: String?
+        switch submitReply ?? .success("turn-\(submitted.count)") {
+        case .success(let value): turn = value
+        case .rejected(let reason): return .rejected(reason)
+        case .failed(let failure): return .failed(failure)
+        case .unavailable: return .unavailable
         }
-        return .success(.init(context: context, requestID: request.id, session: request.session, turnID: "turn-\(submitted.count)"))
+        return .success(.init(context: context, requestID: request.id, session: request.session, turnID: turn))
     }
     func cancel(_ execution: AgentExecutionHandle) async -> AgentResult<AgentCancellation> { .unavailable }
     func answer(_ id: UUID, session: AgentSessionReference, context: AgentContext, response: AgentInteractionResponse) async -> AgentResult<Void> { .unavailable }
@@ -699,8 +702,10 @@ actor PlanModelTestAgent: AgentIntegration {
     model.continueAfterRestart(taken)
     #expect(model.pendingPlannedRestartAutoAdvancePlans.isEmpty)
     #expect(model.handoffPlanControl(for: plan1.id).pausedReason == nil)
-    for _ in 0..<40 {
-        if model.runs[step1Chat.id]?.turnID != nil || !model.isBusy(threadID: step1Chat.id) && model.queuedMessages.isEmpty {
+    for _ in 0..<400 {
+        // The queue takes the message out before the send starts; `isSending` covers that gap.
+        if model.runs[step1Chat.id]?.turnID != nil
+            || !model.isBusy(threadID: step1Chat.id) && !model.isSending(threadID: step1Chat.id) && model.queuedMessages.isEmpty {
             break
         }
         try? await Task.sleep(for: .milliseconds(25))
@@ -970,7 +975,7 @@ actor PlanModelTestAgent: AgentIntegration {
     )
     model.refreshHandoffPlans()
     model.refreshHandoffProposals()
-    await agent.setFailSubmit(true)
+    await agent.setSubmitReply(.rejected(.invalidInput))
     let failedSubmitOutcome = await model.launchHandoffProposalOutcome(
         det2, projectID: project.id, agent: connection, roleID: nil,
         model: "gemini-4-neon", effort: "high",
@@ -982,7 +987,7 @@ actor PlanModelTestAgent: AgentIntegration {
     #expect(model.handoffPlanControl(for: plan.id).pausedReason == .targetUnavailable)
 
     // 6. Legacy remote handoff-launch omitting model/effort inherits approved step's (gemini-4-neon, high).
-    await agent.setFailSubmit(false)
+    await agent.setSubmitReply(nil)
     let step2Reset = HandoffPlanStep(title: "Step 3", targetProjectID: project.id, targetProjectName: project.name, prompt: "Do 3", status: .staged)
     let legacyPlan = HandoffPlan(sourceChatID: creator.id, title: "Legacy Launch Plan", steps: [step2Reset])
     try encoder.encode(legacyPlan).write(to: HandoffPlanStore.planURL(id: legacyPlan.id, directory: plansDir))

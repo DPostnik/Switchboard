@@ -37,7 +37,8 @@ import ContextCore
             guard !stopped, !Task.isCancelled else { return .success(.finished(.cancelled, output: "")) }
             let current = try await self.descriptor().value()
             if let rejection = current.validate(request) { return .rejected(rejection) }
-            await model.deliverScheduled(job, run: run, project: project, agent: agent)
+            // `deliver` already recorded a failure in the job ledger, so every outcome is deferred to it.
+            _ = await model.deliverScheduled(job, run: run, project: project, agent: agent)
             return .success(.deferred)
         } catch let error as AgentOperationFailure { return error.result() }
         catch { return .failed(.init(delivery: .notSent, diagnostic: error.localizedDescription)) }

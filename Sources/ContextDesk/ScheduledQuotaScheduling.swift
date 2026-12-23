@@ -195,7 +195,7 @@ import ContextCore
                     }
                     let task = Task { @MainActor [weak self] in
                     guard let self else { return }
-                    await self.deliver(text: L10n.text(
+                    _ = await self.deliver(text: L10n.text(
                         "Продолжай текущий запуск рутины с места остановки. Не повторяй уже выполненные действия. Проверь результат действий с неизвестным исходом. Если нужен браузер, открой новую браузерную сессию с сохранённым профилем; прежние идентификаторы вкладок недействительны.",
                         "Continue this routine run where it stopped. Do not repeat completed actions. Check actions with unknown outcomes before proceeding. If a browser is needed, open a new browser session with the saved profile; previous tab identifiers are invalid."),
                         project: project, threadID: thread, localID: "local-user:quota:" + UUID().uuidString,

@@ -66,11 +66,10 @@ import AgentContract
         try await store.save(state)
         loadedThreads.insert(chat.id)
         let prompt = try command.photoPrompt(directory: Locations.root.appendingPathComponent("mobile-photos", isDirectory: true))
-        await deliver(text: prompt, project: project, threadID: chat.id, localID: "local-user:remote:" + command.id,
+        let outcome = await deliver(text: prompt, project: project, threadID: chat.id, localID: "local-user:remote:" + command.id,
                       selectedModel: model, selectedEffort: effort)
-        let submitted = remoteDeliveryResults.removeValue(forKey: "local-user:remote:" + command.id) == true
-        if submitted { generateChatTitle(chat.id, firstMessage: command.text, model: model, route: route) }
-        return submitted ? "submitted" : "uncertain"
+        if outcome.isAcceptedOrQueued { generateChatTitle(chat.id, firstMessage: command.text, model: model, route: route) }
+        return outcome.isAcceptedOrQueued ? "submitted" : "uncertain"
     }
     func executeRemote(_ command: RemoteCommand) async throws -> String {
         try command.validate()
@@ -549,9 +548,9 @@ import AgentContract
                   !queuedMessages.contains(where: { $0.threadID == chat.id }), !pending.contains(where: { $0.threadID == chat.id }) else { throw RemoteFailure.invalidCommand }
             // Existing delivery preserves routing, project permissions and the desktop's selected chat.
             let prompt = try command.photoPrompt(directory: Locations.root.appendingPathComponent("mobile-photos", isDirectory: true))
-            await deliver(text: prompt, project: project, threadID: chat.id,
+            let outcome = await deliver(text: prompt, project: project, threadID: chat.id,
                           localID: "local-user:remote:" + command.id, selectedModel: chat.model, selectedEffort: chat.effort ?? "")
-            return remoteDeliveryResults.removeValue(forKey: "local-user:remote:" + command.id) == true ? "submitted" : "uncertain"
+            return outcome.isAcceptedOrQueued ? "submitted" : "uncertain"
         case "queue":
             // The desktop queue: like a message typed while the chat works, it runs after the current turn, in queue order.
             guard !chat.isScheduledRecord else { throw RemoteFailure.invalidCommand }

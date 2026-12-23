@@ -1183,7 +1183,8 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     await model.send()
     let queued = try #require(model.queuedMessages.first { $0.threadID == chat.id })
     await model.sendQueuedMessageNow(queued.id)
-    try await settle { model.queuedMessages.isEmpty && !model.isBusy(threadID: chat.id) }
+    // The queue takes the message out before the send starts; `isSending` covers that gap.
+    try await settle { model.queuedMessages.isEmpty && !model.isBusy(threadID: chat.id) && !model.isSending(threadID: chat.id) }
     #expect(model.error == nil)
     #expect(fixture.methods().filter { $0 == "session/cancel" }.count == 2)
     let prompts = fixture.received().filter { $0["method"].string == "session/prompt" }

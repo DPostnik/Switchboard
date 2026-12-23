@@ -92,8 +92,6 @@ struct ChatRunState: Equatable {
     let scheduledQuota = ScheduledQuotaState()
     /// Checks for sub-agents that stopped reporting (`SubagentWatching`).
     let subagentWatch = SubagentWatchClock()
-    var remoteDeliveryResults: [String: Bool] = [:]
-    var handoffDeliveryResults: [String: Bool] = [:]
     var configuringRemoteChats: Set<String> = [] {
         didSet { sidebarInputsRevision &+= 1 }
     }
@@ -1810,7 +1808,7 @@ struct ChatRunState: Equatable {
             scheduleQueue(threadID: thread)
             return
         }
-        await deliver(text: text, project: project, threadID: chatID, localID: localID,
+        _ = await deliver(text: text, project: project, threadID: chatID, localID: localID,
                       selectedModel: currentModel, selectedEffort: currentEffort, worktree: worktree)
     }
     /// Compacts the open chat's context via RPC when the engine advertises `.contextCompaction`, or `/compact` otherwise.
@@ -1820,7 +1818,7 @@ struct ChatRunState: Equatable {
         noteUserActivityInChatForHandoffPlan(thread)
         guard supportsRPCCompaction(thread) else {
             let localID = "local-user:" + UUID().uuidString
-            await deliver(text: "/compact", project: project, threadID: thread, localID: localID,
+            _ = await deliver(text: "/compact", project: project, threadID: thread, localID: localID,
                           selectedModel: currentModel, selectedEffort: currentEffort)
             return
         }
@@ -1857,7 +1855,9 @@ struct ChatRunState: Equatable {
                          selectedModel: String, selectedEffort: String, scheduledRun: UUID? = nil, scheduledRoute: RequestRoute? = nil, scheduledBrowserImport: ChromeSessionImportPolicy? = nil,
                          scheduledAgent: AgentConnectionID? = nil, scheduledRole: AgentRole? = nil, afterInterrupt: Bool = false,
                          worktree: ChatWorktree? = nil, handoffContext: AgentContext? = nil,
-                         handoffPermissions: AgentPermissionProfile? = nil) async {
+                         handoffPermissions: AgentPermissionProfile? = nil) async -> DeliveryOutcome {
+        // What the caller learns if anything below throws; nothing reaches the engine before `client.send`.
+        var outcome = DeliveryOutcome.rejected
         var cleanupFence: String?
         var reviewChat: String?
         var pendingCrossReviewState: CrossReviewState?
@@ -1875,7 +1875,7 @@ struct ChatRunState: Equatable {
             await cleanup.value
         }
         if scheduledRun == nil, let threadID { await cancelScheduledQuota(in: threadID) }
-        if let scheduledRun, !jobLedger.runs.contains(where: { $0.id == scheduledRun && $0.status.occupiesSlot }) { return }
+        if let scheduledRun, !jobLedger.runs.contains(where: { $0.id == scheduledRun && $0.status.occupiesSlot }) { return outcome }
         let selection = selectionGeneration
         let visible = scheduledRun == nil && threadID == chatID && project.id == projectID
         if scheduledRun == nil, let threadID, !localID.hasPrefix(LimitResume.messageIDPrefix) { dropLimitResume(threadID) }
@@ -2201,13 +2201,18 @@ struct ChatRunState: Equatable {
                 useSubagents: useSubagents,
                 isInteractive: scheduledRun == nil && chat(id)?.chatSearch != true
             )
-            let submittedTurn = try await client.send(outgoing, to: sessionForChat(id), projectPath: workingDirectory,
+            let submittedTurn: String?
+            do {
+                submittedTurn = try await client.send(outgoing, to: sessionForChat(id), projectPath: workingDirectory,
                                                           permissions: access, model: effectiveModel, effort: effectiveEffort,
                                                           advisor: modelCatalog(targetConnection)?.advisor(state.claudeAdvisor, effectiveModel),
                                                           kind: scheduledRun == nil ? .interactive : .scheduled, conversation: ConversationID(id),
                                                           chatDirectory: chatDirectoryArguments(for: id, scheduled: scheduledRun != nil), userChromeGrant: userChromeGrant,
                                                           mailGrant: mailGrant, useSubagents: useSubagents, skipVerifyBuild: skipVerifyBuild,
                                                           codingWorkerTarget: codingWorkerTarget)
+            } catch { outcome = DeliveryOutcome(sendFailure: error); throw error }
+            // Set before the steps below: their failure must not read as "not sent".
+            outcome = submittedTurn == nil ? .unknown : .accepted
             if threadID == nil && scheduledRun == nil {
                 generateChatTitle(id, firstMessage: text, model: effectiveModel, route: route)
             }
@@ -2218,8 +2223,6 @@ struct ChatRunState: Equatable {
                     try await client.interrupt(sessionForChat(id), turn: turn)
                 }
             }
-            if localID.hasPrefix("local-user:remote:") { remoteDeliveryResults[localID] = submittedTurn != nil }
-            if localID.hasPrefix("local-user:handoff:") { handoffDeliveryResults[localID] = submittedTurn != nil }
             clearConnectionError()
             setDelivery(localID, phase: L10n.text("Отправлено", "Sent"))
             if let turn = submittedTurn, runs[id]?.running == true {
@@ -2262,7 +2265,7 @@ struct ChatRunState: Equatable {
                     runs[runKey, default: ChatRunState()].running = false
                     runs[runKey, default: ChatRunState()].turnID = nil
                 }
-                return
+                return .queued
             }
             // The engine started a turn of its own while this send was in flight (Claude resuming after its background
             // tasks): that turn keeps the chat running. A definite rejection delivered nothing, so the message waits
@@ -2276,10 +2279,8 @@ struct ChatRunState: Equatable {
                 runs[threadID, default: ChatRunState()].queuePaused = false
                 if afterInterrupt { runs[threadID, default: ChatRunState()].interruptedFor = localID }
                 persist()
-                return
+                return .queued
             }
-            if localID.hasPrefix("local-user:remote:") { remoteDeliveryResults[localID] = false }
-            if localID.hasPrefix("local-user:handoff:") { handoffDeliveryResults[localID] = false }
             if let scheduledRun { await finishJob(scheduledRun, status: .uncertain, output: error.localizedDescription) }
             if !shuttingDown, let threadID, let ref = chat(threadID)?.handoffPlanRef {
                 let control = handoffPlanControl(for: ref.planID)
@@ -2287,7 +2288,7 @@ struct ChatRunState: Equatable {
                     pauseHandoffPlanAutoAdvance(planID: ref.planID, reason: .turnFailed)
                 }
             }
-            AppLog.delivery.error("Delivery unconfirmed for chat \(runKey, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            AppLog.delivery.error("Delivery unconfirmed for chat \(runKey, privacy: .public) (\(String(describing: outcome), privacy: .public)): \(error.localizedDescription, privacy: .public)")
             setDelivery(localID, phase: L10n.text("Доставка не подтверждена", "Delivery unconfirmed"))
             self.error = error.localizedDescription + L10n.text(" Сообщение не отправлено повторно.", " The message was not sent again.")
             runs[runKey, default: ChatRunState()].queuePaused = true
@@ -2300,18 +2301,20 @@ struct ChatRunState: Equatable {
                 updateDraft(chatID: threadID) { $0.isEmpty ? text : $0 }
             } else if visible && selectionGeneration == selection && !composer.hasText { composer.text = text }
         }
+        return outcome
     }
     func scheduledAgentReady(_ agent: AgentConnectionID) -> Bool {
         agentState(agent).connected && agentState(agent).authenticated
     }
-    func deliverScheduled(_ job: ManagedJob, run: JobRun, project: Project, agent: AgentConnectionID) async {
+    func deliverScheduled(_ job: ManagedJob, run: JobRun, project: Project, agent: AgentConnectionID) async -> DeliveryOutcome {
         do {
             let prompt = try job.browserExecutionPrompt() + "\n\n" + AttentionMarkers.instructions()
-            await deliver(text: prompt, project: project, threadID: nil, localID: "local-user:" + run.id.uuidString,
+            return await deliver(text: prompt, project: project, threadID: nil, localID: "local-user:" + run.id.uuidString,
                           selectedModel: job.model, selectedEffort: job.effort, scheduledRun: run.id, scheduledRoute: job.route,
                           scheduledBrowserImport: job.browserSessionImport, scheduledAgent: agent, scheduledRole: job.role(project: project, catalog: roleCatalog))
         } catch {
             await finishJob(run.id, status: .blocked, output: error.localizedDescription)
+            return .rejected
         }
     }
     func finishActiveTurn(threadID: String?, turnID: String?, status: AgentExecutionOutcome, hasError: Bool) {
