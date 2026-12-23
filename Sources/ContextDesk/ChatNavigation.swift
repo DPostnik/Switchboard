@@ -13,6 +13,8 @@ import SwiftUI
     var sidebar = SidebarListing()
     let requests = PassthroughSubject<DeskViewRequest, Never>()
     fileprivate var keyMonitor: Any?
+    /// The main window, set by `DeskView`; Esc in other windows is theirs.
+    weak var window: NSWindow?
 }
 
 /// Something only the window can show: the usage popover in the sidebar dock or a project's settings sheet.
@@ -34,7 +36,7 @@ extension DeskModel {
     }
 
     /// True while a page (archive, schedule, Overview) covers the chat.
-    private var showingPage: Bool { showingArchive || showingJobs || showingAttention }
+    var showingPage: Bool { showingArchive || showingJobs || showingAttention }
 
     /// Cmd+1…9: the N-th most recently updated chat, the order of the command palette's ⌘1…⌘9 hints.
     func openRecentChat(number: Int) {
@@ -66,6 +68,7 @@ extension DeskModel {
             guard let self, let action = ChatKey.action(keyCode: Int(event.keyCode), modifiers: event.modifierFlags),
                   NSApp.modalWindow == nil, event.window?.attachedSheet == nil else { return event }
             switch action {
+            case .escape: return handleEscape(event) ? nil : event
             case .recent(let number): openRecentChat(number: number)
             case .adjacent(let offset): openAdjacentChat(offset: offset)
             }
@@ -80,7 +83,7 @@ extension DeskModel {
     }
 }
 
-/// The Go menu: command palette, previous/next chat and chats by sidebar position. Menu items show the shortcuts.
+/// The Go menu: command palette, the window's modes and pages, previous/next chat and chats by sidebar position. Menu items show the shortcuts.
 struct NavigationCommands: View {
     let model: DeskModel
     @ObservedObject var menu: AppMenuState
@@ -92,6 +95,8 @@ struct NavigationCommands: View {
             model.navigation.paletteShown.toggle()
         }
         .keyboardShortcut("k", modifiers: .command).disabled(!menu.ready)
+        Divider()
+        DeskModeCommands(model: model, menu: menu)
         Divider()
         // "{" and "}" are what Shift+[ and Shift+] type; AppKit matches the typed character, shown as ⇧⌘[ and ⇧⌘].
         Button(L10n.text("Предыдущий чат", "Previous Chat")) { model.openAdjacentChat(offset: -1) }
@@ -115,16 +120,20 @@ struct FindCommand: View {
     }
 }
 
-/// The chat shortcuts by physical key: Cmd+1…9 (recent chats) and Cmd+Shift+[ / ] (previous / next chat).
+/// The navigation shortcuts by physical key: Cmd+1…9 (recent chats), Cmd+Shift+[ / ] (previous / next chat)
+/// and Esc (back in Overview).
 enum ChatKey: Equatable {
     case recent(Int)
     case adjacent(Int)
+    /// Back in Overview.
+    case escape
 
     private static let digits = [kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5, kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8, kVK_ANSI_9]
 
     static func action(keyCode: Int, modifiers: NSEvent.ModifierFlags) -> ChatKey? {
         let flags = modifiers.intersection([.command, .shift, .option, .control])
         if flags == .command, let index = digits.firstIndex(of: keyCode) { return .recent(index + 1) }
+        if flags.isEmpty, keyCode == kVK_Escape { return .escape }
         if flags == [.command, .shift] {
             if keyCode == kVK_ANSI_LeftBracket { return .adjacent(-1) }
             if keyCode == kVK_ANSI_RightBracket { return .adjacent(1) }

@@ -45,11 +45,20 @@ struct DeskView: View {
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     /// The sidebar state before a document preview was expanded, restored when it collapses.
     @State private var sidebarBeforeDocument: NavigationSplitViewVisibility?
+    /// In steps, so resizing the window does not render the shell for every point.
+    @State private var windowWidth: CGFloat = 1120
     @State private var sidebarViewportHeight: CGFloat = 0
     @State private var sidebarContentHeight: CGFloat = 0
 
-    var body: some View {
-        NavigationSplitView(columnVisibility: $columnVisibility) {
+    /// Overview always hides the sidebar; `columnVisibility` keeps the user's choice for Chats meanwhile.
+    private var sidebarVisibility: Binding<NavigationSplitViewVisibility> {
+        guard model.mode == .overview else { return $columnVisibility }
+        return Binding(get: { .detailOnly }, set: { _ in })
+    }
+
+    /// The columns with the window's toolbar; apart from `body`, which the compiler cannot type-check as one expression.
+    private var window: some View {
+        NavigationSplitView(columnVisibility: sidebarVisibility) {
             // The system toggle lives in the sidebar column (and moves into the detail toolbar when the
             // sidebar is hidden); removing it only on the split view left it next to our own button.
             sidebar.toolbar(removing: .sidebarToggle)
@@ -57,6 +66,7 @@ struct DeskView: View {
             detail
                 .background(DeskPalette.canvas)
         }
+        .onGeometryChange(for: CGFloat.self) { ($0.size.width / 20).rounded(.down) * 20 } action: { windowWidth = $0 }
         // Images open over the whole window, not in the side preview.
         .overlay { ImageViewerOverlay(state: .shared) }
         .toolbar(removing: .sidebarToggle)
@@ -66,17 +76,18 @@ struct DeskView: View {
         .task(id: managedChrome.presentedChatID) { await managedChrome.watch() }
         .toolbar {
             ToolbarItem(placement: .navigation) {
-                Button {
-                    withAnimation(DeskMotion.standard(reduceMotion)) { columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly }
-                } label: {
-                    Image(systemName: "sidebar.left")
-                }
-                .buttonStyle(PointerButtonStyle(base: .plain))
-                .help(L10n.text("Показать или скрыть боковую панель", "Show or hide sidebar"))
-                .accessibilityLabel(L10n.text("Показать или скрыть боковую панель", "Show or hide sidebar"))
+                if model.mode == .chats { sidebarToggle } else if let back = model.overviewBack { backButton(back) }
             }
+            modeSwitch
         }
         .tint(DeskPalette.accent)
+        .background(WindowReader { model.navigation.window = $0 })
+        // The hidden sidebar must not keep a selection: its Esc shortcut would still clear it.
+        .onChange(of: model.mode) { selection.clear() }
+    }
+
+    var body: some View {
+        window
         .onChange(of: model.projectID, initial: true) { _, projectID in
             if let projectID { expandedProjects.insert(projectID) }
         }
@@ -145,10 +156,49 @@ struct DeskView: View {
         }
         .modifier(WorktreeRemovalAlert(model: model))
     }
+    private var sidebarToggle: some View {
+        Button {
+            withAnimation(DeskMotion.standard(reduceMotion)) { columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly }
+        } label: {
+            Image(systemName: "sidebar.left")
+        }
+        .buttonStyle(PointerButtonStyle(base: .plain))
+        .help(L10n.text("Показать или скрыть боковую панель", "Show or hide sidebar"))
+        .accessibilityLabel(L10n.text("Показать или скрыть боковую панель", "Show or hide sidebar"))
+    }
+    private func backButton(_ back: OverviewBack) -> some View {
+        Button { model.goBackInOverview() } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "chevron.left").font(.system(size: 12, weight: .semibold))
+                WidthCap(width: Self.backTitleMaxWidth) { Text(verbatim: back.title).font(.system(size: 13)).lineLimit(1).truncationMode(.tail) }
+            }.foregroundStyle(DeskPalette.ink).padding(.horizontal, 6).contentShape(Rectangle())
+        }
+        .buttonStyle(PointerButtonStyle(base: .plain))
+        .help(L10n.text("Назад: \(back.title) (Esc)", "Back: \(back.title) (Esc)"))
+        .accessibilityLabel(L10n.text("Назад: \(back.title)", "Back: \(back.title)"))
+    }
+    @ToolbarContentBuilder private var modeSwitch: some ToolbarContent {
+        if #available(macOS 26, *) {
+            ToolbarItem(placement: .principal) { DeskModeSwitch(model: model) }.sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItem(placement: .principal) { DeskModeSwitch(model: model) }
+        }
+    }
+    /// The sidebar's search and pages while Overview hides it. An open chat has its own buttons here; the Go menu and the
+    /// command palette open the same pages from it.
+    @ViewBuilder private var pageButtons: some View {
+        Button { model.navigation.paletteShown = true } label: { Label(L10n.text("Поиск", "Search"), systemImage: "magnifyingglass") }
+            .help(L10n.text("Найти чат, проект или команду (⌘K)", "Find a chat, project or command (⌘K)")).pointingHandCursor()
+        Button { model.openSchedule() } label: { Label(L10n.text("По расписанию", "Scheduled jobs"), systemImage: "calendar") }
+            .help(L10n.text("По расписанию", "Scheduled jobs")).pointingHandCursor()
+        Button { model.openArchive() } label: { Label(L10n.text("Архив", "Archive"), systemImage: "archivebox") }
+            .help(L10n.text("Архив", "Archive")).pointingHandCursor()
+    }
     private func open(_ request: DeskViewRequest) {
         switch request {
         case .usage:
             // The usage popover hangs from the sidebar dock.
+            model.showMode(.chats)
             if columnVisibility == .detailOnly { columnVisibility = .all }
             DispatchQueue.main.async { limitsPlacement = limitsAnchor.placement; showingLimits = true }
         case .projectSettings(let id):
@@ -163,7 +213,6 @@ struct DeskView: View {
                 }.padding(.horizontal, .ui(16)).padding(.top, .ui(16))
                 DeskSearchField(prompt: L10n.text("Найти проект или чат", "Find a project or chat"), text: $search, clearable: true)
                     .padding(.horizontal, .ui(12))
-                OverviewRow(model: model, sidebarAnimation: sidebarAnimation).padding(.horizontal, .ui(12))
                 ScrollView {
                     // Rendered from values only: a publication that changes neither skips every row (`SidebarSnapshot`).
                     SidebarRowsList(snapshot: model.sidebarSnapshot(sidebarListing), state: sidebarListState) { snapshot, list in
@@ -188,7 +237,7 @@ struct DeskView: View {
             }.background(DeskPalette.sidebar)
                 .animation(sidebarAnimation, value: selection.isEmpty)
                 .navigationSplitViewColumnWidth(.ui(285))
-                .background(FixedSidebarWidth(width: .ui(285)))
+                .background(FixedSidebarWidth(width: .ui(285), shown: model.mode == .chats))
     }
     private var sidebarListState: SidebarListState {
         SidebarListState(selection: selection, menuRowID: menuRowID, dropTargetProjectID: dropTargetProjectID,
@@ -264,7 +313,7 @@ struct DeskView: View {
     }
     /// Pages and status in one row: schedule, archive, usage, settings, then the account.
     private var sidebarDock: some View {
-        let jobs = model.showingJobs && !model.showingArchive && !model.showingAttention
+        let jobs = model.showingJobs && !model.showingArchive
         let agent = model.currentAgent, agentState = model.agentState(agent)
         let account = model.profile(agent)?.accountLine(agentState) ?? agentState.accountLabel
         let versionWarning = EngineCompatibility.warning(name: model.profile(agent)?.productName ?? model.currentAgentName, engine: agentState.descriptor?.engine)
@@ -381,18 +430,32 @@ struct DeskView: View {
             }.animation(DeskMotion.standard(reduceMotion), value: model.error)
                 .animation(DeskMotion.standard(reduceMotion), value: model.warning)
                 .navigationTitle(detailTitle)
+                .toolbar {
+                    if model.mode == .overview, model.showingPage { ToolbarItemGroup(placement: .primaryAction) { pageButtons } }
+                }
                 .toolbarBackground(DeskPalette.canvas, for: .windowToolbar)
-                .modifier(ToolbarBreadcrumbTitle(project: detailBreadcrumbProject, title: detailTitle, note: detailBreadcrumbNote))
+                .modifier(ToolbarBreadcrumbTitle(project: detailBreadcrumbProject, title: model.showingAttention ? "" : detailTitle, note: detailBreadcrumbNote,
+                                                 maxWidth: titleMaxWidth))
     }
     private var detailTitle: String {
         model.showingArchive ? L10n.text("Архив", "Archive") : model.showingAttention ? L10n.text("Обзор", "Overview") : model.showingJobs ? L10n.text("Расписание", "Schedule") : (model.selectedChat?.title ?? L10n.text("Новый чат", "New chat"))
     }
+    /// Keeps the mode switch in the middle of the toolbar beside the sidebar: half of it without half of the switch and
+    /// what stands before the title.
+    private var titleMaxWidth: CGFloat {
+        let sidebar: CGFloat = model.mode == .chats && columnVisibility != .detailOnly ? .ui(285) : 0
+        let windowButtons: CGFloat = sidebar == 0 ? 90 : 0
+        let leading = model.overviewBack.map { 50 + min(Self.backTitleMaxWidth, ($0.title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13)]).width) } ?? 60
+        return max(120, (windowWidth - sidebar) / 2 - 90 * min(InterfaceZoom.shared.scale, 1.25) - windowButtons - leading)
+    }
+    private static let backTitleMaxWidth: CGFloat = 160
     private var detailBreadcrumbProject: String? {
-        guard !(model.showingArchive || model.showingJobs || model.showingAttention) else { return nil }
-        return model.selectedProject?.name
+        // The Back button already names the project it leads to.
+        guard !model.showingPage, let project = model.selectedProject, model.overviewBack != .project(project) else { return nil }
+        return project.name
     }
     private var detailBreadcrumbNote: String? {
-        guard !(model.showingArchive || model.showingJobs || model.showingAttention) else { return nil }
+        guard !model.showingPage else { return nil }
         return model.selectedChat?.startedOnWeb == true ? L10n.text("начат в веб-клиенте", "started in the web client") : nil
     }
     private func adjacentProjectMove(_ project: Project, offset: Int) -> (() -> Void)? {
@@ -1023,40 +1086,5 @@ private struct SidebarDisclosureLayout: Layout {
         // Always lay out at natural height; only the enclosing viewport shrinks.
         subviews.first?.place(at: bounds.origin, anchor: .topLeading,
                               proposal: ProposedViewSize(width: bounds.width, height: nil))
-    }
-}
-
-/// Leaf view for the sidebar "Overview" row so `@Observable` attention/proposal/PR updates only re-render this row.
-private struct OverviewRow: View {
-    @ObservedObject var model: DeskModel
-    let sidebarAnimation: Animation?
-
-    var body: some View {
-        let count = model.needsYouCount
-        let title = L10n.text("Обзор", "Overview")
-        let selected = model.showingAttention && !model.showingArchive
-        Button { model.openAttention(keepingProject: true) } label: {
-            HStack(spacing: .ui(8)) {
-                Image(systemName: count > 0 ? "tray.full.fill" : "tray")
-                    .foregroundStyle(count > 0 ? DeskPalette.attention : Color.secondary)
-                    .frame(width: .ui(18))
-                Text(title).fontWeight(.medium)
-                Spacer(minLength: 0)
-                if count > 0 {
-                    Text("\(count)").font(.ui(.caption).weight(.semibold)).monospacedDigit().foregroundStyle(DeskPalette.attentionBadgeText)
-                        .padding(.horizontal, .ui(7)).padding(.vertical, .ui(1))
-                        .background(DeskPalette.attention, in: Capsule())
-                        .contentTransition(.numericText())
-                }
-            }
-            .font(.ui(.callout))
-            .foregroundStyle(count > 0 ? DeskPalette.attentionInk : DeskPalette.ink)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .buttonStyle(OverviewRowStyle(active: count > 0, selected: selected))
-        .animation(sidebarAnimation, value: count)
-        .help(L10n.text("Что ждёт тебя, что в работе и что готово", "What waits for you, what is in progress and what is done"))
-        .accessibilityLabel(count > 0 ? L10n.text("Обзор, ждёт тебя: \(count)", "Overview, waiting for you: \(count)") : title)
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

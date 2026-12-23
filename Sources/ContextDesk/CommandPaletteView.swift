@@ -252,7 +252,9 @@ private struct CommandPalette: View {
             DispatchQueue.main.async { model.openProject() }
         })
         actions.append(PaletteAction(id: "overview", icon: "tray", title: L10n.text("Обзор", "Overview"),
-                                     keywords: "overview needs you waiting attention inbox done обзор ждёт тебя внимание готово") { [model] in model.openAttention(keepingProject: true) })
+                                     keywords: "overview needs you waiting attention inbox done обзор ждёт тебя внимание готово", shortcut: "⌃⌘1") { [model] in model.showMode(.overview) })
+        actions.append(PaletteAction(id: "chats", icon: "bubble.left.and.bubble.right", title: L10n.text("Чаты", "Chats"),
+                                     keywords: "chats sidebar чаты боковая панель", shortcut: "⌃⌘2") { [model] in model.showMode(.chats) })
         actions.append(PaletteAction(id: "schedule", icon: "calendar", title: L10n.text("Расписание", "Schedule"),
                                      keywords: "schedule scheduled jobs расписание задания") { [model] in model.openSchedule() })
         actions.append(PaletteAction(id: "archive", icon: "archivebox", title: L10n.text("Архив", "Archive"),
@@ -401,7 +403,7 @@ private struct CommandPalette: View {
 }
 
 /// Reports the hosting window once the view is in one.
-private struct WindowReader: NSViewRepresentable {
+struct WindowReader: NSViewRepresentable {
     let found: (NSWindow?) -> Void
     func makeNSView(context: Context) -> NSView { WindowProbe(found: found) }
     func updateNSView(_ view: NSView, context: Context) {}

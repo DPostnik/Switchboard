@@ -43,22 +43,24 @@ struct InterfaceZoomSettings: View {
     }
 }
 
-/// Single-line breadcrumb (`project / chat title`, or the page title alone) in the detail toolbar.
+/// Single-line breadcrumb (`project / chat title`, or the page title alone) in the detail toolbar; an empty title shows nothing.
 /// The navigation title stays set for the Window menu and Mission Control.
 struct ToolbarBreadcrumbTitle: ViewModifier {
     let project: String?
     let title: String
     let note: String?
+    /// The room left of the mode switch: a longer title would push the switch aside and the buttons into the overflow menu.
+    let maxWidth: CGFloat
 
     func body(content: Content) -> some View {
         if #available(macOS 26, *) {
             content.toolbar(removing: .title).toolbar {
-                ToolbarItem(placement: .navigation) { label }.sharedBackgroundVisibility(.hidden)
+                if !title.isEmpty { ToolbarItem(placement: .navigation) { label }.sharedBackgroundVisibility(.hidden) }
                 // The system title stretched across the toolbar; keep the actions at the trailing edge.
                 ToolbarSpacer(.flexible)
             }
         } else if #available(macOS 15, *) {
-            content.toolbar(removing: .title).toolbar { ToolbarItem(placement: .navigation) { label } }
+            content.toolbar(removing: .title).toolbar { if !title.isEmpty { ToolbarItem(placement: .navigation) { label } } }
         } else {
             content
         }
@@ -68,8 +70,8 @@ struct ToolbarBreadcrumbTitle: ViewModifier {
         // The toolbar height is fixed, so the title stops growing at 140%.
         let scale = min(InterfaceZoom.shared.scale, 1.4)
         let size = (13 * scale).rounded()
-        return HStack(spacing: (6 * scale).rounded()) {
-            if let project, !project.isEmpty {
+        return WidthCap(width: maxWidth) { HStack(spacing: (6 * scale).rounded()) {
+            if let project, !project.isEmpty, maxWidth >= 320 {
                 Image(systemName: "folder")
                     .font(.system(size: (11.5 * scale).rounded(), weight: .regular))
                     .foregroundStyle(DeskPalette.muted)
@@ -93,14 +95,28 @@ struct ToolbarBreadcrumbTitle: ViewModifier {
                     .foregroundStyle(DeskPalette.muted)
                     .lineLimit(1)
             }
-        }
+        } }
+        .help(title)
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// Its content at its own width, but not wider than `width`; toolbar items ask for the ideal size, which ignores `maxWidth`.
+struct WidthCap: Layout {
+    let width: CGFloat
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews.first?.sizeThatFits(ProposedViewSize(width: min(proposal.width ?? width, width), height: proposal.height)) ?? .zero
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }
 
 /// Apply the fixed width to the native split item as well, including after restoring a window or changing zoom.
 struct FixedSidebarWidth: NSViewRepresentable {
     let width: CGFloat
+    /// A window that starts in Overview gets its sidebar only later; the change applies the width then.
+    let shown: Bool
     func makeNSView(context: Context) -> NSView { NSView() }
     func updateNSView(_ view: NSView, context: Context) {
         let width = width
@@ -109,13 +125,14 @@ struct FixedSidebarWidth: NSViewRepresentable {
             var ancestor = view.superview
             while let current = ancestor, !(current is NSSplitView) { ancestor = current.superview }
             guard let split = ancestor as? NSSplitView, let controller = split.delegate as? NSSplitViewController,
-                  let item = controller.splitViewItems.first, !item.isCollapsed else { return }
+                  let item = controller.splitViewItems.first else { return }
             guard item.minimumThickness != width || item.maximumThickness != width else { return }
             // Widen the allowed range first when the new width is above the current maximum.
             if width > item.maximumThickness { item.maximumThickness = width }
             item.minimumThickness = width
             item.maximumThickness = width
-            split.setPosition(width, ofDividerAt: 0)
+            // Moving the divider would show a hidden sidebar.
+            if !item.isCollapsed { split.setPosition(width, ofDividerAt: 0) }
         }
     }
 }

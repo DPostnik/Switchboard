@@ -237,39 +237,6 @@ struct SidebarIconButtonStyle: ButtonStyle {
     }
 }
 
-/// The "Overview" row: an amber wash while anything waits, otherwise a plain sidebar item.
-struct OverviewRowStyle: ButtonStyle {
-    let active: Bool
-    let selected: Bool
-    func makeBody(configuration: Configuration) -> some View { StyledBody(configuration: configuration, active: active, selected: selected) }
-
-    private struct StyledBody: View {
-        let configuration: ButtonStyleConfiguration
-        let active: Bool
-        let selected: Bool
-        @State private var hovering = false
-
-        var body: some View {
-            let shape = RoundedRectangle(cornerRadius: 10)
-            configuration.label
-                .padding(.horizontal, .ui(8)).padding(.vertical, .ui(8))
-                .background(fill(shape))
-                .contentShape(shape)
-                .onHover { hovering = $0 }
-                .pointingHandCursor()
-        }
-        @ViewBuilder private func fill(_ shape: RoundedRectangle) -> some View {
-            if active {
-                shape.fill(DeskPalette.attentionWash)
-                    .overlay(shape.fill(DeskPalette.attention.opacity(configuration.isPressed ? 0.18 : selected ? 0.14 : hovering ? 0.08 : 0)))
-                    .overlay(shape.strokeBorder(DeskPalette.attentionBorder, lineWidth: 1))
-            } else {
-                shape.fill(selected || configuration.isPressed ? DeskPalette.selection : hovering ? DeskPalette.rowHover : .clear)
-            }
-        }
-    }
-}
-
 struct ChatView: View {
     @ObservedObject var model: DeskModel
     @Environment(ManagedChromeInventory.self) private var managedChrome: ManagedChromeInventory?
@@ -417,7 +384,8 @@ struct ChatView: View {
                                placeholder: model.selectedChat?.isScheduledRecord == true ? L10n.text("Ответить в новом чате…", "Reply in a new chat…") : L10n.text("Напиши сообщение…", "Write a message…"),
                                focused: $composerFocused, focusRequest: model.composerFocusRequest,
                                height: min(max(composerHeight, composerMinHeight), 208), onContentHeight: resizeComposer,
-                               completion: skillSuggestions, dictation: dictation) {
+                               completion: skillSuggestions, dictation: dictation,
+                               onCancel: model.overviewBack == nil ? nil : { if model.escapeGoesBack { model.goBackInOverview() } }) {
                     // While dictating, Return only stops it: the last words are still arriving.
                     if dictation.isActive { dictation.stop() } else { Task { await model.send() } }
                 }
@@ -762,6 +730,7 @@ private struct ComposerEditor: View {
     let onContentHeight: (CGFloat) -> Void
     let completion: SkillSuggestionController
     let dictation: DictationController
+    let onCancel: (() -> Void)?
     let onSubmit: () -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -774,7 +743,7 @@ private struct ComposerEditor: View {
                 // NSTextContainer adds 5 pt lineFragmentPadding and 2 pt vertical textContainerInset,
                 // so 11 / 14 / 6 aligns text to T3 Code's exact `px-4 pt-4 pb-2` (16 / 16 / 8 pt).
                 MessageComposer(state: composer, focused: $focused, focusRequest: focusRequest, onContentHeight: onContentHeight,
-                                completion: completion, dictation: dictation.text, onSubmit: onSubmit)
+                                onCancel: onCancel, completion: completion, dictation: dictation.text, onSubmit: onSubmit)
                     .frame(height: height).padding(.horizontal, 11).padding(.top, 14).padding(.bottom, 6)
                     .accessibilityLabel(L10n.text("Сообщение", "Message"))
             }

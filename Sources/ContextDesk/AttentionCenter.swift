@@ -99,7 +99,7 @@ import ContextCore
         }
     }
 
-    /// The Dock shows the same number as the sidebar's Overview row. Every source of that number calls this after a change,
+    /// The Dock shows the same number as the Overview | Chats switch. Every source of that number calls this after a change,
     /// so web sync follows it too.
     func refreshDockBadge() {
         overviewChanges.send()

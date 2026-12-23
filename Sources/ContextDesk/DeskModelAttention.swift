@@ -39,6 +39,6 @@ extension DeskModel {
         return computed
     }
 
-    /// Use the same entries for the sidebar and Dock badges and the Overview page.
+    /// Use the same entries for the mode switch, the Dock badge and the Overview page.
     var needsYouCount: Int { overviewWaiting.count }
 }

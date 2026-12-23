@@ -163,7 +163,8 @@ import ContextCore
     func closeArchive() {
         showingArchive = false
         archiveViewingChat = false
-        if selectedChatIsArchived { newChat() }
+        if mode == .overview { openAttention(keepingProject: true) }
+        else if selectedChatIsArchived { newChat() }
     }
     func selectProject(_ id: UUID) {
         showingArchive = false; showingAttention = false

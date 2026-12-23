@@ -95,6 +95,10 @@ struct DeskSelectOption<Value: Hashable>: Identifiable {
     let value: Value
     let title: String
     var disabled: Bool = false
+    /// Entries that wait for the user; shown by `DeskSegmentedControl`.
+    var badge = 0
+    var help = ""
+    var accessibilityLabel: String?
 
     var id: Value { value }
 }
@@ -238,11 +242,14 @@ struct DeskSegmentedControl<Selection: Hashable>: View {
     let title: String
     @Binding var selection: Selection
     let options: [DeskSelectOption<Selection>]
+    /// Where the control stops growing with the interface zoom.
+    var maxScale = Double.infinity
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var thumb
+    private func px(_ value: CGFloat) -> CGFloat { (value * min(InterfaceZoom.shared.scale, maxScale)).rounded() }
 
     var body: some View {
-        HStack(spacing: .ui(2)) {
+        HStack(spacing: px(2)) {
             ForEach(options) { option in
                 let selected = option.value == selection
                 Button {
@@ -250,32 +257,43 @@ struct DeskSegmentedControl<Selection: Hashable>: View {
                         selection = option.value
                     }
                 } label: {
-                    Text(option.title)
-                        .font(.ui(.callout).weight(selected ? .semibold : .regular))
-                        .foregroundStyle(selected ? DeskPalette.ink : DeskPalette.muted)
-                        .lineLimit(1)
-                        .padding(.horizontal, .ui(10))
-                        .frame(height: .ui(26))
+                    HStack(spacing: px(6)) {
+                        Text(option.title)
+                            .font(.system(size: px(12), weight: selected ? .semibold : .regular))
+                            .foregroundStyle(selected ? DeskPalette.ink : DeskPalette.muted)
+                            .lineLimit(1)
+                        if option.badge > 0 {
+                            Text("\(option.badge)").font(.system(size: px(10), weight: .semibold)).monospacedDigit()
+                                .foregroundStyle(DeskPalette.attentionBadgeText)
+                                .padding(.horizontal, px(6)).padding(.vertical, px(1))
+                                .background(DeskPalette.attention, in: Capsule())
+                                .contentTransition(.numericText())
+                        }
+                    }
+                        .padding(.horizontal, px(10))
+                        .frame(height: px(26))
                         .frame(maxWidth: .infinity)
                         .background {
                             if selected {
-                                RoundedRectangle(cornerRadius: .ui(6), style: .continuous)
+                                RoundedRectangle(cornerRadius: px(6), style: .continuous)
                                     .fill(DeskPalette.surface)
-                                    .overlay(RoundedRectangle(cornerRadius: .ui(6), style: .continuous)
+                                    .overlay(RoundedRectangle(cornerRadius: px(6), style: .continuous)
                                         .strokeBorder(DeskPalette.border, lineWidth: 1))
                                     .shadow(color: DeskPalette.shadow, radius: 1.5, y: 0.5)
                                     .matchedGeometryEffect(id: "thumb", in: thumb)
                             }
                         }
-                        .contentShape(RoundedRectangle(cornerRadius: .ui(6), style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: px(6), style: .continuous))
                 }
                 .buttonStyle(PointerButtonStyle(base: .plain))
                 .disabled(option.disabled)
+                .help(option.help)
+                .accessibilityLabel(option.accessibilityLabel ?? option.title)
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
-        .padding(.ui(3))
-        .background(DeskPalette.subtle, in: RoundedRectangle(cornerRadius: .ui(8), style: .continuous))
+        .padding(px(3))
+        .background(DeskPalette.subtle, in: RoundedRectangle(cornerRadius: px(8), style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(title)
     }

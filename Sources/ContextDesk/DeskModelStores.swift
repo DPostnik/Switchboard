@@ -69,7 +69,7 @@ import ContextCore
     }
 }
 
-/// UI attention state (important messages ledger, notices, unread response anchors, and Overview page toggle).
+/// UI attention state (important messages ledger, notices, unread response anchors, the window's mode and the Overview page).
 /// Distinct from `ContextCore.AttentionStore` (the disk persistence actor).
 @MainActor @Observable final class DeskAttentionStore {
     private(set) var attention = AttentionLedger()
@@ -78,9 +78,14 @@ import ContextCore
     /// Tracked revision bumped whenever `notices` changes so memoized `attentionNotices` stays Observation-tracked.
     private(set) var noticesRevision: UInt64 = 0
     private(set) var unreadResponseItems: [String: String] = [:]
+    /// `DeskModel.boot` opens Overview.
+    private(set) var mode = DeskMode.chats
+    /// Overview shows its own page, not a chat, the schedule or the archive in its place; true only in Overview.
     private(set) var showingAttention = false
     /// The project whose page Overview shows; nil shows the tiles of all projects.
     var overviewProjectID: UUID?
+    /// Kept while the window is in Chats.
+    private(set) var overviewPlace: OverviewPlace?
     @ObservationIgnored let changes = PassthroughSubject<Void, Never>()
 
     func replaceAttention(_ value: AttentionLedger) {
@@ -107,7 +112,22 @@ import ContextCore
     func replaceShowingAttention(_ value: Bool) {
         guard showingAttention != value else { return }
         showingAttention = value
+        if value { mode = .overview; overviewPlace = nil }
         changed("showingAttention")
+    }
+
+    func enterChats(leaving place: OverviewPlace?) {
+        overviewPlace = place
+        mode = .chats; showingAttention = false
+        changed("mode")
+    }
+
+    /// Returns what stood in place of the tiles before.
+    func enterOverview() -> OverviewPlace? {
+        defer { overviewPlace = nil }
+        mode = .overview
+        changed("mode")
+        return overviewPlace
     }
 
     private func changed(_ name: StaticString) {

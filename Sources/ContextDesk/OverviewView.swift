@@ -13,7 +13,7 @@ struct OverviewView: View {
     private static let doneLimit = 10
 
     var body: some View {
-        let project = model.state.visibleProjects.first { $0.id == model.attentionState.overviewProjectID }
+        let project = model.overviewProject
         let everything = model.overviewWaiting
         ScrollView {
             Group {
@@ -26,7 +26,7 @@ struct OverviewView: View {
         .onChange(of: project?.id) { showingAllDone = false }
     }
 
-    private func openProject(_ id: UUID?) { model.attentionState.overviewProjectID = id }
+    private func openProject(_ id: UUID) { model.attentionState.overviewProjectID = id }
 
     // MARK: Common page
 
@@ -64,19 +64,14 @@ struct OverviewView: View {
         // The list below names the waiting chats, so the section keeps only the cards.
         let cards = waiting.filter { if case .chat = $0.item { false } else { true } }
         return VStack(alignment: .leading, spacing: .ui(24)) {
-            VStack(alignment: .leading, spacing: .ui(6)) {
-                Button { openProject(nil) } label: { Label(L10n.text("Обзор", "Overview"), systemImage: "chevron.left") }
-                    .buttonStyle(DeskButtonStyle(kind: .text, compact: true)).padding(.leading, .ui(-6))
-                    .help(L10n.text("Ко всем проектам", "Back to all projects")).accessibilityLabel(L10n.text("Назад к обзору", "Back to Overview"))
-                HStack(spacing: .ui(8)) {
-                    Text(verbatim: project.name).font(.ui(.title2).weight(.semibold)).foregroundStyle(DeskPalette.ink).lineLimit(1)
-                        .help(project.path).accessibilityAddTraits(.isHeader)
-                    Spacer(minLength: .ui(8))
-                    archiveDoneButton(chats)
-                    Button { model.selectProject(project.id); model.focusComposer() } label: {
-                        Label(L10n.text("Новый чат", "New chat"), systemImage: "square.and.pencil")
-                    }.buttonStyle(DeskButtonStyle(kind: .primary, compact: true)).fixedSize()
-                }
+            HStack(spacing: .ui(8)) {
+                Text(verbatim: project.name).font(.ui(.title2).weight(.semibold)).foregroundStyle(DeskPalette.ink).lineLimit(1)
+                    .help(project.path).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: .ui(8))
+                archiveDoneButton(chats)
+                Button { model.selectProject(project.id); model.focusComposer() } label: {
+                    Label(L10n.text("Новый чат", "New chat"), systemImage: "square.and.pencil")
+                }.buttonStyle(DeskButtonStyle(kind: .primary, compact: true)).fixedSize()
             }
             moduleNotices(project)
             if !cards.isEmpty || model.attention.resolved.contains(where: { model.projectID(of: $0) == project.id }) { waitingSection(cards, project: project) }

@@ -862,6 +862,8 @@ struct ChatRunState: Equatable {
         }
         defer { isBootstrapping = false; step("rest") }
         do { state = try await store.load(); usage = try await store.loadUsage(); projectID = state.visibleProjects.first?.id } catch { self.error = error.localizedDescription; return }
+        // Without projects the window starts in Chats, which offers to add one.
+        if projectID != nil { openAttention() }
         if state.migrateRoles() { persist() }
         if state.migrateAccessPresets() { persist() }
         if state.applyCodexSolDefault() { persist() }
@@ -1305,16 +1307,25 @@ struct ChatRunState: Equatable {
     static let projectFolderCacheTTL: Duration = .seconds(10)
 
     func newChat() {
+        clearSelectedChat()
+        showingArchive = false; showingJobs = false; showingAttention = false
+        composerFocusRequest = UUID()
+    }
+    /// The selected chat was archived or deleted. Overview keeps its page, or goes back to it from that chat.
+    private func leaveRemovedChat() {
+        guard mode == .overview else { newChat(); return }
+        clearSelectedChat()
+        if !showingPage { openAttention(keepingProject: true) }
+    }
+    private func clearSelectedChat() {
         openChatHistoryTask?.cancel(); openChatHistoryTask = nil
         if let previous = chatID, !loadingChat, !items.isEmpty {
             let completeness: AgentTranscriptSnapshot.Completeness? = syncedHistoryRevisions[previous] == historyEventRevisions[previous, default: 0] ? .complete : nil
             rememberOpenTranscript(chatID: previous, items: items, notice: localHistoryNotice, completeness: completeness)
         }
-        showingArchive = false
         selectionGeneration = UUID(); chatID = nil; items = []; localHistoryNotice = nil
         composer.text = projectID.flatMap { newChatDrafts[$0] } ?? ""
-        showingJobs = false; showingAttention = false; loadingChat = false
-        composerFocusRequest = UUID()
+        loadingChat = false
     }
     /// A document preview fills the window; the sidebar hides until it collapses.
     @Published var documentExpanded = false
@@ -1550,7 +1561,7 @@ struct ChatRunState: Equatable {
         }
         applyArchived(confirmed, archived: true, revealArchive: false, autoArchivedAt: autoArchivedAt)
         await saveArchived(confirmed)
-        if selectedChatIsArchived { newChat() }
+        if selectedChatIsArchived { leaveRemovedChat() }
         if !failures.isEmpty {
             let first = failures.compactMap { $0 }.first
             error = L10n.text("Не удалось заархивировать чатов: \(failures.count) из \(ids.count).", "Could not archive \(failures.count) of \(ids.count) chats.") + (first.map { " " + $0 } ?? "")
@@ -1669,7 +1680,7 @@ struct ChatRunState: Equatable {
         completedTurns = completedTurns.filter { !$0.key.hasPrefix(id + ":") }
         notices.removeAll { $0.threadID == id }
         removeDeliveredSystemNotifications(Array(notificationIDs))
-        if chatID == id { newChat() }
+        if chatID == id { leaveRemovedChat() }
         do { try await store.saveDeletingChat(state, threadID: id, handoffID: removed?.handoffOrigin?.id) }
         catch { self.error = L10n.text("Чат удалён у агента, но не удалось сохранить изменения в приложении: ", "The chat was deleted in the agent, but the change could not be saved in the app: ") + error.localizedDescription }
     }
