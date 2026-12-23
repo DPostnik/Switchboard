@@ -59,6 +59,7 @@ struct ProjectOverviewSnapshot: Equatable, Sendable {
             if next != snapshots {
                 snapshots = next
                 model.refreshDockBadge()
+                await model.linkAttentionToCards()
             }
             model.overviewActions.reconcile()
             schedule(now: now)

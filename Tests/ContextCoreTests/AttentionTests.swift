@@ -136,3 +136,41 @@ import Testing
     let result5 = ledger.reconcileQuotaWaits([(source, "Waiting")])
     #expect(result5.isEmpty)
 }
+
+@Test func aBlockerSplitsIntoTheRequestAndItsReasonAndStaysOneItem() throws {
+    var ledger = AttentionLedger()
+    let job = UUID()
+    func record(_ output: String, run: UUID = UUID()) -> [AttentionItem] {
+        ledger.record(AttentionSource(jobID: job, jobName: "Daily", runID: run, threadID: nil), status: .completed, output: output)
+    }
+    _ = record("BLOCKER: Create a profile for V-1517. The site asks for a code from a letter. It closes on 26 December.")
+    let item = try #require(ledger.open.first)
+    #expect(item.headline.title == "Create a profile for V-1517." && item.headline.context == "The site asks for a code from a letter. It closes on 26 December.")
+    // The next run explains the same request in other words.
+    #expect(record("BLOCKER: Create a profile for V-1517. Only two days are left.").isEmpty)
+    #expect(ledger.open.count == 1 && ledger.open[0].headline.context == "Only two days are left." && ledger.open[0].occurrences == 2)
+    // Two requests of one run stay two.
+    #expect(record("BLOCKER: Decide now. About A.\nBLOCKER: Decide now. About B.").count == 2)
+    #expect(AttentionItem(kind: .blocker, text: "Need a token", jobID: nil, jobName: "", runID: nil, threadID: nil, now: Date()).headline == ("Need a token", nil))
+}
+
+@Test func aMessageIsAboutTheCardItNamesAndClosesWithIt() throws {
+    func item(_ text: String, _ kind: AttentionItem.Kind = .blocker) -> AttentionItem {
+        AttentionItem(kind: kind, text: text, jobID: nil, jobName: "", runID: nil, threadID: nil, now: Date())
+    }
+    #expect(item("V-1517 Example: a profile is needed").isAbout(card: "V-1517", title: "Other"))
+    #expect(!item("V-15170 Example").isAbout(card: "V-1517", title: "Other"))
+    #expect(!item("Pay the bill by 12").isAbout(card: "12", title: "Other") && !item("Finish the task").isAbout(card: "task", title: "Other"))
+    #expect(item("Answer  the letter").isAbout(card: "x", title: "Answer the letter"))
+    #expect(!item("V-1517 failed", .runProblem).isAbout(card: "V-1517", title: ""))
+
+    var ledger = AttentionLedger()
+    ledger.items = [item("V-1517 Example")]
+    let id = ledger.items[0].id
+    ledger.setCard(nil, for: id)
+    #expect(ledger.open.count == 1)
+    ledger.setCard("V-1517", for: id)
+    #expect(ledger.open.first?.cardID == "V-1517")
+    ledger.setCard(nil, for: id)
+    #expect(ledger.open.isEmpty && ledger.resolved.first?.resolvedAutomatically == true)
+}

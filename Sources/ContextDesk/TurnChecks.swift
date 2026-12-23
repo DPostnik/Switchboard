@@ -32,19 +32,21 @@ extension DeskModel {
     }
 
     /// Checks lost with the previous launch: unread results and chats of the last day, in projects the user sees.
+    /// Chats that wait by a check of an older build are checked once more.
     func resumeTurnChecks(now: Date = Date()) {
         let hidden = Set(state.projects.filter(\.isHidden).map(\.id))
-        for chat in state.chats where !chat.isArchived && chat.currentTurnCheck == nil && !hidden.contains(chat.projectID)
-            && !isBusy(threadID: chat.id) && (chat.hasUnreadResponse || now.timeIntervalSince(chat.updated) < 24 * 3600) {
-            scheduleTurnCheck(chat.id)
+        for chat in state.chats where !chat.isArchived && !hidden.contains(chat.projectID) && !isBusy(threadID: chat.id) {
+            let recent = chat.hasUnreadResponse || now.timeIntervalSince(chat.updated) < 24 * 3600
+            if chat.currentTurnCheck.map(\.isOutdated) ?? recent { scheduleTurnCheck(chat.id) }
         }
     }
 
     /// False when an exact rule already decides the chat's state; `ChatState` lets a question win only over the rest.
     func needsTurnCheck(_ id: String) -> Bool {
-        guard let chat = chat(id), !chat.isArchived, chat.currentTurnCheck == nil, !isRoutineChat(id) else { return false }
+        guard let chat = chat(id), !chat.isArchived, chat.currentTurnCheck?.isOutdated != false, !isRoutineChat(id) else { return false }
         return switch chatState(chat, chatStateContext()) {
-        case .done, .inProgress(.background), .waiting(.important), .waiting(.pullRequest): true
+        // Only an outdated check gets here with `reply`.
+        case .done, .inProgress(.background), .waiting(.reply), .waiting(.important), .waiting(.pullRequest): true
         case .waiting, .inProgress: false
         }
     }
@@ -63,11 +65,13 @@ extension DeskModel {
 
     private func performTurnCheck(_ id: String) async -> TurnCheck? {
         guard !Task.isCancelled, !shuttingDown, let chat = chat(id) else { return nil }
-        if let check = chat.currentTurnCheck { return check }
+        if let check = chat.currentTurnCheck, !check.isOutdated { return check }
         let outcome = await triageTurn(chat)
         guard !Task.isCancelled, !isBusy(threadID: id),
-              let index = state.chats.firstIndex(where: { $0.id == id }), state.chats[index].updated == chat.updated else { return nil }
-        let check = TurnCheck(checkedUpdatedAt: chat.updated, waits: outcome.decision == .waiting, summary: outcome.summary)
+              let index = state.chats.firstIndex(where: { $0.id == id }), state.chats[index].updated == chat.updated,
+              // The user settled or answered an outdated question while it was checked again.
+              state.chats[index].turnCheck == chat.turnCheck else { return nil }
+        let check = TurnCheck(checkedUpdatedAt: chat.updated, waits: outcome.decision == .waiting, summary: outcome.summary, question: outcome.question)
         state.chats[index].turnCheck = check
         persist(); refreshDockBadge()
         return check
@@ -79,7 +83,11 @@ extension DeskModel {
         if turns.isEmpty, let stored = try? await store.recentMessages(conversationID: chat.id, limit: TurnTriage.maximumMessages), !stored.isEmpty {
             turns = [AgentHistoryTurn(id: "", items: stored, startedAt: nil, completedAt: nil, duration: nil, isComplete: true)]
         }
-        let excerpt = TurnTriage.excerpt(title: chat.title, turns: turns, backgroundWork: backgroundWorkChatIDs.contains(chat.id))
+        let id = chat.id, turnStart = turns.last?.timing(fallback: nil)?.startedAt ?? chat.updated
+        let launched = await Task.detached {
+            ChatEventLog.events(chat: id).contains { $0.kind == "handoff" && $0.date >= turnStart && $0.text.hasPrefix(Self.handoffLaunchedEvent) }
+        }.value
+        let excerpt = TurnTriage.excerpt(title: chat.title, turns: turns, backgroundWork: backgroundWorkChatIDs.contains(id), launchedHandoff: launched)
         let answer = turns.last?.items.last { $0.kind == "assistant" }?.text
         guard !excerpt.messages.isEmpty, let encoded = try? TurnTriage.encode(excerpt) else { return TurnTriage.heuristic(excerpt, answer: answer) }
         let sourceSession = try? sessionForChat(chat.id)

@@ -1,3 +1,4 @@
+import ContextCore
 import Foundation
 
 struct AttentionChatsMemoKey: Equatable {
@@ -37,6 +38,15 @@ extension DeskModel {
         }
         attentionNoticesCache = (key, computed)
         return computed
+    }
+
+    /// Open messages without those a project card on the same page already asks about.
+    var overviewAttention: [AttentionItem] {
+        attention.open.filter { item in
+            guard let card = item.cardID, let project = overviewModuleProjects.first(where: { $0.id == projectID(of: item) }) else { return true }
+            // Until the project's file is read after a launch, the card is on its way.
+            return projectOverviews.snapshots[project.id].map { snapshot in !snapshot.cards.contains { $0.id == card } } ?? false
+        }
     }
 
     /// Use the same entries for the mode switch, the Dock badge and the Overview page.

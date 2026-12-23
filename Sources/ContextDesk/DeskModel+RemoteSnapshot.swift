@@ -264,7 +264,7 @@ struct RemoteChatCacheKey: Equatable {
             return efforts.contains(configured) ? configured : option.defaultEffort
         }
         var attentionByProject: [UUID: [RemoteAttentionItem]] = [:]
-        for item in attention.open {
+        for item in overviewAttention {
             guard let projectID = projectID(of: item),
                   projects.contains(projectID.uuidString) else { continue }
             var list = attentionByProject[projectID] ?? []

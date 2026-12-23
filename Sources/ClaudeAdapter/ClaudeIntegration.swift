@@ -1875,8 +1875,8 @@ public actor ClaudeIntegration: AgentIntegration {
                 case .chatTitleV1: return .success(.title(try ChatTitle.validate(output.text)))
                 case .planReviewV1: return .success(.planReview(try PlanReview.findings(output.text)))
                 case .turnTriageV1:
-                    let outcome = try TurnTriage.validate(output.text)
-                    return .success(.turnTriage(waits: outcome.decision == .waiting, summary: outcome.summary,
+                    let outcome = try TurnTriage.validate(output.text, input: request.historicalInput)
+                    return .success(.turnTriage(waits: outcome.decision == .waiting, summary: outcome.summary, question: outcome.question,
                                                 usage: output.usage.map { .init(input: $0.input, cachedInput: $0.cached, output: $0.output) }))
                 case .archiveSummaryV1:
                     guard let recipe, let chunk else { return .rejected(.invalidInput) }

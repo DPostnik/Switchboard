@@ -95,7 +95,7 @@ extension DeskModel {
         result += browserAssist.items.map { ($0.chatID.flatMap(chat)?.projectID, .browser($0)) }
         result += attentionChats.map { ($0.chat.projectID, .chat($0.chat, $0.waiting)) }
         result += pullRequests.openAlerts.map { (chat($0.chatID)?.projectID, .pullRequest($0)) }
-        result += attention.open.map { (projectID(of: $0), .important($0)) }
+        result += overviewAttention.map { (projectID(of: $0), .important($0)) }
         result += attentionNotices.map { (chat($0.threadID)?.projectID, .notice($0)) }
         return result
     }

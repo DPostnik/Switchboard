@@ -710,8 +710,8 @@ public actor CodexIntegration: AgentIntegration {
                         executable: executable, home: environment.home, workspace: environment.workspace,
                         providerArguments: [], willStart: start)
                     do {
-                        let outcome = try TurnTriage.validate(answer.text)
-                        output = .turnTriage(waits: outcome.decision == .waiting, summary: outcome.summary,
+                        let outcome = try TurnTriage.validate(answer.text, input: request.historicalInput)
+                        output = .turnTriage(waits: outcome.decision == .waiting, summary: outcome.summary, question: outcome.question,
                                              usage: answer.tokens.map { .init(input: $0.input, cachedInput: $0.cached, output: $0.output) })
                     } catch { throw SummaryRunFailure(uncertain: false, message: error.localizedDescription) }
                 case .archiveSummaryV1:

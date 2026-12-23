@@ -32,6 +32,20 @@ import ContextCore
             self.error = L10n.text("Не удалось сохранить важное сообщение: ", "Could not save an important message: ") + error.localizedDescription
         }
         refreshDockBadge()
+        await linkAttentionToCards()
+    }
+
+    /// Runs after a finished run and after every read of the projects' data files.
+    func linkAttentionToCards() async {
+        let changes = attention.open.compactMap { item -> (id: UUID, card: String?)? in
+            guard item.kind == .blocker, let project = projectID(of: item), let snapshot = projectOverviews.snapshots[project],
+                  snapshot.failure == nil, snapshot.overview != nil else { return nil }
+            let card = snapshot.cards.first { item.isAbout(card: $0.id, title: $0.title) }?.id
+            return card == item.cardID ? nil : (item.id, card)
+        }
+        guard !changes.isEmpty else { return }
+        await changeAttention { ledger in for change in changes { ledger.setCard(change.card, for: change.id) } }
+        removeAttentionNotifications(changes.filter { $0.card == nil }.map(\.id))
     }
 
     /// Uses persisted run state only; a preflight wait may have no chat or agent history.

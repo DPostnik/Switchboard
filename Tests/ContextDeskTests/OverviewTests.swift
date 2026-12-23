@@ -220,6 +220,30 @@ private let exampleFile = URL(fileURLWithPath: #filePath).deletingLastPathCompon
     #expect(tiles().map(\.id) == [fixture.project.id])
 }
 
+@Test @MainActor func aRoutineQuestionThatHasACardIsShownOnceAndClosesWithIt() async throws {
+    let fixture = try OverviewFixture(), model = fixture.model, center = model.projectOverviews
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    var job = ManagedJob(); job.name = "Morning search"; job.prompt = "Search"; job.projectID = fixture.project.id
+    #expect(await model.saveJob(job))
+    model.state.chats = [fixture.chat("routine") { $0.scheduledJobID = job.id }]
+    try fixture.write()
+    center.start(model: model)
+    #expect(await fixture.eventually { center.snapshots[fixture.project.id]?.cards.count == 3 })
+    var run = JobRun(jobID: job.id, engine: .claude, name: job.name, started: Date()); run.threadID = "routine"
+    await model.recordAttention(run, status: .completed, output: "BLOCKER: V-1521 Example company: CAPTCHA\nBLOCKER: Renew the token. The search stops tomorrow.")
+    // The card asks about V-1521; only the other message is listed.
+    #expect(model.attention.open.count == 2 && model.overviewAttention.map(\.headline.title) == ["Renew the token."] && model.needsYouCount == 4)
+    #expect(model.chatStateSignals.important == ["routine"])
+
+    // The card is gone, so its question is settled; the other message stays.
+    var text = try String(contentsOf: fixture.file, encoding: .utf8)
+    text = text.replacingOccurrences(of: "V-1521", with: "V-1522")
+    try Data(text.utf8).write(to: fixture.file, options: .atomic)
+    await center.reread()
+    #expect(await fixture.eventually { model.attention.open.count == 1 })
+    #expect(model.overviewAttention.map(\.headline.title) == ["Renew the token."] && model.attention.resolved.first?.resolvedAutomatically == true)
+}
+
 @Test @MainActor func theWebClientGetsTheSamePageAndMayRunOnlyListedRoutines() async throws {
     let fixture = try OverviewFixture(), model = fixture.model, center = model.projectOverviews
     defer { try? FileManager.default.removeItem(at: fixture.root) }
@@ -284,6 +308,7 @@ private let exampleFile = URL(fileURLWithPath: #filePath).deletingLastPathCompon
     model.jobLedger.jobs = [daily, manual]; model.jobLedger.runs = [run]
     model.state.chats = [
         fixture.chat("routine") { $0.scheduledJobID = daily.id },
+        fixture.chat("Overview on the web") { $0.lastTurnFailed = true; $0.recap = "Failed to authenticate. Log in again." },
         fixture.chat("Compare two offers") { $0.turnCheck = TurnCheck(checkedUpdatedAt: $0.updated, waits: true, summary: "Which offer should I answer first?") },
         fixture.chat("Update the CV template"),
         fixture.chat("Fix the header", in: fixture.other) {
@@ -317,17 +342,27 @@ private let exampleFile = URL(fileURLWithPath: #filePath).deletingLastPathCompon
     let names = ["codex-headroom-client", "job-search", "nextjs-sanity-platform", "acedia-desk-v2", "super-wiki", "psy-wiki"]
     let projects = names.map { Project(path: fixture.root.appendingPathComponent($0).path) }
     model.state.projects = projects; model.state.overviewActions = []; model.jobLedger.jobs = []; model.jobLedger.runs = []
-    func asks(_ title: String, _ project: Project, _ question: String) -> Chat {
-        fixture.chat(title, in: project) { $0.turnCheck = TurnCheck(checkedUpdatedAt: $0.updated, waits: true, summary: question) }
+    func asks(_ title: String, _ project: Project, _ question: String, _ context: String = "", _ options: [String] = []) -> Chat {
+        fixture.chat(title, in: project) {
+            $0.turnCheck = TurnCheck(checkedUpdatedAt: $0.updated, waits: true, summary: question, question: .init(text: question, context: context, options: options))
+        }
     }
     model.state.chats = [
-        asks("Find what makes the app slow", projects[0], "Start with the long chats? They stutter because of the minimap; the agent found the cause and proposes the order of work."),
-        asks("Applications", projects[1], "Help with two applications? One needs a button and a check that only you can pass, the other needs a code from a letter. Both close on 26 December, so there are three days left for them."),
+        asks("Find what makes the app slow", projects[0], "Start making the app faster?",
+             "The agent found what slows the app down and proposes the order of work. It fixes the long chats first.", ["Start with the long chats"]),
+        asks("Applications", projects[1], "Which of the two applications should be finished first?",
+             "One needs a button and a check that only you can pass, the other needs a code from a letter. Both close on 26 December, so there are three days left for them.",
+             ["Open the first application and fill in the form", "Open the second application and wait for the code", "Skip both applications"]),
         asks("Where the project goes next", projects[2], "Where should the trial site live?"),
+        asks("Hidden behind the button", projects[3], "Is this one hidden?"),
         fixture.chat("Coordinator design with a long title that does not fit", in: projects[0]), fixture.chat("Fix the header", in: projects[0]),
     ] + (1...3).map { number in fixture.chat("Done \(number)", in: projects[0]) { $0.unreadCompletionID = "c"; $0.recap = "The change is ready." } }
       + (4...5).map { number in fixture.chat("Done \(number)", in: projects[number - 1]) { $0.unreadCompletionID = "c"; $0.updated = Date().addingTimeInterval(-90_000) } }
       + [fixture.chat("Read before", in: projects[0]) { $0.recap = "Nothing to do." }]
+    for (age, index) in model.state.chats.indices.prefix(4).enumerated() {
+        model.state.chats[index].updated = Date().addingTimeInterval(-60 * Double(age + 1))
+        model.state.chats[index].turnCheck?.checkedUpdatedAt = model.state.chats[index].updated
+    }
     for id in ["Coordinator design with a long title that does not fit", "Fix the header"] { model.runs[id, default: ChatRunState()].running = true }
     model.activity.setTurnProgress(TurnProgressState(turnID: "t", steps: (1...5).map { .init(title: "Step \($0)", status: $0 <= 3 ? .completed : $0 == 4 ? .inProgress : .pending) }), for: "Fix the header")
     defer { InterfaceZoom.shared.set(1) }

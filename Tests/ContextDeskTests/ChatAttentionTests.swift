@@ -62,6 +62,14 @@ private func state(_ set: (inout ChatState.Facts) -> Void) -> ChatState {
     #expect(loaded.currentTurnCheck == chat.turnCheck)
     loaded.updated = loaded.updated.addingTimeInterval(1)
     #expect(loaded.currentTurnCheck == nil)
+
+    // A check saved before questions existed still reads; one that waits is made again.
+    let old = Data(#"{"checkedUpdatedAt":1000,"waits":true,"summary":"Which option?"}"#.utf8)
+    let check = try JSONDecoder().decode(TurnCheck.self, from: old)
+    #expect(check.summary == "Which option?" && check.question == nil && check.reply == nil && check.isOutdated)
+    var asking = TurnCheck(checkedUpdatedAt: chat.updated, waits: true, summary: "S", question: .init(text: "Q?", context: "C", options: ["A"]))
+    asking.reply = "A"
+    #expect(try JSONDecoder().decode(TurnCheck.self, from: JSONEncoder().encode(asking)) == asking && !asking.isOutdated)
 }
 
 @Test func turnTriageWithoutAModelTakesTheQuestionOrTheStartOfTheWholeAnswer() throws {

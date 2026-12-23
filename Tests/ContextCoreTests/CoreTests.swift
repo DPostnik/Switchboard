@@ -97,11 +97,12 @@ import Testing
     #expect(AutoArchiveTimeout.fourHours.title(language: .english) == "4h")
     #expect(AutoArchiveTimeout.fourHours.title(language: .russian) == "4 ч")
 
-    let validated = try TurnTriage.validate(#"{"decision":"waiting","summary":"Waiting for plan options\nfrom user"}"#)
+    let noQuestion = #","question":"","context":"","options":[]}"#, input = try TurnTriage.encode(.init(title: "Plan", messages: []))
+    let validated = try TurnTriage.validate(#"{"decision":"waiting","summary":"Waiting for plan options\nfrom user""# + noQuestion, input: input)
     #expect(validated == TurnTriage.Outcome(decision: .waiting, summary: "Waiting for plan options from user"))
-    let archived = try TurnTriage.validate(#"{"decision":"done","summary":"Done"}"#)
+    let archived = try TurnTriage.validate(#"{"decision":"done","summary":"Done""# + noQuestion, input: input)
     #expect(archived == TurnTriage.Outcome(decision: .done, summary: "Done"))
-    #expect(throws: Error.self) { try TurnTriage.validate(#"{"decision":"waiting","summary":"   "}"#) }
+    #expect(throws: Error.self) { try TurnTriage.validate(#"{"decision":"waiting","summary":"   ""# + noQuestion, input: input) }
 
     let questionExcerpt = TurnTriage.Excerpt(title: "Plan", messages: [
         .init(role: "user", text: "Let's design MCP"),
@@ -168,4 +169,62 @@ import Testing
     #expect(try TurnTriage.encode(TurnTriage.excerpt(title: "Build", turns: [])).contains("\"backgroundWork\":false"))
     #expect(TurnTriage.instructions(language: .english).contains("in English, even when the conversation is in another language"))
     #expect(TurnTriage.instructions(language: .russian).contains("in Russian, even when the conversation is in another language"))
+}
+
+/// One answer of the light model to a chat whose final message offers two steps.
+private func triageAnswer(_ options: [(String, String)], question: String = "Start with the long chats?", context: String = "They stutter.",
+                          decision: String = "waiting", final: String = "I can **start with the long chats** or `measure first`. Which one?") throws -> TurnTriage.Outcome {
+    let answer: [String: Any] = ["decision": decision, "summary": "Choose the order.", "question": question, "context": context,
+                                 "options": options.map { ["text": $0.0, "quote": $0.1] }]
+    let input = try TurnTriage.encode(.init(title: "Speed", messages: [.init(role: "user", text: "Drop the cache?"), .init(role: "assistant", text: final)]))
+    return try TurnTriage.validate(String(decoding: JSONSerialization.data(withJSONObject: answer), as: UTF8.self), input: input)
+}
+
+@Test func aWaitingCheckCarriesTheQuestionAndOnlyRepliesTheAgentOffered() throws {
+    let long = ("Start with the long chats", "start with the long chats"), measure = ("Measure first", "«Measure  first»")
+    #expect(try triageAnswer([long, measure]).question
+            == .init(text: "Start with the long chats?", context: "They stutter.", options: ["Start with the long chats", "Measure first"]))
+    #expect(try triageAnswer([]).question?.options == [])
+    // One reply the final message does not offer removes all: a list with a gap would mislead.
+    #expect(try triageAnswer([long, ("Drop the cache", "drop the cache")]).question?.options == [])
+    #expect(try triageAnswer([long, ("Later", "")]).question?.options == [])
+    #expect(try triageAnswer([long, measure, ("A", "which one"), ("B", "which one")]).question?.options == [])
+    // Never cut, never a command, a mention or an ID.
+    for text in [String(repeating: "a", count: TurnTriage.maximumOptionLength + 1), "/compact", "!ls", "See @notes.md", "  ",
+                 "Open switchboard-chat:8D3C36B0-8E6F-49EF-BB8A-6D885CAF7055"] {
+        #expect(try triageAnswer([(text, "measure first")]).question?.options == [])
+    }
+    // Line breaks and direction marks cannot make the button show something else than it sends.
+    #expect(try triageAnswer([("Measure\n\u{202E}first", "measure first")]).question?.options == ["Measure first"])
+    let cut = try #require(try triageAnswer([], question: String(repeating: "q", count: 500), context: String(repeating: "c", count: 900)).question)
+    #expect(cut.text.count == TurnTriage.maximumQuestionLength && cut.context.count == TurnTriage.maximumContextLength)
+    #expect(try triageAnswer([long], question: " ").question == nil)
+    #expect(try triageAnswer([long], decision: "done").question == nil)
+}
+
+@Test func aCheckWithAWrongShapeIsRefused() throws {
+    let input = try TurnTriage.encode(.init(title: "", messages: []))
+    for output in [
+        #"{"decision":"waiting","summary":"S"}"#,
+        #"{"decision":"waiting","summary":"S","question":"Q","context":"","options":[],"extra":1}"#,
+        #"{"decision":"maybe","summary":"S","question":"Q","context":"","options":[]}"#,
+        #"{"decision":"waiting","summary":"S","question":null,"context":"","options":[]}"#,
+        #"{"decision":"waiting","summary":"S","question":"Q","context":"","options":["Yes"]}"#,
+        #"{"decision":"waiting","summary":"S","question":"Q","context":"","options":[{"text":"Yes"}]}"#,
+        #"{"decision":"waiting","summary":"S","question":"Q","context":"","options":{}}"#,
+        #"[]"#, "{\"decision\":\"done\",\"summary\":\"" + String(repeating: "s", count: 9_000) + "\",\"question\":\"\",\"context\":\"\",\"options\":[]}",
+    ] {
+        #expect(throws: (any Error).self) { try TurnTriage.validate(output, input: input) }
+    }
+}
+
+@Test func aLaunchedCardSettlesTheRequestToLaunchIt() throws {
+    func excerpt(_ text: String, launched: Bool) -> TurnTriage.Excerpt {
+        .init(title: "Plan", messages: [.init(role: "assistant", text: text)], launchedHandoff: launched)
+    }
+    #expect(TurnTriage.heuristic(excerpt("Step 1 is ready. Please confirm the launch card.", launched: false)).decision == .waiting)
+    #expect(TurnTriage.heuristic(excerpt("Step 1 is ready. Please confirm the launch card.", launched: true)).decision == .done)
+    #expect(TurnTriage.heuristic(excerpt("The card is ready. Which project do you mean?", launched: true)).decision == .waiting)
+    #expect(TurnTriage.instructions.contains("\"launchedHandoff\" is true"))
+    #expect(try TurnTriage.encode(excerpt("", launched: true)).contains("\"launchedHandoff\":true"))
 }

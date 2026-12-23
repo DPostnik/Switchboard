@@ -25,7 +25,7 @@ extension DeskModel {
     var chatStateSignals: ChatStateSignals {
         var signals = ChatStateSignals(browser: Set(browserAssist.items.compactMap(\.chatID)), restart: Set(restartWaitingChatIDs),
                                        pullRequests: Set(pullRequests.openAlerts.map(\.chatID)))
-        for item in attention.items where item.isOpen {
+        for item in overviewAttention {
             guard let id = item.threadID else { continue }
             if item.kind == .quotaWait { signals.quota.insert(id) } else { signals.important.insert(id) }
         }

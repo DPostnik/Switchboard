@@ -146,3 +146,115 @@ func handoffLaunchesOnlyWithAnAcceptedMessage(_ submit: SubmitCase, web: Bool) a
     #expect(await model.deliverScheduled(claimed, run: run, project: fixture.project, agent: fixture.connection) == .rejected)
     #expect(await fixture.agent.submitted.count == 1)
 }
+
+// MARK: Answers from the Overview page
+
+private extension DeliveryFixture {
+    var id: String { chat.id }
+    var waits: Bool { model.attentionChats.contains { $0.chat.id == id && $0.waiting == .reply } }
+    var sent: [String] { get async { await agent.submitted.map(\.prompt) } }
+    /// The chat asks; returns the version of the chat the question belongs to.
+    func ask(_ options: [String] = ["Start with the long chats", "Measure first"]) -> Date {
+        model.state.chats[0].turnCheck = TurnCheck(checkedUpdatedAt: model.state.chats[0].updated, waits: true, summary: "Choose the order.",
+                                                   question: .init(text: "Start with the long chats?", context: "They stutter.", options: options))
+        return model.state.chats[0].updated
+    }
+}
+
+@Test @MainActor func anAnswerSendsExactlyTheTextOfItsButtonOnce() async throws {
+    let fixture = try await DeliveryFixture(.turn), model = fixture.model
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let asked = fixture.ask()
+    #expect(fixture.waits)
+    // Only a listed option, and only for the version of the chat the user saw.
+    #expect(await model.answerQuestion(fixture.id, option: "Delete everything", checkedAt: asked) == .rejected)
+    #expect(await model.answerQuestion(fixture.id, option: "Measure first", checkedAt: asked.addingTimeInterval(-1)) == .rejected)
+    #expect(await fixture.sent.isEmpty && fixture.waits)
+
+    async let first = model.answerQuestion(fixture.id, option: "Measure first", checkedAt: asked)
+    async let second = model.answerQuestion(fixture.id, option: "Measure first", checkedAt: asked)
+    #expect(Set(await [first, second].map(String.init(describing:))) == ["accepted", "rejected"])
+    let sent = await fixture.sent
+    #expect(sent.count == 1 && sent[0] == "Measure first")
+    #expect(!fixture.waits)
+}
+
+@Test(arguments: [SubmitCase.uncertain, .unavailable, .noTurnID]) @MainActor
+func anAnswerWithAnUnclearOutcomeIsNeverRepeated(_ submit: SubmitCase) async throws {
+    let fixture = try await DeliveryFixture(submit), model = fixture.model
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let asked = fixture.ask()
+    #expect(await model.answerQuestion(fixture.id, option: "Measure first", checkedAt: asked) == .unknown)
+    let check = try #require(model.chat(fixture.id)?.currentTurnCheck)
+    #expect(check.waits && check.reply == "Measure first")
+    // After a relaunch nothing runs, and the page still knows about the answer.
+    model.runs = [:]
+    #expect(fixture.waits)
+    #expect(await model.answerQuestion(fixture.id, option: "Measure first", checkedAt: check.checkedUpdatedAt) == .rejected)
+    #expect(await model.answerQuestion(fixture.id, option: "Start with the long chats", checkedAt: check.checkedUpdatedAt) == .rejected)
+    #expect(await fixture.sent.count == 1)
+    model.clearChatWaiting(fixture.id)
+    #expect(!fixture.waits)
+}
+
+@Test @MainActor func anAnswerThatWasNotSentCanBeGivenAgain() async throws {
+    let fixture = try await DeliveryFixture(.notSent), model = fixture.model
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let asked = fixture.ask()
+    #expect(await model.answerQuestion(fixture.id, option: "Measure first", checkedAt: asked) == .rejected)
+    #expect(fixture.waits && model.chat(fixture.id)?.currentTurnCheck?.reply == nil)
+    await fixture.agent.setSubmitReply(nil)
+    #expect(await model.answerQuestion(fixture.id, option: "Measure first", checkedAt: asked) == .accepted)
+}
+
+@Test @MainActor func anAnswerButtonCannotTouchAPermissionRequestOrAChangedChat() async throws {
+    let fixture = try await DeliveryFixture(.turn), model = fixture.model
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    var asked = fixture.ask(["Yes"])
+    model.pending = [PendingAction(interaction: AgentInteraction(id: UUID(), session: try #require(fixture.chat.nativeSession), turn: "t",
+                                                                 kind: .approval(canAllow: true), reason: nil, details: "rm"), threadID: fixture.id)]
+    #expect(model.chatState(try #require(model.chat(fixture.id)), model.chatStateContext()) == .waiting(.approval))
+    #expect(await model.answerQuestion(fixture.id, option: "Yes", checkedAt: asked) == .rejected)
+    #expect(model.pending.count == 1)
+    model.pending = []
+    // A new message or turn dates the chat anew.
+    model.state.chats[0].updated = Date().addingTimeInterval(5)
+    #expect(await model.answerQuestion(fixture.id, option: "Yes", checkedAt: asked) == .rejected)
+    asked = fixture.ask(["Yes"])
+    model.runs[fixture.id, default: ChatRunState()].running = true
+    #expect(await model.answerQuestion(fixture.id, option: "Yes", checkedAt: asked) == .rejected)
+    #expect(await fixture.sent.isEmpty)
+}
+
+@Test @MainActor func aQuestionMarkedNotRelevantStaysAwayUntilTheNextReply() async throws {
+    let fixture = try await DeliveryFixture(.turn), model = fixture.model
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    _ = fixture.ask()
+    let before = model.state.chats[0].updated
+    model.clearChatWaiting(fixture.id)
+    #expect(!fixture.waits && model.needsYouCount == 0 && model.state.chats[0].updated == before && !model.state.chats[0].isArchived)
+    // Neither the timer nor a relaunch asks again about the same reply.
+    #expect(!model.needsTurnCheck(fixture.id))
+    model.resumeTurnChecks()
+    #expect(model.turnCheckTimers.isEmpty)
+    model.state.chats[0].updated = before.addingTimeInterval(60)
+    _ = fixture.ask()
+    #expect(fixture.waits)
+}
+
+@Test @MainActor func aQuestionOfAnOlderBuildIsCheckedOnceMore() async throws {
+    let fixture = try await DeliveryFixture(.turn), model = fixture.model
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    var calls = 0
+    model.turnTriageOverride = { _ in calls += 1; return .init(decision: .waiting, summary: "Choose.", question: .init(text: "Which one?")) }
+    model.turnCheckDelay = .seconds(30)
+    model.state.chats[0].updated = Date().addingTimeInterval(-5 * 24 * 3600)
+    model.state.chats[0].turnCheck = TurnCheck(checkedUpdatedAt: model.state.chats[0].updated, waits: true, summary: "Old", version: nil)
+    model.resumeTurnChecks()
+    #expect(model.turnCheckTimers.count == 1 && model.needsTurnCheck(fixture.id) && fixture.waits)
+    model.stopTurnChecks()
+    #expect(await model.checkTurn(fixture.id)?.question?.text == "Which one?")
+    _ = await model.checkTurn(fixture.id)
+    model.resumeTurnChecks()
+    #expect(calls == 1 && model.turnCheckTimers.isEmpty && !model.needsTurnCheck(fixture.id))
+}

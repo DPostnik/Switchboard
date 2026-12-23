@@ -7,17 +7,32 @@ public struct TurnCheck: Codable, Hashable, Sendable {
     public var checkedUpdatedAt: Date
     public var waits: Bool
     public var summary: String
+    /// Nil for a check without a model and for one saved before questions existed.
+    public var question: AgentTurnQuestion?
+    /// The option whose sending started. It is saved before the message goes out and removed only when nothing was sent,
+    /// so an answer with an unclear outcome is never offered again.
+    public var reply: String?
+    /// `TurnTriage.version` that made the check; nil before questions existed.
+    public var version: Int?
 
-    public init(checkedUpdatedAt: Date, waits: Bool, summary: String) {
+    public init(checkedUpdatedAt: Date, waits: Bool, summary: String, question: AgentTurnQuestion? = nil, version: Int? = TurnTriage.version) {
         self.checkedUpdatedAt = checkedUpdatedAt
         self.waits = waits
         self.summary = summary
+        self.question = question
+        self.version = version
     }
+
+    /// Made before checks carried a question: a chat that still waits is checked once more.
+    public var isOutdated: Bool { waits && version == nil }
 }
 
 /// Contract, prompt, schema, validation and offline heuristic of the one question exact rules cannot answer:
-/// does the finished turn wait for the user. The same answer carries the chat's short summary.
+/// does the finished turn wait for the user. The same answer carries the chat's short summary and the question itself.
 public enum TurnTriage {
+    /// Increased when saved checks must be made again.
+    public static let version = 1
+
     public enum Decision: String, Codable, Equatable, Sendable {
         case waiting
         case done
@@ -26,10 +41,12 @@ public enum TurnTriage {
     public struct Outcome: Equatable, Sendable {
         public let decision: Decision
         public let summary: String
+        public let question: AgentTurnQuestion?
 
-        public init(decision: Decision, summary: String) {
+        public init(decision: Decision, summary: String, question: AgentTurnQuestion? = nil) {
             self.decision = decision
             self.summary = summary
+            self.question = question
         }
     }
 
@@ -48,11 +65,14 @@ public enum TurnTriage {
         public let messages: [Message]
         /// The chat's own background tasks still run; the agent usually goes on when they end.
         public let backgroundWork: Bool
+        /// The user has launched the new chat this turn prepared, so its request to launch the card is settled.
+        public let launchedHandoff: Bool
 
-        public init(title: String, messages: [Message], backgroundWork: Bool = false) {
+        public init(title: String, messages: [Message], backgroundWork: Bool = false, launchedHandoff: Bool = false) {
             self.title = title
             self.messages = messages
             self.backgroundWork = backgroundWork
+            self.launchedHandoff = launchedHandoff
         }
     }
 
@@ -60,11 +80,16 @@ public enum TurnTriage {
     public static let maximumMessageChars = 2_400
     static let answerHeadChars = 800
     public static let maximumSummaryLength = 240
+    public static let maximumQuestionLength = 160
+    public static let maximumContextLength = 320
+    public static let maximumOptions = 3
+    /// A longer option is dropped, never cut: the button sends exactly what it shows.
+    public static let maximumOptionLength = 80
 
     /// Without the explicit "even when" the light models answer in the language of the conversation.
     public static func instructions(language: AppLanguage) -> String {
         let name = language == .russian ? "Russian" : "English"
-        return instructions + "\nAlways write the summary in \(name), even when the conversation is in another language; translate what it says."
+        return instructions + "\nAlways write the summary, question, context and option texts in \(name), even when the conversation is in another language; translate what it says."
     }
 
     static let instructions = """
@@ -76,7 +101,13 @@ public enum TurnTriage {
     - Work paused midway and is explicitly blocked waiting on the user to act or reply.
     Choose "done" when the user's request or question was resolved and concluded, or the chat is a completed task or status report with no blocking user decision — even if the assistant adds passive, optional, or conditional closing notes (for example: "if X fails later, let me know", "CI is still running in the background", "check it when convenient", "not yet tested live — send the error if it breaks", or "let me know if you need anything else").
     An assistant that will continue by itself (after its own command, build, timer, restart, or another chat) does not wait for the user: choose "done" and say what it is waiting for. The same holds when "backgroundWork" is true, because its own tasks are still running. Only a direct question or request to the user in the final message makes such a chat "waiting".
+    When "launchedHandoff" is true, the user has already launched the new chat that the assistant prepared, although the final message still asks to launch it. A request to launch, start, confirm or check that card or its first step is settled and is never the question; choose "waiting" only when the final message asks something else that blocks the assistant.
     Write a summary of one or two short sentences, under 200 characters in total, no Markdown. When waiting, say what the user must decide or do. When done, say what was achieved or what still runs.
+    When waiting, also fill "question", "context" and "options" for a person who does not remember this chat and will not open it:
+    - "question": the one thing to decide or do, as one direct question under 100 characters. Name the subject, not "this" or "the plan".
+    - "context": one or two short sentences, under 250 characters in total: what happened and why the decision matters, with a deadline if there is one. Use everyday words. Leave out file names, commit and chat IDs, code and internal terms, and do not repeat the question.
+    - "options": up to 3 replies that the assistant itself offered in its final message, most recommended first. A next step it proposes and asks to approve is one option. "text" is the user's complete reply, under 60 characters, clear without the question, for example "Start with the long chats". "quote" is a short exact copy of the words in the final message that offer it. Never invent an option, a refusal or a delay that the final message does not offer. Use an empty list when it offers none, offers more than 3, or needs the user's own words, a file, a secret, or an action outside the chat such as a click, a sign-in or a launch.
+    When done, "question" and "context" are empty strings and "options" is an empty list.
     Return only the JSON object required by the schema.
     """
 
@@ -84,13 +115,20 @@ public enum TurnTriage {
         "type": .string("object"), "additionalProperties": .bool(false),
         "properties": .object([
             "decision": .object(["type": .string("string"), "enum": .array([.string("waiting"), .string("done")])]),
-            "summary": .object(["type": .string("string")])
+            "summary": .object(["type": .string("string")]),
+            "question": .object(["type": .string("string")]),
+            "context": .object(["type": .string("string")]),
+            "options": .object(["type": .string("array"), "items": .object([
+                "type": .string("object"), "additionalProperties": .bool(false),
+                "properties": .object(["text": .object(["type": .string("string")]), "quote": .object(["type": .string("string")])]),
+                "required": .array([.string("text"), .string("quote")])
+            ])])
         ]),
-        "required": .array([.string("decision"), .string("summary")])
+        "required": .array(["decision", "summary", "question", "context", "options"].map(JSONValue.string))
     ])
 
     /// Builds a bounded excerpt of the latest user/assistant exchanges for triage.
-    public static func excerpt(title: String, turns: [AgentHistoryTurn], backgroundWork: Bool = false) -> Excerpt {
+    public static func excerpt(title: String, turns: [AgentHistoryTurn], backgroundWork: Bool = false, launchedHandoff: Bool = false) -> Excerpt {
         var collected: [Message] = []
         for turn in turns {
             for item in turn.items where item.kind == "user" || item.kind == "assistant" {
@@ -107,7 +145,7 @@ public enum TurnTriage {
                 : String(message.text.prefix(maximumMessageChars - 1)) + "…"
             return Message(role: message.role, text: clipped)
         }
-        return Excerpt(title: title, messages: recent, backgroundWork: backgroundWork)
+        return Excerpt(title: title, messages: recent, backgroundWork: backgroundWork, launchedHandoff: launchedHandoff)
     }
 
     public static func encode(_ excerpt: Excerpt) throws -> String {
@@ -116,16 +154,44 @@ public enum TurnTriage {
         return String(decoding: try encoder.encode(excerpt), as: UTF8.self)
     }
 
-    public static func validate(_ output: String) throws -> Outcome {
-        struct Raw: Decodable {
-            let decision: Decision
-            let summary: String
+    /// `input` is the encoded excerpt the model saw: an option counts only when the final message offers it.
+    public static func validate(_ output: String, input: String) throws -> Outcome {
+        guard output.utf8.count <= 8_192 else { throw invalid() }
+        let raw = try JSONDecoder().decode(JSONValue.self, from: Data(output.utf8)).object
+        guard Set(raw.keys) == ["decision", "summary", "question", "context", "options"],
+              let decision = raw["decision"]?.string.flatMap(Decision.init(rawValue:)), let summary = raw["summary"]?.string,
+              let question = raw["question"]?.string, let context = raw["context"]?.string, case .array(let entries)? = raw["options"] else { throw invalid() }
+        let offers = try entries.map { entry -> (text: String, quote: String) in
+            guard Set(entry.object.keys) == ["text", "quote"], let text = entry["text"].string, let quote = entry["quote"].string else { throw invalid() }
+            return (text, quote)
         }
-        guard output.utf8.count <= 4_096 else { throw invalid() }
-        let raw = try JSONDecoder().decode(Raw.self, from: Data(output.utf8))
-        let cleaned = sanitize(raw.summary)
+        let cleaned = sanitize(summary), asked = sanitize(question, limit: maximumQuestionLength)
         guard !cleaned.isEmpty else { throw invalid() }
-        return Outcome(decision: raw.decision, summary: cleaned)
+        guard decision == .waiting, !asked.isEmpty else { return Outcome(decision: decision, summary: cleaned) }
+        let final = try JSONDecoder().decode(Excerpt.self, from: Data(input.utf8)).messages.last
+        return Outcome(decision: decision, summary: cleaned, question: AgentTurnQuestion(
+            text: asked, context: sanitize(context, limit: maximumContextLength),
+            options: options(offers, in: final?.role == "assistant" ? final?.text ?? "" : "")))
+    }
+
+    /// All offered replies or none: a list with a gap would mislead. The text goes to the chat as the user's message, so it must
+    /// be plain words: no app or CLI command ("/", "!", "#", "@") and no ID, which would open another chat to this one.
+    private static func options(_ offers: [(text: String, quote: String)], in message: String) -> [String] {
+        guard offers.count <= maximumOptions else { return [] }
+        let source = comparable(message)
+        var result: [String] = []
+        for offer in offers {
+            let text = singleLine(offer.text), quote = comparable(offer.quote)
+            guard text.count <= maximumOptionLength, let first = text.first, first.isLetter || first.isNumber, !text.contains("@"),
+                  ChatReferences.identifiers(in: text).isEmpty, quote.count >= 2, source.contains(quote), !result.contains(text) else { return [] }
+            result.append(text)
+        }
+        return result
+    }
+
+    /// Letters and digits only, so markup, quotes and spacing do not hide a true quote.
+    private static func comparable(_ text: String) -> String {
+        text.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
     }
 
     /// Offline answer when no model is available: the question it found, or the start of the final message.
@@ -146,7 +212,7 @@ public enum TurnTriage {
         // Check for explicit prompt to pick numbered options / reply with a choice, ignoring conditional closing caveats.
         let conditionalCaveatPattern = #"(?i)(?:^|[\s,.;:—–-])(?:if\b[^.!?]*\b(?:fail|fails|failed|break|breaks|broken|error|errors|issue|issues|problem|problems|wrong|unknown|later|needed)\b|если\b[^.!?]*(?:ошибк|слома|упад|неизвестн|проблем|позже|понадобит))"#
         let promptPattern = #"(?i)(?:(?<!\p{L})(?:выбери(?:те)?|напиши(?:те)?\s+выбран|какой\s+вариант|подтверди(?:те)?|продолжать)(?!\p{L})|\b(?:choose|pick|reply with|let me know which|which option|confirm)\b)"#
-        if let request = tail.last(where: { line in
+        if !excerpt.launchedHandoff, let request = tail.last(where: { line in
             line.range(of: conditionalCaveatPattern, options: .regularExpression) == nil
                 && line.range(of: promptPattern, options: .regularExpression) != nil
         }) {
@@ -156,12 +222,15 @@ public enum TurnTriage {
             ?? L10n.text("Нет открытых вопросов", "No open questions", language: language))
     }
 
-    private static func sanitize(_ text: String) -> String {
-        let singleLine = text.unicodeScalars.map { CharacterSet.controlCharacters.contains($0) ? " " : String($0) }.joined()
+    private static func singleLine(_ text: String) -> String {
+        text.unicodeScalars.map { CharacterSet.controlCharacters.contains($0) ? " " : String($0) }.joined()
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard singleLine.count > maximumSummaryLength else { return singleLine }
-        return String(singleLine.prefix(maximumSummaryLength - 1)).trimmingCharacters(in: .whitespaces) + "…"
+    }
+
+    private static func sanitize(_ text: String, limit: Int = maximumSummaryLength) -> String {
+        let line = singleLine(text)
+        guard line.count > limit else { return line }
+        return String(line.prefix(limit - 1)).trimmingCharacters(in: .whitespaces) + "…"
     }
 
     private static func invalid() -> ClientFailure {

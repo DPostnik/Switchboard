@@ -114,7 +114,7 @@ public enum TurnRecap {
         return result
     }
 
-    private static func sentences(_ text: String) -> [String] {
+    static func sentences(_ text: String) -> [String] {
         // Split only where punctuation is followed by a space, so "2.1.292" stays whole;
         // a part starting in lower case ("e.g. this") belongs to the previous one.
         var result: [String] = []

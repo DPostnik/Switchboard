@@ -115,6 +115,9 @@ import ContextCore
         return nil
     }
 
+    /// Start of the event in the source chat's log; `TurnTriage.Excerpt.launchedHandoff` reads it.
+    nonisolated static let handoffLaunchedEvent = "Launched handoff chat"
+
     func launchHandoffProposalOutcome(_ id: String, projectID: UUID, agent: AgentConnectionID, roleID: String? = nil,
                                       model requestedModel: String?, effort requestedEffort: String?,
                                       roleAddOns requestedRoleAddOns: [String]? = nil,
@@ -476,9 +479,11 @@ import ContextCore
             await refreshHandoffProposalsAsync()
 
             ChatEventLog.append(chat: proposal.sourceChatID, kind: "handoff",
-                                text: "Launched handoff chat \(trimmedTitle) (switchboard-chat:\(reservedID)) in \(targetProject.name)")
+                                text: Self.handoffLaunchedEvent + " \(trimmedTitle) (switchboard-chat:\(reservedID)) in \(targetProject.name)")
             ChatEventLog.append(chat: reservedID, kind: "handoff",
                                 text: "Started as handoff from switchboard-chat:\(proposal.sourceChatID)")
+            // The card held back the check of the turn that prepared it.
+            scheduleTurnCheck(proposal.sourceChatID)
 
             if openAfterLaunch {
                 await openChat(chat)

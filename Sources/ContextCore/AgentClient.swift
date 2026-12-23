@@ -215,9 +215,9 @@ public actor AgentGenerationRunner {
         let request = AgentGenerationRequest(source: source, recipe: .turnTriageV1, historicalInput: input,
             model: .init(context: context, model: model), route: route.agentRoute, language: language.rawValue)
         active = request.id; defer { active = nil }
-        guard case .turnTriage(let waits, let summary, let usage) = try await integration.generate(request, environment: environment, willStart: {}).value() else {
+        guard case .turnTriage(let waits, let summary, let question, let usage) = try await integration.generate(request, environment: environment, willStart: {}).value() else {
             throw AgentOperationFailure(rejection: .invalidResponse, failure: nil)
         }
-        return (.init(decision: waits ? .waiting : .done, summary: summary), usage)
+        return (.init(decision: waits ? .waiting : .done, summary: summary, question: question), usage)
     }
 }

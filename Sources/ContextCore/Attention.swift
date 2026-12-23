@@ -25,6 +25,25 @@ public struct AttentionItem: Identifiable, Codable, Equatable, Sendable {
     /// Set when a later successful run cleared a run problem; blockers are only resolved by the user.
     public var resolvedAutomatically = false
     public var isOpen: Bool { resolved == nil }
+    /// The project's Overview card that asks the same, so the page shows only the card. The message closes with that card.
+    public var cardID: String?
+
+    /// A blocker's first sentence says what to do, the rest explains it (`AttentionMarkers.instructions`).
+    public var headline: (title: String, context: String?) {
+        guard kind == .blocker else { return (text, detail) }
+        let sentences = TurnRecap.sentences(text)
+        guard let first = sentences.first, sentences.count > 1 else { return (text, detail) }
+        return (first, sentences.dropFirst().joined(separator: " "))
+    }
+
+    /// The report names the card's ID ("V-1517") or repeats its title.
+    public func isAbout(card id: String, title: String) -> Bool {
+        guard kind == .blocker else { return false }
+        if AttentionLedger.key(text) == AttentionLedger.key(title) { return true }
+        // A bare number or a plain word would match by accident.
+        guard id.contains(where: \.isNumber), id.contains(where: \.isLetter) else { return false }
+        return text.range(of: "(?<![\\p{L}\\p{N}])" + NSRegularExpression.escapedPattern(for: id) + "(?![\\p{L}\\p{N}])", options: .regularExpression) != nil
+    }
     public init(kind: Kind, text: String, detail: String? = nil, jobID: UUID?, jobName: String,
                 runID: UUID?, threadID: String?, now: Date) {
         self.kind = kind; self.text = text; self.detail = detail; self.jobID = jobID; self.jobName = jobName
@@ -63,7 +82,14 @@ public struct AttentionLedger: Codable, Equatable, Sendable {
         var created: [AttentionItem] = []
         func upsert(_ kind: AttentionItem.Kind, _ text: String, detail: String?) {
             let key = Self.key(text)
-            if let index = items.firstIndex(where: { $0.isOpen && $0.kind == kind && $0.jobID == source.jobID && Self.key($0.text) == key }) {
+            func same(_ item: AttentionItem) -> Bool {
+                if Self.key(item.text) == key { return true }
+                // A later run may explain the same request in other words; one run never reports one request twice.
+                let new = AttentionItem(kind: kind, text: text, jobID: nil, jobName: "", runID: nil, threadID: nil, now: now).headline
+                return new.context != nil && item.runID != source.runID && Self.key(item.headline.title) == Self.key(new.title)
+            }
+            if let index = items.firstIndex(where: { $0.isOpen && $0.kind == kind && $0.jobID == source.jobID && same($0) }) {
+                items[index].text = text
                 items[index].lastSeen = now; items[index].occurrences += 1
                 items[index].runID = source.runID; items[index].threadID = source.threadID ?? items[index].threadID
                 items[index].jobName = source.jobName
@@ -125,12 +151,18 @@ public struct AttentionLedger: Codable, Equatable, Sendable {
         items[index].resolved = now; items[index].resolvedAutomatically = false
         return true
     }
+    /// Links a message to the project card that asks the same. Without its card the message is settled.
+    public mutating func setCard(_ card: String?, for id: UUID, now: Date = Date()) {
+        guard let index = items.firstIndex(where: { $0.id == id && $0.isOpen }), items[index].cardID != card else { return }
+        items[index].cardID = card
+        if card == nil { items[index].resolved = now; items[index].resolvedAutomatically = true }
+    }
     @discardableResult public mutating func reopen(_ id: UUID) -> Bool {
         guard let index = items.firstIndex(where: { $0.id == id && !$0.isOpen }) else { return false }
         let key = Self.key(items[index].text)
         // Reopening never creates a duplicate of an item that was reported again meanwhile.
         guard !items.contains(where: { $0.isOpen && $0.kind == items[index].kind && $0.jobID == items[index].jobID && Self.key($0.text) == key }) else { return false }
-        items[index].resolved = nil; items[index].resolvedAutomatically = false
+        items[index].resolved = nil; items[index].resolvedAutomatically = false; items[index].cardID = nil
         return true
     }
     public mutating func clearResolved() { items.removeAll { !$0.isOpen } }
@@ -182,8 +214,8 @@ public enum AttentionMarkers {
     /// Appended to every scheduled run so blockers reach the app's important messages.
     public static func instructions(language: AppLanguage = L10n.language) -> String {
         L10n.text(
-            "В конце ответа добавь по строке `BLOCKER: что мешает и что сделать` для каждого препятствия, которое требует действия или решения пользователя. Иначе не используй этот префикс.",
-            "End with one `BLOCKER: what is blocked and what to do` line per issue that requires the user's action or decision. Omit the prefix otherwise.",
+            "В конце ответа добавь по строке `BLOCKER: что решить или сделать. Что случилось и почему это важно.` для каждого препятствия, которое требует действия или решения пользователя. Пользователь прочитает только эту строку: пиши простыми словами, без имён файлов и внутренних терминов, и укажи срок и номер задачи, если они есть. Иначе не используй этот префикс.",
+            "End with one `BLOCKER: what to decide or do. What happened and why it matters.` line per issue that requires the user's action or decision. The user reads only this line: use plain words without file names or internal terms, and give the deadline and the item's number if there are any. Omit the prefix otherwise.",
             language: language)
     }
 }

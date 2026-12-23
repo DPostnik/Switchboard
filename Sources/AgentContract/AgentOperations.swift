@@ -92,8 +92,21 @@ public enum AgentGenerationOutput: Sendable {
     case summary(AgentSummary, usage: AgentUsage?, seconds: Double)
     /// A concise live progress digest JSON payload for a currently running turn.
     case turnProgress(String)
-    /// Whether a finished turn waits for the user, with a short summary of the chat.
-    case turnTriage(waits: Bool, summary: String, usage: AgentUsage?)
+    /// Whether a finished turn waits for the user, with a short summary of the chat and, when it waits, what to decide.
+    case turnTriage(waits: Bool, summary: String, question: AgentTurnQuestion?, usage: AgentUsage?)
+}
+
+/// What the user must decide, readable without the chat. Plain text written by a model about untrusted chat content.
+public struct AgentTurnQuestion: Codable, Hashable, Sendable {
+    /// The question in one line.
+    public let text: String
+    /// What happened and why it matters; empty when the model gave nothing.
+    public let context: String
+    /// Replies the agent itself offered. A button shows and sends exactly this text.
+    public let options: [String]
+    public init(text: String, context: String = "", options: [String] = []) {
+        self.text = text; self.context = context; self.options = options
+    }
 }
 
 public struct AgentSummary: Codable, Equatable, Sendable {

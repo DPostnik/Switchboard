@@ -10,7 +10,9 @@ struct OverviewView: View {
     @State private var showingResolved = false
     @State private var showingAllDone = false
     @State private var archiving = false
+    @State private var showingAllWaiting = false
     private static let doneLimit = 10
+    private static let waitingLimit = 3
 
     var body: some View {
         let project = model.overviewProject
@@ -238,8 +240,21 @@ struct OverviewView: View {
     private func waitingChats(_ waiting: [(chat: Chat, waiting: ChatState.Waiting)], titled: Bool) -> some View {
         VStack(alignment: .leading, spacing: .ui(6)) {
             if titled { sectionHeader(L10n.text("Чаты", "Chats"), count: waiting.count) }
-            ForEach(waiting, id: \.chat.id) { entry in
-                chatButton(entry.chat) { waitingRow(entry.chat, entry.waiting) }
+            // Lines instead of filled cards, so the grey buttons stand out.
+            VStack(alignment: .leading, spacing: 0) {
+                Divider()
+                ForEach(showingAllWaiting ? waiting[...] : waiting.prefix(Self.waitingLimit), id: \.chat.id) { entry in
+                    switch entry.waiting {
+                    case .reply, .failed: OverviewQuestionRow(model: model, chat: entry.chat, waiting: entry.waiting)
+                    default: chatButton(entry.chat, wash: .clear) { waitingRow(entry.chat, entry.waiting) }.padding(.horizontal, .ui(-14))
+                    }
+                    Divider()
+                }
+            }
+            if waiting.count > Self.waitingLimit {
+                Button(showingAllWaiting ? L10n.text("Показать меньше", "Show less") : L10n.text("Ещё \(waiting.count - Self.waitingLimit)", "\(waiting.count - Self.waitingLimit) more")) {
+                    showingAllWaiting.toggle()
+                }.buttonStyle(DeskButtonStyle(kind: .text, compact: true))
             }
         }
     }
@@ -327,9 +342,10 @@ struct OverviewView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(item.kind == .quotaWait ? L10n.text("Ожидание лимита", "Waiting for quota") : item.kind == .blocker ? L10n.text("Блокер", "Blocker") : L10n.text("Проблема запуска", "Run problem"))
                     .font(.ui(.caption).weight(.semibold)).foregroundStyle(item.isOpen ? tint : .secondary)
-                Text(item.text).font(.ui(.body).weight(.medium)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                if let detail = item.detail {
-                    Text(detail).font(.ui(.callout)).foregroundStyle(.secondary).textSelection(.enabled).lineLimit(6)
+                let headline = item.headline
+                Text(verbatim: headline.title).font(.ui(.body).weight(.medium)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                if let detail = headline.context {
+                    Text(verbatim: detail).font(.ui(.callout)).foregroundStyle(.secondary).textSelection(.enabled).lineLimit(6)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Text(meta(item)).font(.ui(.caption)).foregroundStyle(.secondary)
@@ -369,7 +385,7 @@ struct OverviewView: View {
                          + item.lastSeen.formatted(date: .abbreviated, time: .shortened))
         }
         if let resolved = item.resolved {
-            parts.append((item.resolvedAutomatically ? L10n.text("закрыто успешным запуском ", "cleared by a successful run ") : L10n.text("решено ", "resolved "))
+            parts.append((item.resolvedAutomatically ? L10n.text("закрыто автоматически ", "cleared automatically ") : L10n.text("решено ", "resolved "))
                          + resolved.formatted(date: .abbreviated, time: .shortened))
         }
         return parts.joined(separator: " · ")
@@ -480,7 +496,7 @@ private struct OverviewChatAction: View {
 }
 
 /// Lays its subviews out in lines, like words.
-private struct WrapLayout: Layout {
+struct WrapLayout: Layout {
     let spacing: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
