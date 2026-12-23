@@ -47,6 +47,8 @@ struct DeskView: View {
     @State private var sidebarBeforeDocument: NavigationSplitViewVisibility?
     /// In steps, so resizing the window does not render the shell for every point.
     @State private var windowWidth: CGFloat = 1120
+    /// The conversation is built when it first shows, then kept.
+    @State private var chatOpened = false
     @State private var sidebarViewportHeight: CGFloat = 0
     @State private var sidebarContentHeight: CGFloat = 0
 
@@ -183,16 +185,6 @@ struct DeskView: View {
         } else {
             ToolbarItem(placement: .principal) { DeskModeSwitch(model: model) }
         }
-    }
-    /// The sidebar's search and pages while Overview hides it. An open chat has its own buttons here; the Go menu and the
-    /// command palette open the same pages from it.
-    @ViewBuilder private var pageButtons: some View {
-        Button { model.navigation.paletteShown = true } label: { Label(L10n.text("Поиск", "Search"), systemImage: "magnifyingglass") }
-            .help(L10n.text("Найти чат, проект или команду (⌘K)", "Find a chat, project or command (⌘K)")).pointingHandCursor()
-        Button { model.openSchedule() } label: { Label(L10n.text("По расписанию", "Scheduled jobs"), systemImage: "calendar") }
-            .help(L10n.text("По расписанию", "Scheduled jobs")).pointingHandCursor()
-        Button { model.openArchive() } label: { Label(L10n.text("Архив", "Archive"), systemImage: "archivebox") }
-            .help(L10n.text("Архив", "Archive")).pointingHandCursor()
     }
     private func open(_ request: DeskViewRequest) {
         switch request {
@@ -417,21 +409,33 @@ struct DeskView: View {
                         .padding(.horizontal, .ui(12)).padding(.top, .ui(8))
                         .transition(DeskMotion.slide(from: .top, reduceMotion))
                 }
-                if model.showingArchive {
-                    ArchiveView(model: model)
-                } else if model.showingAttention {
-                    OverviewView(model: model)
-                } else if model.showingJobs {
-                    JobsView(model: model)
-                } else if model.selectedProject == nil {
-                    EmptyState(icon: "folder", title: L10n.text("С каким проектом работаем?", "Which project are we working on?"), text: L10n.text("Проект — это папка на компьютере. Добавь свои проекты, и чаты появятся под каждой папкой слева.", "A project is a folder on your computer. Add your projects, and chats will appear under each folder on the left."))
-                    Button(L10n.text("Добавить проект…", "Add project…")) { model.openProject() }.buttonStyle(DeskButtonStyle()).padding(.bottom, .ui(60))
-                } else { ChatView(model: model) }
+                ZStack {
+                    // An opened chat stays under the pages: building it again took most of a second for a long conversation.
+                    if model.selectedProject != nil, chatOpened || !model.showingPage {
+                        ChatView(model: model, covered: model.showingPage)
+                            .opacity(model.showingPage ? 0 : 1).disabled(model.showingPage)
+                            .allowsHitTesting(!model.showingPage).accessibilityHidden(model.showingPage)
+                    }
+                    if model.showingArchive {
+                        ArchiveView(model: model)
+                    } else if model.showingAttention {
+                        OverviewView(model: model)
+                    } else if model.showingJobs {
+                        JobsView(model: model)
+                    } else if model.selectedProject == nil {
+                        VStack(spacing: 0) {
+                            EmptyState(icon: "folder", title: L10n.text("С каким проектом работаем?", "Which project are we working on?"), text: L10n.text("Проект — это папка на компьютере. Добавь свои проекты, и чаты появятся под каждой папкой слева.", "A project is a folder on your computer. Add your projects, and chats will appear under each folder on the left."))
+                            Button(L10n.text("Добавить проект…", "Add project…")) { model.openProject() }.buttonStyle(DeskButtonStyle()).padding(.bottom, .ui(60))
+                        }
+                    }
+                }
+                .onChange(of: model.selectedProject != nil && !model.showingPage, initial: true) { _, open in if open { chatOpened = true } }
+                .onChange(of: model.selectedProject == nil) { _, none in if none { chatOpened = false } }
             }.animation(DeskMotion.standard(reduceMotion), value: model.error)
                 .animation(DeskMotion.standard(reduceMotion), value: model.warning)
                 .navigationTitle(detailTitle)
                 .toolbar {
-                    if model.mode == .overview, model.showingPage { ToolbarItemGroup(placement: .primaryAction) { pageButtons } }
+                    ToolbarItem(placement: .primaryAction) { DeskToolbarButtons(model: model) }.hiddenItem(!DeskToolbarButtons.shown(model))
                 }
                 .toolbarBackground(DeskPalette.canvas, for: .windowToolbar)
                 .modifier(ToolbarBreadcrumbTitle(project: detailBreadcrumbProject, title: model.showingAttention ? "" : detailTitle, note: detailBreadcrumbNote,
@@ -446,7 +450,7 @@ struct DeskView: View {
         let sidebar: CGFloat = model.mode == .chats && columnVisibility != .detailOnly ? .ui(285) : 0
         let windowButtons: CGFloat = sidebar == 0 ? 90 : 0
         let leading = model.overviewBack.map { 50 + min(Self.backTitleMaxWidth, ($0.title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13)]).width) } ?? 60
-        return max(120, (windowWidth - sidebar) / 2 - 90 * min(InterfaceZoom.shared.scale, 1.25) - windowButtons - leading)
+        return max(120, (windowWidth - sidebar) / 2 - 115 * min(InterfaceZoom.shared.scale, 1.25) - windowButtons - leading)
     }
     private static let backTitleMaxWidth: CGFloat = 160
     private var detailBreadcrumbProject: String? {

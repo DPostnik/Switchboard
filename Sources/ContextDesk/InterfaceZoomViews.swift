@@ -55,12 +55,12 @@ struct ToolbarBreadcrumbTitle: ViewModifier {
     func body(content: Content) -> some View {
         if #available(macOS 26, *) {
             content.toolbar(removing: .title).toolbar {
-                if !title.isEmpty { ToolbarItem(placement: .navigation) { label }.sharedBackgroundVisibility(.hidden) }
+                ToolbarItem(placement: .navigation) { label }.sharedBackgroundVisibility(.hidden)
                 // The system title stretched across the toolbar; keep the actions at the trailing edge.
                 ToolbarSpacer(.flexible)
             }
         } else if #available(macOS 15, *) {
-            content.toolbar(removing: .title).toolbar { if !title.isEmpty { ToolbarItem(placement: .navigation) { label } } }
+            content.toolbar(removing: .title).toolbar { ToolbarItem(placement: .navigation) { label } }
         } else {
             content
         }
@@ -98,6 +98,14 @@ struct ToolbarBreadcrumbTitle: ViewModifier {
         } }
         .help(title)
         .accessibilityElement(children: .combine)
+        .accessibilityHidden(title.isEmpty)
+    }
+}
+
+extension ToolbarContent {
+    /// Hides the item but keeps it in the toolbar.
+    @ToolbarContentBuilder func hiddenItem(_ hidden: Bool) -> some ToolbarContent {
+        if #available(macOS 15, *) { self.hidden(hidden) } else if !hidden { self }
     }
 }
 

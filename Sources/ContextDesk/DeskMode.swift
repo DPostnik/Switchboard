@@ -32,7 +32,14 @@ extension DeskModel {
     var overviewProject: Project? { state.visibleProjects.first { $0.id == attentionState.overviewProjectID } }
 
     /// Chats keeps the open chat or page; Overview opens where the user left it. Overview chosen again shows all projects.
+    /// Not animated: every frame would lay out the conversation at another width.
     func showMode(_ target: DeskMode) {
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { changeMode(to: target) }
+    }
+
+    private func changeMode(to target: DeskMode) {
         switch (target, mode) {
         case (.chats, .chats): break
         case (.chats, .overview):
@@ -105,8 +112,7 @@ struct DeskModeSwitch: View {
                 DeskSelectOption(value: .chats, title: L10n.text("Чаты", "Chats"),
                                  help: L10n.text("Боковая панель и открытый чат (⌃⌘2)", "The sidebar and the open chat (⌃⌘2)")),
             ],
-            // The toolbar height is fixed.
-            maxScale: 1.25
+            inToolbar: true
         ).fixedSize()
     }
 }

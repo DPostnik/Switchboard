@@ -15,6 +15,9 @@ import AgentContract
 ///   SWITCHBOARD_DESK_STREAM_MODE     "publish": no stream; five bare model publications per second (`objectWillChange`),
 ///                                    to measure what one publication costs the window (sidebar, chat, composer)
 ///
+///                                    "modes": no stream; switches between Overview, a chat in it and Chats, and reports
+///                                    for each step the longest main run loop turn and the main thread's CPU time
+///
 /// Event mix per 8 s (one tool call every 1.6 s): 200 text deltas (40 ms apart), 10 tool items (start and finish),
 /// 5 status lines, 10 usage reports and 2-3 sub-agent updates.
 @main struct DeskStreamProbe {
@@ -92,6 +95,12 @@ import AgentContract
         model.chatID = chat.id
         try await Task.sleep(for: .seconds(2))
 
+        if env["SWITCHBOARD_DESK_STREAM_MODE"] == "modes" {
+            let report = try await measureModes(model, chat: chat, other: chats[30])
+            try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: URL(fileURLWithPath: path))
+            return
+        }
+
         var willChange = 0, transcriptChanges = 0
         var byName: [String: Int] = [:]
         var observers: [AnyCancellable] = [model.objectWillChange.sink { willChange += 1 },
@@ -161,6 +170,51 @@ import AgentContract
             "scope": "Synthetic DeskView 1200x800, 4 projects x 25 chats, one streaming chat; release build; no agents or app state",
         ]
         try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: URL(fileURLWithPath: path))
+    }
+
+    /// Every step three times; the numbers are medians. The switch of the toolbar changes the mode inside an animation.
+    @MainActor static func measureModes(_ model: DeskModel, chat: Chat, other: Chat) async throws -> [String: Any] {
+        // A long conversation, as in daily use.
+        let history = (0..<240).map { index in
+            var item = TranscriptItem(id: "long-\(index)", kind: index.isMultiple(of: 2) ? "user" : "assistant",
+                                      text: (0..<(index.isMultiple(of: 2) ? 1 : 8)).map { "Paragraph \($0) with `code`, **bold** text and enough words to wrap over several lines of the conversation column. " }.joined(separator: "\n\n"))
+            item.turnID = "turn-\(index / 2)"
+            return item
+        }
+        model.items = history
+        try await Task.sleep(for: .seconds(2))
+        var turnStart = CACurrentMediaTime(), longest = 0.0, slow = 0
+        let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue, true, 0) { _, activity in
+            if activity == .afterWaiting { turnStart = CACurrentMediaTime(); return }
+            let turn = CACurrentMediaTime() - turnStart
+            longest = max(longest, turn); if turn > 0.016 { slow += 1 }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+        defer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes) }
+        var results: [String: [(Double, Double, Int)]] = [:]
+        func step(_ name: String, _ change: @escaping @MainActor () -> Void) async throws {
+            longest = 0; slow = 0
+            let cpu = mainThreadCPU()
+            DispatchQueue.main.async { change() }
+            try await Task.sleep(for: .milliseconds(1100))
+            results[name, default: []].append((longest * 1000, (mainThreadCPU() - cpu) * 1000, slow))
+        }
+        func click(_ mode: DeskMode) { withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) { model.showMode(mode) } }
+        model.openAttention()
+        try await Task.sleep(for: .seconds(1))
+        for _ in 0..<3 {
+            try await step("1 tiles to chat") { Task { await model.openChat(chat) } }
+            try await step("2 chat, Overview to Chats") { click(.chats) }
+            try await step("3 chat, Chats to Overview") { click(.overview) }
+            try await step("4 chat to tiles") { model.goBackInOverview() }
+            try await step("5 tiles to Chats") { click(.chats) }
+            model.showMode(.overview); model.openAttention()
+            try await Task.sleep(for: .milliseconds(800))
+        }
+        return results.mapValues { runs in
+            func median(_ values: [Double]) -> Double { (values.sorted()[values.count / 2] * 10).rounded() / 10 }
+            return ["longest_turn_ms": median(runs.map(\.0)), "main_cpu_ms": median(runs.map(\.1)), "turns_over_16ms": median(runs.map { Double($0.2) })]
+        }
     }
 
     static func cpuSeconds() -> Double {

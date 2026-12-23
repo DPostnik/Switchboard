@@ -131,6 +131,16 @@ public struct MessageComposer: NSViewRepresentable {
     public func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.parent = self
         guard let editor = scroll.documentView as? ComposerTextView else { return }
+        // A chat behind a page is disabled: its editor must not keep or take the keyboard.
+        let enabled = context.environment.isEnabled
+        if editor.isEditable != enabled {
+            editor.isEditable = enabled; editor.isSelectable = enabled
+            if !enabled {
+                DispatchQueue.main.async { [weak editor] in
+                    if let editor, !editor.isEditable, editor.window?.firstResponder === editor { editor.window?.makeFirstResponder(nil) }
+                }
+            }
+        }
         editor.onSubmit = onSubmit; editor.onCancel = onCancel; editor.completion = completion
         editor.onContentHeight = onContentHeight
         if editor.font?.pointSize != fontSize { editor.font = .systemFont(ofSize: fontSize); editor.reportContentHeight() }

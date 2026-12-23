@@ -59,6 +59,8 @@ public struct NativeTranscript: NSViewRepresentable {
         // first items an ordinary update, rendered all at once instead of from the end.
         view.isCovered = isLoading || items.isEmpty
         guard !view.isCovered else { return }
+        // An archived chat has its own view; the one on screen answers Cmd+F.
+        TranscriptScrollView.chatTranscript = view
         view.update(items: items, conversationID: conversationID, followOutput: followOutput,
                     isWorking: isWorking, workingStatus: workingStatus, workingSince: workingSince, unreadCompletionID: unreadCompletionID,
                     unreadResponseItemID: unreadResponseItemID, projectPath: projectPath, prefixVersion: prefixVersion)

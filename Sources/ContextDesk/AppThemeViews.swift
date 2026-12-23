@@ -242,11 +242,11 @@ struct DeskSegmentedControl<Selection: Hashable>: View {
     let title: String
     @Binding var selection: Selection
     let options: [DeskSelectOption<Selection>]
-    /// Where the control stops growing with the interface zoom.
-    var maxScale = Double.infinity
+    /// Larger than in a form, and it stops growing with the interface zoom where the fixed toolbar height ends.
+    var inToolbar = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var thumb
-    private func px(_ value: CGFloat) -> CGFloat { (value * min(InterfaceZoom.shared.scale, maxScale)).rounded() }
+    private func px(_ value: CGFloat) -> CGFloat { (value * min(InterfaceZoom.shared.scale, inToolbar ? 1.25 : .infinity)).rounded() }
 
     var body: some View {
         HStack(spacing: px(2)) {
@@ -259,7 +259,7 @@ struct DeskSegmentedControl<Selection: Hashable>: View {
                 } label: {
                     HStack(spacing: px(6)) {
                         Text(option.title)
-                            .font(.system(size: px(12), weight: selected ? .semibold : .regular))
+                            .font(.system(size: px(inToolbar ? 13 : 12), weight: selected ? .semibold : .regular))
                             .foregroundStyle(selected ? DeskPalette.ink : DeskPalette.muted)
                             .lineLimit(1)
                         if option.badge > 0 {
@@ -270,8 +270,8 @@ struct DeskSegmentedControl<Selection: Hashable>: View {
                                 .contentTransition(.numericText())
                         }
                     }
-                        .padding(.horizontal, px(10))
-                        .frame(height: px(26))
+                        .padding(.horizontal, px(inToolbar ? 20 : 10))
+                        .frame(height: px(inToolbar ? 30 : 26))
                         .frame(maxWidth: .infinity)
                         .background {
                             if selected {

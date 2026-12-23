@@ -12,6 +12,8 @@ import SwiftUI
     /// Mirrored by `DeskView`; not published, so the sidebar's own changes re-render nothing else.
     var sidebar = SidebarListing()
     let requests = PassthroughSubject<DeskViewRequest, Never>()
+    /// Shows or hides the project's files beside the open chat; `ChatView` owns that panel.
+    let filesToggle = PassthroughSubject<Void, Never>()
     fileprivate var keyMonitor: Any?
     /// The main window, set by `DeskView`; Esc in other windows is theirs.
     weak var window: NSWindow?

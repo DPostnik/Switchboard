@@ -239,12 +239,13 @@ struct SidebarIconButtonStyle: ButtonStyle {
 
 struct ChatView: View {
     @ObservedObject var model: DeskModel
-    @Environment(ManagedChromeInventory.self) private var managedChrome: ManagedChromeInventory?
+    /// A page (Overview, schedule, archive) stands in front. The chat stays built, because building it takes up to a second
+    /// for a long conversation; it renders no text, takes no input and shows no toolbar buttons or side panel meanwhile.
+    var covered = false
     @State private var composerFocused = false
     @State private var composerHeight: CGFloat = 22
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
-    @State private var showingJob = false
     @State private var fileDropTargeted = false
     @StateObject private var dropWatchdog = DropTargetWatchdog()
     /// Files opened from answers in the preview pane, with back/forward history.
@@ -313,10 +314,10 @@ struct ChatView: View {
                         .font(.ui(.caption)).foregroundStyle(.secondary).textSelection(.enabled)
                 }.padding(.horizontal, .ui(24))
             }
-            ChatHistoryView(model: model, transcript: model.transcript, onOpenFile: openPreview)
+            ChatHistoryView(model: model, transcript: model.transcript, pageCovers: covered, onOpenFile: openPreview)
             if let action = model.currentAction {
                 ActionView(action: action, model: model).id(action.id)
-                    .task(id: "\(action.id):\(model.loadingChat)") {
+                    .task(id: "\(action.id):\(model.loadingChat):\(covered)") {
                         if NSApplication.shared.isActive { model.markActionRead(action) }
                     }
                     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -436,7 +437,7 @@ struct ChatView: View {
         }
         .background(DeskPalette.canvas)
         // The whole chat accepts dropped files, such as a screenshot thumbnail, and adds their paths to the draft.
-        .onDrop(of: [.fileURL], delegate: ChatFileDrop(enabled: !model.selectedChatIsArchived, targeted: $fileDropTargeted) { model.addDroppedFiles($0) })
+        .onDrop(of: [.fileURL], delegate: ChatFileDrop(enabled: !covered && !model.selectedChatIsArchived, targeted: $fileDropTargeted) { model.addDroppedFiles($0) })
         .overlay {
             ZStack {
             if fileDropTargeted && !model.selectedChatIsArchived {
@@ -450,58 +451,7 @@ struct ChatView: View {
             }.animation(.snappy(duration: 0.15), value: fileDropTargeted)
         }
         .modifier(DropTargetRecovery(targeted: $fileDropTargeted, watchdog: dropWatchdog) { model.focusComposer() })
-        .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
-                if model.selectedWorkingDirectory != nil {
-                    Button { toggleFiles() } label: {
-                        Label(L10n.text("Файлы проекта", "Project files"), systemImage: "folder")
-                    }
-                    .pointingHandCursor()
-                    .help(L10n.text("Файлы проекта (⇧⌘E)", "Project files (⇧⌘E)"))
-                    .keyboardShortcut("e", modifiers: [.command, .shift])
-                }
-                if let folder = model.selectedWorkingDirectory {
-                    OpenTerminalButton(folder: folder)
-                }
-                if let chat = model.selectedChat {
-                    if let managedChrome {
-                        ManagedChromeTabButton(model: model, monitor: managedChrome, chatID: chat.id)
-                    }
-                    if model.state.browserEnabled == true, let session = chat.nativeSession, model.isRegistered(session.connection) {
-                        ChatBrowserControls(session: session, project: model.selectedWorkingDirectory ?? "",
-                                            busy: model.isBusy(threadID: chat.id) || model.isChangingChat(chat.id),
-                                            ownerName: model.browserProfileOwnerName) { action in
-                            try await model.changeBrowserProfile(chatID: chat.id, action: action)
-                        }
-                            .id(session.nativeID)
-                    }
-                    if !chat.isScheduledRecord {
-                        let job = model.state.chats.first { $0.id == chat.id }?.job
-                        let jobActive = job?.isActive == true
-                        Menu {
-                            Button { showingJob = true } label: {
-                                Label(jobActive ? L10n.text("Задача чата (активна)…", "Chat job (active)…")
-                                                : L10n.text("Задача чата…", "Chat job…"),
-                                      systemImage: jobActive ? "flag.fill" : "flag")
-                            }
-                        } label: {
-                            Label(L10n.text("Ещё", "More"), systemImage: "ellipsis.circle")
-                        }
-                        .menuStyle(.borderlessButton).fixedSize().pointingHandCursor()
-                        .help(L10n.text("Задача чата", "Chat job"))
-                        .popover(isPresented: $showingJob, arrowEdge: .bottom) {
-                            ChatJobPanel(model: model, chatID: chat.id, transcript: model.transcript)
-                        }
-                    }
-                } else if model.state.browserEnabled == true, model.isRegistered(model.currentAgent), let project = model.selectedProject,
-                          model.newChatWorkspaces[project.id] == nil { // A worktree chat starts with its own browser profile.
-                    NewChatBrowserProfilePicker(project: project.path, connection: model.currentAgent, ownerName: model.browserProfileOwnerName, selection: Binding(
-                        get: { model.newChatBrowserProfiles[project.id] },
-                        set: { model.newChatBrowserProfiles[project.id] = $0 }))
-                        .disabled(model.sending)
-                }
-            }
-        }
+        .onReceive(model.navigation.filesToggle) { if !covered { toggleFiles() } }
         // Expanding moves the preview out of the inspector, so hiding the inspector then must not close it.
         .inspector(isPresented: Binding(get: { inspectorShown },
                                         set: { shown in
@@ -524,6 +474,10 @@ struct ChatView: View {
             }
             .inspectorColumnWidth(520)
         }
+        .onChange(of: covered) { _, covered in
+            guard covered else { return }
+            dictation.cancel(); skillSuggestions.reset(); preview.expanded = false
+        }
         .onChange(of: wantsInspector, initial: true) { _, _ in syncInspector() }
         .onChange(of: fileScope) { _, _ in
             showingFiles = false
@@ -538,7 +492,7 @@ struct ChatView: View {
         // The column appears by itself once the chat has files, so its lists follow the transcript; the update is
         // throttled and parses only changed messages.
         .onChange(of: model.chatID, initial: true) { _, _ in refreshChatFiles(immediately: true) }
-        .onChange(of: model.chatID) { _, _ in skillSuggestions.reset(); dictation.cancel(); showingJob = false }
+        .onChange(of: model.chatID) { _, _ in skillSuggestions.reset(); dictation.cancel() }
         .onChange(of: model.currentAgent, initial: true) { _, agent in
             skillSuggestions.setEngine(SkillSuggestions.syntax(for: agent.agent))
         }
@@ -633,7 +587,7 @@ struct ChatView: View {
         showingFiles = true
     }
 
-    private var wantsInspector: Bool { (preview.current != nil || showingFiles) && !preview.expanded }
+    private var wantsInspector: Bool { !covered && (preview.current != nil || showingFiles) && !preview.expanded }
 
     /// Shows or hides the side panel to match `wantsInspector`. A change that comes while the panel still slides
     /// waits for the slide to end, and only the latest wish is applied then.
@@ -672,13 +626,14 @@ struct ChatView: View {
 struct ChatHistoryView: View {
     let model: DeskModel
     @ObservedObject var transcript: TranscriptPresentation
+    var pageCovers = false
     var onOpenFile: ((URL, Int?) -> Void)? = nil
     var body: some View {
         // The transcript view stays while a chat loads or a new chat is empty: it keeps recently shown chats rendered,
         // so switching back to one swaps its text in instead of rendering it again.
         let history = model.historyState
         let sourceItems = transcript.items
-        let renderedItems = transcript.displayItems(project: history.projectID, chat: history.chatID)
+        let renderedItems = pageCovers ? [] : transcript.displayItems(project: history.projectID, chat: history.chatID)
         let covered = history.loadingChat || renderedItems.isEmpty
         let workingStatus = history.busy ? model.activity.statuses[history.runKey] : nil
         let unreadResponseItemID = history.chatID.flatMap { model.attentionState.unreadResponseItems[$0] }
@@ -695,7 +650,9 @@ struct ChatHistoryView: View {
                 .opacity(covered ? 0 : 1)
                 .allowsHitTesting(!covered)
                 .accessibilityHidden(covered)
-            if history.loadingChat {
+            if pageCovers {
+                EmptyView()
+            } else if history.loadingChat {
                 ChatLoadingIndicator()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if renderedItems.isEmpty {

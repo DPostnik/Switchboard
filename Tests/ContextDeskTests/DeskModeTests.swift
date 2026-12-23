@@ -190,6 +190,37 @@ import ContextTranscript
     #expect(try !escape(in: window))
 }
 
+/// Building a long conversation again made every return to it slow, so it stays behind the page, without the keyboard.
+@Test @MainActor func aChatBehindAPageIsKeptButTakesNoInput() async throws {
+    _ = NSApplication.shared
+    let fixture = ModeFixture(), model = fixture.model; defer { fixture.remove() }
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = NSHostingView(rootView: DeskView(model: model))
+    window.orderBack(nil); defer { window.orderOut(nil) }
+    func editor() -> ComposerTextView? {
+        func find(_ view: NSView) -> ComposerTextView? { (view as? ComposerTextView) ?? view.subviews.lazy.compactMap(find).first }
+        window.contentView?.layoutSubtreeIfNeeded()
+        return window.contentView.flatMap(find)
+    }
+    #expect(await !eventuallyShown { editor() != nil }) // Overview at launch does not build a conversation nobody opened.
+    await fixture.open("a")
+    #expect(await fixture.eventually { editor()?.isEditable == true })
+    let opened = try #require(editor())
+    window.makeFirstResponder(opened)
+    model.goBackInOverview()
+    #expect(await fixture.eventually { !opened.isEditable && window.firstResponder !== opened })
+    #expect(editor() === opened)
+    await fixture.open("a")
+    #expect(await fixture.eventually { opened.isEditable })
+    #expect(editor() === opened)
+
+    func eventuallyShown(_ condition: () -> Bool) async -> Bool {
+        for _ in 0..<20 { if condition() { return true }; try? await Task.sleep(for: .milliseconds(10)) }
+        return condition()
+    }
+}
+
 /// The whole window with its toolbar: SWITCHBOARD_OVERVIEW_CAPTURE=<folder> SWITCHBOARD_OVERVIEW_LANGUAGE=ru|en.
 /// The sidebar must keep the user's choice of Chats across Overview.
 @Test(.enabled(if: ProcessInfo.processInfo.environment["SWITCHBOARD_OVERVIEW_CAPTURE"] != nil))

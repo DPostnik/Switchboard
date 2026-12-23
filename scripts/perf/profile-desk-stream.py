@@ -93,8 +93,8 @@ def main():
     parser.add_argument('--work', type=Path, default=Path('/tmp/switchboard-perf-desk-stream'))
     parser.add_argument('--worktree', action='store_true', help='measure the working tree instead of HEAD')
     parser.add_argument('--runs', type=int, default=1)
-    parser.add_argument('--mode', choices=['stream', 'publish'], default='stream',
-                        help='publish: no stream, five bare model publications per second')
+    parser.add_argument('--mode', choices=['stream', 'publish', 'modes'], default='stream',
+                        help='publish: no stream, five bare model publications per second; modes: Overview, chat and Chats switches')
     parser.add_argument('--skip-build', action='store_true', help='reuse the built package; only link the probe again')
     parser.add_argument('--config', choices=['debug', 'release'], default='release')
     args = parser.parse_args()
@@ -107,6 +107,12 @@ def main():
         env = {**os.environ, 'SWITCHBOARD_DESK_STREAM_REPORT': str(report_path), 'SWITCHBOARD_DESK_STREAM_SECONDS': '16',
                'SWITCHBOARD_DESK_STREAM_MODE': args.mode}
         process = subprocess.Popen([str(executable)], env=env)
+        if args.mode == 'modes':
+            if process.wait() != 0:
+                raise RuntimeError('probe failed')
+            runs.append(json.loads(report_path.read_text()))
+            print(json.dumps(runs[-1], indent=1, sort_keys=True), flush=True)
+            continue
         time.sleep(6.5)  # window, sidebar expansion, 2 s settle, turn start; streaming runs 16 s from about here
         scroll.run(['/usr/bin/sample', str(process.pid), '8', '1', '-mayDie', '-file', trace])
         if process.wait() != 0:
