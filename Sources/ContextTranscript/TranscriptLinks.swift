@@ -12,7 +12,7 @@ extension NSAttributedString.Key {
 
 /// Link parsing produces data only; opening is handled exclusively by a user click.
 @MainActor public enum TranscriptLinks {
-    enum Chip: Int { case code, file, web }
+    enum Chip: Int { case code, file, web, chat }
 
     /// `switchboard-chat:<chat id>` links, written by the chat-search agent, open that chat in the app.
     public static let chatScheme = "switchboard-chat"
@@ -147,6 +147,7 @@ extension NSAttributedString.Key {
         if !text.contains(where: { "*_`[]<>~\\!&=".contains($0) }), !text.contains("://"), !text.contains("www."), !text.contains("@") {
             let chunk = NSMutableAttributedString(string: text, attributes: attributes)
             if options.chips, text.contains("/"), text.contains(".") { linkPlainPaths(in: chunk, options: options) }
+            linkChatReferences(in: chunk, options: options)
             return chunk
         }
         guard let markdown = try? AttributedString(markdown: text, options: .init(
@@ -213,6 +214,8 @@ extension NSAttributedString.Key {
                     chunk.replaceCharacters(in: match.range, with: link(shown, url: url, line: nil, style: style, options: options))
                 }
             }
+            // After the detector: its ranges are positions in the text before a chip icon is inserted.
+            linkChatReferences(in: chunk, options: options)
             if !isCode {
                 if options.chips, content.contains("/"), content.contains(".") { linkPlainPaths(in: chunk, options: options) }
                 if content.contains("==") || content.contains("[^") { decorate(chunk) }
@@ -228,6 +231,16 @@ extension NSAttributedString.Key {
         style[.link] = url
         style[.toolTip] = url.isFileURL ? url.path + (line ?? "") : url.scheme == chatScheme ? L10n.text("Открыть чат", "Open the chat") : url.absoluteString
         style[.foregroundColor] = DeskPalette.ns.accentDeep
+        // Marked in every message, the user's own included: the icon tells a chat from a site or a file.
+        if url.scheme == chatScheme {
+            style[.inlineChip] = Chip.chat.rawValue
+            let attachment = NSTextAttachment()
+            if let icon = chatIcon(DeskPalette.ns.accentDeep) {
+                attachment.image = icon
+                attachment.bounds = NSRect(x: 0, y: -2.5, width: icon.size.width, height: icon.size.height)
+            }
+            return iconChip(attachment, title: text, style: style)
+        }
         guard options.chips else {
             style[.underlineStyle] = NSUnderlineStyle.single.rawValue
             style[.underlineColor] = DeskPalette.ns.accentDeep.withAlphaComponent(0.35)
@@ -240,22 +253,47 @@ extension NSAttributedString.Key {
             let attachment = NSTextAttachment()
             attachment.image = chipIcon(url)
             attachment.bounds = NSRect(x: 0, y: -2.5, width: 14, height: 14)
-            result.append(NSAttributedString(attachment: attachment))
             // A full path as the visible text is shortened to the file name; written titles stay.
             var title = text
             if !keepText, text.hasPrefix("/") || text == url.path || text.hasSuffix(url.lastPathComponent + (line ?? "")) && text.contains("/") {
                 title = url.lastPathComponent
             }
             if let line, !title.hasSuffix(line) { title += line }
-            result.append(NSAttributedString(string: "\u{202F}" + title, attributes: style))
-            result.addAttributes(style, range: NSRange(location: 0, length: 1))
-            if let font = style[.font] as? NSFont { result.addAttribute(.font, value: thinSpaceFont(for: font), range: NSRange(location: 1, length: 1)) }
+            result.append(iconChip(attachment, title: title, style: style))
         } else {
             style[.underlineStyle] = NSUnderlineStyle.single.rawValue
             style[.underlineColor] = DeskPalette.ns.accentDeep.withAlphaComponent(0.35)
             result.append(NSAttributedString(string: text, attributes: style))
         }
         return result
+    }
+
+    private static let chatReference = try? NSRegularExpression(
+        pattern: #"(?<![\w:/.@-])"# + chatScheme + #":(?:web:)?[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}(?![\w-])"#, options: .caseInsensitive)
+
+    /// Copied chat references (`switchboard-chat:<ID>`) in prose and inline code become links.
+    private static func linkChatReferences(in chunk: NSMutableAttributedString, options: Options) {
+        let string = chunk.string
+        guard string.contains(chatScheme + ":"), let chatReference else { return }
+        for match in chatReference.matches(in: string, range: NSRange(location: 0, length: chunk.length)).reversed() {
+            let text = (string as NSString).substring(with: match.range)
+            guard let url = destination(text) else { continue }
+            let style = chunk.attributes(at: match.range.location, effectiveRange: nil)
+            chunk.replaceCharacters(in: match.range, with: link(text, url: url, line: nil, style: style, options: options))
+        }
+    }
+
+    private static func iconChip(_ attachment: NSTextAttachment, title: String, style: [NSAttributedString.Key: Any]) -> NSAttributedString {
+        let result = NSMutableAttributedString(attachment: attachment)
+        result.append(NSAttributedString(string: "\u{202F}" + title, attributes: style))
+        result.addAttributes(style, range: NSRange(location: 0, length: 1))
+        if let font = style[.font] as? NSFont { result.addAttribute(.font, value: thinSpaceFont(for: font), range: NSRange(location: 1, length: 1)) }
+        return result
+    }
+
+    private static func chatIcon(_ color: NSColor) -> NSImage? {
+        NSImage(systemSymbolName: "bubble.left.and.bubble.right.fill", accessibilityDescription: L10n.text("Чат", "Chat"))?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .medium).applying(.init(paletteColors: [color])))
     }
 
     /// Plain-text paths such as `Sources/App/View.swift:42` become file links when the file exists.

@@ -3,7 +3,7 @@ import DOMPurify from 'dompurify'
 import { Marked, type Token, type Tokens } from 'marked'
 import { language } from '../i18n'
 import { s } from '../i18n/strings'
-import { chatLinkID, chatLinkScheme } from '../protocol/links'
+import { chatLinkID, chatLinkScheme, chatReferencePattern } from '../protocol/links'
 
 function escapeHTML(value: string): string {
   return value.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!)
@@ -13,6 +13,12 @@ export interface ChatLinkRender {
   /** Button label for one linked chat. */
   label(id: string): string
   disabled(id: string): boolean
+  /** The linked text itself is the button; without it a labelled button follows the text. */
+  inline?: boolean
+}
+
+function openChatButton(id: string, label: string): string {
+  return `<button type="button" class="chat-open" data-restore="${escapeHTML(id)}" title="${escapeHTML(s('open'))}">${label}</button>`
 }
 
 /** Per-render options; parsing is synchronous, so a module slot is safe. */
@@ -20,6 +26,20 @@ let chatLinks: ChatLinkRender | null = null
 
 const marked = new Marked({ gfm: true, breaks: false, async: false })
 marked.use({
+  extensions: [{
+    name: 'chatReference',
+    level: 'inline',
+    start: (src) => {
+      const index = /switchboard-chat:/i.test(src) ? src.search(chatReferencePattern) : -1
+      return index < 0 ? undefined : index
+    },
+    tokenizer(src) {
+      const match = chatReferencePattern.exec(src)
+      if (match?.index !== 0 || this.lexer.state.inLink) return undefined
+      const text = match[0]
+      return { type: 'link', raw: text, href: text, title: null, text, tokens: [{ type: 'text', raw: text, text }] }
+    },
+  }],
   renderer: {
     // Raw HTML in agent text is shown as text.
     html(token: Tokens.HTML | Tokens.Tag) {
@@ -27,11 +47,22 @@ marked.use({
     },
     link(token: Tokens.Link) {
       if (!token.href.trim().toLowerCase().startsWith(chatLinkScheme)) return false
+      // A reference in inline code inside this link must not become a nested button.
+      const links = chatLinks
+      chatLinks = null
       const label = this.parser.parseInline(token.tokens)
+      chatLinks = links
       const id = chatLinkID(token.href)
       if (!id || !chatLinks) return `<span class="chat-link">${label}</span>`
+      if (chatLinks.inline) return chatLinks.disabled(id) ? label : openChatButton(id, label)
       const disabled = chatLinks.disabled(id) ? ' disabled' : ''
       return `<span class="chat-link"><span class="chat-link-title">${label}</span> <button type="button" class="restore-button" data-restore="${escapeHTML(id)}"${disabled}>${escapeHTML(chatLinks.label(id))}</button></span>`
+    },
+    // Agents often cite chats in inline code.
+    codespan(token: Tokens.Codespan) {
+      const id = chatReferencePattern.exec(token.text)?.[0] === token.text ? chatLinkID(token.text) : null
+      if (!id || !chatLinks?.inline || chatLinks.disabled(id)) return false
+      return openChatButton(id, `<code>${escapeHTML(token.text)}</code>`)
     },
     // A code card as in the Mac transcript: language on the left, Copy on the right.
     code(token: Tokens.Code) {

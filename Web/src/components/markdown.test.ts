@@ -1,0 +1,31 @@
+// @vitest-environment happy-dom
+import { describe, expect, it } from 'vitest'
+import { renderMarkdown, type ChatLinkRender } from './markdown'
+
+const mac = 'switchboard-chat:8730D1AB-25C4-4835-897B-A22A3CC707A5'
+const web = 'switchboard-chat:web:1d41b3cb-0b14-4da5-888f-bf0e8a300fb2'
+const id = (reference: string) => reference.slice('switchboard-chat:'.length)
+const inline: ChatLinkRender = { inline: true, label: () => 'Open', disabled: (value) => value !== id(mac) && value !== id(web) }
+
+function targets(text: string, links: ChatLinkRender | null = inline): string[] {
+  const root = document.createElement('div')
+  root.innerHTML = renderMarkdown(text, links)
+  expect(root.querySelector('button button')).toBeNull()
+  return [...root.querySelectorAll<HTMLElement>('button[data-restore]')].map((node) => node.dataset.restore!)
+}
+
+describe('chat references in messages', () => {
+  it('opens listed chats from prose, inline code and Markdown links', () => {
+    expect(targets(`${mac}\nsee (${web}).`)).toEqual([id(mac), id(web)])
+    expect(targets(`- \`${mac}\``)).toEqual([id(mac)])
+    expect(targets(`[Plan](${mac}) and [\`${mac}\`](${mac})`)).toEqual([id(mac), id(mac)])
+  })
+
+  it('keeps unlisted, malformed and fenced references as text', () => {
+    const unlisted = mac.replace('8730D1AB', '00000000')
+    expect(targets(`${unlisted} \`${unlisted}\` [x](${unlisted}) switchboard-chat:<UUID> x${mac}`)).toEqual([])
+    expect(targets('```\n' + mac + '\n```')).toEqual([])
+    expect(targets(mac, null)).toEqual([])
+    expect(renderMarkdown(mac, null)).toContain(mac)
+  })
+})

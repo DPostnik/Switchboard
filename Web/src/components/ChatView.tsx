@@ -1,8 +1,8 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { language, t, tx } from '../i18n'
 import { s } from '../i18n/strings'
 import { commands } from '../protocol/commands'
-import { chatReferenceLink } from '../protocol/links'
+import { chatLinkID, chatReferenceLink, chatReferencePattern } from '../protocol/links'
 import { mergeTranscript, type TranscriptMessage } from '../protocol/messages'
 import { chatKey, creationKey } from '../protocol/receipts'
 import { agentTitle, elapsedSeconds, expiryDate, findProject, isChatUnread } from '../protocol/snapshot'
@@ -139,7 +139,13 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
 
   // Archive-search answers: "Open in browser" for each found chat.
   const [restoring, setRestoring] = useState<Record<string, string>>({})
-  const linkRender = useMemo<ChatLinkRender | null>(() => {
+  // Other chats: a chat reference opens its chat. Keyed by the ID list, so a snapshot update does not re-render messages.
+  const listedIDs = device.snapshot.chats.map((value) => value.id).join('\n')
+  const openLinks = useMemo<ChatLinkRender>(() => {
+    const listed = new Set(listedIDs.split('\n'))
+    return { inline: true, label: () => s('open'), disabled: (id) => !listed.has(id) }
+  }, [listedIDs])
+  const searchLinks = useMemo<ChatLinkRender | null>(() => {
     if (chat.chatSearch !== true) return null
     const restoreCommand = (id: string): RemoteCommand | undefined => {
       const commandID = restoring[id]
@@ -158,6 +164,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
       disabled: (id) => !isListedChat(id) && (state.inFlight.has(chatKey(device.id, id)) || (restoreCommand(id) !== undefined && !['rejected', 'uncertain'].includes(restoreCommand(id)!.status))),
     }
   }, [chat.chatSearch, device.id, device.snapshot.chats, restoring, state.commands, state.inFlight])
+  const linkRender = searchLinks ?? openLinks
 
   const restore = async (id: string) => {
     if (device.snapshot.chats.some((value) => value.id === id)) {
@@ -837,8 +844,21 @@ function areMessagePropsEqual(prev: MessageProps, next: MessageProps): boolean {
   )
 }
 
-const Message = memo(function Message({ message, links = null, author = null, authorProvider = 'openai', onImageLoad, original, lang: langProp }: MessageProps) {
+/** A user message is literal text; only references to listed chats are clickable. */
+function userText(text: string, links: ChatLinkRender | null): ReactNode {
+  if (!links?.inline) return text
+  return text.split(new RegExp(`(${chatReferencePattern.source})`, 'gi')).map((part, index) => {
+    const id = index % 2 === 1 ? chatLinkID(part) : null
+    return id && !links.disabled(id)
+      ? <button key={index} type="button" className="chat-open" data-restore={id} title={s('open')}>{part}</button>
+      : part
+  })
+}
+
+const Message = memo(function Message({ message, links: allLinks = null, author = null, authorProvider = 'openai', onImageLoad, original, lang: langProp }: MessageProps) {
   const user = message.role === 'user'
+  // Messages without chat links keep the cached block render.
+  const links = allLinks && message.text.includes('switchboard-chat:') ? allLinks : null
   // Link and copy labels change with the restore state and the language; the HTML is rebuilt when they do.
   const labels = links ? collectLabels(message.text, links).join('|') : ''
   const lang = langProp ?? language()
@@ -859,7 +879,7 @@ const Message = memo(function Message({ message, links = null, author = null, au
           <span className="author-name">{author}</span>
         </div>
       )}
-      {user ? <div className="bubble">{message.text}</div> : <div className="markdown" dangerouslySetInnerHTML={{ __html: html }} />}
+      {user ? <div className="bubble">{userText(message.text, links)}</div> : <div className="markdown" dangerouslySetInnerHTML={{ __html: html }} />}
       <MessageImages original={original} images={message.images} imageError={message.imageError} onLoad={onImageLoad} />
       {message.truncated && <div className="message-note">{s('messageTruncated')}</div>}
       <div className="message-tools">
@@ -874,7 +894,7 @@ const Message = memo(function Message({ message, links = null, author = null, au
 /** Labels of the chat links of one message, so its rendering updates when a restore progresses. */
 function collectLabels(text: string, links: ChatLinkRender): string[] {
   if (!text.includes('switchboard-chat:')) return []
-  const ids = [...text.matchAll(/switchboard-chat:([^)\s>]+)/gi)].map((match) => match[1])
+  const ids = [...text.matchAll(/switchboard-chat:([^)\s>`,.;]+)/gi)].map((match) => match[1])
   return ids.map((id) => {
     let decoded = id
     try {

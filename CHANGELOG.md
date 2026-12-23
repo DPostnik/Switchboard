@@ -10,6 +10,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 - Fixed `browser_cards` and `browser_next` in the agent browser: every call failed, so agents could not read a list of cards or go to its next page with them.
 
+- Copied chat references (`switchboard-chat:ID`) are now clickable in messages on the Mac and in Switchboard Web, in plain text and in inline code, and open that chat. Every chat link has a chat icon and a tinted background, so it stands out from file and web links. On the web, references to chats that are not in the chat list stay plain text.
+
 - The Mac sidebar now shows when the running Switchboard build lacks app code that is already in `main`, and how many commits it is behind. If a chat published app code without installing a build or requesting a restart, Switchboard sends that chat one message to do so; Switchboard never builds or restarts on its own because of this check.
 
 - Agents working on Switchboard now always install the new build and request one restart after changing app code: the verification queue asks for a live check by default, reports when a published change is missing from the installed app, and no longer waits for a high 1-minute load to fall when fewer than two heavy jobs run. Turning verify build off now skips the queue and the live check, but keeps one build and one restart.

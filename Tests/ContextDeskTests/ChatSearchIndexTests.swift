@@ -1,4 +1,5 @@
 import AgentContract
+import AppKit
 import Foundation
 import Testing
 import os
@@ -452,6 +453,31 @@ private func call(_ id: Int, _ name: String, _ arguments: [String: Any]) -> [Str
     TranscriptLinks.openChat = { _ in }
     #expect(TranscriptLinks.destination("switchboard-chat:abc")?.absoluteString == "switchboard-chat:abc")
     #expect(TranscriptLinks.destination("switchboard-chat:") == nil)
+}
+
+@MainActor @Test func copiedChatReferencesInTextBecomeLinks() {
+    let previous = TranscriptLinks.openChat; defer { TranscriptLinks.openChat = previous }
+    let mac = "switchboard-chat:8730D1AB-25C4-4835-897B-A22A3CC707A5"
+    let web = "switchboard-chat:web:1d41b3cb-0b14-4da5-888f-bf0e8a300fb2"
+    func links(_ text: String) -> [String] {
+        let rendered = TranscriptLinks.render(text, attributes: [:])
+        var found: [String] = []
+        rendered.enumerateAttribute(.link, in: NSRange(location: 0, length: rendered.length)) { value, range, _ in
+            guard let url = value as? URL, url.scheme == TranscriptLinks.chatScheme else { return }
+            // The chat icon, a narrow space, then the reference as written.
+            #expect(rendered.attributedSubstring(from: range).string == "\u{FFFC}\u{202F}" + url.absoluteString)
+            #expect((rendered.attribute(.attachment, at: range.location, effectiveRange: nil) as? NSTextAttachment)?.image != nil)
+            found.append(url.absoluteString)
+        }
+        return found
+    }
+    TranscriptLinks.openChat = nil
+    #expect(links(mac).isEmpty)
+    TranscriptLinks.openChat = { _ in }
+    #expect(links("\(mac)\nпосмотри, \(web).") == [mac, web])
+    #expect(links("**Чат** `\(mac)`, (\(web))") == [mac, web])
+    #expect(links("\(mac) https://example.com/a \(web)") == [mac, web])
+    #expect(links("switchboard-chat:<UUID> x\(mac) \(mac)0 switchboard-chat:abc").isEmpty)
 }
 
 @Test func chatDirectoryArgumentsCarryIndexAndRecipe() {

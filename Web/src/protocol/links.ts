@@ -4,6 +4,9 @@ import { language, type Language } from '../i18n'
 
 export const chatLinkScheme = 'switchboard-chat:'
 
+/** A copied chat reference written as plain text, e.g. `switchboard-chat:web:<UUID>`. */
+export const chatReferencePattern = /(?<![\w:/.@-])switchboard-chat:(?:web:)?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![\w-])/i
+
 /** Typed chat link (`switchboard-chat:<id>`), matching the Mac app's "Copy chat ID". */
 export function chatReferenceLink(id: string): string {
   return chatLinkScheme + id
