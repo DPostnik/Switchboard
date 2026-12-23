@@ -29,7 +29,7 @@ class BackgroundTests(unittest.TestCase):
             self.assertEqual(calls[0][0], 'list_pages')  # No spare blank tab here.
             self.assertIs(calls[1][1].get('background'), True)
             self.assertTrue(all(args.get('pageId') == 9 for _, args in calls[2:]))
-            browser.read = lambda *args, **kwargs: {
+            browser.read_cards = lambda *args, **kwargs: {
                 'url': 'https://example.test/', 'cards': [], 'placeholders': 0,
                 'loading': True, 'empty': False, 'truncated': False, 'bottom': True,
                 'scroll': {}, 'readyState': 'complete', 'next': 'unknown', 'visibility': 'hidden'}

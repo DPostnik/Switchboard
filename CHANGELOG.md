@@ -6,7 +6,7 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 - Agents can now leave a browser tab for you when a site asks for a CAPTCHA or a sign-in, and continue in another tab. A card on `Needs you` offers `Show browser` and `Done`; after `Done` the agent takes the tab back. Without your activity the tab closes after 10 minutes (30 at most), and the same limit closes tabs that a scheduled task left open after its run.
 
-- Fixed the agent browser losing track of its tab after reading a list with `browser_cards`: the next page read or screenshot failed with "The task tab was not identified".
+- Fixed `browser_cards` and `browser_next` in the agent browser: every call failed, so agents could not read a list of cards or go to its next page with them.
 
 - The Mac sidebar now shows when the running Switchboard build lacks app code that is already in `main`, and how many commits it is behind. If a chat published app code without installing a build or requesting a restart, Switchboard sends that chat one message to do so; Switchboard never builds or restarts on its own because of this check.
 

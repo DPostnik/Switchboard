@@ -601,14 +601,24 @@ class BrowserTests(unittest.TestCase):
     def test_loading_shell_and_blank_placeholders_are_partial(self):
         for observation in [self.observation([]), self.observation([{'id': '1', 'title': ''}]),
                             self.observation([{'id': '1', 'title': 'Card'}], loading=True)]:
-            self.browser.read = lambda *_, **kwargs: observation
+            self.browser.read_cards = lambda *_, **kwargs: observation
             result = self.browser.cards('owner', {'card': '.card'}, 1)
             self.assertFalse(result['complete'])
+
+    def test_cards_reach_the_page_through_the_real_reader(self):
+        def rpc(name, args):
+            self.calls.append((name, args))
+            return envelope(self.observation([{'id': '1', 'title': 'Card'}])) if name == 'evaluate_script' else {'content': []}
+        self.browser.injected = rpc
+        result = self.browser.cards('owner', {'card': '.card'}, 3)
+        self.assertTrue(result['complete'], result)
+        self.assertEqual(result['cards'][0]['title'], 'Card')
+        self.assertIn('.card', next(args['function'] for name, args in self.calls if name == 'evaluate_script'))
 
     def test_delayed_card_metadata_is_not_lost(self):
         observations = [self.observation([{'id': '1', 'title': ''}]),
                         self.observation([{'id': '1', 'title': 'Loaded'}])]
-        self.browser.read = lambda *_, **kwargs: observations.pop(0) if len(observations) > 1 else observations[0]
+        self.browser.read_cards = lambda *_, **kwargs: observations.pop(0) if len(observations) > 1 else observations[0]
         result = self.browser.cards('owner', {'card': '.card'}, 2)
         self.assertTrue(result['complete'])
         self.assertEqual(result['cards'][0]['title'], 'Loaded')
@@ -616,13 +626,13 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(saved['state'], 'page_complete')
 
     def test_explicit_empty_and_truncation_have_distinct_results(self):
-        self.browser.read = lambda *_, **kwargs: self.observation([], empty=True)
+        self.browser.read_cards = lambda *_, **kwargs: self.observation([], empty=True)
         self.assertEqual(self.browser.cards('owner', {'card': '.card'}, 1)['reason'], 'explicit_empty')
-        self.browser.read = lambda *_, **kwargs: self.observation([{'id': '1', 'title': 'Card'}], truncated=True)
+        self.browser.read_cards = lambda *_, **kwargs: self.observation([{'id': '1', 'title': 'Card'}], truncated=True)
         self.assertFalse(self.browser.cards('owner', {'card': '.card'}, 1)['complete'])
 
     def test_pagination_noop_clicks_once_and_returns_partial(self):
-        self.browser.read = lambda *_, **kwargs: self.observation([{'id': '1', 'title': 'Card'}])
+        self.browser.read_cards = lambda *_, **kwargs: self.observation([{'id': '1', 'title': 'Card'}])
         self.browser.cards('owner', {'card': '.card'}, 1)
         result = self.browser.next('owner', 'next-page-01', 'https://example.test/', '1_5', {'card': '.card'}, 1)
         self.assertFalse(result['complete'])
@@ -630,7 +640,7 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(sum(n == 'click' for n, _ in self.calls), 1)
 
     def test_virtualized_subset_is_not_a_new_page(self):
-        self.browser.read = lambda *_, **kwargs: self.observation([{'id': '1', 'title': 'Old card'}])
+        self.browser.read_cards = lambda *_, **kwargs: self.observation([{'id': '1', 'title': 'Old card'}])
         result = self.browser.cards('owner', {'card': '.card'}, 1, baseline=['1', '2'])
         self.assertFalse(result['complete'])
         self.assertEqual(result['reason'], 'page_transition_not_observed')
@@ -641,7 +651,7 @@ class BrowserTests(unittest.TestCase):
         def read(*args, **kwargs):
             calls.append(kwargs.get('advance'))
             return self.observation([card], bottom=False)
-        self.browser.read = read
+        self.browser.read_cards = read
         result = self.browser.cards('owner', {'card': '.card', 'company': '.company'}, 1, expected_cards=1)
         self.assertTrue(result['complete'])
         self.assertEqual(result['reason'], 'stable_expected_cards')
@@ -651,7 +661,7 @@ class BrowserTests(unittest.TestCase):
             def partial(*args, **kwargs):
                 calls.append(kwargs.get('advance'))
                 return self.observation(rows, bottom=False)
-            self.browser.read = partial
+            self.browser.read_cards = partial
             result = self.browser.cards('owner', {'card': '.card', 'company': '.company'}, 1, expected_cards=1)
             self.assertFalse(result['complete'])
             self.assertIn(True, calls)
@@ -663,13 +673,13 @@ class BrowserTests(unittest.TestCase):
             def read(*args, **kwargs):
                 advances.append(kwargs.get('advance'))
                 return self.observation([card], bottom=False, **extra)
-            self.browser.read = read
+            self.browser.read_cards = read
             result = self.browser.cards('owner', {'card': '.card', 'link': 'a'}, 1, expected_cards=1)
             self.assertFalse(result['complete'])
             self.assertIn(True, advances)
 
     def test_static_count_mismatch_uses_bottom_and_count_is_validated(self):
-        self.browser.read = lambda *_, **kw: self.observation([{'id': '1', 'title': 'Loaded'}])
+        self.browser.read_cards = lambda *_, **kw: self.observation([{'id': '1', 'title': 'Loaded'}])
         result = self.browser.cards('owner', {'card': '.card'}, 1, expected_cards=20)
         self.assertEqual(result['reason'], 'stable_page_bottom')
         for count in [True, 0, 501, '20']:
@@ -679,7 +689,7 @@ class BrowserTests(unittest.TestCase):
     def test_next_token_revalidates_link_and_preserves_single_dispatch(self):
         link = {'url': 'https://example.test/?page=2', 'text': 'Next'}
         config = {'card': '.card', 'next': 'a.next'}
-        self.browser.read = lambda *_, **kw: self.observation([{'id': '1', 'title': 'Card'}], nextLink=link)
+        self.browser.read_cards = lambda *_, **kw: self.observation([{'id': '1', 'title': 'Card'}], nextLink=link)
         first = self.browser.cards('owner', config, 1)
         result = dispatch(self.browser, 'browser_next', {'session': 'owner', 'actionID': 'link-next-01',
             'expectedURL': 'https://example.test/', 'nextToken': first['nextToken'], 'selectors': config, 'timeout': 1})
@@ -692,7 +702,7 @@ class BrowserTests(unittest.TestCase):
     def test_changed_link_and_wrong_token_never_navigate(self):
         config = {'card': '.card', 'next': 'a.next'}
         link = {'url': 'https://example.test/?page=2', 'text': 'Next'}
-        self.browser.read = lambda *_, **kw: self.observation([{'id': '1', 'title': 'Card'}], nextLink=link)
+        self.browser.read_cards = lambda *_, **kw: self.observation([{'id': '1', 'title': 'Card'}], nextLink=link)
         first = self.browser.cards('owner', config, 1)
         with self.assertRaises(Rejected):
             self.browser.next('owner', 'link-next-01', 'https://example.test/', None, config, 1, 'wrong')

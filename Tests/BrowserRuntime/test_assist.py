@@ -166,7 +166,7 @@ class AssistTests(unittest.TestCase):
         session = browser.open(FORM)['session']
         observed = {'url': FORM, 'cards': [], 'readyState': 'complete', 'loading': False, 'truncated': False, 'empty': True,
                     'scroll': 0, 'placeholders': 0, 'bottom': True, 'next': None, 'visibility': 'visible'}
-        with patch.object(browser, 'read', return_value=observed):
+        with patch.object(browser, 'read_cards', return_value=observed):
             browser.cards(session, {'card': '.c', 'empty': '.e'}, timeout=2)
         self.assertTrue(self.call(browser, action='park', session=session, reason='Sign in')['parked'])
 

@@ -391,7 +391,7 @@ class Browser:
         if self.session:
             save(self.records / (self.session + '.json'), {**self.checkpoint, 'metrics': self.metrics})
 
-    def read(self, config, advance=False):
+    def read_cards(self, config, advance=False):
         return self.evaluate('() => (' + SCRIPT + ')(' + json.dumps(config) + ',' + json.dumps(advance) + ')')
 
     def cards(self, token, config, timeout=12, baseline=None, expected_cards=None):
@@ -402,7 +402,7 @@ class Browser:
         # Select the owned tool context without activating Chrome. Hidden pages
         # may load slowly; keep the bounded partial-result path instead of focusing.
         self.native('select_page', {'pageId': self.page, 'bringToFront': False})
-        self.read(config, advance='start')
+        self.read_cards(config, advance='start')
         end = time.monotonic() + timeout
         merged, prior, stable = {}, None, 0
         first_url = None
@@ -411,7 +411,7 @@ class Browser:
         reason = 'deadline'
         while time.monotonic() < end:
             self.owner(token)
-            observed = self.read(config)
+            observed = self.read_cards(config)
             if first_url is not None and observed['url'] != first_url:
                 merged, prior, stable = {}, None, 0
             first_url = observed['url']
@@ -444,7 +444,7 @@ class Browser:
                 break
             prior = current
             if observed['cards'] and not observed['bottom'] and not static_ready:
-                self.read(config, advance=True)
+                self.read_cards(config, advance=True)
             self.stopped.wait(0.25)
         require(observed is not None, 'no_observation')
         if baseline is not None and not set(merged) - set(baseline):
@@ -497,7 +497,7 @@ class Browser:
         if next_token is not None:
             require(next_token == checkpoint.get('nextToken') and checkpoint.get('nextLink'), 'pagination_token_invalid')
             self.expected(expected_url)
-            observed = self.read(config)
+            observed = self.read_cards(config)
             require(observed['url'] == expected_url and observed.get('nextLink') == checkpoint['nextLink'], 'pagination_link_changed')
             target = web_url(checkpoint['nextLink']['url'])
             require(urlparse(target).netloc == urlparse(expected_url).netloc and
