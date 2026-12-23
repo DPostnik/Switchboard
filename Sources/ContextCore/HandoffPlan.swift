@@ -24,11 +24,13 @@ public enum HandoffPlanEffectiveStepStatus: String, Codable, Equatable, Sendable
 }
 
 /// App-owned launch-gate state for a plan step (`SavedState.handoffPlanControls`).
-public enum HandoffPlanStepLaunchState: String, Codable, Equatable, Sendable {
+public enum HandoffPlanStepLaunchState: String, Codable, Equatable, Sendable, UnknownTolerantEnum {
     case preparing
     case launching
     case launched
     case uncertain
+
+    public static var unknownFallback: Self { .uncertain }
 }
 
 /// Persisted link on `Chat` identifying which handoff plan step the chat executes.

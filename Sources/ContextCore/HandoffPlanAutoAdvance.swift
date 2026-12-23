@@ -59,7 +59,7 @@ public struct HandoffPlanApprovedStep: Codable, Equatable, Sendable {
 
 /// Typed pause reason for opt-in `autoAdvance` circuit breakers, stored in `HandoffPlanControl.pausedReason`
 /// and localized in macOS / Web UI.
-public enum HandoffPlanPauseReason: String, Codable, Equatable, CaseIterable, Sendable {
+public enum HandoffPlanPauseReason: String, Codable, Equatable, CaseIterable, Sendable, UnknownTolerantEnum {
     case turnFailed
     case turnStopped
     case limitReached
@@ -82,6 +82,9 @@ public enum HandoffPlanPauseReason: String, Codable, Equatable, CaseIterable, Se
     case appRestarted
     case userActivityInChat
     case userPaused
+
+    /// Must satisfy `requiresReapproval`: the unknown reason may be a security change.
+    public static var unknownFallback: Self { .planModified }
 
     /// Security-change pauses require re-opening the read-only step review and re-confirming digests.
     public var requiresReapproval: Bool {

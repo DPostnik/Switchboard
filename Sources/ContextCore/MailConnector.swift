@@ -6,8 +6,11 @@ import AgentContract
 /// App-owned IMAP/SMTP mail connector settings. The password never lives here: it stays in
 /// macOS Keychain (`MailKeychain`, service `Switchboard.Mail.v1`, reserved from project grants).
 public struct MailAccountConfig: Codable, Equatable, Sendable {
-    public enum Preset: String, Codable, CaseIterable, Sendable {
+    public enum Preset: String, Codable, CaseIterable, Sendable, UnknownTolerantEnum {
         case gmail, icloud, fastmail, custom
+
+        /// Keeps the stored servers; every other preset stands for its own.
+        public static var unknownFallback: Self { .custom }
 
         public var title: String {
             switch self {

@@ -3,30 +3,37 @@ import AgentContract
 
 /// Overall lifecycle state of a chat's `/cross-review` run, persisted on `Chat` so progress survives
 /// turn interruptions and app restarts.
-public enum CrossReviewStatus: String, Codable, Hashable, Sendable {
+public enum CrossReviewStatus: String, Codable, Hashable, Sendable, UnknownTolerantEnum {
     case running
     case paused
     case completed
     case failed
+
+    public static var unknownFallback: Self { .paused }
 }
 
 /// The three user-visible stages inside each cross-review round.
-public enum CrossReviewStageKind: String, Codable, Hashable, Sendable {
+public enum CrossReviewStageKind: String, Codable, Hashable, Sendable, UnknownTolerantEnum {
     /// Stage 1: author drafts (round 1) or revises (round 2+) the plan.
     case draft
     /// Stage 2: isolated reviewer evaluates the submitted plan.
     case review
     /// Stage 3: author triages reviewer findings and updates the plan / prepares next step.
     case feedback
+
+    /// Only a label (a round knows its stages by property); this one does not claim that a review took place.
+    public static var unknownFallback: Self { .draft }
 }
 
 /// Status of an individual stage within a cross-review round.
-public enum CrossReviewStageStatus: String, Codable, Hashable, Sendable {
+public enum CrossReviewStageStatus: String, Codable, Hashable, Sendable, UnknownTolerantEnum {
     case pending
     case inProgress = "in_progress"
     case completed
     case interrupted
     case failed
+
+    public static var unknownFallback: Self { .interrupted }
 }
 
 /// One stage inside a cross-review round, with timing, concise summary, and optional reviewer metadata.

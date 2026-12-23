@@ -1412,5 +1412,88 @@ class Phase3AppStateToolsTests(unittest.TestCase):
         self.assertEqual(seen_ops, ["catalog", "create", "browser-import", "list", "update", "browser-import", "list", "browser-import"])
 
 
+class SavedStateFixtureTests(unittest.TestCase):
+    """`ModelsTests.swift` decodes the same file as `SavedState` and checks that Swift still writes its keys."""
+
+    def test_readers_find_every_shared_key(self):
+        state = json.loads((ROOT / "Tests/Fixtures/saved-state.json").read_text(encoding="utf-8"))
+        app, legacy, _ = (p["id"] for p in state["projects"])
+        custom_role, project_role, legacy_access = (c["id"] for c in state["chats"])
+        with tempfile.TemporaryDirectory() as tmp:
+            create_metadata_db(Path(tmp) / "metadata.sqlite", state)
+            calls = [
+                ("list_projects", {}),
+                ("get_project_settings", {"include_origins": True}),
+                ("inspect_chat", {"id": custom_role}),
+                ("inspect_chat", {"id": project_role}),
+                ("inspect_chat", {"id": legacy_access}),
+            ]
+            replies, _ = run_mcp(
+                RUNTIME_DIR / "server.py",
+                ["--root", tmp, "--chat", "own", "--app-state", "--handoff-inbox", str(Path(tmp) / "inbox")],
+                [{"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": name, "arguments": arguments}}
+                 for i, (name, arguments) in enumerate(calls)],
+            )
+        projects, settings, *chats = (json.loads(replies[i]["result"]["content"][0]["text"]) for i in range(len(calls)))
+
+        self.assertEqual(projects["projects"], [
+            {"id": app, "name": "sample-app"},
+            {"id": legacy, "name": "sample-legacy", "hidden": True},
+        ])
+
+        self.assertEqual(settings["shared_roots"], [{"path": "/sample/shared", "writable": True}])
+        app_settings, legacy_settings = settings["projects"]
+        self.assertTrue(app_settings["grant_origins"]["preset:swift"].pop("added_at"))
+        self.assertEqual(app_settings, {
+            "project_id": app,
+            "name": "sample-app",
+            "path": "/sample/app",
+            "hidden": False,
+            "chat_role": "developer",
+            "job_role": "reader",
+            "chat_role_add_ons": ["mail"],
+            "extra_roots": [{"path": "/sample/library", "writable": True}],
+            "access_presets": ["swift"],
+            "command_sandbox": False,
+            "sandbox_commands": ["make check"],
+            "development_env_files": False,
+            "allowed_domains": ["api.example.com"],
+            "cookie_sites": ["example.com"],
+            "approved_mcp_servers": ["sample-server"],
+            "chat_models": {"codex": {"model": "sample-model", "effort": "high"}},
+            "keychain_items": [{"service": "sample-service", "account": "sample-account"}],
+            "proxy_credentials": [{"name": "sample-proxy", "upstream": "https://proxy.example.com", "env_var": "SAMPLE_PROXY"}],
+            "grant_origins": {"preset:swift": {"source": "proposal", "chat_id": custom_role, "reason": "Sample build"}},
+        })
+        self.assertTrue(legacy_settings["hidden"])
+        self.assertEqual((legacy_settings["chat_role"], legacy_settings["job_role"]), ("operator", "operator"))
+
+        custom, inherited, legacy_chat = chats
+        self.assertTrue(custom["last_update"])
+        self.assertEqual({key: custom[key] for key in (
+            "title", "project", "project_path", "agent", "agent_session_id", "archived", "role", "add_ons", "model", "effort",
+        )}, {
+            "title": "Custom role",
+            "project": "sample-app",
+            "project_path": "/sample/app",
+            "agent": "claude-code",
+            "agent_session_id": "sample-session-1",
+            "archived": True,
+            "role": {"id": "sample-reviewer", "title_en": "Reviewer", "title_ru": "Ревьюер", "source": "explicit"},
+            "add_ons": ["userChrome"],
+            "model": "sample-model",
+            "effort": "high",
+        })
+        self.assertEqual(inherited["project_path"], "/sample/worktree/app")
+        self.assertEqual((inherited["role"]["id"], inherited["role"]["source"], inherited["add_ons"]), ("developer", "inherited", ["mail"]))
+        self.assertEqual((legacy_chat["role"]["id"], legacy_chat["role"]["source"]), ("operator", "legacy"))
+
+        # `ChatDirectoryTests.swift` covers launch states, dismissed steps and cancellation through real plans.
+        handoff = load_module("_test_handoff_fixture", RUNTIME_DIR / "handoff.py")
+        control = handoff._lookup_plan_control(state, "sample-plan")
+        self.assertTrue(handoff._plan_is_finished({"steps": [{"id": "step-manual"}, {"id": "step-skipped"}]}, control))
+        self.assertFalse(handoff._plan_is_finished({"steps": [{"id": "step-launched"}]}, control))
+
+
 if __name__ == "__main__":
     unittest.main()

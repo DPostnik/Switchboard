@@ -4,6 +4,12 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Chats and projects now load after going back to an older build even when a newer build stored a status it does not know: an unknown status reads as stopped or paused, so nothing resumes on its own. This protects builds from this version on.
+
+- Fixed browser instructions for Antigravity chats: the agent browser's action for choosing an option is `select`, not `set_value`.
+
+- Fixed `inspect_chat` reporting the project folder instead of the worktree folder for chats that work in a separate worktree.
+
 - Added version display in the Mac app and Switchboard Web: the Mac sidebar shows the running version, build and build time, plus the staged build while a restart waits; the web sidebar shows the loaded web version and the Mac app's version, and opening it checks whether the server has a newer web version. The message a chat receives after a requested restart now names the running version.
 
 - Added Antigravity (Gemini) models as cross-review reviewers: ask for a cross-review with Gemini 4 Neon in any chat, or use `/cross-review --reviewer=neon:high`. The review runs isolated from project files, tools and chat history; default reviewers are unchanged.

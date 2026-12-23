@@ -1,0 +1,126 @@
+{
+  "identityVersion": 2,
+  "defaultConnection": {"agent": "codex", "id": "00000000-0000-4000-8000-0000000000C1"},
+  "model": "sample-model",
+  "sharedRoots": [{"path": "/sample/shared", "writable": true}],
+  "roles": {"custom": [{
+    "id": "sample-reviewer",
+    "titleRU": "Ревьюер",
+    "titleEN": "Reviewer",
+    "summaryRU": "Пример",
+    "summaryEN": "Sample",
+    "builtin": false,
+    "acceptsExtraRoots": true,
+    "profile": {
+      "filesystem": {"readOnly": {}},
+      "network": false,
+      "webSearch": false,
+      "shell": "off",
+      "projectWrites": "ask",
+      "browser": "off",
+      "connectors": "off",
+      "cookieImport": {"none": {}},
+      "approvals": "ask",
+      "commandInspection": {"deny": [], "ask": []},
+      "audit": false
+    }
+  }]},
+  "projects": [
+    {
+      "id": "00000000-0000-4000-8000-0000000000A1",
+      "name": "sample-app",
+      "path": "/sample/app",
+      "chatRoleID": "developer",
+      "jobRoleID": "reader",
+      "chatRoleAddOns": ["mail"],
+      "extraRoots": [{"path": "/sample/library", "writable": true}],
+      "accessPresets": ["swift"],
+      "commandSandbox": false,
+      "sandboxCommands": ["make check"],
+      "developmentEnvFiles": false,
+      "allowedDomains": ["api.example.com"],
+      "cookieSites": ["example.com"],
+      "mcpServers": {"sample-server": "fingerprint"},
+      "chatModels": {"codex": {"model": "sample-model", "effort": "high"}},
+      "keychainItems": [{"service": "sample-service", "account": "sample-account"}],
+      "proxyCredentials": [{
+        "name": "sample-proxy",
+        "upstream": "https://proxy.example.com",
+        "keychainService": "sample-service",
+        "envVar": "SAMPLE_PROXY"
+      }],
+      "grantOrigins": {"preset:swift": {
+        "addedAt": 800000000,
+        "source": "proposal",
+        "chatID": "00000000-0000-4000-8000-0000000000B1",
+        "reason": "Sample build"
+      }}
+    },
+    {
+      "id": "00000000-0000-4000-8000-0000000000A2",
+      "name": "sample-legacy",
+      "path": "/sample/legacy",
+      "hidden": true,
+      "defaultChatAccessMode": "fullAccess",
+      "accessMode": "fullAccess"
+    },
+    {
+      "id": "00000000-0000-4000-8000-0000000000A3",
+      "name": "sample-removed",
+      "path": "/sample/removed",
+      "removed": true
+    }
+  ],
+  "chats": [
+    {
+      "id": "00000000-0000-4000-8000-0000000000B1",
+      "projectID": "00000000-0000-4000-8000-0000000000A1",
+      "title": "Custom role",
+      "model": "sample-model",
+      "effort": "high",
+      "updated": 800000000,
+      "archived": true,
+      "roleID": "sample-reviewer",
+      "roleAddOns": ["userChrome"],
+      "nativeSession": {
+        "connection": {"agent": "claude-code", "id": "00000000-0000-4000-8000-0000000000C2"},
+        "nativeID": "sample-session-1"
+      },
+      "handoffPlanRef": {"planID": "sample-plan", "stepID": "step-launched"}
+    },
+    {
+      "id": "00000000-0000-4000-8000-0000000000B2",
+      "worktree": {"path": "/sample/worktree", "branch": "sample-branch", "subfolder": "app"},
+      "projectID": "00000000-0000-4000-8000-0000000000A1",
+      "title": "Project role",
+      "model": "sample-model",
+      "updated": 800000000,
+      "inheritsProjectAccess": true,
+      "nativeSession": {
+        "connection": {"agent": "codex", "id": "00000000-0000-4000-8000-0000000000C1"},
+        "nativeID": "sample-session-2"
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-0000000000B3",
+      "projectID": "00000000-0000-4000-8000-0000000000A2",
+      "title": "Legacy access",
+      "model": "sample-model",
+      "updated": 800000000,
+      "accessMode": "fullAccess",
+      "nativeSession": {
+        "connection": {"agent": "codex", "id": "00000000-0000-4000-8000-0000000000C1"},
+        "nativeID": "sample-session-3"
+      }
+    }
+  ],
+  "handoffPlanControls": {
+    "sample-plan": {
+      "stepLaunchStates": {"step-launched": "launched"},
+      "manualStepCompletions": {"step-manual": {"completedAt": 800000000}},
+      "skippedStepIDs": ["step-skipped"],
+      "dismissedStepIDs": ["step-dismissed"]
+    },
+    "sample-cancelled-plan": {"cancelledAt": 800000000}
+  }
+}

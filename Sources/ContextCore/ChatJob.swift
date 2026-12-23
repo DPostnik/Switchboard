@@ -4,7 +4,10 @@ import AgentContract
 /// The chat's current job: what "done" means for it, set by the user, and whether it is still open. The agent learns
 /// the criterion, and later that the job was closed, through `ChatJobNote` on the next message it receives.
 public struct ChatJob: Codable, Hashable, Sendable {
-    public enum Status: String, Codable, Sendable { case active, done, cancelled }
+    public enum Status: String, Codable, Sendable, UnknownTolerantEnum {
+        case active, done, cancelled
+        public static var unknownFallback: Self { .cancelled }
+    }
     /// What the agent still has to be told with the next message.
     public enum Note: Hashable, Sendable {
         case criterion(String)

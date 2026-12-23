@@ -89,7 +89,7 @@ public struct CodingWorkerOverride: Codable, Hashable, Sendable {
 }
 
 /// Lifecycle status of a cross-agent coding worker run.
-public enum CodingWorkerStatus: String, Codable, Hashable, Sendable {
+public enum CodingWorkerStatus: String, Codable, Hashable, Sendable, UnknownTolerantEnum {
     case running
     case completed
     case blocked
@@ -100,6 +100,7 @@ public enum CodingWorkerStatus: String, Codable, Hashable, Sendable {
     case authError = "auth_error"
     case failed
 
+    public static var unknownFallback: Self { .cancelled }
     public var isTerminal: Bool { self != .running }
 }
 

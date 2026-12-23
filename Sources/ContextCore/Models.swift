@@ -335,6 +335,18 @@ public struct ArchiveSummaryModelChoice: Codable, Hashable, Sendable {
     }
 }
 
+/// A stored enum that reads a value it does not know as `unknownFallback`. `SavedState` is one JSON value, so otherwise
+/// a single case stored by a newer build would leave an older one with no chats and no projects.
+/// The fallback must be safe to act on: never one that runs, launches, approves or reports success.
+public protocol UnknownTolerantEnum: RawRepresentable, Decodable where RawValue == String {
+    static var unknownFallback: Self { get }
+}
+extension UnknownTolerantEnum {
+    public init(from decoder: any Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknownFallback
+    }
+}
+
 public struct SavedState: Codable, Sendable {
     public var identityVersion: Int? = 2
     /// `model` and `defaultRoute` belong to this connection, never another engine.

@@ -342,6 +342,8 @@ import TestSupport
     let repoRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     let script = """
     import json, sys
+    def enums(props):
+        return {k: v['enum'] for k, v in props.items() if 'enum' in v}
     sys.path.insert(0, sys.argv[1] + '/UserChromeRuntime')
     import server as uc
     uc_schemas = {}
@@ -349,14 +351,15 @@ import TestSupport
         s = uc.tool_schema(op)
         props = s['inputSchema']['properties']
         param_props = props.get('params', {}).get('properties', {})
-        uc_schemas[s['name']] = {'top': sorted(props.keys()), 'params': sorted(param_props.keys())}
+        uc_schemas[s['name']] = {'top': sorted(props.keys()), 'params': sorted(param_props.keys()), 'enums': enums({**props, **param_props})}
     sys.path.pop(0)
     sys.modules.pop('server', None)
     sys.path.insert(0, sys.argv[1] + '/BrowserRuntime')
     import server as br
     br_schemas = {}
     for t in br.catalog():
-        br_schemas[t['name']] = {'top': sorted(t['inputSchema'].get('properties', {}).keys()), 'params': []}
+        props = t['inputSchema'].get('properties', {})
+        br_schemas[t['name']] = {'top': sorted(props.keys()), 'params': [], 'enums': enums(props)}
     print(json.dumps({'uc': uc_schemas, 'br': br_schemas}))
     """
     let proc = Process()
@@ -389,6 +392,18 @@ import TestSupport
         let top = Set(entry["top"]?.array.compactMap(\.string) ?? [])
         for key in spec.topLevelKeys {
             #expect(top.contains(key), "BrowserRuntime \(spec.tool) missing key \(key)")
+        }
+    }
+
+    for (specs, schemas) in [(BrowserGuidance.userChromeSpecs, ucSchemas), (BrowserGuidance.browserSpecs, brSchemas)] {
+        for spec in specs {
+            let enums = schemas[spec.tool]?["enums"].object ?? [:]
+            for match in spec.shape.matches(of: /"(\w+)":"([^"]+)"/) {
+                guard let allowed = enums[String(match.1)]?.array.compactMap(\.string) else { continue }
+                for value in match.2.split(separator: "|") {
+                    #expect(allowed.contains(String(value)), "\(spec.tool) does not accept \(match.1) \(value)")
+                }
+            }
         }
     }
 }

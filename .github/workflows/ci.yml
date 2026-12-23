@@ -46,6 +46,18 @@ jobs:
         run: npm test
       - name: Build web client
         run: npm run build
+      - name: Run Chrome extension tests
+        working-directory: UserChromeExtension
+        run: npm test
+      - name: Run Supabase migration tests
+        shell: bash
+        working-directory: .
+        run: |
+          set -euo pipefail
+          # The image ships PostgreSQL server binaries; their major version changes with ubuntu-latest.
+          initdb="$(ls /usr/lib/postgresql/*/bin/initdb | sort -V | tail -n 1)"
+          "$initdb" --version
+          SWITCHBOARD_POSTGRES_BIN="$(dirname "$initdb")" python3 -B scripts/test-remote-database.py
 
   macos:
     name: macOS headless tests & app build
@@ -208,6 +220,8 @@ jobs:
           python3 -B scripts/test-prepare-nono.py
           python3 -B scripts/test-verification.py
           python3 -B scripts/test-mail-runtime.py
+          python3 -B -m unittest discover -s UserChromeRuntime -p 'test_transport.py'
+          python3 -B SandboxRuntime/test_mcp_host.py
 
       - name: Run Swift tests and contract checks
         shell: bash

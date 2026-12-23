@@ -841,8 +841,11 @@ def inspect_chat(root, own, references, arguments, ctx=None):
         agent = conn.get("agent") if isinstance(conn, dict) else None
         project = next((item for item in app.get("projects", []) if item.get("id") == chat.get("projectID")), {})
         path = transcript_path(root, session)
+        # `ChatWorktree.workingDirectory` is computed in Swift; only its parts are stored.
+        worktree = chat.get("worktree") or {}
+        folder = os.path.join(worktree["path"], worktree.get("subfolder") or "").rstrip("/") if worktree.get("path") else project.get("path")
         result = {"chat_id": chat["id"], "link": "switchboard-chat:" + chat["id"], "matched_as": matched, "title": chat.get("title"),
-                  "project": project.get("name"), "project_path": (chat.get("worktree") or {}).get("workingDirectory") or project.get("path"),
+                  "project": project.get("name"), "project_path": folder,
                   "agent": agent, "agent_session_id": session.get("nativeID"), "archived": bool(chat.get("isArchived") or chat.get("archived")),
                   "last_update": common.local_iso(chat.get("updated"), reference=True), "transcript_file": path,
                   "turns": turns(root, chat["id"], ctx=active_ctx), "app_events": app_events(root, [chat["id"], session.get("nativeID")]),

@@ -59,7 +59,7 @@ public enum BrowserGuidance {
         ToolSpec(tool: "browser_find", topLevelKeys: ["session", "query", "limit"],
                  shape: "browser_find: {\"session\":\"...\",\"query\":\"...\",\"limit\":20}"),
         ToolSpec(tool: "browser_input", topLevelKeys: ["session", "action", "expectedURL", "ref", "text", "value", "key", "files", "x", "y"],
-                 shape: "browser_input: {\"session\":\"...\",\"action\":\"click|type|key|set_value|upload\",\"expectedURL\":\"...\",\"ref\":\"...\",\"text\":\"...\",\"value\":\"...\",\"key\":\"Enter\",\"files\":[\"/abs/file\"],\"x\":0,\"y\":0}"),
+                 shape: "browser_input: {\"session\":\"...\",\"action\":\"click|type|key|select|upload\",\"expectedURL\":\"...\",\"ref\":\"...\",\"text\":\"...\",\"value\":\"...\",\"key\":\"Enter\",\"files\":[\"/abs/file\"],\"x\":0,\"y\":0}"),
         ToolSpec(tool: "browser_verify", topLevelKeys: ["session", "url", "selector", "text"],
                  shape: "browser_verify: {\"session\":\"...\",\"url\":\"...\",\"selector\":\"...\",\"text\":\"...\"}"),
         ToolSpec(tool: "browser_screenshot", topLevelKeys: ["session"], shape: "browser_screenshot: {\"session\":\"...\"}"),
