@@ -84,8 +84,6 @@ import ContextCore
     private(set) var showingAttention = false
     /// The project whose page Overview shows; nil shows the tiles of all projects.
     var overviewProjectID: UUID?
-    /// Kept while the window is in Chats.
-    private(set) var overviewPlace: OverviewPlace?
     @ObservationIgnored let changes = PassthroughSubject<Void, Never>()
 
     func replaceAttention(_ value: AttentionLedger) {
@@ -112,22 +110,14 @@ import ContextCore
     func replaceShowingAttention(_ value: Bool) {
         guard showingAttention != value else { return }
         showingAttention = value
-        if value { mode = .overview; overviewPlace = nil }
+        if value { mode = .overview }
         changed("showingAttention")
     }
 
-    func enterChats(leaving place: OverviewPlace?) {
-        overviewPlace = place
+    func enterChats() {
+        guard mode != .chats else { return }
         mode = .chats; showingAttention = false
         changed("mode")
-    }
-
-    /// Returns what stood in place of the tiles before.
-    func enterOverview() -> OverviewPlace? {
-        defer { overviewPlace = nil }
-        mode = .overview
-        changed("mode")
-        return overviewPlace
     }
 
     private func changed(_ name: StaticString) {

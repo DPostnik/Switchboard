@@ -77,25 +77,23 @@ import ContextTranscript
     #expect(model.showingAttention && !model.showingArchive)
 }
 
-@Test @MainActor func switchingModesKeepsTheChatAndOverviewReturnsToItsPlace() async {
+@Test @MainActor func switchingModesKeepsTheChatAndOverviewAlwaysOpensTheTiles() async {
     let fixture = ModeFixture(), model = fixture.model; defer { fixture.remove() }
     model.attentionState.overviewProjectID = fixture.first.id
     await fixture.open("a")
     model.showMode(.chats)
     #expect(model.mode == .chats && model.chatID == "a" && !model.showingPage && model.overviewBack == nil)
-    // Another chat read in Chats does not change the place in Overview.
+    // The chat left in Overview does not come back instead of the tiles; Chats keeps its own.
     await fixture.open("b")
     #expect(model.mode == .chats)
     model.showMode(.overview)
-    #expect(await fixture.eventually { model.chatID == "a" })
-    #expect(model.mode == .overview && !model.showingPage && model.overviewBack == .project(fixture.first))
-    // Chats opened from a page shows the last chat, and the page returns.
-    model.goBackInOverview()
+    #expect(model.mode == .overview && model.showingAttention && model.overviewProject == nil && model.overviewBack == nil)
     model.showMode(.chats)
-    #expect(model.chatID == "a" && !model.showingPage)
+    #expect(model.chatID == "b" && !model.showingPage)
     model.openSchedule()
     model.showMode(.overview)
-    #expect(model.showingAttention && !model.showingJobs && model.overviewProject == fixture.first)
+    #expect(model.showingAttention && !model.showingJobs)
+    await fixture.open("a")
     // Overview chosen in Overview shows all projects.
     model.showMode(.overview)
     #expect(model.showingAttention && model.overviewProject == nil)
@@ -129,12 +127,12 @@ import ContextTranscript
     await fixture.open("a")
     #expect(model.composer.text == "for a")
     model.showMode(.overview)
-    #expect(await fixture.eventually { model.chatID == "b" })
+    await fixture.open("b")
     #expect(model.composer.text == "for b")
     // The new chat of a project keeps its text as well.
     model.goBackInOverview(); model.selectProject(fixture.first.id); model.composer.text = "new"
     model.showMode(.chats); await fixture.open("a")
-    model.showMode(.overview)
+    model.showMode(.overview); model.selectProject(fixture.first.id)
     #expect(model.chatID == nil && model.projectID == fixture.first.id && model.composer.text == "new")
 }
 
@@ -312,7 +310,7 @@ import ContextTranscript
     window.setContentSize(NSSize(width: 1120, height: 720))
     try await shot("6-chats"); state("chats")
     #expect(window.toolbar?.visibleItems?.count == window.toolbar?.items.count)
-    model.showMode(.overview); model.openAttention(); try await shot("6b-tiles")
+    await fixture.open("b"); model.showMode(.overview); try await shot("6b-tiles")
     model.showMode(.chats); try await Task.sleep(for: .milliseconds(700))
     model.documentExpanded = true
     try await Task.sleep(for: .milliseconds(700)); #expect(sidebarShown() == false)

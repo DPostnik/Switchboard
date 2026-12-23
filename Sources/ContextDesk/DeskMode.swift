@@ -6,13 +6,6 @@ import SwiftUI
 /// tiles; Chats is the sidebar with the open chat. `DeskAttentionStore` keeps the mode and what belongs to it.
 enum DeskMode: Hashable { case overview, chats }
 
-/// What stood in place of the tiles when the user left Overview; it opens again on return.
-enum OverviewPlace: Equatable {
-    /// Without a chat ID, the new chat of the project.
-    case chat(String?, project: UUID?)
-    case schedule, archive
-}
-
 /// Where Back leads in Overview.
 enum OverviewBack: Equatable {
     case overview, project(Project), archive
@@ -31,35 +24,17 @@ extension DeskModel {
     /// The project whose page Overview shows or goes back to.
     var overviewProject: Project? { state.visibleProjects.first { $0.id == attentionState.overviewProjectID } }
 
-    /// Chats keeps the open chat or page; Overview opens where the user left it. Overview chosen again shows all projects.
+    /// Chats keeps the open chat; Overview always opens the tiles of all projects. Returning to the chat that was open in
+    /// Overview before looked as if Overview had stopped working.
     /// Not animated: every frame would lay out the conversation at another width. `DeskPageMotion` softens the change.
     func showMode(_ target: DeskMode) {
         var transaction = Transaction(animation: nil)
         transaction.disablesAnimations = true
-        withTransaction(transaction) { changeMode(to: target) }
-    }
-
-    private func changeMode(to target: DeskMode) {
-        switch (target, mode) {
-        case (.chats, .chats): break
-        case (.chats, .overview):
-            attentionState.enterChats(leaving: showingAttention ? nil : showingArchive ? .archive : showingJobs ? .schedule : .chat(chatID, project: projectID))
-        case (.overview, .overview): openAttention()
-        case (.overview, .chats): returnToOverview(attentionState.enterOverview())
-        }
-    }
-
-    private func returnToOverview(_ place: OverviewPlace?) {
-        switch place {
-        case .schedule: openSchedule()
-        case .archive: openArchive()
-        case .chat(let id?, _):
-            guard let chat = chat(id), !chat.isArchived else { openAttention(keepingProject: true); return }
-            showingArchive = false; showingJobs = false
-            if chatID != id { Task { await openChat(chat) } }
-        case .chat(nil, let project?) where state.visibleProjects.contains { $0.id == project }:
-            selectProject(project)
-        case .chat, nil: openAttention(keepingProject: true)
+        withTransaction(transaction) {
+            switch target {
+            case .overview: openAttention()
+            case .chats: attentionState.enterChats()
+            }
         }
     }
 
