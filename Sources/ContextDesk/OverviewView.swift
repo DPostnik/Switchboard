@@ -19,6 +19,7 @@ struct OverviewView: View {
             Group {
                 if let project { projectPage(project, waiting: everything.filter { $0.project == project.id }) } else { commonPage(everything) }
             }.padding(.horizontal, .ui(24)).padding(.vertical, .ui(16)).frame(maxWidth: .infinity)
+            .background(OverlayScrollers())
         }
         // Each page starts at its top.
         .id(project?.id)

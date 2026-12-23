@@ -31,6 +31,21 @@ import ContextCore
     }
 }
 
+/// One point of rounding in the margins wrapped and styled the whole conversation again when the sidebar came or went.
+@Test @MainActor func aWideWindowKeepsTheTextColumn() throws {
+    let scroll = TranscriptScrollView()
+    scroll.update(items: [TranscriptItem(id: "u", kind: "user", text: "Question"), TranscriptItem(id: "a", kind: "assistant", text: "Answer")],
+                  conversationID: "column", followOutput: false, isWorking: false)
+    let container = try #require(scroll.transcript.textContainer)
+    for width: CGFloat in [1200, 907, 1007, 1201] {
+        scroll.frame = NSRect(x: 0, y: 0, width: width, height: 500); scroll.layoutSubtreeIfNeeded()
+        #expect(container.size.width == TranscriptScrollView.readableWidth)
+        #expect(scroll.transcript.textContainerOrigin.x + container.size.width <= width - 24)
+    }
+    scroll.frame.size.width = 600; scroll.layoutSubtreeIfNeeded()
+    #expect(container.size.width == 552)
+}
+
 @Test @MainActor func hostedChatTextWrapsInsideViewportAfterResize() throws {
     let longText = String(repeating: "Длинное сообщение без обрезания справа. ", count: 40)
         + String(repeating: "x", count: 2_000)

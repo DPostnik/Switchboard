@@ -84,9 +84,11 @@ import AgentContract
             return item
         }
         let session = try require(chat.nativeSession)
-        let window = NSWindow(contentRect: NSRect(x: 80, y: 80, width: 1200, height: 800), styleMask: [.titled, .resizable],
+        let window = NSWindow(contentRect: NSRect(x: 80, y: 80, width: 1200, height: 800), styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
-        window.contentView = NSHostingView(rootView: DeskView(model: model))
+        let host = NSHostingView(rootView: DeskView(model: model).frame(minWidth: 900, minHeight: 620))
+        host.sceneBridgingOptions = .all // Without the bridged toolbar and split view the sidebar never collapses or opens.
+        window.contentView = host
         window.orderFront(nil)
         defer { window.orderOut(nil) }
         // Each selected project expands (DeskView keeps the expansion in its own state).
@@ -96,7 +98,7 @@ import AgentContract
         try await Task.sleep(for: .seconds(2))
 
         if env["SWITCHBOARD_DESK_STREAM_MODE"] == "modes" {
-            let report = try await measureModes(model, chat: chat, other: chats[30])
+            let report = try await measureModes(model, chat: chat, window: window)
             try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: URL(fileURLWithPath: path))
             return
         }
@@ -173,7 +175,7 @@ import AgentContract
     }
 
     /// Every step three times; the numbers are medians. The switch of the toolbar changes the mode inside an animation.
-    @MainActor static func measureModes(_ model: DeskModel, chat: Chat, other: Chat) async throws -> [String: Any] {
+    @MainActor static func measureModes(_ model: DeskModel, chat: Chat, window: NSWindow) async throws -> [String: Any] {
         // A long conversation, as in daily use.
         let history = (0..<240).map { index in
             var item = TranscriptItem(id: "long-\(index)", kind: index.isMultiple(of: 2) ? "user" : "assistant",
@@ -190,26 +192,53 @@ import AgentContract
             longest = max(longest, turn); if turn > 0.016 { slow += 1 }
         }
         CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+        // What the user sees move: the chat column's width and place, the switch, and scroll bars, once per frame.
+        var frames: [String] = [], traced: [String: [String]] = [:]
+        func trace() {
+            guard let root = window.contentView?.superview else { return }
+            var parts: [String] = []
+            func walk(_ view: NSView) {
+                if view.isHidden { return }
+                if let scroll = view as? NSScrollView, scroll.frame.width > 250 {
+                    let frame = scroll.convert(scroll.bounds, to: nil)
+                    let bar = scroll.verticalScroller.map { $0.isHidden ? "" : " bar\(scroll.scrollerStyle == .overlay ? "O" : "L")\(String(format: "%.1f", $0.alphaValue))" } ?? ""
+                    parts.append("\(String(describing: type(of: scroll)).prefix(6))[\(Int(frame.minX))+\(Int(frame.width))\(bar)]")
+                }
+                view.subviews.forEach(walk)
+            }
+            walk(root)
+            let line = parts.joined(separator: " ")
+            if frames.last != line { frames.append(line) }
+        }
+        let ticker = Timer(timeInterval: 1.0 / 120, repeats: true) { _ in MainActor.assumeIsolated { trace() } }
+        RunLoop.main.add(ticker, forMode: .common); defer { ticker.invalidate() }
         defer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes) }
         var results: [String: [(Double, Double, Int)]] = [:]
         func step(_ name: String, _ change: @escaping @MainActor () -> Void) async throws {
-            longest = 0; slow = 0
+            longest = 0; slow = 0; frames = []; trace()
             let cpu = mainThreadCPU()
             DispatchQueue.main.async { change() }
             try await Task.sleep(for: .milliseconds(1100))
+            traced[name] = frames
             results[name, default: []].append((longest * 1000, (mainThreadCPU() - cpu) * 1000, slow))
         }
         func click(_ mode: DeskMode) { withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) { model.showMode(mode) } }
         model.openAttention()
         try await Task.sleep(for: .seconds(1))
         for _ in 0..<3 {
-            try await step("1 tiles to chat") { Task { await model.openChat(chat) } }
+            try await step("1 tiles to chat") { Task { await model.openChat(chat); model.items = history } } // The probe has no engine to load it.
             try await step("2 chat, Overview to Chats") { click(.chats) }
             try await step("3 chat, Chats to Overview") { click(.overview) }
             try await step("4 chat to tiles") { model.goBackInOverview() }
             try await step("5 tiles to Chats") { click(.chats) }
+            // The same animated change as the sidebar button.
+            try await step("6 sidebar closes") { model.documentExpanded = true }
+            try await step("7 sidebar opens") { model.documentExpanded = false }
             model.showMode(.overview); model.openAttention()
             try await Task.sleep(for: .milliseconds(800))
+        }
+        if ProcessInfo.processInfo.environment["SWITCHBOARD_DESK_STREAM_TRACE"] != nil {
+            for (name, lines) in traced.sorted(by: { $0.key < $1.key }) { print("==", name); lines.forEach { print("  ", $0) } }
         }
         return results.mapValues { runs in
             func median(_ values: [Double]) -> Double { (values.sorted()[values.count / 2] * 10).rounded() / 10 }

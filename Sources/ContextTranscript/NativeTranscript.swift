@@ -263,7 +263,7 @@ public struct NativeTranscript: NSViewRepresentable {
         // would apply the unmagnified clip width, so under zoom the two would keep resetting each other.
         transcript.autoresizingMask = []
         transcript.textContainerInset = NSSize(width: 24, height: 24)
-        container.widthTracksTextView = true; container.heightTracksTextView = false
+        container.widthTracksTextView = false; container.heightTracksTextView = false // `layout()` sets the width.
         transcript.delegate = self
         transcript.setAccessibilityLabel(L10n.text("История разговора", "Conversation history"))
         documentView = transcript
@@ -919,6 +919,12 @@ public struct NativeTranscript: NSViewRepresentable {
         let margin = max(24, ((contentView.bounds.width - Self.readableWidth) / 2).rounded(.down))
         if abs(transcript.textContainerInset.width - margin) > 0.5 {
             transcript.textContainerInset = NSSize(width: margin, height: 24)
+        }
+        // Set here, not tracked from the view: the rounded margins made the column 760 or 761 points wide, and every message
+        // wrapped and got its style again whenever the sidebar came or went.
+        let column = min(Self.readableWidth, contentView.bounds.width - 48)
+        if let container = transcript.textContainer, column > 0, abs(container.size.width - column) > 0.01 {
+            container.size = NSSize(width: column, height: CGFloat.greatestFiniteMagnitude)
         }
         super.layout()
         let width = transcript.textContainer?.containerSize.width ?? 0

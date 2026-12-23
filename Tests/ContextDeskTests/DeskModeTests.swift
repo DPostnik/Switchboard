@@ -221,6 +221,35 @@ import ContextTranscript
     }
 }
 
+/// The switch stood in the middle of the toolbar beside the sidebar, so it moved with every change of the mode; and a sidebar
+/// shown at launch did not come back from Overview, because its own collapse was saved as the user's choice.
+@Test @MainActor func theSwitchStaysInTheMiddleAndTheSidebarComesBack() async throws {
+    _ = NSApplication.shared
+    let fixture = ModeFixture(), model = fixture.model; defer { fixture.remove() }
+    await fixture.open("a"); model.showMode(.chats)
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 700), styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
+                          backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    let host = NSHostingView(rootView: DeskView(model: model)); host.sceneBridgingOptions = .all
+    window.contentView = host
+    window.orderBack(nil); defer { window.orderOut(nil) }
+    func find<T: NSView>(_ type: T.Type, in view: NSView?) -> T? { view.flatMap { root in (root as? T) ?? root.subviews.lazy.compactMap { find(type, in: $0) }.first } }
+    func sidebarShown() -> Bool? { (find(NSSplitView.self, in: window.contentView)?.delegate as? NSSplitViewController)?.splitViewItems.first.map { !$0.isCollapsed } }
+    func middle() -> CGFloat? {
+        window.contentView?.superview?.layoutSubtreeIfNeeded()
+        return find(TitlebarModeSwitch.SwitchHost.self, in: window.contentView?.superview).map { $0.convert($0.bounds, to: nil).midX }
+    }
+    #expect(await fixture.eventually { sidebarShown() == true && middle().map { abs($0 - 600) <= 1 } == true })
+    for _ in 0..<2 {
+        model.showMode(.overview)
+        #expect(await fixture.eventually { sidebarShown() == false })
+        #expect(abs(try #require(middle()) - 600) <= 1)
+        model.showMode(.chats)
+        #expect(await fixture.eventually { sidebarShown() == true })
+        #expect(abs(try #require(middle()) - 600) <= 1)
+    }
+}
+
 /// The whole window with its toolbar: SWITCHBOARD_OVERVIEW_CAPTURE=<folder> SWITCHBOARD_OVERVIEW_LANGUAGE=ru|en.
 /// The sidebar must keep the user's choice of Chats across Overview.
 @Test(.enabled(if: ProcessInfo.processInfo.environment["SWITCHBOARD_OVERVIEW_CAPTURE"] != nil))

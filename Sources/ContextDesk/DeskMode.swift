@@ -32,7 +32,7 @@ extension DeskModel {
     var overviewProject: Project? { state.visibleProjects.first { $0.id == attentionState.overviewProjectID } }
 
     /// Chats keeps the open chat or page; Overview opens where the user left it. Overview chosen again shows all projects.
-    /// Not animated: every frame would lay out the conversation at another width.
+    /// Not animated: every frame would lay out the conversation at another width. `DeskPageMotion` softens the change.
     func showMode(_ target: DeskMode) {
         var transaction = Transaction(animation: nil)
         transaction.disablesAnimations = true
@@ -96,15 +96,21 @@ extension DeskModel {
     }
 }
 
-/// "Overview | Chats" in the middle of the toolbar, with the number of entries that wait for the user.
+/// "Overview | Chats" in the middle of the title bar, with the number of entries that wait for the user.
 /// A leaf view, so a change of that number renders only the switch.
 struct DeskModeSwitch: View {
     @ObservedObject var model: DeskModel
+    /// The chosen mode while the window is still in the old one.
+    @State private var chosen: DeskMode?
     var body: some View {
         let count = model.needsYouCount
         DeskSegmentedControl(
             title: L10n.text("Режим окна", "Window mode"),
-            selection: Binding(get: { model.mode }, set: { model.showMode($0) }),
+            selection: Binding(get: { chosen ?? model.mode }, set: { target in
+                chosen = target
+                // The switch answers the click first; the window's layout holds the main thread.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { model.showMode(target); chosen = nil }
+            }),
             options: [
                 DeskSelectOption(value: .overview, title: L10n.text("Обзор", "Overview"), badge: count,
                                  help: L10n.text("Что ждёт тебя, что в работе и что готово (⌃⌘1)", "What waits for you, what is in progress and what is done (⌃⌘1)"),
@@ -113,7 +119,7 @@ struct DeskModeSwitch: View {
                                  help: L10n.text("Боковая панель и открытый чат (⌃⌘2)", "The sidebar and the open chat (⌃⌘2)")),
             ],
             inToolbar: true
-        ).fixedSize()
+        ).fixedSize().transaction { $0.animation = nil }
     }
 }
 

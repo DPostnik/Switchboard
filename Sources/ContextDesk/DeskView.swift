@@ -54,8 +54,9 @@ struct DeskView: View {
 
     /// Overview always hides the sidebar; `columnVisibility` keeps the user's choice for Chats meanwhile.
     private var sidebarVisibility: Binding<NavigationSplitViewVisibility> {
-        guard model.mode == .overview else { return $columnVisibility }
-        return Binding(get: { .detailOnly }, set: { _ in })
+        Binding(get: { model.mode == .overview ? .detailOnly : columnVisibility },
+                // The split view reports its own collapse too, after the mode has changed.
+                set: { if model.mode == .chats { columnVisibility = $0 } })
     }
 
     /// The columns with the window's toolbar; apart from `body`, which the compiler cannot type-check as one expression.
@@ -67,6 +68,7 @@ struct DeskView: View {
         } detail: {
             detail
                 .background(DeskPalette.canvas)
+                .background(DeskPageMotion(page: page, sidebar: sidebarVisibility.wrappedValue != .detailOnly, reduceMotion: reduceMotion))
         }
         .onGeometryChange(for: CGFloat.self) { ($0.size.width / 20).rounded(.down) * 20 } action: { windowWidth = $0 }
         // Images open over the whole window, not in the side preview.
@@ -80,10 +82,10 @@ struct DeskView: View {
             ToolbarItem(placement: .navigation) {
                 if model.mode == .chats { sidebarToggle } else if let back = model.overviewBack { backButton(back) }
             }
-            modeSwitch
         }
         .tint(DeskPalette.accent)
         .background(WindowReader { model.navigation.window = $0 })
+        .background(TitlebarModeSwitch(model: model, offset: switchOffset))
         // The hidden sidebar must not keep a selection: its Esc shortcut would still clear it.
         .onChange(of: model.mode) { selection.clear() }
     }
@@ -108,14 +110,12 @@ struct DeskView: View {
             revealSelectedChat()
         }
         .onChange(of: model.documentExpanded) { _, expanded in
-            withAnimation(DeskMotion.standard(reduceMotion)) {
-                if expanded {
-                    sidebarBeforeDocument = columnVisibility
-                    columnVisibility = .detailOnly
-                } else if let previous = sidebarBeforeDocument {
-                    columnVisibility = previous
-                    sidebarBeforeDocument = nil
-                }
+            if expanded {
+                sidebarBeforeDocument = columnVisibility
+                columnVisibility = .detailOnly
+            } else if let previous = sidebarBeforeDocument {
+                columnVisibility = previous
+                sidebarBeforeDocument = nil
             }
         }
         .onChange(of: activeChatIDs) { _, ids in
@@ -160,7 +160,7 @@ struct DeskView: View {
     }
     private var sidebarToggle: some View {
         Button {
-            withAnimation(DeskMotion.standard(reduceMotion)) { columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly }
+            columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly // `DeskPageMotion` moves the page.
         } label: {
             Image(systemName: "sidebar.left")
         }
@@ -178,13 +178,6 @@ struct DeskView: View {
         .buttonStyle(PointerButtonStyle(base: .plain))
         .help(L10n.text("Назад: \(back.title) (Esc)", "Back: \(back.title) (Esc)"))
         .accessibilityLabel(L10n.text("Назад: \(back.title)", "Back: \(back.title)"))
-    }
-    @ToolbarContentBuilder private var modeSwitch: some ToolbarContent {
-        if #available(macOS 26, *) {
-            ToolbarItem(placement: .principal) { DeskModeSwitch(model: model) }.sharedBackgroundVisibility(.hidden)
-        } else {
-            ToolbarItem(placement: .principal) { DeskModeSwitch(model: model) }
-        }
     }
     private func open(_ request: DeskViewRequest) {
         switch request {
@@ -441,16 +434,22 @@ struct DeskView: View {
                 .modifier(ToolbarBreadcrumbTitle(project: detailBreadcrumbProject, title: model.showingAttention ? "" : detailTitle, note: detailBreadcrumbNote,
                                                  maxWidth: titleMaxWidth))
     }
+    private var page: DeskPage {
+        if model.showingArchive { return .archive }
+        if model.showingAttention { return model.overviewProject.map { .project($0.id) } ?? .overview }
+        return model.showingJobs ? .schedule : .chat
+    }
     private var detailTitle: String {
         model.showingArchive ? L10n.text("Архив", "Archive") : model.showingAttention ? L10n.text("Обзор", "Overview") : model.showingJobs ? L10n.text("Расписание", "Schedule") : (model.selectedChat?.title ?? L10n.text("Новый чат", "New chat"))
     }
-    /// Keeps the mode switch in the middle of the toolbar beside the sidebar: half of it without half of the switch and
-    /// what stands before the title.
+    private var switchHalfWidth: CGFloat { 115 * min(InterfaceZoom.shared.scale, 1.25) }
+    /// The sidebar of Chats with its button; in Overview too, so the switch stays in place when the mode changes.
+    private var sidebarLeading: CGFloat { columnVisibility == .detailOnly ? 150 : .ui(285) + 60 }
+    private var switchOffset: CGFloat { max(0, sidebarLeading + switchHalfWidth - windowWidth / 2) }
+    /// The room between what stands before the title and the switch.
     private var titleMaxWidth: CGFloat {
-        let sidebar: CGFloat = model.mode == .chats && columnVisibility != .detailOnly ? .ui(285) : 0
-        let windowButtons: CGFloat = sidebar == 0 ? 90 : 0
-        let leading = model.overviewBack.map { 50 + min(Self.backTitleMaxWidth, ($0.title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13)]).width) } ?? 60
-        return max(120, (windowWidth - sidebar) / 2 - 115 * min(InterfaceZoom.shared.scale, 1.25) - windowButtons - leading)
+        let back = model.overviewBack.map { 140 + min(Self.backTitleMaxWidth, ($0.title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13)]).width) }
+        return max(0, windowWidth / 2 + switchOffset - switchHalfWidth - (model.mode == .chats ? sidebarLeading : back ?? 150))
     }
     private static let backTitleMaxWidth: CGFloat = 160
     private var detailBreadcrumbProject: String? {
