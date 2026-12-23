@@ -4,6 +4,9 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- `Overview`, the schedule and the archive on the Mac no longer show the text cursor of the chat behind them: the pointer is an arrow, except over text that can be selected and over controls.
+- Finished steps of a handoff plan are now archived like other chats once the next step has started; before, every chat of a plan stayed until the whole plan was finished.
+
 - Long chats stay smooth while an agent writes: the chat minimap on the Mac no longer rebuilds the preview of every message on each update, and the Mac and Switchboard Web read only the start of a message for its preview.
 
 - The first message in an existing Antigravity or Codex chat after an app restart no longer starts the agent process twice, and steps of the Claude coding worker update only its status bar instead of the whole window. The app log now has timings for sending a message, starting an agent process and saving the app state (`app_log`, category `perf`).

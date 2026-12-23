@@ -589,7 +589,13 @@ private struct TranscriptOrLoading: View {
     try await settle()
     #expect(find(host) === view)
     #expect(view.isCovered)
+    // Hidden, not only transparent: AppKit asks a transparent view for its cursors, and the I-beam showed over the page.
+    #expect(view.isHidden && view.transcript.visibleRect.isEmpty)
     #expect(view.conversationID == "a")
+    // The window may be resized meanwhile; the text follows, so the chat does not come back at the old width.
+    host.setFrameSize(NSSize(width: 640, height: 600))
+    try await settle()
+    #expect(abs(view.transcript.frame.width - view.contentView.bounds.width) < 1 && view.frame.width == 640)
     #expect(view.renderedChats.map(\.id) == ["b"])
     // A chat whose items appear without a loading state still opens from its end.
     model.chatID = "c"
@@ -597,6 +603,7 @@ private struct TranscriptOrLoading: View {
     model.items = keptChat("c", rows: 2_000)
     try await settle()
     #expect(view.conversationID == "c")
+    #expect(!view.isHidden)
     #expect(!view.historyBacklog.isEmpty)
     view.tearDown()
 }

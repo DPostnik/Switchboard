@@ -752,11 +752,16 @@ enum HandoffModelValidationOutcome: Equatable {
         return result
     }
 
-    /// True when `chat` belongs to an active (non-cancelled, non-finished) handoff plan so auto-archive preserves it.
+    /// True when an unfinished handoff plan still needs `chat`, so archiving leaves it: its step is not finished, or no
+    /// later step has a chat yet and the next step starts from this one.
     func isChatInActiveHandoffPlan(_ chat: Chat) -> Bool {
         guard let ref = chat.handoffPlanRef, let plan = handoffPlan(id: ref.planID) else { return false }
         let control = handoffPlanControl(for: plan.id)
-        return !plan.isFinished(control: control)
+        guard !plan.isFinished(control: control) else { return false }
+        guard let index = plan.stepIndex(id: ref.stepID) else { return true }
+        let status = plan.effectiveStatus(for: plan.steps[index], control: control, activeChatIDs: [])
+        guard status == .completed || status == .skipped else { return true }
+        return !plan.steps[(index + 1)...].contains { control.stepChatIDs[$0.id.lowercased()] != nil || control.stepChatIDs[$0.id] != nil }
     }
 
     func dismissHandoffPlanStep(planID: String, stepID: String) {

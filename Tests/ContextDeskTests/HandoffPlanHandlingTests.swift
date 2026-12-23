@@ -80,6 +80,43 @@ import AgentContract
     #expect(model.handoffProposals.isEmpty)
 }
 
+/// A finished step's chat is archived like any other once a later step has its chat; until then the plan keeps it.
+@MainActor
+@Test func archivingTakesFinishedPlanStepsOnceTheNextStepStarted() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let plansDir = root.appendingPathComponent("handoff-plans", isDirectory: true)
+    try FileManager.default.createDirectory(at: plansDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let project = Project(path: root.path)
+    let statuses: [HandoffPlanStepStatus] = [.completed, .completed, .staged, .pending]
+    let steps = statuses.enumerated().map { index, status in
+        HandoffPlanStep(title: "Step \(index + 1)", targetProjectID: project.id, targetProjectName: project.name, prompt: "Do it", status: status)
+    }
+    let plan = HandoffPlan(sourceChatID: "source", title: "Plan", steps: steps)
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .iso8601
+    try encoder.encode(plan).write(to: HandoffPlanStore.planURL(id: plan.id, directory: plansDir))
+    let model = DeskModel(agents: [], store: AppStore(file: root.appendingPathComponent("metadata.sqlite")),
+                          capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
+                          summaryResources: nil, summaryHome: root.appendingPathComponent("claude"),
+                          jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
+    model.state.projects = [project]
+    model.handoffPlansDirectory = plansDir
+    model.handoffProposalDirectory = root.appendingPathComponent("handoff-proposals", isDirectory: true)
+    let chats = steps.prefix(3).enumerated().map { index, step in
+        var chat = Chat(id: "step\(index + 1)", projectID: project.id, title: step.title, model: "m")
+        chat.handoffPlanRef = HandoffPlanRef(planID: plan.id, stepID: step.id)
+        return chat
+    }
+    func kept() -> [String] { chats.filter(model.isChatInActiveHandoffPlan).map(\.id) }
+    // Step 3 is not launched: its card waits in the chat of step 2.
+    model.state.handoffPlanControls = [plan.id: HandoffPlanControl(stepChatIDs: [steps[0].id: "step1", steps[1].id: "step2"])]
+    model.refreshHandoffPlans()
+    #expect(kept() == ["step2", "step3"])
+    model.state.handoffPlanControls?[plan.id]?.stepChatIDs[steps[2].id] = "step3"
+    #expect(kept() == ["step3"])
+}
+
 @MainActor
 @Test func handoffPlanManualFallbackWorksWhenStepChatIsArchived() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

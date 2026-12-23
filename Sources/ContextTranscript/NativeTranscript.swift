@@ -456,6 +456,8 @@ public struct NativeTranscript: NSViewRepresentable {
         didSet {
             guard isCovered != oldValue else { return }
             if isCovered, let window, window.firstResponder === transcript { window.makeFirstResponder(nil) }
+            // A view that is only transparent keeps its cursors: the text's I-beam showed over whatever covers it.
+            isHidden = isCovered
             if isCovered {
                 minimap.clearHover()
                 minimap.isHidden = true
