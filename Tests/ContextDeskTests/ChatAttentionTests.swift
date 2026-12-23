@@ -70,6 +70,11 @@ private func state(_ set: (inout ChatState.Facts) -> Void) -> ChatState {
     var asking = TurnCheck(checkedUpdatedAt: chat.updated, waits: true, summary: "S", question: .init(text: "Q?", context: "C", options: ["A"]))
     asking.reply = "A"
     #expect(try JSONDecoder().decode(TurnCheck.self, from: JSONEncoder().encode(asking)) == asking && !asking.isOutdated)
+    // Newer rules check a waiting chat again, but never offer an answered question a second time.
+    asking.version = TurnTriage.version - 1
+    #expect(!asking.isOutdated)
+    asking.reply = nil
+    #expect(asking.isOutdated)
 }
 
 @Test func turnTriageWithoutAModelTakesTheQuestionOrTheStartOfTheWholeAnswer() throws {

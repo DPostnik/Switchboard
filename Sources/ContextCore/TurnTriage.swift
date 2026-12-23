@@ -23,15 +23,15 @@ public struct TurnCheck: Codable, Hashable, Sendable {
         self.version = version
     }
 
-    /// Made before checks carried a question: a chat that still waits is checked once more.
-    public var isOutdated: Bool { waits && version == nil }
+    /// Made by older rules: a chat that still waits is checked once more. An answered question is not, or it could be offered again.
+    public var isOutdated: Bool { waits && reply == nil && (version ?? 0) < TurnTriage.version }
 }
 
 /// Contract, prompt, schema, validation and offline heuristic of the one question exact rules cannot answer:
 /// does the finished turn wait for the user. The same answer carries the chat's short summary and the question itself.
 public enum TurnTriage {
     /// Increased when saved checks must be made again.
-    public static let version = 1
+    public static let version = 2
 
     public enum Decision: String, Codable, Equatable, Sendable {
         case waiting
@@ -66,15 +66,19 @@ public enum TurnTriage {
         /// The chat's own background tasks still run; the agent usually goes on when they end.
         public let backgroundWork: Bool
         /// The user has launched the new chat this turn prepared, so its request to launch the card is settled.
-        public let launchedHandoff: Bool
+        public var launchedHandoff: Bool { messages.last == TurnTriage.launchEvent }
+        /// The last message of the conversation, without the event after it.
+        var finalMessage: Message? { launchedHandoff ? messages.dropLast().last : messages.last }
 
         public init(title: String, messages: [Message], backgroundWork: Bool = false, launchedHandoff: Bool = false) {
             self.title = title
-            self.messages = messages
+            self.messages = launchedHandoff && !messages.isEmpty ? messages + [TurnTriage.launchEvent] : messages
             self.backgroundWork = backgroundWork
-            self.launchedHandoff = launchedHandoff
         }
     }
+
+    /// Stands after the final message, in the order it happened: a light model overlooked the same fact in a separate field.
+    static let launchEvent = Message(role: "event", text: "The user launched the new chat that the assistant prepared. The launch card is closed and its first step runs in that chat.")
 
     public static let maximumMessages = 6
     public static let maximumMessageChars = 2_400
@@ -101,7 +105,7 @@ public enum TurnTriage {
     - Work paused midway and is explicitly blocked waiting on the user to act or reply.
     Choose "done" when the user's request or question was resolved and concluded, or the chat is a completed task or status report with no blocking user decision — even if the assistant adds passive, optional, or conditional closing notes (for example: "if X fails later, let me know", "CI is still running in the background", "check it when convenient", "not yet tested live — send the error if it breaks", or "let me know if you need anything else").
     An assistant that will continue by itself (after its own command, build, timer, restart, or another chat) does not wait for the user: choose "done" and say what it is waiting for. The same holds when "backgroundWork" is true, because its own tasks are still running. Only a direct question or request to the user in the final message makes such a chat "waiting".
-    When "launchedHandoff" is true, the user has already launched the new chat that the assistant prepared, although the final message still asks to launch it. A request to launch, start, confirm or check that card or its first step is settled and is never the question; choose "waiting" only when the final message asks something else that blocks the assistant.
+    A last message with the role "event" is a fact recorded by the app after the assistant's final message. When it says that the user launched the prepared chat, every request in the final message to launch, start, confirm or check that card or its first step is already done, and the work goes on in the other chat: choose "done", and say in the summary that it was launched. Offers of optional extra work do not change this. Choose "waiting" only when the final message also asks a separate question that blocks this chat.
     Write a summary of one or two short sentences, under 200 characters in total, no Markdown. When waiting, say what the user must decide or do. When done, say what was achieved or what still runs.
     When waiting, also fill "question", "context" and "options" for a person who does not remember this chat and will not open it:
     - "question": the one thing to decide or do, as one direct question under 100 characters. Name the subject, not "this" or "the plan".
@@ -168,7 +172,7 @@ public enum TurnTriage {
         let cleaned = sanitize(summary), asked = sanitize(question, limit: maximumQuestionLength)
         guard !cleaned.isEmpty else { throw invalid() }
         guard decision == .waiting, !asked.isEmpty else { return Outcome(decision: decision, summary: cleaned) }
-        let final = try JSONDecoder().decode(Excerpt.self, from: Data(input.utf8)).messages.last
+        let final = try JSONDecoder().decode(Excerpt.self, from: Data(input.utf8)).finalMessage
         return Outcome(decision: decision, summary: cleaned, question: AgentTurnQuestion(
             text: asked, context: sanitize(context, limit: maximumContextLength),
             options: options(offers, in: final?.role == "assistant" ? final?.text ?? "" : "")))
@@ -197,7 +201,7 @@ public enum TurnTriage {
     /// Offline answer when no model is available: the question it found, or the start of the final message.
     /// `answer` is the whole final answer; the excerpt keeps only parts of a long one.
     public static func heuristic(_ excerpt: Excerpt, answer: String? = nil, language: AppLanguage = L10n.language) -> Outcome {
-        guard let last = excerpt.messages.last else {
+        guard let last = excerpt.finalMessage else {
             return Outcome(decision: .done, summary: L10n.text("Пустой чат", "Empty chat", language: language))
         }
         if last.role == "user" {

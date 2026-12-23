@@ -225,6 +225,10 @@ private func triageAnswer(_ options: [(String, String)], question: String = "Sta
     #expect(TurnTriage.heuristic(excerpt("Step 1 is ready. Please confirm the launch card.", launched: false)).decision == .waiting)
     #expect(TurnTriage.heuristic(excerpt("Step 1 is ready. Please confirm the launch card.", launched: true)).decision == .done)
     #expect(TurnTriage.heuristic(excerpt("The card is ready. Which project do you mean?", launched: true)).decision == .waiting)
-    #expect(TurnTriage.instructions.contains("\"launchedHandoff\" is true"))
-    #expect(try TurnTriage.encode(excerpt("", launched: true)).contains("\"launchedHandoff\":true"))
+    // The model reads the launch as an event after the final message; options still come from that message.
+    let launched = excerpt("Launch the card. I can also fix the build: say so.", launched: true)
+    #expect(launched.messages.map(\.role) == ["assistant", "event"] && TurnTriage.instructions.contains("the role \"event\""))
+    let output = #"{"decision":"waiting","summary":"S","question":"Fix the build?","context":"","options":[{"text":"Fix the build","quote":"I can also fix the build"}]}"#
+    #expect(try TurnTriage.validate(output, input: TurnTriage.encode(launched)).question?.options == ["Fix the build"])
+    #expect(TurnTriage.Excerpt(title: "Empty", messages: [], launchedHandoff: true).messages.isEmpty)
 }
