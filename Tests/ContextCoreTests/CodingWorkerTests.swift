@@ -11,7 +11,7 @@ import TestSupport
     #expect(defaults.enabled == true)
     #expect(defaults.model == "claude-opus-5-6")
     #expect(defaults.effort == "medium")
-    #expect(defaults.maxTurns == 25)
+    #expect(defaults.maxTurns == 35)
     #expect(defaults.timeoutSeconds == 1200)
     #expect(CodingWorkerSettings(timeoutSeconds: 9999).clamped.timeoutSeconds == 1800)
 

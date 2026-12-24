@@ -302,7 +302,7 @@ Do not reopen these without the user.
   interactive Antigravity (Gemini) chats in built-in writable roles (`Developer`, `Operator`;
   `ChatDirectory.codingWorkerAllowed(roleID:)`) receive `run_coding_worker` through channel 3
   (`--coding-worker`, owner-only per-chat `coding-workers/<chatID>/` outside every agent sandbox)
-  when enabled in App/Project Settings (default on, Claude Opus 5.6, effort `medium`, `--max-turns 25`,
+  when enabled in App/Project Settings (default on, Claude Opus 5.6, effort `medium`, `--max-turns 35`,
   20-minute wall-clock timeout) and `useSubagents != false`. `server.py` validates bounded typed
   fields (`additionalProperties: False`), rejects concurrent runs per chat (`active.json`), drops
   `<id>.request.json` (`0600`), and returns immediately (`wakeup: true`) so Gemini ends its turn

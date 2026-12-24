@@ -6,7 +6,7 @@ import AgentContract
 public struct CodingWorkerSettings: Codable, Hashable, Sendable {
     public static let defaultModel = "claude-opus-5-6"
     public static let defaultEffort = "medium"
-    public static let defaultMaxTurns = 25
+    public static let defaultMaxTurns = 35
     public static let minMaxTurns = 5
     public static let maxMaxTurns = 50
     public static let defaultTimeoutSeconds = 1200
