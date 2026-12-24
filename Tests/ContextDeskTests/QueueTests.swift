@@ -6,7 +6,7 @@ import TestSupport
 @testable import ContextCore
 @testable import ContextDesk
 
-@Test @MainActor func queueWaitsForCompletionAndPriorityWaitsForInterruption() async throws {
+@Test(.tags(.critical)) @MainActor func queueWaitsForCompletionAndPriorityWaitsForInterruption() async throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: folder) }
@@ -177,7 +177,7 @@ private func parallelChatFixture() throws -> (URL, URL) {
     return (folder, executable)
 }
 
-@Test @MainActor func parallelChatsKeepStopsQueuesAndNewProjectsIndependent() async throws {
+@Test(.tags(.critical)) @MainActor func parallelChatsKeepStopsQueuesAndNewProjectsIndependent() async throws {
     let (folder, executable) = try parallelChatFixture()
     defer { try? FileManager.default.removeItem(at: folder) }
     let connection = CodexConnection()
@@ -250,7 +250,7 @@ private func parallelChatFixture() throws -> (URL, URL) {
     await connection.stop()
 }
 
-@Test @MainActor func stopBeforeStartAcknowledgmentStaysWithOriginalChat() async throws {
+@Test(.tags(.critical)) @MainActor func stopBeforeStartAcknowledgmentStaysWithOriginalChat() async throws {
     let (folder, executable) = try parallelChatFixture()
     defer { try? FileManager.default.removeItem(at: folder) }
     let connection = CodexConnection()
@@ -280,7 +280,7 @@ private func parallelChatFixture() throws -> (URL, URL) {
     await connection.stop()
 }
 
-@Test @MainActor func deletionRemovesOnlyConfirmedIdleChatAndPersistsCleanup() async throws {
+@Test(.tags(.critical)) @MainActor func deletionRemovesOnlyConfirmedIdleChatAndPersistsCleanup() async throws {
     let (folder, executable) = try parallelChatFixture()
     defer { try? FileManager.default.removeItem(at: folder) }
     let connection = CodexConnection()
@@ -345,7 +345,7 @@ private func parallelChatFixture() throws -> (URL, URL) {
     await connection.stop()
 }
 
-@Test @MainActor func archiveAndRestorePreserveQueueAndRespectServerFailures() async throws {
+@Test(.tags(.critical)) @MainActor func archiveAndRestorePreserveQueueAndRespectServerFailures() async throws {
     let (folder, executable) = try parallelChatFixture()
     defer { try? FileManager.default.removeItem(at: folder) }
     let connection = CodexConnection()
@@ -701,7 +701,7 @@ private func parallelChatFixture() throws -> (URL, URL) {
     #expect(allFailedOpen.decision == .waiting)
 }
 
-@Test @MainActor func messagesSentWhileTheAppQuitsAreHeldAndReleasedOnTheNextLaunch() async throws {
+@Test(.tags(.critical)) @MainActor func messagesSentWhileTheAppQuitsAreHeldAndReleasedOnTheNextLaunch() async throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: folder) }
@@ -828,7 +828,7 @@ private func parallelChatFixture() throws -> (URL, URL) {
     #expect(queue.movingQueued("a3", toChatPosition: 1, pinned: ["a1"])?.map(\.id) == ["a1", "b1", "a3", "a2", "b2"])
 }
 
-@Test func legacyQueuedMessagesDecodeWithoutTheNewerFields() throws {
+@Test(.tags(.critical)) func legacyQueuedMessagesDecodeWithoutTheNewerFields() throws {
     let legacy = Data(#"[{"id":"q1","threadID":"t","projectID":"00000000-0000-0000-0000-000000000001","text":"Old","model":"gpt","effort":"medium"},{"id":"q2","threadID":"t","projectID":"00000000-0000-0000-0000-000000000001","text":"Held","model":"gpt","effort":"high","heldForRestart":true}]"#.utf8)
     let queue = try JSONDecoder().decode([QueuedMessage].self, from: legacy)
     #expect(queue.map(\.text) == ["Old", "Held"])
@@ -858,7 +858,7 @@ private func parallelChatFixture() throws -> (URL, URL) {
     return sent
 }
 
-@Test @MainActor func editedAndReorderedQueueIsPersistedAndDeliveredInTheNewOrder() async throws {
+@Test(.tags(.critical)) @MainActor func editedAndReorderedQueueIsPersistedAndDeliveredInTheNewOrder() async throws {
     let (folder, executable) = try parallelChatFixture()
     defer { try? FileManager.default.removeItem(at: folder) }
     let connection = CodexConnection()
@@ -907,7 +907,7 @@ private func parallelChatFixture() throws -> (URL, URL) {
     await connection.stop()
 }
 
-@Test @MainActor func claimedQueuedMessagesRefuseEditsAndMoves() async throws {
+@Test(.tags(.critical)) @MainActor func claimedQueuedMessagesRefuseEditsAndMoves() async throws {
     let (folder, executable) = try parallelChatFixture()
     defer { try? FileManager.default.removeItem(at: folder) }
     let connection = CodexConnection()
@@ -956,7 +956,7 @@ private func parallelChatFixture() throws -> (URL, URL) {
     await connection.stop()
 }
 
-@Test @MainActor func queueEditRacingTheDrainIsDeliveredOrRefusedNeverLostOrResent() async throws {
+@Test(.tags(.critical)) @MainActor func queueEditRacingTheDrainIsDeliveredOrRefusedNeverLostOrResent() async throws {
     let (folder, executable) = try parallelChatFixture()
     defer { try? FileManager.default.removeItem(at: folder) }
     let connection = CodexConnection()
@@ -1000,7 +1000,7 @@ private func parallelChatFixture() throws -> (URL, URL) {
     await connection.stop()
 }
 
-@Test @MainActor func deletingMissingCodexRolloutRemovesLocalChatButKeepsUncertainFailures() async throws {
+@Test(.tags(.critical)) @MainActor func deletingMissingCodexRolloutRemovesLocalChatButKeepsUncertainFailures() async throws {
     let (folder, executable) = try parallelChatFixture()
     defer { try? FileManager.default.removeItem(at: folder) }
     let wire = CodexConnection()

@@ -47,7 +47,7 @@ import ContextCore
     #expect(AppRestartController.nextStep(ready: true, phonePresent: true, announced: delegate.restart.announced) == .announce)
 }
 
-@Test func restartHelperWaitsForOwnerAndPreservesLiteralPaths() async throws {
+@Test(.tags(.critical)) func restartHelperWaitsForOwnerAndPreservesLiteralPaths() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -75,7 +75,7 @@ import ContextCore
     #expect(FileManager.default.fileExists(atPath: marker.path))
 }
 
-@Test func restartHelperDoesNotReopenWhenOwnerStaysAlive() async throws {
+@Test(.tags(.critical)) func restartHelperDoesNotReopenWhenOwnerStaysAlive() async throws {
     let marker = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: marker) }
     let helper = Process()
@@ -96,7 +96,7 @@ import ContextCore
     #expect(!FileManager.default.fileExists(atPath: marker.path))
 }
 
-@Test func restartContinuationMapsOnlyMatchingUnarchivedChats() {
+@Test(.tags(.critical)) func restartContinuationMapsOnlyMatchingUnarchivedChats() {
     let project = UUID()
     let claude = Chat(session: .init(connection: .appClaude, nativeID: "claude-1"), projectID: project, title: "c", model: "")
     let codex = Chat(session: .init(connection: .originalCodex, nativeID: "thread-1"), projectID: project, title: "x", model: "")
@@ -138,7 +138,7 @@ import ContextCore
     #expect(hostTools.contains("{\"\(RestartContinuation.codexThreadKey)\": thread}"))
 }
 
-@Test func restartContinuationIsConsumedOnceAndExpires() throws {
+@Test(.tags(.critical)) func restartContinuationIsConsumedOnceAndExpires() throws {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
     defer { try? FileManager.default.removeItem(at: url) }
     let now = Date()
@@ -171,7 +171,7 @@ import ContextCore
     #expect(restart.continuationChatIDs.isEmpty)
 }
 
-@Test @MainActor func restartContinuationIsDeliveredToEveryRequestingChat() async throws {
+@Test(.tags(.critical)) @MainActor func restartContinuationIsDeliveredToEveryRequestingChat() async throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: folder) }
@@ -230,7 +230,7 @@ import ContextCore
     #expect(!model.hasDeliverableQueue)
 }
 
-@Test func restartHelperPromotesPendingBundleOnlyAfterOwnerExits() async throws {
+@Test(.tags(.critical)) func restartHelperPromotesPendingBundleOnlyAfterOwnerExits() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }

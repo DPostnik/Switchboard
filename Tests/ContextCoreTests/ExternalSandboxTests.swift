@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import TestSupport
 import AgentContract
 @testable import ContextCore
 @_spi(NativeProtocol) @testable import CodexAdapter
@@ -46,7 +47,7 @@ private func sha256(_ data: Data) -> String {
     return String(text.split(separator: " ")[0])
 }
 
-@Test func helperVerificationRejectsChecksumAndArchitectureMismatches() throws {
+@Test(.tags(.critical)) func helperVerificationRejectsChecksumAndArchitectureMismatches() throws {
     let directory = try helperFixture()
     defer { try? FileManager.default.removeItem(at: directory) }
     let helper = try ExternalSandboxHelper.verified(executable: directory.appendingPathComponent("nono"), lock: directory.appendingPathComponent("runtime.lock.json"), checkSignature: false)
@@ -62,7 +63,7 @@ private func sha256(_ data: Data) -> String {
     #expect(throws: ExternalSandboxHelper.Failure.self) { try ExternalSandboxHelper.verified(executable: directory.appendingPathComponent("missing/nono"), lock: directory.appendingPathComponent("runtime.lock.json"), checkSignature: false) }
 }
 
-@Test func plannerCompilesRoleAndProjectIntoCanonicalGrantsWithoutCwd() throws {
+@Test(.tags(.critical)) func plannerCompilesRoleAndProjectIntoCanonicalGrantsWithoutCwd() throws {
     let root = try fixtureProject()
     defer { try? FileManager.default.removeItem(at: root) }
     let helper = try helperFromFixture()
@@ -126,7 +127,7 @@ private func sha256(_ data: Data) -> String {
     #expect(plan.environment["SSL_CERT_FILE"] == "/etc/ssl/cert.pem")
 }
 
-@Test func plannerKeepsReadersReadOnlyAndRefusesUnsupportedRoles() throws {
+@Test(.tags(.critical)) func plannerKeepsReadersReadOnlyAndRefusesUnsupportedRoles() throws {
     let root = try fixtureProject()
     defer { try? FileManager.default.removeItem(at: root) }
     let helper = try helperFromFixture()
@@ -148,7 +149,7 @@ private func sha256(_ data: Data) -> String {
     #expect(ExternalSandboxPlanner.plan(noRelay, helper: .success(helper)) == .failure(.resourcesMissing))
 }
 
-@Test func launchWrapsTheProviderInOneProcessGroupAndRewritesAppServersToTheRelay() throws {
+@Test(.tags(.critical)) func launchWrapsTheProviderInOneProcessGroupAndRewritesAppServersToTheRelay() throws {
     let root = try fixtureProject()
     defer { try? FileManager.default.removeItem(at: root) }
     let helper = try helperFromFixture()
@@ -364,7 +365,7 @@ private func claudeInput(_ root: URL, project: Project, workerID: String) -> Ext
     #expect(!barePlan.grants.contains { $0.path.hasPrefix(shared.resolvingSymlinksInPath().path) })
 }
 
-@Test func commandInventoryRefusesTrustedCommandsTheBoundaryCannotRun() throws {
+@Test(.tags(.critical)) func commandInventoryRefusesTrustedCommandsTheBoundaryCannotRun() throws {
     let root = try fixtureProject()
     defer { try? FileManager.default.removeItem(at: root) }
     let helper = try helperFromFixture()
@@ -696,7 +697,7 @@ private let gitFixture = ExternalSandboxPlanner.gitCommand("/opt/homebrew/bin/gi
     }
 }
 
-@Test func narrowedGitGivesTheKeychainOnlyToTheAcceptedShapes() {
+@Test(.tags(.critical)) func narrowedGitGivesTheKeychainOnlyToTheAcceptedShapes() {
     let git = gitFixture
     let keychain: [[String]] = [
         ["push"], ["push", "--dry-run", "origin", "HEAD"], ["fetch"], ["fetch", "origin"], ["ls-remote", "--refs", "origin", "x"],
@@ -782,7 +783,7 @@ private let gitFixture = ExternalSandboxPlanner.gitCommand("/opt/homebrew/bin/gi
     #expect(clone["keychain_access"] == nil && (clone["network"] as! [String: Bool])["allow_all"] == true)
 }
 
-@Test func narrowedGhRefusesTokensExtensionsAndAliases() {
+@Test(.tags(.critical)) func narrowedGhRefusesTokensExtensionsAndAliases() {
     let gh = ExternalSandboxPlanner.ghCommand("/opt/homebrew/bin/gh", home: "/Users/u")
     #expect(gh.keychain && gh.network && gh.routes.isEmpty)
     #expect(gh.sandbox.environment == ExternalSandboxPlanner.plainEnvironment)
@@ -968,7 +969,7 @@ private func pinnedNonoWhyStatus(_ result: (code: Int32, stdout: String, stderr:
 
 /// The emitted document is accepted by the pinned helper and its argument rules behave as the tests above assume. Runs when
 /// `.build/nono/nono` exists in this checkout or the main checkout (worktrees); the profile goes on stdin, no file is written.
-@Test func narrowedGitPolicyIsAcceptedByThePinnedHelper() throws {
+@Test(.tags(.critical)) func narrowedGitPolicyIsAcceptedByThePinnedHelper() throws {
     let package = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     let candidates = [package, package.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()]
         .map { $0.appendingPathComponent(".build/nono/nono").path }
@@ -1167,7 +1168,7 @@ private extension ExternalSandboxCommand.ArgumentRule {
 /// Secret env files (user decision 2026-11-21, invariant 12): `.env` and `.env.<suffix>` close at any depth of every granted
 /// folder, for the session (nono's `filesystem.deny`) and for every mediated command (which inherits no agent deny); templates
 /// stay readable, and writable only where the folder is. Both providers plan the same rules (invariant 14).
-@Test func secretEnvFilesCloseInEveryGrantedFolderForBothProviders() throws {
+@Test(.tags(.critical)) func secretEnvFilesCloseInEveryGrantedFolderForBothProviders() throws {
     let root = try fixtureProject()
     defer { try? FileManager.default.removeItem(at: root) }
     let helper = try helperFromFixture()
@@ -1316,7 +1317,7 @@ private extension ExternalSandboxCommand.ArgumentRule {
 
 /// The emitted secret-file rules are accepted by the pinned helper and avoid `filesystem.deny` (which triggers nono 0.81.0's
 /// unpruned directory walk at every launch). Runtime Seatbelt enforcement is verified by `probe-nono-runtime.py`.
-@Test func secretEnvFilePolicyIsAcceptedByThePinnedHelper() throws {
+@Test(.tags(.critical)) func secretEnvFilePolicyIsAcceptedByThePinnedHelper() throws {
     let package = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     let candidates = [package, package.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()]
         .map { $0.appendingPathComponent(".build/nono/nono").path }
@@ -1336,7 +1337,7 @@ private extension ExternalSandboxCommand.ArgumentRule {
     #expect(code == 0 && text.contains("Result: valid"), "\(text)")
 }
 
-@Test func processGroupTerminatorKillsDescendantsInSeparateProcessGroup() async throws {
+@Test(.tags(.critical)) func processGroupTerminatorKillsDescendantsInSeparateProcessGroup() async throws {
     let fm = FileManager.default
     let dir = fm.temporaryDirectory.appendingPathComponent("pgt-\(UUID().uuidString)", isDirectory: true)
     try fm.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -1405,7 +1406,7 @@ private extension ExternalSandboxCommand.ArgumentRule {
     #expect(fm.fileExists(atPath: freshWorker.path))
 }
 
-@Test func allowedDomainRuleAndNetworkProxyPolicyForEditorAndDeveloper() throws {
+@Test(.tags(.critical)) func allowedDomainRuleAndNetworkProxyPolicyForEditorAndDeveloper() throws {
     #expect(AllowedDomainRule.usable([" API.Anthropic.com ", "*.googleapis.com", "api.anthropic.com",
                                       "https://example.com", "example.com/path", "example.com:443", "*", "*.*.example.com", "localhost", ""])
             == ["*.googleapis.com", "api.anthropic.com"])

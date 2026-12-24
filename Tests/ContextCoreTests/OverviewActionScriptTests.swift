@@ -2,6 +2,7 @@ import AgentContract
 import CryptoKit
 import Foundation
 import Testing
+import TestSupport
 @testable import ContextCore
 
 private let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -26,7 +27,7 @@ private struct ScriptProject {
     func remove() { try? FileManager.default.removeItem(at: root) }
 }
 
-@Test func actionScriptIsRefusedBeforeAnythingStarts() throws {
+@Test(.tags(.critical)) func actionScriptIsRefusedBeforeAnythingStarts() throws {
     var fixture = try ScriptProject("")
     defer { fixture.remove() }
     func refusal(_ role: String = AgentRoleID.routineOperator) -> OverviewActionScript.Refusal? {
@@ -72,7 +73,7 @@ private func fakeVerifiedHelper(in directory: URL) throws -> ExternalSandboxHelp
     return try ExternalSandboxHelper.verified(executable: executable, lock: lockURL, checkSignature: false)
 }
 
-@Test func actionScriptAppliesAllowedDomainsAndFailsClosedOnInvalidEntries() throws {
+@Test(.tags(.critical)) func actionScriptAppliesAllowedDomainsAndFailsClosedOnInvalidEntries() throws {
     var fixture = try ScriptProject("")
     defer { fixture.remove() }
     let helper = try fakeVerifiedHelper(in: fixture.root.appendingPathComponent("helper"))
@@ -140,7 +141,7 @@ private let boundaryAvailable: Bool = {
 /// The real boundary. macOS refuses a sandbox inside another one, so this runs only outside an agent's sandbox.
 /// nono also refuses a state folder under the system's temporary folder, which `scripts/test.sh` uses: set SWITCHBOARD_DATA_ROOT
 /// to a folder elsewhere to run it.
-@Test(.enabled(if: boundaryAvailable))
+@Test(.tags(.critical), .enabled(if: boundaryAvailable))
 func bareScriptRunsInsideTheRealBoundaryWithTheJobRole() async throws {
     let helper = ExternalSandboxHelper.verifiedCached(executable: repository.appendingPathComponent(".build/nono/nono"),
                                                       lock: repository.appendingPathComponent(".build/nono/runtime.lock.json"))

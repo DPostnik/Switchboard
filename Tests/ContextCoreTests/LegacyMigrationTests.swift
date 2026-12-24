@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import TestSupport
 @testable import ContextCore
 
 private func temporaryParent() throws -> URL {
@@ -8,7 +9,7 @@ private func temporaryParent() throws -> URL {
     return url
 }
 
-@Test func legacyDataFolderMovesOnceAndLeavesALink() throws {
+@Test(.tags(.critical)) func legacyDataFolderMovesOnceAndLeavesALink() throws {
     let parent = try temporaryParent()
     defer { try? FileManager.default.removeItem(at: parent) }
     let legacy = parent.appendingPathComponent("Context Desk"), current = parent.appendingPathComponent("Switchboard")
@@ -26,7 +27,7 @@ private func temporaryParent() throws -> URL {
     #expect(LegacyDataMigration.run(legacy: legacy, current: current) == .none)
 }
 
-@Test func legacyDataMigrationNeverMergesTwoFolders() throws {
+@Test(.tags(.critical)) func legacyDataMigrationNeverMergesTwoFolders() throws {
     let parent = try temporaryParent()
     defer { try? FileManager.default.removeItem(at: parent) }
     let legacy = parent.appendingPathComponent("Context Desk"), current = parent.appendingPathComponent("Switchboard")
@@ -39,14 +40,14 @@ private func temporaryParent() throws -> URL {
     #expect(!FileManager.default.fileExists(atPath: current.appendingPathComponent("metadata.sqlite").path))
 }
 
-@Test func freshInstallHasNothingToMigrate() throws {
+@Test(.tags(.critical)) func freshInstallHasNothingToMigrate() throws {
     let parent = try temporaryParent()
     defer { try? FileManager.default.removeItem(at: parent) }
     #expect(LegacyDataMigration.run(legacy: parent.appendingPathComponent("Context Desk"),
                                     current: parent.appendingPathComponent("Switchboard")) == .none)
 }
 
-@Test func preferencesAreCopiedFromTheOldBundleIdOnce() throws {
+@Test(.tags(.critical)) func preferencesAreCopiedFromTheOldBundleIdOnce() throws {
     // Fixed names: cfprefsd keeps an empty plist for every removed domain, so unique names would pile up.
     let legacy = "SwitchboardTests.LegacyPreferences.old", current = "SwitchboardTests.LegacyPreferences.new"
     let defaults = UserDefaults.standard

@@ -3,6 +3,7 @@ import Combine
 import Foundation
 import os
 import Testing
+import TestSupport
 @testable import ContextCore
 @testable import ContextDesk
 
@@ -178,7 +179,7 @@ private actor SlowWorker: CodingWorkerExecuting {
     #expect(model.queuedMessages.isEmpty)
 }
 
-@Test @MainActor func aStoppedWorkerSettlesAtOnceAndDoesNotWakeTheChat() async throws {
+@Test(.tags(.critical)) @MainActor func aStoppedWorkerSettlesAtOnceAndDoesNotWakeTheChat() async throws {
     let fixture = try await WorkerFixture(), model = fixture.model, id = fixture.id
     defer { fixture.remove() }
     fixture.start()
@@ -221,7 +222,7 @@ private actor SlowWorker: CodingWorkerExecuting {
     #expect(gone.model.queuedMessages.isEmpty && gone.model.notices.count == 1)
 }
 
-@Test @MainActor func aWorkerThatEndsDuringTheQuitWakesTheChatAfterTheNextLaunch() async throws {
+@Test(.tags(.critical)) @MainActor func aWorkerThatEndsDuringTheQuitWakesTheChatAfterTheNextLaunch() async throws {
     let fixture = try await WorkerFixture(), model = fixture.model
     defer { fixture.remove() }
     fixture.start()
@@ -233,7 +234,7 @@ private actor SlowWorker: CodingWorkerExecuting {
     #expect(try await fixture.submittedCount(reaching: 1) == 1)
 }
 
-@Test @MainActor func aRestartContinuesAnInterruptedWorkerOnce() async throws {
+@Test(.tags(.critical)) @MainActor func aRestartContinuesAnInterruptedWorkerOnce() async throws {
     let fixture = try await WorkerFixture(), model = fixture.model, id = fixture.id
     defer { fixture.remove() }
     fixture.start()
@@ -254,7 +255,7 @@ private actor SlowWorker: CodingWorkerExecuting {
     #expect(model.queuedMessages.isEmpty)
 }
 
-@Test @MainActor func aCrashLeavesNoRunningWorkerAndArchivedChatsStayAsleep() async throws {
+@Test(.tags(.critical)) @MainActor func aCrashLeavesNoRunningWorkerAndArchivedChatsStayAsleep() async throws {
     let fixture = try await WorkerFixture(), model = fixture.model, id = fixture.id
     defer { fixture.remove() }
     fixture.start()
@@ -306,7 +307,7 @@ private enum RevocationSite: CaseIterable {
     case projectRoles, chatRole, addOn, phoneConfigure, phoneProposal, proposal, sharedRoots, workerSettings, projectWorker, deleteProject
 }
 
-@Test(arguments: RevocationSite.allCases)
+@Test(.tags(.critical), arguments: RevocationSite.allCases)
 @MainActor private func everyPermissionChangeStopsTheWorker(_ site: RevocationSite) async throws {
     let fixture = try await WorkerFixture(), model = fixture.model, id = fixture.id
     defer { fixture.remove() }
@@ -365,7 +366,7 @@ private enum RevocationSite: CaseIterable {
     #expect(try await eventually { await fixture.worker.cancelled && model.stoppingWorkers.isEmpty })
 }
 
-@Test @MainActor func deletingAChatStopsItsWorkerAndWaitsForTheProcess() async throws {
+@Test(.tags(.critical)) @MainActor func deletingAChatStopsItsWorkerAndWaitsForTheProcess() async throws {
     let fixture = try await WorkerFixture(), model = fixture.model, id = fixture.id
     defer { fixture.remove() }
     fixture.isolateInbox()
@@ -385,7 +386,7 @@ private enum RevocationSite: CaseIterable {
     #expect(model.chat(id) == nil && !exists(inbox) && model.stoppingWorkers.isEmpty)
 }
 
-@Test @MainActor func aStoppingWorkerHoldsTheChatUntilItsProcessIsGone() async throws {
+@Test(.tags(.critical)) @MainActor func aStoppingWorkerHoldsTheChatUntilItsProcessIsGone() async throws {
     let fixture = try await WorkerFixture(), model = fixture.model, id = fixture.id
     defer { fixture.remove() }
     fixture.isolateInbox()
@@ -416,7 +417,7 @@ private enum RevocationSite: CaseIterable {
     #expect(model.stoppingWorkers.isEmpty && model.queuedMessages.isEmpty && !exists(request))
 }
 
-@Test @MainActor func messagesWaitWhileAWorkerRunsAndGoOutWhenItEnds() async throws {
+@Test(.tags(.critical)) @MainActor func messagesWaitWhileAWorkerRunsAndGoOutWhenItEnds() async throws {
     let fixture = try await WorkerFixture(), model = fixture.model, id = fixture.id
     defer { fixture.remove() }
     fixture.isolateInbox()
@@ -503,7 +504,7 @@ private enum RevocationSite: CaseIterable {
     #expect(try !offersWorker())
 }
 
-@Test @MainActor func bootStopsOrphanedWorkersBeforeItMarksTheirChats() async throws {
+@Test(.tags(.critical)) @MainActor func bootStopsOrphanedWorkersBeforeItMarksTheirChats() async throws {
     let fixture = try await WorkerFixture(), model = fixture.model, id = fixture.id
     defer { fixture.remove() }
     fixture.isolateInbox()

@@ -2,6 +2,7 @@ import Combine
 import Foundation
 import Observation
 import Testing
+import TestSupport
 @testable import ContextCore
 @testable import ContextDesk
 
@@ -87,7 +88,7 @@ enum SubmitCase: CaseIterable, Sendable {
     func remove() { try? FileManager.default.removeItem(at: root) }
 }
 
-@Test(arguments: SubmitCase.allCases) @MainActor func ordinaryDeliveryReportsWhatIsKnown(_ submit: SubmitCase) async throws {
+@Test(.tags(.critical), arguments: SubmitCase.allCases) @MainActor func ordinaryDeliveryReportsWhatIsKnown(_ submit: SubmitCase) async throws {
     let fixture = try await DeliveryFixture(submit)
     defer { fixture.remove() }
     #expect(await fixture.deliver() == submit.outcome)
@@ -95,7 +96,7 @@ enum SubmitCase: CaseIterable, Sendable {
     #expect((fixture.model.error == nil) == (submit == .turn || submit == .noTurnID))
 }
 
-@Test @MainActor func deliveryThatStopsBeforeTheEngineIsRejected() async throws {
+@Test(.tags(.critical)) @MainActor func deliveryThatStopsBeforeTheEngineIsRejected() async throws {
     let fixture = try await DeliveryFixture(.turn)
     defer { fixture.remove() }
     fixture.model.state.chats[0].worktree = ChatWorktree(path: fixture.root.appendingPathComponent("missing").path, branch: nil)
@@ -103,7 +104,7 @@ enum SubmitCase: CaseIterable, Sendable {
     #expect(await fixture.agent.submitted.isEmpty)
 }
 
-@Test @MainActor func deliveryDuringTheQuitIsQueued() async throws {
+@Test(.tags(.critical)) @MainActor func deliveryDuringTheQuitIsQueued() async throws {
     let fixture = try await DeliveryFixture(.uncertain)
     defer { fixture.remove() }
     fixture.model.shuttingDown = true
@@ -134,7 +135,7 @@ func aRejectionByTheEnginesOwnTurnQueuesOnlyOrdinaryMessages(_ origin: String, _
     #expect(await fixture.agent.submitted.count == 1)
 }
 
-@Test(arguments: SubmitCase.allCases) @MainActor func remoteDeliveryConfirmsOnlyAcceptedMessages(_ submit: SubmitCase) async throws {
+@Test(.tags(.critical), arguments: SubmitCase.allCases) @MainActor func remoteDeliveryConfirmsOnlyAcceptedMessages(_ submit: SubmitCase) async throws {
     let fixture = try await DeliveryFixture(submit)
     defer { fixture.remove() }
     let command = RemoteCommand(owner: UUID().uuidString, device: UUID().uuidString, project: fixture.project.id.uuidString,
@@ -161,7 +162,7 @@ func handoffLaunchesOnlyWithAnAcceptedMessage(_ submit: SubmitCase, web: Bool) a
     #expect(await fixture.agent.submitted.count == 1)
 }
 
-@Test(arguments: SubmitCase.allCases) @MainActor func scheduledDeliveryReportsWhatIsKnown(_ submit: SubmitCase) async throws {
+@Test(.tags(.critical), arguments: SubmitCase.allCases) @MainActor func scheduledDeliveryReportsWhatIsKnown(_ submit: SubmitCase) async throws {
     let fixture = try await DeliveryFixture(submit)
     defer { fixture.remove() }
     let model = fixture.model
@@ -186,7 +187,7 @@ func handoffLaunchesOnlyWithAnAcceptedMessage(_ submit: SubmitCase, web: Bool) a
     }
 }
 
-@Test @MainActor func anAcceptedRunWhoseNextStepFailsIsUnknown() async throws {
+@Test(.tags(.critical)) @MainActor func anAcceptedRunWhoseNextStepFailsIsUnknown() async throws {
     let fixture = try await DeliveryFixture(.turn), model = fixture.model
     defer { fixture.remove() }
     let (claimed, run) = try await fixture.claimRun()
@@ -211,7 +212,7 @@ private extension DeliveryFixture {
     }
 }
 
-@Test @MainActor func anAnswerSendsExactlyTheTextOfItsButtonOnce() async throws {
+@Test(.tags(.critical)) @MainActor func anAnswerSendsExactlyTheTextOfItsButtonOnce() async throws {
     let fixture = try await DeliveryFixture(.turn), model = fixture.model
     defer { try? FileManager.default.removeItem(at: fixture.root) }
     let asked = fixture.ask()
@@ -257,7 +258,7 @@ func anAnswerWithAnUnclearOutcomeIsNeverRepeated(_ submit: SubmitCase) async thr
     #expect(await model.answerQuestion(fixture.id, option: "Measure first", checkedAt: asked) == .accepted)
 }
 
-@Test @MainActor func anAnswerButtonCannotTouchAPermissionRequestOrAChangedChat() async throws {
+@Test(.tags(.critical)) @MainActor func anAnswerButtonCannotTouchAPermissionRequestOrAChangedChat() async throws {
     let fixture = try await DeliveryFixture(.turn), model = fixture.model
     defer { try? FileManager.default.removeItem(at: fixture.root) }
     var asked = fixture.ask(["Yes"])

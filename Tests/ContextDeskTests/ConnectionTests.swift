@@ -68,7 +68,7 @@ private func fixture() throws -> (URL, URL) {
     #expect(model.error == L10n.text("Движок недоступен. Подключись заново.", "The engine is unavailable. Reconnect."))
 }
 
-@Test func fragmentedRepliesAndExplicitApproval() async throws {
+@Test(.tags(.critical)) func fragmentedRepliesAndExplicitApproval() async throws {
     let (folder, executable) = try fixture()
     defer { try? FileManager.default.removeItem(at: folder) }
     let client = CodexConnection()
@@ -89,7 +89,7 @@ private func fixture() throws -> (URL, URL) {
     await client.stop()
 }
 
-@Test(arguments: ["turn/start", "turn/steer"]) func timeoutDoesNotRetryAndConnectionCanRestart(method: String) async throws {
+@Test(.tags(.critical), arguments: ["turn/start", "turn/steer"]) func timeoutDoesNotRetryAndConnectionCanRestart(method: String) async throws {
     let (folder, executable) = try fixture()
     defer { try? FileManager.default.removeItem(at: folder) }
     let client = CodexConnection()
@@ -108,7 +108,7 @@ private func fixture() throws -> (URL, URL) {
     await client.stop()
 }
 
-@Test func processExitRejectsPendingCall() async throws {
+@Test(.tags(.critical)) func processExitRejectsPendingCall() async throws {
     let (folder, executable) = try fixture()
     defer { try? FileManager.default.removeItem(at: folder) }
     let client = CodexConnection()

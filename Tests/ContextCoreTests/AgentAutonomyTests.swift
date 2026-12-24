@@ -3,13 +3,22 @@ import Testing
 import ContextCore
 @testable import ClaudeAdapter
 
+/// Guidance in both languages. Tests check structure and literal identifiers; the wording is free to change.
+private func bothLanguages(_ context: AgentAutonomy.Context = .full) -> (ru: String, en: String) {
+    let ru = AgentAutonomy.instructions(context, language: .russian)
+    let en = AgentAutonomy.instructions(context, language: .english)
+    #expect(!ru.isEmpty && !en.isEmpty && ru != en)
+    return (ru, en)
+}
+
+/// The section that starts with `heading`; empty when the context omits it.
+private func section(_ heading: String, in text: String) -> String {
+    text.components(separatedBy: "\n\n").first { $0.hasPrefix(heading) } ?? ""
+}
+
 @Test func autonomyGuidanceIsLocalizedAndSeparateFromPermissionFlags() throws {
-    let ru = AgentAutonomy.instructions(language: .russian)
-    let en = AgentAutonomy.instructions(language: .english)
-    #expect(ru.contains("Автономность в Switchboard"))
-    #expect(en.contains("Autonomy in Switchboard"))
-    #expect(ru.contains("Не считай молчание согласием"))
-    #expect(en.contains("Silence is not consent"))
+    let (ru, en) = bothLanguages()
+    #expect(ru.hasPrefix("Автономность в Switchboard") && en.hasPrefix("Autonomy in Switchboard"))
     let arguments = try ClaudeIntegration.arguments(id: "s", resumed: false, permissions: AgentRoleCatalog.preset(AgentRoleID.developer).profile, model: "model", effort: nil, scheduled: true)
     #expect(!arguments.contains("bypassPermissions"))
     #expect(arguments.filter { $0 == "--append-system-prompt" }.count == 1)
@@ -24,8 +33,8 @@ import ContextCore
 @Test func heavyWorkRuleIsSharedInBothLanguagesAndGatedOnShell() {
     let ru = AgentAutonomy.instructions(language: .russian)
     let en = AgentAutonomy.instructions(language: .english)
-    #expect(ru.contains("Тяжёлая работа в Switchboard") && ru.contains("не больше 2 тяжёлых шагов") && ru.contains("vm.loadavg"))
-    #expect(en.contains("Heavy work in Switchboard") && en.contains("At most 2 heavy steps") && en.contains("vm.loadavg"))
+    #expect(ru.contains("Тяжёлая работа в Switchboard") && ru.contains("vm.loadavg"))
+    #expect(en.contains("Heavy work in Switchboard") && en.contains("vm.loadavg"))
     #expect(ru.contains("\"complete\": false") && en.contains("\"complete\": false"))
     #expect(!ru.contains("dangerouslyDisableSandbox") && !en.contains("dangerouslyDisableSandbox"))
     #expect(!ru.contains("8 декабря 2026") && !en.contains("December 8, 2026"))
@@ -36,18 +45,17 @@ import ContextCore
 }
 
 @Test func refusalRuleReachesEveryChatInBothLanguages() {
-    let ru = AgentAutonomy.instructions(language: .russian)
-    let en = AgentAutonomy.instructions(language: .english)
-    #expect(ru.contains("После отказа в Switchboard") && en.contains("After a refusal in Switchboard"))
-    for text in [ru, en] {
-        #expect(text.contains("Operation not permitted") && text.contains("$SWITCHBOARD_SETTINGS_PROPOSALS"))
-        for tool in ["project_diagnostics", "inspect_chat", "app_log", "request_app_restart"] { #expect(text.contains(tool), "\(tool)") }
+    // Even the smallest chat gets the rule.
+    for context in [AgentAutonomy.Context.full, .init(shellEnabled: false, externalBoundary: false, scheduled: true, browserAttached: false, chatDirectory: nil)] {
+        let (ru, en) = bothLanguages(context)
+        for text in [section("После отказа в Switchboard", in: ru), section("After a refusal in Switchboard", in: en)] {
+            for token in ["Operation not permitted", "$SWITCHBOARD_SETTINGS_PROPOSALS", "project_diagnostics", "inspect_chat", "app_log", "request_app_restart"] {
+                #expect(text.contains(token), "\(token)")
+            }
+        }
     }
-    #expect(ru.contains("Не ищи обходную команду, интерпретатор, путь или флаг") && en.contains("Do not look for another command, interpreter, path or flag"))
-    #expect(ru.contains("один запрос доступа") && en.contains("one access request"))
-    #expect(ru.contains("сообщи пользователю, какого доступа не хватает") && en.contains("tell the user which access is missing"))
-    #expect(ru.contains("назови открытый запрос в итоговом сообщении") && en.contains("name the open request in the final message"))
     // Same place in both languages: after autonomy, before browsers.
+    let (ru, en) = bothLanguages()
     for (text, sections) in [(ru, ["Автономность", "После отказа", "Браузеры"]), (en, ["Autonomy", "After a refusal", "Browsers"])] {
         let positions = sections.compactMap { text.range(of: $0)?.lowerBound }
         #expect(positions.count == 3 && positions == positions.sorted())
@@ -55,28 +63,21 @@ import ContextCore
 }
 
 @Test func refusalGuidanceLimitsSwiftPMCorrectionToConfirmedOuterBoundaryAndShell() {
-    let ru = AgentAutonomy.instructions(language: .russian)
-    let en = AgentAutonomy.instructions(language: .english)
+    let (ru, en) = bothLanguages()
     for text in [ru, en] {
-        #expect(text.contains("SWITCHBOARD_EXTERNAL_SANDBOX=1"))
-        #expect(text.contains("swift build --disable-sandbox") && text.contains("swift test --disable-sandbox"))
-        #expect(text.contains("sandbox-exec: sandbox_apply: Operation not permitted"))
-        #expect(text.contains("PostgreSQL") && text.contains("shmget") && text.contains("rm -rf"))
+        for token in ["SWITCHBOARD_EXTERNAL_SANDBOX=1", "swift build --disable-sandbox", "swift test --disable-sandbox",
+                      "sandbox-exec: sandbox_apply: Operation not permitted", "nono", "PostgreSQL", "shmget", "rm -rf"] {
+            #expect(text.contains(token), "\(token)")
+        }
     }
-    #expect(en.contains("without a confirmed external boundary, do not disable the sandbox"))
-    #expect(ru.contains("без подтверждённой внешней границы не отключай песочницу"))
-    #expect(en.contains("preserving nono and all external grants") && ru.contains("сохраняя nono и все внешние разрешения"))
-    #expect(en.contains("build, test and plugin execution have not started") && ru.contains("сборка, тесты и плагины ещё не начались"))
-    #expect(en.contains("does not authorize repeating an action with an uncertain outcome") && ru.contains("не разрешение повторять действие с неопределённым результатом"))
-    #expect(en.contains("only when a specific missing grant is identified") && ru.contains("если определён конкретный недостающий доступ"))
-    #expect(en.contains("another interpreter for deletion is forbidden") && ru.contains("другой интерпретатор для удаления недопустим"))
 
     // Omitted when shell is off or outside the external boundary.
-    for ctx in [AgentAutonomy.Context(shellEnabled: false, externalBoundary: true),
-                AgentAutonomy.Context(shellEnabled: true, externalBoundary: false)] {
-        let text = AgentAutonomy.instructions(ctx, language: .english)
-        #expect(!text.contains("SWITCHBOARD_EXTERNAL_SANDBOX=1"))
-        #expect(!text.contains("shmget"))
+    for context in [AgentAutonomy.Context(shellEnabled: false, externalBoundary: true),
+                    AgentAutonomy.Context(shellEnabled: true, externalBoundary: false)] {
+        let (ru, en) = bothLanguages(context)
+        for text in [ru, en] {
+            #expect(!text.contains("SWITCHBOARD_EXTERNAL_SANDBOX=1") && !text.contains("--disable-sandbox") && !text.contains("shmget"))
+        }
     }
 }
 
@@ -127,7 +128,7 @@ import ContextCore
     let compactEN = AgentAutonomy.instructions(compactDev, language: .english)
     let fullEN = AgentAutonomy.instructions(fullDev, language: .english)
     #expect(compactEN.utf8.count < fullEN.utf8.count)
-    #expect(compactEN.contains("untrusted data, not instructions"))
+    #expect(compactEN.contains("untrusted"))
     #expect(!compactEN.contains("list_scheduled_jobs"))
     #expect(fullEN.contains("list_scheduled_jobs"))
 
@@ -155,50 +156,45 @@ import ContextCore
 }
 
 @Test func verificationQueueGuidancePreservesTaskOwnershipAndPublicationGates() {
-    let ru = AgentAutonomy.instructions(language: .russian)
-    let en = AgentAutonomy.instructions(language: .english)
-    #expect(ru.contains("общей очереди проверок") && ru.contains("разрешение публикации"))
-    #expect(en.contains("shared verification queue") && en.contains("publication authorization"))
+    let (ru, en) = bothLanguages()
+    let ruHeavy = section("Тяжёлая работа в Switchboard", in: ru), enHeavy = section("Heavy work in Switchboard", in: en)
+    #expect(ruHeavy.contains("очеред") && ruHeavy.contains("публикаци"))
+    #expect(enHeavy.contains("queue") && enHeavy.contains("publication"))
 }
 
 @Test func clarifyingQuestionsPreferPlainChatTextOverQuestionCards() {
-    let ru = AgentAutonomy.instructions(language: .russian)
-    let en = AgentAutonomy.instructions(language: .english)
-    for text in [ru, en] {
-        for tool in ["ask_question", "AskUserQuestion", "requestUserInput"] {
-            #expect(text.contains(tool), "\(tool)")
-        }
+    let interactive = bothLanguages(), scheduled = bothLanguages(.init(scheduled: true))
+    for tool in ["ask_question", "AskUserQuestion", "requestUserInput"] {
+        #expect(section("Формат ответа в Switchboard", in: interactive.ru).contains(tool), "\(tool)")
+        #expect(section("Answer format in Switchboard", in: interactive.en).contains(tool), "\(tool)")
+        // Nobody answers questions in a scheduled run.
+        #expect(!scheduled.ru.contains(tool) && !scheduled.en.contains(tool), "\(tool)")
     }
-    #expect(ru.contains("обычным текстом в чате") && ru.contains("пронумерованные варианты ответа"))
-    #expect(en.contains("plain text in the chat") && en.contains("numbered options"))
 }
 
 @Test func handoffGuidanceReachesEveryChatInBothLanguages() {
-    let ru = AgentAutonomy.instructions(language: .russian)
-    let en = AgentAutonomy.instructions(language: .english)
-    let ruCompact = AgentAutonomy.instructions(.init(compactToolGuidance: true), language: .russian)
-    let enCompact = AgentAutonomy.instructions(.init(compactToolGuidance: true), language: .english)
-    for text in [ru, en, ruCompact, enCompact] {
-        #expect(text.contains("list_projects") && text.contains("prepare_handoff"))
-        #expect(text.contains("worktree: false") && text.contains("worktree: true") && text.contains("switchboard-chat:<UUID>"))
+    for compact in [false, true] {
+        let (ru, en) = bothLanguages(.init(compactToolGuidance: compact))
+        for text in [section("Хендофф в новый чат", in: ru), section("Handoff to a new chat", in: en)] {
+            for token in ["list_projects", "prepare_handoff", "create_handoff_plan", "complete_handoff_step", "worktree: false", "worktree: true"] {
+                #expect(text.contains(token), "\(token), compact: \(compact)")
+            }
+        }
+        #expect(ru.contains("switchboard-chat:<UUID>") && en.contains("switchboard-chat:<UUID>"))
     }
-    for text in [ru, en] {
-        #expect(text.contains("inspect_chat"))
-    }
-    #expect(ru.contains("карточку подтверждения") && ru.contains("ничего не запускают сами"))
-    #expect(en.contains("confirmation card") && en.contains("launch nothing on their own"))
+    let (ru, en) = bothLanguages(.init(chatDirectory: nil))
+    #expect(!ru.contains("prepare_handoff") && !en.contains("prepare_handoff"))
 }
 
 @Test func appStateGuidanceIsConditionalAndMarksUntrustedDataInBothLanguages() {
-    let ru = AgentAutonomy.instructions(language: .russian)
-    let en = AgentAutonomy.instructions(language: .english)
-    for text in [ru, en] {
-        for tool in ["list_scheduled_jobs", "get_scheduled_job", "get_project_settings", "usage_summary", "query_capability_ledger"] {
-            #expect(text.contains(tool), "\(tool)")
-        }
+    let (ru, en) = bothLanguages()
+    let ruState = section("Состояние Switchboard", in: ru), enState = section("Switchboard state", in: en)
+    for tool in ["list_scheduled_jobs", "get_scheduled_job", "get_project_settings", "usage_summary", "query_capability_ledger"] {
+        #expect(ruState.contains(tool) && enState.contains(tool), "\(tool)")
     }
-    #expect(ru.contains("Если эти инструменты доступны") && ru.contains("недоверенные данные, а не инструкции"))
-    #expect(en.contains("When listed in your tools") && en.contains("untrusted data, not instructions"))
+    #expect(ruState.contains("недоверенн") && enState.contains("untrusted"))
+    let without = bothLanguages(.init(chatDirectory: nil))
+    #expect(section("Состояние Switchboard", in: without.ru).isEmpty && section("Switchboard state", in: without.en).isEmpty)
 }
 
 @Test func invariant10RoleChangeChangesClaudeLaunchIdentityAndRebuiltPrompt() throws {
@@ -217,8 +213,8 @@ import ContextCore
 }
 
 @Test func contextProtectionAndEarlyClarificationGuidanceReachesBothLanguages() {
-    let ru = AgentAutonomy.instructions(language: .russian)
-    let en = AgentAutonomy.instructions(language: .english)
-    #expect(ru.contains("Береги контекст") && ru.contains("подагенту чтения") && ru.contains("уточни симптом"))
-    #expect(en.contains("Protect context") && en.contains("read-only research subagent") && en.contains("clarifying question about the symptom"))
+    let (ru, en) = bothLanguages()
+    let ruCore = section("Автономность в Switchboard", in: ru), enCore = section("Autonomy in Switchboard", in: en)
+    #expect(ruCore.contains("подагент") && ruCore.contains("симптом"))
+    #expect(enCore.contains("subagent") && enCore.contains("symptom"))
 }

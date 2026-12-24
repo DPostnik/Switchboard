@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import TestSupport
 import CSQLite
 import AgentContract
 @testable import ContextCore
@@ -35,7 +36,7 @@ private func savedChat(_ store: AppStore, id: String = "chat") async throws -> (
     return (chat, try #require(chat.nativeSession))
 }
 
-@Test func recordedItemsAreReadableBeforeTheFlushAndByAnotherInstanceAfterIt() async throws {
+@Test(.tags(.critical)) func recordedItemsAreReadableBeforeTheFlushAndByAnotherInstanceAfterIt() async throws {
     let file = temporaryStoreFile()
     defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
     // The default first delay (1 s) with a 1 s interval: the scheduled flush below waits about 1 s instead of 10 s.
@@ -121,7 +122,7 @@ private func savedChat(_ store: AppStore, id: String = "chat") async throws -> (
     #expect(try await AppStore(file: file).loadTranscript(conversationID: chat.id)?.items.map(\.text) == ["Final", "Next"])
 }
 
-@Test func archivingWritesTheChatsPendingItems() async throws {
+@Test(.tags(.critical)) func archivingWritesTheChatsPendingItems() async throws {
     let file = temporaryStoreFile()
     defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
     let store = AppStore(file: file, flushDelay: .seconds(30), flushInterval: .seconds(30))
@@ -168,7 +169,7 @@ private func savedChat(_ store: AppStore, id: String = "chat") async throws -> (
     #expect(try await AppStore(file: file).loadTranscript(conversationID: chat.id)?.completeness == .complete)
 }
 
-@Test func storeUsesWriteAheadLoggingAndOneConnection() async throws {
+@Test(.tags(.critical)) func storeUsesWriteAheadLoggingAndOneConnection() async throws {
     let file = temporaryStoreFile()
     defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
     let store = AppStore(file: file)
@@ -182,7 +183,7 @@ private func savedChat(_ store: AppStore, id: String = "chat") async throws -> (
     #expect(try await store.load().chats.map(\.id) == ["chat"])
 }
 
-@Test func cachedStateFollowsCommitsFromOtherConnections() async throws {
+@Test(.tags(.critical)) func cachedStateFollowsCommitsFromOtherConnections() async throws {
     let file = temporaryStoreFile()
     defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
     let first = AppStore(file: file), second = AppStore(file: file)
@@ -199,7 +200,7 @@ private func savedChat(_ store: AppStore, id: String = "chat") async throws -> (
     #expect(try await first.load().chats.map(\.id) == [other.id])
 }
 
-@Test func fullSnapshotsAndDeletionsSupersedePendingItems() async throws {
+@Test(.tags(.critical)) func fullSnapshotsAndDeletionsSupersedePendingItems() async throws {
     let file = temporaryStoreFile()
     defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
     let store = AppStore(file: file)
@@ -232,7 +233,7 @@ private func savedChat(_ store: AppStore, id: String = "chat") async throws -> (
     #expect(await store.transcriptWriteCount == 2)
 }
 
-@Test func transcriptCacheEvictsLeastRecentlyUsedEntriesAfterWritingPendingItems() async throws {
+@Test(.tags(.critical)) func transcriptCacheEvictsLeastRecentlyUsedEntriesAfterWritingPendingItems() async throws {
     let file = temporaryStoreFile()
     defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
     let store = AppStore(file: file)
@@ -260,7 +261,7 @@ private func savedChat(_ store: AppStore, id: String = "chat") async throws -> (
     }
 }
 
-@Test func memoryPressureReleasesCachedTranscriptsButKeepsTheOpenChatAndPendingItems() async throws {
+@Test(.tags(.critical)) func memoryPressureReleasesCachedTranscriptsButKeepsTheOpenChatAndPendingItems() async throws {
     let file = temporaryStoreFile()
     defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
     let store = AppStore(file: file, flushDelay: .seconds(30), flushInterval: .seconds(30))
@@ -408,7 +409,7 @@ private func savedChat(_ store: AppStore, id: String = "chat") async throws -> (
     #expect(plans.allSatisfy { $0.contains("SEARCH state USING") && !$0.contains("SCAN state") })
 }
 
-@Test func legacyHandoffAndPortableRoutineRowsSurviveLoadAndDecodeCompat() async throws {
+@Test(.tags(.critical)) func legacyHandoffAndPortableRoutineRowsSurviveLoadAndDecodeCompat() async throws {
     let file = temporaryStoreFile()
     defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
     let store = AppStore(file: file, flushDelay: .seconds(30), flushInterval: .seconds(30))
@@ -450,7 +451,7 @@ private func savedChat(_ store: AppStore, id: String = "chat") async throws -> (
     #expect(reencoded.routine == decodedJob.routine)
 }
 
-@Test func appStoreAppliesConfiguredPragmasAndLeavesNoOpenTransactions() async throws {
+@Test(.tags(.critical)) func appStoreAppliesConfiguredPragmasAndLeavesNoOpenTransactions() async throws {
     let file = temporaryStoreFile()
     defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
     let store = AppStore(file: file, flushDelay: .seconds(30), flushInterval: .seconds(30), checkpointInterval: .milliseconds(50))

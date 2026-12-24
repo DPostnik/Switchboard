@@ -23,7 +23,7 @@ on:
 # never consumes two macOS runner slots for one commit; include repo name so forks cannot collide with main.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: true
 
 jobs:
   web:
@@ -61,6 +61,8 @@ jobs:
 
   macos:
     name: macOS headless tests & app build
+    # `xcode-27` runners are often unavailable; pushes rely on the local queue and nightly run instead.
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request'
     runs-on: xcode-27
     timeout-minutes: 45
     steps:

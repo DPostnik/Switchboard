@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import TestSupport
 import AgentContract
 @testable import ContextCore
 import CodexAdapter
@@ -24,7 +25,7 @@ private func commandPolicyProfile() -> AgentPermissionProfile {
     #expect(!gh.ruleID.contains("gh"))
 }
 
-@Test func commandPolicyReportsProviderGapWithoutApprovingMandatoryPrompts() {
+@Test(.tags(.critical)) func commandPolicyReportsProviderGapWithoutApprovingMandatoryPrompts() {
     let policy = AgentCommandPolicy(commandPolicyProfile())
     let claude = policy.assess(command: "gh pr list", support: .claudeRestrictedFiles)
     #expect(claude.decision == .granted && claude.reason == .projectCommand && claude.ruleIDs.count == 1)
@@ -38,7 +39,7 @@ private func commandPolicyProfile() -> AgentPermissionProfile {
     #expect(policy.assess(command: "gh pr list && cat /outside", support: .claudeRestrictedFiles).decision == .notGranted)
 }
 
-@Test func commandPolicyPreservesSandboxAndInspectionSeparation() {
+@Test(.tags(.critical)) func commandPolicyPreservesSandboxAndInspectionSeparation() {
     let profile = commandPolicyProfile()
     #expect(AgentPermissionSupport.claudeRestrictedFiles.unenforcedRules(profile).isEmpty)
     let gaps = AgentPermissionSupport.codexProjectPolicy.unenforcedRules(profile)
@@ -52,7 +53,7 @@ private func commandPolicyProfile() -> AgentPermissionProfile {
     #expect(!AgentPermissionSupport.codexProjectPolicy.unenforcedRules(audit).contains(.trustedCommands))
 }
 
-@Test func commandPolicyNeverTreatsFilterOptionsAsBlanketGrants() {
+@Test(.tags(.critical)) func commandPolicyNeverTreatsFilterOptionsAsBlanketGrants() {
     let policy = AgentCommandPolicy(commandPolicyProfile())
     // `$TMPDIR/…` is a temporary path only while the variable itself points into temporary storage (see CommandSandboxTests).
     let tmpdirIsTemporary = AgentCommandPolicy.isTemporary((ProcessInfo.processInfo.environment["TMPDIR"] ?? "") + "/probe.log")
@@ -71,7 +72,7 @@ private func commandPolicyProfile() -> AgentPermissionProfile {
     }
 }
 
-@Test func commandPolicyRejectsTemporaryOutputLinksOutsideTemporaryStorage() throws {
+@Test(.tags(.critical)) func commandPolicyRejectsTemporaryOutputLinksOutsideTemporaryStorage() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     defer { try? FileManager.default.removeItem(at: root) }
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -120,7 +121,7 @@ private func projectPolicy() -> AgentCommandPolicy {
     return AgentCommandPolicy(profile)
 }
 
-@Test func commandPolicyTrustsProjectBoundShapes() throws {
+@Test(.tags(.critical)) func commandPolicyTrustsProjectBoundShapes() throws {
     let policy = projectPolicy(), cwd = "/Users/me/app"
     let tmpdirIsTemporary = AgentCommandPolicy.isTemporary((ProcessInfo.processInfo.environment["TMPDIR"] ?? "") + "/probe.log")
     for command in ["cd /Users/me/app && zsh scripts/test.sh --changed > \"$TMPDIR/t.log\" 2>&1; code=$?; grep -E 'error|failed' \"$TMPDIR/t.log\"; exit $code",
@@ -152,7 +153,7 @@ private func projectPolicy() -> AgentCommandPolicy {
     #expect(policy.trusts("cd \(real.path) && zsh scripts/test.sh", cwd: link.path + "/"))
 }
 
-@Test func commandPolicyRejectsProjectBoundShapesWithReasons() {
+@Test(.tags(.critical)) func commandPolicyRejectsProjectBoundShapesWithReasons() {
     let policy = projectPolicy(), cwd = "/Users/me/app"
     let cases: [(String, AgentCommandPolicy.TrustRejection)] = [
         // `cd` to a writable root, another project, home, back, a parent or a variable before a relative script.
@@ -214,7 +215,7 @@ private func projectPolicy() -> AgentCommandPolicy {
             == ["substitution", "cdBeforeScript", "unknownFilter", "redirection", "noGrant", "lineContinuation"])
 }
 
-@Test func commandPolicyFailClosedDecisionMatrixCoversModesRolesAndAttendance() {
+@Test(.tags(.critical)) func commandPolicyFailClosedDecisionMatrixCoversModesRolesAndAttendance() {
     let cwd = "/Users/me/app"
     var project = Project(path: cwd)
     project.keychainItems = [.init(service: "app-secret")]

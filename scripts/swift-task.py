@@ -24,6 +24,10 @@ FAILED_TEST = re.compile(r'✘ Test (\w+)\(.*\) (?:with \d+ test cases? )?failed
 RAN_TESTS = re.compile(r'Test run with [1-9]\d* tests?')
 TEST_TARGETS = ('ContextCoreTests', 'ContextDeskTests')
 CHANGED_FILTER = re.compile(r'^\(\?:\^\|\[/\.\]\)\(\?:([A-Za-z0-9_|]+)\)\\\.swift:$')
+TAGGED_PATTERN = re.compile(r'^\^(' + '|'.join(TEST_TARGETS) + r')\\\.')
+# Swift comments and string literals, blanked before the tag scan so their parentheses and words do not count.
+SWIFT_TEXT = re.compile(r'#""".*?"""#|""".*?"""|#"[^\n]*?"#|"(?:\\.|[^"\\\n])*"|//[^\n]*|/\*.*?\*/', re.S)
+SWIFT_TYPE = r'\b(?:struct|class|actor|enum|extension)\s+(\w+)'
 RETRY_LIMIT = 8
 # Shared by every checkout, worktree and project (see the shared AGENTS.md): heavy builds
 # and test runs execute one at a time, which limits peak memory, swap and SSD writes.
@@ -80,14 +84,15 @@ def run_logged(args, verbose, log):
     return ran_tests or not saw_zero
 
 
-def run_tests(execute, command, filters, serial=False):
+def run_tests(execute, command, filters, serial=False, skips=()):
     """Run tests once; retry only the failed test functions once, serially, and say so.
 
     Some process-based fixtures have fixed deadlines that a fully parallel run can
     exceed. A serial pass separates that from a real regression without
     rerunning the whole suite.
     """
-    flags = [x for value in filters for x in ('--filter', value)] + (['--no-parallel'] if serial else [])
+    skip_flags = [x for value in skips for x in ('--skip', value)]
+    flags = [x for value in filters for x in ('--filter', value)] + skip_flags + (['--no-parallel'] if serial else [])
     # Tests that build a default DeskModel would otherwise create files in the user's real data folder.
     # Opt-in live tests that need the real Codex home can set SWITCHBOARD_DATA_ROOT themselves.
     if 'SWITCHBOARD_DATA_ROOT' not in os.environ:
@@ -102,7 +107,7 @@ def run_tests(execute, command, filters, serial=False):
         original = error
     print(f'Retrying {len(failed)} failed test(s) once, serially: {", ".join(failed)}', flush=True)
     # Top-level tests use `Module.test()`, while tests inside a @Suite use `Module.Suite/test()`.
-    retry = ['--filter', r'[./](?:' + '|'.join(failed) + r')\(', '--no-parallel']
+    retry = ['--filter', r'[./](?:' + '|'.join(failed) + r')\(', '--no-parallel'] + skip_flags
     if execute(command + retry) is False:
         raise original
     print(f'FLAKY (failed in parallel, passed serially): {", ".join(failed)}. '
@@ -122,6 +127,36 @@ def capture(args):
 
 def sources(folder):
     return sorted((ROOT / folder).rglob('*.swift'))
+
+
+def tagged_test_patterns(tag, tests_root=None):
+    """Return test ID regexes for every @Test and @Suite tagged `.tag`; Swift 6.4 has no command-line tag filter.
+
+    Relies on the repository's formatting: top-level declarations start in column 0, suite members are indented.
+    """
+    patterns = []
+    for target in TEST_TARGETS:
+        for path in sorted((Path(tests_root or ROOT / 'Tests') / target).glob('*.swift')):
+            text = SWIFT_TEXT.sub(lambda match: re.sub(r'[^\n]', ' ', match[0]), path.read_text())
+            for attribute in re.finditer(r'@(Test|Suite)\s*\(', text):
+                depth, end = 1, attribute.end()
+                while depth and end < len(text):
+                    depth += {'(': 1, ')': -1}.get(text[end], 0)
+                    end += 1
+                if not re.search(r'\.tags\s*\([^()]*\.' + tag + r'\b', text[attribute.end():end]):
+                    continue
+                kind = attribute[1]
+                declaration = re.compile(r'[^{}]*?' + (r'\bfunc\s+(\w+)' if kind == 'Test' else SWIFT_TYPE)).match(text, end)
+                if not declaration:
+                    raise RuntimeError(f'Cannot read the .{tag} @{kind} in {path.name}:{text.count(chr(10), 0, attribute.start()) + 1}')
+                scope = ''
+                if text[text.rfind('\n', 0, attribute.start()) + 1].isspace():
+                    enclosing = re.findall(r'^[^\s{}][^{}\n]*?' + SWIFT_TYPE + r'|^' + SWIFT_TYPE, text[:attribute.start()], re.M)
+                    if not enclosing:
+                        raise RuntimeError(f'Cannot find the suite of {declaration[1]} in {path.name}')
+                    scope = (enclosing[-1][0] or enclosing[-1][1]) + r'/(?:\w+/)*'
+                patterns.append(rf'^{target}\.{scope}{declaration[1]}' + (r'\(' if kind == 'Test' else '/'))
+    return patterns
 
 
 def targets_for_filters(filters):
@@ -146,6 +181,9 @@ def targets_for_filters(filters):
             if all(stem in stem_to_target for stem in stems):
                 needed.update(stem_to_target[stem] for stem in stems)
                 continue
+        if match := TAGGED_PATTERN.match(value):
+            needed.add(match[1])
+            continue
         prefix = value.split('.', 1)[0]
         if '.' in value and prefix in TEST_TARGETS:
             needed.add(prefix)
@@ -163,15 +201,28 @@ def main():
     parser.add_argument('--base', default='HEAD', help='Git revision for --changed (default: HEAD, i.e. uncommitted changes)')
     parser.add_argument('--paths', nargs='+', default=None, metavar='PATH',
                         help="With --changed: only these files or folders (the task's own), not other chats' edits in the tree")
+    tagged = parser.add_mutually_exclusive_group()
+    tagged.add_argument('--critical', action='store_true', help='Run only tests tagged .critical')
+    tagged.add_argument('--quarantine', action='store_true', help='Run only tests tagged .quarantine')
+    parser.add_argument('--include-quarantine', action='store_true', help='Do not skip tests tagged .quarantine')
     parser.add_argument('--verbose', action='store_true', help='Stream full test output instead of failures and the summary')
     parser.add_argument('--release', action='store_true',
                         help='Build the app optimized (releases, packaging, performance probes). The everyday build is debug: '
                              'incremental per file and sharing its build products with the debug test build')
     args = parser.parse_args()
+    tag = 'critical' if args.critical else 'quarantine' if args.quarantine else None
+    if tag and (args.task != 'test' or args.filter or args.changed):
+        parser.error(f'--{tag} selects tests by itself; do not combine it with build, --filter or --changed')
+    filters = tagged_test_patterns(tag) if tag else list(args.filter)
+    if tag and not filters:
+        if args.critical:
+            raise RuntimeError('No tests tagged .critical.')
+        print('No tests tagged .quarantine.')
+        return
+    skips = [] if args.task != 'test' or args.quarantine or args.include_quarantine else tagged_test_patterns('quarantine')
     os.chdir(ROOT)
     lock = take_build_lock()  # noqa: F841 - kept open for the whole task
     OUT.mkdir(parents=True, exist_ok=True)
-    filters = list(args.filter)
     if args.changed:
         from affected_tests import select
         stems, reason = select(args.base, args.paths)
@@ -293,7 +344,7 @@ def main():
                 bundle = bin_path / f'{target_name}.xctest' / 'Contents/MacOS' / target_name
                 if bundle.is_file():
                     command = [testing_helper, '--test-bundle-path', bundle, '--testing-library', 'swift-testing']
-                    run_tests(execute, command, filters, serial=False)
+                    run_tests(execute, command, filters, serial=False, skips=skips)
                     ran_single_target = True
             if not ran_single_target:
                 # Build all test bundles (with the same compiler/linker flags as the debug app build) so
@@ -302,7 +353,7 @@ def main():
                 execute(build_tests)
                 command = [swift, 'test', '--sdk', sdk, '--skip-build', '--disable-xctest', '--force-resolved-versions'] + index_flags + test_swiftpm_flags
                 # Full-suite checks cover process fixtures with fixed deadlines; execute those serially.
-                run_tests(execute, command, filters, serial=not filters)
+                run_tests(execute, command, filters, serial=not filters, skips=skips)
     else:
         resolved = json.loads((ROOT / 'Package.resolved').read_text())
         pins = resolved['pins']
@@ -340,7 +391,7 @@ def main():
                 # the process-exiting entry point, including its failing exit status.
                 runner.write_text('import Testing\n@main struct Runner { static func main() async { let _: Never = await Testing.__swiftPMEntryPoint() } }\n')
                 execute(base + test_flags + [runner, '-Xlinker', '-force_load', '-Xlinker', work / 'libContextCoreTests.a', '-Xlinker', '-force_load', '-Xlinker', work / 'libContextDeskTests.a', '-lTestSupport'] + libraries + ['-o', work / 'Tests'])
-                run_tests(execute, [work / 'Tests'], filters, serial=not filters)
+                run_tests(execute, [work / 'Tests'], filters, serial=not filters, skips=skips)
     if args.task == 'build':
         digest = hashlib.sha256()
         browser_resources = [ROOT / 'BrowserRuntime' / name for name in
