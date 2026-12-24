@@ -26,8 +26,10 @@ struct OverviewCoordinatorView: View {
         let access = chat.flatMap { model.settingsProposalsByChat[$0.id]?.first }
         let cards = chat.flatMap { model.handoffProposalsByChat[$0.id] } ?? []
         let decides = action != nil || access != nil || !cards.isEmpty
+        // The open panel takes 80% of the page (Daniil, 2026-12-24); a longer message takes its lines from the conversation.
         // A card needs about 480 points with the field; in a low window it takes the conversation's place.
-        let conversation = decides ? min(pageHeight * 0.3, pageHeight - .ui(560)) : max(0, min(pageHeight * 0.45, pageHeight * 0.5 - .ui(110)))
+        let conversation = decides ? max(min(pageHeight * 0.3, pageHeight - .ui(560)), pageHeight * 0.8 - .ui(480))
+            : max(0, pageHeight * 0.8 - .ui(78) - shownFieldHeight)
         let expanded = coordinator.isExpanded
         VStack(spacing: .ui(8)) {
             if chat != nil || coordinator.starting {
@@ -37,7 +39,9 @@ struct OverviewCoordinatorView: View {
                                             expanded: expanded)
                         // The text keeps its size while the outer frame moves, so the animation never lays it out again.
                         .frame(height: conversation, alignment: .bottom)
-                        .frame(height: expanded ? conversation : 0, alignment: .bottom).clipped()
+                        .modifier(RevealedHeight(height: expanded ? conversation : 0))
+                        // Slower than `DeskMotion.standard`: the panel crosses most of the page (Daniil, 2026-12-24).
+                        .animation(DeskMotion.standard(reduceMotion, response: 0.55), value: expanded)
                         .allowsHitTesting(expanded).accessibilityHidden(!expanded)
                 }
             }
@@ -56,7 +60,6 @@ struct OverviewCoordinatorView: View {
         .background(CoordinatorPanelEvents(panel: panelArea, toggle: toggleArea, covered: { model.navigation.paletteShown || ImageViewerState.shared.current != nil },
                                            setExpanded: { coordinator.isExpanded = $0 },
                                            escapeCollapses: { coordinator.isExpanded && !dictation.isActive && !skills.isActive }))
-        .animation(DeskMotion.standard(reduceMotion), value: expanded)
         .onChange(of: focused) { if focused { coordinator.isExpanded = true } }
         .onChange(of: expanded) {
             // Focus the user has already moved elsewhere stays there.
@@ -101,14 +104,16 @@ struct OverviewCoordinatorView: View {
         return !coordinator.isExpanded && chat.hasUnreadResponse ? L10n.text("Новый ответ", "New reply") : nil
     }
 
+    private var shownFieldHeight: CGFloat { min(max(fieldHeight, InterfaceZoom.shared.scaled(46)), 208) }
+
     private func field(_ chat: Chat?) -> some View {
-        let page = model.overviewProject, minimum = InterfaceZoom.shared.scaled(46)
+        let page = model.overviewProject
         return VStack(spacing: 0) {
             HStack(alignment: .bottom, spacing: .ui(6)) {
                 ComposerEditor(composer: coordinator.composer,
                                placeholder: page.map { L10n.text("Новая задача в \($0.name)…", "New task in \($0.name)…") } ?? L10n.text("Что сделать или что узнать?", "What should be done, or what do you want to know?"),
                                focused: $focused, focusRequest: nil,
-                               height: min(max(fieldHeight, minimum), 208), onContentHeight: { fieldHeight = $0 },
+                               height: shownFieldHeight, onContentHeight: { fieldHeight = $0 },
                                completion: skills, dictation: dictation,
                                onCancel: {
                                    if coordinator.isExpanded { coordinator.isExpanded = false }
@@ -134,6 +139,17 @@ struct OverviewCoordinatorView: View {
         coordinator.isExpanded = true
         Task { await coordinator.send() }
     }
+}
+
+/// Animates the height in the layout itself, so the page above moves with the panel in every frame.
+/// An animated `frame` moves only the panel: the page takes its final size at once.
+private struct RevealedHeight: ViewModifier, Animatable {
+    var height: CGFloat
+    nonisolated var animatableData: CGFloat {
+        get { height }
+        set { height = newValue }
+    }
+    func body(content: Content) -> some View { content.frame(height: max(0, height), alignment: .bottom).clipped() }
 }
 
 /// Follows the message text's flags, so typing renders only this button.

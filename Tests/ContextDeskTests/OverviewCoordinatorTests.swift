@@ -443,6 +443,43 @@ private extension CoordinatorFixture {
     #expect(!coordinator.isExpanded && coordinator.composer.text == draft)
 }
 
+@Test @MainActor func thePageMovesWithThePanelInEveryFrame() async throws {
+    let fixture = try await CoordinatorFixture(), coordinator = fixture.coordinator; defer { fixture.remove() }
+    await fixture.say("One")
+    coordinator.isExpanded = false
+    _ = NSApplication.shared
+    let page = NSView()
+    struct Page: NSViewRepresentable {
+        let view: NSView
+        func makeNSView(context: Context) -> NSView { view }
+        func updateNSView(_ view: NSView, context: Context) {}
+    }
+    let host = NSHostingView(rootView: VStack(spacing: 0) {
+        Page(view: page)
+        OverviewCoordinatorView(model: fixture.model, coordinator: coordinator, pageHeight: 700, contentWidth: 760)
+    })
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false; window.contentView = host
+    window.orderBack(nil); defer { window.orderOut(nil) }
+    func find(_ view: NSView) -> TranscriptScrollView? { (view as? TranscriptScrollView) ?? view.subviews.lazy.compactMap(find).first }
+    #expect(await fixture.eventually { host.layoutSubtreeIfNeeded(); return find(host)?.frame.height ?? 0 > 0 && page.frame.height > 0 })
+    let conversation = try #require(find(host))
+    try await Task.sleep(for: .milliseconds(300))
+    let size = conversation.frame.size, closed = page.frame.height
+    for open in [true, false] {
+        coordinator.isExpanded = open
+        for _ in 0..<95 {
+            try await Task.sleep(for: .milliseconds(10))
+            // What the page gives up is what the conversation shows.
+            #expect(abs(closed - page.frame.height - conversation.visibleRect.height) <= 2)
+            #expect(conversation.frame.size == size)
+        }
+        #expect(abs(closed - page.frame.height - (open ? size.height : 0)) <= 1)
+    }
+    // The open panel takes 80% of the page.
+    #expect(abs(closed - size.height - 140) <= 4)
+}
+
 @Test @MainActor func windowEventsOpenAndCloseThePanel() async throws {
     let fixture = try await CoordinatorFixture(), coordinator = fixture.coordinator; defer { fixture.remove() }
     _ = NSApplication.shared

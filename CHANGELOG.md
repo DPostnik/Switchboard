@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- The open coordinator in `Overview` takes about 80% of the page. It opens and closes more slowly, and the project tiles now move together with the panel instead of jumping to their final size at once.
+
 - `Overview` uses compact rows for `Important` items (with `Resolved`, `Open task`, and `Open report`), aligns the page and the coordinator panel to one width, lets the coordinator's messages use the full panel width, and expands or collapses the coordinator smoothly by focus (click inside to expand, click outside or press `Esc` to collapse while keeping the draft and running reply).
 
 - The agent browser closes by itself when nobody uses it. The agent's tabs close 3 minutes after its last browser call, and every call extends that; when the chat has finished, they close 3 minutes after the end. Scheduled tasks follow the same rule instead of their 10 minutes. While you type or click in that browser it stays open. Before, only `browser_close` and the limit of scheduled tasks did this, so a forgotten browser of an ordinary chat stayed open. When the agent did close its tabs, the empty browser now quits 10-20 seconds after the turn ends instead of 90 seconds after the close. The app also closes a browser whose managing process crashed. Tabs that wait for you, tabs you opened and your own Chrome are not touched.
