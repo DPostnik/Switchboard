@@ -116,3 +116,140 @@ import Testing
     }
     #expect(TranscriptItem(id: "1", kind: "assistant", text: CoordinatorNote.applying(CoordinatorNote.english(project: nil), to: "Quote")).text != "Quote")
 }
+
+// MARK: Archive on request
+
+private extension CoordinatorFixture {
+    /// A coordinator that has answered, and an idle chat of the project. The inboxes are the test's own.
+    func archiveSetup() async throws -> Chat {
+        model.handoffPlansDirectory = root.appendingPathComponent("plans")
+        model.handoffProposalDirectory = root.appendingPathComponent("proposals")
+        model.chatArchiveDirectory = root.appendingPathComponent("archive")
+        await say("Archive the login chat")
+        try endTurn()
+        let chat = Chat(session: .init(connection: connection, nativeID: "login"), projectID: project.id, title: "Login", model: "gemini-4-neon")
+        model.state.chats.append(chat)
+        return chat
+    }
+    func ask(_ chat: String, archived: Bool = true, allowPlan: Bool = false, from source: String? = nil) async -> ChatArchiveReply {
+        await model.answerChatArchive(ChatArchiveRequest(id: UUID().uuidString, sourceChatID: source ?? coordinator.chat?.id ?? "", chatID: chat,
+                                                         archived: archived, allowUnfinishedPlanStep: allowPlan, expiresAt: Date().timeIntervalSince1970 + 60))
+    }
+    func isRefused(_ chat: Chat) async -> Bool {
+        let reply = await ask(chat.id)
+        return reply.status == .refused && !reply.message.isEmpty && !model.isArchived(chat.id)
+    }
+}
+
+@Test @MainActor func theCoordinatorArchivesAnIdleChatAndBringsItBack() async throws {
+    let fixture = try await CoordinatorFixture(), model = fixture.model; defer { fixture.remove() }
+    let chat = try await fixture.archiveSetup()
+    let reply = await fixture.ask(chat.id.lowercased())
+    #expect(reply.status == .done && reply.title == "Login" && reply.project == fixture.project.name)
+    #expect(model.isArchived(chat.id) && model.mode == .overview && !model.showingArchive)
+    #expect(await fixture.ask(chat.id).status == .unchanged)
+    #expect(await fixture.ask(chat.id, archived: false).status == .done)
+    #expect(!model.isArchived(chat.id) && model.mode == .overview)
+    #expect(await fixture.ask(chat.id, archived: false).status == .unchanged)
+}
+
+@Test @MainActor func onlyTheCoordinatorArchivesAndNeverItself() async throws {
+    let fixture = try await CoordinatorFixture(), model = fixture.model; defer { fixture.remove() }
+    let chat = try await fixture.archiveSetup()
+    let own = try #require(fixture.coordinator.chat)
+    #expect(await fixture.ask(chat.id, from: chat.id).status == .refused)
+    #expect(await fixture.ask("missing").status == .refused)
+    #expect(await fixture.isRefused(own))
+    #expect(!model.isArchived(chat.id))
+}
+
+@Test @MainActor func aBusyQueuedOrWaitingChatIsNotArchived() async throws {
+    let fixture = try await CoordinatorFixture(), model = fixture.model; defer { fixture.remove() }
+    let chat = try await fixture.archiveSetup()
+    model.runs[chat.id] = ChatRunState(running: true)
+    #expect(await fixture.isRefused(chat))
+    #expect(model.runs[chat.id]?.running == true && model.runs[chat.id]?.stopRequested != true)
+    model.runs[chat.id] = nil
+
+    // A paused queue counts too: archiving would strand its messages.
+    model.state.queuedMessages = [QueuedMessage(id: "q", threadID: chat.id, projectID: fixture.project.id, text: "Next", model: "gemini-4-neon", effort: "medium")]
+    #expect(await fixture.isRefused(chat))
+    model.state.queuedMessages = []
+
+    let index = try #require(model.chatIndex(chat.id))
+    model.state.chats[index].limitResume = LimitResume(resetsAt: nil, continueAt: Date().addingTimeInterval(600))
+    #expect(await fixture.isRefused(chat))
+    model.state.chats[index].limitResume = nil
+
+    model.pending = [PendingAction(interaction: AgentInteraction(id: UUID(), session: try #require(chat.nativeSession), turn: "t",
+                                                                 kind: .approval(canAllow: true), reason: nil, details: "rm"), threadID: chat.id)]
+    #expect(await fixture.isRefused(chat))
+    model.pending = []
+
+    // The inbox drops the cards of an archived chat for good.
+    try HandoffProposalInbox.write(HandoffProposal(id: "card", sourceChatID: chat.id, targetProjectID: fixture.project.id, targetProjectName: "Shop",
+                                                   title: "Next", prompt: "Do it"), directory: model.handoffProposalDirectory)
+    #expect(await fixture.ask(chat.id, allowPlan: true).status == .refused)
+    HandoffProposalInbox.remove("card", directory: model.handoffProposalDirectory)
+    #expect(await fixture.ask(chat.id).status == .done)
+}
+
+@Test @MainActor func anUnfinishedPlanStepIsArchivedOnlyAfterConfirmation() async throws {
+    let fixture = try await CoordinatorFixture(), model = fixture.model; defer { fixture.remove() }
+    let chat = try await fixture.archiveSetup()
+    let steps = ["One", "Two"].map { HandoffPlanStep(title: $0, targetProjectID: fixture.project.id, targetProjectName: "Shop", prompt: "Do it", status: $0 == "One" ? .staged : .pending) }
+    let plan = HandoffPlan(sourceChatID: try #require(fixture.coordinator.chat).id, title: "Plan", steps: steps)
+    try FileManager.default.createDirectory(at: model.handoffPlansDirectory, withIntermediateDirectories: true)
+    let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
+    try encoder.encode(plan).write(to: HandoffPlanStore.planURL(id: plan.id, directory: model.handoffPlansDirectory))
+    let index = try #require(model.chatIndex(chat.id))
+    model.state.chats[index].handoffPlanRef = HandoffPlanRef(planID: plan.id, stepID: steps[0].id)
+
+    let refused = await fixture.ask(chat.id)
+    #expect(refused.status == .refused && refused.message.contains("allow_unfinished_plan_step"))
+    #expect(!model.isArchived(chat.id))
+    #expect(await fixture.ask(chat.id, allowPlan: true).status == .done)
+}
+
+@Test @MainActor func archiveToolsReachOnlyTheCoordinator() async throws {
+    let fixture = try await CoordinatorFixture(), model = fixture.model; defer { fixture.remove() }
+    let chat = try await fixture.archiveSetup(), own = try #require(fixture.coordinator.chat)
+    let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("ChatDirectoryRuntime/server.py")
+    func has(_ id: String, scheduled: Bool = false) throws -> Bool {
+        ChatDirectory.Capabilities.from(serverArguments: try #require(model.chatDirectoryArguments(for: id, scheduled: scheduled, script: script))).chatArchive
+    }
+    #expect(try has(own.id) && !has(own.id, scheduled: true) && !has(chat.id))
+
+    // Codex fixes the tools when it creates the session, before the chat exists.
+    let role = own.resolvedRole(in: fixture.project, catalog: model.roleCatalog)
+    let permissions = role.profile(for: fixture.project, addOns: own.resolvedAddOns(in: fixture.project), sharedRoots: model.sharedRoots)
+    func initial(coordinator: Bool) -> [String]? {
+        model.initialChatDirectoryArguments(id: own.id, agent: fixture.connection, projectPath: fixture.project.path, projectName: fixture.project.name,
+                                            permissions: permissions, roleID: role.id, coordinator: coordinator, script: script)
+    }
+    #expect(initial(coordinator: true) == model.chatDirectoryArguments(for: own.id, script: script))
+    #expect(initial(coordinator: false)?.contains(ChatDirectory.Flag.chatArchive) == false)
+}
+
+@Test @MainActor func archiveRequestsAreTakenOnceAndAnswered() async throws {
+    let fixture = try await CoordinatorFixture(), model = fixture.model; defer { fixture.remove() }
+    let chat = try await fixture.archiveSetup(), folder = model.chatArchiveDirectory
+    let source = try #require(fixture.coordinator.chat).id
+    model.startChatArchiveWatcher()
+    defer { model.chatArchiveWatcher?.cancel(); model.chatArchiveWatcher = nil }
+    func send(_ id: String, expiresIn seconds: TimeInterval) throws {
+        let request = ChatArchiveRequest(id: id, sourceChatID: source, chatID: chat.id, archived: true, expiresAt: Date().timeIntervalSince1970 + seconds)
+        try JSONEncoder().encode(request).write(to: folder.appendingPathComponent(id + ".request.json"), options: .atomic)
+    }
+    func exists(_ name: String) -> Bool { FileManager.default.fileExists(atPath: folder.appendingPathComponent(name).path) }
+    // The tool stopped waiting for this one, so it must not run later.
+    try send("late", expiresIn: -1)
+    #expect(await fixture.eventually { !exists("late.request.json") })
+    #expect(!exists("late.response.json") && !model.isArchived(chat.id))
+
+    try send("now", expiresIn: 60)
+    #expect(await fixture.eventually { exists("now.response.json") })
+    let reply = try JSONDecoder().decode(ChatArchiveReply.self, from: Data(contentsOf: folder.appendingPathComponent("now.response.json")))
+    #expect(reply.status == .done && model.isArchived(chat.id) && !exists("now.request.json"))
+}

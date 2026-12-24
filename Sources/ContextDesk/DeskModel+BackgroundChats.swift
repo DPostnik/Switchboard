@@ -20,7 +20,7 @@ extension DeskModel {
 
     /// The chat follows the project's chat role and add-ons like any new chat of the project; it gets nothing more.
     func createBackgroundChat(in project: Project, agent: AgentConnectionID, model: String, effort: String, browserProfile: AgentBrowserProfile? = nil,
-                              title: String, _ mark: (inout Chat) -> Void) async throws -> (chat: Chat, session: AgentSessionReference) {
+                              title: String, coordinator: Bool = false, _ mark: (inout Chat) -> Void) async throws -> (chat: Chat, session: AgentSessionReference) {
         guard let client = client(agent) else { throw ConversationIdentity.unavailable }
         let role = project.chatRole(roleCatalog)
         let permissions = role.profile(for: project, addOns: Self.projectAddOns(project), sharedRoots: sharedRoots)
@@ -33,10 +33,11 @@ extension DeskModel {
         let mail = try await MailBroker.shared.grant(chat: id, connectors: permissions.effective.connectors, scheduled: false)
         let session = try await client.createSession(projectPath: project.path, permissions: permissions, model: model, route: .direct,
                                                      browserProfile: browserProfile, userChromeGrant: chrome, mailGrant: mail,
-                                                     chatDirectory: initialChatDirectoryArguments(id: id, agent: agent, projectPath: project.path, projectName: project.name, permissions: permissions, roleID: role.id))
+                                                     chatDirectory: initialChatDirectoryArguments(id: id, agent: agent, projectPath: project.path, projectName: project.name, permissions: permissions, roleID: role.id, coordinator: coordinator))
         guard ConversationIdentity.appID(for: session.nativeID, in: state, connection: session.connection) == nil else { throw ConversationIdentity.invalidStorage }
         var chat = Chat(session: session, projectID: project.id, title: title, model: model)
         chat.id = id; chat.effort = effort; chat.route = .direct; chat.inheritsProjectAccess = true
+        if coordinator { chat.coordinator = true }
         mark(&chat)
         state.chats.append(chat)
         tokenTotals[id] = .zero

@@ -10,10 +10,12 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parent.parent
 RUNTIME_DIR = ROOT / "ChatDirectoryRuntime"
@@ -1493,6 +1495,81 @@ class SavedStateFixtureTests(unittest.TestCase):
         control = handoff._lookup_plan_control(state, "sample-plan")
         self.assertTrue(handoff._plan_is_finished({"steps": [{"id": "step-manual"}, {"id": "step-skipped"}]}, control))
         self.assertFalse(handoff._plan_is_finished({"steps": [{"id": "step-launched"}]}, control))
+
+
+class ArchiveToolTests(unittest.TestCase):
+    """The app's side of the mailbox is played by a thread; the app's checks have Swift tests."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.inbox = Path(self.tmp.name) / "archive"
+        self.module = load_module("_test_archive", RUNTIME_DIR / "archive.py")
+        self.options = SimpleNamespace(chat="COORDINATOR", chat_archive=str(self.inbox))
+
+    def answer(self, **reply):
+        """Takes one request like the app and answers it; returns the thread and the list that receives the request."""
+        taken = []
+
+        def app():
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and not taken:
+                for path in self.inbox.glob("*.request.json"):
+                    taken.append((json.loads(path.read_text()), path.stat().st_mode & 0o777))
+                    path.unlink()
+                time.sleep(0.01)
+            if reply and taken:
+                request_id = taken[0][0]["id"]
+                temporary = self.inbox / "reply.tmp"
+                temporary.write_text(json.dumps({"version": 1, "id": request_id, **reply}))
+                os.replace(temporary, self.inbox / f"{request_id}.response.json")
+
+        thread = threading.Thread(target=app)
+        thread.start()
+        self.addCleanup(thread.join)
+        return taken
+
+    def test_tools_are_offered_only_with_the_flag(self):
+        def call(arguments):
+            replies, _ = run_mcp(RUNTIME_DIR / "server.py", arguments, [
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "archive_chat", "arguments": {"chat_id": "a title"}}}])
+            return [tool["name"] for tool in replies[1]["result"]["tools"]], replies[2]["result"]
+        names, result = call(["--chat", "c1"])
+        self.assertEqual(names, [])
+        self.assertEqual(result["content"][0]["text"], "Unknown tool")
+        names, result = call(["--chat", "c1", "--chat-archive", str(self.inbox)])
+        self.assertEqual(names, ["archive_chat", "unarchive_chat"])
+        self.assertIn("not a title", result["content"][0]["text"])
+        self.assertFalse(self.inbox.exists())
+
+    def test_a_confirmed_archive_names_the_chat_and_leaves_no_files(self):
+        taken = self.answer(status="done", message="Archived", title="Login", project="Shop")
+        result = self.module.set_archived(self.options, {"chat_id": "switchboard-chat:AB-1", "allow_unfinished_plan_step": True}, True, timeout=5)
+        self.assertEqual(result, {"status": "done", "chat_id": "AB-1", "title": "Login", "project": "Shop", "message": "Archived"})
+        request, mode = taken[0]
+        self.assertEqual((request["sourceChatID"], request["chatID"], request["archived"], request["allowUnfinishedPlanStep"]), ("COORDINATOR", "AB-1", True, True))
+        self.assertEqual(mode, 0o600)
+        self.assertEqual(list(self.inbox.iterdir()), [])
+
+    def test_a_refusal_is_an_error_with_the_reason(self):
+        self.answer(status="refused", message="The chat is running", title="Login")
+        with self.assertRaisesRegex(ValueError, "Login.*running"):
+            self.module.set_archived(self.options, {"chat_id": "AB-1"}, True, timeout=5)
+
+    def test_a_timeout_tells_whether_the_request_was_taken(self):
+        with self.assertRaisesRegex(RuntimeError, "Nothing was changed"):
+            self.module.set_archived(self.options, {"chat_id": "AB-1"}, True, timeout=0.2, poll_interval=0.01)
+        self.assertEqual(list(self.inbox.iterdir()), [])
+        self.answer()
+        with self.assertRaisesRegex(RuntimeError, "unknown"):
+            self.module.set_archived(self.options, {"chat_id": "AB-1"}, False, timeout=0.5, poll_interval=0.01)
+
+    def test_invalid_arguments_are_refused(self):
+        for arguments, archived in [({}, True), ({"chat_id": "../x"}, True), ({"chat_id": "a", "allow_unfinished_plan_step": "yes"}, True),
+                                    ({"chat_id": "a", "allow_unfinished_plan_step": True}, False), ({"chat_id": "a", "title": "b"}, True)]:
+            with self.assertRaises(ValueError):
+                self.module.set_archived(self.options, arguments, archived, timeout=0.1)
 
 
 if __name__ == "__main__":

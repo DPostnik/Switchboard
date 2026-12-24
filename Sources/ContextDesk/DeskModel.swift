@@ -149,6 +149,9 @@ struct ChatRunState: Equatable {
     var crossReviews: [String: CrossReview] = [:]
     /// Owner-only inbox for agent-initiated `start_cross_review` requests; tests point it at a temp folder.
     var crossReviewRequestDirectory = CrossReviewRequestInbox.directory
+    /// Owner-only inbox for the coordinator's archive requests; tests point it at a temp folder.
+    var chatArchiveDirectory = ChatArchiveInbox.directory
+    var chatArchiveWatcher: DispatchSourceFileSystemObject?
     // A worker with live children may keep the old server after revocation. Its deleted folder disables review.
     var revokedReviewArguments: [String: [String]] = [:]
     var turnProgressBuffers: [String: TurnProgressBuffer] = [:]
@@ -917,6 +920,7 @@ struct ChatRunState: Equatable {
             return continuations
         }
         if isAppBundle {
+            startChatArchiveWatcher()
             verificationObserver.start(model: self)
             browserAssist.start(model: self)
             overviewActions.recoverAfterRestart()

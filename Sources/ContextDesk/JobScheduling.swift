@@ -273,21 +273,24 @@ import ContextCore
 @MainActor extension DeskModel {
     func startScheduleControlWatcher(directory: URL? = nil) {
         scheduleControlWatcher?.cancel()
-        scheduleControlWatcher = nil
         let target = directory ?? scheduleControlDirectory
-        try? FileManager.default.createDirectory(at: target, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let fd = open(target.path, O_EVTONLY)
-        guard fd >= 0 else { return }
-        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: .write, queue: .main)
-        source.setEventHandler { [weak self] in
+        scheduleControlWatcher = Self.watchWrites(to: target) { [weak self] in
             guard let self, self.schedulerReady, !self.schedulerStopping else { return }
             Task { @MainActor [weak self] in
                 await self?.processScheduleControl(directory: target)
             }
         }
+    }
+    /// Calls `changed` on the main queue when an entry of the owner-only folder, created if missing, is added or removed.
+    static func watchWrites(to folder: URL, _ changed: @escaping @MainActor () -> Void) -> DispatchSourceFileSystemObject? {
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let fd = open(folder.path, O_EVTONLY)
+        guard fd >= 0 else { return nil }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: .write, queue: .main)
+        source.setEventHandler { MainActor.assumeIsolated(changed) }
         source.setCancelHandler { close(fd) }
-        scheduleControlWatcher = source
         source.resume()
+        return source
     }
 
     func processScheduleControl(directory: URL = Locations.root.appendingPathComponent("schedule-control"), originals: URL = Locations.automations) async {

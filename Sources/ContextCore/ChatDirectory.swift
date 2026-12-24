@@ -157,6 +157,7 @@ public enum ChatDirectory {
         public static let appState = "--app-state"
         public static let scheduleControl = "--schedule-control"
         public static let codingWorker = "--coding-worker"
+        public static let chatArchive = "--chat-archive"
         public static let maxObservationBytes = "--max-observation-bytes"
     }
 
@@ -227,6 +228,7 @@ public enum ChatDirectory {
         public var appState: Bool
         public var scheduleWrite: Bool
         public var codingWorker: Bool
+        public var chatArchive: Bool
 
         public init(coreChats: Bool = false, search: Bool = false, inspect: Bool = false,
                     diagnostics: Bool = false, hostTools: Bool = false,
@@ -234,7 +236,7 @@ public enum ChatDirectory {
                     planReview: Bool = false,
                     backlogRead: Bool = false, backlogWrite: Bool = false,
                     appState: Bool = false, scheduleWrite: Bool = false,
-                    codingWorker: Bool = false) {
+                    codingWorker: Bool = false, chatArchive: Bool = false) {
             self.coreChats = coreChats
             self.search = search
             self.inspect = inspect
@@ -249,6 +251,7 @@ public enum ChatDirectory {
             self.appState = appState
             self.scheduleWrite = scheduleWrite
             self.codingWorker = codingWorker
+            self.chatArchive = chatArchive
         }
 
         public static let all = Capabilities(coreChats: true, search: true, inspect: true,
@@ -257,10 +260,10 @@ public enum ChatDirectory {
                                              planReview: true,
                                              backlogRead: true, backlogWrite: true,
                                              appState: true, scheduleWrite: true,
-                                             codingWorker: true)
+                                             codingWorker: true, chatArchive: true)
 
         public var isEmpty: Bool {
-            !(coreChats || search || inspect || diagnostics || hostTools || handoff || handoffPlan || crossReviewStart || planReview || backlogRead || backlogWrite || appState || scheduleWrite || codingWorker)
+            !(coreChats || search || inspect || diagnostics || hostTools || handoff || handoffPlan || crossReviewStart || planReview || backlogRead || backlogWrite || appState || scheduleWrite || codingWorker || chatArchive)
         }
 
         /// Derives enabled capabilities from `ChatDirectoryRuntime/server.py` argv (including `--plan-review`).
@@ -286,6 +289,7 @@ public enum ChatDirectory {
             let hasAppState = hasRoot && !hasReferences && args.contains(Flag.appState)
             let hasScheduleWrite = hasAppState && value(after: Flag.scheduleControl) != nil
             let hasCodingWorker = value(after: Flag.codingWorker) != nil && hasChat
+            let hasChatArchive = value(after: Flag.chatArchive) != nil && hasChat
             return Capabilities(coreChats: hasSnapshot, search: hasIndex, inspect: hasRoot,
                                 diagnostics: hasDiagnostics, hostTools: hasHost,
                                 handoff: hasHandoff,
@@ -296,14 +300,16 @@ public enum ChatDirectory {
                                 backlogWrite: hasBacklogWrite,
                                 appState: hasAppState,
                                 scheduleWrite: hasScheduleWrite,
-                                codingWorker: hasCodingWorker)
+                                codingWorker: hasCodingWorker,
+                                chatArchive: hasChatArchive)
         }
     }
 
     /// The MCP server's command line for one chat. `snapshot` adds `list_chats` and `read_chat`; `index` adds the
     /// full-text search tools; `recipe` makes the server hand its search instructions to a chat-search chat; `root`
     /// (the app's data folder) adds `inspect_chat`, limited to the chats in `references` when that file is given;
-    /// `handoffInbox` adds `list_projects` and `prepare_handoff` (confirmation card only, never auto-launches).
+    /// `handoffInbox` adds `list_projects` and `prepare_handoff` (confirmation card only, never auto-launches);
+    /// `chatArchiveDir` adds `archive_chat` and `unarchive_chat` and is given only to the Overview coordinator.
     public static func serverArguments(script: String, snapshot: String?, chat: String, index: String? = nil, recipe: String? = nil,
                                        root: String? = nil, references: String? = nil, diagnosticsProject: String? = nil,
                                        host: HostApplication? = nil, handoffInbox: String? = nil,
@@ -311,6 +317,7 @@ public enum ChatDirectory {
                                        backlog: BacklogConfiguration? = nil,
                                        appState: Bool = false, scheduleControl: String? = nil,
                                        codingWorkerDir: String? = nil,
+                                       chatArchiveDir: String? = nil,
                                        maxObservationBytes: Int? = nil) -> [String] {
         var diagnostics: [String] = []
         if let diagnosticsProject {
@@ -327,6 +334,7 @@ public enum ChatDirectory {
             + (includeAppState ? [Flag.appState] : [])
             + (includeScheduleControl.map { [Flag.scheduleControl, $0] } ?? [])
             + (codingWorkerDir.map { [Flag.codingWorker, $0] } ?? [])
+            + (chatArchiveDir.map { [Flag.chatArchive, $0] } ?? [])
             + (maxObservationBytes.map { [Flag.maxObservationBytes, String($0)] } ?? [])
     }
 

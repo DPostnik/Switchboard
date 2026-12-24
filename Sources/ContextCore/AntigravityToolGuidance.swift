@@ -205,6 +205,18 @@ public enum AntigravityToolGuidance {
                 shape: #"run_coding_worker: {"goal*":"...","files":["..."],"decisions":["..."],"constraints":["..."],"verification_command":"...","max_turns":25,"timeout_seconds":600}"#
             ))
         }
+        if capabilities.chatArchive {
+            specs.append(ToolSpec(
+                tool: "archive_chat",
+                required: ["chat_id"],
+                shape: #"archive_chat: {"chat_id*":"...","allow_unfinished_plan_step":false}"#
+            ))
+            specs.append(ToolSpec(
+                tool: "unarchive_chat",
+                required: ["chat_id"],
+                shape: #"unarchive_chat: {"chat_id*":"..."}"#
+            ))
+        }
         return specs
     }
 

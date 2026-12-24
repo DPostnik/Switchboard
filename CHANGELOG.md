@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- The coordinator in `Overview` can archive a chat when you ask it to, and bring it back from the archive. It leaves alone a chat that is running, waits for you or has queued messages, and says why. If an unfinished handoff plan still needs the chat, it asks you first, because the card of the next step may be lost.
+
 - A chat in `Needs you` can be marked `Resolved`, separately from `Not relevant`: use it when you have done what the chat asked. The card goes away and does not return after a restart or when the agent only repeats the same question; a new question shows again. Your reply in the chat still resolves the card by itself, and opening the chat does not. A failed chat you settled no longer comes back as a question. The chat's menu in the sidebar has the same action.
 
 - Switchboard Web shows a reply while it is written about three times per second instead of once, and the chat is no longer written to the cloud again every second: the text and the agent's current action go straight to the open chat, and the cloud stores each message once, when it is finished. After a lost connection the text continues from the start of the message. Older web clients, and a browser whose live channel does not work, get the text from the cloud as before. Needs no Supabase migration.

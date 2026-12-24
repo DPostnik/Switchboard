@@ -81,6 +81,7 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
     withoutAppState.appState = false
     withoutAppState.scheduleWrite = false
     withoutAppState.codingWorker = false
+    withoutAppState.chatArchive = false
     for lang in [AppLanguage.russian, .english] {
         #expect(AntigravityToolGuidance.antigravityChatDirectory(.init(), language: lang) == nil)
 
@@ -91,7 +92,12 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
         #expect(!baseChats.contains(#""scheduled":"#))
 
         let chats = try #require(AntigravityToolGuidance.antigravityChatDirectory(.all, language: lang))
-        #expect(chats.count <= 3800, "switchboard_chats sheet .all (\(lang)) length \(chats.count) > 3800")
+        // Only the coordinator gets the archive tools; every other chat keeps the lower ceiling.
+        #expect(chats.count <= 3950, "switchboard_chats sheet .all (\(lang)) length \(chats.count) > 3950")
+        var ordinary = ChatDirectory.Capabilities.all
+        ordinary.chatArchive = false
+        let ordinaryCount = try #require(AntigravityToolGuidance.antigravityChatDirectory(ordinary, language: lang)).count
+        #expect(ordinaryCount <= 3800, "switchboard_chats sheet of an ordinary chat (\(lang)) length \(ordinaryCount) > 3800")
         for param in requiredOptionals {
             #expect(chats.contains(param), "switchboard_chats sheet (\(lang)) missing optional param \(param)")
         }
@@ -195,7 +201,8 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
                                           backlog: .init(projectPath: root.path, projectName: "demo", allowWrites: true),
                                           appState: true,
                                           scheduleControl: root.appendingPathComponent("schedule-control").path,
-                                          codingWorkerDir: root.appendingPathComponent("coding-worker").path)
+                                          codingWorkerDir: root.appendingPathComponent("coding-worker").path,
+                                          chatArchiveDir: root.appendingPathComponent("chat-archive").path)
                 + [ChatDirectory.Flag.planReview, planReviewDir.path],
             .all
         ),

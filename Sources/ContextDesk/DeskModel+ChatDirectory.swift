@@ -47,14 +47,15 @@ import AgentContract
                                              backlog: backlog,
                                              appState: appState,
                                              scheduleControl: scheduleControl,
-                                             codingWorkerDir: codingWorkerDir) + review
+                                             codingWorkerDir: codingWorkerDir,
+                                             chatArchiveDir: isInteractive && chat.isCoordinator ? chatArchiveDirectory.path : nil) + review
     }
     /// Reserve the final tool scope before Codex creates an in-memory-only empty thread.
     func initialChatDirectoryArguments(id: String, agent: AgentConnectionID, projectPath: String,
                                        projectName: String? = nil,
                                        permissions: AgentPermissionProfile,
                                        roleID: String? = nil,
-                                       scheduled: Bool = false,
+                                       scheduled: Bool = false, coordinator: Bool = false,
                                        script: URL? = Bundle.main.resourceURL?.appendingPathComponent("ChatDirectoryRuntime/server.py")) -> [String]? {
         guard traits(agent).contains(.chatDirectory), let script,
               FileManager.default.fileExists(atPath: script.path) else { return nil }
@@ -87,7 +88,8 @@ import AgentContract
                                              backlog: backlog,
                                              appState: appState,
                                              scheduleControl: scheduleControl,
-                                             codingWorkerDir: codingWorkerDir) + (crossReviews[id]?.arguments ?? [])
+                                             codingWorkerDir: codingWorkerDir,
+                                             chatArchiveDir: coordinator && !scheduled ? chatArchiveDirectory.path : nil) + (crossReviews[id]?.arguments ?? [])
     }
 
     func codingWorkerDirectoryPath(chatID: String, connection: AgentConnectionID?, project: Project?,

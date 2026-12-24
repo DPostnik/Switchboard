@@ -95,8 +95,7 @@ import Foundation
         try await model.requireReadyAgent(agent)
         let choice = model.resolveValidatedHandoffModelAndEffort(agent: agent, model: nil, effort: nil, project: project.id)
         let chat = try await model.createBackgroundChat(in: project, agent: agent, model: choice.model, effort: choice.effort,
-                                                        title: L10n.text("Координатор", "Coordinator")) {
-            $0.coordinator = true
+                                                        title: L10n.text("Координатор", "Coordinator"), coordinator: true) {
             // Auto-archive would end the conversation.
             $0.keepActive = true
         }.chat
