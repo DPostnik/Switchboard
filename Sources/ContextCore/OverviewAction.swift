@@ -67,7 +67,7 @@ extension ProjectOverview.Card {
 
 /// A started action. It is saved before anything runs and goes away when the project's data shows its result.
 public struct OverviewActionRecord: Codable, Identifiable, Hashable, Sendable {
-    public enum State: String, Codable, Sendable {
+    public enum State: String, Codable, Sendable, UnknownTolerantEnum {
         /// Saved; nothing was started.
         case waiting
         case running
@@ -79,7 +79,7 @@ public struct OverviewActionRecord: Codable, Identifiable, Hashable, Sendable {
         public var isActive: Bool { self == .waiting || self == .running }
         public var locksCard: Bool { self != .failed }
         /// A state of a newer build locks the card.
-        public init(from decoder: any Decoder) throws { self = State(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .notConfirmed }
+        public static var unknownFallback: Self { .notConfirmed }
     }
     public var id: String
     public var projectID: UUID

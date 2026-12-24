@@ -32,16 +32,27 @@ export interface VisibleTickRange {
   end: number
 }
 
+/** How much more code is read, once a code block fills the preview, to look for prose behind it. */
+const FENCE_SCAN_LINES = 64
+const FENCE_SCAN_CHARS = 4096
+
 /** Strips Markdown block markers and collapses whitespace into a compact single-line preview; reads only the lines it shows. */
 export function formatMinimapPreview(raw: string, limit = 96): string {
   let prose = ''
   let codeFallback = ''
   let inFence = false
+  let fenceLines = 0
+  let fenceChars = 0
   const append = (text: string, line: string) =>
     text.length > limit ? text : (text ? text + ' ' : '') + line.replace(/\s+/g, ' ')
   for (let start = 0; start < raw.length && prose.length <= limit; ) {
     const newline = raw.indexOf('\n', start)
     const end = newline < 0 ? raw.length : newline
+    if (inFence && codeFallback.length > limit) {
+      fenceLines += 1
+      fenceChars += end - start + 1
+      if (fenceLines > FENCE_SCAN_LINES || fenceChars > FENCE_SCAN_CHARS) break
+    }
     let line = raw.slice(start, end).trim()
     start = end + 1
     if (line.startsWith('```')) {

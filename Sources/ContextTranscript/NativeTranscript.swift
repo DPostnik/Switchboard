@@ -1034,9 +1034,8 @@ public struct NativeTranscript: NSViewRepresentable {
             }
             return
         }
-        let allItems = historyBacklog.isEmpty ? previous : (historyBacklog + previous)
         var previews: [String: (text: String, preview: String)] = [:]
-        let next = TranscriptMinimapLayout.entries(from: allItems) { item in
+        let next = TranscriptMinimapLayout.entries(from: [historyBacklog, previous].joined()) { item in
             let known = minimapPreviews[item.id].flatMap { $0.text == item.text ? $0.preview : nil }
             let preview = known ?? TranscriptMinimapLayout.previewText(item.text)
             previews[item.id] = (item.text, preview)
@@ -1045,9 +1044,6 @@ public struct NativeTranscript: NSViewRepresentable {
         minimapPreviews = previews
         guard next != minimapEntries else { return }
         minimapEntries = next
-        if hoveredMinimapTick != nil {
-            minimap.clearHover()
-        }
     }
 
     private func layoutMinimap(margin: CGFloat) {
@@ -1075,6 +1071,8 @@ public struct NativeTranscript: NSViewRepresentable {
         let y = ((bounds.height - barHeight) / 2).rounded()
         minimap.frame = NSRect(x: x, y: y, width: barWidth, height: barHeight)
         minimap.isHidden = false
+        // The pointer rests on the same mark while a streaming answer changes the entries behind it.
+        hoveredMinimapTick = minimap.hoveredIndex.map { ticks[$0] }
         if let hovered = hoveredMinimapTick {
             let size = minimapPreview.update(tick: hovered, totalEntries: minimapEntries.count)
             positionMinimapPreview(size: size)
@@ -2944,7 +2942,7 @@ final class BubbleLayoutManager: NSLayoutManager {
                    width: max(1, container.containerSize.width - padding - left), height: 1).fill()
         }
         storage.enumerateAttribute(.inlineChip, in: characters) { value, range, _ in
-            guard let raw = value as? Int, let chip = TranscriptLinks.Chip(rawValue: raw), chip != .web else { return }
+            guard let raw = value as? Int, let chip = TranscriptLinks.Chip(rawValue: raw) else { return }
             (chip == .code ? DeskPalette.ns.code : DeskPalette.ns.accentWash).setFill()
             fillRuns(range, in: storage, container: container, origin: origin, pad: 3, rise: 1.5, radius: 5)
         }

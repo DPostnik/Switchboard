@@ -26,6 +26,21 @@ public struct ChatJob: Codable, Hashable, Sendable {
         self.doneWhen = doneWhen; self.started = started; status = .active; self.announced = announced
     }
 
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        doneWhen = try container.decode(String.self, forKey: .doneWhen)
+        started = try container.decode(Date.self, forKey: .started)
+        finished = try container.decodeIfPresent(Date.self, forKey: .finished)
+        if let known = Status(rawValue: try container.decode(String.self, forKey: .status)) {
+            status = known
+            announced = try container.decodeIfPresent(String.self, forKey: .announced)
+        } else {
+            // Nobody cancelled this job, so the agent must not be told that the user did: `announced` stays nil.
+            status = .unknownFallback
+            decoder.recordDowngrade()
+        }
+    }
+
     public var isActive: Bool { status == .active }
 
     /// Criterion text as stored: trimmed and capped; nil when nothing is left.

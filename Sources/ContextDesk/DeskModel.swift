@@ -898,6 +898,12 @@ struct ChatRunState: Equatable {
         }
         defer { isBootstrapping = false; step("rest") }
         do { state = try await store.load(); usage = try await store.loadUsage(); projectID = state.visibleProjects.first?.id } catch { self.error = error.localizedDescription; return }
+        if let backup = await store.consumeDowngradeBackup() {
+            AppLog.lifecycle.notice("Saved state has values of a newer build; the original is kept in \(backup.path, privacy: .public)")
+            notices.append(DeskNotice(threadID: "", title: L10n.text("Часть данных сброшена: их сохранила более новая версия", "Some data was reset: a newer version saved it"),
+                                      detail: L10n.text("Копия исходных данных: \(backup.lastPathComponent) в папке данных Switchboard.",
+                                                        "Copy of the original data: \(backup.lastPathComponent) in the Switchboard data folder.")))
+        }
         // Without projects the window starts in Chats, which offers to add one.
         if projectID != nil { openAttention() }
         if state.migrateRoles() { persist() }

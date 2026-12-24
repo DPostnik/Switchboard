@@ -48,10 +48,10 @@ function areMinimapPropsEqual(prev: Props, next: Props): boolean {
     const b = next.messages[i]!
     if (a.id !== b.id || a.role !== b.role) return false
     if (a.text !== b.text) {
-      // Once a streaming message's first 160 chars are stable, its 96-char preview cannot change.
-      if (a.text.length < 160 || b.text.length < 160 || a.text.slice(0, 160) !== b.text.slice(0, 160)) {
-        return false
-      }
+      // Once a streaming message's first 160 chars are stable, its 96-char preview cannot change, unless they open
+      // a code block: prose behind it replaces the code in the preview.
+      const head = a.text.slice(0, 160)
+      if (head.length < 160 || head !== b.text.slice(0, 160) || head.includes('```')) return false
     }
   }
   return true
@@ -215,6 +215,11 @@ export const ChatMinimap = memo(function ChatMinimap({ scrollerRef, messages, au
     } catch {
       // Ignore release errors when pointer capture was not acquired.
     }
+    // `mouseleave` is ignored during a drag, so a drag that ends outside hides the preview here.
+    const rect = event.currentTarget.closest('nav')?.getBoundingClientRect()
+    const inside = rect && event.clientX >= rect.left && event.clientX <= rect.right
+      && event.clientY >= rect.top && event.clientY <= rect.bottom
+    if (event.type === 'pointercancel' || !inside) setHoveredIndex(null)
   }
 
   const hoveredTick = hoveredIndex !== null ? ticks[hoveredIndex] ?? null : null

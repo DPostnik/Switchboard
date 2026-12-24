@@ -98,6 +98,13 @@ describe('chatMinimap pure logic', () => {
     expect(formatMinimapPreview('One\r\n\r\n* two\tthree')).toBe('One two three')
     const start = 'word '.repeat(40)
     expect(formatMinimapPreview(start + '\n' + 'tail\n'.repeat(5000))).toBe(formatMinimapPreview(start))
+    // Prose behind a code block is found within 64 more lines or 4,096 characters once the code fills the preview.
+    const behindCode = (lines: number, width: number) =>
+      '```\n' + 'x'.repeat(97) + '\n' + ('y'.repeat(width) + '\n').repeat(lines) + '```\nProse'
+    expect(formatMinimapPreview(behindCode(60, 10))).toBe('Prose')
+    expect(formatMinimapPreview(behindCode(64, 10))).toMatch(/^xxx/)
+    expect(formatMinimapPreview(behindCode(1, 4000))).toBe('Prose')
+    expect(formatMinimapPreview(behindCode(1, 5000))).toMatch(/^xxx/)
   })
 })
 
@@ -185,6 +192,57 @@ describe('ChatMinimap component', () => {
     const preview = mountPoint.querySelector('.minimap-preview')
     expect(preview?.textContent).toContain('Ты · 3 / 4')
     expect(preview?.textContent).toContain('user message 2')
+  })
+
+  it('follows prose behind a streamed code block and hides the preview when a drag ends outside', () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const scroller = document.createElement('div')
+    Object.defineProperty(scroller, 'clientWidth', { configurable: true, value: 1000 })
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 600 })
+    const mountPoint = document.createElement('div')
+    host.append(scroller, mountPoint)
+    const root = createRoot(mountPoint)
+    mounted.push(() => {
+      act(() => root.unmount())
+      host.remove()
+    })
+    const scrollerRef = { current: scroller }
+    const onJump = vi.fn()
+    const render = (text: string) => {
+      const messages = makeMessages(['user', 'assistant'])
+      messages[1]!.text = text
+      act(() => {
+        root.render(<ChatMinimap scrollerRef={scrollerRef} messages={messages} author="Codex" lang="en" onJump={onJump} />)
+      })
+    }
+    const code = '```\n' + 'x'.repeat(200) + '\n```\n'
+    render(code)
+    render(code + 'Prose')
+    const label = mountPoint.querySelectorAll('button.minimap-tick')[1]!.getAttribute('aria-label')
+    expect(label).toContain('Codex: Prose')
+
+    const box = { top: 0, bottom: 36, left: 0, right: 26, width: 26, height: 36, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
+    const nav = mountPoint.querySelector<HTMLElement>('nav.chat-minimap')!
+    const list = mountPoint.querySelector<HTMLElement>('.minimap-ticks')!
+    nav.getBoundingClientRect = () => box
+    list.getBoundingClientRect = () => box
+    const fire = (type: string, clientX: number, clientY: number) =>
+      act(() => {
+        list.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, clientX, clientY, pointerId: 1 }))
+      })
+    const preview = () => mountPoint.querySelector('.minimap-preview')
+    for (const [type, x, y, open] of [
+      ['pointerup', 10, 12, true],
+      ['pointerup', 200, 12, false],
+      ['pointerup', 10, 300, false],
+      ['pointercancel', 10, 12, false],
+    ] as const) {
+      fire('pointerdown', 10, 12)
+      expect(preview()).not.toBeNull()
+      fire(type, x, y)
+      expect(preview() !== null).toBe(open)
+    }
   })
 
   it('hides on narrow viewports where left margin is unavailable', () => {

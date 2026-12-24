@@ -365,6 +365,10 @@ Do not reopen these without the user.
 - **Legacy `AccessMode` adapter overloads removed (Wave 4A-3, 2026-12-19):** `AgentClient`,
   `CodexClient`, and `ClaudeIntegration` accept only resolved `AgentPermissionProfile`; `AccessMode`
   remains decode-only in `Models.swift`/`AgentRoles.swift`.
+- **Stored rights of a newer build fail closed (2026-12-24):** `AgentPermissionProfile` stays strictly typed. Only
+  `AgentRole` decoding replaces a profile it cannot read, as a whole, with a read-only one (no network, shell, browser,
+  connectors or cookies; approvals `blocked`), and an unknown legacy `AccessMode` reads as `.standard`. `AppStore` first
+  copies the database to `metadata.sqlite.pre-downgrade-backup`; if the copy fails, the state is not opened.
 - **Retired surfaces (Wave 5A & 5C, 2026-12-20):**
   - Native iOS app (`Mobile/`), `APNs.swift`, `RemoteFileReader.swift`, `remote_files` methods, iOS
     scripts, and channel 3 `install_mobile_app` retired (D2). `Switchboard.APNs` stays in

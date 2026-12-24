@@ -107,6 +107,15 @@ import ContextCore
     let start = String(repeating: "word ", count: 40)
     #expect(TranscriptMinimapLayout.previewText(start) == TranscriptMinimapLayout.previewText(start + "\n" + String(repeating: "tail\n", count: 5_000)))
 
+    // Prose behind a code block is found within 64 more lines or 4,096 characters once the code fills the preview.
+    func behindCode(lines: Int, width: Int) -> String {
+        "```\n" + String(repeating: "x", count: 97) + "\n" + String(repeating: String(repeating: "y", count: width) + "\n", count: lines) + "```\nProse"
+    }
+    #expect(TranscriptMinimapLayout.previewText(behindCode(lines: 60, width: 10)) == "Prose")
+    #expect(TranscriptMinimapLayout.previewText(behindCode(lines: 64, width: 10)).hasPrefix("xxx"))
+    #expect(TranscriptMinimapLayout.previewText(behindCode(lines: 1, width: 4_000)) == "Prose")
+    #expect(TranscriptMinimapLayout.previewText(behindCode(lines: 1, width: 5_000)).hasPrefix("xxx"))
+
     let single = TranscriptMinimapTick(
         index: 1, targetID: "a1", isUser: false, isBucketed: false,
         speaker: "Codex", preview: "Done", rowRange: 1...1, entryRange: 1...1
@@ -162,4 +171,25 @@ import ContextCore
     doc.update(items: Array(items.prefix(4)), conversationID: "doc-preview", followOutput: false)
     doc.layoutSubtreeIfNeeded()
     #expect(doc.minimap.isHidden)
+}
+
+@Test @MainActor func minimapPreviewStaysOpenAndCurrentWhileAnAnswerStreams() throws {
+    let view = TranscriptScrollView()
+    view.frame = NSRect(x: 0, y: 0, width: 900, height: 500)
+    var items = [TranscriptItem(id: "u", kind: "user", text: "Question"), TranscriptItem(id: "a", kind: "assistant", text: "First")]
+    view.update(items: items, conversationID: "stream", followOutput: true)
+    view.layoutSubtreeIfNeeded()
+    // Hover the answer's mark the way the pointer does.
+    let window = NSWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: false)
+    window.contentView = view
+    view.layoutSubtreeIfNeeded()
+    let point = view.minimap.convert(NSPoint(x: 5, y: TranscriptMinimapLayout.tickCenterY(index: 1)), to: nil)
+    view.minimap.mouseMoved(with: try #require(NSEvent.mouseEvent(with: .mouseMoved, location: point, modifierFlags: [], timestamp: 0,
+                                                                  windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0)))
+    #expect(view.minimap.hoveredIndex == 1)
+    items[1].text = "First words"
+    view.update(items: items, conversationID: "stream", followOutput: true)
+    view.layoutSubtreeIfNeeded()
+    #expect(view.minimap.hoveredIndex == 1)
+    #expect(view.minimapPreview.subviews.contains { ($0 as? NSTextField)?.stringValue == "First words" })
 }

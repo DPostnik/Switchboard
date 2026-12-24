@@ -4,7 +4,17 @@ import SwiftUI
 import Testing
 @testable import ContextDesk
 
-@Test @MainActor func sidebarChatHeightSurvivesTitleAndStatusUpdates() throws {
+/// Polls until `condition` holds: SwiftUI and other tests share the main actor, so no fixed wait is long enough.
+@MainActor private func eventually(within limit: Duration = .seconds(20), _ condition: () -> Bool) async -> Bool {
+    let deadline = ContinuousClock.now + limit
+    while !condition() {
+        guard ContinuousClock.now < deadline else { return false }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    return true
+}
+
+@Test @MainActor func sidebarChatHeightSurvivesTitleAndStatusUpdates() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let model = DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")),
@@ -29,15 +39,25 @@ import Testing
     func rows(_ view: NSView) -> [ChatRowView] {
         (view as? ChatRowView).map { [$0] } ?? view.subviews.flatMap { rows($0) }
     }
-    func settle() {
-        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-        host.layoutSubtreeIfNeeded()
+    var updates = 0
+    /// The "short" row shows a new title once SwiftUI has rendered the changes made before this call; then the heights
+    /// must stay the same for two polls.
+    func settle() async -> Bool {
+        updates += 1
+        let title = "Chat \(updates)"
+        model.state.chats[0].title = title
+        var last: [CGFloat] = []
+        return await eventually {
+            host.layoutSubtreeIfNeeded()
+            let shown = rows(host), heights = shown.map(\.frame.height)
+            defer { last = heights }
+            return shown.first { $0.chatID == "short" }?.accessibilityLabel() == title && heights == last
+        }
     }
-    RunLoop.current.run(until: Date().addingTimeInterval(0.5))
     for title in [String(repeating: "Длинное название чата ", count: 8),
                   String(repeating: "Long conversation title ", count: 8)] {
         model.state.chats[1].title = title
-        settle()
+        #expect(await settle())
         let short = try #require(rows(host).first { $0.chatID == "short" })
         let long = try #require(rows(host).first { $0.chatID == "long" })
         let worktree = try #require(rows(host).first { $0.chatID == "worktree" })
@@ -55,7 +75,7 @@ import Testing
             model.state.chats[1].unreadCompletionID = index.isMultiple(of: 2) ? "response" : nil
             model.showingJobs = index.isMultiple(of: 2)
             window.setContentSize(NSSize(width: index.isMultiple(of: 2) ? 900 : 1100, height: 700))
-            settle()
+            #expect(await settle())
             #expect(matchesHeight(long.frame.height))
             #expect(matchesHeight(short.frame.height))
             #expect(long.accessibilityLabel() == title)
@@ -64,7 +84,7 @@ import Testing
     }
 }
 
-@Test @MainActor func sidebarChatHeightDoesNotChangeWhenSelected() throws {
+@Test @MainActor func sidebarChatHeightDoesNotChangeWhenSelected() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let model = DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")),
@@ -72,11 +92,12 @@ import Testing
     let project = Project(path: "/tmp/sidebar-selection-layout-fixture")
     model.state.projects = [project]
     model.projectID = project.id
-    // Span title lengths across the 1-line / 2-line wrap boundary using a single visible chat
+    // Span title lengths across the 1-line / 2-line wrap boundary using a single probed chat
     // so any font-weight or inset shift on selection triggers a line-count change.
     let base = "Проверка переноса заголовка чата в сайдбаре"
     let lengths = Array(stride(from: 18, through: 42, by: 2))
-    model.state.chats = [Chat(id: "probe", projectID: project.id, title: String(base.prefix(lengths[0])), model: "")]
+    model.state.chats = [Chat(id: "probe", projectID: project.id, title: String(base.prefix(lengths[0])), model: ""),
+                         Chat(id: "marker", projectID: project.id, title: "Chat", model: "")]
     model.chatID = nil
     let host = NSHostingView(rootView: DeskView(model: model))
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700),
@@ -86,21 +107,31 @@ import Testing
     func rows(_ view: NSView) -> [ChatRowView] {
         (view as? ChatRowView).map { [$0] } ?? view.subviews.flatMap { rows($0) }
     }
-    func settle() {
-        RunLoop.current.run(until: Date().addingTimeInterval(0.08))
-        host.layoutSubtreeIfNeeded()
+    var updates = 0
+    /// The "marker" row shows a new title once SwiftUI has rendered the changes made before this call; then the heights
+    /// must stay the same for two polls.
+    func settle() async -> Bool {
+        updates += 1
+        let title = "Chat \(updates)"
+        model.state.chats[1].title = title
+        var last: [CGFloat] = []
+        return await eventually {
+            host.layoutSubtreeIfNeeded()
+            let shown = rows(host), heights = shown.map(\.frame.height)
+            defer { last = heights }
+            return shown.first { $0.chatID == "marker" }?.accessibilityLabel() == title && heights == last
+        }
     }
-    RunLoop.current.run(until: Date().addingTimeInterval(0.4))
     var observedHeights: [CGFloat] = []
     for length in lengths {
         model.chatID = nil
         model.state.chats[0].title = String(base.prefix(length))
-        settle()
+        #expect(await settle())
         let row = try #require(rows(host).first { $0.chatID == "probe" })
         let inactiveHeight = row.frame.height
         observedHeights.append(inactiveHeight)
         model.chatID = "probe"
-        settle()
+        #expect(await settle())
         let activeRow = try #require(rows(host).first { $0.chatID == "probe" })
         #expect(abs(activeRow.frame.height - inactiveHeight) < 0.5,
                 "Row height changed on selection at length \(length) from \(inactiveHeight) to \(activeRow.frame.height)")

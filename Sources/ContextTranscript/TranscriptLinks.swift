@@ -12,7 +12,7 @@ extension NSAttributedString.Key {
 
 /// Link parsing produces data only; opening is handled exclusively by a user click.
 @MainActor public enum TranscriptLinks {
-    enum Chip: Int { case code, file, web, chat }
+    enum Chip: Int { case code, file, chat }
 
     /// `switchboard-chat:<chat id>` links, written by the chat-search agent, open that chat in the app.
     public static let chatScheme = "switchboard-chat"
@@ -141,6 +141,34 @@ extension NSAttributedString.Key {
         return result as String
     }
 
+    /// Code spans, HTML tags and autolinks, and whole Markdown links come first, so an address inside them never becomes `url`.
+    private static let bareURL = try? NSRegularExpression(pattern: #"""
+        \\[\\`\[\]<] | (?<!`)(`++)(?s:.*?)(?<!`)\1(?!`) | <[a-z/!][^<>]*+>
+        | \[(?:\\.|[^\[\]\\]|\[[^\[\]]*+\])*+\]\((?:\\.|<[^<>\n]*+>|[^()<\\]|\([^()]*+\))*+\)
+        | (?<![\w])(?<url>https?://(?:(?!\*\*)[^\s<>"`|\\«»“”„])++)
+        """#, options: [.caseInsensitive, .allowCommentsAndWhitespace])
+
+    /// Wraps bare web addresses in `<…>`, which fixes where they end: Foundation's own detection takes a closing `]` into the link.
+    static func protectBareURLs(_ text: String) -> String {
+        guard text.contains("://"), let bareURL else { return text }
+        let result = NSMutableString(string: text)
+        for match in bareURL.matches(in: text, range: NSRange(location: 0, length: result.length)).reversed() {
+            let range = match.range(withName: "url")
+            guard range.location != NSNotFound else { continue }
+            var url = result.substring(with: range)[...]
+            while let last = url.last {
+                let opening: Character? = last == ")" ? "(" : last == "]" ? "[" : nil
+                if let opening {
+                    guard url.count(where: { $0 == last }) > url.count(where: { $0 == opening }) else { break }
+                } else if !".,;:!?*_~'\"…".contains(last) { break }
+                url.removeLast()
+            }
+            guard !url.hasSuffix("://") else { continue }
+            result.replaceCharacters(in: NSRange(location: range.location, length: url.utf16.count), with: "<\(url)>")
+        }
+        return result as String
+    }
+
     public static func render(_ text: String, attributes: [NSAttributedString.Key: Any], options: Options = Options()) -> NSAttributedString {
         let text = prepare(text)
         // Plain prose needs no Markdown parser; it is the bulk of long documents.
@@ -150,7 +178,7 @@ extension NSAttributedString.Key {
             linkChatReferences(in: chunk, options: options)
             return chunk
         }
-        guard let markdown = try? AttributedString(markdown: text, options: .init(
+        guard let markdown = try? AttributedString(markdown: protectBareURLs(text), options: .init(
             interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible
         )) else { return NSAttributedString(string: text, attributes: attributes) }
         let result = NSMutableAttributedString()

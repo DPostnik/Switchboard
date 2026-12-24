@@ -277,18 +277,61 @@ public actor AppStore {
 
     // MARK: App state
 
+    /// Copy of the file made before this build could overwrite values of a newer one; handed out once.
+    private var downgradeBackup: URL?
+    public func consumeDowngradeBackup() -> URL? {
+        defer { downgradeBackup = nil }
+        return downgradeBackup
+    }
+
+    /// Every read of the `app` row goes through here, so no write can precede the backup: a failed backup fails the read,
+    /// and writes need a successful read first.
+    private func decodeState(_ data: Data) throws -> SavedState {
+        let report = DowngradeReport(), decoder = JSONDecoder()
+        decoder.userInfo[SavedState.downgradeReportKey] = report
+        let state = try decoder.decode(SavedState.self, from: data)
+        if report.isLossy { downgradeBackup = try backUpBeforeDowngrade() }
+        return state
+    }
+
+    /// The backup API includes commits that are still in the WAL. It reads through its own connection because the store's
+    /// may hold a write transaction here, which the API refuses. An earlier backup is replaced only by a complete new one.
+    private func backUpBeforeDowngrade() throws -> URL {
+        let target = file.appendingPathExtension("pre-downgrade-backup")
+        let partial = target.appendingPathExtension(UUID().uuidString)
+        var source: OpaquePointer?, copy: OpaquePointer?
+        var copied = false
+        if sqlite3_open_v2(file.path, &source, SQLITE_OPEN_READONLY, nil) == SQLITE_OK,
+           sqlite3_open(partial.path, &copy) == SQLITE_OK {
+            sqlite3_busy_timeout(source, 5000)
+            if let backup = sqlite3_backup_init(copy, "main", source, "main") {
+                let step = sqlite3_backup_step(backup, -1)
+                copied = sqlite3_backup_finish(backup) == SQLITE_OK && step == SQLITE_DONE
+            }
+        }
+        sqlite3_close(source)
+        copied = sqlite3_close(copy) == SQLITE_OK && copied
+        guard copied, rename(partial.path, target.path) == 0 else {
+            try? FileManager.default.removeItem(at: partial)
+            throw ClientFailure(L10n.text(
+                "Данные сохранила более новая версия Switchboard, а сделать их копию не удалось. Чтобы ничего не потерять, данные не открыты. Освободи место на диске и перезапусти приложение.",
+                "A newer version of Switchboard saved this data, and it could not be backed up. The data was not opened, so nothing is lost. Free up disk space and restart the app."))
+        }
+        return target
+    }
+
     /// All old IDs become app IDs without renaming. Existing job JSON references
     /// therefore remain valid throughout the SQLite transaction, including a crash.
     /// Runs once per connection and seeds the state cache.
     private func migrateIdentities(_ conn: Connection) throws {
         guard let data = try bytes(conn: conn, key: "app") else { app = CachedApp(bytes: nil, state: nil); return }
-        let existing = try JSONDecoder().decode(SavedState.self, from: data)
+        let existing = try decodeState(data)
         if existing.identityVersion == 2 { app = CachedApp(bytes: data, state: try ConversationIdentity.migrated(existing)); return }
         guard sqlite3_exec(conn.db, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK else { throw ConversationIdentity.invalidStorage }
         do {
             // Re-read after acquiring the write lock; another process may have migrated.
             guard let current = try bytes(conn: conn, key: "app") else { throw ConversationIdentity.invalidStorage }
-            let source = try JSONDecoder().decode(SavedState.self, from: current)
+            let source = try decodeState(current)
             let migrated = try ConversationIdentity.migrated(source)
             var stored = current
             if source.identityVersion != 2 {
@@ -323,7 +366,7 @@ public actor AppStore {
         if let app { return app }
         let loaded: CachedApp
         if let data = try bytes(conn: conn, key: "app") {
-            loaded = CachedApp(bytes: data, state: try ConversationIdentity.migrated(JSONDecoder().decode(SavedState.self, from: data)))
+            loaded = CachedApp(bytes: data, state: try ConversationIdentity.migrated(decodeState(data)))
         } else { loaded = CachedApp(bytes: nil, state: nil) }
         app = loaded
         return loaded

@@ -6,6 +6,16 @@ import ContextCore
 @testable import ContextTranscript
 @testable import ContextDesk
 
+/// Polls until `condition` holds: SwiftUI and other tests share the main actor, so no fixed wait is long enough.
+@MainActor private func eventually(within limit: Duration = .seconds(20), _ condition: () -> Bool) async -> Bool {
+    let deadline = ContinuousClock.now + limit
+    while !condition() {
+        guard ContinuousClock.now < deadline else { return false }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    return true
+}
+
 @Test @MainActor func chatControlsDoNotPushTextOutsideNarrowDetail() throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     let model = DeskModel(store: AppStore(file: folder.appendingPathComponent("state.sqlite")))
@@ -432,9 +442,7 @@ private struct TranscriptOrLoading: View {
     #expect(view?.transcript.layoutManager?.typesetter !== NSATSTypesetter.shared)
     state.shown = false
     host.layoutSubtreeIfNeeded()
-    // Other tests share the main actor; give SwiftUI time to dismantle the view.
-    for _ in 0..<60 where view != nil { try await Task.sleep(for: .milliseconds(50)) }
-    #expect(view == nil)
+    #expect(await eventually { view == nil })
     // Whatever still holds the text stack for a while holds an empty one.
     #expect((storage?.length ?? 0) == 0)
 }
@@ -563,30 +571,30 @@ private struct TranscriptOrLoading: View {
     func find(_ view: NSView) -> TranscriptScrollView? {
         (view as? TranscriptScrollView) ?? view.subviews.lazy.compactMap(find).first
     }
-    func settle() async throws {
-        for _ in 0..<3 { host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(20)) }
+    func shows(_ condition: (TranscriptScrollView) -> Bool) async -> Bool {
+        await eventually { host.layoutSubtreeIfNeeded(); return find(host).map(condition) ?? false }
     }
-    func open(_ id: String, _ items: [TranscriptItem]) async throws {
+    func open(_ id: String, _ items: [TranscriptItem]) async {
         model.loadingChat = true; model.chatID = id; model.items = []
-        try await settle()
+        #expect(await shows { $0.isCovered })
         model.items = items; model.loadingChat = false
-        try await settle()
+        #expect(await shows { !$0.isCovered && $0.conversationID == id })
     }
-    try await open("a", keptChat("a"))
+    await open("a", keptChat("a"))
     let view = try #require(find(host))
     #expect(view.conversationID == "a")
-    try await open("b", keptChat("b"))
+    await open("b", keptChat("b"))
     #expect(find(host) === view)
     #expect(view.conversationID == "b")
     let renders = view.renderCount
-    try await open("a", keptChat("a"))
+    await open("a", keptChat("a"))
     #expect(find(host) === view)
     #expect(view.renderCount == renders)
     #expect(view.transcript.string.contains("Чат a, сообщение 19."))
     #expect(!view.isCovered)
     // A new, empty chat covers the transcript too; it and the kept chats stay.
     model.chatID = nil; model.items = []
-    try await settle()
+    #expect(await shows { $0.isCovered })
     #expect(find(host) === view)
     #expect(view.isCovered)
     // Hidden, not only transparent: AppKit asks a transparent view for its cursors, and the I-beam showed over the page.
@@ -594,16 +602,14 @@ private struct TranscriptOrLoading: View {
     #expect(view.conversationID == "a")
     // The window may be resized meanwhile; the text follows, so the chat does not come back at the old width.
     host.setFrameSize(NSSize(width: 640, height: 600))
-    try await settle()
-    #expect(abs(view.transcript.frame.width - view.contentView.bounds.width) < 1 && view.frame.width == 640)
+    #expect(await shows { abs($0.transcript.frame.width - $0.contentView.bounds.width) < 1 && $0.frame.width == 640 })
     #expect(view.renderedChats.map(\.id) == ["b"])
     // A chat whose items appear without a loading state still opens from its end.
     model.chatID = "c"
-    try await settle()
+    #expect(await shows { $0.isCovered })
     model.items = keptChat("c", rows: 2_000)
-    try await settle()
-    #expect(view.conversationID == "c")
-    #expect(!view.isHidden)
+    #expect(await shows { $0.conversationID == "c" && !$0.isHidden })
+    #expect(find(host) === view)
     #expect(!view.historyBacklog.isEmpty)
     view.tearDown()
 }
@@ -988,11 +994,7 @@ private struct TranscriptOrLoading: View {
     _ = view.textView(view.transcript, clickedOnLink: "contextdesk-copy:u", at: 0)
     #expect(view.transcript.string.components(separatedBy: copied).count - 1 == 1)
     #expect(pasteboard.string(forType: .string) == "Вопрос")
-    for _ in 0..<60 {
-        if !view.transcript.string.contains(copied) { break }
-        try await Task.sleep(for: .milliseconds(50))
-    }
-    #expect(!view.transcript.string.contains(copied))
+    #expect(await eventually { !view.transcript.string.contains(copied) })
     #expect(pasteboard.string(forType: .string) == "Вопрос")
     #expect(view.transcript.string.contains("Ответ"))
     _ = view.textView(view.transcript, clickedOnLink: "contextdesk-copy:a", at: 0)
@@ -1132,14 +1134,12 @@ private struct TranscriptOrLoading: View {
     var heights: [CGFloat] = []
     editor.onContentHeight = { heights.append($0) }
     // Reports are delivered on the main queue, after AppKit layout.
-    func settle() async throws { try await Task.sleep(for: .milliseconds(50)) }
-    editor.string = Array(repeating: "Строка", count: 6).joined(separator: "\n"); editor.reportContentHeight(); try await settle()
-    let tall = heights.last ?? 0
+    editor.string = Array(repeating: "Строка", count: 6).joined(separator: "\n"); editor.reportContentHeight()
+    #expect(await eventually { (heights.last ?? 0) > 80 })
     // The frame of a scrolled editor keeps its viewport height; the report must not.
     editor.setFrameSize(NSSize(width: 300, height: 200))
-    editor.string = ""; editor.reportContentHeight(); try await settle()
-    #expect(tall > 80)
-    #expect((heights.last ?? .infinity) < 30)
+    editor.string = ""; editor.reportContentHeight()
+    #expect(await eventually { (heights.last ?? .infinity) < 30 })
 }
 
 @Test @MainActor func composerReportsHeightSynchronouslyAfterInsertedText() throws {
@@ -1190,4 +1190,32 @@ private struct TranscriptOrLoading: View {
     #expect(scroll.magnification == 1.1)
     #expect(abs(editor.frame.width - scroll.contentView.bounds.width) < 0.5)
     #expect(widths.allSatisfy { abs($0 - scroll.contentView.bounds.width) < 0.5 })
+}
+
+@Test @MainActor func bareAddressesKeepTheirMarkdownCharacters() throws {
+    func links(_ text: String) -> (shown: String, links: [String]) {
+        let rendered = TranscriptLinks.render(text, attributes: [:])
+        var found: [String] = []
+        rendered.enumerateAttribute(.link, in: NSRange(location: 0, length: rendered.length)) { value, _, _ in
+            if let url = value as? URL { found.append(url.absoluteString) }
+        }
+        return (rendered.string, found)
+    }
+    // The address itself, with Markdown characters inside.
+    for url in ["https://example.com/_a_/b_c_d", "https://example.com/*a*/b", "https://example.com/~~a~~/b", "http://localhost:8080/__init__.py",
+                "https://en.wikipedia.org/wiki/Swift_(programming_language)", "https://example.com/a?x=1&y=_z_#frag"] {
+        #expect(links(url) == (url, [url]))
+        for tail in [".", ",", ";", ":", "!", "?", ")", "]", ")."] { #expect(links("(см. \(url)\(tail) дальше") == ("(см. \(url)\(tail) дальше", [url])) }
+    }
+    #expect(links("**https://example.com/a_b** и [https://example.com/c_d]") == ("https://example.com/a_b и [https://example.com/c_d]",
+                                                                               ["https://example.com/a_b", "https://example.com/c_d"]))
+    // Left as written: code, links and autolinks.
+    for text in ["`https://example.com/_a_`", "``a ` https://example.com/_a_``", "```\nhttps://example.com/_a_\n```", "[текст](https://example.com/_a_)",
+                 "[https://example.com](https://example.com/b)", "[![x](https://example.com/i.png)](https://example.com/b)",
+                 "<https://example.com/_a_>", #"<a href="https://example.com/_a_">"#, "https://", "https://…"] {
+        #expect(TranscriptLinks.protectBareURLs(text) == text)
+    }
+    #expect(links("`https://example.com/_a_`") == ("https://example.com/_a_", []))
+    #expect(links("[текст](https://example.com/_a_)") == ("текст", ["https://example.com/_a_"]))
+    #expect(links("<https://example.com/_a_>") == ("https://example.com/_a_", ["https://example.com/_a_"]))
 }

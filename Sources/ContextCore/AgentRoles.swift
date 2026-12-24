@@ -17,6 +17,24 @@ public struct AgentRole: Codable, Hashable, Identifiable, Sendable {
         self.id = id; self.titleRU = titleRU; self.titleEN = titleEN; self.summaryRU = summaryRU; self.summaryEN = summaryEN
         self.profile = profile; self.builtin = builtin; self.acceptsExtraRoots = acceptsExtraRoots
     }
+    /// A profile this build cannot read (`AgentPermissionProfile` stays strict) becomes `unreadableProfile` as a whole:
+    /// one replaced dimension could widen the others. The role, its chats and the rest of the state stay readable.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        titleRU = try container.decode(String.self, forKey: .titleRU)
+        titleEN = try container.decode(String.self, forKey: .titleEN)
+        summaryRU = try container.decode(String.self, forKey: .summaryRU)
+        summaryEN = try container.decode(String.self, forKey: .summaryEN)
+        builtin = try container.decode(Bool.self, forKey: .builtin)
+        acceptsExtraRoots = try container.decode(Bool.self, forKey: .acceptsExtraRoots)
+        do { profile = try container.decode(AgentPermissionProfile.self, forKey: .profile) } catch is DecodingError {
+            profile = Self.unreadableProfile
+            decoder.recordDowngrade()
+        }
+    }
+    static let unreadableProfile = AgentPermissionProfile(filesystem: .readOnly, network: false, webSearch: false, shell: .off, projectWrites: .ask,
+                                                          browser: .off, connectors: .off, cookieImport: .none, approvals: .blocked)
     public func title(language: AppLanguage = L10n.language) -> String { L10n.text(titleRU, titleEN, language: language) }
     public var title: String { title() }
     public func summary(language: AppLanguage = L10n.language) -> String { L10n.text(summaryRU, summaryEN, language: language) }

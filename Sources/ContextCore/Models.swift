@@ -1,5 +1,6 @@
 import Foundation
 import AgentContract
+import os
 
 public struct Project: Identifiable, Codable, Hashable, Sendable {
     public var id: UUID
@@ -178,8 +179,9 @@ public struct GrantOrigin: Codable, Hashable, Sendable {
         return text
     }
 }
-public enum AccessMode: String, Codable, CaseIterable, Sendable {
+public enum AccessMode: String, Codable, CaseIterable, Sendable, UnknownTolerantEnum {
     case standard, fullAccess
+    public static var unknownFallback: Self { .standard }
 
     public var title: String { self == .fullAccess ? L10n.text("Полный доступ", "Full access") : L10n.text("С подтверждениями", "Ask for approval") }
 
@@ -373,11 +375,25 @@ public protocol UnknownTolerantEnum: RawRepresentable, Decodable where RawValue 
 }
 extension UnknownTolerantEnum {
     public init(from decoder: any Decoder) throws {
-        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknownFallback
+        if let known = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) { self = known; return }
+        self = .unknownFallback
+        decoder.recordDowngrade()
     }
 }
 
+/// Set while decoding when a stored value of a newer build was replaced by its fallback: saving the state would then lose it.
+/// `AppStore` passes one under `SavedState.downgradeReportKey`; other decoders have none and record nothing.
+final class DowngradeReport: Sendable {
+    private let lossy = OSAllocatedUnfairLock(initialState: false)
+    var isLossy: Bool { lossy.withLock { $0 } }
+    func record() { lossy.withLock { $0 = true } }
+}
+extension Decoder {
+    func recordDowngrade() { (userInfo[SavedState.downgradeReportKey] as? DowngradeReport)?.record() }
+}
+
 public struct SavedState: Codable, Sendable {
+    static let downgradeReportKey = CodingUserInfoKey(rawValue: "SavedState.downgradeReport")!
     public var identityVersion: Int? = 2
     /// `model` and `defaultRoute` belong to this connection, never another engine.
     public var defaultConnection: AgentConnectionID? = .originalCodex

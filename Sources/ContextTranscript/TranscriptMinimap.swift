@@ -65,7 +65,7 @@ public enum TranscriptMinimapLayout {
     /// Each user message is one entry; each contiguous assistant response segment (commentary, collapsed
     /// tool groups, final answer, changes card) collapses into one assistant entry targeting its final answer.
     /// `preview` lets the transcript, which asks again on every streaming update, reuse previews of unchanged messages.
-    public static func entries(from items: [TranscriptItem], language: AppLanguage = L10n.language,
+    public static func entries(from items: some Sequence<TranscriptItem>, language: AppLanguage = L10n.language,
                                preview: (TranscriptItem) -> String = { previewText($0.text) }) -> [TranscriptMinimapEntry] {
         var result: [TranscriptMinimapEntry] = []
         var segmentStart: Int?
@@ -229,19 +229,31 @@ public enum TranscriptMinimapLayout {
         return 2 * topPadding + CGFloat(tickCount) * slotHeight
     }
 
+    private static let fenceScanLines = 64
+    private static let fenceScanCharacters = 4_096
     /// Collapses whitespace and strips leading Markdown syntax for compact single-line previews.
-    /// Reads only as many lines as the preview shows.
+    /// Reads only as many lines as the preview shows; behind a code block that already fills it, prose is looked for
+    /// in the next `fenceScanLines` lines or `fenceScanCharacters` characters of code only.
     public static func previewText(_ raw: String, limit: Int = 96) -> String {
         var prose = "", codeFallback = ""
         var inFence = false
         var rest = raw[...]
+        var linesLeft = fenceScanLines, charactersLeft = fenceScanCharacters
         func append(_ line: String, to text: inout String) {
             guard text.count <= limit else { return }
             if !text.isEmpty { text += " " }
             text += line.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
         }
         while !rest.isEmpty, prose.count <= limit {
-            let end = rest.firstIndex(where: \.isNewline) ?? rest.endIndex
+            let end: String.Index
+            if inFence, codeFallback.count > limit {
+                guard linesLeft > 0, let newline = rest.prefix(charactersLeft).firstIndex(where: \.isNewline) else { break }
+                linesLeft -= 1
+                charactersLeft -= rest.distance(from: rest.startIndex, to: newline) + 1
+                end = newline
+            } else {
+                end = rest.firstIndex(where: \.isNewline) ?? rest.endIndex
+            }
             var s = rest[..<end].trimmingCharacters(in: .whitespaces)
             rest = rest[end...].dropFirst()
             if s.hasPrefix("```") {
