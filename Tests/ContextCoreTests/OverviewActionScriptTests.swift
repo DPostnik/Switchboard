@@ -1,4 +1,5 @@
 import AgentContract
+import CryptoKit
 import Foundation
 import Testing
 @testable import ContextCore
@@ -49,6 +50,84 @@ private struct ScriptProject {
     let data = try JSONEncoder().encode(OverviewActionScript.Request(requestID: "r", cardID: "c", actionID: "skip", input: nil))
     let value = try JSONDecoder().decode(JSONValue.self, from: data)
     #expect(value.object["input"] == .null && value["request_id"].string == "r" && value["card_id"].string == "c" && value["action_id"].string == "skip")
+}
+
+private func fakeVerifiedHelper(in directory: URL) throws -> ExternalSandboxHelper {
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    var binary = Data([0xCF, 0xFA, 0xED, 0xFE, 0x0C, 0x00, 0x00, 0x01])
+    binary.append(Data(repeating: 0, count: 24))
+    let executable = directory.appendingPathComponent("nono")
+    try binary.write(to: executable)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+    let digest = SHA256.hash(data: binary).map { String(format: "%02x", $0) }.joined()
+    let lock: [String: String] = [
+        "version": "0.83.0",
+        "platform": "aarch64-apple-darwin",
+        "binary_sha256": digest,
+        "identifier": "ai.nolabs.nono",
+        "team_identifier": "54DFBSV5GX",
+    ]
+    let lockURL = directory.appendingPathComponent("runtime.lock.json")
+    try JSONSerialization.data(withJSONObject: lock).write(to: lockURL)
+    return try ExternalSandboxHelper.verified(executable: executable, lock: lockURL, checkSignature: false)
+}
+
+@Test func actionScriptAppliesAllowedDomainsAndFailsClosedOnInvalidEntries() throws {
+    var fixture = try ScriptProject("")
+    defer { fixture.remove() }
+    let helper = try fakeVerifiedHelper(in: fixture.root.appendingPathComponent("helper"))
+
+    // 1. Bare script (`!appServers`) with valid project allowedDomains keeps the allowlist and pins mediated git.
+    fixture.project.accessPresets = ["github"]
+    fixture.project.allowedDomains = ["API.Example.com", "github.com"]
+    let allowedScript = try fixture.prepare(helper: .success(helper)).get()
+    #expect(allowedScript.launch.plan.allowedDomains == ["api.example.com", "github.com"])
+    if let git = allowedScript.launch.plan.commands.first(where: { $0.name == "git" }) {
+        let encoded = String(decoding: try JSONSerialization.data(withJSONObject: allowedScript.launch.plan.policyDocument()), as: UTF8.self)
+        #expect(git.sandbox != nil && encoded.contains("github.com"))
+    }
+
+    // 2. Bare script with empty/nil allowedDomains leaves outbound network unrestricted (`nil`).
+    fixture.project.allowedDomains = nil
+    let openScript = try fixture.prepare(helper: .success(helper)).get()
+    #expect(openScript.launch.plan.allowedDomains == nil)
+
+    // 3. Bare script (`!appServers`) with non-empty all-invalid allowedDomains fails closed (never `nil`).
+    var invalidProfile = AgentRoleCatalog.preset(AgentRoleID.routineOperator).profile(for: fixture.project)
+    invalidProfile.audit = false
+    invalidProfile.allowedDomains = ["https://bad.example/path", "*"]
+    var invalidInput = ExternalSandboxPlanner.Input(
+        project: fixture.root.path,
+        profile: invalidProfile,
+        providerHome: fixture.root.appendingPathComponent("tmp-home"),
+        providerExecutable: URL(fileURLWithPath: "/usr/bin/env"),
+        resources: repository
+    )
+    invalidInput.appServers = false
+    let invalidResult = ExternalSandboxPlanner.plan(invalidInput, helper: .success(helper))
+    #expect(invalidResult == .failure(.invalidAllowedDomains))
+    let ruMessage = ExternalSandboxPlanner.Ineligible.invalidAllowedDomains.description(language: .russian)
+    let enMessage = ExternalSandboxPlanner.Ineligible.invalidAllowedDomains.description(language: .english)
+    #expect(!ruMessage.isEmpty && !enMessage.isEmpty && ruMessage != enMessage)
+
+    // 4. Provider caller (`appServers == true`) keeps unchanged semantics.
+    var providerProfile = AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: fixture.project)
+    providerProfile.allowedDomains = ["api.example.com"]
+    var providerInput = ExternalSandboxPlanner.Input(
+        project: fixture.root.path,
+        profile: providerProfile,
+        providerHome: fixture.root.appendingPathComponent("provider-home"),
+        providerExecutable: URL(fileURLWithPath: "/usr/bin/env"),
+        resources: repository
+    )
+    providerInput.appServers = true
+    providerInput.modelDomains = []
+    let providerNoModel = try ExternalSandboxPlanner.plan(providerInput, helper: .success(helper)).get()
+    #expect(providerNoModel.allowedDomains == nil)
+
+    providerInput.modelDomains = ["api.anthropic.com"]
+    let providerWithModel = try ExternalSandboxPlanner.plan(providerInput, helper: .success(helper)).get()
+    #expect(providerWithModel.allowedDomains == ["api.anthropic.com", "api.example.com"])
 }
 
 private let boundaryAvailable: Bool = {

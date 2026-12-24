@@ -685,6 +685,8 @@ public enum ExternalSandboxPlanner {
         case resourcesMissing
         /// A trusted project command that is neither mediated nor able to run inside the boundary.
         case trustedCommandOutside(String)
+        /// A non-empty project domain allowlist for a standalone script contained no valid hostnames.
+        case invalidAllowedDomains
         public func description(language: AppLanguage = L10n.language) -> String {
             switch self {
             case .helper(let failure): failure.errorDescription ?? ""
@@ -695,6 +697,10 @@ public enum ExternalSandboxPlanner {
             case .trustedCommandOutside(let command): L10n.text(
                 "доверенная команда проекта `\(command)` не может работать внутри границы; убери её из настроек проекта или замени инструментом приложения",
                 "the project's trusted command `\(command)` cannot run inside the boundary; remove it from the project settings or replace it with an app tool",
+                language: language)
+            case .invalidAllowedDomains: L10n.text(
+                "список разрешённых доменов проекта не содержит ни одного допустимого имени",
+                "the project's allowed domains list contains no valid hostnames",
                 language: language)
             }
         }
@@ -818,12 +824,21 @@ public enum ExternalSandboxPlanner {
             }
         }
         let usableModelDomains = AllowedDomainRule.usable(input.modelDomains)
-        let resolvedAllowedDomains: [String]? = if !effective.network {
-            usableModelDomains
-        } else if let projectDomains = effective.allowedDomains, !projectDomains.isEmpty, !usableModelDomains.isEmpty {
-            AllowedDomainRule.usable(usableModelDomains + projectDomains)
+        let resolvedAllowedDomains: [String]?
+        if !effective.network {
+            resolvedAllowedDomains = usableModelDomains
+        } else if let projectDomains = effective.allowedDomains, !projectDomains.isEmpty {
+            if !input.appServers {
+                let usable = AllowedDomainRule.usable(projectDomains)
+                guard !usable.isEmpty else { return .failure(.invalidAllowedDomains) }
+                resolvedAllowedDomains = usable
+            } else if !usableModelDomains.isEmpty {
+                resolvedAllowedDomains = AllowedDomainRule.usable(usableModelDomains + projectDomains)
+            } else {
+                resolvedAllowedDomains = nil
+            }
         } else {
-            nil
+            resolvedAllowedDomains = nil
         }
         var commands: [ExternalSandboxCommand] = []
         if effective.shell == .on, let sandbox = effective.commandSandbox {

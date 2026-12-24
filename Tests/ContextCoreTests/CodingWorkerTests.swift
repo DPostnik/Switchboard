@@ -368,3 +368,153 @@ private final class TurnLog: @unchecked Sendable {
     let run = try await runFixtureWorker(frames: "text('m1','Never')", maxTurns: 5, stopFirst: true)
     #expect(run.result.status == .cancelled && run.turns.isEmpty && run.result.summary.isEmpty)
 }
+
+private final class CapabilityLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var records: [AgentCapabilityRecord] = []
+    func append(_ record: AgentCapabilityRecord) { lock.withLock { records.append(record) } }
+    var values: [AgentCapabilityRecord] { lock.withLock { records } }
+}
+
+private func runControlFixtureWorker(
+    profile: AgentPermissionProfile,
+    script: String
+) async throws -> (result: CodingWorkerResult, log: [String: JSONValue], capabilities: [AgentCapabilityRecord]) {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("swb-cw-ctrl-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let binary = root.appendingPathComponent("claude.py")
+    let recordFile = root.appendingPathComponent("recorded.json")
+    try Data(#"""
+    #!\#(fixturePython)
+    import sys, json
+    if '--version' in sys.argv:
+        print('2.1.355 (Claude Code)')
+        sys.exit(0)
+    recorded = {}
+    def out(value): print(json.dumps(value), flush=True)
+    def read_msg():
+        line = sys.stdin.readline()
+        return json.loads(line) if line else None
+    def ask_control(req_id, request):
+        out({'type': 'control_request', 'request_id': req_id, 'request': request})
+        reply = read_msg()
+        return reply['response']['response'] if reply else None
+    while True:
+        msg = read_msg()
+        if not msg:
+            break
+        if msg.get('type') == 'control_request' and msg.get('request', {}).get('subtype') == 'initialize':
+            recorded['initialize_hooks'] = msg['request'].get('hooks')
+            out({'type': 'control_response', 'response': {'subtype': 'success', 'request_id': msg['request_id'], 'response': {}}})
+        elif msg.get('type') == 'user':
+    \#(script.split(separator: "\n").map { "        " + $0 }.joined(separator: "\n"))
+            with open(\#(recordFile.path.debugDescription), 'w') as f:
+                json.dump(recorded, f)
+            out({'type': 'result', 'subtype': 'success', 'is_error': False, 'num_turns': 1, 'result': 'COMPLETED'})
+            break
+    """#.utf8).write(to: binary)
+    try installFixtureExecutable(at: binary)
+    let caps = CapabilityLog()
+    let runner = ClaudeCodingWorkerRunner()
+    let result = await runner.run(
+        CodingWorkerExecutionInput(
+            request: CodingWorkerRequest(id: "cw-ctrl", chatID: "chat", goal: "Check control policy"),
+            model: "claude-opus-5-6",
+            effort: "medium",
+            maxTurns: 5,
+            timeoutSeconds: 60,
+            cwd: root.path,
+            profile: profile,
+            chatID: "chat",
+            home: root.appendingPathComponent("home"),
+            executableOverride: binary
+        ),
+        onCapability: { caps.append($0) }
+    )
+    let logData = (try? Data(contentsOf: recordFile)) ?? Data("{}".utf8)
+    let log = (try? JSONDecoder().decode(JSONValue.self, from: logData).object) ?? [:]
+    return (result, log, caps.values)
+}
+
+@Test func codingWorkerEnforcesSendMessageHookApprovedProjectMCPAndDisallowsAskUserQuestion() async throws {
+    // 1. Arguments always pass `--disallowedTools AskUserQuestion` (both Developer and Operator).
+    for roleID in [AgentRoleID.developer, AgentRoleID.fullOperator] {
+        let args = try ClaudeCodingWorkerRunner.arguments(
+            profile: AgentRoleCatalog.preset(roleID).profile,
+            model: "claude-opus-5-6",
+            effort: "medium",
+            maxTurns: 10,
+            cwd: "/tmp/project"
+        )
+        let idx = try #require(args.firstIndex(of: "--disallowedTools"), "Missing --disallowedTools for \(roleID)")
+        #expect(args[idx + 1] == "AskUserQuestion")
+    }
+
+    // 2. Developer profile: initialize hooks include switchboard-send, sendCallback enforces own subagent,
+    //    approved project MCP allowed, unapproved & prefix-collision MCP denied, unattached app MCP denied.
+    var devProfile = AgentRoleCatalog.preset(AgentRoleID.developer).profile
+    devProfile.mcpServers = ["approved-srv": "abc"]
+    let devRun = try await runControlFixtureWorker(profile: devProfile, script: """
+    recorded['send_foreign'] = ask_control('r1', {
+        'subtype': 'hook_callback',
+        'callback_id': 'switchboard-send',
+        'input': {'hook_event_name': 'PreToolUse', 'tool_input': {'to': 'other-session'}}
+    })
+    out({'type': 'system', 'subtype': 'task_started', 'task_id': 'sub-42', 'task_type': 'local_agent', 'tool_use_id': 'call-1'})
+    recorded['send_own'] = ask_control('r2', {
+        'subtype': 'hook_callback',
+        'callback_id': 'switchboard-send',
+        'input': {'hook_event_name': 'PreToolUse', 'tool_input': {'to': 'sub-42'}}
+    })
+    recorded['mcp_approved'] = ask_control('r3', {
+        'subtype': 'can_use_tool',
+        'tool_name': 'mcp__approved-srv__ping',
+        'input': {}
+    })
+    recorded['mcp_unapproved'] = ask_control('r4', {
+        'subtype': 'can_use_tool',
+        'tool_name': 'mcp__evil-srv__ping',
+        'input': {}
+    })
+    recorded['mcp_prefix_collision'] = ask_control('r5', {
+        'subtype': 'can_use_tool',
+        'tool_name': 'mcp__approved-srv-evil__ping',
+        'input': {}
+    })
+    recorded['mcp_unattached_browser'] = ask_control('r6', {
+        'subtype': 'can_use_tool',
+        'tool_name': 'mcp__switchboard_browser__browser_open',
+        'input': {}
+    })
+    """)
+    #expect(devRun.result.status == .completed, "\(devRun.result.error ?? "")")
+    let matchers = devRun.log["initialize_hooks"]?["PreToolUse"].array ?? []
+    #expect(matchers.contains { $0["matcher"].string == "Bash" })
+    #expect(matchers.contains { $0["matcher"].string == "SendMessage" })
+    #expect(devRun.log["send_foreign"]?["hookSpecificOutput"]["permissionDecision"].string == "deny")
+    #expect(devRun.log["send_own"]?["hookSpecificOutput"]["permissionDecision"].string == "allow")
+    #expect(devRun.log["mcp_approved"]?["behavior"].string == "allow")
+    #expect(devRun.log["mcp_unapproved"]?["behavior"].string == "deny")
+    #expect(devRun.log["mcp_prefix_collision"]?["behavior"].string == "deny")
+    #expect(devRun.log["mcp_unattached_browser"]?["behavior"].string == "deny")
+    #expect(devRun.capabilities.contains { $0.tool == "SendMessage" && $0.decision == .hookDenied && $0.reason == "notOwnSubagent" })
+    #expect(devRun.capabilities.contains { $0.tool == "mcp__approved-srv__ping" && $0.decision == .allowed && $0.reason == "roleAllows" })
+    #expect(devRun.capabilities.contains { $0.tool == "mcp__evil-srv__ping" && $0.decision == .unsupportedTool && $0.reason == "unsupportedTool" })
+    #expect(devRun.capabilities.contains { $0.tool == "mcp__approved-srv-evil__ping" && $0.decision == .unsupportedTool && $0.reason == "unsupportedTool" })
+    #expect(devRun.capabilities.contains { $0.tool == "mcp__switchboard_browser__browser_open" && $0.decision == .denied && $0.reason == "unattended" })
+
+    // 3. Operator profile (`unrestricted`): initialize hooks are null, AskUserQuestion is STILL denied before unrestricted.
+    let opProfile = AgentRoleCatalog.preset(AgentRoleID.fullOperator).profile
+    let opRun = try await runControlFixtureWorker(profile: opProfile, script: """
+    recorded['ask_user'] = ask_control('o1', {
+        'subtype': 'can_use_tool',
+        'tool_name': 'AskUserQuestion',
+        'input': {'questions': [{'question': 'Continue?', 'options': [{'label': 'Yes'}]}]}
+    })
+    """)
+    #expect(opRun.result.status == .completed, "\(opRun.result.error ?? "")")
+    #expect(opRun.log["initialize_hooks"] == .null)
+    #expect(opRun.log["ask_user"]?["behavior"].string == "deny")
+    #expect(opRun.capabilities.contains { $0.tool == "AskUserQuestion" && $0.decision == .unsupportedTool && $0.reason == "unsupportedTool" })
+}

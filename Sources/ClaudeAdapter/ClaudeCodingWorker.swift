@@ -13,6 +13,7 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
     private var cancelled = false
     private var timedOut = false
     private var seenRequests: Set<String> = []
+    private var subagents = ClaudeSubagentTracker()
     private var boundaryTemporary: String?
 
     public init(boundaryRuntime: ClaudeBoundaryRuntime? = nil) {
@@ -88,6 +89,7 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
         }
         if policy.restricted { args.append("--restricted") }
         if let tools = policy.tools { args += ["--tools", tools.joined(separator: ",")] }
+        args += ["--disallowedTools", "AskUserQuestion"]
         args += ["--permission-mode", policy.permissionMode]
         for directory in policy.additionalDirectories { args += ["--add-dir", directory] }
         if !model.isEmpty { args += ["--model", model] }
@@ -128,6 +130,7 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
         let startedAt = Date()
         timedOut = false
         seenRequests.removeAll()
+        subagents = ClaudeSubagentTracker()
         boundaryTemporary = nil
 
         let workerID = input.request.id
@@ -326,18 +329,9 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
             watchdog.cancel()
         }
 
-        // 5. Initialize control channel with PreToolUse Bash hook + submit coding prompt.
-        let hooks: JSONValue = .object([
-            "PreToolUse": .array([
-                .object([
-                    "matcher": .string("Bash"),
-                    "hookCallbackIds": .array([.string(ClaudeLaunchPolicy.hookCallback)]),
-                    "timeout": .number(600),
-                ])
-            ])
-        ])
+        // 5. Initialize control channel with role policy hooks (Bash + SendMessage) + submit coding prompt.
         do {
-            _ = try await activeWire.control(.object(["subtype": .string("initialize"), "hooks": hooks]))
+            _ = try await activeWire.control(.object(["subtype": .string("initialize"), "hooks": policy.hooks]))
             let promptText = CodingWorkerPrompt.userPrompt(for: input.request)
             try await activeWire.send(.object([
                 "type": .string("user"),
@@ -372,6 +366,7 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
         var sawResult = false
 
         frames: for await frame in activeWire.frames {
+            _ = subagents.observe(frame)
             let type = frame["type"].string ?? ""
             switch type {
             case "control_request":
@@ -584,9 +579,31 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
         }
 
         if subtype == "hook_callback" {
-            guard request["callback_id"].string == ClaudeLaunchPolicy.hookCallback,
+            let callback = request["callback_id"].string
+            guard callback == ClaudeLaunchPolicy.hookCallback || callback == ClaudeLaunchPolicy.sendCallback,
                   request["input"]["hook_event_name"].string == "PreToolUse" else {
                 await sendControlResponse(.object([:]))
+                return
+            }
+            if callback == ClaudeLaunchPolicy.sendCallback {
+                let target = request["input"]["tool_input"]["to"].string ?? ""
+                if ClaudeIntegration.ownSubagent(target, started: subagents.startedIDs) {
+                    await sendControlResponse(.object([
+                        "hookSpecificOutput": .object([
+                            "hookEventName": .string("PreToolUse"),
+                            "permissionDecision": .string("allow"),
+                        ])
+                    ]))
+                    return
+                }
+                onCapability(.init(tool: "SendMessage", capability: .subagent, target: target, decision: .hookDenied, reason: "notOwnSubagent"))
+                await sendControlResponse(.object([
+                    "hookSpecificOutput": .object([
+                        "hookEventName": .string("PreToolUse"),
+                        "permissionDecision": .string("deny"),
+                        "permissionDecisionReason": .string(ClaudeIntegration.sendRefusal()),
+                    ])
+                ]))
                 return
             }
             let command = request["input"]["tool_input"]["command"].string ?? ""
@@ -636,6 +653,13 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
         func deny(_ message: String, _ decision: AgentCapabilityRecord.Decision = .denied, reason: String) async {
             onCapability(.init(tool: name, capability: capability, target: target, decision: decision, source: "can_use_tool", stage: .responded, reason: reason))
             await sendControlResponse(.object(["behavior": .string("deny"), "message": .string(message)]))
+        }
+
+        if name == "AskUserQuestion" {
+            await deny(L10n.text("Воркер не может задавать интерактивные вопросы пользователю.",
+                                 "The coding worker cannot ask interactive user questions."),
+                       .unsupportedTool, reason: "unsupportedTool")
+            return
         }
 
         guard policy.permits(tool: name) else {
@@ -705,8 +729,16 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
             } else {
                 await deny(ClaudeIntegration.unattendedRefusal(), reason: "network")
             }
+        case "SendMessage":
+            if profile.filesystem == .unrestricted {
+                await allow("unrestricted")
+            } else if ClaudeIntegration.ownSubagent(input["to"].string ?? "", started: subagents.startedIDs) {
+                await allow("roleAllows")
+            } else {
+                await deny(ClaudeIntegration.sendRefusal(), reason: "notOwnSubagent")
+            }
         default:
-            if name.hasPrefix("mcp__switchboard_chats__") || name.hasPrefix("mcp__") && profile.filesystem == .unrestricted {
+            if name.hasPrefix("mcp__switchboard_chats__") || policy.projectServer(of: name) != nil {
                 await allow("roleAllows")
             } else if profile.filesystem == .unrestricted {
                 await allow("unrestricted")

@@ -1015,7 +1015,7 @@ public actor ACPIntegration: AgentIntegration {
     static func showsFallbackNotice(_ reason: ExternalSandboxPlanner.Ineligible) -> Bool {
         switch reason {
         case .unrestricted, .networkOff: false
-        case .commandSandboxOff, .helper, .resourcesMissing, .trustedCommandOutside: true
+        case .commandSandboxOff, .helper, .resourcesMissing, .trustedCommandOutside, .invalidAllowedDomains: true
         }
     }
 

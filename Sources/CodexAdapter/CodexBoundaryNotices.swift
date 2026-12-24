@@ -13,7 +13,7 @@ struct CodexBoundaryNotices {
     static func isShown(_ reason: ExternalSandboxPlanner.Ineligible) -> Bool {
         switch reason {
         case .unrestricted, .networkOff, .commandSandboxOff: false
-        case .helper, .resourcesMissing, .trustedCommandOutside: true
+        case .helper, .resourcesMissing, .trustedCommandOutside, .invalidAllowedDomains: true
         }
     }
     static func text(_ reason: ExternalSandboxPlanner.Ineligible, language: AppLanguage = L10n.language) -> String {

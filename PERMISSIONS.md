@@ -4,7 +4,7 @@ The single reference for roles, project access settings, the command sandbox, th
 and approvals. Read it before any change in these areas, including a one-line fix. If a change makes
 a statement here false, update this file in the same commit.
 
-State described: 2026-12-23. Sections 1-4 are the model and change rarely. Section 5 is the current
+State described: 2026-12-24. Sections 1-4 are the model and change rarely. Section 5 is the current
 implementation state and changes with every delivered step.
 
 Historical rollout diaries and retired-surface logs (2026-11 – 2026-12) live in
@@ -310,8 +310,11 @@ Do not reopen these without the user.
   Claude CLI (`ClaudeCodingWorkerRunner`, `--no-session-persistence`, `--max-turns`, wall-clock
   timeout, `ProcessGroupTerminator`) compiled from the parent chat's exact `AgentPermissionProfile`
   and workspace/worktree (same `nono` external boundary or fail-closed unattended CLI Seatbelt
-  fallback, `AskUserQuestion` omitted, capability ledger attributed to parent `chatID`, minimal
-  diagnostics-only `switchboard_chats` without `run_coding_worker` to prevent recursion). Stopping
+  fallback, `policy.hooks` enforcing both `Bash` and own-subagent `SendMessage` hooks, approved
+  project MCP servers allowed strictly from `AgentPermissionProfile.mcpServers`, `AskUserQuestion`
+  disallowed via `--disallowedTools AskUserQuestion` and denied before `unrestricted`, capability
+  ledger attributed to parent `chatID`, minimal diagnostics-only `switchboard_chats` without
+  `run_coding_worker` to prevent recursion). Stopping
   the chat or changing project roles/settings immediately terminates active workers (invariant 10).
   Completion, plan-mismatch escalation, timeout, cancellation, or rate-limit/auth failure queues
   one persisted idempotent wakeup wrapped in `<coding-worker-report-<12hex> untrusted-data="true">`.
@@ -377,7 +380,9 @@ Do not reopen these without the user.
     only by the user. No shell; the request is JSON on standard input; at most 30 s; one at a time per project. It runs
     inside the external boundary with the project's role for background jobs as written: an `audit` role is not widened
     here, a role without a shell is refused, and without the boundary nothing runs. Its boundary has no relay, no app
-    servers and no provider home, and its environment holds no app variables. Each run is a ledger row: tool
+    servers and no provider home, and its environment holds no app variables; non-empty `Project.allowedDomains` is
+    enforced directly (pinning mediated `git` to `github.com`) and fails closed (`.invalidAllowedDomains`) if no entry
+    is a valid hostname. Each run is a ledger row: tool
     `overview_action`, source `overviewMac` or `overviewWeb`, reason `overviewAction` or `overviewActionRefused`.
     The job precondition runner is not used, because it runs with the app's rights.
   - **Handler chat:** one hidden chat per project with the project's chat role and add-ons, like any new chat of the
@@ -494,7 +499,9 @@ Injectable OAuth token test seam: `ClaudeBoundaryToken.resolve(_:now:minimumLife
     (`api.anthropic.com`; `api.openai.com`/`chatgpt.com`/`auth.openai.com`; `*.googleapis.com`) and
     ignores `Project.allowedDomains`.
   - `Developer`/`Routine operator` with non-empty `Project.allowedDomains` restrict outbound network
-    to `modelDomains + allowedDomains` (and pin mediated `git` intercept to `github.com`).
+    to `modelDomains + allowedDomains` (and pin mediated `git` intercept to `github.com`). Standalone
+    `!appServers` callers (such as `OverviewActionScript`) apply `AllowedDomainRule.usable(allowedDomains)`
+    directly and fail closed with `.invalidAllowedDomains` if no valid hostnames remain.
   - `Project.proxyCredentials` injects phantom tokens in `envVar` and real Keychain secrets via
     `nono`'s host-side proxy (`--trust-proxy-ca` only when configured), never for Reader/Editor.
 - **Grant provenance & teardown:** `GrantOrigin` (`Project.grantOrigins`) records `addedAt`,
