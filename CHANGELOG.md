@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Claude coding workers now stop as soon as any permission, shared folder, or coding worker setting that applies to them changes, or their project or chat is deleted; messages wait in the queue until the worker has really exited, a request over 64 KiB is refused with a clear reason, and workers left over from a crash are stopped at the next launch.
+
 - Raised the default Claude coding worker turn limit (`--max-turns`) from 25 to 35.
 
 - Overview action scripts now enforce project `allowedDomains` inside the `nono` boundary (failing closed if no valid hostnames remain) and pin mediated `git` accordingly; Claude coding workers now apply the full role hook set (`Bash` and own-subagent `SendMessage`), allow approved project MCP servers from the parent permission profile, and disallow `AskUserQuestion` across all roles including `Operator`.

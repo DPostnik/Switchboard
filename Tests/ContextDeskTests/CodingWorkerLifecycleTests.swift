@@ -1,6 +1,7 @@
 import AgentContract
 import Combine
 import Foundation
+import os
 import Testing
 @testable import ContextCore
 @testable import ContextDesk
@@ -14,6 +15,22 @@ private actor IdleWorker: CodingWorkerExecuting {
                            elapsedSeconds: 0, summary: "")
     }
     func cancel() async { cancelled = true }
+}
+
+/// Its process ends only after `release`, like a CLI that takes its time to die.
+private actor SlowWorker: CodingWorkerExecuting {
+    private(set) var cancelled = false
+    private var released = false
+    func run(_ input: CodingWorkerExecutionInput, onProgress: @escaping @Sendable (CodingWorkerProgress) -> Void,
+             onCapability: @escaping @Sendable (AgentCapabilityRecord) -> Void) async -> CodingWorkerResult {
+        CodingWorkerResult(workerID: input.request.id, status: .completed, model: "", effort: "", turnsUsed: 0, maxTurns: 1,
+                           elapsedSeconds: 0, summary: "")
+    }
+    func cancel() async {
+        cancelled = true
+        while !released { try? await Task.sleep(for: .milliseconds(5)) }
+    }
+    func release() { released = true }
 }
 
 @MainActor private struct WorkerFixture {
@@ -50,10 +67,10 @@ private actor IdleWorker: CodingWorkerExecuting {
         if connected { await model.connect(connection) } else { await agent.setFailConnect(true) }
     }
 
-    func start() {
+    func start(runner: (any CodingWorkerExecuting)? = nil) {
         model.state.chats[0].codingWorker = CodingWorkerState(id: workerID, goal: "Refactor", model: "claude-opus-5-6", effort: "medium",
                                                               maxTurns: 25, timeoutSeconds: 1200, activity: "Starting")
-        model.codingWorkers[id] = CodingWorkerRun(id: workerID, projectID: chat.projectID, runner: worker)
+        model.codingWorkers[id] = CodingWorkerRun(id: workerID, projectID: chat.projectID, runner: runner ?? worker)
     }
     func finish(_ status: CodingWorkerStatus = .completed) {
         model.finishCodingWorker(chatID: id, workerID: workerID, result: CodingWorkerResult(
@@ -248,4 +265,256 @@ private actor IdleWorker: CodingWorkerExecuting {
     model.state.chats[0].archived = true
     model.continueInterruptedCodingWorkersAfterRestart()
     #expect(fixture.chat.codingWorker?.wakeDelivered == false && model.queuedMessages.isEmpty)
+}
+
+private let chatDirectoryServer = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    .appendingPathComponent("ChatDirectoryRuntime/server.py")
+
+@MainActor private extension WorkerFixture {
+    /// Its own request inbox: a pass over all chats in another test must not take this test's files.
+    func isolateInbox() { model.codingWorkerInboxRoot = root.appendingPathComponent("coding-workers", isDirectory: true) }
+    var inbox: URL { CodingWorkerInbox.ensureChatDirectory(chatID: id, root: model.codingWorkerInboxRoot) }
+    func writeRequest(_ name: String) throws -> URL {
+        let url = inbox.appendingPathComponent("\(name).request.json")
+        try JSONEncoder().encode(CodingWorkerRequest(id: name, chatID: id, goal: "Do it")).write(to: url)
+        return url
+    }
+    func remote(_ kind: String, text: String = "", approval: String? = nil) -> RemoteCommand {
+        RemoteCommand(owner: UUID().uuidString, device: UUID().uuidString, project: chat.projectID.uuidString, chat: id, kind: kind,
+                      text: text, approval: approval)
+    }
+    func queue(_ text: String) async -> DeliveryOutcome {
+        await model.sendOrQueue(text, project: model.state.projects[0], threadID: id, localID: "local-user:" + UUID().uuidString,
+                                model: "gemini-4-neon", effort: "medium")
+    }
+}
+
+@MainActor private func eventually(_ condition: @MainActor () async -> Bool) async throws -> Bool {
+    for _ in 0..<500 {
+        if await condition() { return true }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    return await condition()
+}
+
+private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
+
+private enum RevocationSite: CaseIterable {
+    case projectRoles, chatRole, addOn, phoneConfigure, phoneProposal, proposal, sharedRoots, workerSettings, projectWorker, deleteProject
+}
+
+@Test(arguments: RevocationSite.allCases)
+@MainActor private func everyPermissionChangeStopsTheWorker(_ site: RevocationSite) async throws {
+    let fixture = try await WorkerFixture(), model = fixture.model, id = fixture.id
+    defer { fixture.remove() }
+    fixture.isolateInbox()
+    model.state.projects[0].chatRoleID = AgentRoleID.developer
+    model.state.projects[0].accessPresets = []
+    let project = model.state.projects[0]
+    model.projectID = project.id
+    model.chatID = id
+    let proposals = fixture.root.appendingPathComponent("proposals", isDirectory: true)
+    try FileManager.default.createDirectory(at: proposals, withIntermediateDirectories: true)
+    model.settingsProposalDirectory = proposals
+    if site == .proposal || site == .phoneProposal {
+        var change = SettingsProposal.Change(project: project.path)
+        change.addPresets = ["node"]
+        try JSONEncoder().encode(SettingsProposal(chat: id, reason: "Build", changes: [change])).write(to: proposals.appendingPathComponent("p.json"))
+        model.refreshSettingsProposals()
+    }
+    fixture.start()
+    switch site {
+    case .projectRoles: model.updateProjectRoles(project.id, chatRole: AgentRoleID.reader, jobRole: nil, extraRoots: nil, cookieSites: nil)
+    case .chatRole: model.selectRole(AgentRoleID.reader)
+    case .addOn: model.toggleAddOn(try #require(RoleAddOn.allCases.first))
+    case .phoneConfigure:
+        let current = model.remoteSettings(fixture.chat, project: project)
+        var command = fixture.remote("configure")
+        // A model or effort change alone revokes nothing.
+        var options = current.options
+        options.effort = "medium"
+        command.settings = RemoteSettingsChange(options: options, expected: current.options, expectedProjectAccess: current.projectAccess)
+        #expect(try await model.executeRemote(command) == "submitted")
+        #expect(model.isCodingWorkerActive(chatID: id))
+        command.settings?.expected = model.remoteSettings(fixture.chat, project: project).options
+        options.role = AgentRoleID.reader
+        options.access = nil
+        command.settings?.options = options
+        #expect(try await model.executeRemote(command) == "submitted")
+    case .phoneProposal:
+        let card = try #require(await model.remoteSnapshot(projects: [project.id.uuidString], useCache: false).chats.first?.approvals.first)
+        #expect(try await model.executeRemote(fixture.remote("allow", text: RemoteCommand.projectSettingsDecision, approval: card.id)) == "submitted")
+    case .proposal: model.applySettingsProposal("p.json")
+    case .sharedRoots:
+        let shared = fixture.root.appendingPathComponent("shared", isDirectory: true)
+        try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true)
+        #expect(model.updateSharedRoots([.init(path: shared.path, writable: false)]) == nil)
+    case .workerSettings: model.updateCodingWorkerSettings(CodingWorkerSettings(enabled: false))
+    case .projectWorker: model.updateProjectCodingWorker(project.id, CodingWorkerOverride(enabled: false))
+    case .deleteProject:
+        await model.deleteProject(project.id)
+        #expect(fixture.chat.isArchived)
+    }
+    #expect(!model.isCodingWorkerActive(chatID: id))
+    let stopped = try #require(fixture.chat.codingWorker)
+    #expect(stopped.status == .cancelled && stopped.error == CodingWorkerStopReason.permissionRevoked.message && stopped.wakeDelivered)
+    #expect(!model.queuedMessages.contains { $0.id == stopped.wakeLocalID })
+    #expect(try await eventually { await fixture.worker.cancelled && model.stoppingWorkers.isEmpty })
+}
+
+@Test @MainActor func deletingAChatStopsItsWorkerAndWaitsForTheProcess() async throws {
+    let fixture = try await WorkerFixture(), model = fixture.model, id = fixture.id
+    defer { fixture.remove() }
+    fixture.isolateInbox()
+    // A scheduled-run record needs no agent to confirm the deletion.
+    model.state.chats[0].scheduledRecord = UUID()
+    let slow = SlowWorker(), inbox = fixture.inbox
+    fixture.start(runner: slow)
+    CodingWorkerInbox.writeActiveMarker(chatID: id, workerID: fixture.workerID, root: model.codingWorkerInboxRoot)
+    #expect(!model.canDeleteChat(id))
+    let deletion = Task { await model.deleteChat(id) }
+    #expect(try await eventually { await slow.cancelled })
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(fixture.model.chat(id)?.codingWorker?.error == CodingWorkerStopReason.chatClosed.message)
+    #expect(exists(inbox))
+    await slow.release()
+    await deletion.value
+    #expect(model.chat(id) == nil && !exists(inbox) && model.stoppingWorkers.isEmpty)
+}
+
+@Test @MainActor func aStoppingWorkerHoldsTheChatUntilItsProcessIsGone() async throws {
+    let fixture = try await WorkerFixture(), model = fixture.model, id = fixture.id
+    defer { fixture.remove() }
+    fixture.isolateInbox()
+    model.state.codingWorker = CodingWorkerSettings(enabled: false)
+    let first = SlowWorker(), second = SlowWorker()
+    fixture.start(runner: first)
+    model.stopCodingWorker(chatID: id)
+    fixture.start(runner: second)
+    model.stopCodingWorker(chatID: id, reason: .permissionRevoked)
+    #expect(!model.isCodingWorkerActive(chatID: id) && model.stoppingWorkers[id] != nil)
+
+    await #expect(throws: RemoteFailure.self) { try await model.executeRemote(fixture.remote("send", text: "Now")) }
+    model.error = nil
+    #expect(await fixture.queue("Next").isAcceptedOrQueued)
+    #expect(model.error?.isEmpty == false && model.queuedMessages.count == 1)
+    await model.sendQueuedMessageNow(model.queuedMessages[0].id)
+    let request = try fixture.writeRequest("cw-next")
+    model.processCodingWorkerRequests(for: id)
+    await model.processCodingWorkerRequestsAsync()
+    await first.release()
+    // The older stop ended; the newer one still holds the chat.
+    #expect(try await eventually { await second.cancelled })
+    #expect(model.stoppingWorkers[id] != nil && exists(request) && model.queuedMessages.count == 1)
+    #expect(await fixture.agent.submitted.isEmpty)
+
+    await second.release()
+    #expect(try await fixture.submittedCount(reaching: 1) == 1)
+    #expect(model.stoppingWorkers.isEmpty && model.queuedMessages.isEmpty && !exists(request))
+}
+
+@Test @MainActor func messagesWaitWhileAWorkerRunsAndGoOutWhenItEnds() async throws {
+    let fixture = try await WorkerFixture(), model = fixture.model, id = fixture.id
+    defer { fixture.remove() }
+    fixture.isolateInbox()
+    fixture.start()
+    CodingWorkerInbox.writeActiveMarker(chatID: id, workerID: "cw-newer", root: model.codingWorkerInboxRoot)
+    await #expect(throws: RemoteFailure.self) { try await model.executeRemote(fixture.remote("send", text: "Now")) }
+    #expect(await fixture.queue("Next").isAcceptedOrQueued)
+    model.scheduleQueue(threadID: id)
+    await model.sendQueuedMessageNow(model.queuedMessages[0].id)
+    try await Task.sleep(for: .milliseconds(80))
+    #expect(await fixture.agent.submitted.isEmpty)
+    #expect(model.queuedMessages.count == 1 && model.error?.isEmpty == false)
+
+    // A cancelled run wakes nobody, but the waiting message goes out. Another worker's marker stays.
+    fixture.finish(.cancelled)
+    #expect(fixture.chat.codingWorker?.wakeDelivered == true)
+    #expect(!model.queuedMessages.contains { $0.id == fixture.chat.codingWorker?.wakeLocalID })
+    #expect(exists(fixture.inbox.appendingPathComponent(CodingWorkerInbox.activeMarkerName)))
+    #expect(try await fixture.submittedCount(reaching: 1) == 1)
+}
+
+@Test @MainActor func aCancelledWorkerKeepsTheQueuePaused() async throws {
+    let fixture = try await WorkerFixture(), model = fixture.model, id = fixture.id
+    defer { fixture.remove() }
+    fixture.isolateInbox()
+    fixture.start()
+    #expect(await fixture.queue("Next").isAcceptedOrQueued)
+    model.runs[id, default: ChatRunState()].queuePaused = true
+    fixture.finish(.cancelled)
+    try await Task.sleep(for: .milliseconds(80))
+    #expect(model.runs[id]?.queuePaused == true && model.queuedMessages.count == 1)
+    #expect(await fixture.agent.submitted.isEmpty)
+}
+
+@Test @MainActor func aRequestWaitsForTheEndOfItsTurn() async throws {
+    let fixture = try await WorkerFixture(), model = fixture.model, id = fixture.id
+    defer { fixture.remove() }
+    fixture.isolateInbox()
+    model.state.codingWorker = CodingWorkerSettings(enabled: false)
+    await model.receive(.init(session: fixture.chat.nativeSession, payload: .started(turn: "t")))
+    let request = try fixture.writeRequest("cw-early")
+    model.processCodingWorkerRequests(for: id)
+    await model.processCodingWorkerRequestsAsync()
+    #expect(exists(request) && !model.isCodingWorkerActive(chatID: id))
+    await fixture.turn("t")
+    #expect(!exists(request))
+}
+
+@Test @MainActor func anOversizedRequestWakesItsChatOnceAfterTheTurn() async throws {
+    // Offline, so the message stays in the queue.
+    let fixture = try await WorkerFixture(connected: false), model = fixture.model, id = fixture.id
+    defer { fixture.remove() }
+    fixture.isolateInbox()
+    let request = fixture.inbox.appendingPathComponent("cw-big.request.json")
+    try Data(repeating: 0x20, count: CodingWorkerRequest.maxRequestBytes + 1).write(to: request)
+    model.runs[id, default: ChatRunState()].running = true
+    await model.processCodingWorkerRequestsAsync()
+    #expect(exists(request) && model.queuedMessages.isEmpty)
+    model.runs[id, default: ChatRunState()].running = false
+    await model.processCodingWorkerRequestsAsync()
+    await model.processCodingWorkerRequestsAsync()
+    #expect(!exists(request) && !model.isCodingWorkerActive(chatID: id))
+    #expect(model.queuedMessages.map(\.id) == ["coding-worker-oversized:cw-big"])
+    #expect(model.queuedMessages.first?.text == CodingWorkerWake.oversizedRequestMessage(byteCount: 65537))
+}
+
+@Test @MainActor func aWorktreeChatFollowsItsProjectsWorkerSettingsFromTheFirstTurn() async throws {
+    let fixture = try await WorkerFixture(), model = fixture.model
+    defer { fixture.remove() }
+    fixture.isolateInbox()
+    let connection = try #require(fixture.chat.nativeSession?.connection), project = model.state.projects[0]
+    let worktree = fixture.root.appendingPathComponent("worktree").path
+    func offersWorker() throws -> Bool {
+        try #require(model.initialChatDirectoryArguments(
+            id: "new", agent: connection, projectPath: worktree, projectID: project.id, projectName: project.name,
+            permissions: AgentRoleCatalog.preset(AgentRoleID.developer).profile, roleID: AgentRoleID.developer, script: chatDirectoryServer
+        )).contains(ChatDirectory.Flag.codingWorker)
+    }
+    #expect(try offersWorker())
+    model.state.projects[0].codingWorker = CodingWorkerOverride(enabled: false)
+    #expect(try !offersWorker())
+    model.state.projects[0].codingWorker = nil
+    model.newChatSubagentChoices[project.id] = false
+    #expect(try !offersWorker())
+}
+
+@Test @MainActor func bootStopsOrphanedWorkersBeforeItMarksTheirChats() async throws {
+    let fixture = try await WorkerFixture(), model = fixture.model, id = fixture.id
+    defer { fixture.remove() }
+    fixture.isolateInbox()
+    fixture.start()
+    model.codingWorkers = [:]
+    CodingWorkerInbox.writeActiveMarker(chatID: id, workerID: fixture.workerID, root: model.codingWorkerInboxRoot)
+    let request = try fixture.writeRequest("cw-stale")
+    let marker = fixture.inbox.appendingPathComponent(CodingWorkerInbox.activeMarkerName)
+    let scans = OSAllocatedUnfairLock(initialState: [Bool]())
+    let sweeper = ProcessSweeper(instance: "test", table: {
+        scans.withLock { $0.append(FileManager.default.fileExists(atPath: marker.path)) }
+        return []
+    })
+    await model.bootNormalizeInterruptedCodingWorkers(sweeper: sweeper, inboxRoot: model.codingWorkerInboxRoot)
+    #expect(scans.withLock { $0 } == [true])
+    #expect(!exists(marker) && !exists(request) && fixture.chat.codingWorker?.interruptedByRestart == true)
 }

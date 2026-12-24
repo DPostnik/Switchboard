@@ -73,7 +73,20 @@ public enum ProcessSelection {
             }
             selected[record.pid] = record
         }
-        // Unreadable environment: a descendant of a selected process still attached to it goes with it.
+        return withUnreadableDescendants(of: selected, in: table, selfPID: selfPID)
+    }
+    /// Coding workers no run owns: a `cw:` chat label of this instance that is not in `activeLabels`, or of an instance
+    /// whose owner process is gone. Only the label selects a process, never its path or command line.
+    public static func orphanedCodingWorkers(in table: [ProcessRecord], activeLabels: Set<String>, instance: String = ProcessLabels.instance,
+                                             selfPID: Int32 = ProcessInfo.processInfo.processIdentifier,
+                                             ownerAlive: (Int32) -> Bool = ProcessSelection.processExists) -> [ProcessRecord] {
+        let workers = table.filter { $0.labelsRead && $0.chat?.hasPrefix("cw:") == true }
+        let orphans = targets(in: workers, scope: .inactive(active: activeLabels), instance: instance, selfPID: selfPID, ownerAlive: ownerAlive)
+        return withUnreadableDescendants(of: Dictionary(uniqueKeysWithValues: orphans.map { ($0.pid, $0) }), in: table, selfPID: selfPID)
+    }
+    /// Unreadable environment: a descendant of a selected process still attached to it goes with it.
+    private static func withUnreadableDescendants(of roots: [Int32: ProcessRecord], in table: [ProcessRecord], selfPID: Int32) -> [ProcessRecord] {
+        var selected = roots
         let byPID = Dictionary(table.map { ($0.pid, $0) }, uniquingKeysWith: { first, _ in first })
         for record in table where !record.labelsRead && !excluded(record, selfPID: selfPID) {
             var cursor = record.parent, depth = 0
@@ -263,6 +276,16 @@ public final class ProcessSweeper: @unchecked Sendable {
     /// Periodic pass and the Settings button: leftovers of inactive chats and of dead instances.
     @discardableResult public func sweepInactive() -> Task<[Outcome], Never>? {
         sweep(.inactive(active: active), reason: "inactive")
+    }
+    /// Boot pass over coding workers that outlived the previous launch; returns when they are gone. It does not need `start`:
+    /// boot runs it before anything else may touch their workspaces, and the owner check spares other running instances.
+    @discardableResult public func sweepOrphanedCodingWorkers(activeLabels: Set<String> = []) async -> [Outcome] {
+        let targets = await Task.detached(priority: .userInitiated) { [self] in
+            // The labels are read after the table, so a worker that starts meanwhile counts as active.
+            let records = table()
+            return ProcessSelection.orphanedCodingWorkers(in: records, activeLabels: activeLabels.union(active), instance: instance)
+        }.value
+        return await terminate(targets, reason: "coding worker of a previous launch")
     }
     /// Leftovers alive right now, for the Settings counter. Read-only.
     public func orphans() -> [ProcessRecord] {

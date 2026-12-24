@@ -208,11 +208,14 @@ public struct CodingWorkerState: Codable, Hashable, Identifiable, Sendable {
     }
 
     /// The user stopped the worker: the chat stays idle, so no wakeup follows.
-    public mutating func markStoppedByUser(now: Date = Date()) {
+    public mutating func markStoppedByUser(now: Date = Date()) { markStopped(reason: .userStopped, now: now) }
+
+    /// Switchboard ended the worker for `reason`: the chat stays idle, so no wakeup follows.
+    public mutating func markStopped(reason: CodingWorkerStopReason, now: Date = Date()) {
         guard status == .running else { return }
         status = .cancelled
         interruptedByRestart = nil
-        error = L10n.text("Остановлено пользователем.", "Stopped by user.")
+        error = reason.message
         finishedAt = now
         updatedAt = now
         wakeDelivered = true
@@ -225,6 +228,20 @@ public struct CodingWorkerState: Codable, Hashable, Identifiable, Sendable {
         wakeDelivered = true
         updatedAt = now
         return true
+    }
+}
+
+/// Why Switchboard stopped a running coding worker.
+public enum CodingWorkerStopReason: Sendable, Equatable {
+    case userStopped, permissionRevoked, chatClosed
+
+    public var message: String {
+        switch self {
+        case .userStopped: L10n.text("Остановлено пользователем.", "Stopped by user.")
+        case .permissionRevoked: L10n.text("Остановлено: права или настройки изменились во время работы кодера.",
+                                           "Stopped: permissions or settings changed while the coding worker was running.")
+        case .chatClosed: L10n.text("Остановлено: чат закрыт.", "Stopped: the chat was closed.")
+        }
     }
 }
 
@@ -393,19 +410,39 @@ public struct CodingWorkerResult: Equatable, Sendable {
     }
 }
 
+/// A request file over `CodingWorkerRequest.maxRequestBytes`. Its content is never read.
+public struct CodingWorkerOversizedRequest: Equatable, Sendable {
+    public let url: URL
+    /// The chat the scan asked for, or the inbox folder name (`CodingWorkerInbox.folderName`) in a scan of all chats.
+    public let chatID: String
+    public let workerID: String
+    public let byteCount: Int
+
+    public init(url: URL, chatID: String, workerID: String, byteCount: Int) {
+        self.url = url
+        self.chatID = chatID
+        self.workerID = workerID
+        self.byteCount = byteCount
+    }
+}
+
 /// File-backed inbox and active-lock directory outside every agent sandbox (`coding-workers/`).
 /// `ChatDirectoryRuntime/server.py` writes `<id>.request.json`; Switchboard consumes each file once (Invariant 13)
 /// and maintains `active.json` per chat so concurrent `run_coding_worker` calls are refused.
 public enum CodingWorkerInbox {
     public static let activeMarkerName = "active.json"
+    private static let requestSuffix = ".request.json"
 
     public static func defaultRoot() -> URL {
         Locations.root.appendingPathComponent("coding-workers", isDirectory: true)
     }
 
+    public static func folderName(chatID: String) -> String {
+        chatID.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: ":", with: "_")
+    }
+
     public static func chatDirectory(chatID: String, root: URL = defaultRoot()) -> URL {
-        let safe = chatID.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: ":", with: "_")
-        return root.appendingPathComponent(safe, isDirectory: true)
+        root.appendingPathComponent(folderName(chatID: chatID), isDirectory: true)
     }
 
     public static func ensureChatDirectory(chatID: String, root: URL = defaultRoot()) -> URL {
@@ -427,25 +464,38 @@ public enum CodingWorkerInbox {
         }
     }
 
-    public static func removeActiveMarker(chatID: String, root: URL = defaultRoot()) {
+    /// With `matchingWorkerID`, a marker that names another worker stays: a late finish must not unlock a newer run.
+    public static func removeActiveMarker(chatID: String, matchingWorkerID: String? = nil, root: URL = defaultRoot()) {
         let marker = chatDirectory(chatID: chatID, root: root).appendingPathComponent(activeMarkerName)
+        if let matchingWorkerID, let data = try? Data(contentsOf: marker),
+           let owner = (try? JSONDecoder().decode([String: String].self, from: data))?["worker_id"], owner != matchingWorkerID { return }
         try? FileManager.default.removeItem(at: marker)
     }
 
-    /// No worker survives an app exit, so markers left by the previous launch are stale.
-    public static func removeStaleActiveMarkers(root: URL = defaultRoot()) {
+    /// No worker survives an app exit, so markers and requests left by the previous launch are stale.
+    public static func removeStaleArtifacts(root: URL = defaultRoot()) {
         let fm = FileManager.default
         for dir in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] {
-            try? fm.removeItem(at: dir.appendingPathComponent(activeMarkerName))
+            for file in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+            where file.lastPathComponent == activeMarkerName || file.lastPathComponent.hasSuffix(requestSuffix) {
+                try? fm.removeItem(at: file)
+            }
         }
     }
 
     public static func hasPendingRequest(chatID: String, root: URL = defaultRoot()) -> Bool {
-        !load(chatID: chatID, root: root).isEmpty
+        let pending = loadWithDiagnostics(chatID: chatID, root: root)
+        return !pending.requests.isEmpty || !pending.oversized.isEmpty
     }
 
     /// Scans all chat folders (or one specific `chatID`) for pending `.request.json` files.
     public static func load(chatID: String? = nil, root: URL = defaultRoot()) -> [(url: URL, request: CodingWorkerRequest)] {
+        loadWithDiagnostics(chatID: chatID, root: root).requests
+    }
+
+    /// `load` plus the oversized files, which stay in place until the coordinator consumes them and tells their chat.
+    public static func loadWithDiagnostics(chatID: String? = nil, root: URL = defaultRoot())
+        -> (requests: [(url: URL, request: CodingWorkerRequest)], oversized: [CodingWorkerOversizedRequest]) {
         let fm = FileManager.default
         let directories: [URL]
         if let chatID {
@@ -454,16 +504,18 @@ public enum CodingWorkerInbox {
             directories = (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey],
                                                        options: [.skipsHiddenFiles])) ?? []
         }
-        var results: [(URL, CodingWorkerRequest)] = []
+        var results: [(url: URL, request: CodingWorkerRequest)] = []
+        var oversized: [CodingWorkerOversizedRequest] = []
         let decoder = JSONDecoder()
         for dir in directories {
             guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey],
                                                           options: [.skipsHiddenFiles]) else { continue }
             for file in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
-                guard file.lastPathComponent.hasSuffix(".request.json") else { continue }
+                guard file.lastPathComponent.hasSuffix(requestSuffix) else { continue }
                 if let attrs = try? fm.attributesOfItem(atPath: file.path),
                    let size = attrs[.size] as? Int, size > CodingWorkerRequest.maxRequestBytes {
-                    try? fm.removeItem(at: file)
+                    oversized.append(.init(url: file, chatID: chatID ?? dir.lastPathComponent,
+                                           workerID: String(file.lastPathComponent.dropLast(requestSuffix.count)), byteCount: size))
                     continue
                 }
                 guard let data = try? Data(contentsOf: file),
@@ -476,7 +528,7 @@ public enum CodingWorkerInbox {
                 results.append((file, request))
             }
         }
-        return results
+        return (results, oversized)
     }
 
     /// Atomically removes one request file so it can be consumed at most once (Invariant 13).
@@ -561,6 +613,15 @@ public enum CodingWorkerWake {
         \(lines.joined(separator: "\n"))
         </\(tag)>
         """
+    }
+
+    /// Tells the chat that its request was too large to start a worker. Only app-measured numbers, no file content.
+    public static func oversizedRequestMessage(byteCount: Int, limit: Int = CodingWorkerRequest.maxRequestBytes,
+                                               language: AppLanguage = L10n.language) -> String {
+        L10n.text(
+            "Switchboard: кодер Claude не запущен. Запрос `run_coding_worker` занимает \(byteCount) байт в UTF-8, лимит \(limit) байт. Сократи спецификацию или раздели задачу, затем вызови инструмент ещё раз.",
+            "Switchboard: the Claude coding worker did not start. The `run_coding_worker` request is \(byteCount) bytes in UTF-8; the limit is \(limit) bytes. Shorten the specification or split the task, then call the tool again.",
+            language: language)
     }
 
     public static func message(for result: CodingWorkerResult, nonce: String = randomNonce(),

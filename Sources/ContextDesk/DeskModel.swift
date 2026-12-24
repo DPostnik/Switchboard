@@ -166,6 +166,9 @@ struct ChatRunState: Equatable {
             objectWillChange.send()
         }
     }
+    /// Workers told to stop whose process may still run, by chat. A newer stop of the same chat replaces the entry and waits for the older one.
+    var stoppingWorkers: [String: (id: UUID, task: Task<Void, Never>)] = [:]
+    var codingWorkerInboxRoot = CodingWorkerInbox.defaultRoot()
     var turnProgressRevealDelay: Duration = .seconds(20)
     var turnProgressInitialDelay: Duration = .seconds(45)
     var turnProgressInterval: Duration = .seconds(60)
@@ -896,7 +899,7 @@ struct ChatRunState: Equatable {
         if state.applyCodexSol62Default() { persist() }
         if state.applyClaudeOpus56Default() { persist() }
         normalizeInterruptedCrossReviewsOnLaunch()
-        normalizeInterruptedCodingWorkers()
+        await bootNormalizeInterruptedCodingWorkers()
         mailBrokerReadyTask = Task { [weak self] in
             guard let self else { return }
             await MailBroker.shared.configure(account: self.state.mailAccount)
@@ -1551,9 +1554,11 @@ struct ChatRunState: Equatable {
             settleWorktreeBranch(id)
         } catch { self.error = error.localizedDescription }
     }
-    func canDeleteChat(_ id: String) -> Bool {
+    func canDeleteChat(_ id: String) -> Bool { canExplicitlyDeleteChat(id) && !codingWorkerHoldsChat(id) }
+    /// `deleteChat` stops the chat's coding worker itself, so a running one does not block it.
+    private func canExplicitlyDeleteChat(_ id: String) -> Bool {
         (chatConnected(id) || isScheduledRecord(id)) && hasChat(id) &&
-        !isChangingChat(id) && !isSummarizingArchiveChat(id) && !isBusy(threadID: id) && !isCodingWorkerActive(chatID: id) &&
+        !isChangingChat(id) && !isSummarizingArchiveChat(id) && !isBusy(threadID: id) &&
         runs[id]?.sending != true && !pending.contains(where: { $0.threadID == id })
     }
     /// Confirms all chats with their agents concurrently, then commits the confirmed ones in one save.
@@ -1656,8 +1661,10 @@ struct ChatRunState: Equatable {
         Task { [weak self] in for id in ids { await self?.reduceArchivedActivity(id) } }
     }
     func deleteChat(_ id: String) async {
-        guard canDeleteChat(id) else { return }
+        guard canExplicitlyDeleteChat(id) else { return }
         deletingChatIDs.insert(id)
+        stopCodingWorker(chatID: id, reason: .chatClosed)
+        await stoppingWorkers[id]?.task.value
         await cancelChatTitle(id)
         let wasPaused = runs[id]?.queuePaused ?? true
         runs[id, default: ChatRunState()].queuePaused = true
@@ -1677,6 +1684,7 @@ struct ChatRunState: Equatable {
         // The process sweeper labels events with the agent session ID.
         ChatReferences.remove(chat: id); ChatEventLog.remove(chat: id)
         CrossReview.removeArtifacts(chatID: id)
+        try? FileManager.default.removeItem(at: CodingWorkerInbox.chatDirectory(chatID: id, root: codingWorkerInboxRoot))
         if let native = removed?.nativeSession?.nativeID { ChatEventLog.remove(chat: native) }
         state.chats.removeAll { $0.id == id }
         if let removed {
@@ -1776,6 +1784,7 @@ struct ChatRunState: Equatable {
         if let index = chatID.flatMap(chatIndex) {
             state.chats[index].roleAddOns = RoleAddOn.allCases.filter(addOns.contains).map(\.rawValue)
             revokeUserChromeIfNeeded(state.chats[index])
+            stopCodingWorker(chatID: state.chats[index].id, reason: .permissionRevoked)
             persist()
         } else if chatID == nil, let projectID, state.projects.contains(where: { $0.id == projectID }) {
             newChatAddOns[projectID] = addOns
@@ -1813,6 +1822,7 @@ struct ChatRunState: Equatable {
             state.chats[index].inheritsProjectAccess = id == nil
             state.chats[index].accessMode = roleCatalog.role(id)?.legacyAccessMode
             revokeUserChromeIfNeeded(state.chats[index])
+            stopCodingWorker(chatID: state.chats[index].id, reason: .permissionRevoked)
             persist()
         } else if chatID == nil, let projectID, state.projects.contains(where: { $0.id == projectID }) {
             newChatRoles[projectID] = id
@@ -1866,7 +1876,9 @@ struct ChatRunState: Equatable {
         let message = QueuedMessage(id: localID, threadID: threadID, projectID: project.id, text: text, model: model, effort: effort)
         if shuttingDown { holdForRestart(message, first: false); return .queued }
         let waiting = queuedMessages.contains { $0.threadID == threadID }
-        if isBusy(threadID: threadID) || waiting {
+        let heldByWorker = codingWorkerHoldsChat(threadID)
+        if isChatWorking(threadID) || heldByWorker || waiting {
+            if heldByWorker { noteMessageWaitsForCodingWorker() }
             if !waiting { runs[threadID, default: ChatRunState()].queuePaused = false }
             state.queuedMessages = queuedMessages + [message]
             persist()
@@ -2123,7 +2135,7 @@ struct ChatRunState: Equatable {
                                                                  model: effectiveModel, route: route, browserProfile: browserProfile,
                                                                  kind: scheduledRun == nil ? .interactive : .scheduled, userChromeGrant: userChromeGrant,
                                                                  mailGrant: mailGrant,
-                                                                 chatDirectory: initialChatDirectoryArguments(id: reservedChatID, agent: newConnection, projectPath: workingDirectory, projectName: project.name, permissions: access, roleID: role.id, scheduled: scheduledRun != nil))
+                                                                 chatDirectory: initialChatDirectoryArguments(id: reservedChatID, agent: newConnection, projectPath: workingDirectory, projectID: project.id, projectName: project.name, permissions: access, roleID: role.id, scheduled: scheduledRun != nil))
                 if let browserProfile, newChatBrowserProfiles[project.id] == browserProfile.id {
                     newChatBrowserProfiles.removeValue(forKey: project.id)
                 }
@@ -2880,7 +2892,7 @@ struct ChatRunState: Equatable {
                 }
                 // The turn handed its work to a coding worker: the chat is not finished yet.
                 let delegated = status == .completed && !completion.hasError
-                    && (isCodingWorkerActive(chatID: threadID) || CodingWorkerInbox.hasPendingRequest(chatID: threadID))
+                    && (isCodingWorkerActive(chatID: threadID) || CodingWorkerInbox.hasPendingRequest(chatID: threadID, root: codingWorkerInboxRoot))
                 if !delegated { announce?(); announce = nil }
             }
             let wasStopped = (completion.status == .cancelled) || (thread.flatMap { runs[$0]?.stopRequested } == true)

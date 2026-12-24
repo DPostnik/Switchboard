@@ -1,4 +1,5 @@
 import Foundation
+import os
 import AgentContract
 import ContextCore
 
@@ -161,6 +162,13 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
             )
         }
 
+        // A stop at any point of the startup reports `.cancelled`, whatever error it caused on the way.
+        func stopped() -> Bool { cancelled || Task.isCancelled }
+        func makeCancelled() async -> CodingWorkerResult {
+            await makeFailure(status: .cancelled, error: CodingWorkerStopReason.userStopped.message)
+        }
+        if stopped() { return await makeCancelled() }
+
         // 1. Resolve and verify Claude CLI binary (`AgentVersionPolicy`).
         let binary: URL
         do {
@@ -168,6 +176,7 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
             try FileManager.default.createDirectory(at: input.home, withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
             let (code, versionData) = try await ClaudeProfile.command(executable: binary, home: input.home, arguments: ["--version"])
+            if stopped() { return await makeCancelled() }
             guard code == 0, let engine = ClaudeRuntime.engine(versionOutput: String(decoding: versionData, as: UTF8.self)) else {
                 return await makeFailure(
                     status: .failed,
@@ -179,6 +188,7 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
                 CompatibilityDrift.shared.noteUnverified(.claudeCode, version: engine.version)
             }
         } catch {
+            if stopped() || error is CancellationError { return await makeCancelled() }
             return await makeFailure(
                 status: .failed,
                 error: L10n.text("Claude CLI недоступен: \(error.localizedDescription)",
@@ -250,9 +260,7 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
         environment.merge(ProcessLabels.environment(chat: "cw:\(input.chatID):\(workerID)")) { _, new in new }
 
         // A stop during the preparation above found no process to end.
-        if cancelled || Task.isCancelled {
-            return await makeFailure(status: .cancelled, error: L10n.text("Остановлено пользователем.", "Stopped by user."))
-        }
+        if stopped() { return await makeCancelled() }
 
         // 3. Launch ClaudeWire (under `nono` or fail-closed CLI Seatbelt fallback).
         let activeWire = ClaudeWire()
@@ -268,12 +276,15 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
                 try plan.materialize()
                 let host = ExternalSandboxHost(plan: plan, resources: resources)
                 do {
+                    if stopped() { throw CancellationError() }
                     try await host.start()
                 } catch {
                     plan.removeWorkerFolder()
                     throw error
                 }
                 do {
+                    // The host start suspends; the catch below stops the host and removes the worker folder.
+                    if stopped() { throw CancellationError() }
                     let rewritten = try bound.launch.rewrite(cliArgs, appServers: SwitchboardMCPServers.allAppServers)
                     let realBinary = effectiveBoundaryRuntime?.binary(binary) ?? binary.resolvingSymlinksInPath()
                     let command = bound.launch.command(claude: realBinary, arguments: rewritten)
@@ -307,6 +318,7 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
             }
         } catch {
             await activeWire.closeAndWait()
+            if stopped() || error is CancellationError { return await makeCancelled() }
             return await makeFailure(
                 status: .failed,
                 error: L10n.text("Не удалось запустить воркер Claude: \(error.localizedDescription)",
@@ -758,7 +770,8 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
             || lower.contains("401 unauthorized")
     }
 
-    private static func captureGitSummary(cwd: String) async -> (files: [String], stat: String) {
+    /// `git status --short` and `git diff --stat` of the workspace, each bounded to 5 seconds.
+    public static func captureGitSummary(cwd: String) async -> (files: [String], stat: String) {
         await Task.detached(priority: .utility) {
             func runGit(_ args: [String]) -> String {
                 let process = Process()
@@ -769,16 +782,23 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
                 process.standardError = FileHandle.nullDevice
                 process.standardInput = FileHandle.nullDevice
                 do { try process.run() } catch { return "" }
-                let deadline = Date().addingTimeInterval(5)
-                while process.isRunning && Date() < deadline {
-                    Thread.sleep(forTimeInterval: 0.05)
+                let deadline = DispatchTime.now() + 5
+                // Drained while git runs: a full pipe (64 KB) would block git until the deadline.
+                let output = OSAllocatedUnfairLock(initialState: Data())
+                let drained = DispatchSemaphore(value: 0)
+                let reader = pipe.fileHandleForReading
+                DispatchQueue.global(qos: .utility).async {
+                    let data = reader.readDataToEndOfFile()
+                    output.withLock { $0 = data }
+                    drained.signal()
                 }
-                if process.isRunning {
+                guard drained.wait(timeout: deadline) == .success else {
                     process.terminate()
                     return ""
                 }
+                process.waitUntilExit()
                 guard process.terminationStatus == 0 else { return "" }
-                return String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                return String(decoding: output.withLock { $0 }, as: UTF8.self)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
             }
             let statusRaw = runGit(["status", "--short"])

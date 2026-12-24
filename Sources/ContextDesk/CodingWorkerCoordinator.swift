@@ -27,7 +27,7 @@ import ContextTranscript
 
 @MainActor extension DeskModel {
     var hasActiveCodingWorker: Bool {
-        !codingWorkers.isEmpty
+        !codingWorkers.isEmpty || !stoppingWorkers.isEmpty
     }
 
     func isCodingWorkerActive(chatID: String) -> Bool {
@@ -59,27 +59,37 @@ import ContextTranscript
     /// Scans per-chat coding-worker inboxes off `@MainActor` and launches valid requests.
     func processCodingWorkerRequestsAsync() async {
         guard !shuttingDown else { return }
+        let root = codingWorkerInboxRoot
         let pending = await Task.detached(priority: .utility) {
-            CodingWorkerInbox.load()
+            CodingWorkerInbox.loadWithDiagnostics(root: root)
         }.value
-        applyCodingWorkerRequests(pending)
+        applyOversizedCodingWorkerRequests(pending.oversized)
+        applyCodingWorkerRequests(pending.requests)
     }
 
     func processCodingWorkerRequests(for chatID: String? = nil) {
         guard !shuttingDown else { return }
-        let pending = CodingWorkerInbox.load(chatID: chatID)
-        applyCodingWorkerRequests(pending)
+        let pending = CodingWorkerInbox.loadWithDiagnostics(chatID: chatID, root: codingWorkerInboxRoot)
+        applyOversizedCodingWorkerRequests(pending.oversized)
+        applyCodingWorkerRequests(pending.requests)
     }
 
     func discardCodingWorkerRequests(for chatID: String) {
-        let pending = CodingWorkerInbox.load(chatID: chatID)
-        for item in pending {
-            CodingWorkerInbox.consume(item.url)
+        let pending = CodingWorkerInbox.loadWithDiagnostics(chatID: chatID, root: codingWorkerInboxRoot)
+        for url in pending.requests.map(\.url) + pending.oversized.map(\.url) {
+            CodingWorkerInbox.consume(url)
         }
     }
 
-    func normalizeInterruptedCodingWorkers() {
-        CodingWorkerInbox.removeStaleActiveMarkers()
+    /// Workers of the previous launch must be gone before their chats count as interrupted: a chat that continues next to
+    /// a live orphan would share its workspace.
+    func bootNormalizeInterruptedCodingWorkers(sweeper: ProcessSweeper = .shared, inboxRoot: URL? = nil) async {
+        await sweeper.sweepOrphanedCodingWorkers(activeLabels: Set(codingWorkers.map { "cw:\($0.key):\($0.value.id)" }))
+        normalizeInterruptedCodingWorkers(inboxRoot: inboxRoot)
+    }
+
+    func normalizeInterruptedCodingWorkers(inboxRoot: URL? = nil) {
+        CodingWorkerInbox.removeStaleArtifacts(root: inboxRoot ?? codingWorkerInboxRoot)
         var changed = false
         for index in state.chats.indices {
             guard var worker = state.chats[index].codingWorker else { continue }
@@ -108,12 +118,33 @@ import ContextTranscript
         for item in items {
             let request = item.request
             let chatID = request.chatID
+            // A running turn may still fail or be stopped, and a stopping worker still holds the workspace. The file stays
+            // for `finishActiveTurn`, the end of the stop, or the next watcher tick.
+            guard !isBusy(threadID: chatID), stoppingWorkers[chatID] == nil else { continue }
             // Consume each request file once before launching (Invariant 13).
             guard CodingWorkerInbox.consume(item.url) else { continue }
             guard handledChats.insert(chatID).inserted else { continue }
             guard codingWorkers[chatID] == nil,
                   runs[chatID]?.stopRequested != true else { continue }
             startCodingWorker(chatID: chatID, request: request)
+        }
+    }
+
+    /// Tells each chat whose request exceeded the size limit, once: the file goes first (Invariant 13).
+    private func applyOversizedCodingWorkerRequests(_ items: [CodingWorkerOversizedRequest]) {
+        guard !shuttingDown else { return }
+        for item in items {
+            let folder = CodingWorkerInbox.folderName(chatID: item.chatID)
+            guard let chat = state.chats.first(where: { CodingWorkerInbox.folderName(chatID: $0.id) == folder }) else {
+                CodingWorkerInbox.consume(item.url) // The chat is gone.
+                continue
+            }
+            guard !isBusy(threadID: chat.id), stoppingWorkers[chat.id] == nil else { continue }
+            guard CodingWorkerInbox.consume(item.url), runs[chat.id]?.stopRequested != true else { continue }
+            AppLog.lifecycle.error("Coding worker request \(item.workerID, privacy: .public) of chat \(chat.id, privacy: .public) refused: \(item.byteCount, privacy: .public) bytes")
+            ChatEventLog.append(chat: chat.id, kind: "coding-worker", text: "Refused \(item.workerID): \(item.byteCount) bytes")
+            queueContinuation(chat.id, text: CodingWorkerWake.oversizedRequestMessage(byteCount: item.byteCount),
+                              localID: "coding-worker-oversized:\(item.workerID)")
         }
     }
 
@@ -147,7 +178,7 @@ import ContextTranscript
             return ChatDirectory.serverArguments(script: script.path, snapshot: nil, chat: chatID, diagnosticsProject: cwd)
         }()
 
-        CodingWorkerInbox.writeActiveMarker(chatID: chatID, workerID: request.id)
+        CodingWorkerInbox.writeActiveMarker(chatID: chatID, workerID: request.id, root: codingWorkerInboxRoot)
         let workerState = CodingWorkerState(
             id: request.id,
             goal: request.goal,
@@ -222,13 +253,22 @@ import ContextTranscript
         // A stop or the app's shutdown already settled a run that is no longer registered.
         guard codingWorkers[chatID]?.id == workerID else { return }
         codingWorkers.removeValue(forKey: chatID)
-        CodingWorkerInbox.removeActiveMarker(chatID: chatID)
+        CodingWorkerInbox.removeActiveMarker(chatID: chatID, matchingWorkerID: workerID, root: codingWorkerInboxRoot)
+        // Messages that waited for the worker go out even when it wakes nobody; a paused queue stays paused.
+        defer { scheduleQueue(threadID: chatID) }
         activity.setCodingWorkerProgress(nil, for: chatID)
         AppLog.lifecycle.notice("Coding worker \(workerID, privacy: .public) finished for chat \(chatID, privacy: .public) with status \(result.status.rawValue, privacy: .public) (turns: \(result.turnsUsed)/\(result.maxTurns), elapsed: \(result.elapsedSeconds)s)")
         ChatEventLog.append(chat: chatID, kind: "coding-worker", text: "Finished \(result.status.rawValue) (\(result.turnsUsed)/\(result.maxTurns) turns, \(result.elapsedSeconds)s)")
 
         guard let index = chatIndex(chatID), state.chats[index].codingWorker?.id == workerID else { return }
         state.chats[index].codingWorker?.finish(result: result)
+        // A cancelled run was stopped on purpose: nothing wakes the chat, and its queue keeps the user's pause.
+        if result.status == .cancelled {
+            state.chats[index].codingWorker?.markWakeDelivered()
+            persist()
+            refreshDockBadge()
+            return
+        }
         guard !state.chats[index].isArchived else { persist(); return }
         wakeAfterCodingWorker(chatID: chatID, text: CodingWorkerWake.message(for: result))
     }
@@ -286,36 +326,66 @@ import ContextTranscript
                    identifier: worker.wakeLocalID, completionID: worker.wakeLocalID, body: recap)
     }
 
-    func stopCodingWorker(chatID: String) {
+    /// Settles the chat's worker at once. Until its process is gone, `stoppingWorkers` holds the chat's queue and requests.
+    func stopCodingWorker(chatID: String, reason: CodingWorkerStopReason = .userStopped) {
         let active = codingWorkers.removeValue(forKey: chatID)
-        active?.stop()
-        CodingWorkerInbox.removeActiveMarker(chatID: chatID)
+        if let active {
+            active.task?.cancel()
+            let token = UUID(), previous = stoppingWorkers[chatID]?.task
+            stoppingWorkers[chatID] = (token, Task { [weak self] in
+                await previous?.value
+                await active.runner.cancel()
+                guard let self, self.stoppingWorkers[chatID]?.id == token else { return }
+                self.stoppingWorkers.removeValue(forKey: chatID)
+                // A request that a turn wrote meanwhile comes before the messages queued behind it.
+                self.processCodingWorkerRequests(for: chatID)
+                self.scheduleQueue(threadID: chatID)
+                self.refreshDockBadge()
+            })
+        }
+        CodingWorkerInbox.removeActiveMarker(chatID: chatID, root: codingWorkerInboxRoot)
         discardCodingWorkerRequests(for: chatID)
         if let index = chatIndex(chatID), state.chats[index].codingWorker?.isActive == true {
             if let progress = activity.codingWorkerProgress[chatID] {
                 state.chats[index].codingWorker?.updateProgress(turn: progress.turn, activity: progress.activity)
             }
-            state.chats[index].codingWorker?.markStoppedByUser()
+            state.chats[index].codingWorker?.markStopped(reason: reason)
             persist()
         }
         activity.setCodingWorkerProgress(nil, for: chatID)
         if let active {
-            ChatEventLog.append(chat: chatID, kind: "coding-worker", text: "Stopped \(active.id)")
+            ChatEventLog.append(chat: chatID, kind: "coding-worker", text: "Stopped \(active.id) (\(reason))")
             refreshDockBadge()
         }
     }
 
-    func stopCodingWorkers(forProject projectID: UUID) {
+    func stopCodingWorkers(forProject projectID: UUID, reason: CodingWorkerStopReason = .permissionRevoked) {
         let matching = codingWorkers.filter { $0.value.projectID == projectID }.map(\.key)
         for chatID in matching {
-            stopCodingWorker(chatID: chatID)
+            stopCodingWorker(chatID: chatID, reason: reason)
         }
+    }
+
+    func stopAllCodingWorkers(reason: CodingWorkerStopReason = .permissionRevoked) {
+        for chatID in Array(codingWorkers.keys) {
+            stopCodingWorker(chatID: chatID, reason: reason)
+        }
+    }
+
+    /// The chat's workspace belongs to a coding worker that runs or is still stopping, so no turn may start there.
+    func codingWorkerHoldsChat(_ chatID: String) -> Bool {
+        isCodingWorkerActive(chatID: chatID) || stoppingWorkers[chatID] != nil
+    }
+
+    func noteMessageWaitsForCodingWorker() {
+        error = L10n.text("Сообщение ждёт в очереди: оно уйдёт, когда кодер Claude закончит или остановится.",
+                          "The message waits in the queue: it goes out when the Claude coding worker finishes or stops.")
     }
 
     func stopAllCodingWorkersForShutdown() {
         for (chatID, run) in codingWorkers {
             run.stop()
-            CodingWorkerInbox.removeActiveMarker(chatID: chatID)
+            CodingWorkerInbox.removeActiveMarker(chatID: chatID, root: codingWorkerInboxRoot)
             if let index = chatIndex(chatID) {
                 if let progress = activity.codingWorkerProgress[chatID] {
                     state.chats[index].codingWorker?.updateProgress(turn: progress.turn, activity: progress.activity)

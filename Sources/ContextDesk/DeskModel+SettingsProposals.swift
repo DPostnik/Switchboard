@@ -85,6 +85,7 @@ import AgentContract
         // Decided before the change, for the requesting chat's kind only: app-side facts, never the proposal's text.
         let outcome = SettingsProposalOutcome.afterApply(review, notes: chat == nil ? [] : proposalBoundaryNotes(review))
         if state.apply(review) {
+            for project in review.projects { stopCodingWorkers(forProject: project.projectID, reason: .permissionRevoked) }
             persist()
             AppLog.lifecycle.notice("Applied settings proposal \(id, privacy: .public) for \(review.projects.count, privacy: .public) projects")
         }
@@ -209,7 +210,8 @@ import AgentContract
         if let mcpServers { state.projects[index].mcpServers = mcpServers.isEmpty ? nil : mcpServers }
         state.projects[index].reconcileGrantOrigins(previous: previous, source: "settings")
         for chat in state.chats where chat.projectID == id { revokeUserChromeIfNeeded(chat) }
-        stopCodingWorkers(forProject: id)
+        // A worker keeps the permissions it started with, so any change here ends it.
+        stopCodingWorkers(forProject: id, reason: .permissionRevoked)
         persist()
     }
     /// Folders for every project that may be applied (`SharedRoots.usable`); empty until the user adds one.
@@ -220,6 +222,7 @@ import AgentContract
         let kept = SharedRoots.usable(roots)
         if kept != state.sharedRoots ?? [] {
             state.sharedRoots = kept.isEmpty ? nil : kept
+            stopAllCodingWorkers(reason: .permissionRevoked)
             persist()
         }
         return refused
@@ -268,6 +271,7 @@ import AgentContract
         let clamped = settings.clamped
         guard state.resolvedCodingWorker != clamped else { return }
         state.codingWorker = clamped
+        stopAllCodingWorkers(reason: .permissionRevoked)
         persist()
     }
 
@@ -276,6 +280,7 @@ import AgentContract
         let normalized = override.flatMap { $0.isEmpty ? nil : $0 }
         guard state.projects[index].codingWorker != normalized else { return }
         state.projects[index].codingWorker = normalized
+        stopCodingWorkers(forProject: id, reason: .permissionRevoked)
         persist()
     }
 }

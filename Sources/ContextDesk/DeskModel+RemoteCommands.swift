@@ -54,7 +54,7 @@ import AgentContract
         noteChatReferences(chatID: command.chat, text: command.text)
         let session = try await client.createSession(projectPath: project.path, permissions: permissions,
                                                      model: model, route: route, userChromeGrant: chromeGrant, mailGrant: mailGrant,
-                                                     chatDirectory: initialChatDirectoryArguments(id: command.chat, agent: agent, projectPath: project.path, projectName: project.name, permissions: permissions, roleID: role.id))
+                                                     chatDirectory: initialChatDirectoryArguments(id: command.chat, agent: agent, projectPath: project.path, projectID: project.id, projectName: project.name, permissions: permissions, roleID: role.id))
         guard !hasChat(command.chat),
               ConversationIdentity.appID(for: session.nativeID, in: state, connection: session.connection) == nil else { throw RemoteFailure.invalidCommand }
         var chat = Chat(session: session, projectID: project.id, title: ChatTitle.placeholder(), model: model)
@@ -127,6 +127,7 @@ import AgentContract
                     ? .afterApply(review, notes: proposalBoundaryNotes(review)) : .rejected
                 if command.kind == "allow" {
                     guard state.apply(review) else { throw RemoteFailure.invalidCommand }
+                    for project in review.projects { stopCodingWorkers(forProject: project.projectID, reason: .permissionRevoked) }
                 }
                 guard SettingsProposalInbox.remove(review.id, directory: settingsProposalDirectory) else {
                     persist()
@@ -592,10 +593,17 @@ import AgentContract
                 }
                 throw error
             }
-            if let updated = self.chat(chat.id) { revokeUserChromeIfNeeded(updated) }
+            if let updated = self.chat(chat.id) {
+                revokeUserChromeIfNeeded(updated)
+                // A model or effort change alone revokes nothing.
+                if updated.resolvedRole(in: project, catalog: roleCatalog).id != chat.resolvedRole(in: project, catalog: roleCatalog).id
+                    || updated.resolvedAddOns(in: project) != currentAddOns {
+                    stopCodingWorker(chatID: chat.id, reason: .permissionRevoked)
+                }
+            }
             return "submitted"
         case "send":
-            guard !isBusy(threadID: chat.id), runs[chat.id]?.sending != true,
+            guard !isBusy(threadID: chat.id), !codingWorkerHoldsChat(chat.id), runs[chat.id]?.sending != true,
                   !queuedMessages.contains(where: { $0.threadID == chat.id }), !pending.contains(where: { $0.threadID == chat.id }) else { throw RemoteFailure.invalidCommand }
             noteUserJoined(chat.id)
             // Existing delivery preserves routing, project permissions and the desktop's selected chat.

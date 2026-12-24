@@ -1572,5 +1572,51 @@ class ArchiveToolTests(unittest.TestCase):
                 self.module.set_archived(self.options, arguments, archived, timeout=0.1)
 
 
+class CodingWorkerRequestSizeTests(unittest.TestCase):
+    """The encoded request is limited in UTF-8 bytes, the same limit as `CodingWorkerRequest.maxRequestBytes`."""
+
+    def setUp(self):
+        self.module = load_module("chat_directory_worker_size", RUNTIME_DIR / "server.py")
+        self.tmp = Path(tempfile.mkdtemp(prefix="cw-size-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def run_worker(self, name, arguments):
+        folder = self.tmp / name
+        options = SimpleNamespace(coding_worker=str(folder), chat="chat-1")
+        try:
+            return folder, self.module.run_coding_worker(options, arguments), None
+        except ValueError as error:
+            return folder, None, str(error)
+
+    def arguments(self, padding):
+        # Cyrillic items take two bytes per character, so every per-field character limit holds.
+        chunks = [500] * (padding // 500) + ([padding % 500] if padding % 500 else [])
+        return {"goal": "Цель", "files": ["ф" * 500] * 40, "constraints": ["ж" * 500] * 10, "decisions": ["a" * size for size in chunks]}
+
+    def test_the_limit_counts_utf8_bytes_and_writes_nothing_above_it(self):
+        base = 1000
+        folder, result, error = self.run_worker("probe", self.arguments(base))
+        self.assertIsNone(error)
+        probe = next(folder.glob("*.request.json")).stat().st_size
+        # Every further list item adds 4 bytes (`"", `) to its text.
+        def sized(target):
+            for padding in range(base, 20001):
+                items = -(-padding // 500)
+                if probe + (padding - base) + 4 * (items - base // 500) == target:
+                    return self.arguments(padding)
+            self.fail("no padding gives the target size")
+        folder, result, error = self.run_worker("exact", sized(65536))
+        self.assertIsNone(error)
+        self.assertEqual(result["status"], "started")
+        self.assertEqual(next(folder.glob("*.request.json")).stat().st_size, 65536)
+        folder, result, error = self.run_worker("over", sized(65537))
+        self.assertIsNotNone(error, "65537 bytes must be refused")
+        self.assertIn("65536", error)
+        self.assertIn("65537", error)
+        self.assertIn("байт", error)
+        self.assertIn("bytes", error)
+        self.assertEqual(list(folder.glob("*")) if folder.exists() else [], [])
+
+
 if __name__ == "__main__":
     unittest.main()

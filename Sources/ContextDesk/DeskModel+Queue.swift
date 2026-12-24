@@ -113,6 +113,7 @@ import AgentContract
         guard let message = queuedMessages.first(where: { $0.id == id }), chatIsAvailable(message.threadID), chatConnected(message.threadID),
               !isChangingChat(message.threadID), !isArchived(message.threadID) else { return }
         let thread = message.threadID
+        guard !codingWorkerHoldsChat(thread) else { noteMessageWaitsForCodingWorker(); return }
         let run = runs[thread] ?? ChatRunState()
         guard !run.sending, run.priorityMessageID == nil,
               !run.running || run.turnID != nil else { return }
@@ -203,7 +204,7 @@ import AgentContract
         for (id, run) in runs where run.running || run.sending {
             reasons.insert(id.hasPrefix("job:") ? L10n.text("Запуск задания", "Scheduled run starting") : L10n.text("Выполняется: ", "Running: ") + title(id))
         }
-        for id in codingWorkers.keys { reasons.insert(L10n.text("Работает кодер: ", "Coding worker running: ") + title(id)) }
+        for id in Set(codingWorkers.keys).union(stoppingWorkers.keys) { reasons.insert(L10n.text("Работает кодер: ", "Coding worker running: ") + title(id)) }
         for action in pending { reasons.insert(L10n.text("Ждёт твоего действия: ", "Waiting for your action: ") + title(action.threadID)) }
         for id in backgroundWorkChatIDs { reasons.insert(L10n.text("Ждёт фоновые задачи: ", "Waiting for background tasks: ") + title(id)) }
         for message in queuedMessages where runs[message.threadID].map({ !$0.queuePaused }) ?? false {
@@ -231,7 +232,8 @@ import AgentContract
     }
     private func drainQueue(threadID: String) async {
         let run = runs[threadID] ?? ChatRunState()
-        guard chatIsAvailable(threadID), !isChangingChat(threadID), !isArchived(threadID), !run.queuePaused, !run.running, !run.sending, chatConnected(threadID), chatAuthenticated(threadID),
+        guard !codingWorkerHoldsChat(threadID),
+              chatIsAvailable(threadID), !isChangingChat(threadID), !isArchived(threadID), !run.queuePaused, !run.running, !run.sending, chatConnected(threadID), chatAuthenticated(threadID),
               let next = queuedMessages.first(where: { $0.threadID == threadID }),
               let project = state.projects.first(where: { $0.id == next.projectID }) else { return }
         let nextProject = project
@@ -269,7 +271,7 @@ import AgentContract
     }
     func scheduleQueue(threadID: String) {
         let run = runs[threadID] ?? ChatRunState()
-        guard !run.queuePaused, !run.running, !run.sending,
+        guard !run.queuePaused, !run.running, !run.sending, !codingWorkerHoldsChat(threadID),
               queuedMessages.contains(where: { $0.threadID == threadID }) else { return }
         Task { await drainQueue(threadID: threadID) }
     }

@@ -33,7 +33,7 @@ extension DeskModel {
         let mail = try await MailBroker.shared.grant(chat: id, connectors: permissions.effective.connectors, scheduled: false)
         let session = try await client.createSession(projectPath: project.path, permissions: permissions, model: model, route: .direct,
                                                      browserProfile: browserProfile, userChromeGrant: chrome, mailGrant: mail,
-                                                     chatDirectory: initialChatDirectoryArguments(id: id, agent: agent, projectPath: project.path, projectName: project.name, permissions: permissions, roleID: role.id, coordinator: coordinator))
+                                                     chatDirectory: initialChatDirectoryArguments(id: id, agent: agent, projectPath: project.path, projectID: project.id, projectName: project.name, permissions: permissions, roleID: role.id, coordinator: coordinator))
         guard ConversationIdentity.appID(for: session.nativeID, in: state, connection: session.connection) == nil else { throw ConversationIdentity.invalidStorage }
         var chat = Chat(session: session, projectID: project.id, title: title, model: model)
         chat.id = id; chat.effort = effort; chat.route = .direct; chat.inheritsProjectAccess = true

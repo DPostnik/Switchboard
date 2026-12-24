@@ -315,7 +315,17 @@ Do not reopen these without the user.
   disallowed via `--disallowedTools AskUserQuestion` and denied before `unrestricted`, capability
   ledger attributed to parent `chatID`, minimal diagnostics-only `switchboard_chats` without
   `run_coding_worker` to prevent recursion). Stopping
-  the chat or changing project roles/settings immediately terminates active workers (invariant 10).
+  the chat terminates its worker. Ten changes also revoke running workers at once (invariant 10): project
+  roles/access (`updateProjectRoles`), chat role (`selectRole`), chat add-on (`toggleAddOn`), a role or add-on
+  change from the phone (`configure`; a model or effort change alone does not), an applied settings proposal
+  (desktop or phone), shared folders (`updateSharedRoots`), global and project worker settings
+  (`updateCodingWorkerSettings`, `updateProjectCodingWorker`), project deletion, and chat deletion.
+  Until the stopped process is gone (`stoppingWorkers`), the chat starts no turn and no new worker; messages
+  wait in its queue, as they do while a worker runs. A request file stays untouched during a turn and is consumed
+  after it. A request over 64 KiB (65536 UTF-8 bytes) is refused by `server.py`; the app checks the same limit,
+  does not read such a file, and tells the chat once. Boot stops workers left by a previous launch before it marks their
+  chats interrupted: only processes with a `cw:` chat label whose owner process is dead (or, in this instance,
+  that no run owns), checked by PID and start time.
   Completion, plan-mismatch escalation, timeout, cancellation, or rate-limit/auth failure queues
   one persisted idempotent wakeup wrapped in `<coding-worker-report-<12hex> untrusted-data="true">`.
   A worker that an app exit interrupted wakes its chat the same way once after the next launch;

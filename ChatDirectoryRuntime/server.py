@@ -893,6 +893,9 @@ def backlog_write_available(options):
     return backlog_read_available(options) and bool(getattr(options, "backlog_allow_writes", False))
 
 
+# The app refuses a larger request file (`CodingWorkerRequest.maxRequestBytes`).
+MAX_CODING_WORKER_REQUEST_BYTES = 65536
+
 CODING_WORKER_TOOL = {
     "name": "run_coding_worker",
     "description": "Delegate a non-trivial coding task to Switchboard's sandboxed Claude CLI worker in this chat's workspace. "
@@ -1023,6 +1026,13 @@ def run_coding_worker(options, arguments):
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    if len(encoded) > MAX_CODING_WORKER_REQUEST_BYTES:
+        raise ValueError(
+            f"The coding worker request is {len(encoded)} bytes in UTF-8; the limit is {MAX_CODING_WORKER_REQUEST_BYTES} bytes. "
+            "Nothing was started. Shorten the specification or split the task. / "
+            f"Запрос кодеру занимает {len(encoded)} байт в UTF-8, лимит {MAX_CODING_WORKER_REQUEST_BYTES} байт. "
+            "Ничего не запущено. Сократи спецификацию или раздели задачу."
+        )
     target = worker_dir / f"{worker_id}.request.json"
     fd, tmp_path = tempfile.mkstemp(prefix=".cw-", suffix=".tmp", dir=str(worker_dir))
     try:

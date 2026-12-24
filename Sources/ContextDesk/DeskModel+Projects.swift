@@ -145,7 +145,10 @@ import ContextCore
                               "The project has scheduled jobs. Delete them or move them to another project, then delete the project.")
             return
         }
+        // First: wait for any running worker of this project to exit before archiving its chats.
+        stopCodingWorkers(forProject: id, reason: .permissionRevoked)
         let active = state.chats.filter { $0.projectID == id && !$0.isArchived }.map(\.id)
+        for chatID in active { await stoppingWorkers[chatID]?.task.value }
         await archiveChats(active)
         guard !state.chats.contains(where: { $0.projectID == id && !$0.isArchived }) else { return } // archiveChats reported why.
         guard state.removeProject(id) else { return }

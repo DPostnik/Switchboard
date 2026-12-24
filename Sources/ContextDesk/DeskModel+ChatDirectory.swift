@@ -51,7 +51,9 @@ import AgentContract
                                              chatArchiveDir: isInteractive && chat.isCoordinator ? chatArchiveDirectory.path : nil) + review
     }
     /// Reserve the final tool scope before Codex creates an in-memory-only empty thread.
+    /// `projectPath` is the chat's folder; in a worktree it differs from the project's own path, so `projectID` names the project.
     func initialChatDirectoryArguments(id: String, agent: AgentConnectionID, projectPath: String,
+                                       projectID: UUID? = nil,
                                        projectName: String? = nil,
                                        permissions: AgentPermissionProfile,
                                        roleID: String? = nil,
@@ -71,7 +73,7 @@ import AgentContract
         let appState = !scheduled && ChatDirectory.appStateAllowed(roleID: roleID)
         let scheduleControl = appState && ChatDirectory.scheduleWriteAllowed(roleID: roleID) ? scheduleControlDirectory.path : nil
         let supportsCrossReview = !scheduled && AgentIntegrationFactory.planReview.defaultReviewer(for: agent) != nil
-        let project = state.projects.first { $0.path == projectPath }
+        let project = projectID.flatMap { id in state.projects.first { $0.id == id } } ?? state.projects.first { $0.path == projectPath }
         let codingWorkerDir = codingWorkerDirectoryPath(
             chatID: id,
             connection: agent,
@@ -99,7 +101,7 @@ import AgentContract
               useSubagents != false,
               ChatDirectory.codingWorkerAllowed(roleID: roleID),
               resolvedCodingWorker(for: project).enabled else { return nil }
-        return CodingWorkerInbox.ensureChatDirectory(chatID: chatID).path
+        return CodingWorkerInbox.ensureChatDirectory(chatID: chatID, root: codingWorkerInboxRoot).path
     }
     /// Remembers the chats the user names in a message to this chat (`switchboard-chat:<ID>`, a chat ID or its agent
     /// session ID), so this chat may inspect them. IDs of unknown chats are ignored.

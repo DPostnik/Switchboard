@@ -518,3 +518,120 @@ private func runControlFixtureWorker(
     #expect(opRun.log["ask_user"]?["behavior"].string == "deny")
     #expect(opRun.capabilities.contains { $0.tool == "AskUserQuestion" && $0.decision == .unsupportedTool && $0.reason == "unsupportedTool" })
 }
+
+@Test func codingWorkerInboxReportsOversizedRequestsWithoutDeletingThem() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("swb-cw-size-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    func write(_ id: String, bytes: Int) throws -> URL {
+        // Cyrillic text: the limit counts UTF-8 bytes, not characters.
+        let head = #"{"id":"\#(id)","chat_id":"mobile:a","goal":"Цель","files":[],"decisions":[],"constraints":["#
+        let tail = "]}"
+        var item = String(repeating: "ф", count: (bytes - head.utf8.count - tail.utf8.count - 2) / 2)
+        item += String(repeating: "a", count: bytes - head.utf8.count - tail.utf8.count - 2 - item.utf8.count)
+        let data = Data((head + "\"" + item + "\"" + tail).utf8)
+        #expect(data.count == bytes)
+        let url = CodingWorkerInbox.ensureChatDirectory(chatID: "mobile:a", root: root).appendingPathComponent("\(id).request.json")
+        try data.write(to: url)
+        return url
+    }
+    _ = try write("cw-fits", bytes: 65536)
+    let big = try write("cw-big", bytes: 65537)
+    let one = CodingWorkerInbox.loadWithDiagnostics(chatID: "mobile:a", root: root)
+    #expect(one.requests.map(\.request.id) == ["cw-fits"])
+    #expect(one.oversized.map(\.workerID) == ["cw-big"] && one.oversized.first?.byteCount == 65537 && one.oversized.first?.chatID == "mobile:a")
+    // A scan of all chats knows only the folder.
+    #expect(CodingWorkerInbox.loadWithDiagnostics(root: root).oversized.map(\.chatID) == [CodingWorkerInbox.folderName(chatID: "mobile:a")])
+    #expect(FileManager.default.fileExists(atPath: big.path) && CodingWorkerInbox.hasPendingRequest(chatID: "mobile:a", root: root))
+    for language in [AppLanguage.russian, .english] {
+        let text = CodingWorkerWake.oversizedRequestMessage(byteCount: 65537, language: language)
+        #expect(text.contains("65537") && text.contains("65536") && text.contains(language == .russian ? "байт" : "bytes"))
+    }
+    CodingWorkerInbox.writeActiveMarker(chatID: "mobile:a", workerID: "cw-new", root: root)
+    let marker = CodingWorkerInbox.chatDirectory(chatID: "mobile:a", root: root).appendingPathComponent(CodingWorkerInbox.activeMarkerName)
+    CodingWorkerInbox.removeActiveMarker(chatID: "mobile:a", matchingWorkerID: "cw-old", root: root)
+    #expect(FileManager.default.fileExists(atPath: marker.path))
+    CodingWorkerInbox.removeActiveMarker(chatID: "mobile:a", matchingWorkerID: "cw-new", root: root)
+    #expect(!FileManager.default.fileExists(atPath: marker.path))
+    try Data("broken".utf8).write(to: marker)
+    CodingWorkerInbox.removeActiveMarker(chatID: "mobile:a", matchingWorkerID: "cw-new", root: root)
+    #expect(!FileManager.default.fileExists(atPath: marker.path))
+    CodingWorkerInbox.writeActiveMarker(chatID: "mobile:a", workerID: "cw-new", root: root)
+    CodingWorkerInbox.removeStaleArtifacts(root: root)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: marker.deletingLastPathComponent().path).isEmpty)
+}
+
+@Test func codingWorkerStopReasonsSettleTheStateWithoutAWakeup() {
+    let reasons: [CodingWorkerStopReason] = [.userStopped, .permissionRevoked, .chatClosed]
+    for reason in reasons {
+        var state = CodingWorkerState(id: "cw", goal: "G", model: "m", effort: "medium", maxTurns: 25, timeoutSeconds: 600)
+        state.markStopped(reason: reason)
+        #expect(state.status == .cancelled && state.wakeDelivered && state.finishedAt != nil && state.interruptedByRestart == nil)
+        #expect(state.error == reason.message)
+    }
+    #expect(Set(reasons.map(\.message)).count == 3)
+}
+
+@Test func codingWorkerStoppedDuringTheVersionCheckIsCancelledNotFailed() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("swb-cw-version-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let binary = root.appendingPathComponent("claude.py"), probed = root.appendingPathComponent("probed"), launched = root.appendingPathComponent("launched")
+    try Data(#"""
+    #!\#(fixturePython)
+    import sys, time
+    if '--version' in sys.argv:
+        open(\#(probed.path.debugDescription), 'w').close()
+        time.sleep(30)
+        sys.exit(0)
+    open(\#(launched.path.debugDescription), 'w').close()
+    """#.utf8).write(to: binary)
+    try installFixtureExecutable(at: binary)
+    let runner = ClaudeCodingWorkerRunner()
+    let input = CodingWorkerExecutionInput(
+        request: CodingWorkerRequest(id: "cw-version", chatID: "chat", goal: "Do it"), model: "claude-opus-5-6", effort: "medium",
+        maxTurns: 5, timeoutSeconds: 60, cwd: root.path, profile: AgentRoleCatalog.preset(AgentRoleID.fullOperator).profile, chatID: "chat",
+        home: root.appendingPathComponent("home"), executableOverride: binary)
+    let run = Task { await runner.run(input, onProgress: { _ in }, onCapability: { _ in }) }
+    for _ in 0..<1000 where !FileManager.default.fileExists(atPath: probed.path) { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(FileManager.default.fileExists(atPath: probed.path))
+    run.cancel()
+    await runner.cancel()
+    let result = await run.value
+    #expect(result.status == .cancelled, "\(result.error ?? "")")
+    #expect(!FileManager.default.fileExists(atPath: launched.path))
+}
+
+@Test func captureGitSummaryReadsMoreThanAPipeHolds() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("swb-cw-git-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let git = Process()
+    git.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+    git.arguments = ["init", "-q", root.path]
+    try git.run()
+    git.waitUntilExit()
+    #expect(git.terminationStatus == 0)
+    let padding = String(repeating: "n", count: 200)
+    for index in 0..<500 { FileManager.default.createFile(atPath: root.appendingPathComponent("\(index)-\(padding)").path, contents: nil) }
+    let summary = await ClaudeCodingWorkerRunner.captureGitSummary(cwd: root.path)
+    #expect(summary.files.count == 500 && summary.files.joined().utf8.count > 65536)
+}
+
+@Test func orphanedCodingWorkersAreSelectedOnlyByTheirLabel() {
+    func record(_ pid: Int32, parent: Int32 = 1, chat: String?, instance: String? = "me", owner: Int32? = 100, path: String = "/bin/claude",
+                labelsRead: Bool = true) -> ProcessRecord {
+        ProcessRecord(pid: pid, parent: parent, started: Date(timeIntervalSince1970: 1), path: path, command: path, chat: chat,
+                      instance: instance, owner: owner, labelsRead: labelsRead)
+    }
+    let table = [
+        record(10, chat: "cw:a:1"), record(11, chat: "cw:b:2"), record(12, chat: "a"), record(13, chat: nil),
+        record(14, chat: "cw:c:3", instance: "old", owner: 999), record(15, chat: "cw:d:4", instance: "other", owner: 998),
+        record(16, chat: "a", instance: "old", owner: 999), record(17, chat: "cw:e:5", instance: nil, owner: 999),
+        record(20, parent: 14, chat: nil, instance: nil, labelsRead: false), record(21, parent: 20, chat: nil, instance: nil, labelsRead: false),
+        record(22, parent: 12, chat: nil, instance: nil, labelsRead: false), record(23, chat: "cw:f:6", labelsRead: false),
+        record(24, chat: "cw:g:7", path: "/Applications/Switchboard.app/Contents/MacOS/Switchboard"),
+    ]
+    let selected = ProcessSelection.orphanedCodingWorkers(in: table, activeLabels: ["cw:b:2"], instance: "me", selfPID: 100) { $0 == 998 }
+    // 11 runs now; 15 belongs to a live Switchboard; 16 is an ordinary chat of a dead one; 22 hangs under a chat's process.
+    #expect(selected.map(\.pid) == [10, 14, 20, 21])
+}
