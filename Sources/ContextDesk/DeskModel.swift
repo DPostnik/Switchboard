@@ -514,8 +514,7 @@ struct ChatRunState: Equatable {
         }
         set {
             if let index = chatID.flatMap(chatIndex) {
-                state.chats[index].effort = newValue
-                persist()
+                setEffort(newValue, chatAt: index)
             } else { pickNewChatModel { $0.effort = newValue } }
         }
     }
@@ -1260,9 +1259,7 @@ struct ChatRunState: Equatable {
     func selectModel(_ model: String) {
         guard !isChangingChat(currentRunKey) else { return }
         if let index = chatID.flatMap(chatIndex) {
-            state.chats[index].model = model
-            state.chats[index].effort = "medium"
-            persist()
+            setModel(model, chatAt: index)
         } else {
             // A new chat's pick holds for the project's next chat only; its effort follows the defaults again.
             pickNewChatModel { $0.model = model; $0.effort = nil }
@@ -1708,6 +1705,8 @@ struct ChatRunState: Equatable {
         if let chat = selectedChat { return chat.resolvedRole(in: project, catalog: roleCatalog) }
         return newChatRole(for: project) ?? project.chatRole(roleCatalog)
     }
+    /// The coordinator's role and add-ons are fixed: it follows its project (user decision 2026-12-24).
+    var selectedChatIsCoordinator: Bool { selectedChat?.isCoordinator == true }
     /// The explicit role picked for the project's next new chat, if it still exists in the catalog.
     func newChatRole(for project: Project) -> AgentRole? { roleCatalog.role(newChatRoles[project.id]) }
     var accessMode: AccessMode { currentRole.legacyAccessMode }
@@ -1755,7 +1754,7 @@ struct ChatRunState: Equatable {
     }
     /// Turns one add-on on or off for the selected chat (from the next message) or for the new chat.
     func toggleAddOn(_ addOn: RoleAddOn) {
-        guard !busy, !sending, !isChangingChat(currentRunKey) else { return }
+        guard !busy, !sending, !isChangingChat(currentRunKey), !selectedChatIsCoordinator else { return }
         var addOns = currentAddOns
         if addOns.contains(addOn) { addOns.remove(addOn) } else { addOns.insert(addOn) }
         if let index = chatID.flatMap(chatIndex) {
@@ -1791,7 +1790,7 @@ struct ChatRunState: Equatable {
     /// A chat's role (nil follows the project). For a new chat it is the role of the chat being created only;
     /// the project default changes in the project settings (`updateProjectRoles`). The legacy mode stays in step for the phone.
     func selectRole(_ id: String?) {
-        guard !busy, !sending, !isChangingChat(currentRunKey) else { return }
+        guard !busy, !sending, !isChangingChat(currentRunKey), !selectedChatIsCoordinator else { return }
         guard id == nil || roleCatalog.role(id) != nil else { return }
         if let index = chatID.flatMap(chatIndex) {
             state.chats[index].roleID = id
@@ -2258,7 +2257,7 @@ struct ChatRunState: Equatable {
                 project: project,
                 roleID: targetRoleID,
                 useSubagents: useSubagents,
-                isInteractive: scheduledRun == nil && chat(id)?.chatSearch != true
+                isInteractive: scheduledRun == nil && chat(id)?.chatSearch != true && chat(id)?.isCoordinator != true
             )
             let submittedTurn: String?
             do {

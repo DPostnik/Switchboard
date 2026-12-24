@@ -194,11 +194,28 @@ extension DeskModel {
         if traits(currentAgent).contains(.sessionModels) { return sessionEffort(effort, model: currentModel, agent: currentAgent) }
         return effort
     }
+    /// Holds from the chat's next message.
+    func setModel(_ value: String, chatAt index: Int) {
+        state.chats[index].model = value
+        // A catalog's levels hold for all its models; another agent's model may not have the old level.
+        if modelCatalog(state.chats[index].nativeSession?.connection) == nil { state.chats[index].effort = "medium" }
+        rememberCoordinatorModel(state.chats[index])
+        saveAgentChoice()
+    }
+    func setEffort(_ value: String, chatAt index: Int) {
+        state.chats[index].effort = value
+        rememberCoordinatorModel(state.chats[index])
+        saveAgentChoice()
+    }
+    func rememberCoordinatorModel(_ chat: Chat) {
+        guard chat.isCoordinator, let connection = chat.nativeSession?.connection else { return }
+        state.coordinatorModel = CoordinatorModelChoice(connection: connection, choice: ModelChoice(model: chat.model, effort: chat.effort))
+    }
     /// In a new chat the pick holds for the project's next chat only; the defaults change through
     /// `saveCurrentModelAsDefault` and the project settings.
     func selectCurrentModel(_ value: String) {
         if modelCatalog(currentAgent) != nil {
-            if let index = chatID.flatMap(chatIndex) { state.chats[index].model = value; saveAgentChoice() }
+            if let index = chatID.flatMap(chatIndex) { setModel(value, chatAt: index) }
             else { pickNewChatModel { $0.model = value } }
         } else { selectModel(value) }
     }
@@ -211,7 +228,7 @@ extension DeskModel {
     }
     func selectClaudeEffort(_ value: String) {
         guard let catalog = modelCatalog(currentAgent), catalog.isDispatchableEffort(value) else { return }
-        if let index = chatID.flatMap(chatIndex) { state.chats[index].effort = value; saveAgentChoice() }
+        if let index = chatID.flatMap(chatIndex) { setEffort(value, chatAt: index) }
         else { pickNewChatModel { $0.effort = value } }
     }
 }

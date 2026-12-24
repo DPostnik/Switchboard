@@ -557,19 +557,29 @@ import AgentContract
             let role = try remoteRole(change.options)
             let currentAddOns = chat.resolvedAddOns(in: project)
             let addOns = try remoteAddOns(change.options, allowed: remoteAllowedAddOns(project: project).union(currentAddOns))
+            // Only the coordinator's model may change.
+            if chat.isCoordinator {
+                guard (role ?? project.chatRole(roleCatalog)).id == chat.resolvedRole(in: project, catalog: roleCatalog).id,
+                      addOns.map({ $0 == currentAddOns }) != false else { throw RemoteFailure.invalidCommand }
+            }
+            let coordinatorModel = state.coordinatorModel
             configuringRemoteChats.insert(chat.id)
             defer { configuringRemoteChats.remove(chat.id); objectWillChange.send() }
             guard let index = chatIndex(chat.id) else { throw RemoteFailure.invalidCommand }
             state.chats[index].model = selectedModelID
             if let requestedEffort { state.chats[index].effort = requestedEffort }
             else if chat.model != selectedModelID { state.chats[index].effort = defaultEffortForModel }
-            state.chats[index].roleID = role?.id
-            state.chats[index].accessMode = role?.legacyAccessMode
-            state.chats[index].inheritsProjectAccess = role == nil
+            rememberCoordinatorModel(state.chats[index])
+            if !chat.isCoordinator {
+                state.chats[index].roleID = role?.id
+                state.chats[index].accessMode = role?.legacyAccessMode
+                state.chats[index].inheritsProjectAccess = role == nil
+            }
             // Unchanged add-ons keep following the project; a change stores them for this chat, as the desktop chip does.
             if let addOns, addOns != currentAddOns { state.chats[index].roleAddOns = Self.remoteAddOnIDs(addOns) }
             do { try await store.save(state) }
             catch {
+                state.coordinatorModel = coordinatorModel
                 if let index = chatIndex(chat.id) {
                     state.chats[index].model = chat.model; state.chats[index].effort = chat.effort
                     state.chats[index].accessMode = chat.accessMode; state.chats[index].inheritsProjectAccess = chat.inheritsProjectAccess

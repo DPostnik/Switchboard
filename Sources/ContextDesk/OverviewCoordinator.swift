@@ -13,6 +13,8 @@ import Foundation
     let composer = ComposerState()
     /// The first message is creating the chat.
     @Published private(set) var starting = false
+    /// The user's change of provider is connecting the new agent and closing the old conversation.
+    @Published private(set) var changingAgent = false
     /// The chat whose messages `transcript` holds.
     private var loadedChatID: String?
     /// The project page that was open when a message was written, by message ID: a queued message goes out later.
@@ -27,6 +29,99 @@ import Foundation
     var home: Project? {
         let projects = model.state.visibleProjects
         return projects.first { $0.path == model.backlogHub?.hubPath } ?? projects.first
+    }
+
+    // MARK: Model
+
+    /// The conversation's agent; before the first message, the one that will start it.
+    var agent: AgentConnectionID? {
+        if let connection = chat?.nativeSession?.connection { return connection }
+        if let picked = state.coordinatorModel?.connection, agents.contains(picked) { return picked }
+        return model.backgroundChatAgent
+    }
+    /// Installed agents that give the coordinator its chat tools and keep every restriction of its role.
+    var agents: [AgentConnectionID] {
+        guard let project = chat.flatMap({ model.project($0.projectID) }) ?? home else { return [] }
+        let role = chat?.resolvedRole(in: project, catalog: model.roleCatalog) ?? project.chatRole(model.roleCatalog)
+        let permissions = role.profile(for: project, addOns: chat?.resolvedAddOns(in: project) ?? DeskModel.projectAddOns(project), sharedRoots: model.sharedRoots)
+        return model.selectableAgentIDs.filter {
+            model.traits($0).contains(.chatDirectory) && model.agentState($0).descriptor?.permissions.unmet(permissions).isEmpty != false
+        }
+    }
+    /// What the next message is sent with.
+    var selection: (model: String, effort: String) {
+        if let chat { return (model.dispatchModel(chat), model.dispatchEffort(chat)) }
+        guard let agent else { return ("", "") }
+        return newSelection(agent)
+    }
+    /// The user's pick while the agent still runs it, otherwise the defaults of a new chat.
+    private func newSelection(_ agent: AgentConnectionID) -> (model: String, effort: String) {
+        let saved = state.coordinatorModel.flatMap { $0.connection == agent ? $0.choice : nil } ?? ModelChoice()
+        let id = saved.model.flatMap { runs($0, on: agent) ? $0 : nil } ?? model.resolvedDefaultModel(agent, project: home?.id)
+        let effort = saved.effort ?? model.resolvedDefaultEffort(agent, project: home?.id)
+        return (id, model.traits(agent).contains(.sessionModels) ? model.sessionEffort(effort, model: id, agent: agent) : effort)
+    }
+    private func runs(_ id: String, on agent: AgentConnectionID) -> Bool {
+        if let catalog = model.modelCatalog(agent) { return catalog.requirementNote(id) == nil }
+        let listed = model.agentState(agent).models
+        return id.isEmpty || listed.isEmpty || listed.contains { $0.id == id }
+    }
+    private var state: SavedState { model.state }
+
+    var canChangeModel: Bool {
+        !starting && !changingAgent && chat.map { !model.isBusy(threadID: $0.id) && !model.isSending(threadID: $0.id) && !model.isChangingChat($0.id) } != false
+    }
+    func select(model id: String) {
+        guard canChangeModel else { return }
+        if let index = chat.flatMap({ model.chatIndex($0.id) }) { model.setModel(id, chatAt: index) }
+        else { pick(ModelChoice(model: id)) }
+    }
+    func select(effort: String) {
+        guard canChangeModel else { return }
+        if let index = chat.flatMap({ model.chatIndex($0.id) }) { model.setEffort(effort, chatAt: index) }
+        else { pick(ModelChoice(model: selection.model, effort: effort)) }
+    }
+    private func pick(_ choice: ModelChoice) {
+        guard let agent else { return }
+        model.state.coordinatorModel = CoordinatorModelChoice(connection: agent, choice: choice)
+        model.persist()
+    }
+
+    /// Why the conversation cannot be closed for another provider now; nil when it can.
+    var agentChangeRefusal: String? {
+        guard let chat else { return nil }
+        if model.queuedMessages.contains(where: { $0.threadID == chat.id }) || model.handoffProposalsByChat[chat.id]?.isEmpty == false || model.settingsProposalsByChat[chat.id]?.isEmpty == false {
+            return L10n.text("В этом разговоре есть нерешённая карточка или сообщение в очереди. Сначала разбери их.",
+                             "This conversation has an undecided card or a queued message. Settle it first.")
+        }
+        guard model.canDeleteChat(chat.id) else {
+            return L10n.text("Сейчас разговор нельзя закрыть: координатор отвечает, ждёт тебя или его агент не подключён.",
+                             "The conversation cannot be closed now: the coordinator is replying, waits for you, or its agent is not connected.")
+        }
+        return nil
+    }
+    /// A session belongs to its agent, so another provider needs a new conversation; the current one goes to the archive.
+    /// The new agent must be ready first: a failure leaves everything as it was.
+    func select(agent: AgentConnectionID) async {
+        guard canChangeModel, agent != self.agent, agents.contains(agent), agentChangeRefusal == nil else { return }
+        changingAgent = true; defer { changingAgent = false }
+        do { try await model.requireReadyAgent(agent) }
+        catch { model.error = error.localizedDescription; return }
+        // Connecting takes a while and reports what the agent can enforce.
+        guard agents.contains(agent) else {
+            model.error = L10n.text("Агент \(model.agentName(agent)) не поддерживает роль координатора. Ничего не изменилось.",
+                                    "\(model.agentName(agent)) does not support the coordinator's role. Nothing was changed.")
+            return
+        }
+        if let chat {
+            if let refusal = agentChangeRefusal { model.error = refusal; return }
+            await model.archiveChats([chat.id])
+            // `archiveChats` has shown the reason.
+            guard model.isArchived(chat.id) else { return }
+        }
+        model.state.coordinatorModel = CoordinatorModelChoice(connection: agent)
+        model.persist()
+        await load()
     }
 
     // MARK: Messages
@@ -62,7 +157,7 @@ import Foundation
 
     // MARK: Actions
 
-    var canSend: Bool { composer.hasMessage && !starting && !model.shuttingDown && home != nil && chat.map { !model.isChangingChat($0.id) } != false }
+    var canSend: Bool { composer.hasMessage && !starting && !changingAgent && !model.shuttingDown && home != nil && chat.map { !model.isChangingChat($0.id) } != false }
 
     func send() async {
         guard canSend else { return }
@@ -89,11 +184,11 @@ import Foundation
     }
 
     private func create(showing text: String, _ message: String) async throws -> Chat {
-        guard let project = home, let agent = model.backgroundChatAgent else { throw ConversationIdentity.unavailable }
+        guard let project = home, let agent else { throw ConversationIdentity.unavailable }
         starting = true; defer { starting = false }
         transcript.merge(TranscriptItem(id: message, kind: "user", text: text, phase: L10n.text("Отправляется…", "Sending…")))
         try await model.requireReadyAgent(agent)
-        let choice = model.resolveValidatedHandoffModelAndEffort(agent: agent, model: nil, effort: nil, project: project.id)
+        let choice = newSelection(agent)
         let chat = try await model.createBackgroundChat(in: project, agent: agent, model: choice.model, effort: choice.effort,
                                                         title: L10n.text("Координатор", "Coordinator"), coordinator: true) {
             // Auto-archive would end the conversation.
@@ -106,7 +201,7 @@ import Foundation
     func stop() async { if let chat { await model.interruptThread(chat.id) } }
 
     /// The next message starts a new chat; the old one stays in the archive.
-    var canStartOver: Bool { chat.map { model.canDeleteChat($0.id) } == true && !starting }
+    var canStartOver: Bool { chat.map { model.canDeleteChat($0.id) } == true && !starting && !changingAgent }
     func startOver() async {
         guard canStartOver, let chat else { return }
         await model.archiveChats([chat.id])

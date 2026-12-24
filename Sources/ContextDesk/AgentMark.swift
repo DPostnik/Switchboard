@@ -42,27 +42,28 @@ struct AgentMark: View {
 
 /// The provider switcher inside the unified model popover for a new chat: one segment per installed agent.
 struct AgentToggle: View {
-    @ObservedObject var model: DeskModel
+    let model: DeskModel
+    let agents: [AgentConnectionID]
+    let selection: AgentConnectionID
+    let select: (AgentConnectionID) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The selected segment's background slides between segments.
     @Namespace private var thumb
 
     var body: some View {
         HStack(spacing: .ui(2)) {
-            ForEach(model.selectableAgentIDs, id: \.self) { id in segment(id) }
+            ForEach(agents, id: \.self) { id in segment(id) }
         }
         .padding(.ui(3))
         .background(DeskPalette.subtle, in: RoundedRectangle(cornerRadius: .ui(8)))
-        .disabled(model.busy || model.sending)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(L10n.text("Провайдер нового чата", "Provider for the new chat"))
     }
 
     private func segment(_ id: AgentConnectionID) -> some View {
-        let selected = model.currentAgent == id
+        let selected = selection == id
         let name = model.agentName(id)
         return Button {
-            withAnimation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.85)) { model.selectAgent(id) }
+            withAnimation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.85)) { select(id) }
         } label: {
             HStack(spacing: .ui(4)) {
                 AgentMark(profile: model.profile(id), size: .ui(11), tinted: selected)

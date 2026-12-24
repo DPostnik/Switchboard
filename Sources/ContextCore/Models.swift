@@ -352,6 +352,17 @@ public struct ArchiveSummaryModelChoice: Codable, Hashable, Sendable {
     }
 }
 
+/// What the user picked for the Overview coordinator. It also holds for its later conversations.
+public struct CoordinatorModelChoice: Codable, Hashable, Sendable {
+    public var connection: AgentConnectionID
+    /// Absent fields follow the defaults of a new chat.
+    public var choice: ModelChoice
+    public init(connection: AgentConnectionID, choice: ModelChoice = ModelChoice()) {
+        self.connection = connection
+        self.choice = choice
+    }
+}
+
 /// A stored enum that reads a value it does not know as `unknownFallback`. `SavedState` is one JSON value, so otherwise
 /// a single case stored by a newer build would leave an older one with no chats and no projects.
 /// The fallback must be safe to act on: never one that runs, launches, approves or reports success.
@@ -380,6 +391,8 @@ public struct SavedState: Codable, Sendable {
         }
         return nil
     }
+    /// Absent until the user picks a model for the coordinator; it then follows the app default like a new chat.
+    public var coordinatorModel: CoordinatorModelChoice?
     /// Absent means on: Switchboard checks hourly and archives chats inactive longer than `resolvedAutoArchiveTimeout`.
     public var autoArchiveInactiveChats: Bool?
     public var isAutoArchiveEnabled: Bool { autoArchiveInactiveChats != false }

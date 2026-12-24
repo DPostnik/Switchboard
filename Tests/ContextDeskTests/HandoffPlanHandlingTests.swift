@@ -556,7 +556,7 @@ actor PlanModelTestAgent: AgentIntegration {
     private var postPrepareModels: [AgentModelInfo]?
     /// The answer to `submit`: a turn ID, no turn ID, or a failure. Nil confirms each turn with a new ID.
     private var submitReply: AgentResult<String?>?
-    private let failConnect: Bool
+    private var failConnect: Bool
     private(set) var prepared: [AgentExecutionRequest] = []
     private(set) var submitted: [AgentExecutionRequest] = []
 
@@ -574,6 +574,7 @@ actor PlanModelTestAgent: AgentIntegration {
         (events, sink) = AsyncStream.makeStream()
     }
 
+    func setFailConnect(_ value: Bool) { failConnect = value }
     func setModels(_ models: [AgentModelInfo]) { advertisedModels = models }
     func setPostPrepareModels(_ models: [AgentModelInfo]?) { postPrepareModels = models }
     func setSubmitReply(_ value: AgentResult<String?>?) { submitReply = value }

@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- The coordinator in `Overview` has a model picker next to the message field: model, reasoning level and provider. A new model applies from the next message. Another provider cannot continue the conversation, so the app says so first, then starts a new one and keeps the old one in the archive. The choice survives a restart and holds for new conversations. The coordinator's role is fixed and no longer has a picker on its full-size page or in Switchboard Web.
+
 - The coordinator in `Overview` can archive a chat when you ask it to, and bring it back from the archive. It leaves alone a chat that is running, waits for you or has queued messages, and says why. If an unfinished handoff plan still needs the chat, it asks you first, because the card of the next step may be lost.
 
 - A chat in `Needs you` can be marked `Resolved`, separately from `Not relevant`: use it when you have done what the chat asked. The card goes away and does not return after a restart or when the agent only repeats the same question; a new question shows again. Your reply in the chat still resolves the card by itself, and opening the chat does not. A failed chat you settled no longer comes back as a question. The chat's menu in the sidebar has the same action.

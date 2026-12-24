@@ -8,27 +8,33 @@ import Testing
     let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("coordinator-\(UUID().uuidString)")
     let connection = AgentIntegrationFactory.antigravityProfile.connection
     let agent: PlanModelTestAgent
+    /// The other installed provider.
+    let claude = PlanModelTestAgent(connection: .appClaude, models: [])
     let model: DeskModel
     let project: Project
     var coordinator: OverviewCoordinator { model.coordinator }
 
-    init() async throws {
+    init(claudeReady: Bool = true) async throws {
         try FileManager.default.createDirectory(at: root.appendingPathComponent("Shop"), withIntermediateDirectories: true)
         var profile = AgentIntegrationFactory.antigravityProfile
         profile.installation = nil
         agent = PlanModelTestAgent(connection: connection, models: [
-            AgentModelInfo(id: "gemini-4-neon", displayName: "Gemini 4 Neon", defaultEffort: "medium", efforts: ["medium", "high"])])
+            AgentModelInfo(id: "gemini-4-neon", displayName: "Gemini 4 Neon", defaultEffort: "medium", efforts: ["medium", "high"]),
+            AgentModelInfo(id: "gemini-4-flash", displayName: "Gemini 4 Flash", defaultEffort: "low", efforts: ["low", "medium"])])
         let home = root.appendingPathComponent("antigravity")
         project = Project(path: root.appendingPathComponent("Shop").path)
         model = DeskModel(
-            agents: [AgentRegistration(profile: profile, integration: agent, home: home, generationHome: home, generationExecutable: nil)],
+            agents: [AgentRegistration(profile: profile, integration: agent, home: home, generationHome: home, generationExecutable: nil),
+                     AgentRegistration(profile: AgentIntegrationFactory.claudeProfile, integration: claude, home: home, generationHome: home, generationExecutable: nil)],
             store: AppStore(file: root.appendingPathComponent("meta.sqlite")),
             capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
             summaryResources: nil, summaryHome: root.appendingPathComponent("claude"),
             jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
         model.state.projects = [project]
         model.state.browserEnabled = false
+        model.state.defaultConnection = connection
         await model.connect(connection)
+        if claudeReady { await model.connect(.appClaude) }
         model.showMode(.overview)
     }
     func say(_ text: String) async { coordinator.composer.text = text; await coordinator.send() }
@@ -115,6 +121,118 @@ import Testing
         #expect(TranscriptItem(id: "1", kind: "user", text: both).text == "Fix it")
     }
     #expect(TranscriptItem(id: "1", kind: "assistant", text: CoordinatorNote.applying(CoordinatorNote.english(project: nil), to: "Quote")).text != "Quote")
+}
+
+// MARK: Model
+
+@Test @MainActor func aNewModelHoldsFromTheNextMessageOfTheSameConversation() async throws {
+    let fixture = try await CoordinatorFixture(), model = fixture.model, coordinator = fixture.coordinator; defer { fixture.remove() }
+    coordinator.select(model: "gemini-4-neon")
+    await fixture.say("One")
+    let chat = try #require(coordinator.chat)
+    #expect(await fixture.agent.submitted.last?.model.model == "gemini-4-neon")
+    // Not while it replies, like in any chat.
+    coordinator.select(model: "gemini-4-flash")
+    #expect(coordinator.selection.model == "gemini-4-neon")
+    try fixture.endTurn()
+
+    let defaults = model.defaultModelSetting(fixture.connection)
+    coordinator.select(model: "gemini-4-flash")
+    coordinator.select(effort: "low")
+    await fixture.say("Two")
+    #expect(coordinator.chat?.id == chat.id)
+    let sent = try #require(await fixture.agent.submitted.last)
+    #expect(sent.model.model == "gemini-4-flash" && sent.model.effort == "low")
+    #expect(model.defaultModelSetting(fixture.connection) == defaults && model.newChatModelChoices.isEmpty)
+
+    // The next conversation keeps it.
+    try fixture.endTurn()
+    await coordinator.startOver()
+    #expect(coordinator.selection == ("gemini-4-flash", "low"))
+    await fixture.say("Three")
+    #expect(coordinator.chat?.id != chat.id && coordinator.chat?.model == "gemini-4-flash" && coordinator.chat?.effort == "low")
+}
+
+@Test @MainActor func theCoordinatorModelSurvivesARestart() async throws {
+    let fixture = try await CoordinatorFixture(), model = fixture.model; defer { fixture.remove() }
+    fixture.coordinator.select(model: "gemini-4-flash")
+    fixture.coordinator.select(effort: "medium")
+    try await model.store.save(model.state)
+    let saved = try await AppStore(file: fixture.root.appendingPathComponent("meta.sqlite")).load()
+    #expect(saved.coordinatorModel == CoordinatorModelChoice(connection: fixture.connection, choice: ModelChoice(model: "gemini-4-flash", effort: "medium")))
+    #expect(try JSONDecoder().decode(SavedState.self, from: Data(#"{"projects":[],"chats":[],"model":"m"}"#.utf8)).coordinatorModel == nil)
+
+    // A model the agent no longer lists gives way to the default instead of failing each message.
+    model.state.coordinatorModel?.choice.model = "gemini-3-retired"
+    #expect(fixture.coordinator.selection.model == model.resolvedDefaultModel(fixture.connection, project: fixture.project.id))
+}
+
+@Test @MainActor func anotherProviderStartsANewConversationAndKeepsTheOldOne() async throws {
+    let fixture = try await CoordinatorFixture(), model = fixture.model, coordinator = fixture.coordinator; defer { fixture.remove() }
+    #expect(coordinator.agents == [fixture.connection, .appClaude])
+    await fixture.say("One")
+    let old = try #require(coordinator.chat)
+    #expect(coordinator.agentChangeRefusal != nil)
+    await coordinator.select(agent: .appClaude)
+    #expect(coordinator.chat?.id == old.id)
+    try fixture.endTurn()
+
+    // An undecided card would be lost with the conversation.
+    model.handoffProposalDirectory = fixture.root.appendingPathComponent("proposals")
+    try HandoffProposalInbox.write(HandoffProposal(id: "card", sourceChatID: old.id, targetProjectID: fixture.project.id, targetProjectName: "Shop",
+                                                   title: "Next", prompt: "Do it"), directory: model.handoffProposalDirectory)
+    await model.refreshHandoffProposalsAsync()
+    await coordinator.select(agent: .appClaude)
+    #expect(coordinator.chat?.id == old.id && coordinator.agent == fixture.connection)
+    HandoffProposalInbox.remove("card", directory: model.handoffProposalDirectory)
+    await model.refreshHandoffProposalsAsync()
+
+    await coordinator.select(agent: .appClaude)
+    #expect(coordinator.chat == nil && coordinator.agent == .appClaude && model.isArchived(old.id))
+    #expect(model.chat(old.id)?.nativeSession == old.nativeSession)
+    #expect(model.state.defaultConnection == fixture.connection)
+    coordinator.select(model: "claude-sonnet-5-6")
+    await fixture.say("Two")
+    #expect(coordinator.chat?.nativeSession?.connection == .appClaude)
+    #expect(await fixture.claude.submitted.last?.model.model == "claude-sonnet-5-6")
+}
+
+@Test @MainActor func aProviderThatIsNotReadyChangesNothing() async throws {
+    let fixture = try await CoordinatorFixture(claudeReady: false), model = fixture.model, coordinator = fixture.coordinator; defer { fixture.remove() }
+    await fixture.claude.setFailConnect(true)
+    await fixture.say("One")
+    try fixture.endTurn()
+    let chat = try #require(coordinator.chat)
+    await coordinator.select(agent: .appClaude)
+    #expect(coordinator.chat?.id == chat.id && coordinator.agent == fixture.connection && !coordinator.changingAgent)
+    #expect(model.error != nil && model.state.coordinatorModel == nil)
+}
+
+@Test @MainActor func theCoordinatorKeepsItsRoleAndGetsNoCodingWorker() async throws {
+    let fixture = try await CoordinatorFixture(), model = fixture.model; defer { fixture.remove() }
+    await fixture.say("One")
+    try fixture.endTurn()
+    let chat = try #require(fixture.coordinator.chat)
+    await model.openChat(chat)
+    #expect(model.chatID == chat.id)
+    model.selectRole(AgentRoleID.fullOperator)
+    RoleAddOn.allCases.forEach(model.toggleAddOn)
+    #expect(model.chat(chat.id)?.roleID == nil && model.chat(chat.id)?.inheritsProjectRole == true && model.chat(chat.id)?.roleAddOns == nil)
+    #expect(model.remoteSettings(chat, project: fixture.project).roles?.count == 1)
+    // Its own page changes the same choice.
+    model.selectModel("gemini-4-flash")
+    #expect(model.state.coordinatorModel?.choice.model == "gemini-4-flash")
+
+    let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("ChatDirectoryRuntime/server.py")
+    var ordinary = Chat(session: .init(connection: fixture.connection, nativeID: "ordinary"), projectID: fixture.project.id, title: "Login", model: "gemini-4-neon")
+    ordinary.inheritsProjectAccess = true
+    model.state.chats.append(ordinary)
+    model.state.projects[0].chatRoleID = AgentRoleID.developer
+    func codes(_ id: String) throws -> Bool {
+        ChatDirectory.Capabilities.from(serverArguments: try #require(model.chatDirectoryArguments(for: id, script: script))).codingWorker
+    }
+    #expect(try !codes(chat.id) && codes(ordinary.id))
 }
 
 // MARK: Archive on request

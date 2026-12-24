@@ -1,3 +1,4 @@
+import AgentContract
 import SwiftUI
 import ContextCore
 import ContextTranscript
@@ -14,8 +15,14 @@ import ContextTranscript
 ///
 /// Gemini (session models): the models its sessions report (the last list is remembered for new chats), plus "Auto"
 /// for the agent's own default; a reasoning level only when the model lists one.
+///
+/// With `coordinator` it chooses for the Overview coordinator instead of the open chat: only provider, model and level.
 struct ModelChip: View {
     @ObservedObject var model: DeskModel
+    var coordinator: OverviewCoordinator? = nil
+    var locked = false
+    /// The provider the user chose for the coordinator, waiting for consent to a new conversation.
+    @State private var proposedAgent: AgentConnectionID?
     @State private var entering = false
     @FocusState private var fieldFocused: Bool
     @State private var draft = ""
@@ -29,15 +36,23 @@ struct ModelChip: View {
     @State private var anchor = ScreenFrameProbe()
 
     /// The current agent offers the app's model catalog (Claude) instead of the engine's model list.
-    private var catalog: AgentModelCatalog? { model.modelCatalog(model.currentAgent) }
+    private var catalog: AgentModelCatalog? { model.modelCatalog(agent) }
     private var claude: Bool { catalog != nil }
-    private var profile: AgentProfile? { model.profile(model.currentAgent) }
-    private var newChat: Bool { model.chatID == nil }
+    private var agent: AgentConnectionID { coordinator?.agent ?? model.currentAgent }
+    private var agentName: String { model.agentName(agent) }
+    private var profile: AgentProfile? { model.profile(agent) }
+    private var newChat: Bool { coordinator.map { $0.chat == nil } ?? (model.chatID == nil) }
+    private var forCoordinator: Bool { coordinator != nil || model.selectedChatIsCoordinator }
+    private var modelID: String { coordinator?.selection.model ?? model.currentModel }
+    private var effort: String { coordinator?.selection.effort ?? (claude ? model.claudeEffort : model.effort) }
+    private var models: [AgentModelInfo] { model.agentState(agent).models }
+    private var selectableModels: [AgentModelInfo] { model.selectableModels(for: agent) }
+    private var supportedEfforts: [String] { models.first { $0.id == modelID }?.efforts ?? [] }
     /// Codex lists its models only once connected; until then the chip has no model to show.
-    private var showsModels: Bool { claude || !model.models.isEmpty }
-    private var hasReasoning: Bool { claude || (showsModels && !model.supportedEfforts.isEmpty) }
+    private var showsModels: Bool { claude || !models.isEmpty }
+    private var hasReasoning: Bool { claude || (showsModels && !supportedEfforts.isEmpty) }
     private var showsSubagentChoice: Bool {
-        model.supportsSubagentChoice && model.selectedProject != nil && model.selectedChat?.isScheduledRecord != true
+        !forCoordinator && model.supportsSubagentChoice && model.selectedProject != nil && model.selectedChat?.isScheduledRecord != true
     }
 
     /// Chip label: "<model> · <effort>", or the model alone when the model has no effort levels.
@@ -47,16 +62,16 @@ struct ModelChip: View {
     }
 
     private var modelTitle: String {
-        if let catalog { return catalog.title(model.currentModel) }
-        guard showsModels else { return model.currentAgentName }
-        if model.currentModel.isEmpty { return L10n.text("Авто", "Auto") }
-        return discoveredModelTitle(model.currentModel, displayName: model.models.first { $0.id == model.currentModel }?.displayName)
+        if let catalog { return catalog.title(modelID) }
+        guard showsModels else { return agentName }
+        if modelID.isEmpty { return L10n.text("Авто", "Auto") }
+        return discoveredModelTitle(modelID, displayName: models.first { $0.id == modelID }?.displayName)
     }
 
     private var effortTitle: String? {
-        if let catalog { return catalog.effortTitle(model.claudeEffort) ?? model.claudeEffort }
-        guard showsModels, !model.supportedEfforts.isEmpty else { return nil }
-        return model.effort.isEmpty ? L10n.text("Авто", "Auto") : model.effort
+        if let catalog { return catalog.effortTitle(effort) ?? effort }
+        guard showsModels, !supportedEfforts.isEmpty else { return nil }
+        return effort.isEmpty ? L10n.text("Авто", "Auto") : effort
     }
 
     private var currentRoleTitle: String {
@@ -64,13 +79,17 @@ struct ModelChip: View {
     }
 
     private var help: String {
+        if coordinator != nil {
+            return L10n.text("Модель координатора. Действует со следующего сообщения и в новых разговорах. Другой провайдер начинает новый разговор.",
+                             "The coordinator's model. It applies from the next message and to new conversations. Another provider starts a new conversation.")
+        }
         var lines: [String] = []
         if let catalog {
             let fallback = catalog.title(model.resolvedDefaultModel(model.currentAgent, project: model.projectID))
             let fallbackEffort = catalog.effortTitle(model.resolvedDefaultEffort(model.currentAgent, project: model.projectID)) ?? catalog.defaultEffort.title
             lines.append(L10n.text("Модель Claude для новых сообщений. Новый чат этого проекта начинается с \(fallback) · \(fallbackEffort.lowercased()).",
                                    "Claude model for new messages. A new chat in this project starts with \(fallback) · \(fallbackEffort.lowercased())."))
-            let configured = model.currentModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            let configured = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
             if !configured.isEmpty {
                 lines.append(L10n.text("Выбрано: ", "Selected: ") + configured)
                 if let reasoning = catalog.reasoningTitle(configured) { lines.append(reasoning) }
@@ -83,22 +102,23 @@ struct ModelChip: View {
             lines.append(L10n.text("Выбор в новом чате действует только на этот чат. Умолчание меняется пунктами «Сделать по умолчанию» или в настройках проекта.",
                                    "A choice in a new chat applies to that chat only. Change the default with Make default or in the project settings."))
         } else {
-            let name = model.currentAgentName
+            let name = agentName
             lines.append(L10n.text("Модель и усилие рассуждения \(name) для новых сообщений.",
                                    "\(name) model and reasoning effort for new messages."))
-            if model.traits(model.currentAgent).contains(.sessionModels) && model.models.isEmpty {
+            if model.traits(model.currentAgent).contains(.sessionModels) && models.isEmpty {
                 lines.append(L10n.text("Список моделей появится после первого чата с \(name); до тех пор используется модель агента по умолчанию.",
                                        "The model list appears after the first \(name) chat; until then the agent's default model is used."))
             }
         }
         lines.append(newChat
-            ? L10n.text("Провайдер нового чата", "Provider for the new chat") + ": " + model.currentAgentName
-            : L10n.text("Провайдер этого чата", "Provider for this chat") + ": " + model.currentAgentName)
+            ? L10n.text("Провайдер нового чата", "Provider for the new chat") + ": " + agentName
+            : L10n.text("Провайдер этого чата", "Provider for this chat") + ": " + agentName)
         return lines.joined(separator: "\n")
     }
 
-    /// A new chat with more than one installed agent chooses the provider inside the popover.
-    private var showsToggle: Bool { newChat && model.selectableAgentIDs.count > 1 }
+    /// The coordinator and a new chat with more than one installed agent choose the provider inside the popover.
+    private var showsToggle: Bool { agents.count > 1 }
+    private var agents: [AgentConnectionID] { coordinator?.agents ?? (newChat ? model.selectableAgentIDs : []) }
 
     var body: some View {
         Group {
@@ -116,6 +136,7 @@ struct ModelChip: View {
                     if !showing {
                         previousExpanded = currentIsPrevious
                         savedDefault = nil
+                        proposedAgent = nil
                         // Measured as it opens, without blank room: a popover that changes height after presentation
                         // leaves the screen, so expanding the previous generations later scrolls inside this height.
                         let placement = anchor.compactPlacement
@@ -126,7 +147,7 @@ struct ModelChip: View {
                     showing.toggle()
                 } label: {
                     HStack(spacing: .ui(5)) {
-                        AgentMark(profile: model.profile(model.currentAgent), size: .ui(12), tinted: true)
+                        AgentMark(profile: profile, size: .ui(12), tinted: true)
                         Text(modelTitle).fontWeight(.medium).foregroundStyle(DeskPalette.ink).lineLimit(1)
                         if let effortTitle {
                             Text(effortTitle).foregroundStyle(DeskPalette.muted).lineLimit(1)
@@ -140,15 +161,17 @@ struct ModelChip: View {
                     FixedHeightPopover(height: height, maxHeight: maxHeight) { panel(previousExpanded: previousExpanded) }
                         .deskPopoverSurface()
                 }
-                .onChange(of: model.currentAgent) { _, _ in
+                .onChange(of: agent) { _, _ in
                     previousExpanded = currentIsPrevious
+                    proposedAgent = nil
                     savedDefault = nil
                 }
-                .accessibilityLabel(L10n.text("Модель, рассуждение и роль", "Model, reasoning and role"))
+                .accessibilityLabel(coordinator == nil ? L10n.text("Модель, рассуждение и роль", "Model, reasoning and role")
+                                                       : L10n.text("Модель и рассуждение координатора", "Coordinator model and reasoning"))
             }
         }
         .frame(maxWidth: entering ? 190 : nil)
-        .disabled(model.busy || model.sending)
+        .disabled(coordinator == nil ? model.busy || model.sending : locked)
         .help(help)
     }
 
@@ -157,11 +180,16 @@ struct ModelChip: View {
         let twoColumns = showsModels && hasReasoning
         return VStack(alignment: .leading, spacing: 0) {
             if showsToggle {
-                AgentToggle(model: model)
+                AgentToggle(model: model, agents: agents, selection: proposedAgent ?? agent, select: choose)
+                    .disabled(coordinator == nil ? model.busy || model.sending : locked)
+                    .accessibilityLabel(coordinator == nil ? L10n.text("Провайдер нового чата", "Provider for the new chat")
+                                                           : L10n.text("Провайдер координатора", "Coordinator provider"))
                     .padding(.horizontal, .ui(4)).padding(.vertical, .ui(4))
                 divider
             }
-            if twoColumns {
+            if let proposedAgent {
+                newConversation(proposedAgent)
+            } else if twoColumns {
                 HStack(alignment: .top, spacing: 0) {
                     VStack(alignment: .leading, spacing: 0) {
                         modelsSection(previousExpanded: previousExpanded)
@@ -176,8 +204,8 @@ struct ModelChip: View {
             } else if showsModels {
                 modelsSection(previousExpanded: previousExpanded)
             } else {
-                Text(L10n.text("Список моделей \(model.currentAgentName) появится после подключения.",
-                               "\(model.currentAgentName) models appear once connected."))
+                Text(L10n.text("Список моделей \(agentName) появится после подключения.",
+                               "\(agentName) models appear once connected."))
                     .font(.ui(.caption)).foregroundStyle(DeskPalette.muted)
                     .padding(.horizontal, .ui(6)).padding(.vertical, .ui(6))
             }
@@ -192,7 +220,7 @@ struct ModelChip: View {
                 .padding(.horizontal, .ui(6)).padding(.vertical, .ui(4))
                 .help(L10n.text("Делегирование реализации для этого чата.", "Delegate implementation in this chat."))
             }
-            if model.currentProjectSupportsVerifyBuild {
+            if !forCoordinator, model.currentProjectSupportsVerifyBuild {
                 if !showsSubagentChoice { divider }
                 Toggle(L10n.text("Отключить verify build", "Disable verify build"), isOn: Binding(
                     get: { model.currentChatSkipsVerifyBuild },
@@ -204,9 +232,11 @@ struct ModelChip: View {
                 .help(L10n.text("Разрешить коммит и пуш без проверки сборки (verify-project.py) в этом чате.",
                                 "Allow committing and pushing without verify build (verify-project.py) in this chat."))
             }
-            divider
-            roleFooter
-            if showsModels, let project = model.selectedProject {
+            if !forCoordinator {
+                divider
+                roleFooter
+            }
+            if !forCoordinator, showsModels, let project = model.selectedProject {
                 divider
                 section(L10n.text("Для новых чатов", "For new chats")) {
                     ModelMenuRow(title: L10n.text("Сделать по умолчанию в проекте «\(project.name)»", "Make default in project “\(project.name)”"),
@@ -226,29 +256,65 @@ struct ModelChip: View {
         .frame(width: .ui(twoColumns ? 380 : 300))
     }
 
+    private func choose(_ id: AgentConnectionID) {
+        guard let coordinator else { model.selectAgent(id); return }
+        if id == coordinator.agent { proposedAgent = nil }
+        else if coordinator.chat != nil { proposedAgent = id }
+        else { Task { await coordinator.select(agent: id) } }
+    }
+
+    /// Another provider cannot continue the coordinator's conversation, so the user agrees to a new one first.
+    @ViewBuilder private func newConversation(_ id: AgentConnectionID) -> some View {
+        let refusal = coordinator?.agentChangeRefusal
+        VStack(alignment: .leading, spacing: .ui(10)) {
+            Text(refusal ?? L10n.text("\(model.agentName(id)) не может продолжить этот разговор: координатор начнёт новый и не будет знать прежних сообщений. Текущий разговор уйдёт в архив, его можно открыть там.",
+                                      "\(model.agentName(id)) cannot continue this conversation: the coordinator starts a new one and does not know the earlier messages. The current conversation goes to the archive, where you can open it."))
+                .font(.ui(.callout)).foregroundStyle(DeskPalette.ink).fixedSize(horizontal: false, vertical: true)
+            if refusal == nil {
+                Button(L10n.text("Начать новый разговор с \(model.agentName(id))", "Start a new conversation with \(model.agentName(id))")) {
+                    Task { await coordinator?.select(agent: id) }
+                }
+                .buttonStyle(DeskButtonStyle(kind: .primary)).disabled(locked)
+            }
+        }
+        .padding(.horizontal, .ui(6)).padding(.vertical, .ui(6))
+    }
+
+    private func pick(model id: String) {
+        if let coordinator { coordinator.select(model: id) } else { model.selectCurrentModel(id) }
+    }
+    private func pick(effort id: String) {
+        if let coordinator { coordinator.select(effort: id) }
+        else if claude { model.selectClaudeEffort(id) }
+        else { model.effort = id }
+    }
+
     @ViewBuilder private func modelsSection(previousExpanded: Bool) -> some View {
         if let catalog {
-            section(model.currentAgentName) {
+            section(agentName) {
                 ForEach(catalog.current) { entry($0) }
                 if !catalog.previous.isEmpty {
                     previousGenerations(expanded: previousExpanded)
                     if previousExpanded { ForEach(catalog.previous) { entry($0, indent: true) } }
                 }
-                ModelMenuRow(title: L10n.text("Другая модель…", "Other model…")) {
-                    showing = false
-                    draft = model.currentModel
-                    entering = true
+                // An unlisted identifier is not known to run, so the coordinator does not take one.
+                if !forCoordinator {
+                    ModelMenuRow(title: L10n.text("Другая модель…", "Other model…")) {
+                        showing = false
+                        draft = modelID
+                        entering = true
+                    }
                 }
             }
         } else if showsModels {
-            section(model.currentAgentName) {
+            section(agentName) {
                 if let featured = profile?.featuredComposerModels, !featured.isEmpty {
                     groupedModelOptions(featured, previousExpanded: previousExpanded)
                 } else {
-                    let listed = model.selectableModels
+                    let listed = selectableModels
                     modelOption(L10n.text("Авто", "Auto"), id: "")
-                    if !model.currentModel.isEmpty && !listed.contains(where: { $0.id == model.currentModel }) {
-                        modelOption(model.currentModel, id: model.currentModel)
+                    if !modelID.isEmpty && !listed.contains(where: { $0.id == modelID }) {
+                        modelOption(modelID, id: modelID)
                     }
                     ForEach(listed, id: \.id) { modelOption($0.displayName, id: $0.id) }
                 }
@@ -260,19 +326,19 @@ struct ModelChip: View {
         if let catalog {
             section(L10n.text("Рассуждение", "Reasoning")) {
                 ForEach(claudeEffortOptions(catalog), id: \.id) { level in
-                    ModelMenuRow(title: level.title, selected: model.claudeEffort == level.id) {
-                        select { model.selectClaudeEffort(level.id) }
+                    ModelMenuRow(title: level.title, selected: effort == level.id) {
+                        select { pick(effort: level.id) }
                     }
                 }
             }
-        } else if !model.supportedEfforts.isEmpty {
+        } else if !supportedEfforts.isEmpty {
             section(L10n.text("Рассуждение", "Reasoning")) {
                 effortOption(L10n.text("Авто", "Auto"), id: "")
-                if !model.effort.isEmpty && !model.supportedEfforts.contains(model.effort)
-                    && showsEffortOption(model.effort) {
-                    effortOption(model.effort, id: model.effort)
+                if !effort.isEmpty && !supportedEfforts.contains(effort)
+                    && showsEffortOption(effort) {
+                    effortOption(effort, id: effort)
                 }
-                ForEach(model.supportedEfforts.filter(showsEffortOption), id: \.self) { effortOption($0, id: $0) }
+                ForEach(supportedEfforts.filter(showsEffortOption), id: \.self) { effortOption($0, id: $0) }
             }
         }
     }
@@ -328,10 +394,10 @@ struct ModelChip: View {
 
     /// The current model belongs to the previous generations, so the list opens with them expanded.
     private var currentIsPrevious: Bool {
-        let id = model.currentModel
+        let id = modelID
         if let catalog { return catalog.previous.contains { $0.id == id } }
         guard let featured = profile?.featuredComposerModels, !featured.isEmpty else { return false }
-        return !featured.contains(id) && model.selectableModels.contains { $0.id == id }
+        return !featured.contains(id) && selectableModels.contains { $0.id == id }
     }
 
     /// A new model or level invalidates the "Make default" confirmation.
@@ -341,12 +407,12 @@ struct ModelChip: View {
     }
 
     @ViewBuilder private func groupedModelOptions(_ featuredIDs: [String], previousExpanded: Bool) -> some View {
-        let listed = model.selectableModels
+        let listed = selectableModels
         let featured = featuredIDs.compactMap { id in listed.first { $0.id == id } }
         let previous = listed.filter { !featuredIDs.contains($0.id) }
         modelOption(L10n.text("Авто", "Auto"), id: "")
-        if !model.currentModel.isEmpty && !listed.contains(where: { $0.id == model.currentModel }) {
-            modelOption(discoveredModelTitle(model.currentModel), id: model.currentModel)
+        if !modelID.isEmpty && !listed.contains(where: { $0.id == modelID }) {
+            modelOption(discoveredModelTitle(modelID), id: modelID)
         }
         ForEach(featured, id: \.id) { modelOption(discoveredModelTitle($0.id, displayName: $0.displayName), id: $0.id) }
         if !previous.isEmpty {
@@ -362,14 +428,14 @@ struct ModelChip: View {
     }
 
     private func modelOption(_ title: String, id: String, indent: Bool = false) -> some View {
-        ModelMenuRow(title: title, selected: model.currentModel == id, indent: indent) {
-            select { if model.currentModel != id { model.selectModel(id) } }
+        ModelMenuRow(title: title, selected: modelID == id, indent: indent) {
+            select { if modelID != id { pick(model: id) } }
         }
     }
 
     private func effortOption(_ title: String, id: String) -> some View {
-        ModelMenuRow(title: title, selected: model.effort == id) {
-            select { model.effort = id }
+        ModelMenuRow(title: title, selected: effort == id) {
+            select { pick(effort: id) }
         }
     }
 
@@ -385,8 +451,8 @@ struct ModelChip: View {
     private func entry(_ item: AgentModelCatalog.Entry, indent: Bool = false) -> some View {
         let note = item.requirementNote
         return ModelMenuRow(title: note.map { item.menuTitle + " · " + $0 } ?? item.menuTitle,
-                            selected: model.currentModel == item.id, indent: indent) {
-            select { model.selectCurrentModel(item.id) }
+                            selected: modelID == item.id, indent: indent) {
+            select { pick(model: item.id) }
         }
         .disabled(note != nil)
     }

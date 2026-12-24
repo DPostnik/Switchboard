@@ -37,7 +37,7 @@ import AgentContract
             project: project,
             roleID: resolvedRole?.id,
             useSubagents: chat.useSubagents,
-            isInteractive: isInteractive
+            isInteractive: isInteractive && !chat.isCoordinator
         )
         return ChatDirectory.serverArguments(script: script.path, snapshot: chatDirectoryFile.path, chat: id, index: chatSearchIndexFile.path,
                                              recipe: chat.chatSearch == true ? chatSearchRecipe.path : nil, root: root, diagnosticsProject: diagnostics, host: host,
@@ -78,7 +78,7 @@ import AgentContract
             project: project,
             roleID: roleID,
             useSubagents: project.flatMap { newChatSubagentChoices[$0.id] },
-            isInteractive: !scheduled
+            isInteractive: !scheduled && !coordinator
         )
         return ChatDirectory.serverArguments(script: script.path, snapshot: chatDirectoryFile.path, chat: id, index: chatSearchIndexFile.path,
                                              root: Locations.root.path, diagnosticsProject: diagnostics, host: host,

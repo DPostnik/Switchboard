@@ -398,7 +398,7 @@ struct ChatView: View {
                         .padding(.horizontal, 16).padding(.bottom, 6)
                 }
                 HStack(spacing: .ui(6)) {
-                    if model.roleSelection != nil || !model.currentAddOns.isEmpty {
+                    if !model.selectedChatIsCoordinator, model.roleSelection != nil || !model.currentAddOns.isEmpty {
                         OverriddenRoleChip(model: model)
                     }
                     if model.currentProjectSupportsVerifyBuild && model.currentChatSkipsVerifyBuild {
@@ -541,7 +541,7 @@ struct ChatView: View {
                 if model.chatID == nil, let project = model.selectedProject, model.gitStatus.status(for: project.path) != nil {
                     NewChatWorkspaceChip(model: model, project: project)
                 }
-                if model.roleSelection == nil && model.currentAddOns.isEmpty {
+                if !model.selectedChatIsCoordinator, model.roleSelection == nil && model.currentAddOns.isEmpty {
                     QuietFooterMenu(title: model.projectRoleTitle,
                                     systemImage: model.accessMode == .fullAccess ? "lock.open" : "lock") {
                         ChatRoleMenuContent(model: model)

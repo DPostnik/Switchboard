@@ -95,6 +95,7 @@ struct OverviewCoordinatorView: View {
                     if dictation.isActive { dictation.stop() } else { send() }
                 }
                 HStack(spacing: .ui(6)) {
+                    ModelChip(model: model, coordinator: coordinator, locked: !coordinator.canChangeModel)
                     if dictationEnabled {
                         DictationControl(controller: dictation, composer: coordinator.composer, project: page?.name, branch: nil)
                     }

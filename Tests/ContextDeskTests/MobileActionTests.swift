@@ -162,6 +162,27 @@ import TestSupport
     }
 }
 
+@Test @MainActor func thePhoneChangesOnlyTheModelOfTheCoordinator() async throws {
+    try await withMobileActionFixture { model, _, store, project in
+        var chat = Chat(id: "existing", projectID: project.id, title: "Coordinator", model: "fixture-model")
+        chat.coordinator = true; chat.inheritsProjectAccess = true
+        model.state.chats = [chat]
+        let expected = try #require(await model.remoteSnapshot(projects: [project.id.uuidString]).chats.first?.settings)
+        #expect(expected.roles?.map(\.id) == [AgentRoleID.editor])
+        func configure(_ options: RemoteChatOptions) -> RemoteCommand {
+            .configure(owner: UUID().uuidString, device: UUID().uuidString, project: project.id.uuidString, chat: chat.id, options: options, expected: expected)
+        }
+        await #expect(throws: RemoteFailure.self) {
+            try await model.executeRemote(configure(RemoteChatOptions(model: "fixture-alternate", role: AgentRoleID.fullOperator)))
+        }
+        #expect(model.state.chats.first?.model == "fixture-model" && model.state.coordinatorModel == nil)
+        #expect(try await model.executeRemote(configure(RemoteChatOptions(model: "fixture-alternate"))) == "submitted")
+        let saved = try await store.load()
+        #expect(saved.chats.first?.model == "fixture-alternate" && saved.chats.first?.inheritsProjectRole == true)
+        #expect(saved.coordinatorModel?.choice.model == "fixture-alternate")
+    }
+}
+
 @Test func mobileSettingsCommandsRejectMalformedOrMisroutedOptions() throws {
     let options = RemoteChatOptions(model: "model", access: .standard)
     var command = RemoteCommand.newChat(owner: UUID().uuidString, device: UUID().uuidString, project: UUID().uuidString, text: "Hi", options: options)

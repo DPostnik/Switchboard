@@ -389,6 +389,10 @@ Do not reopen these without the user.
   tool that writes to another chat. Its approvals and
   settings proposals appear above the message field. The text the app adds to each message (`CoordinatorNote`) tells it not
   to do tasks itself; that is an instruction, and the limits stay those of the role.
+  The user may change only its model (decision 2026-12-24): role and add-ons follow the project, and the Mac refuses a change
+  from the composer and from the phone. The picker offers only agents that have the chat tools (`.chatDirectory`) and can
+  enforce the role (`unmet` is empty); another provider starts a new conversation. The coordinator never gets the coding
+  worker (`run_coding_worker`), which an Antigravity chat of the same role has.
 - **Coordinator archives chats (`archive_chat`, `unarchive_chat`, requested by the user 2026-12-24;
   `ChatArchiveHandling.swift`):** channel 3 (`--chat-archive`, owner-only `chat-archive-requests/` outside every agent
   sandbox), given only to the interactive coordinator chat, whatever its role. The tool writes a chat ID; the app removes the

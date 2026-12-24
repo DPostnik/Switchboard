@@ -484,7 +484,8 @@ struct RemoteChatCacheKey: Equatable {
             canEdit: agentState(conn).connected && agentState(conn).authenticated
                 && hasModels && !isChangingChat(chat.id) && !isBusy(threadID: chat.id)
                 && !anyPending && !anyQueued,
-            projectRole: projectRole.id, roles: roles ?? remoteRoles(),
+            // One role leaves the phone nothing to choose: the coordinator's role is fixed.
+            projectRole: projectRole.id, roles: chat.isCoordinator ? [RemoteRoleOption(id: role.id, name: role.title)] : roles ?? remoteRoles(),
             // Turning off is always allowed; turning on only within the project default.
             addOns: Self.remoteAddOnOptions((allowedAddOns ?? remoteAllowedAddOns(project: project)).union(addOns)), projectAddOns: Self.remoteAddOnIDs(Self.projectAddOns(project)))
     }
