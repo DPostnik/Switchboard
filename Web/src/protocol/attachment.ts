@@ -75,15 +75,17 @@ export interface AttachmentUpload {
   progress: (fraction: number) => void
 }
 
-/** Chunk names and the command UUID survive a reload. The owner reselects the
- * local file to resume. Never replay a send whose receipt is unresolved. */
-export async function uploadAttachment(
-  client: SupabaseClient,
-  command: RemoteCommand,
-  upload: AttachmentUpload,
-  sleep: (ms: number) => Promise<void> = defaultSleep,
-): Promise<() => void> {
-  const { file, progress } = upload
+export interface PreparedUpload {
+  id: string
+  /** `localStorage` key of the record that lets the upload resume. */
+  key: string
+  type: string
+  digest: string
+}
+
+/** Gives `command` its attachment, and the ID of the interrupted command when the same file was being uploaded before.
+ * The ID is final afterwards, so nothing may refer to the command by ID earlier. */
+export async function prepareUpload(command: RemoteCommand, { file }: AttachmentUpload): Promise<PreparedUpload> {
   const type = media[file.name.split('.').pop()?.toLowerCase() ?? '']
   if (!type || !file.size || file.size > 128 * 1024 * 1024 || new TextEncoder().encode(file.name).length > 255) throw Error('Invalid attachment')
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()))
@@ -102,6 +104,20 @@ export async function uploadAttachment(
     }
   }
   command.attachment_ids = [id]
+  return { id, key, type, digest }
+}
+
+/** Chunk names and the command UUID survive a reload. The owner reselects the
+ * local file to resume. Never replay a send whose receipt is unresolved. */
+export async function uploadAttachment(
+  client: SupabaseClient,
+  command: RemoteCommand,
+  upload: AttachmentUpload,
+  sleep: (ms: number) => Promise<void> = defaultSleep,
+  prepared?: PreparedUpload,
+): Promise<() => void> {
+  const { file, progress } = upload
+  const { id, key, type, digest } = prepared ?? await prepareUpload(command, upload)
   const readRow = () => retryStep(async () => {
     const query = await client.from('remote_attachments').select('state,expires_at').eq('id', id).maybeSingle()
     if (query.error) throw new RetryableStepError(query.error, isRetryableUploadError(query.error, query.status))

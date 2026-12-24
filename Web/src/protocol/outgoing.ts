@@ -19,7 +19,7 @@ export interface Outgoing {
   before: string[]
   /** User messages that still had a temporary ID then; their replacements are not this message. */
   ahead: { id: string; text: string }[]
-  /** The running turn while the desktop queue lists the message. */
+  /** The running turn while the desktop queue lists the message, `paused` while no turn runs. */
   listed?: string | null
   /** It left the desktop queue, so the Mac is sending it. */
   released?: boolean
@@ -190,13 +190,14 @@ export function advanceOutgoing(list: readonly Outgoing[], commands: readonly Re
       }
       const row = chat.queue?.find((value) => value.command?.toLowerCase() === id.toLowerCase())
       if (row) {
-        const listed = chat.turn ?? ''
+        const listed = chat.running ? chat.turn ?? '' : 'paused'
         // An edit in the queue changes the text that will reach the transcript.
         const text = row.truncated || item.photoCount || item.command.attachment_ids?.length ? item.command.text : row.text
         if (item.listed !== listed || item.command.text !== text) changed.set(id, { ...item, listed, command: { ...item.command, text } })
       } else if (item.listed != null) {
-        // The queue moves only when a turn ends: gone during the same turn means removed by the user.
-        changed.set(id, item.listed && chat.running && chat.turn === item.listed ? null
+        // The queue moves only when a turn ends or starts: gone during the same turn or pause means removed by the user.
+        const removed = item.listed === 'paused' ? !chat.running : item.listed && chat.running && chat.turn === item.listed
+        changed.set(id, removed ? null
           : { ...item, listed: null, released: true, before: messages.slice(-knownIDs).map((message) => message.id) })
       }
     }

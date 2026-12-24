@@ -333,7 +333,8 @@ import UniformTypeIdentifiers
                 // Finishing/rejecting an earlier command can unblock a queued send.
                 requestCommands()
             }
-            modelChanges = model.changes.merge(with: model.transcript.objectWillChange.map { _ in () }, model.overviewChanges).sink { [weak self] _ in self?.requestPublication() }
+            let transcriptChanges = model.transcript.objectWillChange.filter { [weak self] _ in self?.transcriptOnlyExtendsLiveReply != true }
+            modelChanges = model.changes.merge(with: transcriptChanges.map { _ in () }, model.overviewChanges).sink { [weak self] _ in self?.requestPublication() }
             observePowerAndSleep()
             updateSleepAssertion()
             channel.start()
@@ -768,6 +769,11 @@ import UniformTypeIdentifiers
         guard webReady else { return false }
         guard let presence = realtime?.presence, !presence.phones.isEmpty else { return true }
         return realtime?.canSendPackets == true && presence.livePhones == presence.phones
+    }
+    /// True while the open transcript changes only by text added to the reply that phones get live.
+    var transcriptOnlyExtendsLiveReply: Bool {
+        guard let chat = model?.chatID, let reply = replies[chat], model?.transcript.activeDeltaIDs == [reply.message] else { return false }
+        return keepsLiveTextLocal
     }
     private func isWatched(_ chat: String) -> Bool {
         guard let live = realtime?.presence.livePhones else { return false }

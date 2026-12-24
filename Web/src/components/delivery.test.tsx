@@ -2,8 +2,9 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setLanguage } from '../i18n'
+import { s } from '../i18n/strings'
 import { RemoteError } from '../protocol/api'
 import { commands } from '../protocol/commands'
 import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteMessage } from '../protocol/types'
@@ -13,6 +14,7 @@ import { ChatView } from './ChatView'
 const owner = '11111111-1111-4111-8111-111111111111'
 const deviceID = '22222222-2222-4222-8222-222222222222'
 const project = '33333333-3333-4333-8333-333333333333'
+const approval = '44444444-4444-4444-8444-444444444444'
 
 /** The engine with a cloud in memory: `stored` is the command table, whose primary key is the command ID. */
 class Cloud {
@@ -20,10 +22,11 @@ class Cloud {
   submit: (command: RemoteCommand) => Promise<void> = async (command) => { this.stored.set(command.id, command) }
   chat: RemoteChat = { id: 'chat-delivery', project, title: 'Chat', running: false, canQueue: true, messages: [{ id: 'a1', role: 'assistant', text: 'ready' }], approvals: [] }
   attempts: string[] = []
+  watched: (string | null)[] = []
 
   engine(): Engine {
     const engine = new Engine({} as SupabaseClient, owner)
-    Object.assign(engine, { stopped: false, requestUpdates() {}, loadWeb() {}, watch() {} })
+    Object.assign(engine, { stopped: false, requestUpdates() {}, loadWeb() {}, watch: (_device: string | null, chat: string | null) => { this.watched.push(chat) } })
     Object.assign(engine.api, {
       checkRealtimeSchema: async () => {},
       devices: async (): Promise<RemoteDevice[]> => [{ id: deviceID, owner, name: 'Mac', seen: '', revision: 1, projects: [project], snapshot: { version: 1, projects: [{ id: project, name: 'p' }], chats: [this.chat] } }],
@@ -185,6 +188,92 @@ describe('delivery of a message in the open chat', () => {
     cloud.publish([...cloud.chat.messages, { id: 'a2', role: 'assistant', text: 'Streamed reply' }], 'submitted')
     await refresh()
     expect(container.textContent!.split('Streamed reply')).toHaveLength(2)
+  })
+
+  it('watches a chat only once the Mac publishes it', async () => {
+    const published = cloud.chat
+    cloud.chat = { ...published, id: 'another' }
+    await open()
+    expect(cloud.watched).toEqual([])
+    cloud.chat = published
+    await refresh()
+    expect(cloud.watched).toEqual(['chat-delivery'])
+  })
+
+  it('shows a message whose resumed upload was refused once, under the resumed ID', async () => {
+    await open()
+    let row: { state: string; expires_at: string } | null = null
+    const query = { select: () => query, eq: () => query, maybeSingle: async () => ({ data: row, error: null }), insert: async () => ({ error: null }) }
+    let refuse = () => {}
+    const listed = new Promise((resolve) => { refuse = () => resolve({ data: null, error: { status: 403 } }) })
+    const storage = { from: () => ({ list: () => listed }) }
+    Object.assign(engine.api, { client: { from: () => query, storage } })
+    const file = new File([new Uint8Array(8)], 'meeting.m4a')
+    const perform = engine.perform.bind(engine)
+    engine.perform = (make) => perform(make, { file, progress: () => {} })
+    const settled = () => act(() => vi.waitFor(() => expect(engine.getState().inFlight.size).toBe(0)))
+
+    await send('hello')
+    await act(() => vi.waitFor(() => expect(engine.getState().outgoing).toHaveLength(1)))
+    expect(bubbles()).toEqual(['hello'])
+    expect(container.querySelector('textarea')!.value).toBe('')
+    refuse()
+    await settled()
+    expect(bubbles()).toEqual([])
+    expect(container.querySelector('textarea')!.value).toBe('hello')
+    const record = Object.keys(localStorage).find((key) => key.startsWith('switchboard.upload.'))!
+    const { command: id } = JSON.parse(localStorage.getItem(record)!) as { command: string }
+
+    row = { state: 'ready', expires_at: new Date(Date.now() + 60_000).toISOString() }
+    cloud.submit = async () => { throw new RemoteError('notStored', 403) }
+    await send('hello')
+    await settled()
+    expect(cloud.attempts).toEqual([id])
+    expect(engine.getState().outgoing.map((item) => item.command.id)).toEqual([id])
+    expect(bubbles()).toEqual(['hello'])
+    expect(status()).toContain('Not sent')
+    expect(container.querySelector('textarea')!.value).toBe('')
+  })
+
+  it('offers a lost answer again only after the cloud proved it absent', async () => {
+    cloud.chat = { ...cloud.chat, running: true, turn: 'turn-1', approvals: [{ id: approval, details: 'Run ls', canAllow: true }] }
+    await open()
+    const stored = cloud.submit
+    cloud.submit = async () => { throw new RemoteError('uncertain') }
+    await act(async () => { await engine.perform((id) => commands.allow({ owner: id, device: deviceID, project }, 'chat-delivery', approval, 'turn-1')) })
+    const notice = () => container.querySelector('.banner.attention')?.textContent ?? ''
+    expect(notice()).toContain(s('deliveryUnknown'))
+    expect(notice()).not.toContain(s('sendAgain'))
+    await refresh()
+    expect(notice()).toContain(s('deliveryMissing'))
+    expect(notice()).toContain(s('discard'))
+    expect(cloud.attempts).toHaveLength(1)
+    cloud.submit = stored
+    await press(s('sendAgain'))
+    expect(cloud.attempts).toHaveLength(2)
+    expect(new Set(cloud.attempts).size).toBe(1)
+    expect(notice()).toBe('')
+  })
+
+  it('finds every kind of lost command absent and lets the user discard it', async () => {
+    await open()
+    cloud.submit = async () => { throw new RemoteError('uncertain') }
+    const base = { owner, device: deviceID, project }
+    for (const make of [
+      () => commands.deny(base, 'chat-delivery', approval, 'turn-1'),
+      () => commands.dismissHandoff(base, 'chat-delivery', 'h1'),
+      () => commands.create(base, 'New', { model: 'm', role: null }),
+    ]) {
+      const before = cloud.attempts.length
+      await act(async () => { await engine.perform(make) })
+      const [receipt] = engine.getState().receipts.commands
+      expect(engine.getState().undelivered.size).toBe(0)
+      await refresh()
+      expect([...engine.getState().undelivered]).toEqual([receipt!.id])
+      expect(cloud.attempts).toHaveLength(before + 1)
+      act(() => engine.discard(receipt!))
+      expect(engine.getState().receipts.commands).toEqual([])
+    }
   })
 
   it('leaves the errors of other commands where they were', async () => {

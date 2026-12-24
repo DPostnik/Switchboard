@@ -116,11 +116,12 @@ export function pruneReadCompletions(
   return changed ? next : current
 }
 
-/** Open important messages across all shared projects, newest `lastSeen` first. */
+/** Open important messages across all shared projects that are not hidden, newest `lastSeen` first. */
 export function openAttentionItems(device: RemoteDevice | undefined): Array<{ item: RemoteAttentionItem; project: RemoteProject }> {
   if (!device) return []
   const entries: Array<{ item: RemoteAttentionItem; project: RemoteProject }> = []
   for (const project of device.snapshot.projects) {
+    if (project.hidden === true) continue
     for (const item of project.attention ?? []) {
       entries.push({ item, project })
     }

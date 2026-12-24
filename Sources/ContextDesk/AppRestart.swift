@@ -106,7 +106,7 @@ struct RestartContinuation: Codable, Equatable {
     /// Why the app is not idle yet; refreshed by the restart timer.
     @Published private(set) var blockers: [String] = []
     /// This request was already announced to phones as `restarting`.
-    private var announced = false
+    var announced = false
     /// Titles captured at request time, shown in the restart menu.
     private(set) var continuationTitles: [String: String] = [:]
 
@@ -191,6 +191,12 @@ struct RestartContinuation: Codable, Equatable {
         continuationChatIDs = []; continuationTitles = [:]; blockers = []
         delegate?.model?.restartRequested = false
         delegate?.model?.startSummaryQueue()
+    }
+
+    /// Work arrived while the app saved its state: the restart stays requested and is announced again once the app is idle.
+    func holdForNewWork() {
+        terminating = false; announced = false
+        delegate?.model?.mobileRemote.restart = .pending
     }
 
     /// Written only once the restart is certain, so a cancelled request never continues a chat later.

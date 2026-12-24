@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { beforeEach, describe, expect, it } from 'vitest'
-import { isRetryableUploadError, uploadAttachment, uploadRetryDelaysMs } from './attachment'
+import { isRetryableUploadError, prepareUpload, uploadAttachment, uploadRetryDelaysMs } from './attachment'
 import { commands } from './commands'
 
 const base = {
@@ -195,6 +195,18 @@ describe('attachment upload retries', () => {
     await expect(uploadAttachment(fake.client, command, { file: audioFile(), progress: () => {} }, async ms => { delays.push(ms) }))
       .rejects.toThrow('Forbidden')
     expect(delays).toEqual([])
+  })
+
+  it('resumes an interrupted upload under its command ID, known before the upload starts', async () => {
+    const fake = fakeSupabase({ onUpload: () => ({ error: { status: 403 } }) })
+    const upload = { file: audioFile(), progress: () => {} }
+    const make = () => commands.create(base, 'Upload', { model: 'gemini-4-neon', role: 'developer' })
+    const first = make()
+    await expect(uploadAttachment(fake.client, first, upload)).rejects.toMatchObject({ status: 403 })
+    const resumed = make()
+    expect(resumed.id).not.toBe(first.id)
+    await prepareUpload(resumed, upload)
+    expect(resumed).toMatchObject({ id: first.id, chat: 'web:' + first.id, attachment_ids: first.attachment_ids })
   })
 
   it('recovers when a 520 occurred after marking the attachment ready already committed', async () => {

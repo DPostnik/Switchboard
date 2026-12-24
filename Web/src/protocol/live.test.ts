@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { applyLiveText, emptyLive, hasLiveGap, mergeLive, parseLivePacket, settleLive, withLiveActivity, type LiveChat, type LiveTextPacket } from './live'
+import { applyLiveText, clearLiveTexts, emptyLive, hasLiveGap, mergeLive, parseLivePacket, settleLive, withLiveActivity, type LiveChat, type LiveTextPacket } from './live'
 import type { TranscriptMessage } from './messages'
 import type { RemoteChat, WebMessage } from './types'
 
@@ -66,6 +66,8 @@ describe('live text', () => {
     expect(settleLive(live, [row('m1', 'First')], true).texts.map((value) => value.message)).toEqual(['m2'])
     expect(settleLive(live, [row('m1', 'First'), row('m2', 'Second one')], false).texts).toEqual([])
     expect(settleLive(live, [], false)).toBe(live)
+    const activity = { turn: 't', text: 'Bash', tool: '' }
+    expect(clearLiveTexts({ ...live, activity })).toEqual({ texts: [], activity })
   })
 
   it('rejects malformed packets', () => {

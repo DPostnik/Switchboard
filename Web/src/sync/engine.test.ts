@@ -632,6 +632,98 @@ describe('Engine Wave 4A-1 incremental web sync & IndexedDB purge', () => {
     engine.stop()
   })
 
+  /** Seconds at which this tab changed its Presence, with the `live` it announced. */
+  async function presenceChanges(mock: MockHarness, seconds: number) {
+    const changes: [number, unknown][] = []
+    for (let second = 1; second <= seconds; second += 1) {
+      const before = mock.tracked.length
+      await vi.advanceTimersByTimeAsync(1000)
+      for (const meta of mock.tracked.slice(before)) changes.push([second, meta.live])
+    }
+    return changes
+  }
+  async function openUnansweredChat() {
+    const opened = await openRunningChat()
+    opened.engine.watch(null, null)
+    opened.engine.watch(DEVICE, CHAT)
+    await vi.advanceTimersByTimeAsync(9000)
+    expect(opened.mock.tracked.at(-1)!.live).toBeUndefined()
+    return opened
+  }
+  function setVisibility(value: string) {
+    docState.visibilityState = value
+    docState.listeners.get('visibilitychange')?.forEach((listener) => listener())
+  }
+
+  it('asks a silent Mac for live text three more times with a growing pause', async () => {
+    const { mock, engine } = await openUnansweredChat()
+    // Each attempt announces `live` and withdraws it after 9 s without an answer.
+    expect(await presenceChanges(mock, 400)).toEqual([[15, '1'], [24, undefined], [54, '1'], [63, undefined], [123, '1'], [132, undefined]])
+    setVisibility('hidden')
+    setVisibility('visible')
+    expect(mock.tracked.at(-1)!.live).toBe('1')
+    expect((await presenceChanges(mock, 30))).toEqual([[9, undefined], [24, '1']])
+    // An answer makes the next failure start from the shortest pause again.
+    mock.live({ kind: 'activity', turn: 't', text: 'Bash', tool: '' })
+    engine.watch(null, null)
+    engine.watch(DEVICE, CHAT)
+    expect(await presenceChanges(mock, 25)).toEqual([[9, undefined], [24, '1']])
+    engine.stop()
+    expect(await presenceChanges(mock, 100)).toEqual([])
+  })
+
+  it('does not ask again while the chat is closed, hidden or idle', async () => {
+    const { mock, engine } = await openUnansweredChat()
+    engine.watch(null, null)
+    expect(await presenceChanges(mock, 100)).toEqual([])
+    engine.watch(DEVICE, CHAT)
+    setVisibility('hidden')
+    expect(await presenceChanges(mock, 100)).toEqual([])
+    setVisibility('visible')
+    expect(await presenceChanges(mock, 10)).toEqual([[9, undefined]])
+    mock.setDevices([makeDevice(3, false, isoAt(0), DEVICE, 2)])
+    mock.broadcastDeviceChanged()
+    expect(await presenceChanges(mock, 100)).toEqual([])
+    mock.setDevices([makeDevice(3, true, isoAt(1000), DEVICE, 3)])
+    mock.broadcastDeviceChanged()
+    expect((await presenceChanges(mock, 20)).map(([, live]) => live)).toEqual(['1'])
+    engine.stop()
+  })
+
+  it('drops streamed text the database never got once its turn has ended', async () => {
+    const { mock, engine, key, text, shown } = await openRunningChat()
+    text(0, 'Never stored')
+    mock.broadcastWebChanged()
+    await vi.advanceTimersByTimeAsync(400)
+    await flushIDB()
+    expect(shown()).toBe('Never stored')
+    mock.setDevices([makeDevice(3, false, isoAt(0), DEVICE, 2)])
+    mock.broadcastDeviceChanged()
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushIDB()
+    expect(engine.getState().live[key]?.texts).toEqual([])
+    engine.stop()
+  })
+
+  it('drops streamed text of the previous turn when a new one starts', async () => {
+    const { mock, engine, key, text, shown } = await openRunningChat()
+    const publish = async (turn: string, revision: number) => {
+      const device = makeDevice(3, true, isoAt(revision), DEVICE, revision)
+      device.snapshot.chats[0]!.turn = turn
+      mock.setDevices([device])
+      mock.broadcastDeviceChanged()
+      await vi.advanceTimersByTimeAsync(1000)
+      await flushIDB()
+    }
+    await publish('t1', 2)
+    text(0, 'Old turn')
+    await publish('t1', 3)
+    expect(shown()).toBe('Old turn')
+    await publish('t2', 4)
+    expect(engine.getState().live[key]?.texts).toEqual([])
+    engine.stop()
+  })
+
   it('achieves >=10x byte savings on 100-message growing streaming deltas', async () => {
     const res = await runStreamingFixture('100', makeMessages(100), false)
     expect(res.finalMessages).toHaveLength(100)

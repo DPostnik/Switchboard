@@ -42,6 +42,17 @@ describe('overview data', () => {
     expect(doneChats(device).map((entry) => entry.chat.id)).toEqual(['done-new', 'done-old'])
   })
 
+  it('keeps everything of a hidden project out of the page and its count', () => {
+    const attention = [{ id: 'att', kind: 'blocker', jobName: 'Job', text: 'Text', created: '2026-12-23T10:00:00Z', lastSeen: '2026-12-23T10:00:00Z', occurrences: 1 }]
+    const waiting = [{ id: 'pr', kind: 'pullRequest', title: '#2', state: 'checksFailed' }]
+    const [shown] = device.snapshot.projects
+    const project = (hidden: boolean) => ({ ...device, snapshot: { ...device.snapshot, projects: [shown!, { id: 'p2', name: 'Other', hidden, overview, waiting, attention }] } }) as RemoteDevice
+    expect(waitingEntries(project(true), now)).toEqual(waitingEntries(device, now))
+    expect(waitingCount(project(true), now)).toBe(waitingCount(device, now))
+    // The cards, the pull request, the important message and the question of the same project once it is shown.
+    expect(waitingCount(project(false), now)).toBe(waitingCount(device, now) + overview.cards!.length + 3)
+  })
+
   it('drops an expired card and calls day-old data out of date', () => {
     const later = Date.parse('2026-12-26T10:20:00Z')
     expect(waitingCount(device, later)).toBe(waitingCount(device, now) - 1)

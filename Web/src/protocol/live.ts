@@ -118,6 +118,11 @@ export function settleLive(live: LiveChat, rows: readonly WebMessage[], running:
   return texts.length === live.texts.length ? live : { ...live, texts }
 }
 
+/** Forgets every live text: its turn is over, so the database has all that was kept. */
+export function clearLiveTexts(live: LiveChat): LiveChat {
+  return live.texts.length ? { ...live, texts: [] } : live
+}
+
 /** The chat with the agent's current action, which the database gets only together with other changes. */
 export function withLiveActivity(chat: RemoteChat, activity: LiveActivity | null | undefined): RemoteChat {
   if (!activity || !chat.running || activity.turn !== chat.turn) return chat

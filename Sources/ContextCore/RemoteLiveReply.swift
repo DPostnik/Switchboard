@@ -8,14 +8,25 @@ public struct RemoteLiveReply: Sendable {
     public private(set) var run: Int
     private var sent = 0
     private var pending: String
+    /// The message is longer than the cloud keeps (`RemoteWebMessage.textLimit`); the rest is not streamed either.
+    private var truncated = false
 
     public init(message: String, run: Int, text: String) {
         self.message = message; self.run = run; pending = text
+        truncate()
     }
-    /// The cloud keeps `RemoteWebMessage.textLimit` characters of a message; more is not streamed either.
-    private var isFull: Bool { sent + pending.utf16.count > RemoteWebMessage.textLimit }
     public mutating func append(_ text: String) {
-        if !isFull { pending += text }
+        guard !truncated else { return }
+        pending += text
+        truncate()
+    }
+    /// Keeps whole characters within the limit, counted in UTF-16 units.
+    private mutating func truncate() {
+        guard let limit = pending.utf16.index(pending.startIndex, offsetBy: RemoteWebMessage.textLimit - sent, limitedBy: pending.endIndex),
+              limit < pending.endIndex else { return }
+        truncated = true
+        // `index(after:)` starts from the character that contains `limit`, so this is that character's start.
+        pending = String(pending[..<pending.index(before: pending.index(after: limit))])
     }
     /// Sends the text again from the start: a phone opened the chat or missed a packet.
     public mutating func restart(run: Int, text: String) {
@@ -24,7 +35,7 @@ public struct RemoteLiveReply: Sendable {
     /// The text not sent yet. The last packet of a `finished` message carries `done`: the text up to its end is final.
     public mutating func packets(finished: Bool = false) -> [[String: String]] {
         var result: [[String: String]] = [], rest = Substring(pending)
-        let complete = finished && !isFull
+        let complete = finished && !truncated
         pending = ""
         while !rest.isEmpty || (complete && result.isEmpty) {
             var end = rest.utf16.index(rest.startIndex, offsetBy: Self.packetLimit, limitedBy: rest.endIndex) ?? rest.endIndex

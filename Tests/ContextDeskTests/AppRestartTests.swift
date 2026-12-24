@@ -34,6 +34,19 @@ import ContextCore
     #expect(model.mobileRemote.restart == nil)
 }
 
+@Test @MainActor func aRestartHeldByNewWorkIsAnnouncedAgain() {
+    let model = DeskModel(), delegate = AppDelegate()
+    delegate.model = model
+    delegate.restart.start(delegate: delegate)
+    delegate.restart.announced = true
+    delegate.restart.terminating = true
+    model.mobileRemote.restart = .restarting
+    delegate.restart.holdForNewWork()
+    #expect(!delegate.restart.terminating)
+    #expect(model.mobileRemote.restart == .pending)
+    #expect(AppRestartController.nextStep(ready: true, phonePresent: true, announced: delegate.restart.announced) == .announce)
+}
+
 @Test func restartHelperWaitsForOwnerAndPreservesLiteralPaths() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

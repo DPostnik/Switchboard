@@ -95,6 +95,15 @@ describe('sent messages', () => {
     expect(step(list, [reply('a1'), user('u2', 'edited')], [], following)).toEqual([])
   })
 
+  it('leaves when removed from a paused queue, and stays when the Mac takes it from there', () => {
+    const sent = command('later', { kind: 'queue' })
+    const paused = chat({ queue: [{ id: 'local-user:phone:' + sent.id, text: 'later', command: sent.id }] })
+    const list = step(trackOutgoing([], sent, [reply('a1')]), [reply('a1')], [{ ...sent, status: 'submitted' }], paused)
+    expect(list).toHaveLength(1)
+    expect(step(list, [reply('a1')], [], chat())).toEqual([])
+    expect(step(list, [reply('a1')], [], chat({ running: true, turn: 't2' }))).toMatchObject([{ released: true, listed: null }])
+  })
+
   it('retries with the same ID only when nothing was stored', () => {
     const [failed] = trackOutgoing([], command('x', { turn: 'old' }), [], 'failed')
     const refused = { ...failed, status: 'rejected' }

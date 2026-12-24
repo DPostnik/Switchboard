@@ -58,7 +58,7 @@ import UserNotifications
                     await model.store.flushTranscripts()
                     // Saving suspends; work may have arrived in the meantime.
                     guard model.readyForRestart else {
-                        restart.terminating = false
+                        restart.holdForNewWork()
                         model.shuttingDown = false
                         model.releaseQueueHeldForRestart()
                         disarmShutdownDeadline("work arrived while saving")

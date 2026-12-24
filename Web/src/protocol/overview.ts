@@ -55,10 +55,10 @@ export function isStale(overview: RemoteOverview, now: number): boolean {
   return overview.generatedAt != null && now - Date.parse(overview.generatedAt) > staleAfter
 }
 
-/** Everything that waits for the user, in the order of the Mac's page. */
+/** Everything that waits for the user outside hidden projects, in the order of the Mac's page. */
 export function waitingEntries(device: RemoteDevice | undefined, now: number): WaitingEntry[] {
   if (!device) return []
-  const projects = device.snapshot.projects
+  const projects = device.snapshot.projects.filter((project) => project.hidden !== true)
   const chats = chatsIn(device, 'waiting').filter((entry) => entry.state.ownCard !== true)
     .sort((a, b) => reasonOrder.indexOf(a.state.reason ?? '') - reasonOrder.indexOf(b.state.reason ?? ''))
   return [

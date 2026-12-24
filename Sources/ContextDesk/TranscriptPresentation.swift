@@ -8,6 +8,8 @@ import ContextCore
     /// Incremented whenever any item before the active tail (last user message) may have changed; streaming deltas
     /// that only append to the active turn keep this stable so `NativeTranscript` can skip O(N) prefix comparisons.
     private(set) var prefixVersion: Int = 0
+    /// Items that grow by streamed text in the change being published; nil when it is any other change.
+    private(set) var activeDeltaIDs: Set<String>?
     private var hasRemoteReceipts = false
     private var displayInbox: URL?
     private var receiptText: [String: String] = [:]
@@ -103,7 +105,7 @@ import ContextCore
         guard !order.isEmpty else { return }
         let split = items.lastIndex { $0.kind == "user" } ?? 0
         var next = items
-        var touchedPrefix = false
+        var touchedPrefix = false, addedItem = false
         for id in order {
             guard let delta = pending[id] else { continue }
             if let index = next.lastIndex(where: { $0.id == id }) {
@@ -114,9 +116,11 @@ import ContextCore
             } else {
                 var item = TranscriptItem(id: id, kind: "assistant", text: delta.text)
                 item.turnID = delta.turn; delta.decorate(&item)
-                next.append(item)
+                next.append(item); addedItem = true
             }
         }
+        activeDeltaIDs = addedItem ? nil : Set(order)
+        defer { activeDeltaIDs = nil }
         pending.removeAll(keepingCapacity: true); order.removeAll(keepingCapacity: true)
         if touchedPrefix { prefixVersion &+= 1 }
         items = next

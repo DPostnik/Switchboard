@@ -171,7 +171,7 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
     // The Mac refuses a plain message while an earlier one is on its way; its queue takes both in order.
     const waiting = chat.canQueue === true
       && chatOutgoing(state, key).some((item) => ['pending', 'claimed', 'submitted'].includes(deliveryPhase(item, state)))
-    let id = ''
+    let built: RemoteCommand | undefined
     const sent = engine.perform(() => {
       const build = () => {
         switch (action) {
@@ -182,17 +182,28 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
       }
       const value = build()
       if (sentPhotos.length) value.photos = sentPhotos
-      id = value.id
+      built = value
       return value
     }, attachments.upload)
     // From here the chat shows the message with its delivery; the field gets the text back only if nothing left the browser.
-    const shown = () => engine.getState().outgoing.some((item) => item.command.id === id)
-    if (shown()) setDraft('')
+    // A resumed upload changes the command's ID before the message is shown, so the ID is read each time.
+    const shown = () => engine.getState().outgoing.some((item) => item.command.id === built?.id)
+    let cleared = false
+    const clear = () => {
+      if (cleared) return
+      cleared = true
+      setDraft('')
+    }
+    if (shown()) clear()
+    // An upload shows its message only after the file is hashed.
+    const unsubscribe = engine.subscribe(() => { if (shown()) clear() })
     const command = await sent
+    unsubscribe()
     if (command || shown()) {
+      clear()
       attachments.clearSent(sentPhotos, sentOriginal)
       if (sentOriginal) refreshDelivery()
-    } else if (id && !(drafts.get(key) ?? '')) setDraft(text)
+    } else if (built && !(drafts.get(key) ?? '')) setDraft(text)
   }
   const stop = () => void engine.perform(() => commands.stop(base, chat.id, chat.turn))
 

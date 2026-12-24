@@ -42,6 +42,36 @@ private struct LiveTextFixture: Decodable {
     var huge = RemoteLiveReply(message: "m", run: 1, text: String(repeating: "a", count: RemoteWebMessage.textLimit + 1))
     huge.append("more")
     let cut = huge.packets(finished: true)
-    #expect(cut.reduce(0) { $0 + $1["text"]!.count } == RemoteWebMessage.textLimit + 1)
+    #expect(cut.reduce(0) { $0 + $1["text"]!.count } == RemoteWebMessage.textLimit)
     #expect(cut.allSatisfy { $0["done"] == nil })
+}
+
+@Test func aTextOverTheCloudLimitKeepsItsWholeCharactersFromTheStart() {
+    let limit = RemoteWebMessage.textLimit
+    func sent(_ reply: inout RemoteLiveReply) -> String {
+        let packets = reply.packets(finished: true)
+        #expect(packets.allSatisfy { $0["done"] == nil })
+        return packets.map { $0["text"]! }.joined()
+    }
+    let head = String(repeating: "a", count: limit - 1)
+    // The limit falls inside a surrogate pair, a joined emoji and a line break of two units.
+    for character in ["👍", "👨‍👩‍👧", "\r\n", "e\u{301}"] {
+        let text = head + character + "tail"
+        var created = RemoteLiveReply(message: "m", run: 1, text: text)
+        #expect(sent(&created) == head)
+        created.append("more")
+        #expect(created.packets(finished: true).isEmpty)
+        var restarted = RemoteLiveReply(message: "m", run: 1, text: "")
+        restarted.restart(run: 2, text: text)
+        #expect(sent(&restarted) == head)
+        // The same with the start already sent.
+        var streamed = RemoteLiveReply(message: "m", run: 1, text: "")
+        streamed.append(head)
+        #expect(streamed.packets().map { $0["text"]! }.joined() == head)
+        streamed.append(character)
+        #expect(sent(&streamed).isEmpty)
+    }
+    // A text of exactly the limit is complete.
+    var full = RemoteLiveReply(message: "m", run: 1, text: head + "b")
+    #expect(full.packets(finished: true).last?["done"] == "1")
 }

@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Testing
 import TestSupport
@@ -169,6 +170,41 @@ private struct ReplyTraffic {
     await bench.receive(.item(TranscriptItem(id: "m", kind: "assistant", text: "Corrected")))
     try await bench.host.sendLive(); try await bench.host.publishCurrentNow()
     #expect(try bench.cloudText("m") == "Corrected" && bench.liveText("m") == "Corrected")
+}
+
+@Test @MainActor func onlyTextAddedToTheLiveReplyStaysOutOfTheCloud() async throws {
+    let bench = try await LiveTextBench(livePhone: true)
+    defer { bench.close() }
+    let transcript = bench.model.transcript
+    var skipped: [Bool] = []
+    let changes = transcript.objectWillChange.sink { skipped.append(bench.host.transcriptOnlyExtendsLiveReply) }
+    defer { changes.cancel() }
+    func step(_ expected: [Bool], _ change: () async throws -> Void) async rethrows {
+        transcript.flush(); skipped = []
+        try await change()
+        transcript.flush()
+        #expect(skipped == expected)
+    }
+    func delta(_ item: String) async { await bench.receive(.delta(turn: "t1", item: item, text: "Text ")) }
+
+    await step([false]) { await delta("m") }
+    await step([true]) { await delta("m"); await delta("m") }
+    // Another item, alone or together with the reply, is published.
+    await step([false]) { transcript.enqueue(id: "old1", text: "x", turn: "t1") }
+    await step([false]) { await delta("m"); transcript.enqueue(id: "old1", text: "x", turn: "t1") }
+    var tool = TranscriptItem(id: "tool", kind: "activity", text: "Bash\nls"); tool.turnID = "t1"
+    await step([false]) { transcript.merge(tool) }
+    await step([false]) { transcript.replace(transcript.items.dropLast()) }
+    // An older client reads the growing text from the cloud.
+    try await bench.present(live: false)
+    await step([false]) { await delta("m") }
+    try await bench.present(live: true)
+    await step([true]) { await delta("m") }
+    // The end of the message, then of the turn.
+    var final = TranscriptItem(id: "m", kind: "assistant", text: "Final"); final.turnID = "t1"
+    skipped = []
+    await bench.receive(.item(final))
+    #expect(skipped.last == false)
 }
 
 @Test @MainActor func aReplyWithoutAFinalMessageReachesTheCloudWhenItsTurnEnds() async throws {

@@ -81,10 +81,6 @@ export function ChatView({ engine, state: stateProp, device, chatID, covered = f
   const published = device.snapshot.chats.find((value) => value.id === chatID)
   const activity = state.live[key]?.activity
   const chat = useMemo(() => published && withLiveActivity(published, activity), [published, activity])
-  useEffect(() => {
-    engine.watch(device.id, chatID)
-    return () => engine.watch(null, null)
-  }, [engine, device.id, chatID])
 
   if (!chat) {
     const creation = pendingCreations(state, device).find((command) => command.chat === chatID)
@@ -131,6 +127,11 @@ function agentIdentity(device: RemoteDevice, chat: RemoteChat): { name: string; 
 }
 
 function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat; covered: boolean; onOpen: (id: string) => void }) {
+  // Only a published chat: the Mac does not answer for any other.
+  useEffect(() => {
+    engine.watch(device.id, chat.id)
+    return () => engine.watch(null, null)
+  }, [engine, device.id, chat.id])
   const project = findProject(device, chat.project)
   const key = chatKey(device.id, chat.id)
   const web = state.web[key]

@@ -2,7 +2,7 @@
 // Order on every (re)connect: subscribe first, then read, so no change between the two is lost.
 import type { RealtimeChannel, SupabaseClient } from '@supabase/supabase-js'
 import type { Bilingual } from '../i18n'
-import { fetchOriginal, uploadAttachment, type AttachmentUpload } from '../protocol/attachment'
+import { fetchOriginal, prepareUpload, uploadAttachment, type AttachmentUpload } from '../protocol/attachment'
 import { RemoteAPI, RemoteError } from '../protocol/api'
 import { commands, newCommandID, queueRemovePrefix, validateCommand } from '../protocol/commands'
 import {
@@ -12,7 +12,7 @@ import {
   dictationChannelName,
   parseVoicePacket,
 } from '../protocol/dictation'
-import { applyLiveText, emptyLive, hasLiveGap, parseLivePacket, settleLive, type LiveChat } from '../protocol/live'
+import { applyLiveText, clearLiveTexts, emptyLive, hasLiveGap, parseLivePacket, settleLive, type LiveChat } from '../protocol/live'
 import { Receipts, chatKey, receiptKey } from '../protocol/receipts'
 import { mergeTranscript, normalizeWebMessages, type TranscriptMessage } from '../protocol/messages'
 import {
@@ -153,6 +153,8 @@ const liveGapMs = 400
 /** The Mac answers a request at once; after `liveAttempts` without an answer the text comes from the database again. */
 const liveAnswerMs = 3000
 const liveAttempts = 3
+/** Pauses before the live text of a running chat is requested again after a failure; each attempt takes two Presence updates. */
+const liveRetryMs = [15_000, 30_000, 60_000] as const
 
 interface WebSyncMeta {
   cursor: string | null
@@ -296,6 +298,8 @@ export class Engine {
   private trackedLive = false
   private liveUnanswered = 0
   private liveFailed = false
+  private liveRetries = 0
+  private liveRetryTimer: ReturnType<typeof setTimeout> | null = null
   private liveTimer: ReturnType<typeof setTimeout> | null = null
   private liveGapTimer: ReturnType<typeof setTimeout> | null = null
   private hiddenTimer: ReturnType<typeof setTimeout> | null = null
@@ -406,6 +410,7 @@ export class Engine {
     if (this.retryTimer) clearTimeout(this.retryTimer)
     if (this.hiddenTimer) clearTimeout(this.hiddenTimer)
     this.clearLiveTimers()
+    this.clearLiveRetry()
     this.clearProbeTimer()
     this.resolveReplicationReady?.()
     this.resolveReplicationReady = null
@@ -559,8 +564,11 @@ export class Engine {
     this.hiddenTimer = null
     if (document.visibilityState === 'hidden') {
       this.clearProbeTimer()
+      this.clearLiveRetry()
       this.hiddenTimer = setTimeout(() => void this.track(false), presenceIdle)
     } else {
+      this.liveFailed = false
+      this.liveRetries = 0
       void this.track(true)
       this.requestLive()
       this.requestFullSync()
@@ -695,7 +703,7 @@ export class Engine {
       const found = await this.api.command(id)
       if (found) updated.push(found)
       // Its send had ended before this lookup, so the queue never stored it.
-      else if (!sending && this.outgoing(id)) absent.add(id)
+      else if (!sending) absent.add(id)
     }))
     const lastActive: Record<string, Record<string, string>> = {}
     let webTables = this.state.webTables
@@ -726,7 +734,9 @@ export class Engine {
       const meta = this.getWebMeta(key)
       meta.needsReconcile = true
     }
+    const watchedBefore = this.watchedChat()
     this.set({ devices, commands: [...updated, ...kept], lastActive, webTables, web, readCompletions, synced: true, error: null, connection: 'connected' })
+    this.watchedChatUpdated(watchedBefore)
     this.retryAttempt = 0
     this.resolveDelivery()
     const undelivered = [...absent].filter((id) => this.state.receipts.contains(id))
@@ -761,11 +771,13 @@ export class Engine {
       const devices = replaceDevice(this.state.devices, id, delta)
       const next = devices.find((device) => device.id === id)
       const readCompletions = pruneReadCompletions(this.state.readCompletions, devices)
+      const watchedBefore = this.watchedChat()
       this.set({
         devices,
         readCompletions,
         commands: delta ? this.state.commands : this.state.commands.filter((command) => command.device !== id),
       })
+      this.watchedChatUpdated(watchedBefore)
       for (const chat of changedChats(previous, next)) this.snapshotChatChanged(id, chat)
       if (next) {
         const previousByID = new Map((previous?.snapshot.chats ?? []).map((chat) => [chat.id, chat]))
@@ -824,6 +836,7 @@ export class Engine {
     if (changed) {
       this.set({ live: {} })
       this.requestLive()
+      this.updateLiveRetry()
       this.clearProbeTimer()
       this.probeStep = 0
     }
@@ -892,6 +905,12 @@ export class Engine {
 
   /** Not on every chat change: a client may send only 5 Presence updates per 30 seconds. */
   private restartLive(): void {
+    this.clearLiveRetry()
+    this.liveRetries = 0
+    this.askLiveAgain()
+  }
+
+  private askLiveAgain(): void {
     this.liveFailed = false
     if (this.tracked) void this.track(true)
     this.requestLive()
@@ -918,7 +937,40 @@ export class Engine {
       const live = this.state.live[chatKey(device, chat)]
       if (live) this.set({ live: { [chatKey(device, chat)]: { ...live, activity: null } } })
       if (this.tracked) void this.track(true)
+      this.updateLiveRetry()
     }, liveAnswerMs)
+  }
+
+  private clearLiveRetry(): void {
+    if (this.liveRetryTimer) clearTimeout(this.liveRetryTimer)
+    this.liveRetryTimer = null
+  }
+
+  /** After a failure asks for live text again, only while the open chat runs on screen. */
+  private updateLiveRetry(): void {
+    if (this.stopped || !this.liveFailed || document.visibilityState !== 'visible' || !this.watchedChat()?.running) return this.clearLiveRetry()
+    const delay = liveRetryMs[this.liveRetries]
+    if (this.liveRetryTimer || delay === undefined) return
+    this.liveRetryTimer = setTimeout(() => {
+      this.liveRetryTimer = null
+      this.liveRetries += 1
+      this.askLiveAgain()
+    }, delay)
+  }
+
+  private watchedChat(): RemoteChat | undefined {
+    return this.watched ? this.findRemoteChat(this.watched.device, this.watched.chat) : undefined
+  }
+
+  private watchedChatUpdated(before: RemoteChat | undefined): void {
+    const chat = this.watchedChat()
+    if (this.watched && before && chat?.turn && chat.turn !== before.turn) {
+      // An ended turn keeps its texts until the next read of the database (`loadWeb`); a new turn does not continue them.
+      const key = chatKey(this.watched.device, this.watched.chat)
+      const live = this.state.live[key]
+      if (live?.texts.length) this.set({ live: { [key]: clearLiveTexts(live) } })
+    }
+    this.updateLiveRetry()
   }
 
   private clearLiveTimers(): void {
@@ -934,6 +986,12 @@ export class Engine {
     if (this.liveTimer) clearTimeout(this.liveTimer)
     this.liveTimer = null
     this.liveUnanswered = 0
+    this.liveRetries = 0
+    if (this.liveFailed) {
+      this.liveFailed = false
+      this.clearLiveRetry()
+      if (this.tracked) void this.track(true)
+    }
     const key = chatKey(packet.device, packet.chat)
     const live = this.state.live[key] ?? emptyLive
     const next = packet.kind === 'text'
@@ -1236,6 +1294,7 @@ export class Engine {
     }
     this.webLoading.add(key)
     const ticket = this.generation
+    const startedRunning = chatValue?.running !== false
     const previous = this.state.web[key]
     this.set({ web: { ...this.state.web, [key]: { messages: previous?.messages ?? null, loading: true, stale: false, error: null } } })
     void this.fetchWebTranscript(device, chat, key, previous?.messages ?? null, chatValue).then(
@@ -1243,9 +1302,12 @@ export class Engine {
         if (ticket !== this.generation || this.stopped) return
         const current = this.state.web[key]
         const live = this.state.live[key]
+        const running = this.findRemoteChat(device, chat)?.running !== false
+        // A read that began during the turn may miss its last rows; the turn's end starts another one.
+        const ended = !startedRunning && !running
         this.set({
           web: { ...this.state.web, [key]: { messages: result.messages, loading: false, stale: current?.stale ?? false, error: null } },
-          ...(live ? { live: { [key]: settleLive(live, result.messages, chatValue?.running !== false) } } : {}),
+          ...(live ? { live: { [key]: ended ? clearLiveTexts(live) : settleLive(live, result.messages, running) } } : {}),
         })
         void this.persistWebTranscript(device, chat, key, result, ticket)
         if (this.isWatched(device, chat)) {
@@ -1503,10 +1565,11 @@ export class Engine {
       const command = make(this.owner)
       if (this.isBlocked(receiptKey(command))) return null
       key = receiptKey(command)
-      id = command.id
       this.setInFlight(key, true)
+      const prepared = upload ? await prepareUpload(command, upload) : undefined
+      id = command.id
       if (isMessageCommand(command)) this.set({ outgoing: trackOutgoing(this.state.outgoing, command, this.transcript(command.device, command.chat)) })
-      const uploaded = upload ? await uploadAttachment(this.api.client, command, upload) : undefined
+      const uploaded = upload ? await uploadAttachment(this.api.client, command, upload, undefined, prepared) : undefined
       validateCommand(command)
       await this.submit(command, uploaded)
       const removed = command.kind === 'queue' && command.text.startsWith(queueRemovePrefix) ? command.text.slice(queueRemovePrefix.length) : null

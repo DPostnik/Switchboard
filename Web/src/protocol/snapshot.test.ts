@@ -168,6 +168,8 @@ describe('snapshot delta merge', () => {
     expect(listedChats(value).map((c) => c.id)).toEqual(['web-idle', 'desk-approval', 'web-question', 'desk-handoff'])
     expect(openAttentionItems(value).map((entry) => entry.item.id)).toEqual(['att-newer', 'att-older'])
     expect(waitingCount(value)).toBe(5)
+    value.snapshot.projects[1]!.hidden = true
+    expect(openAttentionItems(value).map((entry) => entry.item.id)).toEqual(['att-older'])
   })
 
   it('keeps acknowledged unread completions cleared across chat switches and re-shows newer turns', () => {
