@@ -57,6 +57,12 @@ struct OverviewCoordinatorView: View {
         .frame(maxWidth: contentWidth)
         .padding(.horizontal, .ui(24)).padding(.top, .ui(8)).padding(.bottom, .ui(14)).frame(maxWidth: .infinity)
         .overlay(alignment: .top) { DeskPalette.borderStrong.frame(height: 1) }
+        // A strip of constant size: a blurred shadow would be drawn again in every frame of the movement and reach the sidebar.
+        .overlay(alignment: .top) {
+            LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: DeskPalette.shadow.opacity(0.3), location: 0.55), .init(color: DeskPalette.shadow, location: 1)],
+                           startPoint: .top, endPoint: .bottom)
+                .frame(height: .ui(14)).offset(y: -.ui(14)).allowsHitTesting(false).accessibilityHidden(true)
+        }
         .background(CoordinatorPanelEvents(panel: panelArea, toggle: toggleArea, covered: { model.navigation.paletteShown || ImageViewerState.shared.current != nil },
                                            setExpanded: { coordinator.isExpanded = $0 },
                                            escapeCollapses: { coordinator.isExpanded && !dictation.isActive && !skills.isActive }))

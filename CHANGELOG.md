@@ -4,7 +4,7 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
-- The coordinator panel in `Overview` has its own background tone, so it no longer blends into the page. When open, it takes about 80% of the page. It opens and closes more slowly, and the project tiles now move together with the panel instead of jumping to their final size at once.
+- The coordinator panel in `Overview` has its own background tone and a light shadow above it, so it no longer blends into the page. When open, it takes about 80% of the page. It opens and closes more slowly, and the project tiles now move together with the panel instead of jumping to their final size at once.
 
 - `Overview` uses compact rows for `Important` items (with `Resolved`, `Open task`, and `Open report`), aligns the page and the coordinator panel to one width, lets the coordinator's messages use the full panel width, and expands or collapses the coordinator smoothly by focus (click inside to expand, click outside or press `Esc` to collapse while keeping the draft and running reply).
 
