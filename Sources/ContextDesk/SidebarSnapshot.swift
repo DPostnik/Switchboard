@@ -169,7 +169,7 @@ extension DeskModel {
         snapshot.matching = listed.matching; snapshot.hidden = listed.hidden
         let byProject = activeChatsByProject
         // A hidden routine chat still raises its project's mark when it needs the user.
-        let hiddenWaiting = Set(activeChats.lazy.filter { self.state.sidebarHides($0) && waiting($0) != nil }.map(\.projectID))
+        let hiddenWaiting = Set(activeChats.lazy.filter { !$0.isCoordinator && self.state.sidebarHides($0) && waiting($0) != nil }.map(\.projectID))
         snapshot.projects = listed.sections.map { section in
             let chats = byProject[section.project.id] ?? []
             let busyChats = chats.filter { isBusy(threadID: $0.id) }

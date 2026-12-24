@@ -5,26 +5,34 @@ import ContextCore
 /// The Overview page. The common page shows what needs the user and one tile per project
 /// (`OverviewTile`). The page of a project (`attentionState.overviewProjectID`) lists all its chats, the blocks of its
 /// Overview module and its routines (`ProjectOverviewBlocks`). Important messages stay until the user marks them resolved.
+/// The coordinator chat stays at the bottom of both pages.
 struct OverviewView: View {
     @ObservedObject var model: DeskModel
     @State private var showingResolved = false
     @State private var showingAllDone = false
     @State private var archiving = false
     @State private var showingAllWaiting = false
+    @State private var height: CGFloat = 0
     private static let doneLimit = 10
     private static let waitingLimit = 3
 
     var body: some View {
         let project = model.overviewProject
         let everything = model.overviewWaiting
-        ScrollView {
-            Group {
-                if let project { projectPage(project, waiting: everything.filter { $0.project == project.id }) } else { commonPage(everything) }
-            }.padding(.horizontal, .ui(24)).padding(.vertical, .ui(16)).frame(maxWidth: .infinity)
-            .background(OverlayScrollers())
+        VStack(spacing: 0) {
+            ScrollView {
+                Group {
+                    if let project { projectPage(project, waiting: everything.filter { $0.project == project.id }) } else { commonPage(everything) }
+                }.padding(.horizontal, .ui(24)).padding(.vertical, .ui(16)).frame(maxWidth: .infinity)
+                .background(OverlayScrollers())
+            }
+            // Each page starts at its top.
+            .id(project?.id)
+            if model.coordinator.home != nil {
+                OverviewCoordinatorView(model: model, coordinator: model.coordinator, pageHeight: height)
+            }
         }
-        // Each page starts at its top.
-        .id(project?.id)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         .background(DeskPalette.canvas)
         .onChange(of: project?.id) { showingAllDone = false }
     }

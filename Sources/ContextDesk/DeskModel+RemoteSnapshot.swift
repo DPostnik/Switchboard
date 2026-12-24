@@ -329,7 +329,7 @@ struct RemoteChatCacheKey: Equatable {
         case .inProgress: nil
         case .done: chat.currentTurnCheck?.summary ?? chat.recap
         }
-        return RemoteChatState(state, summary: summary, routine: self.state.sidebarHides(chat))
+        return RemoteChatState(state, summary: summary, routine: !chat.isCoordinator && self.state.sidebarHides(chat))
     }
     private func remoteCanRestore(_ chat: Chat, in project: UUID) -> Bool? {
         chat.projectID == project && !chat.isScheduledRecord && chat.chatSearch != true ? true : nil

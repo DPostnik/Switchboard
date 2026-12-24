@@ -376,6 +376,12 @@ Do not reopen these without the user.
     marker each time. The click authorizes one action on one card. Actions do not share a turn: the next one waits until
     the turn, its background work, approvals and parked tabs are over. The browser profile of an archived handler chat
     passes to the next one of the same project and agent, and only when its Chrome is closed.
+- **Overview coordinator (2026-12-24, `OverviewCoordinator.swift`):** the chat at the bottom of Overview is an ordinary chat
+  of one project (the backlog hub, otherwise the first visible project) with that project's chat role and add-ons. It has
+  no right that other chats lack: it reads chats and projects through the app-owned chat tools, and `prepare_handoff` and
+  `create_handoff_plan` only stage cards that the user launches. It has no tool that writes to another chat. Its approvals and
+  settings proposals appear above the message field. The text the app adds to each message (`CoordinatorNote`) tells it not
+  to do tasks itself; that is an instruction, and the limits stay those of the role.
 - **Overview on the web (2026-12-23, `RemoteOverview.swift`, `runRemoteControl`):** for a visible project with the module
   on, the Mac publishes its cards with their actions, metrics, events and routines (at most 48 KB per project) to the owner's
   Supabase, next to the chats it already publishes; the web shows them as data. The owner may start a routine from the web
@@ -699,6 +705,7 @@ Removals go out as settings proposals (`removePresets`, `removeFolders`, `remove
 | Antigravity (ACP) wiring | `Sources/ACPAdapter/ACPIntegration.swift` (`decide`), `AntigravityProfile.swift`, `ACPGeneration.swift` |
 | App-owned tools | `ChatDirectoryRuntime/` (`server.py`, `_common.py`, `chats.py`, `jobs.py`, `projects.py`, `usage.py`, `ledger.py`, `host_tools.py`, `handoff.py`, `backlog.py`; gates `ChatDirectory.appStateAllowed` and `ChatDirectory.hostApplication`, restart continuation `AppRestart.swift`, Antigravity cheat sheet `AntigravityToolGuidance.swift`), `BrowserRuntime/` (parked tabs: `assist.py`, `Sources/ContextCore/BrowserAssist.swift`, `Sources/ContextDesk/BrowserAssistCenter.swift`), `UserChromeRuntime/`, `MailRuntime/` |
 | Project card actions | `Sources/ContextCore/OverviewAction.swift`, `OverviewActionScript.swift`, `Sources/ContextDesk/OverviewActionCenter.swift`, `runRemoteControl` in `DeskModel+RemoteCommands.swift` |
+| Overview coordinator | `Sources/ContextDesk/OverviewCoordinator.swift`, `DeskModel+BackgroundChats.swift`, `CoordinatorNote` in `Sources/AgentContract/AgentValues.swift` |
 | Settings proposals | `Sources/ContextCore/SettingsProposals.swift` (inbox, shared instructions, `SettingsProposalOutcome`), `Sources/ContextCore/SettingsProposalBoundary.swift`, `Sources/ContextDesk/SettingsProposalView.swift`, `Sources/ContextDesk/DeskModel+SettingsProposals.swift` |
 | Settings UI | `Sources/ContextDesk/ProjectSettingsView.swift`, `ProjectPermissionsView.swift`, `SharedRootsSettings.swift` |
 | Ledger and review | `Sources/ContextCore/CapabilityLedger.swift`, `Sources/AgentContract/AgentRuntimeEvents.swift`, `.agents/skills/access-review/` |

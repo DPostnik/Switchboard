@@ -412,12 +412,7 @@ struct ChatView: View {
                     }
                     SendControl(model: model, composer: model.composer, reduceMotion: reduceMotion)
                 }.padding(.horizontal, .ui(8)).padding(.bottom, .ui(8))
-            }.background(RoundedRectangle(cornerRadius: 16).fill(DeskPalette.surface)
-                    .shadow(color: DeskPalette.isDark ? .clear : DeskPalette.shadow, radius: 2, y: 1))
-                .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(DeskPalette.borderStrong, lineWidth: 1)
-                    .opacity(composerFocused ? 0 : 1).allowsHitTesting(false))
-                .overlay(RoundedRectangle(cornerRadius: 16.75).stroke(DeskPalette.focusBorder, lineWidth: 1.5).padding(-0.75)
-                    .opacity(composerFocused ? 1 : 0).allowsHitTesting(false))
+            }.modifier(ComposerChrome(focused: composerFocused))
                 // Rises above the composer's top edge, over the transcript.
                 .overlay(alignment: .topLeading) {
                     SkillSuggestionMenu(controller: skillSuggestions)
@@ -678,7 +673,7 @@ struct ChatHistoryView: View {
 
 /// The editor with its placeholder. Only this view and the two buttons below follow the composer's
 /// state; the chat view itself does not, so a keystroke renders nothing above the composer.
-private struct ComposerEditor: View {
+struct ComposerEditor: View {
     @ObservedObject var composer: ComposerState
     let placeholder: String
     @Binding var focused: Bool
@@ -709,29 +704,56 @@ private struct ComposerEditor: View {
     }
 }
 
-/// One round control: stop while a response runs and nothing is typed, otherwise send or queue.
-/// A single button, so the symbol morphs in place instead of one control replacing another.
 /// It observes the composer's flags, not its text: only the first typed character and a cleared draft render it.
 private struct SendControl: View {
     @ObservedObject var model: DeskModel
     @ObservedObject var composer: ComposerState
     let reduceMotion: Bool
     var body: some View {
-        let stops = model.busy && !composer.hasMessage
-        Button { Task { if stops { await model.interrupt() } else { await model.send() } } } label: {
+        SendButton(running: model.busy, hasMessage: composer.hasMessage, canSend: model.canSend, reduceMotion: reduceMotion,
+                   send: { await model.send() }, stop: { await model.interrupt() })
+    }
+}
+
+/// One round control: stop while a response runs and nothing is typed, otherwise send or queue.
+/// A single button, so the symbol morphs in place instead of one control replacing another.
+struct SendButton: View {
+    let running: Bool
+    let hasMessage: Bool
+    let canSend: Bool
+    let reduceMotion: Bool
+    let send: () async -> Void
+    let stop: () async -> Void
+    var body: some View {
+        let stops = running && !hasMessage
+        Button { Task { if stops { await stop() } else { await send() } } } label: {
             Image(systemName: stops ? "stop.fill" : "arrow.up")
                 .font(stops ? .ui(size: 11) : .ui(size: 14, weight: .semibold))
                 .contentTransition(.symbolEffect(.replace))
                 .frame(width: .ui(32), height: .ui(32))
-                .foregroundStyle(stops || model.canSend ? DeskPalette.primaryActionForeground : Color.secondary)
-                .background(stops || model.canSend ? DeskPalette.primaryAction : DeskPalette.selection, in: Circle())
+                .foregroundStyle(stops || canSend ? DeskPalette.primaryActionForeground : Color.secondary)
+                .background(stops || canSend ? DeskPalette.primaryAction : DeskPalette.selection, in: Circle())
         }.buttonStyle(RoundControlStyle())
             .keyboardShortcut(stops ? nil : KeyboardShortcut(.return, modifiers: .command))
-            .disabled(!stops && !model.canSend)
+            .disabled(!stops && !canSend)
             .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: stops)
-            .animation(.easeOut(duration: 0.12), value: model.canSend)
-            .help(stops ? L10n.text("Остановить ответ", "Stop response") : model.busy ? L10n.text("Добавить в очередь · Enter. Shift+Enter — новая строка", "Add to queue · Enter. Shift+Enter for a new line") : L10n.text("Отправить · Enter. Shift+Enter — новая строка", "Send · Enter. Shift+Enter for a new line"))
+            .animation(.easeOut(duration: 0.12), value: canSend)
+            .help(stops ? L10n.text("Остановить ответ", "Stop response") : running ? L10n.text("Добавить в очередь · Enter. Shift+Enter — новая строка", "Add to queue · Enter. Shift+Enter for a new line") : L10n.text("Отправить · Enter. Shift+Enter — новая строка", "Send · Enter. Shift+Enter for a new line"))
             .accessibilityLabel(stops ? L10n.text("Остановить ответ", "Stop response") : L10n.text("Отправить сообщение", "Send message"))
+    }
+}
+
+/// The rounded field around a composer, with its focus ring.
+struct ComposerChrome: ViewModifier {
+    let focused: Bool
+    func body(content: Content) -> some View {
+        content
+            .background(RoundedRectangle(cornerRadius: 16).fill(DeskPalette.surface)
+                .shadow(color: DeskPalette.isDark ? .clear : DeskPalette.shadow, radius: 2, y: 1))
+            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(DeskPalette.borderStrong, lineWidth: 1)
+                .opacity(focused ? 0 : 1).allowsHitTesting(false))
+            .overlay(RoundedRectangle(cornerRadius: 16.75).stroke(DeskPalette.focusBorder, lineWidth: 1.5).padding(-0.75)
+                .opacity(focused ? 1 : 0).allowsHitTesting(false))
     }
 }
 

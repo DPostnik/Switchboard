@@ -265,6 +265,9 @@ public struct Chat: Identifiable, Codable, Hashable, Sendable {
     /// The project's background chat that carries out card actions (`OverviewActionCenter`).
     public var overviewHandler: Bool?
     public var isOverviewHandler: Bool { overviewHandler == true }
+    /// The chat at the bottom of Overview (`OverviewCoordinator`). Lists of chats on the Mac leave it out.
+    public var coordinator: Bool?
+    public var isCoordinator: Bool { coordinator == true }
     /// The user wrote in this scheduled run's or handler chat, so the sidebar lists it like any other chat.
     public var userJoined: Bool?
     public var id: String

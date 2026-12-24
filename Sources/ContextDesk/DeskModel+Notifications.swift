@@ -37,7 +37,8 @@ import AgentContract
         let hidden = Set(state.projects.filter(\.isHidden).map(\.id))
         let context = chatStateContext()
         let computed = activeChats.compactMap { chat -> (chat: Chat, waiting: ChatState.Waiting)? in
-            guard !hidden.contains(chat.projectID),
+            // The coordinator asks at the bottom of the same page.
+            guard !hidden.contains(chat.projectID), !chat.isCoordinator,
                   case .waiting(let waiting) = chatState(chat, context), !waiting.hasOwnCard else { return nil }
             return (chat: chat, waiting: waiting)
         }.sorted { $0.waiting != $1.waiting ? $0.waiting < $1.waiting : $0.chat.updated > $1.chat.updated }
@@ -80,10 +81,11 @@ import AgentContract
 
     func markResponseRead(threadID: String, completionID: String) {
         // Incomplete history must contain the completed turn; a failed or stopped turn may have no assistant answer.
-        if localHistoryNotice != nil && !items.contains(where: {
+        let onCoordinator = showingAttention && coordinator.transcript(of: threadID) != nil
+        if !onCoordinator, localHistoryNotice != nil && !items.contains(where: {
             $0.turnID.map { "turn:" + threadID + ":" + $0 } == completionID
         }) { return }
-        guard chatID == threadID, !showingJobs, !showingAttention, (!showingArchive || archiveViewingChat), !loadingChat,
+        guard onCoordinator || (chatID == threadID && !showingJobs && !showingAttention && (!showingArchive || archiveViewingChat) && !loadingChat),
               let index = chatIndex(threadID),
               state.chats[index].unreadCompletionID == completionID else { return }
         state.chats[index].unreadCompletionID = nil

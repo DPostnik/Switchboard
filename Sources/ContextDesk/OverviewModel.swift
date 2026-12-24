@@ -132,7 +132,7 @@ extension DeskModel {
         if let cached = overviewChatsCache, cached.key == key { return cached.value }
         let hidden = Set(state.projects.filter(\.isHidden).map(\.id)), context = chatStateContext()
         let computed = activeChats.compactMap { chat -> OverviewChat? in
-            guard !hidden.contains(chat.projectID) else { return nil }
+            guard !hidden.contains(chat.projectID), !chat.isCoordinator else { return nil }
             let current = chatState(chat, context)
             return current == .done && state.sidebarHides(chat) ? nil : OverviewChat(chat: chat, state: current)
         }.sorted { $0.chat.updated > $1.chat.updated }

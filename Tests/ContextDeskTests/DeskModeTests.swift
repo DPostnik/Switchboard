@@ -196,8 +196,12 @@ import ContextTranscript
     window.isReleasedWhenClosed = false
     window.contentView = NSHostingView(rootView: DeskView(model: model))
     window.orderBack(nil); defer { window.orderOut(nil) }
+    // The chat's field; the coordinator on the page has its own.
+    model.coordinator.composer.text = "To the coordinator"
     func editor() -> ComposerTextView? {
-        func find(_ view: NSView) -> ComposerTextView? { (view as? ComposerTextView) ?? view.subviews.lazy.compactMap(find).first }
+        func find(_ view: NSView) -> ComposerTextView? {
+            (view as? ComposerTextView).flatMap { $0.string == model.coordinator.composer.text ? nil : $0 } ?? view.subviews.lazy.compactMap(find).first
+        }
         window.contentView?.layoutSubtreeIfNeeded()
         return window.contentView.flatMap(find)
     }
@@ -300,6 +304,22 @@ import ContextTranscript
     try await shot("1-tiles"); state("tiles")
     model.attentionState.overviewProjectID = fixture.first.id
     try await shot("2-project"); state("project")
+    var coordinator = fixture.chat("coordinator", fixture.first)
+    coordinator.coordinator = true
+    var saved = model.state; saved.chats.append(coordinator)
+    try await model.store.save(saved)
+    for item in [TranscriptItem(id: "u", kind: "user", text: "Fix the login in second and tell me what is going on"),
+                 TranscriptItem(id: "a", kind: "assistant", text: "I prepared a card for **second**.\n\n- Waiting for you: one question in \"Chat a\".\n- Running: nothing.\n- Done: the cart fix, checked and committed.")] {
+        try await model.store.recordTranscriptItem(item, conversationID: coordinator.id, source: .init(connection: .appClaude, nativeID: coordinator.id))
+    }
+    model.state = saved
+    try await shot("2c-coordinator")
+    model.attentionState.overviewProjectID = nil
+    model.handoffProposals = [HandoffProposal(sourceChatID: coordinator.id, targetProjectID: fixture.second.id, targetProjectName: "second",
+                                              title: "Fix the login", prompt: "The login form refuses a correct password. Find the cause, fix it and check the form in the browser.")]
+    try await shot("2d-coordinator-card")
+    window.setContentSize(NSSize(width: 900, height: 620)); try await shot("2e-coordinator-card-small")
+    window.setContentSize(NSSize(width: 1120, height: 720)); model.handoffProposals = []
     model.openSchedule(); try await shot("2b-schedule"); state("schedule")
     await fixture.open("a")
     try await shot("3-chat"); state("chat")

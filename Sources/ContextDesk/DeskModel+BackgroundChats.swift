@@ -1,0 +1,47 @@
+import AgentContract
+import ContextCore
+import Foundation
+
+/// Chats that the app itself starts for the user: the handler of project cards and the Overview coordinator.
+extension DeskModel {
+    /// The app's default agent, otherwise an installed one.
+    var backgroundChatAgent: AgentConnectionID? {
+        if let standard = state.defaultConnection, isRegistered(standard) { return standard }
+        return agentIDs.first { agentState($0).installed } ?? agentIDs.first
+    }
+
+    func requireReadyAgent(_ agent: AgentConnectionID) async throws {
+        if !agentState(agent).connected, !traits(agent).contains(.connectsAtLaunch) { await connect(agent) }
+        guard agentState(agent).connected, agentState(agent).authenticated else {
+            throw ClientFailure(L10n.text("Агент \(agentName(agent)) не подключён или не выполнен вход. Ничего не сделано.",
+                                          "\(agentName(agent)) is not connected or not signed in. Nothing was done."))
+        }
+    }
+
+    /// The chat follows the project's chat role and add-ons like any new chat of the project; it gets nothing more.
+    func createBackgroundChat(in project: Project, agent: AgentConnectionID, model: String, effort: String, browserProfile: AgentBrowserProfile? = nil,
+                              title: String, _ mark: (inout Chat) -> Void) async throws -> (chat: Chat, session: AgentSessionReference) {
+        guard let client = client(agent) else { throw ConversationIdentity.unavailable }
+        let role = project.chatRole(roleCatalog)
+        let permissions = role.profile(for: project, addOns: Self.projectAddOns(project), sharedRoots: sharedRoots)
+        if let support = agentState(agent).descriptor?.permissions, !support.unmet(permissions).isEmpty {
+            throw ClientFailure(L10n.text("Агент \(agentName(agent)) не поддерживает роль чатов проекта.", "\(agentName(agent)) does not support the project's chat role."))
+        }
+        let id = UUID().uuidString
+        let chrome = try await UserChromeControl.shared.grant(chat: id, projectRoot: project.path,
+            allowed: state.userChromeEnabled != false && permissions.effective.browser == .appAndUserChrome)
+        let mail = try await MailBroker.shared.grant(chat: id, connectors: permissions.effective.connectors, scheduled: false)
+        let session = try await client.createSession(projectPath: project.path, permissions: permissions, model: model, route: .direct,
+                                                     browserProfile: browserProfile, userChromeGrant: chrome, mailGrant: mail,
+                                                     chatDirectory: initialChatDirectoryArguments(id: id, agent: agent, projectPath: project.path, projectName: project.name, permissions: permissions, roleID: role.id))
+        guard ConversationIdentity.appID(for: session.nativeID, in: state, connection: session.connection) == nil else { throw ConversationIdentity.invalidStorage }
+        var chat = Chat(session: session, projectID: project.id, title: title, model: model)
+        chat.id = id; chat.effort = effort; chat.route = .direct; chat.inheritsProjectAccess = true
+        mark(&chat)
+        state.chats.append(chat)
+        tokenTotals[id] = .zero
+        try await store.save(state)
+        loadedThreads.insert(id)
+        return (chat, session)
+    }
+}

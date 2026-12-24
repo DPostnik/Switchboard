@@ -228,11 +228,7 @@ import Foundation
     private func readyHandler(_ project: Project) async throws -> Chat {
         let existing = handlerChat(of: project.id)
         let agent = try agent(project, existing)
-        if !model.agentState(agent).connected, !model.traits(agent).contains(.connectsAtLaunch) { await model.connect(agent) }
-        guard model.agentState(agent).connected, model.agentState(agent).authenticated else {
-            throw Failure(message: L10n.text("Агент \(model.agentName(agent)) не подключён или не выполнен вход. Ничего не сделано.",
-                                             "\(model.agentName(agent)) is not connected or not signed in. Nothing was done."))
-        }
+        try await model.requireReadyAgent(agent)
         if let existing, existing.nativeSession?.connection == agent {
             await untilIdle(existing.id)
             if let chat = model.chat(existing.id), !chat.isArchived { return chat }
@@ -245,8 +241,7 @@ import Foundation
     private func agent(_ project: Project, _ existing: Chat?) throws -> AgentConnectionID {
         let chosen: AgentConnectionID? = if let name = project.overview?.handlerAgent { model.agentIDs.first { $0.agent.rawValue == name } }
             else if let current = existing?.nativeSession?.connection, model.isRegistered(current) { current }
-            else if let standard = model.state.defaultConnection, model.isRegistered(standard) { standard }
-            else { model.agentIDs.first { model.agentState($0).installed } ?? model.agentIDs.first }
+            else { model.backgroundChatAgent }
         guard let chosen else { throw Failure(message: L10n.text("Агент обработчика не найден.", "The handler's agent was not found.")) }
         return chosen
     }
@@ -262,29 +257,11 @@ import Foundation
 
     /// The chat follows the project's chat role and add-ons like any new chat of the project; it gets nothing more.
     private func createHandler(_ project: Project, _ agent: AgentConnectionID) async throws -> Chat {
-        guard let client = model.client(agent) else { throw ConversationIdentity.unavailable }
-        let choice = try selection(project, agent), role = project.chatRole(model.roleCatalog)
-        let permissions = role.profile(for: project, addOns: DeskModel.projectAddOns(project), sharedRoots: model.sharedRoots)
-        let descriptor = model.agentState(agent).descriptor
-        if let support = descriptor?.permissions, !support.unmet(permissions).isEmpty {
-            throw Failure(message: L10n.text("Агент \(model.agentName(agent)) не поддерживает роль чатов проекта.", "\(model.agentName(agent)) does not support the project's chat role."))
-        }
-        let usesBrowser = model.state.browserEnabled == true && descriptor?.capabilities.contains(.browserProfiles) == true
+        let choice = try selection(project, agent)
+        let usesBrowser = model.state.browserEnabled == true && model.agentState(agent).descriptor?.capabilities.contains(.browserProfiles) == true
         let profile = usesBrowser ? try await inheritedProfile(project, agent) : nil
-        let id = UUID().uuidString
-        let chrome = try await UserChromeControl.shared.grant(chat: id, projectRoot: project.path,
-            allowed: model.state.userChromeEnabled != false && permissions.effective.browser == .appAndUserChrome)
-        let mail = try await MailBroker.shared.grant(chat: id, connectors: permissions.effective.connectors, scheduled: false)
-        let session = try await client.createSession(projectPath: project.path, permissions: permissions, model: choice.model, route: .direct,
-                                                     browserProfile: profile, userChromeGrant: chrome, mailGrant: mail,
-                                                     chatDirectory: model.initialChatDirectoryArguments(id: id, agent: agent, projectPath: project.path, projectName: project.name, permissions: permissions, roleID: role.id))
-        guard ConversationIdentity.appID(for: session.nativeID, in: model.state, connection: session.connection) == nil else { throw ConversationIdentity.invalidStorage }
-        var chat = Chat(session: session, projectID: project.id, title: L10n.text("Обработчик карточек", "Card handler"), model: choice.model)
-        chat.id = id; chat.effort = choice.effort; chat.route = .direct; chat.inheritsProjectAccess = true; chat.overviewHandler = true
-        model.state.chats.append(chat)
-        model.tokenTotals[id] = .zero
-        try await model.store.save(model.state)
-        model.loadedThreads.insert(id)
+        let (chat, session) = try await model.createBackgroundChat(in: project, agent: agent, model: choice.model, effort: choice.effort, browserProfile: profile,
+                                                                   title: L10n.text("Обработчик карточек", "Card handler")) { $0.overviewHandler = true }
         if usesBrowser, profile == nil {
             // Without the name the next handler chat starts with an empty browser; this chat still works.
             do { try await Task.detached { try BrowserProfileStore().rename(session: session, name: Self.profileName) }.value }

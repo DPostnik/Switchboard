@@ -376,6 +376,7 @@ struct ChatRunState: Equatable {
     var browserAssist = BrowserAssistCenter()
     let projectOverviews = ProjectOverviewCenter()
     lazy var overviewActions = OverviewActionCenter(model: self)
+    lazy var coordinator = OverviewCoordinator(model: self)
     /// Something that waits for the user may have changed. Not part of `changes`: its other followers do not show these sources.
     let overviewChanges = PassthroughSubject<Void, Never>()
     /// Full-text index of chat dialogue for the archive search and the chat-search tools (`ChatSearch.swift`).
@@ -1833,21 +1834,26 @@ struct ChatRunState: Equatable {
             return
         }
         let localID = "local-user:" + UUID().uuidString
-        if shuttingDown, let thread = chatID {
-            holdForRestart(QueuedMessage(id: localID, threadID: thread, projectID: project.id, text: text,
-                                         model: currentModel, effort: currentEffort), first: false)
+        if let thread = chatID {
+            _ = await sendOrQueue(text, project: project, threadID: thread, localID: localID, model: currentModel, effort: currentEffort)
             return
         }
-        if let thread = chatID, busy || !visibleQueue.isEmpty {
-            if visibleQueue.isEmpty { runs[thread, default: ChatRunState()].queuePaused = false }
-            state.queuedMessages = queuedMessages + [QueuedMessage(id: localID, threadID: thread,
-                projectID: project.id, text: text, model: currentModel, effort: currentEffort)]
-            persist()
-            scheduleQueue(threadID: thread)
-            return
-        }
-        _ = await deliver(text: text, project: project, threadID: chatID, localID: localID,
+        _ = await deliver(text: text, project: project, threadID: nil, localID: localID,
                       selectedModel: currentModel, selectedEffort: currentEffort, worktree: worktree)
+    }
+    /// Sends to an existing chat. Behind a running turn or earlier waiting messages the text waits in the chat's queue.
+    func sendOrQueue(_ text: String, project: Project, threadID: String, localID: String, model: String, effort: String) async -> DeliveryOutcome {
+        let message = QueuedMessage(id: localID, threadID: threadID, projectID: project.id, text: text, model: model, effort: effort)
+        if shuttingDown { holdForRestart(message, first: false); return .queued }
+        let waiting = queuedMessages.contains { $0.threadID == threadID }
+        if isBusy(threadID: threadID) || waiting {
+            if !waiting { runs[threadID, default: ChatRunState()].queuePaused = false }
+            state.queuedMessages = queuedMessages + [message]
+            persist()
+            scheduleQueue(threadID: threadID)
+            return .queued
+        }
+        return await deliver(text: text, project: project, threadID: threadID, localID: localID, selectedModel: model, selectedEffort: effort)
     }
     /// Compacts the open chat's context via RPC when the engine advertises `.contextCompaction`, or `/compact` otherwise.
     func compactCurrentChat() async {
@@ -1919,7 +1925,9 @@ struct ChatRunState: Equatable {
         let selection = selectionGeneration
         let visible = scheduledRun == nil && threadID == chatID && project.id == projectID
         if scheduledRun == nil, let threadID, !localID.hasPrefix(LimitResume.messageIDPrefix) { dropLimitResume(threadID) }
-        if visible { items.append(TranscriptItem(id: localID, kind: "user", text: text, phase: L10n.text("Отправляется…", "Sending…"))) }
+        let sent = TranscriptItem(id: localID, kind: "user", text: text, phase: L10n.text("Отправляется…", "Sending…"))
+        if visible { items.append(sent) }
+        if let threadID { coordinator.transcript(of: threadID)?.merge(sent) }
         let initialKey = threadID ?? scheduledRun.map { "job:" + $0.uuidString } ?? currentRunKey
         var runKey = initialKey
         let priorTurn = runs[runKey]?.turnID
@@ -2191,6 +2199,7 @@ struct ChatRunState: Equatable {
             }
             let jobNote = scheduledRun == nil ? chat(id)?.job?.pendingNote : nil
             if let jobNote { outgoing = ChatJobNote.applying(ChatJob.noteText(jobNote), to: outgoing) }
+            if chat(id)?.isCoordinator == true { outgoing = CoordinatorNote.applying(coordinator.note(for: localID), to: outgoing) }
             if mobileRemote.attachmentsEnabled, let chat = chat(id), state.remoteProjectIDs.contains(chat.projectID.uuidString) {
                 await RemoteSlideArchive.shared.begin(chat: id, path: workingDirectory)
             }
@@ -2320,6 +2329,7 @@ struct ChatRunState: Equatable {
                (error as? AgentOperationFailure)?.rejection != nil {
                 AppLog.delivery.notice("Engine turn \(engineTurn, privacy: .public) started in chat \(threadID, privacy: .public) during a send; message queued, nothing was delivered")
                 items.removeAll { $0.id == localID }
+                coordinator.remove(localID)
                 state.queuedMessages = [QueuedMessage(id: localID, threadID: threadID, projectID: project.id, text: text,
                                                       model: selectedModel, effort: selectedEffort)] + queuedMessages
                 runs[threadID, default: ChatRunState()].queuePaused = false
@@ -2410,6 +2420,7 @@ struct ChatRunState: Equatable {
     }
     private func setDelivery(_ id: String, phase: String) {
         if let index = items.firstIndex(where: { $0.id == id }) { items[index].phase = phase }
+        coordinator.setPhase(id, phase)
     }
     func interrupt() async {
         await interruptThread(currentRunKey)
@@ -2877,6 +2888,7 @@ struct ChatRunState: Equatable {
                 do { try await store.recordTranscriptItem(item, conversationID: thread, source: source) }
                 catch { self.error = error.localizedDescription }
             }
+            if let thread, let transcript = coordinator.transcript(of: thread) { transcript.flush(); transcript.merge(item) }
             guard thread == chatID else { return }
             flushDeltas()
             transcript.merge(item)
@@ -2886,6 +2898,7 @@ struct ChatRunState: Equatable {
                 invalidateCachedTranscript(thread)
                 observeTurnProgressDelta(text, turnID: turn, chatID: thread)
             }
+            if let thread { coordinator.transcript(of: thread)?.enqueue(id: id, text: text, turn: turn) { $0.agentName = name } }
             guard thread == chatID else { return }
             transcript.enqueue(id: id, text: text, turn: turn) { $0.agentName = name }
         case .status(let turn, let text):
@@ -2929,7 +2942,7 @@ struct ChatRunState: Equatable {
         case .plan: break // Converted to an item above.
         }
     }
-    private func flushDeltas() { transcript.flush() }
+    private func flushDeltas() { transcript.flush(); coordinator.transcript.flush() }
 
     /// Calls `handler` with the property name on every `@Published` write (each one is an `objectWillChange`), for the
     /// `model.publish` signpost (`PerfSignposts`) and the publication probes. Lives here because `runs` is private.

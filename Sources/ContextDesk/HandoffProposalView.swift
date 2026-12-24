@@ -10,6 +10,8 @@ struct HandoffProposalCard: View {
     @ObservedObject var model: DeskModel
     let proposal: HandoffProposal
     let remainingCount: Int
+    /// False on Overview: the new chat appears in its project's tile.
+    let opensChat: Bool
 
     @State private var projectID: UUID
     @State private var agent: AgentConnectionID
@@ -29,10 +31,11 @@ struct HandoffProposalCard: View {
     @FocusState private var titleFocused: Bool
     @FocusState private var promptFocused: Bool
 
-    init(model: DeskModel, proposal: HandoffProposal, remainingCount: Int) {
+    init(model: DeskModel, proposal: HandoffProposal, remainingCount: Int, opensChat: Bool = true) {
         self.model = model
         self.proposal = proposal
         self.remainingCount = remainingCount
+        self.opensChat = opensChat
         let targetProject = model.state.projects.first { $0.id == proposal.targetProjectID && !$0.isRemoved }
         let approvedStep: HandoffPlanApprovedStep? = {
             guard let planID = proposal.planID, let stepID = proposal.stepID else { return nil }
@@ -389,7 +392,7 @@ struct HandoffProposalCard: View {
                 Button(remainingCount > 1
                        ? L10n.text("Запустить", "Launch")
                        : L10n.text("Запустить чат", "Launch chat")) {
-                    let openAfter = remainingCount <= 1
+                    let openAfter = opensChat && remainingCount <= 1
                     Task {
                         _ = await model.launchHandoffProposal(
                             proposal.id,
