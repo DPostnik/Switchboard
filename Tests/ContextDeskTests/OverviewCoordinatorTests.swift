@@ -196,13 +196,88 @@ import Testing
 }
 
 @Test func theCoordinatorNoteIsNotShown() {
-    for note in [CoordinatorNote.russian(project: "Shop"), CoordinatorNote.english(project: nil)] {
+    let variants: [(note: String, project: String?, russian: Bool)] = [
+        (CoordinatorNote.russian(project: nil), nil, true),
+        (CoordinatorNote.russian(project: "Shop"), "Shop", true),
+        (CoordinatorNote.english(project: nil), nil, false),
+        (CoordinatorNote.english(project: "Shop"), "Shop", false),
+    ]
+    for variant in variants {
+        let note = variant.note
         #expect(TranscriptItem(id: "1", kind: "user", text: CoordinatorNote.applying(note, to: "Fix [it]")).text == "Fix [it]")
-        #expect(note.contains("model") && note.contains("effort") && note.contains("neon") && note.contains("selection_issue"))
         let both = CoordinatorNote.applying(note, to: ChatJobNote.applying(ChatJobNote.englishClosed(done: true), to: "Fix it"))
         #expect(TranscriptItem(id: "1", kind: "user", text: both).text == "Fix it")
+        #expect(note.contains("Shop") == (variant.project != nil))
+        for token in ["add_backlog_item", "list_backlog", "list_projects", "list_chats", "prepare_handoff", "create_handoff_plan",
+                      "inspect_chat", "model", "effort", "neon", "selection_issue", "sleep",
+                      "archive_chat", "allow_unfinished_plan_step", "unarchive_chat", "search_chats", "switchboard-chat:"] {
+            #expect(note.contains(token), "missing \(token) in \(variant.russian ? "ru" : "en")")
+        }
+        if variant.russian {
+            #expect(note.contains("«да» в обсуждении") && note.contains("один план") && note.contains("устаревшие версии"))
+            #expect(note.contains("скриншоту") && note.contains("не проверено") && note.contains("-> бэклог"))
+        } else {
+            #expect(note.contains("\"yes\" during a discussion") && note.contains("into one plan") && note.contains("outdated versions"))
+            #expect(note.contains("screenshot") && note.contains("not verified") && note.contains("-> backlog"))
+        }
     }
     #expect(TranscriptItem(id: "1", kind: "assistant", text: CoordinatorNote.applying(CoordinatorNote.english(project: nil), to: "Quote")).text != "Quote")
+}
+
+@Test @MainActor func everySupportedProviderReceivesTheCoordinatorNote() async throws {
+    let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("coordinator-providers-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root.appendingPathComponent("Shop"), withIntermediateDirectories: true)
+    let home = root.appendingPathComponent("home")
+    let project = Project(path: root.appendingPathComponent("Shop").path)
+    var profiles = AgentIntegrationFactory.profiles.filter { $0.traits.contains(.chatDirectory) }
+    #expect(profiles.map(\.connection) == [.originalCodex, .appClaude, AgentIntegrationFactory.antigravityProfile.connection])
+    var fakes: [AgentConnectionID: PlanModelTestAgent] = [:]
+    let registrations: [AgentRegistration] = profiles.indices.map { index in
+        profiles[index].installation = nil
+        let connection = profiles[index].connection
+        let fake = PlanModelTestAgent(connection: connection, models: [])
+        fakes[connection] = fake
+        return AgentRegistration(profile: profiles[index], integration: fake, home: home, generationHome: home, generationExecutable: nil)
+    }
+    let model = DeskModel(
+        agents: registrations,
+        store: AppStore(file: root.appendingPathComponent("meta.sqlite")),
+        capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
+        summaryResources: nil, summaryHome: root.appendingPathComponent("claude"),
+        jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
+    model.state.projects = [project]
+    model.state.browserEnabled = false
+    model.state.defaultConnection = profiles[0].connection
+    for profile in profiles { await model.connect(profile.connection) }
+    model.showMode(.overview)
+
+    let coordinator = model.coordinator
+    for profile in profiles {
+        if coordinator.agent != profile.connection { await coordinator.select(agent: profile.connection) }
+        #expect(coordinator.agent == profile.connection)
+        let fake = try #require(fakes[profile.connection])
+
+        model.attentionState.overviewProjectID = nil
+        coordinator.composer.text = "Idea for \(profile.name)"
+        await coordinator.send()
+        let first = try #require(await fake.submitted.last)
+        #expect(first.prompt.hasPrefix("Idea for \(profile.name)\n\n[Switchboard:"))
+        #expect(first.prompt.contains("add_backlog_item") && first.prompt.contains("create_handoff_plan") && !first.prompt.contains("Shop"))
+        #expect(coordinator.transcript.items.filter { $0.kind == "user" }.map(\.text) == ["Idea for \(profile.name)"])
+
+        let chat = try #require(coordinator.chat), turn1 = try #require(model.runs[chat.id]?.turnID)
+        model.finishActiveTurn(threadID: chat.id, turnID: turn1, status: .completed, hasError: false)
+
+        model.attentionState.overviewProjectID = project.id
+        coordinator.composer.text = "Launch for \(profile.name)"
+        await coordinator.send()
+        let second = try #require(await fake.submitted.last)
+        #expect(second.prompt.hasPrefix("Launch for \(profile.name)\n\n[Switchboard:") && second.prompt.contains("Shop"))
+
+        let turn2 = try #require(model.runs[chat.id]?.turnID)
+        model.finishActiveTurn(threadID: chat.id, turnID: turn2, status: .completed, hasError: false)
+    }
 }
 
 // MARK: Model
