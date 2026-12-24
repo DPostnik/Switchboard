@@ -1615,7 +1615,8 @@ class CodingWorkerRequestSizeTests(unittest.TestCase):
         self.assertIsNotNone(error, "65537 bytes must be refused")
         self.assertIn("65536", error)
         self.assertIn("65537", error)
-        self.assertIn("байт", error)
+        self.assertIn("bytes", error)
+        self.assertNotRegex(error, "[А-Яа-яЁё]")
         self.assertIn("bytes", error)
         self.assertEqual(list(folder.glob("*")) if folder.exists() else [], [])
 

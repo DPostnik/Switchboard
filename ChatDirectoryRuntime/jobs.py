@@ -28,14 +28,14 @@ def _common():
     mod_path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "_common.py")
     spec = importlib.util.spec_from_file_location("_swb_chatdir__common", mod_path)
     if spec is None or spec.loader is None:
-        raise RuntimeError("Runtime module _common.py is unavailable / Модуль _common.py недоступен")
+        raise RuntimeError("Runtime module _common.py is unavailable")
     module = importlib.util.module_from_spec(spec)
     sys.modules["_swb_chatdir__common"] = module
     try:
         spec.loader.exec_module(module)
     except Exception as exc:
         sys.modules.pop("_swb_chatdir__common", None)
-        raise RuntimeError(f"Failed to load _common.py: {exc} / Ошибка загрузки _common.py: {exc}") from None
+        raise RuntimeError(f"Failed to load _common.py: {exc}") from None
     _COMMON_MODULE = module
     return _COMMON_MODULE
 
@@ -62,12 +62,12 @@ def _load_job_ledger(root):
     if version != 1:
         raise common.StoreError(
             "unsupported_version",
-            f"Unsupported scheduled-jobs.json version: {version} (expected 1) / Неподдерживаемая версия scheduled-jobs.json: {version}",
+            f"Unsupported scheduled-jobs.json version: {version} (expected 1)",
         )
     jobs = data.get("jobs")
     runs = data.get("runs")
     if not isinstance(jobs, list) or not isinstance(runs, list):
-        raise common.StoreError("corrupt", "Invalid jobs/runs lists in scheduled-jobs.json / Некорректная структура scheduled-jobs.json")
+        raise common.StoreError("corrupt", "Invalid jobs/runs lists in scheduled-jobs.json")
     return jobs, runs
 
 
@@ -211,7 +211,7 @@ def _job_summary(job, projects_by_id, catalog, runs_for_job, include_recent_runs
 def _check_int_arg(arguments, key, default, low, high):
     val = arguments.get(key, default)
     if type(val) is not int or not (low <= val <= high):
-        raise ValueError(f"{key} must be an integer between {low} and {high} / {key} должен быть целым от {low} до {high}")
+        raise ValueError(f"{key} must be an integer between {low} and {high}")
     return val
 
 
@@ -219,23 +219,23 @@ def list_scheduled_jobs(ctx, arguments):
     common = _common()
     allowed_keys = {"project", "enabled", "engine", "include_recent_runs", "limit", "offset"}
     if set(arguments) - allowed_keys:
-        raise ValueError("Unexpected arguments / Недопустимые аргументы")
+        raise ValueError("Unexpected arguments")
     include_recent_runs = _check_int_arg(arguments, "include_recent_runs", 1, 0, 5)
     limit = _check_int_arg(arguments, "limit", 20, 1, 50)
     offset = _check_int_arg(arguments, "offset", 0, 0, 100000)
 
     enabled_filter = arguments.get("enabled")
     if enabled_filter is not None and not isinstance(enabled_filter, bool):
-        raise ValueError("enabled must be a boolean / enabled должен быть boolean")
+        raise ValueError("enabled must be a boolean")
     engine_raw = arguments.get("engine")
     engine_filter = None
     if engine_raw is not None:
         if not isinstance(engine_raw, str) or not engine_raw.strip():
-            raise ValueError("engine must be a non-empty string / engine должен быть непустой строкой")
+            raise ValueError("engine must be a non-empty string")
         engine_filter = ENGINE_ALIASES.get(engine_raw.strip().lower(), engine_raw.strip().lower())
     project_filter = arguments.get("project")
     if project_filter is not None and (not isinstance(project_filter, str) or not project_filter.strip()):
-        raise ValueError("project must be a non-empty string / project должен быть непустой строкой")
+        raise ValueError("project must be a non-empty string")
 
     try:
         jobs, runs = _load_job_ledger(ctx.root)
@@ -301,14 +301,14 @@ def get_scheduled_job(ctx, arguments):
     common = _common()
     allowed_keys = {"id", "runs_limit", "include_prompt", "prompt_max_chars"}
     if set(arguments) - allowed_keys:
-        raise ValueError("Unexpected arguments / Недопустимые аргументы")
+        raise ValueError("Unexpected arguments")
     query = arguments.get("id")
     if not isinstance(query, str) or not query.strip():
-        raise ValueError("id is required / Параметр id обязателен")
+        raise ValueError("id is required")
     runs_limit = _check_int_arg(arguments, "runs_limit", 5, 0, 20)
     include_prompt = arguments.get("include_prompt", True)
     if not isinstance(include_prompt, bool):
-        raise ValueError("include_prompt must be a boolean / include_prompt должен быть boolean")
+        raise ValueError("include_prompt must be a boolean")
     explicit_prompt_chars = arguments.get("prompt_max_chars") is not None
     prompt_max_chars = _check_int_arg(arguments, "prompt_max_chars", 4000, 100, 20000)
 
@@ -395,27 +395,27 @@ MAX_CONTROL_PAYLOAD_BYTES = 2_000_000
 
 def _validate_browser_session_import(raw):
     if not isinstance(raw, dict) or set(raw.keys()) != {"profile", "site"}:
-        raise ValueError("browser_session_import must be an object with profile and site / browser_session_import должен содержать profile и site")
+        raise ValueError("browser_session_import must be an object with profile and site")
     profile = raw.get("profile")
     site = raw.get("site")
     if not isinstance(profile, str) or not profile.strip() or any(ord(c) < 32 for c in profile):
-        raise ValueError("browser_session_import.profile must be a non-empty string / profile должен быть непустой строкой")
+        raise ValueError("browser_session_import.profile must be a non-empty string")
     if not isinstance(site, str) or not site.strip() or any(ord(c) < 32 for c in site):
-        raise ValueError("browser_session_import.site must be a non-empty string / site должен быть непустой строкой")
+        raise ValueError("browser_session_import.site must be a non-empty string")
     return {"profile": profile.strip(), "site": site.strip()}
 
 
 def _send_schedule_control(control_dir, payload, timeout=40.0, poll_interval=0.1):
     root = Path(control_dir)
     if root.is_symlink():
-        raise RuntimeError("Invalid schedule-control directory (symlink) / Некорректная папка schedule-control")
+        raise RuntimeError("Invalid schedule-control directory (symlink)")
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     request_id = str(uuid.uuid4()).upper()
     envelope = dict(payload)
     envelope.update(version=1, id=request_id, expires=time.time() - FOUNDATION_EPOCH + 60)
     encoded = json.dumps(envelope, ensure_ascii=False).encode("utf-8")
     if len(encoded) > MAX_CONTROL_PAYLOAD_BYTES:
-        raise ValueError("Schedule control request is too large / Запрос управления расписанием слишком большой")
+        raise ValueError("Schedule control request is too large")
     temp_path = root / (request_id + ".tmp")
     pending_path = root / (request_id + ".request.json")
     response_path = root / (request_id + ".response.json")
@@ -438,31 +438,28 @@ def _send_schedule_control(control_dir, payload, timeout=40.0, poll_interval=0.1
             data = json.loads(response_path.read_text(encoding="utf-8"))
             if data.get("id") != request_id or data.get("version") != 1:
                 raise RuntimeError(
-                    f"Invalid schedule-control reply (request {request_id}); do not retry / "
-                    f"Некорректный ответ schedule-control (запрос {request_id}); не повторяй"
+                    f"Invalid schedule-control reply (request {request_id}); do not retry"
                 )
             status = data.get("status")
             if status != "completed":
                 detail = data.get("message") or status
                 if status == "uncertain":
                     raise RuntimeError(
-                        f"Uncertain persistence (request {request_id}): {detail}. Check job state; do not retry automatically. / "
-                        f"Неподтверждённое сохранение (запрос {request_id}): {detail}. Проверь состояние и не повторяй автоматически."
+                        f"Uncertain persistence (request {request_id}): {detail}. Check job state; do not retry automatically."
                     )
                 raise RuntimeError(f"Schedule control rejected (request {request_id}): {detail}")
             return request_id, data
         time.sleep(poll_interval)
     raise RuntimeError(
         f"Timed out waiting for Switchboard scheduler reply (request {request_id}). "
-        f"Do not repeat the mutation automatically; inspect the job list first. / "
-        f"Нет ответа от планировщика Switchboard (запрос {request_id}). Не повторяй изменение автоматически."
+        f"Do not repeat the mutation automatically; inspect the job list first."
     )
 
 
 def _resolve_catalog_project_id(ctx, catalog_projects, query):
     needle = query.strip()
     if not needle:
-        raise ValueError("project is required / Параметр project обязателен")
+        raise ValueError("project is required")
     needle_lower = needle.lower()
     by_id = {}
     for item in catalog_projects:
@@ -488,10 +485,9 @@ def _resolve_catalog_project_id(ctx, catalog_projects, query):
         return matches[0]
     if len(matches) > 1:
         raise ValueError(
-            f"Ambiguous project '{needle}' (matches: {', '.join(matches)}); pass project UUID / "
-            f"Неоднозначное имя проекта '{needle}'; передай UUID проекта"
+            f"Ambiguous project '{needle}' (matches: {', '.join(matches)}); pass project UUID"
         )
-    raise ValueError(f"Registered project not found: {needle} / Зарегистрированный проект не найден: {needle}")
+    raise ValueError(f"Registered project not found: {needle}")
 
 
 def _mutation_job_view(ctx, job):
@@ -512,7 +508,7 @@ def create_scheduled_job(ctx, control_dir, arguments, timeout=40.0):
         "engine", "model", "effort", "enabled", "browser_session_import",
     }
     if set(arguments) - allowed_keys:
-        raise ValueError("Unexpected arguments / Недопустимые аргументы")
+        raise ValueError("Unexpected arguments")
 
     name = arguments.get("name")
     project = arguments.get("project")
@@ -526,23 +522,23 @@ def create_scheduled_job(ctx, control_dir, arguments, timeout=40.0):
     browser_import = arguments.get("browser_session_import")
 
     if not isinstance(name, str) or not name.strip() or len(name.strip()) > 120 or any(ord(c) < 32 for c in name.strip()):
-        raise ValueError("name must be a non-empty string (<= 120 chars) / name должен быть непустой строкой (<= 120 символов)")
+        raise ValueError("name must be a non-empty string (<= 120 chars)")
     if not isinstance(project, str) or not project.strip():
-        raise ValueError("project is required / Параметр project обязателен")
+        raise ValueError("project is required")
     if not isinstance(prompt, str) or not prompt.strip():
-        raise ValueError("prompt is required / Параметр prompt обязателен")
+        raise ValueError("prompt is required")
     if not isinstance(rule, str) or not rule.strip():
-        raise ValueError("rule is required / Параметр rule обязателен")
+        raise ValueError("rule is required")
     if not isinstance(time_zone, str) or not time_zone.strip():
-        raise ValueError("time_zone is required / Параметр time_zone обязателен")
+        raise ValueError("time_zone is required")
     if not isinstance(engine, str) or engine not in KNOWN_ENGINES:
         raise ValueError(f"engine must be one of {', '.join(KNOWN_ENGINES)}")
     if not isinstance(model, str) or not model.strip() or len(model.strip()) > 128 or model != model.strip() or any(ord(c) < 32 for c in model):
-        raise ValueError("model must be a valid non-empty string / model должен быть непустой строкой")
+        raise ValueError("model must be a valid non-empty string")
     if not isinstance(effort, str) or effort not in KNOWN_EFFORTS:
         raise ValueError(f"effort must be one of {', '.join(KNOWN_EFFORTS)}")
     if not isinstance(enabled, bool):
-        raise ValueError("enabled must be a boolean / enabled должен быть boolean")
+        raise ValueError("enabled must be a boolean")
     validated_browser_import = _validate_browser_session_import(browser_import) if browser_import is not None else None
 
     _, catalog_reply = _send_schedule_control(control_dir, {"operation": "catalog"}, timeout=timeout)
@@ -579,8 +575,7 @@ def create_scheduled_job(ctx, control_dir, arguments, timeout=40.0):
         )
     if created_job is None:
         raise RuntimeError(
-            f"Job created (request {request_id}) but could not be located in reply / "
-            f"Задача создана (запрос {request_id}), но не найдена в ответе"
+            f"Job created (request {request_id}) but could not be located in reply"
         )
 
     final_job = created_job
@@ -604,9 +599,7 @@ def create_scheduled_job(ctx, control_dir, arguments, timeout=40.0):
             created_id = str(created_job.get("id", ""))
             raise RuntimeError(
                 f"Job {created_id} was created, but setting browser_session_import failed: {exc}. "
-                f"Do not call create_scheduled_job again; use update_scheduled_job with id={created_id}. / "
-                f"Задача {created_id} создана, но настройка browser_session_import не удалась: {exc}. "
-                f"Не создавай задачу повторно; используй update_scheduled_job с id={created_id}."
+                f"Do not call create_scheduled_job again; use update_scheduled_job with id={created_id}."
             ) from None
 
     return common.sanitize_output({
@@ -625,11 +618,11 @@ def update_scheduled_job(ctx, control_dir, arguments, timeout=40.0):
         "browser_session_import", "clear_browser_session_import",
     }
     if set(arguments) - allowed_keys:
-        raise ValueError("Unexpected arguments / Недопустимые аргументы")
+        raise ValueError("Unexpected arguments")
 
     query = arguments.get("id")
     if not isinstance(query, str) or not query.strip():
-        raise ValueError("id is required / Параметр id обязателен")
+        raise ValueError("id is required")
 
     name = arguments.get("name")
     prompt = arguments.get("prompt")
@@ -659,12 +652,12 @@ def update_scheduled_job(ctx, control_dir, arguments, timeout=40.0):
     if time_zone is not None and (not isinstance(time_zone, str) or not time_zone.strip()):
         raise ValueError("time_zone must be a non-empty string")
     if (model is None) != (effort is None):
-        raise ValueError("Specify model and effort together / Укажи model и effort вместе")
+        raise ValueError("Specify model and effort together")
     if engine is not None:
         if not isinstance(engine, str) or engine not in KNOWN_ENGINES:
             raise ValueError(f"engine must be one of {', '.join(KNOWN_ENGINES)}")
         if model is None:
-            raise ValueError("engine requires model and effort / engine требует model и effort")
+            raise ValueError("engine requires model and effort")
     if model is not None:
         if not isinstance(model, str) or not model.strip() or len(model.strip()) > 128 or model != model.strip() or any(ord(c) < 32 for c in model):
             raise ValueError("model must be a valid non-empty string")
@@ -681,7 +674,7 @@ def update_scheduled_job(ctx, control_dir, arguments, timeout=40.0):
     )
     has_browser_import = validated_browser_import is not None or clear_browser_import is True
     if not has_update and not has_browser_import:
-        raise ValueError("No change specified / Не указано изменение")
+        raise ValueError("No change specified")
 
     _, list_reply = _send_schedule_control(control_dir, {"operation": "list"}, timeout=timeout)
     jobs = list_reply.get("jobs") or []
@@ -698,7 +691,7 @@ def update_scheduled_job(ctx, control_dir, arguments, timeout=40.0):
         if rule is not None or time_zone is not None:
             current_schedule = current_job.get("schedule") or {}
             if current_schedule.get("once") is not None:
-                raise ValueError("A one-time task can only be changed in the editor / Разовое задание меняется только в редакторе")
+                raise ValueError("A one-time task can only be changed in the editor")
             req["schedule"] = {
                 "rule": rule.strip() if rule is not None else current_schedule.get("rule", ""),
                 "timeZone": time_zone.strip() if time_zone is not None else current_schedule.get("timeZone", ""),

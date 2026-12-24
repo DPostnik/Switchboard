@@ -22,17 +22,17 @@ REFERENCE = "switchboard-chat:"
 def set_archived(options, arguments, archived, timeout=40.0, poll_interval=0.1):
     allowed = {"chat_id", "allow_unfinished_plan_step"} if archived else {"chat_id"}
     if arguments.keys() - allowed:
-        raise ValueError("Unexpected arguments / Недопустимые аргументы")
+        raise ValueError("Unexpected arguments")
     chat = arguments.get("chat_id")
     chat = chat.strip().removeprefix(REFERENCE) if isinstance(chat, str) else ""
     if not CHAT_ID.fullmatch(chat):
-        raise ValueError("chat_id must be one chat ID, not a title / chat_id - это ID одного чата, а не название")
+        raise ValueError("chat_id must be one chat ID, not a title")
     allow_plan = arguments.get("allow_unfinished_plan_step", False)
     if not isinstance(allow_plan, bool):
-        raise ValueError("allow_unfinished_plan_step must be a boolean / allow_unfinished_plan_step должен быть boolean")
+        raise ValueError("allow_unfinished_plan_step must be a boolean")
     inbox = Path(options.chat_archive)
     if inbox.is_symlink():
-        raise ValueError("Invalid archive inbox / Недопустимая папка запросов")
+        raise ValueError("Invalid archive inbox")
     os.makedirs(inbox, mode=0o700, exist_ok=True)
     request_id = str(uuid.uuid4())
     request, reply = inbox / f"{request_id}.request.json", inbox / f"{request_id}.response.json"
@@ -53,9 +53,8 @@ def set_archived(options, arguments, archived, timeout=40.0, poll_interval=0.1):
             try:
                 os.unlink(request)
             except FileNotFoundError:
-                raise RuntimeError("Switchboard took the request but did not answer. The result is unknown: check the chat, do not repeat the call. / "
-                                   "Switchboard принял запрос, но не ответил. Результат неизвестен: проверь чат, не повторяй вызов.") from None
-            raise RuntimeError("Switchboard did not take the request. Nothing was changed. / Switchboard не принял запрос. Ничего не изменено.")
+                raise RuntimeError("Switchboard took the request but did not answer. The result is unknown: check the chat, do not repeat the call.") from None
+            raise RuntimeError("Switchboard did not take the request. Nothing was changed.")
         time.sleep(poll_interval)
     answer = json.loads(reply.read_text(encoding="utf-8"))
     with contextlib.suppress(OSError):

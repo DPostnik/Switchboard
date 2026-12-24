@@ -32,14 +32,14 @@ def _handoff():
     mod_path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "handoff.py")
     spec = importlib.util.spec_from_file_location("_swb_chatdir_handoff", mod_path)
     if spec is None or spec.loader is None:
-        raise RuntimeError("Runtime module handoff.py is unavailable / Модуль handoff.py недоступен")
+        raise RuntimeError("Runtime module handoff.py is unavailable")
     module = importlib.util.module_from_spec(spec)
     sys.modules["_swb_chatdir_handoff"] = module
     try:
         spec.loader.exec_module(module)
     except Exception as exc:
         sys.modules.pop("_swb_chatdir_handoff", None)
-        raise RuntimeError(f"Failed to load handoff.py: {exc} / Ошибка загрузки handoff.py: {exc}") from None
+        raise RuntimeError(f"Failed to load handoff.py: {exc}") from None
     _HANDOFF_MODULE = module
     return _HANDOFF_MODULE
 
@@ -106,23 +106,23 @@ def _backlog_slug(text, max_len=48):
 
 def _backlog_safe_child(root_dir, rel_path, allow_missing=False):
     if not isinstance(rel_path, str):
-        raise ValueError("Invalid relative path / Недопустимый относительный путь")
+        raise ValueError("Invalid relative path")
     cleaned = rel_path.strip()
     if not cleaned or cleaned.startswith("/") or cleaned.startswith("~") or "\\" in cleaned or "\x00" in cleaned:
-        raise ValueError("Invalid relative path / Недопустимый относительный путь")
+        raise ValueError("Invalid relative path")
     parts = cleaned.split("/")
     for part in parts:
         if not part or part in (".", "..", ".git") or part.startswith(".env"):
-            raise ValueError("Forbidden path segment / Запрещённый сегмент пути")
+            raise ValueError("Forbidden path segment")
     root_real = Path(os.path.realpath(root_dir))
     cursor = root_real
     for part in parts:
         cursor = cursor / part
         if cursor.is_symlink():
-            raise ValueError("Symlinked backlog paths are refused / Симлинки в путях бэклога запрещены")
+            raise ValueError("Symlinked backlog paths are refused")
     resolved = Path(os.path.realpath(cursor))
     if resolved != root_real and root_real not in resolved.parents:
-        raise ValueError("Path escapes allowed root / Путь выходит за пределы разрешённой папки")
+        raise ValueError("Path escapes allowed root")
     if not allow_missing and not cursor.exists():
         return None
     return cursor
@@ -136,7 +136,7 @@ def _backlog_lock_path(target_path):
 def _atomic_write_text(target_path, content):
     encoded = content.encode("utf-8")
     if len(encoded) > BACKLOG_MAX_FILE_BYTES:
-        raise ValueError("Backlog file exceeds 512 KiB size limit / Файл бэклога превышает лимит 512 КиБ")
+        raise ValueError("Backlog file exceeds 512 KiB size limit")
     mode = 0o644
     try:
         mode = stat.S_IMODE(os.stat(target_path).st_mode)
@@ -161,7 +161,7 @@ def _read_text_bounded(path_obj):
         return None
     size = path_obj.stat().st_size
     if size > BACKLOG_MAX_FILE_BYTES:
-        raise ValueError(f"Backlog file too large ({size} bytes) / Файл бэклога слишком большой ({size} байт)")
+        raise ValueError(f"Backlog file too large ({size} bytes)")
     return path_obj.read_text(encoding="utf-8", errors="replace")
 
 
@@ -308,7 +308,7 @@ def _hub_config_from_options(options):
     hub_dir = Path(os.path.realpath(hub_raw))
     if not hub_dir.is_dir():
         return {"configured": True, "available": False, "hub_dir": hub_dir, "name": hub_dir.name,
-                "error": "Configured backlog hub folder does not exist / Папка центрального хаба не найдена"}
+                "error": "Configured backlog hub folder does not exist"}
     hub_file_rel = getattr(options, "backlog_hub_file", None) or "BACKLOG.md"
     inbox_rel = getattr(options, "backlog_hub_inbox", None)
     backlog_path = _backlog_safe_child(hub_dir, hub_file_rel, allow_missing=True)
@@ -437,15 +437,15 @@ def _matches_status_filter(item, status_filter):
 
 def list_backlog(options, arguments):
     if not backlog_read_available(options):
-        raise ValueError("Backlog tools are unavailable in this chat / Инструменты бэклога недоступны в этом чате")
+        raise ValueError("Backlog tools are unavailable in this chat")
     if arguments.keys() - {"source", "project", "status"}:
-        raise ValueError("Unexpected arguments / Недопустимые аргументы")
+        raise ValueError("Unexpected arguments")
     source = arguments.get("source") or "all"
     if source not in ("all", "local", "hub"):
-        raise ValueError("Invalid source (expected all, local, or hub) / Недопустимый source")
+        raise ValueError("Invalid source (expected all, local, or hub)")
     status_filter = arguments.get("status") or "all"
     if status_filter not in ("all", "ready", "raw"):
-        raise ValueError("Invalid status (expected all, ready, or raw) / Недопустимый status")
+        raise ValueError("Invalid status (expected all, ready, or raw)")
     raw_project = arguments.get("project")
     if raw_project is not None:
         raw_project = _sanitize_single_line(raw_project, 120, "project")
@@ -453,7 +453,7 @@ def list_backlog(options, arguments):
 
     project_dir = Path(os.path.realpath(options.backlog_project))
     if not project_dir.is_dir():
-        raise ValueError("Current project directory is unavailable / Папка текущего проекта недоступна")
+        raise ValueError("Current project directory is unavailable")
     project_name = re.sub(r"[\r\n]+", " ", getattr(options, "backlog_project_name", None) or project_dir.name).strip() or project_dir.name
     project_keys = _backlog_project_keys(project_dir, project_name, None if list_all_hub else raw_project)
 
@@ -490,7 +490,7 @@ def list_backlog(options, arguments):
         if not hub_info:
             result["hub"] = {
                 "configured": False,
-                "hint": "Configure a central backlog hub in Switchboard Settings → Advanced → Backlog / Настрой центральный хаб в Switchboard: Настройки → Дополнительно → Бэклог",
+                "hint": "Configure a central backlog hub in Switchboard Settings → Advanced → Backlog",
             }
         elif not hub_info.get("available"):
             result["hub"] = {"configured": True, "available": False, "error": hub_info["error"]}
@@ -548,7 +548,7 @@ def _format_backlog_bullet(title, details, status, effort, existing_text=""):
 def _write_unique_inbox_note(inbox_dir, prefix, slug, content):
     os.makedirs(inbox_dir, mode=0o755, exist_ok=True)
     if inbox_dir.is_symlink() or not inbox_dir.is_dir():
-        raise ValueError("Invalid hub inbox folder / Недопустимая папка inbox в хабе")
+        raise ValueError("Invalid hub inbox folder")
     today = datetime.now().strftime("%Y-%m-%d")
     for suffix_num in range(1, 100):
         suffix = "" if suffix_num == 1 else f"-{suffix_num}"
@@ -563,7 +563,7 @@ def _write_unique_inbox_note(inbox_dir, prefix, slug, content):
             stream.flush()
             os.fsync(stream.fileno())
         return target
-    raise ValueError("Could not allocate a unique inbox note filename / Не удалось создать уникальное имя записки в inbox")
+    raise ValueError("Could not allocate a unique inbox note filename")
 
 
 def _insert_bullet_into_section(existing_text, bullet, section_name=None):
@@ -607,27 +607,27 @@ def _insert_bullet_into_section(existing_text, bullet, section_name=None):
 
 def add_backlog_item(options, arguments):
     if not backlog_write_available(options):
-        raise ValueError("Backlog writes are unavailable in this role / Запись в бэклог недоступна для этой роли")
+        raise ValueError("Backlog writes are unavailable in this role")
     if arguments.keys() - {"title", "details", "status", "effort", "source", "project"}:
-        raise ValueError("Unexpected arguments / Недопустимые аргументы")
+        raise ValueError("Unexpected arguments")
     title = _sanitize_single_line(arguments.get("title"), BACKLOG_MAX_TITLE_BYTES, "title")
     details = _sanitize_multi_line(arguments.get("details"), BACKLOG_MAX_DETAILS_BYTES, "details", required=False)
     status = arguments.get("status") or "ready"
     if status not in ("ready", "raw"):
-        raise ValueError("Invalid status (expected ready or raw) / Недопустимый status")
+        raise ValueError("Invalid status (expected ready or raw)")
     effort = arguments.get("effort")
     if effort is not None and effort not in ("light", "heavy"):
-        raise ValueError("Invalid effort (expected light or heavy) / Недопустимый effort")
+        raise ValueError("Invalid effort (expected light or heavy)")
     source = arguments.get("source") or "auto"
     if source not in ("auto", "local", "hub"):
-        raise ValueError("Invalid source (expected auto, local, or hub) / Недопустимый source")
+        raise ValueError("Invalid source (expected auto, local, or hub)")
     target_project = arguments.get("project")
     if target_project is not None:
         target_project = _sanitize_single_line(target_project, 120, "project")
 
     project_dir = Path(os.path.realpath(options.backlog_project))
     if not project_dir.is_dir():
-        raise ValueError("Current project directory is unavailable / Папка текущего проекта недоступна")
+        raise ValueError("Current project directory is unavailable")
     project_name = re.sub(r"[\r\n]+", " ", getattr(options, "backlog_project_name", None) or project_dir.name).strip() or project_dir.name
     section_name = target_project or project_name
     local_files = _discover_local_backlogs(project_dir)
@@ -653,7 +653,7 @@ def add_backlog_item(options, arguments):
         return {"added": True, "source": "local", "mode": "direct", "file": rel, "entry": bullet}
 
     if not hub_info or not hub_info.get("available"):
-        raise ValueError("Central backlog hub is not configured or unavailable / Центральный хаб бэклога не настроен или недоступен")
+        raise ValueError("Central backlog hub is not configured or unavailable")
     mode = _hub_write_mode(hub_info, project_dir)
     backlog_path = hub_info["backlog_path"]
     existing_hub = _read_text_bounded(backlog_path) if (backlog_path and backlog_path.is_file()) else ""
@@ -702,11 +702,11 @@ def _find_matching_open_items(items, query, section_keys=None):
 def _mark_line_checked(text, line_no, resolution=None):
     lines = text.splitlines()
     if line_no < 1 or line_no > len(lines):
-        raise ValueError("Matched backlog line is out of range / Номер строки бэклога вне диапазона")
+        raise ValueError("Matched backlog line is out of range")
     original = lines[line_no - 1]
     updated_line = re.sub(r"^(\s*[-*]\s+)\[ \]", r"\1[x]", original, count=1)
     if updated_line == original:
-        raise ValueError("Backlog item is already checked / Задача уже отмечена выполненной")
+        raise ValueError("Backlog item is already checked")
     if resolution:
         today = datetime.now().strftime("%Y-%m-%d")
         clean_res = " ".join(resolution.split())
@@ -717,21 +717,21 @@ def _mark_line_checked(text, line_no, resolution=None):
 
 def close_backlog_item(options, arguments):
     if not backlog_write_available(options):
-        raise ValueError("Backlog writes are unavailable in this role / Запись в бэклог недоступна для этой роли")
+        raise ValueError("Backlog writes are unavailable in this role")
     if arguments.keys() - {"item", "resolution", "source", "project"}:
-        raise ValueError("Unexpected arguments / Недопустимые аргументы")
+        raise ValueError("Unexpected arguments")
     query = _sanitize_single_line(arguments.get("item"), BACKLOG_MAX_TITLE_BYTES, "item")
     resolution = _sanitize_multi_line(arguments.get("resolution"), BACKLOG_MAX_DETAILS_BYTES, "resolution", required=False)
     source = arguments.get("source") or "auto"
     if source not in ("auto", "local", "hub"):
-        raise ValueError("Invalid source (expected auto, local, or hub) / Недопустимый source")
+        raise ValueError("Invalid source (expected auto, local, or hub)")
     target_project = arguments.get("project")
     if target_project is not None:
         target_project = _sanitize_single_line(target_project, 120, "project")
 
     project_dir = Path(os.path.realpath(options.backlog_project))
     if not project_dir.is_dir():
-        raise ValueError("Current project directory is unavailable / Папка текущего проекта недоступна")
+        raise ValueError("Current project directory is unavailable")
     project_name = re.sub(r"[\r\n]+", " ", getattr(options, "backlog_project_name", None) or project_dir.name).strip() or project_dir.name
     section_name = target_project or project_name
     project_keys = _backlog_project_keys(project_dir, project_name, target_project)
@@ -755,33 +755,33 @@ def close_backlog_item(options, arguments):
 
     if source == "auto":
         if local_matches and hub_matches:
-            raise ValueError("Item matches both local and hub backlogs; pass source='local' or source='hub' / Задача найдена и в локальном, и в центральном бэклоге; укажи source='local' или 'hub'")
+            raise ValueError("Item matches both local and hub backlogs; pass source='local' or source='hub'")
         resolved_source = "local" if local_matches else ("hub" if (hub_matches or (hub_info and hub_info.get("available"))) else "local")
     else:
         resolved_source = source
 
     if resolved_source == "local":
         if not local_matches:
-            raise ValueError(f"No open local backlog item matches '{query}' / В локальном бэклоге не найдена открытая задача '{query}'")
+            raise ValueError(f"No open local backlog item matches '{query}'")
         if len(local_matches) > 1:
             titles = "; ".join(m[2]["title"] for m in local_matches[:5])
-            raise ValueError(f"Multiple local backlog items match '{query}': {titles} / Найдено несколько задач в локальном бэклоге: {titles}")
+            raise ValueError(f"Multiple local backlog items match '{query}': {titles}")
         rel, path_obj, matched = local_matches[0]
         with _exclusive_file_lock(_backlog_lock_path(path_obj)):
             current_text = _read_text_bounded(path_obj) or ""
             reparsed, _ = _parse_backlog_markdown(current_text)
             fresh = _find_matching_open_items(reparsed, matched["title"])
             if len(fresh) != 1:
-                raise ValueError("Backlog file changed concurrently; retry after calling list_backlog / Файл бэклога изменился; вызови list_backlog и повтори")
+                raise ValueError("Backlog file changed concurrently; retry after calling list_backlog")
             updated_text, closed_line = _mark_line_checked(current_text, fresh[0]["line"], resolution=resolution)
             _atomic_write_text(path_obj, updated_text)
         return {"closed": True, "source": "local", "mode": "direct", "file": rel, "title": matched["title"], "entry": closed_line}
 
     if not hub_info or not hub_info.get("available"):
-        raise ValueError("Central backlog hub is not configured or unavailable / Центральный хаб бэклога не настроен или недоступен")
+        raise ValueError("Central backlog hub is not configured or unavailable")
     if len(hub_matches) > 1:
         titles = "; ".join(m["title"] for m in hub_matches[:5])
-        raise ValueError(f"Multiple hub backlog items match '{query}': {titles} / Найдено несколько задач в центральном бэклоге: {titles}")
+        raise ValueError(f"Multiple hub backlog items match '{query}': {titles}")
 
     mode = _hub_write_mode(hub_info, project_dir)
     matched_title = hub_matches[0]["title"] if hub_matches else query
@@ -809,14 +809,14 @@ def close_backlog_item(options, arguments):
         return {"closed": True, "source": "hub", "mode": "inbox", "note_file": rel_note, "section": section_name, "title": matched_title}
 
     if not hub_matches:
-        raise ValueError(f"No open hub backlog item matches '{query}' in section '{section_name}' / В центральном бэклоге не найдена открытая задача '{query}'")
+        raise ValueError(f"No open hub backlog item matches '{query}' in section '{section_name}'")
     backlog_path = hub_info["backlog_path"]
     with _exclusive_file_lock(_backlog_lock_path(backlog_path)):
         current_text = _read_text_bounded(backlog_path) or ""
         reparsed, _ = _parse_backlog_markdown(current_text)
         fresh = _find_matching_open_items(reparsed, hub_matches[0]["title"], section_keys=project_keys)
         if len(fresh) != 1:
-            raise ValueError("Hub backlog file changed concurrently; retry after calling list_backlog / Файл бэклога изменился; вызови list_backlog и повтори")
+            raise ValueError("Hub backlog file changed concurrently; retry after calling list_backlog")
         updated_text, closed_line = _mark_line_checked(current_text, fresh[0]["line"], resolution=resolution)
         _atomic_write_text(backlog_path, updated_text)
     return {"closed": True, "source": "hub", "mode": "direct", "file": hub_info["backlog_file"], "section": section_name, "title": matched_title, "entry": closed_line}

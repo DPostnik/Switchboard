@@ -6,7 +6,7 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 - Opening a chat with very long messages of yours no longer freezes the window while their bubble width is measured: messages over 2,000 characters take the full bubble width.
 
-- Agent-facing instructions, per-message notes, and `switchboard_chats` tool descriptions no longer carry Russian duplicates and are sent in English in both app languages, which shortens every prompt; the app interface stays bilingual, and older transcripts still hide the Russian notes.
+- Agent-facing instructions (including Claude and Codex adapter guidance), per-message notes, and `switchboard_chats` tool descriptions, errors, and result messages no longer carry Russian duplicates and are sent in English in both app languages, which shortens every prompt; the app interface stays bilingual, and older transcripts still hide the Russian notes.
 
 - Reconfigured GitHub Actions and local nightly testing: `Web tests & build` (`ubuntu-latest`) stays automatic on every push and PR, `macOS headless tests & app build` (`xcode-27`) now runs only on `workflow_dispatch` and `pull_request` with `cancel-in-progress: true` on all branches, the local nightly run now executes the 4 offline Python suites (`BrowserRuntime`, `UserChromeRuntime`, `SandboxRuntime`, `test-verification.py`), stages `nono` with a non-tmp `SWITCHBOARD_DATA_ROOT`, and reports `.quarantine` Swift tests non-blockingly, and `scripts/test.sh` now supports `.critical` and `.quarantine` Swift Testing tags (`--critical`, `--quarantine`, `--include-quarantine`).
 

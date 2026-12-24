@@ -28,14 +28,14 @@ def _common():
     mod_path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "_common.py")
     spec = importlib.util.spec_from_file_location("_swb_chatdir__common", mod_path)
     if spec is None or spec.loader is None:
-        raise RuntimeError("Runtime module _common.py is unavailable / Модуль _common.py недоступен")
+        raise RuntimeError("Runtime module _common.py is unavailable")
     module = importlib.util.module_from_spec(spec)
     sys.modules["_swb_chatdir__common"] = module
     try:
         spec.loader.exec_module(module)
     except Exception as exc:
         sys.modules.pop("_swb_chatdir__common", None)
-        raise RuntimeError(f"Failed to load _common.py: {exc} / Ошибка загрузки _common.py: {exc}") from None
+        raise RuntimeError(f"Failed to load _common.py: {exc}") from None
     _COMMON_MODULE = module
     return _COMMON_MODULE
 
@@ -222,14 +222,14 @@ def search_chats(index, own, arguments, ctx=None):
         scheduled_arg = arguments.get("scheduled")
         if scheduled_arg is not None:
             if not app_state:
-                raise ValueError("scheduled filter is unavailable in this chat / Фильтр scheduled недоступен в этом чате")
+                raise ValueError("scheduled filter is unavailable in this chat")
             if scheduled_arg not in ("all", "scheduled", "interactive"):
-                raise ValueError("scheduled must be all, scheduled, or interactive / scheduled должен быть all, scheduled или interactive")
+                raise ValueError("scheduled must be all, scheduled, or interactive")
 
         limit = max(1, min(int(arguments.get("limit", 15)), 30))
         offset_raw = arguments.get("offset", 0)
         if type(offset_raw) is bool or not isinstance(offset_raw, int) or offset_raw < 0:
-            raise ValueError("offset must be a non-negative integer / offset должен быть неотрицательным целым числом")
+            raise ValueError("offset must be a non-negative integer")
         offset = offset_raw
 
         filters, values = ["chats.id != ?"], [own]
@@ -241,13 +241,13 @@ def search_chats(index, own, arguments, ctx=None):
         project_id = arguments.get("project_id")
         if project_id is not None:
             if not isinstance(project_id, str) or not project_id.strip():
-                raise ValueError("project_id must be a non-empty string / project_id должен быть непустой строкой")
+                raise ValueError("project_id must be a non-empty string")
             filters.append("LOWER(chats.project_id) = LOWER(?)")
             values.append(project_id.strip())
         agent_raw = arguments.get("agent")
         if agent_raw is not None:
             if not isinstance(agent_raw, str) or not agent_raw.strip():
-                raise ValueError("agent must be a non-empty string / agent должен быть непустой строкой")
+                raise ValueError("agent must be a non-empty string")
             normalized_agent = common.normalize_agent_index(agent_raw)
             filters.append("LOWER(chats.agent) = LOWER(?)")
             values.append(normalized_agent)
@@ -817,14 +817,14 @@ def inspect_chat(root, own, references, arguments, ctx=None):
         kinds_set = None
         if raw_kinds is not None:
             if not isinstance(raw_kinds, list) or not all(isinstance(k, str) and k.strip() for k in raw_kinds):
-                raise ValueError("kinds must be an array of non-empty strings / kinds должен быть массивом непустых строк")
+                raise ValueError("kinds must be an array of non-empty strings")
             if raw_kinds:
                 kinds_set = {k.strip().lower() for k in raw_kinds}
         raw_query = arguments.get("query")
         query_lower = None
         if raw_query is not None:
             if not isinstance(raw_query, str):
-                raise ValueError("query must be a string / query должен быть строкой")
+                raise ValueError("query must be a string")
             cleaned_q = raw_query.strip().lower()
             if cleaned_q:
                 query_lower = cleaned_q

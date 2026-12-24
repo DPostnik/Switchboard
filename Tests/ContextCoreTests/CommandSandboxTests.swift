@@ -86,16 +86,14 @@ private func sandboxSettings(_ profile: AgentPermissionProfile, cwd: String) thr
     let prompt = try #require(args.firstIndex(of: "--append-system-prompt").map { args[$0 + 1] })
     #expect(prompt.contains(ClaudeIntegration.sandboxCommandInstructions(trusted: AgentCommandPolicy(developer(project)).trustedPrefixes.map(\.command))))
     #expect(prompt.contains("`zsh scripts/test.sh`") && prompt.contains("dangerouslyDisableSandbox: true"))
-    for language in [AppLanguage.russian, .english] {
-        let text = ClaudeIntegration.sandboxCommandInstructions(trusted: ["swift build"], language: language)
-        #expect(text.contains("`swift build`") && text.contains("dangerouslyDisableSandbox: true"))
-    }
-    #expect(ClaudeIntegration.sandboxCommandInstructions(trusted: [], language: .english).contains("(none)"))
+    let text = ClaudeIntegration.sandboxCommandInstructions(trusted: ["swift build"])
+    #expect(text.contains("`swift build`") && text.contains("dangerouslyDisableSandbox: true"))
+    #expect(ClaudeIntegration.sandboxCommandInstructions(trusted: []).contains("(none)"))
     // Without a command sandbox there is nothing to leave.
     project.commandSandbox = false
     let open = try ClaudeIntegration.arguments(id: UUID().uuidString, resumed: false, permissions: developer(project), model: "", effort: nil, cwd: "/Users/me/app")
     let openPrompt = open.firstIndex(of: "--append-system-prompt").map { open[$0 + 1] } ?? ""
-    #expect(!openPrompt.contains("Command sandbox in this chat") && !openPrompt.contains("Песочница команд в этом чате"))
+    #expect(!openPrompt.contains("Command sandbox in this chat"))
 }
 
 @Test func onlyTrustedCommandsLeaveTheSandboxUnasked() {

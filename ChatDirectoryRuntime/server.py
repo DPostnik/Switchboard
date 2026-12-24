@@ -195,17 +195,17 @@ def load_sibling(name):
     base_dir = os.path.dirname(os.path.realpath(__file__))
     mod_path = os.path.join(base_dir, f"{name}.py")
     if not os.path.isfile(mod_path):
-        raise RuntimeError(f"Runtime module {name}.py is missing / Модуль {name}.py отсутствует")
+        raise RuntimeError(f"Runtime module {name}.py is missing")
     spec = importlib.util.spec_from_file_location(mod_key, mod_path)
     if spec is None or spec.loader is None:
-        raise RuntimeError(f"Could not load runtime module {name}.py / Не удалось загрузить модуль {name}.py")
+        raise RuntimeError(f"Could not load runtime module {name}.py")
     module = importlib.util.module_from_spec(spec)
     sys.modules[mod_key] = module
     try:
         spec.loader.exec_module(module)
     except Exception as exc:
         sys.modules.pop(mod_key, None)
-        raise RuntimeError(f"Failed to load runtime module {name}.py: {exc} / Ошибка загрузки модуля {name}.py: {exc}") from None
+        raise RuntimeError(f"Failed to load runtime module {name}.py: {exc}") from None
     _SIBLING_CACHE[name] = module
     return module
 
@@ -492,12 +492,12 @@ def _cross_review_token_option(arguments, key, max_bytes):
         return None
     value = arguments[key]
     if not isinstance(value, str):
-        raise ValueError(f"Invalid {key} / Недопустимый параметр {key}")
+        raise ValueError(f"Invalid {key}")
     cleaned = value.strip()
     if not cleaned:
         return None
     if len(cleaned.encode("utf-8")) > max_bytes or any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in cleaned):
-        raise ValueError(f"Invalid {key} / Недопустимый параметр {key}")
+        raise ValueError(f"Invalid {key}")
     return cleaned
 
 
@@ -509,33 +509,33 @@ def _cross_review_effort_option(arguments, key):
     if lowered in ("x-high", "extra", "extra-high", "extra_high"):
         lowered = "xhigh"
     if lowered not in CROSS_REVIEW_EFFORTS:
-        raise ValueError(f"Invalid {key}: must be one of {', '.join(CROSS_REVIEW_EFFORTS)} / Недопустимый {key}")
+        raise ValueError(f"Invalid {key}: must be one of {', '.join(CROSS_REVIEW_EFFORTS)}")
     return lowered
 
 
 def start_cross_review(options, arguments):
     if not cross_review_start_available(options):
-        raise ValueError("Cross-review launch is unavailable in this chat / Запуск кросс-ревью недоступен в этом чате")
+        raise ValueError("Cross-review launch is unavailable in this chat")
     active_review_dir = getattr(options, "plan_review", None)
     if active_review_dir and Path(active_review_dir).is_dir():
-        raise ValueError("Cross-review is already active in this chat; call review_plan instead / Кросс-ревью уже активно в этом чате; используй review_plan")
+        raise ValueError("Cross-review is already active in this chat; call review_plan instead")
     allowed_keys = {"task", "rounds", "reviewer", "reviewer_effort", "author", "author_effort", "resume"}
     if arguments.keys() - allowed_keys:
-        raise ValueError("Unexpected arguments / Недопустимые аргументы")
+        raise ValueError("Unexpected arguments")
     raw_task = arguments.get("task", "")
     if raw_task is None:
         raw_task = ""
     if not isinstance(raw_task, str) or any((ord(ch) < 32 and ch not in ("\t", "\n", "\r")) or ord(ch) == 127 for ch in raw_task):
-        raise ValueError("Invalid task / Недопустимое описание задачи")
+        raise ValueError("Invalid task")
     task = raw_task.strip()
     if len(task.encode("utf-8")) > CROSS_REVIEW_MAX_TASK_BYTES:
-        raise ValueError(f"Task is too large (max {CROSS_REVIEW_MAX_TASK_BYTES} bytes) / Описание задачи слишком большое (макс. {CROSS_REVIEW_MAX_TASK_BYTES} байт)")
+        raise ValueError(f"Task is too large (max {CROSS_REVIEW_MAX_TASK_BYTES} bytes)")
     rounds = arguments.get("rounds", 2)
     if type(rounds) is not int or rounds not in (2, 3):
-        raise ValueError("rounds must be 2 or 3 / Параметр rounds должен быть 2 или 3")
+        raise ValueError("rounds must be 2 or 3")
     resume = arguments.get("resume", False)
     if not isinstance(resume, bool):
-        raise ValueError("resume must be a boolean / Параметр resume должен быть boolean")
+        raise ValueError("resume must be a boolean")
     reviewer = _cross_review_token_option(arguments, "reviewer", CROSS_REVIEW_MAX_OPTION_BYTES)
     reviewer_effort = _cross_review_effort_option(arguments, "reviewer_effort")
     author = _cross_review_token_option(arguments, "author", CROSS_REVIEW_MAX_OPTION_BYTES)
@@ -543,10 +543,10 @@ def start_cross_review(options, arguments):
 
     inbox = Path(options.cross_review_inbox)
     if inbox.is_symlink():
-        raise ValueError("Invalid cross-review inbox / Недопустимая папка запросов кросс-ревью")
+        raise ValueError("Invalid cross-review inbox")
     os.makedirs(inbox, mode=0o700, exist_ok=True)
     if inbox.is_symlink() or not inbox.is_dir():
-        raise ValueError("Invalid cross-review inbox / Недопустимая папка запросов кросс-ревью")
+        raise ValueError("Invalid cross-review inbox")
     for entry in inbox.iterdir():
         if entry.name.startswith(".") or entry.suffix != ".json" or entry.is_symlink() or not entry.is_file():
             continue
@@ -558,8 +558,7 @@ def start_cross_review(options, arguments):
                 "request_id": existing.get("id"),
                 "status": "already_queued",
                 "message": (
-                    "Cross-review is already queued for this chat; nothing was sent again. End your turn now and wait for Switchboard to start it. / "
-                    "Кросс-ревью уже поставлено в очередь для этого чата; повторно ничего не отправлено. Заверши ход сейчас и жди запуска от Switchboard."
+                    "Cross-review is already queued for this chat; nothing was sent again. End your turn now and wait for Switchboard to start it."
                 ),
             }
 
@@ -609,9 +608,7 @@ def start_cross_review(options, arguments):
         "status": "queued_for_turn_end",
         "message": (
             "Cross-review queued for this chat. End your turn now without polling or extra commands: "
-            "Switchboard will automatically start the cross-review and attach review_plan on the next turn. / "
-            "Кросс-ревью поставлено в очередь для этого чата. Заверши ход сейчас без поллинга и лишних команд: "
-            "Switchboard автоматически запустит кросс-ревью и подключит review_plan на следующем ходе."
+            "Switchboard will automatically start the cross-review and attach review_plan on the next turn."
         ),
     }
     if reviewer is not None:
@@ -645,26 +642,26 @@ def plan_review_option(arguments, key, max_bytes):
         return None
     value = arguments[key]
     if not isinstance(value, str) or any(ord(ch) < 32 for ch in value):
-        raise ValueError(f"Invalid {key} / Недопустимый параметр {key}")
+        raise ValueError(f"Invalid {key}")
     cleaned = value.strip()
     if not cleaned or len(cleaned.encode("utf-8")) > max_bytes:
-        raise ValueError(f"Invalid {key} / Недопустимый параметр {key}")
+        raise ValueError(f"Invalid {key}")
     return cleaned
 
 
 def plan_review(options, arguments):
     directory = getattr(options, "plan_review", None)
     if not directory or not Path(directory).is_dir():
-        raise ValueError("Plan review is inactive / Кросс-ревью не запущено")
+        raise ValueError("Plan review is inactive")
     number = arguments.get("round")
     if type(number) is not int or not 1 <= number <= options.plan_review_rounds or arguments.keys() - {"round", "material", "summary", "feedback_summary", "reviewer", "effort"}:
-        raise ValueError("Invalid review round / Недопустимый раунд ревью")
+        raise ValueError("Invalid review round")
     request_path = Path(directory) / f"{number}.request"
     result_path = Path(directory) / f"{number}.result"
     if "material" in arguments:
         material = arguments["material"]
         if not isinstance(material, str) or not material.strip():
-            raise ValueError("Review material is required / Укажите материал для ревью")
+            raise ValueError("Review material is required")
         body = {"material": material}
         if (summary := plan_review_option(arguments, "summary", 600)) is not None:
             body["summary"] = summary
@@ -676,25 +673,25 @@ def plan_review(options, arguments):
             body["effort"] = effort
         payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
         if len(payload) > 128 * 1024:
-            raise ValueError("Review material is too large / Материал для ревью слишком большой")
+            raise ValueError("Review material is too large")
         if number > 1:
             previous = load(Path(directory) / f"{number - 1}.result")
             if not previous or previous.get("status") != "completed":
-                raise ValueError("Complete the preceding round first / Сначала завершите предыдущий раунд")
+                raise ValueError("Complete the preceding round first")
         with tempfile.NamedTemporaryFile(dir=directory) as staged:
             staged.write(payload)
             staged.flush()
             try:
                 os.link(staged.name, request_path)
             except FileExistsError:
-                raise ValueError("Already submitted. Wait for Switchboard wakeup / Запрос уже отправлен. Дождитесь пробуждения от Switchboard")
+                raise ValueError("Already submitted. Wait for Switchboard wakeup")
         return {"status": "pending", "round": number, "wakeup": True}
     if "reviewer" in arguments or "effort" in arguments or "summary" in arguments or "feedback_summary" in arguments:
-        raise ValueError("Status check accepts only round / Проверка статуса принимает только round")
+        raise ValueError("Status check accepts only round")
     if not request_path.is_file():
-        raise ValueError("Review was not submitted / Ревью не было отправлено")
+        raise ValueError("Review was not submitted")
     if not Path(directory).is_dir():
-        raise ValueError("Plan review ended / Кросс-ревью завершилось")
+        raise ValueError("Plan review ended")
     if result := load(result_path):
         return result
     return {"status": "pending", "round": number, "wakeup": True}
@@ -974,8 +971,7 @@ def run_coding_worker(options, arguments):
     os.chmod(worker_dir, 0o700)
     if (worker_dir / "active.json").exists() or any(worker_dir.glob("*.request.json")):
         raise ValueError(
-            "A coding worker is already running or queued for this chat. End your turn and wait for its wakeup result. / "
-            "Кодер уже запущен или поставлен в очередь для этого чата. Заверши ход и дождись отчёта."
+            "A coding worker is already running or queued for this chat. End your turn and wait for its wakeup result."
         )
     worker_id = f"cw-{uuid.uuid4().hex[:12]}"
     payload = {
@@ -994,9 +990,7 @@ def run_coding_worker(options, arguments):
     if len(encoded) > MAX_CODING_WORKER_REQUEST_BYTES:
         raise ValueError(
             f"The coding worker request is {len(encoded)} bytes in UTF-8; the limit is {MAX_CODING_WORKER_REQUEST_BYTES} bytes. "
-            "Nothing was started. Shorten the specification or split the task. / "
-            f"Запрос кодеру занимает {len(encoded)} байт в UTF-8, лимит {MAX_CODING_WORKER_REQUEST_BYTES} байт. "
-            "Ничего не запущено. Сократи спецификацию или раздели задачу."
+            "Nothing was started. Shorten the specification or split the task."
         )
     target = worker_dir / f"{worker_id}.request.json"
     fd, tmp_path = tempfile.mkstemp(prefix=".cw-", suffix=".tmp", dir=str(worker_dir))
@@ -1100,7 +1094,7 @@ def handle(request, options):
         arguments = {} if arguments is None else arguments
         try:
             if not isinstance(arguments, dict):
-                raise ValueError("Arguments must be an object / Аргументы должны быть объектом")
+                raise ValueError("Arguments must be an object")
             if name == "review_plan":
                 result = plan_review(options, arguments)
             elif name == "start_cross_review":
@@ -1150,7 +1144,7 @@ def handle(request, options):
                 result = app_log(host, arguments) if name == "app_log" else request_app_restart(host, restart_requester(options), arguments)
             elif name == "project_diagnostics":
                 if not getattr(options, "diagnostics_project", None):
-                    raise ValueError("Diagnostics unavailable / Диагностика недоступна")
+                    raise ValueError("Diagnostics unavailable")
                 result = project_diagnostics(options.diagnostics_project, arguments)
             elif name == "inspect_chat":
                 if not getattr(options, "root", None):

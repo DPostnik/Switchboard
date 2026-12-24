@@ -36,14 +36,14 @@ def _common():
     mod_path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "_common.py")
     spec = importlib.util.spec_from_file_location("_swb_chatdir__common", mod_path)
     if spec is None or spec.loader is None:
-        raise RuntimeError("Runtime module _common.py is unavailable / Модуль _common.py недоступен")
+        raise RuntimeError("Runtime module _common.py is unavailable")
     module = importlib.util.module_from_spec(spec)
     sys.modules["_swb_chatdir__common"] = module
     try:
         spec.loader.exec_module(module)
     except Exception as exc:
         sys.modules.pop("_swb_chatdir__common", None)
-        raise RuntimeError(f"Failed to load _common.py: {exc} / Ошибка загрузки _common.py: {exc}") from None
+        raise RuntimeError(f"Failed to load _common.py: {exc}") from None
     _COMMON_MODULE = module
     return _COMMON_MODULE
 
@@ -325,45 +325,44 @@ def usage_summary(ctx, arguments):
         "group_by", "sort_by", "include_claude_subagents", "limit", "offset",
     }
     if set(arguments) - allowed_keys:
-        raise ValueError("Unexpected arguments / Недопустимые аргументы")
+        raise ValueError("Unexpected arguments")
 
     group_by = arguments.get("group_by", "chat")
     if group_by not in ("chat", "project", "agent", "day", "hour"):
-        raise ValueError("group_by must be chat, project, agent, day, or hour / Недопустимый group_by")
+        raise ValueError("group_by must be chat, project, agent, day, or hour")
     sort_by = arguments.get("sort_by", "tokens")
     if sort_by not in ("tokens", "turns", "duration", "time"):
-        raise ValueError("sort_by must be tokens, turns, duration, or time / Недопустимый sort_by")
+        raise ValueError("sort_by must be tokens, turns, duration, or time")
     include_subagents = arguments.get("include_claude_subagents", False)
     if not isinstance(include_subagents, bool):
-        raise ValueError("include_claude_subagents must be a boolean / include_claude_subagents должен быть boolean")
+        raise ValueError("include_claude_subagents must be a boolean")
     limit = arguments.get("limit", 15)
     if type(limit) is not int or not (1 <= limit <= 50):
-        raise ValueError("limit must be an integer between 1 and 50 / limit должен быть целым от 1 до 50")
+        raise ValueError("limit must be an integer between 1 and 50")
     offset = arguments.get("offset", 0)
     if type(offset) is not int or offset < 0:
-        raise ValueError("offset must be a non-negative integer / offset должен быть неотрицательным целым числом")
+        raise ValueError("offset must be a non-negative integer")
 
     since_ts, until_ts = common.parse_window(arguments.get("since"), arguments.get("until"))
 
     project_raw = arguments.get("project")
     if project_raw is not None and (not isinstance(project_raw, str) or not project_raw.strip()):
-        raise ValueError("project must be a non-empty string / project должен быть непустой строкой")
+        raise ValueError("project must be a non-empty string")
     agent_raw = arguments.get("agent")
     agent_filter = None
     if agent_raw is not None:
         if not isinstance(agent_raw, str) or not agent_raw.strip():
-            raise ValueError("agent must be a non-empty string / agent должен быть непустой строкой")
+            raise ValueError("agent must be a non-empty string")
         agent_filter = common.normalize_agent_id(agent_raw)
     chat_raw = arguments.get("chat_id")
     if chat_raw is not None and (not isinstance(chat_raw, str) or not chat_raw.strip()):
-        raise ValueError("chat_id must be a non-empty string / chat_id должен быть непустой строкой")
+        raise ValueError("chat_id must be a non-empty string")
 
     if include_subagents and chat_raw is None:
         effective_end = until_ts if until_ts is not None else time.time()
         if since_ts is None or (effective_end - since_ts) > MAX_SUBAGENT_WINDOW_SECONDS:
             raise ValueError(
-                "include_claude_subagents requires chat_id or a time window <= 7 days / "
-                "Для include_claude_subagents укажи chat_id или окно не более 7 дней"
+                "include_claude_subagents requires chat_id or a time window <= 7 days"
             )
 
     try:

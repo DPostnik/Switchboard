@@ -28,14 +28,14 @@ def _common():
     mod_path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "_common.py")
     spec = importlib.util.spec_from_file_location("_swb_chatdir__common", mod_path)
     if spec is None or spec.loader is None:
-        raise RuntimeError("Runtime module _common.py is unavailable / Модуль _common.py недоступен")
+        raise RuntimeError("Runtime module _common.py is unavailable")
     module = importlib.util.module_from_spec(spec)
     sys.modules["_swb_chatdir__common"] = module
     try:
         spec.loader.exec_module(module)
     except Exception as exc:
         sys.modules.pop("_swb_chatdir__common", None)
-        raise RuntimeError(f"Failed to load _common.py: {exc} / Ошибка загрузки _common.py: {exc}") from None
+        raise RuntimeError(f"Failed to load _common.py: {exc}") from None
     _COMMON_MODULE = module
     return _COMMON_MODULE
 
@@ -56,7 +56,7 @@ def _optional_str(arguments, key):
     if val is None:
         return None
     if not isinstance(val, str) or not val.strip():
-        raise ValueError(f"{key} must be a non-empty string / {key} должен быть непустой строкой")
+        raise ValueError(f"{key} must be a non-empty string")
     return val.strip()
 
 
@@ -78,21 +78,21 @@ def query_capability_ledger(ctx, arguments):
         "tool", "capability", "decision", "only_non_allowed", "reason", "limit", "offset",
     }
     if set(arguments) - allowed_keys:
-        raise ValueError("Unexpected arguments / Недопустимые аргументы")
+        raise ValueError("Unexpected arguments")
 
     mode = arguments.get("mode", "events")
     if mode not in ("events", "summary", "daily"):
-        raise ValueError("mode must be events, summary, or daily / mode должен быть events, summary или daily")
+        raise ValueError("mode must be events, summary, or daily")
 
     only_non_allowed = arguments.get("only_non_allowed", False)
     if not isinstance(only_non_allowed, bool):
-        raise ValueError("only_non_allowed must be a boolean / only_non_allowed должен быть boolean")
+        raise ValueError("only_non_allowed must be a boolean")
     limit = arguments.get("limit", 30)
     if type(limit) is not int or not (1 <= limit <= 100):
-        raise ValueError("limit must be an integer between 1 and 100 / limit должен быть целым от 1 до 100")
+        raise ValueError("limit must be an integer between 1 and 100")
     offset = arguments.get("offset", 0)
     if type(offset) is not int or offset < 0:
-        raise ValueError("offset must be a non-negative integer / offset должен быть неотрицательным целым числом")
+        raise ValueError("offset must be a non-negative integer")
 
     since_ts, until_ts = common.parse_window(arguments.get("since"), arguments.get("until"))
     project_raw = _optional_str(arguments, "project")
@@ -106,8 +106,7 @@ def query_capability_ledger(ctx, arguments):
 
     if mode == "daily" and any(x is not None for x in (chat_raw, tool_filter, reason_filter)):
         raise ValueError(
-            "chat_id, tool, and reason filters are only supported in events/summary modes / "
-            "Фильтры chat_id, tool и reason доступны только в режимах events и summary"
+            "chat_id, tool, and reason filters are only supported in events/summary modes"
         )
 
     projects, projects_by_id = _load_projects_map(ctx)
@@ -138,7 +137,7 @@ def query_capability_ledger(ctx, arguments):
         if mode == "daily":
             daily_cols = {row[1] for row in db.execute("PRAGMA table_info(daily)").fetchall()}
             if not daily_cols:
-                raise common.StoreError("corrupt", "capability-ledger.sqlite is missing table 'daily' / В журнале отсутствует таблица daily")
+                raise common.StoreError("corrupt", "capability-ledger.sqlite is missing table 'daily'")
             filters, values = [], []
             if since_ts is not None:
                 since_day = datetime.fromtimestamp(since_ts, timezone.utc).astimezone().strftime("%Y-%m-%d")
@@ -202,12 +201,11 @@ def query_capability_ledger(ctx, arguments):
         else:
             columns = {row[1] for row in db.execute("PRAGMA table_info(decisions)").fetchall()}
             if not columns:
-                raise common.StoreError("corrupt", "capability-ledger.sqlite is missing table 'decisions' / В журнале отсутствует таблица decisions")
+                raise common.StoreError("corrupt", "capability-ledger.sqlite is missing table 'decisions'")
             if reason_filter is not None and "reason" not in columns:
                 raise common.StoreError(
                     "unsupported_schema_column",
-                    "unsupported_schema_column: column 'reason' is not present in this older capability-ledger.sqlite / "
-                    "unsupported_schema_column: колонка 'reason' отсутствует в старой схеме capability-ledger.sqlite",
+                    "unsupported_schema_column: column 'reason' is not present in this older capability-ledger.sqlite",
                 )
             filters, values = [], []
             if since_ts is not None:

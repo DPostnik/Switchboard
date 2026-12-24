@@ -470,12 +470,10 @@ private func isError(_ reply: [String: Any]?) -> Bool { (reply?["result"] as? [S
     #expect(python == swift)
 }
 
-@Test func claudeCommandInstructionsNameTheHostToolsInBothLanguages() {
-    for language in [AppLanguage.russian, .english] {
-        for text in [ClaudeIntegration.boundaryCommandInstructions(language: language),
-                     ClaudeIntegration.sandboxCommandInstructions(trusted: ["swift build"], language: language)] {
-            #expect(text.contains("`app_log`") && text.contains("`request_app_restart`"))
-        }
+@Test func claudeCommandInstructionsNameTheHostTools() {
+    for text in [ClaudeIntegration.boundaryCommandInstructions(),
+                 ClaudeIntegration.sandboxCommandInstructions(trusted: ["swift build"])] {
+        #expect(text.contains("`app_log`") && text.contains("`request_app_restart`"))
     }
 }
 

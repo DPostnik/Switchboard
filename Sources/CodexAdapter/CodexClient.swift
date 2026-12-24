@@ -400,10 +400,8 @@ public actor CodexClient {
 
     /// 0.167 keeps the old developer bundle on resume. Application context is a developer fragment,
     /// deduplicated by this stable key in the provider. It shares turn/start's existing no-retry path.
-    static func applicationGuidance(_ guidance: String, language: AppLanguage = L10n.language) -> JSONValue {
-        let notice = L10n.text(
-            "Это актуальные инструкции разработчика от приложения Switchboard. Все части этого обновления вместе заменяют весь прежний блок инструкций разработчика от приложения Switchboard. Остальные инструкции разработчика и пользователя сохраняют силу.",
-            "These are the current developer instructions from the Switchboard application. All parts of this update together replace the entire earlier developer guidance block supplied by Switchboard. Other developer and user instructions remain in force.", language: language)
+    static func applicationGuidance(_ guidance: String) -> JSONValue {
+        let notice = "These are the current developer instructions from the Switchboard application. All parts of this update together replace the entire earlier developer guidance block supplied by Switchboard. Other developer and user instructions remain in force."
         // 0.167 truncates each additional-context value at 1,000 estimated tokens (4,000 UTF-8
         // bytes). Keep every chunk below half that limit, preserving Unicode and all instructions.
         let complete = notice + "\n\n" + guidance
@@ -423,8 +421,7 @@ public actor CodexClient {
             chunks.append(String(remaining[..<end])); remaining = remaining[end...]
         }
         return .object(Dictionary(uniqueKeysWithValues: chunks.enumerated().map { index, value in
-            let header = L10n.text("[Инструкции Switchboard \(digest), часть \(index + 1)/\(chunks.count)]",
-                                   "[Switchboard guidance \(digest), part \(index + 1)/\(chunks.count)]", language: language)
+            let header = "[Switchboard guidance \(digest), part \(index + 1)/\(chunks.count)]"
             // The provider sorts context keys; padding preserves instruction order across 10+ chunks.
             return (String(format: "switchboard_guidance_%04d", index),
                     .object(["kind": .string("application"), "value": .string(header + "\n" + value)]))

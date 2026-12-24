@@ -55,6 +55,5 @@ import Testing
     let prompt = args[args.firstIndex(of: "--append-system-prompt")! + 1]
     let user = try #require(prompt.range(of: "No Co-Authored-By in commit messages."))
     #expect(prompt.hasSuffix("Project rules.") && user.upperBound < prompt.range(of: "Project rules.")!.lowerBound)
-    #expect(ClaudeProfile.instructions(home: home, language: .russian)?.hasPrefix("Глобальные инструкции пользователя") == true)
-    #expect(ClaudeProfile.instructions(home: home, language: .english)?.hasPrefix("User's global instructions") == true)
+    #expect(ClaudeProfile.instructions(home: home)?.hasPrefix("User's global instructions") == true)
 }

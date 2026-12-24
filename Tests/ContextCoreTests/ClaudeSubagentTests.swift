@@ -74,13 +74,10 @@ private func frame(_ json: String) throws -> JSONValue { try JSONDecoder().decod
     }
     #expect(try prompt(AgentRoleID.fullOperator).contains(ClaudeIntegration.delegationInstructions()))
     #expect(try !prompt(AgentRoleID.editor).contains("run_in_background"))
-    for language in [AppLanguage.russian, .english] {
-        #expect(ClaudeIntegration.delegationInstructions(language: language).contains("run_in_background: true"))
-    }
-    #expect(ClaudeIntegration.delegationInstructions(language: .russian).hasPrefix("Подагенты в Switchboard"))
-    #expect(ClaudeIntegration.delegationInstructions(language: .english).hasPrefix("Sub-agents in Switchboard"))
-    #expect(ClaudeIntegration.delegationInstructions(language: .russian).contains("не больше 2 подагентов"))
-    #expect(ClaudeIntegration.delegationInstructions(language: .english).contains("at most 2 sub-agents"))
+    let instructions = ClaudeIntegration.delegationInstructions()
+    #expect(instructions.contains("run_in_background: true"))
+    #expect(instructions.hasPrefix("Sub-agents in Switchboard"))
+    #expect(instructions.contains("at most 2 sub-agents"))
 }
 
 /// Frames as Claude Code 2.1.292 reports a dev server, a foreground test run moved to the background and a sub-agent's own command.

@@ -48,18 +48,17 @@ private enum PromptBudgetMeasurement {
     )
 
     static func claudeAppSystemPrompt(roleID: String, scheduled: Bool, userChrome: Bool, projectSkills: Bool,
-                                      chatCaps: ChatDirectory.Capabilities?,
-                                      language: AppLanguage) -> String {
+                                      chatCaps: ChatDirectory.Capabilities?) -> String {
         var profile = AgentPermissionSupport.claudeRestrictedFiles(enforcesAuditRoles: true)
             .running(AgentRoleCatalog.preset(roleID).profile)
         if userChrome { profile.browser = .appAndUserChrome }
         let policy = ClaudeLaunchPolicy(profile, scheduled: scheduled, userChromeEnabled: userChrome, boundary: true)
         let shellEnabled = policy.profile.shell == .on
-        let delegation = policy.delegation ? ClaudeIntegration.delegationInstructions(language: language) : nil
+        let delegation = policy.delegation ? ClaudeIntegration.delegationInstructions() : nil
         let proposals = policy.sandbox != nil || policy.boundary ? ClaudeIntegration.settingsProposalInstructions(shellEnabled: shellEnabled) : nil
-        let sandboxRules = policy.boundary ? ClaudeIntegration.boundaryCommandInstructions(language: language) : nil
+        let sandboxRules = policy.boundary ? ClaudeIntegration.boundaryCommandInstructions() : nil
         let chromeText = (userChrome && !scheduled) ? BrowserGuidance.userChrome(style: .standard) : nil
-        let skillsText = projectSkills ? ClaudeSkills.projectInstructions(language: language) : nil
+        let skillsText = projectSkills ? ClaudeSkills.projectInstructions() : nil
         let autonomy = AgentAutonomy.instructions(.init(
             shellEnabled: shellEnabled,
             externalBoundary: policy.boundary,
@@ -75,7 +74,7 @@ private enum PromptBudgetMeasurement {
     }
 
     static func codexRawGuidance(boundary: Bool, shellEnabled: Bool, scheduled: Bool, browserAttached: Bool,
-                                 userChrome: Bool, chatCaps: ChatDirectory.Capabilities?, language: AppLanguage) -> String {
+                                 userChrome: Bool, chatCaps: ChatDirectory.Capabilities?) -> String {
         let autonomy = AgentAutonomy.instructions(.init(
             shellEnabled: shellEnabled,
             externalBoundary: boundary,
@@ -90,8 +89,8 @@ private enum PromptBudgetMeasurement {
             + (CodexClient.settingsProposalInstructions(boundary: boundary, shellEnabled: shellEnabled).map { "\n" + $0 } ?? "")
     }
 
-    static func codexChunkedStats(_ guidance: String, language: AppLanguage) throws -> (chunks: Int, valuesBytes: Int, jsonBytes: Int) {
-        let value = CodexClient.applicationGuidance(guidance, language: language)
+    static func codexChunkedStats(_ guidance: String) throws -> (chunks: Int, valuesBytes: Int, jsonBytes: Int) {
+        let value = CodexClient.applicationGuidance(guidance)
         guard case .object(let dict) = value else { return (0, 0, 0) }
         var valuesBytes = 0
         for (_, entry) in dict {
@@ -220,16 +219,16 @@ private enum PromptBudgetMeasurement {
         // Claude (with enforcesAuditRoles: true matching active external boundary)
         let claudeDev = PromptBudgetMeasurement.bytes(PromptBudgetMeasurement.claudeAppSystemPrompt(
             roleID: AgentRoleID.developer, scheduled: false, userChrome: true, projectSkills: true,
-            chatCaps: PromptBudgetMeasurement.developerNormalChatCaps, language: lang))
+            chatCaps: PromptBudgetMeasurement.developerNormalChatCaps))
         let claudeReader = PromptBudgetMeasurement.bytes(PromptBudgetMeasurement.claudeAppSystemPrompt(
             roleID: AgentRoleID.reader, scheduled: false, userChrome: false, projectSkills: false,
-            chatCaps: PromptBudgetMeasurement.readerChatCaps, language: lang))
+            chatCaps: PromptBudgetMeasurement.readerChatCaps))
         let claudeRoutine = PromptBudgetMeasurement.bytes(PromptBudgetMeasurement.claudeAppSystemPrompt(
             roleID: AgentRoleID.routineOperator, scheduled: true, userChrome: false, projectSkills: false,
-            chatCaps: PromptBudgetMeasurement.routineOperatorChatCaps, language: lang))
+            chatCaps: PromptBudgetMeasurement.routineOperatorChatCaps))
         let claudeEditor = PromptBudgetMeasurement.bytes(PromptBudgetMeasurement.claudeAppSystemPrompt(
             roleID: AgentRoleID.editor, scheduled: false, userChrome: false, projectSkills: false,
-            chatCaps: PromptBudgetMeasurement.editorChatCaps, language: lang))
+            chatCaps: PromptBudgetMeasurement.editorChatCaps))
 
         #expect(claudeDev <= ceiling.claudeDev, "Claude Dev [\(tag)] \(claudeDev) > \(ceiling.claudeDev)")
         #expect(claudeReader <= ceiling.claudeReader, "Claude Reader [\(tag)] \(claudeReader) > \(ceiling.claudeReader)")
@@ -239,20 +238,20 @@ private enum PromptBudgetMeasurement {
         // Codex (raw developerGuidance + chunked applicationGuidance)
         let codexDevRaw = PromptBudgetMeasurement.codexRawGuidance(
             boundary: true, shellEnabled: true, scheduled: false, browserAttached: true, userChrome: true,
-            chatCaps: PromptBudgetMeasurement.developerNormalChatCaps, language: lang)
+            chatCaps: PromptBudgetMeasurement.developerNormalChatCaps)
         let codexReaderRaw = PromptBudgetMeasurement.codexRawGuidance(
             boundary: true, shellEnabled: false, scheduled: false, browserAttached: true, userChrome: false,
-            chatCaps: PromptBudgetMeasurement.readerChatCaps, language: lang)
+            chatCaps: PromptBudgetMeasurement.readerChatCaps)
         let codexRoutineRaw = PromptBudgetMeasurement.codexRawGuidance(
             boundary: true, shellEnabled: true, scheduled: true, browserAttached: true, userChrome: false,
-            chatCaps: PromptBudgetMeasurement.routineOperatorChatCaps, language: lang)
+            chatCaps: PromptBudgetMeasurement.routineOperatorChatCaps)
         let codexEditorRaw = PromptBudgetMeasurement.codexRawGuidance(
             boundary: true, shellEnabled: false, scheduled: false, browserAttached: false, userChrome: false,
-            chatCaps: PromptBudgetMeasurement.editorChatCaps, language: lang)
-        let codexDevChunk = try PromptBudgetMeasurement.codexChunkedStats(codexDevRaw, language: lang)
-        let codexReaderChunk = try PromptBudgetMeasurement.codexChunkedStats(codexReaderRaw, language: lang)
-        let codexRoutineChunk = try PromptBudgetMeasurement.codexChunkedStats(codexRoutineRaw, language: lang)
-        let codexEditorChunk = try PromptBudgetMeasurement.codexChunkedStats(codexEditorRaw, language: lang)
+            chatCaps: PromptBudgetMeasurement.editorChatCaps)
+        let codexDevChunk = try PromptBudgetMeasurement.codexChunkedStats(codexDevRaw)
+        let codexReaderChunk = try PromptBudgetMeasurement.codexChunkedStats(codexReaderRaw)
+        let codexRoutineChunk = try PromptBudgetMeasurement.codexChunkedStats(codexRoutineRaw)
+        let codexEditorChunk = try PromptBudgetMeasurement.codexChunkedStats(codexEditorRaw)
 
         #expect(PromptBudgetMeasurement.bytes(codexDevRaw) <= ceiling.codexDevRaw)
         #expect(codexDevChunk.chunks <= ceiling.codexDevChunks)
@@ -360,8 +359,7 @@ private enum PromptBudgetMeasurement {
         scheduled: false,
         userChrome: true,
         projectSkills: true,
-        chatCaps: nil,
-        language: L10n.language
+        chatCaps: nil
     )
     #expect(actualPrompt == expectedPrompt)
 }

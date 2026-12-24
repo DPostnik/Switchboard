@@ -703,43 +703,28 @@ public actor ClaudeIntegration: AgentIntegration {
     }
     /// How Bash leaves the command sandbox. The launch passes no `excludedCommands`, so only the call's
     /// `dangerouslyDisableSandbox` takes a command out, and the app then runs only trusted commands unasked.
-    static func sandboxCommandInstructions(trusted: [String], language: AppLanguage = L10n.language) -> String {
-        let list = trusted.isEmpty ? L10n.text("нет", "none", language: language) : trusted.map { "`\($0)`" }.joined(separator: ", ")
-        return L10n.text(
-            """
-            Песочница команд в этом чате:
-            - Каждая команда Bash идёт внутри песочницы, если в вызове не указан `dangerouslyDisableSandbox: true`. Вне песочницы без вопроса пользователю идут только доверенные команды проекта; любую другую команду с этим флагом подтверждает пользователь.
-            - Доверенные команды проекта (\(list)) выходят из песочницы только с `dangerouslyDisableSandbox: true`; запускай их так с первой попытки, отдельно или только с чтением их вывода.
-            - Если подключены инструменты `app_log` и `request_app_restart` (проект работающего приложения Switchboard), журнал приложения читай через `app_log`, а перезапуск запрашивай один раз через `request_app_restart`, а не командами `log show` и `scripts/request-app-restart.sh`.
-            """,
-            """
-            Command sandbox in this chat:
-            - Every Bash command runs inside the sandbox unless the call sets `dangerouslyDisableSandbox: true`. Outside the sandbox only the project's trusted commands run without asking the user; any other command with that flag waits for the user.
-            - Project trusted commands (\(list)) leave the CLI sandbox only with `dangerouslyDisableSandbox: true`; run them that way on the first attempt, on their own or followed only by reads of their output.
-            - When the `app_log` and `request_app_restart` tools are attached (the project of the running Switchboard app), read the app's log with `app_log` and request a restart once with `request_app_restart` instead of the `log show` and `scripts/request-app-restart.sh` commands.
-            """, language: language)
+    static func sandboxCommandInstructions(trusted: [String]) -> String {
+        let list = trusted.isEmpty ? "none" : trusted.map { "`\($0)`" }.joined(separator: ", ")
+        return """
+        Command sandbox in this chat:
+        - Every Bash command runs inside the sandbox unless the call sets `dangerouslyDisableSandbox: true`. Outside the sandbox only the project's trusted commands run without asking the user; any other command with that flag waits for the user.
+        - Project trusted commands (\(list)) leave the CLI sandbox only with `dangerouslyDisableSandbox: true`; run them that way on the first attempt, on their own or followed only by reads of their output.
+        - When the `app_log` and `request_app_restart` tools are attached (the project of the running Switchboard app), read the app's log with `app_log` and request a restart once with `request_app_restart` instead of the `log show` and `scripts/request-app-restart.sh` commands.
+        """
     }
     /// How a sandboxed chat proposes project settings; only the user applies them in the app.
     static func settingsProposalInstructions(shellEnabled: Bool = true) -> String {
         SettingsProposalInbox.instructions(shellEnabled: shellEnabled)
     }
     /// The CLI resumes the agent after each background sub-agent, so results can be used as they arrive.
-    static func delegationInstructions(language: AppLanguage = L10n.language) -> String {
-        L10n.text(
-            """
-            Подагенты в Switchboard:
-            - Независимых подагентов запускай с `run_in_background: true`. Пользователь видит их ход в Switchboard, а ты получаешь каждый результат сразу по готовности: Switchboard держит сессию и возобновляет тебя после завершения каждого подагента. Блокирующий запуск используй только для короткой работы, без результата которой делать нечего.
-            - Решай по задаче, когда двигаться дальше. Если результат полезен сам по себе (его можно обработать, проверить, дать по нему следующий шаг), займись им сразу, не дожидаясь остальных. Если следующему шагу действительно нужны несколько результатов вместе (сравнение, объединение, общее решение), при промежуточных пробуждениях кратко отметь, что пришло и чего ещё ждёшь, и заверши ход до появления нужного набора. Начать можно и после части результатов, если её достаточно.
-            - Если пользователь указал, каких результатов ждать перед следующим шагом, следуй его указанию.
-            - Одновременно держи не больше 2 подагентов с в основном тяжёлыми задачами (реализация со сборкой и тестами, замеры); остальные запускай по мере освобождения. Подагенты для чтения кода и исследований не считаются.
-            """,
-            """
-            Sub-agents in Switchboard:
-            - Launch independent sub-agents with `run_in_background: true`. The user follows their progress in Switchboard, and you get each result as soon as it is ready: Switchboard keeps the session alive and resumes you each time a sub-agent finishes. Use blocking sub-agents only for short work you cannot do anything without.
-            - Decide per task when to move on. If a result is useful on its own (it can be processed, checked or acted on), handle it right away without waiting for the others. If the next step genuinely needs several results together (comparison, merge, a combined decision), on intermediate resumes briefly note what arrived and what you still wait for, then end the turn until the required set is in. You may also start once a sufficient subset has arrived.
-            - If the user said which results to wait for before the next step, follow that.
-            - Keep at most 2 sub-agents with mainly heavy tasks (implementation with builds and tests, measurements) running at a time; start the rest as slots free up. Read-only and research sub-agents do not count.
-            """, language: language)
+    static func delegationInstructions() -> String {
+        """
+        Sub-agents in Switchboard:
+        - Launch independent sub-agents with `run_in_background: true`. The user follows their progress in Switchboard, and you get each result as soon as it is ready: Switchboard keeps the session alive and resumes you each time a sub-agent finishes. Use blocking sub-agents only for short work you cannot do anything without.
+        - Decide per task when to move on. If a result is useful on its own (it can be processed, checked or acted on), handle it right away without waiting for the others. If the next step genuinely needs several results together (comparison, merge, a combined decision), on intermediate resumes briefly note what arrived and what you still wait for, then end the turn until the required set is in. You may also start once a sufficient subset has arrived.
+        - If the user said which results to wait for before the next step, follow that.
+        - Keep at most 2 sub-agents with mainly heavy tasks (implementation with builds and tests, measurements) running at a time; start the rest as slots free up. Read-only and research sub-agents do not count.
+        """
     }
     public func cancel(_ execution: AgentExecutionHandle) async -> AgentResult<AgentCancellation> {
         guard execution.context == context, let id = execution.session?.nativeID,

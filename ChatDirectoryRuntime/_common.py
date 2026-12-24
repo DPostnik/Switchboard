@@ -93,31 +93,31 @@ class StoreError(RuntimeError):
 
 def classify_os_error(exc, label="store"):
     if isinstance(exc, FileNotFoundError) or getattr(exc, "errno", None) == errno.ENOENT:
-        return StoreError("missing", f"{label} not found / Файл {label} не найден")
+        return StoreError("missing", f"{label} not found")
     if isinstance(exc, PermissionError) or getattr(exc, "errno", None) in (errno.EACCES, errno.EPERM):
-        return StoreError("permission_denied", f"Permission denied reading {label} / Нет прав на чтение {label}")
-    return StoreError("corrupt", f"Could not read {label}: {exc} / Ошибка чтения {label}: {exc}")
+        return StoreError("permission_denied", f"Permission denied reading {label}")
+    return StoreError("corrupt", f"Could not read {label}: {exc}")
 
 
 def classify_sqlite_error(exc, path, label="database"):
     text = str(exc).lower()
     if "locked" in text or "busy" in text:
-        return StoreError("busy", f"{label} is temporarily busy / База {label} временно занята")
+        return StoreError("busy", f"{label} is temporarily busy")
     if "not a database" in text or "malformed" in text or "corrupt" in text or "file is encrypted" in text:
-        return StoreError("corrupt", f"{label} is corrupted / База {label} повреждена")
+        return StoreError("corrupt", f"{label} is corrupted")
     if "unable to open" in text:
         try:
             st = os.stat(path)
             if not os.access(path, os.R_OK):
-                return StoreError("permission_denied", f"Permission denied reading {label} / Нет прав на чтение {label}")
+                return StoreError("permission_denied", f"Permission denied reading {label}")
             if st.st_size == 0:
-                return StoreError("corrupt", f"{label} is empty or corrupted / База {label} пуста или повреждена")
+                return StoreError("corrupt", f"{label} is empty or corrupted")
         except OSError as os_exc:
             return classify_os_error(os_exc, label)
-        return StoreError("permission_denied", f"Unable to open {label} / Не удалось открыть {label}")
+        return StoreError("permission_denied", f"Unable to open {label}")
     if "no such table" in text:
-        return StoreError("corrupt", f"{label} schema is missing expected table / В базе {label} отсутствует таблица")
-    return StoreError("corrupt", f"{label} error: {exc} / Ошибка базы {label}: {exc}")
+        return StoreError("corrupt", f"{label} schema is missing expected table")
+    return StoreError("corrupt", f"{label} error: {exc}")
 
 
 def _is_checkpointed_wal_without_shm(resolved):
@@ -177,7 +177,7 @@ class RuntimeContext:
                 self.drop_connection(resolved)
 
         if not os.access(resolved, os.R_OK):
-            raise StoreError("permission_denied", f"Permission denied reading {label} / Нет прав на чтение {label}")
+            raise StoreError("permission_denied", f"Permission denied reading {label}")
 
         uri = Path(resolved).as_uri() + "?mode=ro"
         is_immutable = False
@@ -242,7 +242,7 @@ class RuntimeContext:
     def metadata_path(self, root=None):
         base = str(root) if root else self.root
         if not base:
-            raise StoreError("missing", "Data root is not configured / Каталог данных не задан")
+            raise StoreError("missing", "Data root is not configured")
         return os.path.join(base, "metadata.sqlite")
 
     def load_app_state(self, root=None):
@@ -263,13 +263,13 @@ class RuntimeContext:
             raise classify_sqlite_error(exc, db_path, label="metadata.sqlite") from None
 
         if row is None:
-            raise StoreError("missing", "metadata.sqlite has no 'app' state / В metadata.sqlite нет записи 'app'")
+            raise StoreError("missing", "metadata.sqlite has no 'app' state")
         try:
             data = json.loads(row["value"])
         except (ValueError, TypeError) as exc:
-            raise StoreError("corrupt", f"Corrupt 'app' JSON in metadata.sqlite: {exc} / Повреждённый JSON 'app' в metadata.sqlite") from None
+            raise StoreError("corrupt", f"Corrupt 'app' JSON in metadata.sqlite: {exc}") from None
         if not isinstance(data, dict):
-            raise StoreError("corrupt", "Invalid 'app' state shape in metadata.sqlite / Некорректная структура 'app' в metadata.sqlite")
+            raise StoreError("corrupt", "Invalid 'app' state shape in metadata.sqlite")
         self._app_cache_conn = conn
         self._app_cache_version = version
         self._app_cache_data = data
@@ -586,19 +586,19 @@ def parse_timestamp_bound(raw, end=False):
     if raw is None:
         return None, False
     if not isinstance(raw, str) or not raw.strip():
-        raise ValueError("Time bound must be a YYYY-MM-DD date or ISO-8601 datetime / Дата должна быть YYYY-MM-DD или ISO-8601")
+        raise ValueError("Time bound must be a YYYY-MM-DD date or ISO-8601 datetime")
     text = raw.strip()
     if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
         try:
             dt = datetime.strptime(text, "%Y-%m-%d") + (timedelta(days=1) if end else timedelta())
         except ValueError:
-            raise ValueError("Invalid date; use YYYY-MM-DD / Некорректная дата; формат YYYY-MM-DD")
+            raise ValueError("Invalid date; use YYYY-MM-DD")
         return dt.timestamp(), True
     iso_text = text.replace("Z", "+00:00").replace(" ", "T")
     try:
         dt = datetime.fromisoformat(iso_text)
     except ValueError:
-        raise ValueError("Invalid timestamp; use YYYY-MM-DD or ISO-8601 / Некорректное время; формат YYYY-MM-DD или ISO-8601")
+        raise ValueError("Invalid timestamp; use YYYY-MM-DD or ISO-8601")
     if dt.tzinfo is None:
         return dt.timestamp(), False
     return dt.timestamp(), False
@@ -608,7 +608,7 @@ def parse_window(since_raw, until_raw):
     since_ts, _ = parse_timestamp_bound(since_raw, end=False)
     until_ts, _ = parse_timestamp_bound(until_raw, end=True)
     if since_ts is not None and until_ts is not None and since_ts >= until_ts:
-        raise ValueError("since must be earlier than until / since должен быть раньше until")
+        raise ValueError("since must be earlier than until")
     return since_ts, until_ts
 
 
@@ -620,16 +620,16 @@ def load_json_file(path, label="file", max_bytes=32 * 1024 * 1024):
     except OSError as exc:
         raise classify_os_error(exc, label) from None
     if st.st_size > max_bytes:
-        raise StoreError("corrupt", f"{label} exceeds maximum supported size / Файл {label} превышает допустимый размер")
+        raise StoreError("corrupt", f"{label} exceeds maximum supported size")
     try:
         with open(raw, encoding="utf-8") as handle:
             data = json.load(handle)
     except OSError as exc:
         raise classify_os_error(exc, label) from None
     except (ValueError, UnicodeDecodeError) as exc:
-        raise StoreError("corrupt", f"Corrupt JSON in {label}: {exc} / Повреждённый JSON в {label}") from None
+        raise StoreError("corrupt", f"Corrupt JSON in {label}: {exc}") from None
     if not isinstance(data, dict):
-        raise StoreError("corrupt", f"Unexpected JSON root in {label} / Некорректная структура JSON в {label}")
+        raise StoreError("corrupt", f"Unexpected JSON root in {label}")
     return data
 
 
@@ -719,7 +719,7 @@ def job_resolved_role(job, project, catalog):
 def find_project(projects, query, include_removed=False):
     """Case-insensitive lookup by UUID, exact name, or unique name substring with candidate list on ambiguity."""
     if not isinstance(query, str) or not query.strip():
-        raise ValueError("Project query must be a non-empty string / Укажи имя или ID проекта")
+        raise ValueError("Project query must be a non-empty string")
     needle = query.strip()
     needle_low = needle.lower()
     pool = [p for p in projects if isinstance(p, dict) and (include_removed or not p.get("removed")) and p.get("id") and p.get("name")]
@@ -731,21 +731,21 @@ def find_project(projects, query, include_removed=False):
         return by_exact[0]
     if len(by_exact) > 1:
         cands = ", ".join(f"{p['name']} ({p['id']})" for p in by_exact[:10])
-        raise ValueError(f"Ambiguous project '{needle}'; pass a project ID. Candidates: {cands} / Неоднозначный проект '{needle}'; передай ID: {cands}")
+        raise ValueError(f"Ambiguous project '{needle}'; pass a project ID. Candidates: {cands}")
     by_sub = [p for p in pool if needle_low in str(p["name"]).lower()]
     if len(by_sub) == 1:
         return by_sub[0]
     if len(by_sub) > 1:
         cands = ", ".join(f"{p['name']} ({p['id']})" for p in by_sub[:10])
-        raise ValueError(f"Ambiguous project '{needle}'; pass a project ID. Candidates: {cands} / Неоднозначный проект '{needle}'; передай ID: {cands}")
+        raise ValueError(f"Ambiguous project '{needle}'; pass a project ID. Candidates: {cands}")
     available = ", ".join(str(p["name"]) for p in pool[:15]) or "(none)"
-    raise ValueError(f"Unknown project '{needle}'. Available: {available} / Неизвестный проект '{needle}'. Доступны: {available}")
+    raise ValueError(f"Unknown project '{needle}'. Available: {available}")
 
 
 def find_job(jobs, query):
     """Case-insensitive job lookup by UUID, exact name, or unique name substring with candidate list on ambiguity."""
     if not isinstance(query, str) or not query.strip():
-        raise ValueError("Job id or name is required / Укажи ID или имя задачи")
+        raise ValueError("Job id or name is required")
     needle = query.strip()
     needle_low = needle.lower()
     pool = [j for j in jobs if isinstance(j, dict) and j.get("id")]
@@ -757,12 +757,12 @@ def find_job(jobs, query):
         return by_exact[0]
     if len(by_exact) > 1:
         cands = ", ".join(f"{j.get('name')} ({j['id']})" for j in by_exact[:10])
-        raise ValueError(f"Ambiguous job '{needle}'; pass a job UUID. Candidates: {cands} / Неоднозначная задача '{needle}'; передай UUID: {cands}")
+        raise ValueError(f"Ambiguous job '{needle}'; pass a job UUID. Candidates: {cands}")
     by_sub = [j for j in pool if needle_low in str(j.get("name") or "").lower()]
     if len(by_sub) == 1:
         return by_sub[0]
     if len(by_sub) > 1:
         cands = ", ".join(f"{j.get('name')} ({j['id']})" for j in by_sub[:10])
-        raise ValueError(f"Ambiguous job '{needle}'; pass a job UUID. Candidates: {cands} / Неоднозначная задача '{needle}'; передай UUID: {cands}")
+        raise ValueError(f"Ambiguous job '{needle}'; pass a job UUID. Candidates: {cands}")
     available = ", ".join(f"{j.get('name')} ({j['id']})" for j in pool[:10]) or "(none)"
-    raise ValueError(f"Unknown scheduled job '{needle}'. Available: {available} / Неизвестная задача '{needle}'. Доступны: {available}")
+    raise ValueError(f"Unknown scheduled job '{needle}'. Available: {available}")

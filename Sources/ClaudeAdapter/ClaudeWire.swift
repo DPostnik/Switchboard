@@ -196,14 +196,13 @@ enum ClaudeProfile {
         return result
     }
     /// The profile's CLAUDE.md with the user's global rules (often a symlink to ~/.claude/CLAUDE.md).
-    static func instructions(home: URL, language: AppLanguage = L10n.language) -> String? {
+    static func instructions(home: URL) -> String? {
         let file = home.appendingPathComponent("CLAUDE.md").resolvingSymlinksInPath()
         guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]), values.isRegularFile == true,
               (values.fileSize ?? 0) <= 64 * 1024, let data = try? Data(contentsOf: file) else { return nil }
         let body = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return nil }
-        return L10n.text("Глобальные инструкции пользователя (CLAUDE.md):", "User's global instructions (CLAUDE.md):", language: language)
-            + "\n\n" + body
+        return "User's global instructions (CLAUDE.md):\n\n" + body
     }
     /// The `attribution` object of the profile's settings.json (e.g. empty strings to drop Co-Authored-By).
     static func attribution(home: URL) -> JSONValue? {

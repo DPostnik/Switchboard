@@ -84,10 +84,7 @@ enum ClaudeSkills {
     }
 
     /// One line for the system prompt when the project has skills: the names its files mention are listed with the prefix.
-    static func projectInstructions(language: AppLanguage = L10n.language) -> String {
-        L10n.text(
-            "Навыки этого проекта (`.agents/skills`, `.claude/skills`) подключены как `project:<имя>`. Если файлы проекта называют навык просто `<имя>`, вызывай инструмент Skill с `project:<имя>`.",
-            "This project's skills (`.agents/skills`, `.claude/skills`) are loaded as `project:<name>`. When the project's files name a skill just `<name>`, call the Skill tool with `project:<name>`.",
-            language: language)
+    static func projectInstructions() -> String {
+        "This project's skills (`.agents/skills`, `.claude/skills`) are loaded as `project:<name>`. When the project's files name a skill just `<name>`, call the Skill tool with `project:<name>`."
     }
 }
