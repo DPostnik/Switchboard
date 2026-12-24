@@ -3,205 +3,185 @@ import AgentContract
 import ContextCore
 import ContextTranscript
 
-/// Top strip shown in both step chats (`chat.handoffPlanRef != nil`) and creator chats (`plan.sourceChatID == chat.id`),
-/// displaying clickable step chips, plan progress, and a popover for Cancel, Restore, `.uncertain` recovery, and manual fallback.
-struct HandoffPlanBar: View {
+/// The toolbar button for the chat's handoff plan ("Step 3 of 6") or its handoff links. Its popover lists the steps and the
+/// chats before and after this one.
+struct ChatPlanButton: View {
     @ObservedObject var model: DeskModel
     let chat: Chat
-
-    @State private var openPopoverPlanID: String?
+    @State private var showing = false
 
     var body: some View {
         let plans = model.handoffPlans(forChat: chat)
-        if !plans.isEmpty {
-            VStack(alignment: .leading, spacing: .ui(4)) {
-                ForEach(plans) { plan in
-                    HandoffPlanRow(
-                        model: model,
-                        plan: plan,
-                        chat: chat,
-                        isPopoverPresented: Binding(
-                            get: { openPopoverPlanID == plan.id },
-                            set: { openPopoverPlanID = $0 ? plan.id : nil }
-                        )
-                    )
+        if !plans.isEmpty || chat.handoffParentChatID != nil || chat.handoffOrigin != nil || !model.handoffChildChats(for: chat.id).isEmpty {
+            // The plan that still moves speaks for the button; without one, the first.
+            let plan = plans.first { model.handoffPlanControl(for: $0.id).cancelledAt == nil && !$0.isFinished(control: model.handoffPlanControl(for: $0.id)) } ?? plans.first
+            let needsLook = plans.contains { Self.needsLook($0, model) }
+            Button { showing.toggle() } label: {
+                HStack(spacing: 4) {
+                    if needsLook { Image(systemName: "exclamationmark.circle.fill") }
+                    Text(plan.map { Self.title($0, chat: chat, model) } ?? L10n.text("Хендофф", "Handoff")).monospacedDigit().fixedSize()
                 }
+                .foregroundStyle(needsLook ? DeskPalette.attention : DeskPalette.ink)
             }
-            .padding(.horizontal, .ui(24))
-            .padding(.vertical, .ui(4))
+            .pointingHandCursor()
+            .help(plan?.title ?? L10n.text("Связанные чаты", "Linked chats"))
+            .popover(isPresented: $showing, arrowEdge: .bottom) {
+                ChatPlanPopover(model: model, chat: chat) { showing = false }
+            }
+            .onChange(of: chat.id) { showing = false }
+        }
+    }
+
+    /// A paused plan or a step with an uncertain launch does not go on without the user.
+    static func needsLook(_ plan: HandoffPlan, _ model: DeskModel) -> Bool {
+        let control = model.handoffPlanControl(for: plan.id)
+        guard control.cancelledAt == nil, !plan.isFinished(control: control) else { return false }
+        return control.autoAdvanceEnabled && control.pausedReason != nil
+            || plan.steps.contains { plan.effectiveStatus(for: $0, control: control, activeChatIDs: model.planChatIDs) == .uncertain }
+    }
+
+    static func title(_ plan: HandoffPlan, chat: Chat, _ model: DeskModel) -> String {
+        let control = model.handoffPlanControl(for: plan.id), total = plan.steps.count
+        if let countdown = model.handoffPlanCountdowns[plan.id.lowercased()] {
+            return L10n.text("Шаг \(countdown.nextStepPosition) через \(countdown.remainingSeconds) с", "Step \(countdown.nextStepPosition) in \(countdown.remainingSeconds)s")
+        }
+        if control.cancelledAt != nil { return L10n.text("План отменён", "Plan cancelled") }
+        if let ref = chat.handoffPlanRef, ref.planID.lowercased() == plan.id.lowercased(), let index = plan.stepIndex(id: ref.stepID) {
+            return L10n.text("Шаг \(index + 1) из \(total)", "Step \(index + 1) of \(total)")
+        }
+        // The chat that wrote the plan is not one of its steps.
+        return L10n.text("План: \(plan.completedCount(control: control)) из \(total)", "Plan: \(plan.completedCount(control: control)) of \(total)")
+    }
+}
+
+private extension DeskModel {
+    var planChatIDs: Set<String> { Set(state.chats.lazy.filter { !$0.isArchived && !$0.isScheduledRecord }.map(\.id)) }
+}
+
+struct ChatPlanPopover: View {
+    @ObservedObject var model: DeskModel
+    let chat: Chat
+    let close: () -> Void
+    /// The plan whose settings and results replace the list.
+    @State private var details: HandoffPlan?
+
+    var body: some View {
+        if let details {
+            HandoffPlanPopover(model: model, plan: details, chat: chat)
+        } else {
+            let plans = model.handoffPlans(forChat: chat)
+            let stepChats = Set(plans.flatMap { plan in plan.steps.compactMap { stepChatID($0, model.handoffPlanControl(for: plan.id)) } })
+            let next = model.handoffChildChats(for: chat.id).filter { !stepChats.contains($0.id) }
+            ScrollView {
+                VStack(alignment: .leading, spacing: .ui(2)) {
+                    ForEach(plans) { steps($0) }
+                    if let parentID = chat.handoffParentChatID, !stepChats.contains(parentID) {
+                        caption(L10n.text("Начат из чата", "Started from"))
+                        if let parent = model.handoffParentChat(for: chat) { link(parent, symbol: "arrow.turn.up.left") } else { note("switchboard-chat:\(parentID)") }
+                    }
+                    if let origin = chat.handoffOrigin {
+                        caption(L10n.text("Контекст из чата", "Context from chat"))
+                        note(origin.conversation.value)
+                    }
+                    if !next.isEmpty {
+                        caption(L10n.text("Продолжение", "Continues in"))
+                        ForEach(next) { link($0, symbol: "arrow.right") }
+                    }
+                }
+                .padding(.ui(10))
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(width: .ui(340)).frame(maxHeight: 460).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func stepChatID(_ step: HandoffPlanStep, _ control: HandoffPlanControl) -> String? {
+        control.stepChatIDs[step.id.lowercased()] ?? step.completedByChatID
+    }
+
+    @ViewBuilder private func steps(_ plan: HandoffPlan) -> some View {
+        let control = model.handoffPlanControl(for: plan.id), active = model.planChatIDs
+        Text(plan.title).font(.ui(.callout).weight(.semibold)).foregroundStyle(DeskPalette.ink)
+            .fixedSize(horizontal: false, vertical: true).padding(.horizontal, .ui(8)).padding(.vertical, .ui(6))
+        if let countdown = model.handoffPlanCountdowns[plan.id.lowercased()] {
+            HStack(spacing: .ui(8)) {
+                Text(L10n.text("Шаг \(countdown.nextStepPosition) через \(countdown.remainingSeconds) с", "Step \(countdown.nextStepPosition) in \(countdown.remainingSeconds)s"))
+                    .font(.ui(.callout).monospacedDigit()).foregroundStyle(DeskPalette.ink)
+                Spacer(minLength: 0)
+                Button(L10n.text("Пауза", "Pause")) { model.pauseHandoffPlanAutoAdvance(planID: countdown.planID, reason: .userPaused) }
+                    .buttonStyle(DeskButtonStyle())
+            }
+            .padding(.horizontal, .ui(8)).padding(.vertical, .ui(4))
+        } else if control.cancelledAt == nil, !plan.isFinished(control: control), control.autoAdvanceEnabled, let paused = control.pausedReason {
+            Text(paused.localizedDescription()).font(.ui(.caption)).foregroundStyle(DeskPalette.attentionInk)
+                .fixedSize(horizontal: false, vertical: true).padding(.horizontal, .ui(8)).padding(.bottom, .ui(4))
+        }
+        ForEach(Array(plan.steps.enumerated()), id: \.element.id) { index, step in
+            let status = plan.effectiveStatus(for: step, control: control, activeChatIDs: active)
+            let stepChat = stepChatID(step, control).flatMap { id in model.state.chats.first { $0.id == id } }
+            let current = stepChat?.id == chat.id
+            row(symbol: symbol(status), tint: status == .uncertain ? DeskPalette.attention : DeskPalette.muted,
+                title: "\(index + 1). \(step.title)", note: current ? L10n.text("этот чат", "this chat") : nil,
+                open: current ? nil : stepChat, dimmed: stepChat == nil)
+                .help("\(step.targetProjectName) · \(HandoffPlanPopover.statusLabel(status))")
+        }
+        Button { details = plan } label: {
+            Text(L10n.text("План подробно…", "Plan details…")).font(.ui(.callout)).foregroundStyle(DeskPalette.accentDeep)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, .ui(8)).padding(.vertical, .ui(6)).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).pointingHandCursor()
+    }
+
+    private func link(_ target: Chat, symbol: String) -> some View {
+        let project = target.projectID == chat.projectID ? nil : model.project(target.projectID)?.name
+        return row(symbol: symbol, tint: DeskPalette.muted, title: [project, target.title].compactMap { $0 }.joined(separator: ": "), note: nil, open: target)
+    }
+
+    @ViewBuilder private func row(symbol: String, tint: Color, title: String, note: String?, open target: Chat?, dimmed: Bool = false) -> some View {
+        let label = HStack(alignment: .firstTextBaseline, spacing: .ui(8)) {
+            Image(systemName: symbol).font(.ui(.caption)).foregroundStyle(tint).frame(width: .ui(14))
+            Text(title).lineLimit(2).foregroundStyle(dimmed ? DeskPalette.muted : DeskPalette.ink)
+            Spacer(minLength: 0)
+            if let note { Text(note).font(.ui(.caption)).foregroundStyle(DeskPalette.muted).fixedSize() }
+        }
+        .font(.ui(.callout)).padding(.horizontal, .ui(8)).padding(.vertical, .ui(5)).contentShape(Rectangle())
+        if let target {
+            Button { close(); Task { await model.openChat(target) } } label: { label }.buttonStyle(ChatPlanRowStyle())
+        } else {
+            label.accessibilityElement(children: .combine)
+        }
+    }
+
+    private func caption(_ text: String) -> some View {
+        Text(text).font(.ui(.caption)).foregroundStyle(DeskPalette.muted).padding(.horizontal, .ui(8)).padding(.top, .ui(10)).padding(.bottom, .ui(2))
+    }
+    private func note(_ text: String) -> some View {
+        Text(text).font(.ui(.caption)).foregroundStyle(DeskPalette.muted).textSelection(.enabled).padding(.horizontal, .ui(8))
+    }
+
+    private func symbol(_ status: HandoffPlanEffectiveStepStatus) -> String {
+        switch status {
+        case .completed: "checkmark"
+        case .running, .launching, .preparing: "play.fill"
+        case .staged: "arrow.up.right"
+        case .uncertain: "exclamationmark.triangle.fill"
+        case .skipped: "forward"
+        case .cancelled: "xmark"
+        case .pending: "circle"
         }
     }
 }
 
-private struct HandoffPlanRow: View {
-    @ObservedObject var model: DeskModel
-    let plan: HandoffPlan
-    let chat: Chat
-    @Binding var isPopoverPresented: Bool
-
-    var body: some View {
-        let control = model.handoffPlanControl(for: plan.id)
-        let activeChatIDs = Set(model.state.chats.filter { !$0.isArchived && !$0.isScheduledRecord }.map(\.id))
-        let completed = plan.completedCount(control: control)
-        let cancelled = control.cancelledAt != nil
-        let finished = plan.isFinished(control: control)
-        let countdown = model.handoffPlanCountdowns[plan.id.lowercased()]
-
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: .ui(6)) {
-                Button {
-                    isPopoverPresented.toggle()
-                } label: {
-                    HStack(spacing: .ui(5)) {
-                        Image(systemName: cancelled ? "xmark.circle" : "list.number")
-                            .font(.ui(.caption2).weight(.semibold))
-                            .foregroundStyle(cancelled ? DeskPalette.muted : DeskPalette.accentDeep)
-                        Text(plan.title)
-                            .font(.ui(.caption).weight(.semibold))
-                            .foregroundStyle(DeskPalette.ink)
-                            .lineLimit(1)
-                        Text(cancelled
-                             ? L10n.text("отменён", "cancelled")
-                             : "\(completed)/\(plan.steps.count)")
-                            .font(.ui(.caption2).weight(.medium))
-                            .foregroundStyle(cancelled ? DeskPalette.muted : DeskPalette.accentDeep)
-                            .padding(.horizontal, .ui(5))
-                            .padding(.vertical, .ui(1))
-                            .background(cancelled ? DeskPalette.subtle : DeskPalette.accentWash, in: Capsule())
-                        if !cancelled && !finished && control.autoAdvanceEnabled {
-                            if let paused = control.pausedReason {
-                                Text(L10n.text("Пауза", "Paused"))
-                                    .font(.ui(.caption2).weight(.medium))
-                                    .foregroundStyle(DeskPalette.attentionInk)
-                                    .padding(.horizontal, .ui(5))
-                                    .padding(.vertical, .ui(1))
-                                    .background(DeskPalette.attentionWash, in: Capsule())
-                                    .help(paused.localizedDescription())
-                            } else {
-                                Text(L10n.text("Авто", "Auto"))
-                                    .font(.ui(.caption2).weight(.medium))
-                                    .foregroundStyle(DeskPalette.positive)
-                                    .padding(.horizontal, .ui(5))
-                                    .padding(.vertical, .ui(1))
-                                    .background(DeskPalette.subtle, in: Capsule())
-                            }
-                        }
-                    }
-                    .padding(.horizontal, .ui(8))
-                    .padding(.vertical, .ui(3))
-                    .background(DeskPalette.subtle, in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .pointingHandCursor()
-                .help(L10n.text("Открыть детали плана хендоффов", "Open handoff plan details"))
-                .popover(isPresented: $isPopoverPresented, arrowEdge: .bottom) {
-                    HandoffPlanPopover(model: model, plan: plan, chat: chat)
-                }
-
-                if let countdown {
-                    HStack(spacing: .ui(6)) {
-                        Image(systemName: "timer")
-                            .font(.ui(.caption2).weight(.semibold))
-                            .foregroundStyle(DeskPalette.accentDeep)
-                        Text(L10n.text(
-                            "Шаг \(countdown.nextStepPosition) через \(countdown.remainingSeconds) с",
-                            "Step \(countdown.nextStepPosition) in \(countdown.remainingSeconds)s"
-                        ))
-                        .font(.ui(.caption).weight(.semibold).monospacedDigit())
-                        .foregroundStyle(DeskPalette.ink)
-                        Button(L10n.text("Пауза", "Pause")) {
-                            model.pauseHandoffPlanAutoAdvance(planID: countdown.planID, reason: .userPaused)
-                        }
-                        .buttonStyle(.plain)
-                        .font(.ui(.caption2).weight(.semibold))
-                        .foregroundStyle(DeskPalette.accentDeep)
-                        .pointingHandCursor()
-                    }
-                    .padding(.horizontal, .ui(8))
-                    .padding(.vertical, .ui(3))
-                    .background(DeskPalette.accentWash, in: Capsule())
-                    .overlay(Capsule().strokeBorder(DeskPalette.accent, lineWidth: 1))
-                    .help(countdownTooltip(countdown))
-                }
-
-                ForEach(Array(plan.steps.enumerated()), id: \.element.id) { index, step in
-                    let status = plan.effectiveStatus(for: step, control: control, activeChatIDs: activeChatIDs)
-                    let stepChatID = control.stepChatIDs[step.id.lowercased()] ?? step.completedByChatID
-                    let stepChat = stepChatID.flatMap { id in model.state.chats.first(where: { $0.id == id }) }
-                    let isCurrent = chat.handoffPlanRef?.planID.lowercased() == plan.id.lowercased()
-                        && chat.handoffPlanRef?.stepID.lowercased() == step.id.lowercased()
-
-                    Button {
-                        if let stepChat {
-                            Task { await model.openChat(stepChat) }
-                        } else {
-                            isPopoverPresented = true
-                        }
-                    } label: {
-                        HStack(spacing: .ui(4)) {
-                            Image(systemName: stepIcon(status))
-                                .font(.ui(.caption2))
-                                .foregroundStyle(stepColor(status))
-                            Text("\(index + 1). \(step.title)")
-                                .font(.ui(.caption).weight(isCurrent ? .semibold : .regular))
-                                .foregroundStyle(isCurrent ? DeskPalette.ink : DeskPalette.inkSoft)
-                                .lineLimit(1)
-                                .frame(maxWidth: 160, alignment: .leading)
-                        }
-                        .padding(.horizontal, .ui(7))
-                        .padding(.vertical, .ui(3))
-                        .background(isCurrent ? DeskPalette.accentWash : DeskPalette.subtle, in: Capsule())
-                        .overlay(
-                            Capsule().strokeBorder(isCurrent ? DeskPalette.accent : Color.clear, lineWidth: 1)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .pointingHandCursor()
-                    .help(stepTooltip(index: index + 1, step: step, status: status, hasChat: stepChat != nil))
-                }
-            }
+private struct ChatPlanRowStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { Row(configuration: configuration) }
+    private struct Row: View {
+        let configuration: ButtonStyleConfiguration
+        @State private var hovering = false
+        var body: some View {
+            configuration.label
+                .background(hovering || configuration.isPressed ? DeskPalette.rowHover : .clear, in: RoundedRectangle(cornerRadius: 7))
+                .onHover { hovering = $0 }.pointingHandCursor()
         }
-    }
-
-    private func stepIcon(_ status: HandoffPlanEffectiveStepStatus) -> String {
-        switch status {
-        case .completed: "checkmark.circle.fill"
-        case .running, .launching, .preparing: "play.circle.fill"
-        case .staged: "arrow.up.right.circle.fill"
-        case .uncertain: "exclamationmark.triangle.fill"
-        case .skipped: "forward.circle"
-        case .cancelled: "xmark.circle"
-        case .pending: "circle"
-        }
-    }
-
-    private func stepColor(_ status: HandoffPlanEffectiveStepStatus) -> Color {
-        switch status {
-        case .completed: DeskPalette.positive
-        case .running, .launching, .preparing: DeskPalette.accent
-        case .staged: DeskPalette.accentDeep
-        case .uncertain: DeskPalette.attention
-        case .skipped, .cancelled, .pending: DeskPalette.muted
-        }
-    }
-
-    private func stepTooltip(index: Int, step: HandoffPlanStep, status: HandoffPlanEffectiveStepStatus, hasChat: Bool) -> String {
-        let base = "\(index). \(step.title) (\(step.targetProjectName))"
-        if hasChat {
-            return base + L10n.text(" — открыть чат шага", " — open step chat")
-        }
-        return base + " · \(status.rawValue)"
-    }
-
-    private func countdownTooltip(_ countdown: HandoffPlanAutoAdvanceCountdown) -> String {
-        var parts = ["\(countdown.targetProjectName) · \(countdown.nextStepTitle)"]
-        if let summary = countdown.summary, !summary.isEmpty {
-            parts.append(summary)
-        }
-        if let notes = countdown.nextStepNotes, !notes.isEmpty {
-            parts.append(notes)
-        }
-        return parts.joined(separator: "\n")
     }
 }
 
@@ -426,7 +406,7 @@ private struct HandoffPlanPopover: View {
                                     .font(.ui(.callout).weight(.medium))
                                     .foregroundStyle(DeskPalette.ink)
                                 Spacer(minLength: 0)
-                                Text(statusLabel(status))
+                                Text(Self.statusLabel(status))
                                     .font(.ui(.caption2).weight(.medium))
                                     .foregroundStyle(DeskPalette.muted)
                             }
@@ -575,7 +555,7 @@ private struct HandoffPlanPopover: View {
         }
     }
 
-    private func statusLabel(_ status: HandoffPlanEffectiveStepStatus) -> String {
+    static func statusLabel(_ status: HandoffPlanEffectiveStepStatus) -> String {
         switch status {
         case .completed: L10n.text("Готов", "Done")
         case .running: L10n.text("В работе", "Running")

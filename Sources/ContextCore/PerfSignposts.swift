@@ -337,11 +337,12 @@ public final class StallDetector: @unchecked Sendable {
     }
 }
 
-/// Passive main-runloop turn duration histogram (>16 ms / >50 ms) with zero idle wakeups.
+/// Passive main-runloop turn duration histogram (>16 ms / >50 ms) with zero idle wakeups; `StallTracer` names the long turns.
 /// Logs rate-limited summaries to `Perf.log` (`category="perf"`).
 @MainActor final class RunLoopWatchdog {
     static let shared = RunLoopWatchdog()
-    private var observer: CFRunLoopObserver?
+    private var observers: [CFRunLoopObserver] = []
+    private let tracer = StallTracer()
     private var turnStartNs: UInt64 = 0
     private var turns = 0
     private var over16ms = 0
@@ -350,14 +351,16 @@ public final class StallDetector: @unchecked Sendable {
     private var lastSummaryNs: UInt64 = 0
 
     func start() {
-        guard observer == nil else { return }
-        let activities = CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue
-        let obs = CFRunLoopObserverCreateWithHandler(kCFAllocatorDefault, activities, true, 0) { [weak self] _, activity in
-            MainActor.assumeIsolated { self?.handle(activity) }
+        guard observers.isEmpty else { return }
+        // SwiftUI and Core Animation lay out and commit in their own `beforeWaiting` observers, so the turn ends after them.
+        for (activity, order) in [(CFRunLoopActivity.afterWaiting, CFIndex.min), (.beforeWaiting, .max)] {
+            let observer = CFRunLoopObserverCreateWithHandler(kCFAllocatorDefault, activity.rawValue, true, order) { [weak self] _, activity in
+                MainActor.assumeIsolated { self?.handle(activity) }
+            }
+            guard let observer else { continue }
+            CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+            observers.append(observer)
         }
-        guard let obs else { return }
-        CFRunLoopAddObserver(CFRunLoopGetMain(), obs, .commonModes)
-        observer = obs
         lastSummaryNs = DispatchTime.now().uptimeNanoseconds
     }
 
@@ -365,9 +368,11 @@ public final class StallDetector: @unchecked Sendable {
         let now = DispatchTime.now().uptimeNanoseconds
         if activity.contains(.afterWaiting) {
             turnStartNs = now
+            tracer.turnBegan(at: now)
             return
         }
         guard turnStartNs != 0 else { return }
+        tracer.turnEnded()
         let elapsedMs = Double(now &- turnStartNs) / 1_000_000.0
         turnStartNs = 0
         turns += 1
@@ -381,5 +386,104 @@ public final class StallDetector: @unchecked Sendable {
             let worst = String(format: "%.1f", maxMs)
             Perf.log.notice("runloop.watchdog: turns=\(self.turns, privacy: .public) gt16ms=\(self.over16ms, privacy: .public) gt50ms=\(self.over50ms, privacy: .public) max_ms=\(worst, privacy: .public)")
         }
+    }
+}
+
+/// Names the code of a main-thread turn that runs over `threshold`: samples the main thread's stack from another queue
+/// until the turn ends and logs `stall.trace` lines with function names and sample counts. An idle main thread costs nothing.
+final class StallTracer: @unchecked Sendable {
+    private struct State { var turn: UInt64 = 0; var checking = false }
+    private let state = OSAllocatedUnfairLock(initialState: State())
+    private let queue = DispatchQueue(label: "local.daniil.switchboard.stall-tracer", qos: .userInteractive)
+    private let threshold: UInt64 = 50_000_000
+    private let thread: thread_act_t
+    private let stackTop: UInt
+    private let report: @Sendable (String) -> Void
+    /// Used only on `queue`.
+    private var symbols: [UInt: Symbol?] = [:]
+
+    /// Create on the thread to watch.
+    init(report: @escaping @Sendable (String) -> Void = { Perf.log.notice("\($0, privacy: .public)") }) {
+        thread = pthread_mach_thread_np(pthread_self())
+        stackTop = UInt(bitPattern: pthread_get_stackaddr_np(pthread_self()))
+        self.report = report
+    }
+
+    func turnBegan(at now: UInt64) {
+        let start = state.withLock { state in
+            state.turn = now
+            defer { state.checking = true }
+            return !state.checking
+        }
+        if start { check(after: threshold) }
+    }
+
+    func turnEnded() { state.withLock { $0.turn = 0 } }
+
+    private func check(after delay: UInt64) {
+        queue.asyncAfter(deadline: .now() + .nanoseconds(Int(delay))) { [self] in
+            let turn = state.withLock { state in
+                if state.turn == 0 { state.checking = false }
+                return state.turn
+            }
+            guard turn != 0 else { return }
+            let age = DispatchTime.now().uptimeNanoseconds &- turn
+            if age >= threshold { trace(turn) }
+            check(after: age < threshold ? threshold - age : threshold)
+        }
+    }
+
+    private func trace(_ turn: UInt64) {
+        var stacks: [[UInt]] = []
+        // At most two seconds of samples; a longer block is reported again as the same turn goes on.
+        while stacks.count < 200, state.withLock({ $0.turn }) == turn {
+            stacks.append(stack())
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        let ms = (DispatchTime.now().uptimeNanoseconds &- turn) / 1_000_000
+        for line in Self.summary(stacks.map { $0.compactMap(symbol) }) { report("stall.trace ms=\(ms) samples=\(stacks.count) \(line)") }
+    }
+
+    /// Return addresses, innermost first. The thread is not suspended: it could hold a lock this code needs. A frame that
+    /// changes during the walk gives a wrong address in one sample; every read stays inside the thread's own stack.
+    private func stack() -> [UInt] {
+        var registers = arm_thread_state64_t()
+        var count = mach_msg_type_number_t(MemoryLayout<arm_thread_state64_t>.size / MemoryLayout<natural_t>.size)
+        let result = withUnsafeMutablePointer(to: &registers) {
+            $0.withMemoryRebound(to: natural_t.self, capacity: Int(count)) { thread_get_state(thread, ARM_THREAD_STATE64, $0, &count) }
+        }
+        guard result == KERN_SUCCESS else { return [] }
+        let address: UInt = 0x7FFF_FFFF_FFFF // without pointer authentication bits
+        var addresses = [UInt(registers.__pc) & address], frame = UInt(registers.__fp), lowest = UInt(registers.__sp)
+        while addresses.count < 512, frame >= lowest, frame % 16 == 0, frame <= stackTop - 16, let record = UnsafePointer<UInt>(bitPattern: frame) {
+            addresses.append(record[1] & address)
+            lowest = frame + 16
+            frame = record[0]
+        }
+        return addresses
+    }
+
+    struct Symbol: Hashable { let name: String; let app: Bool }
+
+    /// `dladdr` searches every symbol of the app, so each address is looked up once.
+    private func symbol(_ address: UInt) -> Symbol? {
+        if let known = symbols[address] { return known }
+        var info = Dl_info(), found: Symbol?
+        if let pointer = UnsafeRawPointer(bitPattern: address), dladdr(pointer, &info) != 0, let name = info.dli_sname {
+            found = Symbol(name: String(cString: name), app: info.dli_fbase == UnsafeMutableRawPointer(mutating: #dsohandle))
+        }
+        symbols[address] = .some(found)
+        return found
+    }
+
+    /// The app's functions by samples they were on the stack for, and the innermost functions. One line per function: names
+    /// are mangled (`swift demangle`) and a log message is cut at 1 KB.
+    static func summary(_ stacks: [[Symbol]]) -> [String] {
+        func top(_ kind: String, _ names: [String], _ limit: Int) -> [String] {
+            var counts: [String: Int] = [:]
+            for name in names { counts[name, default: 0] += 1 }
+            return counts.sorted { ($1.value, $0.key) < ($0.value, $1.key) }.prefix(limit).map { "\(kind) \($0.value) \($0.key.prefix(700))" }
+        }
+        return top("app", stacks.flatMap { Set($0.filter(\.app).map(\.name)) }, 14) + top("leaf", stacks.compactMap { $0.first?.name }, 4)
     }
 }

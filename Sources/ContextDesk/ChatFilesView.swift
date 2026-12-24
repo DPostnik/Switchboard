@@ -21,6 +21,8 @@ import ContextTranscript
     /// The changed file whose diffs are shown (`ChatChangedFile.id`), in the chat changes window.
     @Published var openChange: String? { didSet { if openChange != oldValue { patches = [:]; loadPatches() } } }
     @Published private(set) var patches: [String: PatchState] = [:]
+    /// Chats whose files panel is open.
+    @Published private(set) var openPanels: Set<String> = []
     private(set) var projectPath: String?
     private(set) var chatID: String?
     private let index = ChatFilesIndex()
@@ -35,6 +37,11 @@ import ContextTranscript
     private var latest: (items: [TranscriptItem], projectPath: String?)?
 
     var isEmpty: Bool { files.isEmpty && turns.isEmpty }
+    var panelOpen: Bool { chatID.map { openPanels.contains($0) } ?? false }
+    func togglePanel() {
+        guard let chatID else { return }
+        if openPanels.remove(chatID) == nil { openPanels.insert(chatID) }
+    }
 
     /// Rebuilds the lists from the transcript at most a few times a second; streaming changes it far more often, and
     /// only the changed message is parsed again (`ChatFilesIndex`).
@@ -152,78 +159,61 @@ import ContextTranscript
     }
 }
 
-/// The chat's files at its top right: a small summary tile while hidden ("3 changed +120 −8 · 12 mentioned") that
-/// grows into the files panel and shrinks back. It floats over the chat's right margin instead of narrowing the chat,
-/// so opening it never reflows the transcript. Observes the files model so the chat view itself does not.
+/// The files panel at the chat's top right, opened by `ChatFilesButton`. It floats over the chat's right margin instead of
+/// narrowing the chat, so opening it never reflows the transcript. Observes the files model so the chat view itself does not.
 struct ChatFilesOverlay: View {
     @ObservedObject var files: ChatFilesModel
     let model: DeskModel
     let open: (URL, Int?) -> Void
     let addToMessage: (URL) -> Void
-    @State private var expandedChats: Set<String> = []
-    /// Hides the tile and the panel in every chat; View → Show Chat Files brings them back.
     @AppStorage(ChatFilesVisibility.hiddenKey) private var hidden = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var panelOpen: Bool { model.chatID.map { expandedChats.contains($0) } ?? false }
+    private var shown: Bool { files.panelOpen && !files.isEmpty && !hidden }
 
     var body: some View {
         GeometryReader { proxy in
         ZStack(alignment: .topTrailing) {
-            if let chatID = model.chatID, files.chatID == chatID, !files.isEmpty, !hidden {
-                if panelOpen {
-                    ChatFilesSidebar(files: files, model: model, open: open, addToMessage: addToMessage,
-                                     maxHeight: max(160, proxy.size.height - 130)) { toggle(false, chatID: chatID) }
-                        .id(chatID)
-                        .background(shape.fill(DeskPalette.canvas))
-                        .overlay(shape.stroke(DeskPalette.border, lineWidth: 1))
-                        .clipShape(shape)
-                        .shadow(color: DeskPalette.shadow, radius: 16, y: 6)
-                        .contextMenu { hideButton }
-                        .transition(panelTransition)
-                } else {
-                    ChatFilesTile(files: files) { toggle(true, chatID: chatID) }
-                        .background(shape.fill(DeskPalette.canvas))
-                        .overlay(shape.stroke(DeskPalette.border, lineWidth: 1))
-                        .clipShape(shape)
-                        .shadow(color: DeskPalette.shadow, radius: 8, y: 3)
-                        .contextMenu { hideButton }
-                        .transition(.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.14).delay(0.12)), removal: .opacity.animation(.easeIn(duration: 0.08))))
-                }
+            if shown, let chatID = model.chatID, files.chatID == chatID {
+                ChatFilesSidebar(files: files, model: model, open: open, addToMessage: addToMessage,
+                                 maxHeight: max(160, proxy.size.height - 130), close: files.togglePanel)
+                    .id(chatID)
+                    .background(shape.fill(DeskPalette.canvas))
+                    .overlay(shape.stroke(DeskPalette.border, lineWidth: 1))
+                    .clipShape(shape)
+                    .shadow(color: DeskPalette.shadow, radius: 16, y: 6)
+                    .contextMenu { ChatFilesHideButton() }
+                    .transition(panelTransition)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
         }
         .padding(.top, 10).padding(.trailing, 12)
-        .animation(reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.36, dampingFraction: 0.86), value: panelOpen)
-        .animation(.easeOut(duration: 0.15), value: hidden)
-    }
-
-    private var hideButton: some View {
-        Button(L10n.text("Не показывать файлы чата", "Don't Show Chat Files")) { hidden = true }
+        .animation(reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.36, dampingFraction: 0.86), value: shown)
     }
 
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 14, style: .continuous) }
 
-    /// The panel grows out of the tile's corner (top right) and shrinks back into it; only a fade with Reduce Motion.
+    /// The panel grows out of the corner under its button and shrinks back into it; only a fade with Reduce Motion.
     private var panelTransition: AnyTransition {
         if reduceMotion { return .opacity }
         return .asymmetric(insertion: .scale(scale: 0.3, anchor: .topTrailing).combined(with: .opacity),
                            removal: .scale(scale: 0.3, anchor: .topTrailing).combined(with: .opacity.animation(.easeIn(duration: 0.16))))
     }
-
-    private func toggle(_ open: Bool, chatID: String) {
-        if open { expandedChats.insert(chatID) }
-        else { expandedChats.remove(chatID) }
-    }
 }
 
-/// Whether the chat files tile and panel are shown at all, shared by the overlay and the View menu.
+/// Hides the files in every chat; View → Show Chat Files brings them back.
+private struct ChatFilesHideButton: View {
+    @AppStorage(ChatFilesVisibility.hiddenKey) private var hidden = false
+    var body: some View { Button(L10n.text("Не показывать файлы чата", "Don't Show Chat Files")) { hidden = true } }
+}
+
+/// Whether the chat files button and panel are shown at all, shared by the toolbar, the overlay and the View menu.
 enum ChatFilesVisibility {
     static let hiddenKey = "chatFilesHidden"
 }
 
-/// View menu toggle for the chat files tile and panel.
+/// View menu toggle for the chat files button and panel.
 struct ChatFilesMenuItem: View {
     @AppStorage(ChatFilesVisibility.hiddenKey) private var hidden = false
 
@@ -232,43 +222,31 @@ struct ChatFilesMenuItem: View {
     }
 }
 
-/// The summary tile shown while the panel is closed.
-private struct ChatFilesTile: View {
+/// "Files 41" in the toolbar: how many files the chat changed, or cited when it changed none. Opens the files panel.
+struct ChatFilesButton: View {
     @ObservedObject var files: ChatFilesModel
-    let action: () -> Void
-    @State private var hovering = false
+    let chatID: String
+    @AppStorage(ChatFilesVisibility.hiddenKey) private var hidden = false
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                Image(systemName: "doc.on.doc").font(.system(size: 11)).foregroundStyle(DeskPalette.accentDeep)
-                if !files.changed.isEmpty {
-                    let added = files.changed.compactMap(\.added).reduce(0, +), removed = files.changed.compactMap(\.removed).reduce(0, +)
-                    HStack(spacing: 4) {
-                        Text(L10n.text("изменено \(files.changed.count)", "\(files.changed.count) changed")).foregroundStyle(DeskPalette.ink)
-                        Text("+\(added)").foregroundStyle(DeskPalette.diffAdd).monospacedDigit()
-                        Text("−\(removed)").foregroundStyle(DeskPalette.diffDel).monospacedDigit()
-                    }
-                }
-                if !files.changed.isEmpty, !files.files.isEmpty { Text("·").foregroundStyle(DeskPalette.muted) }
-                if !files.files.isEmpty {
-                    Text(L10n.text("упомянуто \(files.files.count)", "\(files.files.count) mentioned")).foregroundStyle(DeskPalette.inkSoft)
-                }
-                Image(systemName: "chevron.left").font(.system(size: 8.5, weight: .semibold)).foregroundStyle(DeskPalette.muted)
-                    .offset(x: hovering ? -2 : 0)
+        if files.chatID == chatID, !files.isEmpty, !hidden {
+            let count = files.changed.isEmpty ? files.files.count : files.changed.count
+            Button(action: files.togglePanel) {
+                Text(L10n.text("Файлы \(count)", "Files \(count)")).monospacedDigit().fixedSize().foregroundStyle(DeskPalette.ink)
             }
-            .font(.ui(size: 11.5))
-            .padding(.horizontal, 11).padding(.vertical, 7)
-            // One colour fading in and out: animating from .clear (transparent black) passes through a darker shade.
-            .background(DeskPalette.rowHover.opacity(hovering ? 0.6 : 0))
-            .contentShape(Rectangle())
+            .pointingHandCursor()
+            .contextMenu { ChatFilesHideButton() }
+            .help(summary)
+            .accessibilityLabel(L10n.text("Файлы чата", "Chat files")).accessibilityValue(summary)
         }
-        .buttonStyle(.plain)
-        .onHover { value in withAnimation(.easeOut(duration: 0.12)) { hovering = value } }
-        .pointingHandCursor()
-        .help(L10n.text("Показать файлы чата. Убрать плашку совсем: правый клик или Вид → Показывать файлы чата",
-                        "Show chat files. To remove the tile, right-click it or use View → Show Chat Files"))
-        .accessibilityLabel(L10n.text("Файлы чата", "Chat files"))
+    }
+
+    /// "3 changed +120 −8 · 12 mentioned"
+    private var summary: String {
+        let added = files.changed.compactMap(\.added).reduce(0, +), removed = files.changed.compactMap(\.removed).reduce(0, +)
+        return [files.changed.isEmpty ? nil : L10n.text("Изменено: \(files.changed.count)", "\(files.changed.count) changed") + " +\(added) −\(removed)",
+                files.files.isEmpty ? nil : L10n.text("упомянуто: \(files.files.count)", "\(files.files.count) mentioned")]
+            .compactMap { $0 }.joined(separator: " · ")
     }
 }
 
@@ -305,7 +283,7 @@ struct ChatFilesSidebar: View {
                 Text(L10n.text("Файлы чата", "Chat files")).font(.ui(size: 13, weight: .semibold)).foregroundStyle(DeskPalette.ink)
                 if files.loadingChanges { ProgressView().controlSize(.mini) }
                 Spacer(minLength: 4)
-                Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(DeskPalette.muted)
+                Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(DeskPalette.muted)
                     .frame(width: 22, height: 22)
             }
             .padding(.leading, 16).padding(.trailing, 8).padding(.vertical, 8)
@@ -343,7 +321,14 @@ struct ChatFilesSidebar: View {
                 }
             }
             .scrollBounceBehavior(.basedOnSize)
-            .frame(height: min(max(contentHeight, 40), maxHeight - 40))
+            .frame(height: min(max(contentHeight, 40), maxHeight - 80))
+            Divider().overlay(DeskPalette.border)
+            Button { model.navigation.filesToggle.send() } label: {
+                Text(L10n.text("Все файлы проекта", "All project files")).font(.ui(size: 12)).foregroundStyle(DeskPalette.inkSoft)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 10).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).pointingHandCursor()
+            .help(L10n.text("Файлы проекта (⇧⌘E)", "Project files (⇧⌘E)"))
         }
         .frame(width: Self.width)
         .accessibilityLabel(L10n.text("Файлы чата", "Chat files"))

@@ -49,7 +49,7 @@ struct ToolbarBreadcrumbTitle: ViewModifier {
     let project: String?
     let title: String
     let note: String?
-    /// The room left of the mode switch: a longer title would push the switch aside and the buttons into the overflow menu.
+    /// The room before the trailing buttons: a longer title would push them into the overflow menu.
     let maxWidth: CGFloat
 
     func body(content: Content) -> some View {
@@ -103,6 +103,10 @@ struct ToolbarBreadcrumbTitle: ViewModifier {
 }
 
 extension ToolbarContent {
+    /// Without the glass that macOS 26 draws behind an item.
+    @ToolbarContentBuilder func plainItem() -> some ToolbarContent {
+        if #available(macOS 26, *) { self.sharedBackgroundVisibility(.hidden) } else { self }
+    }
     /// Hides the item but keeps it in the toolbar.
     @ToolbarContentBuilder func hiddenItem(_ hidden: Bool) -> some ToolbarContent {
         if #available(macOS 15, *) { self.hidden(hidden) } else if !hidden { self }

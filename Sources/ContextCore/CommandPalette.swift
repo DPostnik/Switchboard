@@ -85,10 +85,17 @@ public struct SidebarListing: Equatable, Sendable {
     public var pageSize = 5
     /// During a search, chat rows shown under the open projects before "Show all"; nil shows every match.
     public var searchLimit: Int?
+    /// Done chats last updated before this fold into their project's "Done" line; nil folds none.
+    public var doneBefore: Date?
+    /// Rows shown under an opened "Done" line; absent while it is closed.
+    public var doneCounts: [UUID: Int] = [:]
+    /// A project shows at least this many chats, so one with only done chats does not open to a single line.
+    public static let minimumRows = 3
     public init(search: String = "", expanded: Set<UUID> = [], collapsedInSearch: Set<UUID> = [], visibleCounts: [UUID: Int] = [:], pageSize: Int = 5,
-                searchLimit: Int? = nil) {
+                searchLimit: Int? = nil, doneBefore: Date? = nil, doneCounts: [UUID: Int] = [:]) {
         self.search = search; self.expanded = expanded; self.collapsedInSearch = collapsedInSearch
         self.visibleCounts = visibleCounts; self.pageSize = pageSize; self.searchLimit = searchLimit
+        self.doneBefore = doneBefore; self.doneCounts = doneCounts
     }
 
     public func isExpanded(_ project: UUID) -> Bool {
@@ -104,6 +111,8 @@ public struct SidebarListing: Equatable, Sendable {
 public struct SidebarSection: Equatable, Sendable {
     public let project: Project
     public let chats: [Chat]
+    /// The chats behind the "Done" line, not in `chats`.
+    public let done: [Chat]
     public let expanded: Bool
     /// Rows under the header: one page or the "Show more" count, or during a search the project's share of the
     /// row limit (a closed project keeps one page for its opening animation).
@@ -149,20 +158,21 @@ extension SavedState {
     }
 
     /// The listed projects and their chats; `chatsByProject` is `activeChatsByProject()`, which callers may keep
-    /// between renders.
-    public func sidebarSections(_ listing: SidebarListing, chatsByProject: [UUID: [Chat]]? = nil) -> SidebarSections {
+    /// between renders. `folds` tells which chats go behind the "Done" line; a search shows every match in place.
+    public func sidebarSections(_ listing: SidebarListing, chatsByProject: [UUID: [Chat]]? = nil, folds: ((Chat) -> Bool)? = nil) -> SidebarSections {
         let grouped = chatsByProject ?? activeChatsByProject()
         let search = listing.search
         var result = SidebarSections()
         var remaining = search.isEmpty ? nil : listing.searchLimit
         for project in visibleProjects {
             let chats = grouped[project.id] ?? []
-            let matching: [Chat]
+            var matching: [Chat], done: [Chat] = []
             if search.isEmpty || projectMatches(project, search: search) { matching = chats }
             else {
                 matching = chats.filter { $0.title.localizedCaseInsensitiveContains(search) }
                 guard !matching.isEmpty else { continue }
             }
+            if search.isEmpty, let folds { (matching, done) = Self.foldingDone(matching, folds) }
             let expanded = listing.isExpanded(project.id)
             var limit = listing.limit(project.id, chatCount: matching.count)
             if !expanded, !search.isEmpty {
@@ -175,18 +185,31 @@ extension SavedState {
                     result.hidden += matching.count - limit
                 }
             }
-            result.sections.append(SidebarSection(project: project, chats: matching, expanded: expanded, limit: limit))
+            result.sections.append(SidebarSection(project: project, chats: matching, done: done, expanded: expanded, limit: limit))
+        }
+        return result
+    }
+
+    private static func foldingDone(_ chats: [Chat], _ folds: (Chat) -> Bool) -> (shown: [Chat], done: [Chat]) {
+        let done = chats.map(folds)
+        var spare = SidebarListing.minimumRows - done.count { !$0 }
+        var result: (shown: [Chat], done: [Chat]) = ([], [])
+        for (chat, isDone) in zip(chats, done) {
+            if isDone, spare <= 0 { result.done.append(chat); continue }
+            if isDone { spare -= 1 }
+            result.shown.append(chat)
         }
         return result
     }
 
     /// Chat rows of the sidebar from top to bottom: favorites, then the shown chats of each open project.
     /// A favorite also appears under its project, as in the sidebar, so the N-th row is the N-th chat on screen.
-    /// `includeCollapsed` also walks closed projects and chats behind "Show more", in the same order.
-    public func sidebarChatRows(_ listing: SidebarListing, includeCollapsed: Bool = false) -> [String] {
+    /// `includeCollapsed` also walks closed projects and chats behind "Show more" and "Done", in the same order.
+    public func sidebarChatRows(_ listing: SidebarListing, includeCollapsed: Bool = false, folds: ((Chat) -> Bool)? = nil) -> [String] {
         var rows = visiblePinnedChats.filter { sidebarShowsFavorite($0, search: listing.search) }.map(\.id)
-        for section in sidebarSections(listing).sections where includeCollapsed || section.expanded {
+        for section in sidebarSections(listing, folds: folds).sections where includeCollapsed || section.expanded {
             rows += (includeCollapsed ? section.chats[...] : section.chats.prefix(section.limit)).map(\.id)
+            rows += section.done.prefix(includeCollapsed ? section.done.count : listing.doneCounts[section.project.id] ?? 0).map(\.id)
         }
         return rows
     }
@@ -203,9 +226,9 @@ extension SavedState {
     /// The chat `offset` rows away from `current` in sidebar order, wrapping at the ends; each chat counts once.
     /// Closed projects count too, so the shortcut still moves when only the current chat is on screen.
     /// Without a current chat on the list, forward starts at the first chat and backward at the last.
-    public func adjacentSidebarChat(from current: String?, offset: Int, listing: SidebarListing) -> String? {
+    public func adjacentSidebarChat(from current: String?, offset: Int, listing: SidebarListing, folds: ((Chat) -> Bool)? = nil) -> String? {
         var seen: Set<String> = []
-        let rows = sidebarChatRows(listing, includeCollapsed: true).filter { seen.insert($0).inserted }
+        let rows = sidebarChatRows(listing, includeCollapsed: true, folds: folds).filter { seen.insert($0).inserted }
         guard !rows.isEmpty, offset != 0 else { return nil }
         guard let current, let index = rows.firstIndex(of: current) else { return offset > 0 ? rows.first : rows.last }
         let count = rows.count

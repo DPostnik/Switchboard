@@ -115,6 +115,16 @@ import AgentContract
     #expect(kept() == ["step2", "step3"])
     model.state.handoffPlanControls?[plan.id]?.stepChatIDs[steps[2].id] = "step3"
     #expect(kept() == ["step3"])
+    // The toolbar button names the chat's step, or the progress in the chat that wrote the plan.
+    let saved = try #require(model.handoffPlan(id: plan.id)), source = Chat(id: "source", projectID: project.id, title: "Source", model: "m")
+    #expect(ChatPlanButton.title(saved, chat: chats[2], model) == L10n.text("Шаг 3 из 4", "Step 3 of 4"))
+    #expect(ChatPlanButton.title(saved, chat: source, model) == L10n.text("План: 2 из 4", "Plan: 2 of 4"))
+    #expect(!ChatPlanButton.needsLook(saved, model))
+    model.state.handoffPlanControls?[plan.id]?.autoAdvanceEnabled = true
+    model.state.handoffPlanControls?[plan.id]?.pausedReason = .userPaused
+    #expect(ChatPlanButton.needsLook(saved, model))
+    model.state.handoffPlanControls?[plan.id]?.cancelledAt = Date()
+    #expect(!ChatPlanButton.needsLook(saved, model))
 }
 
 @MainActor

@@ -106,6 +106,26 @@ import Testing
                 == ["a3", "a1", "a2", "a3", "a4", "a5", "a6", "a7"])
     }
 
+    @Test func doneChatsFoldIntoOneLine() {
+        let (state, alpha, beta) = fixture()
+        let done: Set = ["a1", "a2", "a4", "a6", "b1", "b2"]
+        let folds: (Chat) -> Bool = { done.contains($0.id) }
+        var listing = SidebarListing(expanded: [alpha, beta])
+        let sections = state.sidebarSections(listing, folds: folds).sections
+        #expect(sections[0].chats.map(\.id) == ["a3", "a5", "a7"] && sections[0].done.map(\.id) == ["a1", "a2", "a4", "a6"])
+        // A project shows up to three chats before anything folds.
+        #expect(sections[1].chats.map(\.id) == ["b1", "b2"] && sections[1].done.isEmpty)
+        #expect(state.sidebarChatRows(listing, folds: folds) == ["a3", "a3", "a5", "a7", "b1", "b2"])
+        // The shortcut walks folded chats after the shown ones, in the order an opened line has.
+        #expect(state.adjacentSidebarChat(from: "a7", offset: 1, listing: listing, folds: folds) == "a1")
+        listing.doneCounts = [alpha: 2]
+        #expect(state.sidebarChatRows(listing, folds: folds) == ["a3", "a3", "a5", "a7", "a1", "a2", "b1", "b2"])
+        // A search finds done chats in place.
+        #expect(state.sidebarChatRows(SidebarListing(search: "alpha"), folds: folds) == ["a3"] + (1...7).map { "a\($0)" })
+        let quiet = state.sidebarSections(SidebarListing(expanded: [alpha]), folds: { _ in true }).sections[0]
+        #expect(quiet.chats.map(\.id) == ["a1", "a2", "a3"] && quiet.done.count == 4)
+    }
+
     @Test func searchShowsMatchingChatsInOpenProjects() {
         let (state, alpha, _) = fixture()
         // During a search every matching project is open unless closed by hand, and nothing is paged.

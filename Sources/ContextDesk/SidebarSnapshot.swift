@@ -13,8 +13,6 @@ struct SidebarChatRow: Equatable, Identifiable {
     let browserOpen: Bool
     /// Being deleted, archived or reconfigured: the row is disabled.
     let changing: Bool
-    /// The folder the chat works in, for the branch it left (`GitStatusStore.branchChange`).
-    let workingDirectory: String?
     /// Favorites name their project.
     let projectName: String?
     let projectPath: String?
@@ -36,6 +34,9 @@ struct SidebarProjectRow: Equatable, Identifiable {
     let limit: Int
     let total: Int
     let rows: [SidebarChatRow]
+    /// Chats behind the "Done" line and the rows shown under it; none while it is closed.
+    let doneTotal: Int
+    let doneRows: [SidebarChatRow]
     let hasChats: Bool
     let runningChatTitles: [String]
     let runningChatIDs: Set<String>
@@ -158,8 +159,7 @@ extension DeskModel {
             let project = favorite ? project(chat.projectID) : nil
             return SidebarChatRow(chat: chat, busy: isBusy(threadID: chat.id), waiting: waiting(chat),
                                   restartWaiting: restartWaiting.contains(chat.id), browserOpen: runningBrowserChats[chat.id] != nil,
-                                  changing: isChangingChat(chat.id), workingDirectory: favorite ? nil : workingDirectory(forChat: chat.id),
-                                  projectName: project?.name, projectPath: project?.path)
+                                  changing: isChangingChat(chat.id), projectName: project?.name, projectPath: project?.path)
         }
         var snapshot = SidebarSnapshot()
         let pinned = state.visiblePinnedChats
@@ -174,7 +174,10 @@ extension DeskModel {
             let chats = byProject[section.project.id] ?? []
             let busyChats = chats.filter { isBusy(threadID: $0.id) }
             return SidebarProjectRow(project: section.project, expanded: section.expanded, limit: section.limit, total: section.chats.count,
-                                     rows: section.chats.prefix(section.limit).map { row($0, favorite: false) }, hasChats: !chats.isEmpty,
+                                     rows: section.chats.prefix(section.limit).map { row($0, favorite: false) },
+                                     doneTotal: section.done.count,
+                                     doneRows: section.done.prefix(listing.doneCounts[section.project.id] ?? 0).map { row($0, favorite: false) },
+                                     hasChats: !chats.isEmpty,
                                      runningChatTitles: busyChats.map(\.title),
                                      runningChatIDs: Set(busyChats.map(\.id)),
                                      projectChats: chats.map { SidebarProjectChat(id: $0.id, title: $0.title) },

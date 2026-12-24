@@ -219,9 +219,9 @@ import ContextTranscript
     }
 }
 
-/// The switch stood in the middle of the toolbar beside the sidebar, so it moved with every change of the mode; and a sidebar
+/// In the middle of the window the switch was under the screen's notch; it stands after the window buttons in both modes. A sidebar
 /// shown at launch did not come back from Overview, because its own collapse was saved as the user's choice.
-@Test @MainActor func theSwitchStaysInTheMiddleAndTheSidebarComesBack() async throws {
+@Test @MainActor func theSwitchStaysByTheWindowButtonsAndTheSidebarComesBack() async throws {
     _ = NSApplication.shared
     let fixture = ModeFixture(), model = fixture.model; defer { fixture.remove() }
     await fixture.open("a"); model.showMode(.chats)
@@ -233,19 +233,24 @@ import ContextTranscript
     window.orderBack(nil); defer { window.orderOut(nil) }
     func find<T: NSView>(_ type: T.Type, in view: NSView?) -> T? { view.flatMap { root in (root as? T) ?? root.subviews.lazy.compactMap { find(type, in: $0) }.first } }
     func sidebarShown() -> Bool? { (find(NSSplitView.self, in: window.contentView)?.delegate as? NSSplitViewController)?.splitViewItems.first.map { !$0.isCollapsed } }
-    /// From the middle of the window, which is narrower than asked for on a small screen, as in CI.
-    func offCenter() -> CGFloat? {
+    func switchFrame() -> CGRect? {
         window.contentView?.superview?.layoutSubtreeIfNeeded()
-        return find(TitlebarModeSwitch.SwitchHost.self, in: window.contentView?.superview).map { $0.convert($0.bounds, to: nil).midX - window.frame.width / 2 }
+        return find(TitlebarModeSwitch.SwitchHost.self, in: window.contentView?.superview).map { $0.convert($0.bounds, to: nil) }
     }
-    #expect(await fixture.eventually { sidebarShown() == true && offCenter().map { abs($0) <= 1 } == true })
+    func atTheStart() -> Bool {
+        guard let frame = switchFrame(), let last = window.standardWindowButton(.zoomButton) else { return false }
+        return abs(frame.minX - last.convert(last.bounds, to: nil).maxX - TitlebarModeSwitch.gap) <= 1 && frame.width > 0
+    }
+    #expect(await fixture.eventually { sidebarShown() == true && atTheStart() })
+    // It fits over the sidebar and into the room the toolbar keeps for it.
+    #expect(try #require(switchFrame()).maxX < 285 && #require(switchFrame()).width <= TitlebarModeSwitch.width)
     for _ in 0..<2 {
         model.showMode(.overview)
         #expect(await fixture.eventually { sidebarShown() == false })
-        #expect(abs(try #require(offCenter())) <= 1)
+        #expect(atTheStart())
         model.showMode(.chats)
         #expect(await fixture.eventually { sidebarShown() == true })
-        #expect(abs(try #require(offCenter())) <= 1)
+        #expect(atTheStart())
     }
 }
 
@@ -274,6 +279,30 @@ import ContextTranscript
     let fixture = ModeFixture(), model = fixture.model; defer { fixture.remove(); InterfaceZoom.shared.set(1); AppThemeStore.shared.set(.defaultTheme) }
     model.state.chats[0].title = "A chat with a very long title that never fits into the toolbar of a small window next to the mode switch"
     model.state.chats[0].turnCheck = TurnCheck(checkedUpdatedAt: model.state.chats[0].updated, waits: true, summary: "Which one?")
+    // A plan step with changed files, a working chat, and older done chats behind the "Done" line.
+    let plansDir = fixture.root.appendingPathComponent("plans", isDirectory: true)
+    try FileManager.default.createDirectory(at: plansDir, withIntermediateDirectories: true)
+    let steps = ["Send results", "Browser waits apart", "One chat status", "Overview page"].enumerated().map { index, title in
+        HandoffPlanStep(title: title, targetProjectID: fixture.first.id, targetProjectName: fixture.first.name, prompt: "Do it", status: index < 2 ? .completed : .pending)
+    }
+    let plan = HandoffPlan(sourceChatID: "source", title: "Overview: one page", steps: steps)
+    let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
+    try encoder.encode(plan).write(to: HandoffPlanStore.planURL(id: plan.id, directory: plansDir))
+    model.handoffPlansDirectory = plansDir; model.refreshHandoffPlans()
+    model.state.chats[0].handoffPlanRef = HandoffPlanRef(planID: plan.id, stepID: steps[2].id)
+    model.state.handoffPlanControls = [plan.id: HandoffPlanControl(stepChatIDs: [steps[2].id: "a", steps[0].id: "done1"])]
+    for (id, title) in [("work", "Find what slows the app down"), ("unread", "An answer nobody has read yet"), ("done1", "Send results"), ("done2", "Old notes"), ("done3", "Older notes")] {
+        var chat = fixture.chat(id, fixture.first); chat.title = title
+        if id.hasPrefix("done") { chat.updated = Date().addingTimeInterval(-86_400) }
+        if id == "unread" { chat.unreadCompletionID = "turn" }
+        if id == "work" { chat.limitResume = LimitResume(resetsAt: nil, continueAt: Date().addingTimeInterval(3600)) }
+        model.state.chats.append(chat)
+    }
+    func showFiles() throws {
+        try FileManager.default.createDirectory(atPath: fixture.first.path + "/Sources", withIntermediateDirectories: true)
+        try "x".write(toFile: fixture.first.path + "/Sources/App.swift", atomically: true, encoding: .utf8)
+        model.items = [TranscriptItem(id: "u", kind: "user", text: "Look at `Sources/App.swift`"), TranscriptItem(id: "a", kind: "assistant", text: "Done, see `Sources/App.swift`.")]
+    }
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1120, height: 720), styleMask: [.titled, .closable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
     let host = NSHostingView(rootView: DeskView(model: model).environment(\.locale, L10n.locale).modifier(InterfaceZoomed()).frame(minWidth: 900, minHeight: 620))
@@ -287,6 +316,13 @@ import ContextTranscript
         let bitmap = try #require(frame.bitmapImageRepForCachingDisplay(in: frame.bounds))
         frame.cacheDisplay(in: frame.bounds, to: bitmap)
         try #require(bitmap.representation(using: .png, properties: [:])).write(to: folder.appendingPathComponent("mode-\(name)-\(language).png"))
+        // The sidebar's glass does not draw into the window's picture, so its rows get their own.
+        func documents(_ view: NSView) -> [NSView] { ((view as? NSScrollView)?.documentView).map { [$0] } ?? view.subviews.flatMap(documents) }
+        func split(_ view: NSView) -> NSSplitView? { (view as? NSSplitView) ?? view.subviews.lazy.compactMap(split).first }
+        guard sidebarShown() == true, let list = split(frame)?.arrangedSubviews.first.flatMap({ documents($0).first }), !list.bounds.isEmpty,
+              let rows = list.bitmapImageRepForCachingDisplay(in: list.bounds) else { return }
+        list.cacheDisplay(in: list.bounds, to: rows)
+        try rows.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent("mode-\(name)-sidebar-\(language).png"))
     }
     func sidebarShown() -> Bool? {
         func split(_ view: NSView) -> NSSplitView? { (view as? NSSplitView) ?? view.subviews.lazy.compactMap(split).first }
@@ -309,7 +345,14 @@ import ContextTranscript
     try await shot("5-chats-small"); state("chats small")
     #expect(sidebarShown() == true && abs((sidebarWidth() ?? 0) - 285) <= 10, "\(String(describing: sidebarWidth()))")
     window.setContentSize(NSSize(width: 1120, height: 720))
+    try showFiles()
     try await shot("6-chats"); state("chats")
+    model.chatFiles.togglePanel(); try await shot("6a-files"); model.chatFiles.togglePanel()
+    let popover = NSHostingView(rootView: ChatPlanPopover(model: model, chat: model.selectedChat!, close: {}).background(DeskPalette.canvas))
+    popover.frame = NSRect(origin: .zero, size: popover.fittingSize); popover.layoutSubtreeIfNeeded()
+    let bitmap = try #require(popover.bitmapImageRepForCachingDisplay(in: popover.bounds))
+    popover.cacheDisplay(in: popover.bounds, to: bitmap)
+    try #require(bitmap.representation(using: .png, properties: [:])).write(to: folder.appendingPathComponent("mode-6c-plan-\(language).png"))
     #expect(window.toolbar?.visibleItems?.count == window.toolbar?.items.count)
     await fixture.open("b"); model.showMode(.overview); try await shot("6b-tiles")
     model.showMode(.chats); try await Task.sleep(for: .milliseconds(700))

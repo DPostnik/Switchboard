@@ -3,7 +3,7 @@ import UserNotifications
 import AgentContract
 import ContextCore
 
-/// Active 5-second auto-advance countdown shown simultaneously in `HandoffProposalCard`, `HandoffPlanBar`
+/// Active 5-second auto-advance countdown shown simultaneously in `HandoffProposalCard`, `ChatPlanButton`
 /// (step chat and creator chat), the sidebar chat row badge, and a macOS system notification.
 struct HandoffPlanAutoAdvanceCountdown: Equatable, Identifiable {
     var id: String { proposalID }

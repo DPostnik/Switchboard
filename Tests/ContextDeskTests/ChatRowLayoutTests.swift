@@ -15,9 +15,8 @@ import Testing
     model.state.chats = [Chat(id: "short", projectID: project.id, title: "Chat", model: ""),
                          Chat(id: "long", projectID: project.id, title: "Title", model: ""),
                          Chat(id: "worktree", projectID: project.id, title: "Worktree chat", model: "")]
-    // A chat in its own worktree shows its branch on the same secondary line.
+    // Neither a worktree nor another branch adds a line; the tooltip names the worktree.
     model.state.chats[2].worktree = ChatWorktree(path: "/tmp/wt/sidebar/chat-abcdef", branch: "switchboard/" + String(repeating: "long-title-slug-", count: 3))
-    // The short chat last worked on another branch: its branch line must not change the row height.
     model.state.chats[0].turnBranch = "feature/" + String(repeating: "long-branch-name-", count: 4)
     model.gitStatus.setStatus(GitStatus(branch: "main", commit: "abcdef1234", changedFiles: 2), for: project.path)
     #expect(model.gitStatus.branchChange(for: model.state.chats[0], projectPath: project.path) != nil)
@@ -47,7 +46,7 @@ import Testing
         func matchesHeight(_ actual: CGFloat) -> Bool {
             window.backingScaleFactor <= 1 ? abs(actual - height) <= 1 : abs(actual - height) < 1
         }
-        #expect(height >= 40 && height <= 44)
+        #expect(height >= 30 && height <= 34)
         #expect(matchesHeight(short.frame.height))
         #expect(matchesHeight(worktree.frame.height))
         #expect(worktree.toolTip?.contains("/tmp/wt/sidebar/chat-abcdef") == true)
@@ -72,8 +71,7 @@ import Testing
     let project = Project(path: "/tmp/sidebar-selection-layout-fixture")
     model.state.projects = [project]
     model.projectID = project.id
-    // Span title lengths across the 1-line / 2-line wrap boundary using a single visible chat
-    // so any font-weight or inset shift on selection triggers a line-count change.
+    // Span title lengths across the width of the row: a longer title is cut and never adds a line.
     let base = "Проверка переноса заголовка чата в сайдбаре"
     let lengths = Array(stride(from: 18, through: 42, by: 2))
     model.state.chats = [Chat(id: "probe", projectID: project.id, title: String(base.prefix(lengths[0])), model: "")]
@@ -105,8 +103,7 @@ import Testing
         #expect(abs(activeRow.frame.height - inactiveHeight) < 0.5,
                 "Row height changed on selection at length \(length) from \(inactiveHeight) to \(activeRow.frame.height)")
     }
-    // Sanity check: the sweep actually crosses the 1-line to 2-line wrap boundary.
     let minHeight = try #require(observedHeights.min())
     let maxHeight = try #require(observedHeights.max())
-    #expect(maxHeight - minHeight > 4)
+    #expect(maxHeight - minHeight < 0.5)
 }

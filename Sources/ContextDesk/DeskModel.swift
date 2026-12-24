@@ -237,6 +237,8 @@ struct ChatRunState: Equatable {
     let menu = AppMenuState()
     /// Command palette and chat shortcuts (`ChatNavigation.swift`).
     let navigation = DeskNavigation()
+    /// Files the open chat changed or cited; the toolbar's button and the chat's panel show them.
+    let chatFiles = ChatFilesModel()
     private func syncMenu() { menu.update(ready: !isBootstrapping, hasProject: selectedProject != nil) }
     private func syncBrowsersMenu() {
         guard !runningBrowserChats.isEmpty else { return browsersMenu.update([]) }
@@ -280,7 +282,17 @@ struct ChatRunState: Equatable {
         return grouped
     }
     func sidebarSections(_ listing: SidebarListing) -> SidebarSections {
-        state.sidebarSections(listing, chatsByProject: activeChatsByProject)
+        state.sidebarSections(listing, chatsByProject: activeChatsByProject, folds: foldsDone(listing))
+    }
+    /// Chats for the sidebar's "Done" line: done, read and left alone for a while. The open chat stays where it was clicked:
+    /// in an opened "Done" list, otherwise among the others.
+    func foldsDone(_ listing: SidebarListing) -> ((Chat) -> Bool)? {
+        guard let before = listing.doneBefore, listing.search.isEmpty else { return nil }
+        let context = chatStateContext(), open = chatID
+        return { [self] chat in
+            chat.updated < before && !chat.hasUnreadResponse && (chat.id != open || listing.doneCounts[chat.projectID] != nil)
+                && chatState(chat, context) == .done
+        }
     }
     @Published var projectID: UUID? {
         didSet { syncMenu(); syncHistoryState() }

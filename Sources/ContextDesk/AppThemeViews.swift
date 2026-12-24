@@ -273,7 +273,7 @@ struct DeskSegmentedControl<Selection: Hashable>: View {
                                 .contentTransition(.numericText())
                         }
                     }
-                        .padding(.horizontal, px(inToolbar ? 20 : 10))
+                        .padding(.horizontal, px(inToolbar ? 16 : 10))
                         .frame(height: px(inToolbar ? 30 : 26))
                         .frame(maxWidth: .infinity)
                         .background {

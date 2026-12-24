@@ -2,58 +2,19 @@ import AppKit
 import SwiftUI
 import ContextCore
 
-/// Controls are bound to the saved native session, never the currently focused window.
-struct ChatBrowserControls: View {
-    let session: AgentSessionReference
-    let project: String
-    let busy: Bool
-    let ownerName: (String) -> String?
-    let changeProfile: (BrowserProfileAction) async throws -> Void
-    @State private var running: Bool?
-    @State private var operating = false
-    @State private var error: String?
-    @State private var importingCookies = false
-    @State private var showingProfiles = false
+/// The browser of one chat for the toolbar's "⋯" menu. The menu's own content goes away when it closes, so what an action
+/// leaves behind lives here, and the sheets hang from the menu's button (`ChatBrowserPresentation`).
+/// Actions are bound to the saved native session, never the currently focused window.
+@MainActor @Observable final class ChatBrowserControl {
+    private(set) var running: Bool?
+    private(set) var operating = false
+    var error: String?
+    var importingCookies = false
+    var showingProfiles = false
 
-    var body: some View {
-        Menu {
-            Text(running == true ? L10n.text("Браузер открыт", "Browser is open") :
-                 running == false ? L10n.text("Браузер закрыт", "Browser is closed") :
-                 L10n.text("Состояние не проверено", "Status not checked"))
-            Button(L10n.text("Показать браузер", "Show browser")) { perform(show: true) }
-            Button(L10n.text("Скрыть браузер", "Hide browser")) { perform(hide: true) }
-            Button(L10n.text("Проверить состояние", "Check status")) { perform() }
-            Button(L10n.text("Закрыть браузер", "Close browser")) { perform(close: true) }
-                .disabled(busy)
-            Divider()
-            Button(L10n.text("Профили и управление…", "Profiles and control…")) { showingProfiles = true }
-                .disabled(busy)
-            Button(L10n.text("Импортировать только cookies…", "Import cookies only…")) { importingCookies = true }
-                .disabled(busy)
-            Text(L10n.text("Следующее обращение агента откроет новый сеанс с тем же профилем.",
-                           "The next explicit browser open starts a new session with the same profile."))
-        } label: {
-            Label(L10n.text("Браузер", "Browser"), systemImage: "globe")
-        }
-        .menuStyle(.borderlessButton).fixedSize().pointingHandCursor()
-        .disabled(operating)
-        .id(session)
-        .sheet(isPresented: $importingCookies) {
-            ChromeCookieImportView(session: session) { perform() }
-        }
-        .sheet(isPresented: $showingProfiles) {
-            BrowserProfilesView(session: session, project: project, ownerName: ownerName, change: changeProfile)
-        }
-        .alert(L10n.text("Браузер чата", "Chat browser"), isPresented: Binding(
-            get: { error != nil }, set: { if !$0 { error = nil } })) {
-                Button(L10n.text("Закрыть", "Dismiss")) { error = nil }
-            } message: { Text(error ?? "") }
-    }
-
-    private func perform(show: Bool = false, hide: Bool = false, close: Bool = false) {
-        guard !operating, !close || !busy else { return }
+    func perform(_ reference: AgentSessionReference, show: Bool = false, hide: Bool = false, close: Bool = false) {
+        guard !operating else { return }
         operating = true
-        let reference = session
         let resources = Bundle.main.resourceURL
         Task {
             defer { operating = false }
@@ -97,5 +58,56 @@ struct ChatBrowserControls: View {
                 running = nil
             }
         }
+    }
+}
+
+struct ChatBrowserMenu: View {
+    let control: ChatBrowserControl
+    let session: AgentSessionReference
+    let busy: Bool
+
+    var body: some View {
+        Menu {
+            Text(control.running == true ? L10n.text("Браузер открыт", "Browser is open") :
+                 control.running == false ? L10n.text("Браузер закрыт", "Browser is closed") :
+                 L10n.text("Состояние не проверено", "Status not checked"))
+            Button(L10n.text("Показать браузер", "Show browser")) { control.perform(session, show: true) }
+            Button(L10n.text("Скрыть браузер", "Hide browser")) { control.perform(session, hide: true) }
+            Button(L10n.text("Проверить состояние", "Check status")) { control.perform(session) }
+            Button(L10n.text("Закрыть браузер", "Close browser")) { control.perform(session, close: true) }
+                .disabled(busy)
+            Divider()
+            Button(L10n.text("Профили и управление…", "Profiles and control…")) { control.showingProfiles = true }
+                .disabled(busy)
+            Button(L10n.text("Импортировать только cookies…", "Import cookies only…")) { control.importingCookies = true }
+                .disabled(busy)
+            Text(L10n.text("Следующее обращение агента откроет новый сеанс с тем же профилем.",
+                           "The next explicit browser open starts a new session with the same profile."))
+        } label: {
+            Label(L10n.text("Браузер агента", "Agent browser"), systemImage: "globe")
+        }
+        .disabled(control.operating)
+    }
+}
+
+struct ChatBrowserPresentation: ViewModifier {
+    @Bindable var control: ChatBrowserControl
+    let session: AgentSessionReference?
+    let project: String
+    let ownerName: (String) -> String?
+    let changeProfile: (BrowserProfileAction) async throws -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(isPresented: $control.importingCookies) {
+                if let session { ChromeCookieImportView(session: session) { control.perform(session) } }
+            }
+            .sheet(isPresented: $control.showingProfiles) {
+                if let session { BrowserProfilesView(session: session, project: project, ownerName: ownerName, change: changeProfile) }
+            }
+            .alert(L10n.text("Браузер чата", "Chat browser"), isPresented: Binding(
+                get: { control.error != nil }, set: { if !$0 { control.error = nil } })) {
+                    Button(L10n.text("Закрыть", "Dismiss")) { control.error = nil }
+                } message: { Text(control.error ?? "") }
     }
 }

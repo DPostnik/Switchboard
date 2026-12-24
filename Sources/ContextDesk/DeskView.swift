@@ -33,9 +33,12 @@ struct DeskView: View {
     @State private var expandedProjects: Set<UUID> = []
     @State private var collapsedSearchProjects: Set<UUID> = []
     @State private var visibleChatCounts: [UUID: Int] = [:]
+    /// Rows shown under each opened "Done" line.
+    @State private var doneChatCounts: [UUID: Int] = [:]
     @State private var selection = ChatSelection()
     @State private var archivingSelection = false
     private let chatPageSize = 5
+    private let donePageSize = 10
     private var sidebarAnimation: Animation? { DeskMotion.standard(reduceMotion) }
     @State private var newTitle = ""
     @State private var showingLimits = false
@@ -79,13 +82,16 @@ struct DeskView: View {
         .environment(managedChrome)
         .task(id: managedChrome.presentedChatID) { await managedChrome.watch() }
         .toolbar {
+            // The mode switch stands before the button when there is no sidebar under it.
             ToolbarItem(placement: .navigation) {
-                if model.mode == .chats { sidebarToggle } else if let back = model.overviewBack { backButton(back) }
-            }
+                HStack(spacing: 0) {
+                    if model.mode == .chats { sidebarToggle } else if let back = model.overviewBack { backButton(back) }
+                }.padding(.leading, sidebarVisibility.wrappedValue == .detailOnly ? TitlebarModeSwitch.width : 0)
+            }.plainItem()
         }
         .tint(DeskPalette.accent)
         .background(WindowReader { model.navigation.window = $0 })
-        .background(TitlebarModeSwitch(model: model, offset: switchOffset))
+        .background(TitlebarModeSwitch(model: model))
         // The hidden sidebar must not keep a selection: its Esc shortcut would still clear it.
         .onChange(of: model.mode) { selection.clear() }
     }
@@ -192,12 +198,8 @@ struct DeskView: View {
     }
     private var sidebar: some View {
             VStack(spacing: .ui(12)) {
-                HStack {
-                    Text("Switchboard").font(.ui(.headline))
-                    Spacer()
-                }.padding(.horizontal, .ui(16)).padding(.top, .ui(16))
                 DeskSearchField(prompt: L10n.text("Найти проект или чат", "Find a project or chat"), text: $search, clearable: true)
-                    .padding(.horizontal, .ui(12))
+                    .padding(.horizontal, .ui(12)).padding(.top, .ui(8))
                 ScrollView {
                     // Rendered from values only: a publication that changes neither skips every row (`SidebarSnapshot`).
                     SidebarRowsList(snapshot: model.sidebarSnapshot(sidebarListing), state: sidebarListState) { snapshot, list in
@@ -368,17 +370,14 @@ struct DeskView: View {
         }
     }
 
-    @ViewBuilder static func unreadStatusIndicator(differentiateWithoutColor: Bool) -> some View {
-        if differentiateWithoutColor {
-            Image(systemName: "circle.inset.filled").font(.ui(size: 9)).foregroundStyle(DeskPalette.unread)
-        } else {
-            Circle().fill(DeskPalette.unread).frame(width: .ui(7), height: .ui(7))
-        }
-    }
     private var sidebarListing: SidebarListing {
         SidebarListing(search: appliedSearch, expanded: expandedProjects, collapsedInSearch: collapsedSearchProjects,
                        visibleCounts: visibleChatCounts, pageSize: chatPageSize,
-                       searchLimit: showsAllSearchResults ? nil : searchRowLimit)
+                       searchLimit: showsAllSearchResults ? nil : searchRowLimit, doneBefore: Self.doneBefore(Date()), doneCounts: doneChatCounts)
+    }
+    /// A chat folds into "Done" 15 to 20 minutes after its last turn: in steps, so the list is not rebuilt for every second.
+    static func doneBefore(_ now: Date) -> Date {
+        Date(timeIntervalSinceReferenceDate: (now.timeIntervalSinceReferenceDate / 300).rounded(.down) * 300 - 900)
     }
     private var detail: some View {
             VStack(spacing: 0) {
@@ -442,14 +441,14 @@ struct DeskView: View {
     private var detailTitle: String {
         model.showingArchive ? L10n.text("Архив", "Archive") : model.showingAttention ? L10n.text("Обзор", "Overview") : model.showingJobs ? L10n.text("Расписание", "Schedule") : (model.selectedChat?.title ?? L10n.text("Новый чат", "New chat"))
     }
-    private var switchHalfWidth: CGFloat { 115 * min(InterfaceZoom.shared.scale, 1.25) }
-    /// The sidebar of Chats with its button; in Overview too, so the switch stays in place when the mode changes.
-    private var sidebarLeading: CGFloat { columnVisibility == .detailOnly ? 150 : .ui(285) + 60 }
-    private var switchOffset: CGFloat { max(0, sidebarLeading + switchHalfWidth - windowWidth / 2) }
-    /// The room between what stands before the title and the switch.
+    /// The room between what stands before the title and the buttons at the trailing edge.
     private var titleMaxWidth: CGFloat {
-        let back = model.overviewBack.map { 140 + min(Self.backTitleMaxWidth, ($0.title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13)]).width) }
-        return max(0, windowWidth / 2 + switchOffset - switchHalfWidth - (model.mode == .chats ? sidebarLeading : back ?? 150))
+        let scale = min(InterfaceZoom.shared.scale, 1.25)
+        let switchEnd = 100 + TitlebarModeSwitch.width
+        let leading = model.mode == .chats ? (columnVisibility == .detailOnly ? switchEnd : .ui(285)) + 60
+            : switchEnd + (model.overviewBack.map { 60 + min(Self.backTitleMaxWidth, ($0.title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13)]).width) } ?? 0)
+        let chrome = model.chatID.map { managedChrome.tabsByChat[$0]?.isEmpty == false } ?? false
+        return max(0, windowWidth - leading - 260 * scale - (chrome ? 190 * scale : 0))
     }
     private static let backTitleMaxWidth: CGFloat = 160
     private var detailBreadcrumbProject: String? {
@@ -501,13 +500,8 @@ struct DeskView: View {
             SidebarProjectHeaderView(
                 model: model,
                 entry: entry,
-                isSelectedProject: snapshot.projectID == project.id,
                 isExpanded: isExpanded,
-                projectRowID: projectRowID,
-                projectMenuOpen: projectMenuOpen,
                 differentiateWithoutColor: list.differentiateWithoutColor,
-                sidebarAnimation: sidebarAnimation,
-                rowHover: rowHover,
                 activate: {
                     withAnimation(sidebarAnimation) {
                         if isExpanded {
@@ -596,28 +590,55 @@ struct DeskView: View {
         }
         // A search's rows past its limit wait behind "Show all" at the end of the list.
         if !list.searching && entry.total > limit {
+            showMore(entry.total - limit, list) { visibleChatCounts[projectID] = limit + chatPageSize }
+        }
+        if entry.doneTotal > 0 {
+            let open = !entry.doneRows.isEmpty
             Button {
-                withAnimation(DeskMotion.standard(list.reduceMotion)) {
-                    visibleChatCounts[projectID] = limit + chatPageSize
-                }
+                withAnimation(DeskMotion.standard(list.reduceMotion)) { doneChatCounts[projectID] = open ? nil : donePageSize }
             } label: {
-                Label(L10n.text("Показать ещё", "Show more"), systemImage: "ellipsis")
-                    .font(.ui(.callout)).foregroundStyle(.secondary)
-                    .padding(.leading, .ui(16)).padding(.vertical, .ui(8))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
+                HStack(spacing: .ui(6)) {
+                    Text(L10n.text("Готовые: \(entry.doneTotal)", "Done: \(entry.doneTotal)"))
+                    Image(systemName: "chevron.right").font(.ui(.caption2)).rotationEffect(.degrees(open ? 90 : 0))
+                }
+                .font(.ui(.callout)).foregroundStyle(DeskPalette.muted)
+                .padding(.horizontal, .ui(12)).padding(.vertical, .ui(6))
+                .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }
             .buttonStyle(PointerButtonStyle(base: .plain))
-            .help(L10n.text("Осталось чатов: \(entry.total - limit)", "More chats: \(entry.total - limit)"))
+            .help(open ? L10n.text("Скрыть готовые чаты", "Hide done chats") : L10n.text("Показать готовые чаты", "Show done chats"))
+            .accessibilityValue(open ? L10n.text("Открыто", "Open") : L10n.text("Закрыто", "Closed"))
+            ForEach(entry.doneRows) { row in
+                chatEntry(row, favorite: false, snapshot, list).transition(.opacity.combined(with: .move(edge: .top)))
+            }
+            if open, entry.doneTotal > entry.doneRows.count {
+                showMore(entry.doneTotal - entry.doneRows.count, list) { doneChatCounts[projectID] = entry.doneRows.count + donePageSize }
+            }
         }
+    }
+    private func showMore(_ left: Int, _ list: SidebarListState, _ show: @escaping () -> Void) -> some View {
+        Button { withAnimation(DeskMotion.standard(list.reduceMotion), show) } label: {
+            Text(L10n.text("Показать ещё", "Show more"))
+                .font(.ui(.callout)).foregroundStyle(DeskPalette.muted)
+                .padding(.horizontal, .ui(12)).padding(.vertical, .ui(6))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PointerButtonStyle(base: .plain))
+        .help(L10n.text("Осталось чатов: \(left)", "More chats: \(left)"))
     }
 
     private func revealSelectedChat() {
         guard let chat = model.selectedChat, !chat.isArchived else { return }
         expandedProjects.insert(chat.projectID)
-        guard let index = model.activeChatsByProject[chat.projectID]?.firstIndex(where: { $0.id == chat.id }) else { return }
-        let limit = (index / chatPageSize + 1) * chatPageSize
-        visibleChatCounts[chat.projectID] = max(visibleChatCounts[chat.projectID] ?? chatPageSize, limit)
+        var listing = sidebarListing; listing.search = ""
+        guard let section = model.sidebarSections(listing).sections.first(where: { $0.project.id == chat.projectID }) else { return }
+        if let index = section.chats.firstIndex(where: { $0.id == chat.id }) {
+            let limit = (index / chatPageSize + 1) * chatPageSize
+            visibleChatCounts[chat.projectID] = max(visibleChatCounts[chat.projectID] ?? chatPageSize, limit)
+        } else if let index = section.done.firstIndex(where: { $0.id == chat.id }) {
+            doneChatCounts[chat.projectID] = max(doneChatCounts[chat.projectID] ?? 0, (index / donePageSize + 1) * donePageSize)
+        }
     }
 
     /// Chat row menu: the chat's own actions, then the agent tools in a submenu. Chats reorder by dragging.
@@ -693,7 +714,7 @@ struct DeskView: View {
                 chatLabel(row, favorite: true, active: active, list)
                     .accessibilityHidden(true)
                     .overlay {
-                        ChatRow(chat: chat, enabled: !row.changing, activate: {
+                        ChatRow(chat: chat, details: rowDetails(row), enabled: !row.changing, activate: {
                             Task { await model.openChat(chat) }
                         }, move: { _ in false }, targeted: { _ in },
                            actions: { chatActions(chat) }, favorite: true, menuShown: menuShown(rowID), hovered: hover(rowID), pressed: press(rowID))
@@ -703,13 +724,13 @@ struct DeskView: View {
                 chatLabel(row, favorite: false, active: active, list)
                     .accessibilityHidden(true) // The overlay exposes the row as one accessible button.
                     .overlay {
-                        ChatRow(chat: chat, enabled: !row.changing, activate: {
+                        ChatRow(chat: chat, details: rowDetails(row), enabled: !row.changing, activate: {
                             selection.clear()
                             Task { await model.openChat(chat) }
                         }, select: { gesture in
                             switch gesture {
                             case .toggle: selection.toggle(chat.id, current: model.chatID, eligible: activeChatIDs)
-                            case .extend: selection.extend(to: chat.id, in: (model.activeChatsByProject[chat.projectID] ?? []).map(\.id), current: model.chatID)
+                            case .extend: selection.extend(to: chat.id, in: listedChats(chat.projectID), current: model.chatID)
                             }
                         }, move: { model.moveChat($0, to: chat.id) }, targeted: { targeted in
                             if targeted { dropTargetChatID = chat.id }
@@ -726,6 +747,10 @@ struct DeskView: View {
         .disabled(row.changing)
     }
 
+    /// The project's chats in the order on screen: a range between two rows must not take in chats folded elsewhere.
+    private func listedChats(_ project: UUID) -> [String] {
+        model.sidebarSections(sidebarListing).sections.first { $0.project.id == project }.map { ($0.chats + $0.done).map(\.id) } ?? []
+    }
     private var activeChatIDs: Set<String> {
         Set(model.state.chats.lazy.filter { !$0.isArchived }.map(\.id))
     }
@@ -785,75 +810,44 @@ struct DeskView: View {
         .padding(.horizontal, .ui(12))
     }
 
+    /// What the row does not draw, for its tooltip.
+    private func rowDetails(_ row: SidebarChatRow) -> [String] {
+        let chat = row.chat
+        return [
+            row.waiting.map { waiting in [waiting.title, waiting == .reply ? chat.currentTurnCheck?.summary : nil].compactMap { $0 }.joined(separator: ": ") },
+            row.restartWaiting ? L10n.text("Ждёт перезапуска приложения", "Waiting for the app restart") : nil,
+            chat.limitResume?.continueAt.map { LimitResume.armedText($0, now: Date()) },
+            chat.hasUnreadResponse ? L10n.text("Непрочитанный ответ", "Unread response") : nil,
+            model.profile(chat.nativeSession?.connection)?.productName,
+            chat.worktree.map { WorktreeText.tooltip($0) },
+            chat.startedOnWeb ? L10n.text("Начат в веб-клиенте", "Started in the web client") : nil,
+            row.browserOpen ? L10n.text("Браузер открыт", "Browser is open") : nil,
+            chat.isPinned ? L10n.text("В избранном", "In favorites") : nil,
+            chat.isProtectedFromAutoArchive ? L10n.text("Защищён от автоархивации", "Protected from auto-archiving") : nil,
+        ].compactMap { $0 }
+    }
+
     private func chatLabel(_ row: SidebarChatRow, favorite: Bool, active: Bool, _ list: SidebarListState) -> some View {
             let chat = row.chat
             return HStack(spacing: .ui(8)) {
-                if !favorite && list.selection.contains(chat.id) {
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(DeskPalette.accent)
-                        .frame(width: .ui(16))
-                        .accessibilityLabel(L10n.text("Выбран", "Selected"))
-                } else if chat.isArchived {
-                    Image(systemName: "archivebox").foregroundStyle(.secondary)
-                } else {
-                    // The provider's mark holds the place of the selection check, so selecting a row does not shift its title.
-                    let connection = chat.nativeSession?.connection
-                    AgentMark(profile: model.profile(connection), size: .ui(12), tinted: active)
-                        .foregroundStyle(active ? DeskPalette.ink : DeskPalette.muted)
-                        .frame(width: .ui(16))
-                }
-                SidebarChatTitleView(
-                    chat: chat,
-                    favorite: favorite,
-                    busy: row.busy,
-                    workingDirectory: row.workingDirectory,
-                    active: active,
-                    projectName: row.projectName,
-                    projectPath: row.projectPath,
-                    gitStatus: model.gitStatus
-                )
-                if chat.startedOnWeb {
-                    Image(systemName: "safari").font(.ui(.caption2)).foregroundStyle(.secondary)
-                        .help(L10n.text("Чат начат в веб-клиенте", "This chat was started in the web client"))
-                        .accessibilityLabel(L10n.text("Начат в веб-клиенте", "Started in the web client"))
-                }
-                if row.browserOpen {
-                    Image(systemName: "globe").font(.ui(.caption2)).foregroundStyle(DeskPalette.browser)
-                        .help(L10n.text("Браузер этого чата открыт. Показать его можно из контекстного меню чата или меню «Браузеры».",
-                                        "This chat’s browser is open. Show it from the chat’s context menu or the Browsers menu."))
-                        .accessibilityLabel(L10n.text("Браузер открыт", "Browser is open"))
-                }
-                if chat.isPinned {
-                    Image(systemName: "pin.fill").font(.ui(.caption2)).foregroundStyle(.secondary)
-                        .accessibilityLabel(L10n.text("В избранном", "In favorites"))
-                }
-                if chat.isProtectedFromAutoArchive {
-                    Image(systemName: "lock.fill").font(.ui(.caption2)).foregroundStyle(.secondary)
-                        .help(L10n.text("Защищён от автоархивации", "Protected from auto-archiving"))
-                        .accessibilityLabel(L10n.text("Не архивировать автоматически", "Keep from auto-archiving"))
+                VStack(alignment: .leading, spacing: .ui(3)) {
+                    // One line at any state, so neither a status nor a selection changes the row's height.
+                    Text(chat.title).lineLimit(1).truncationMode(.tail)
+                        .fontWeight(chat.hasUnreadResponse ? .semibold : .regular)
+                        .foregroundStyle(active || chat.hasUnreadResponse ? DeskPalette.ink : DeskPalette.inkSoft)
+                        .frame(minHeight: .ui(20), alignment: .leading)
+                    if favorite, let name = row.projectName {
+                        Text(name).font(.ui(.caption2)).foregroundStyle(.secondary).lineLimit(1)
+                    }
                 }
                 Spacer(minLength: 0)
                 SidebarChatCountdownBadge(store: model.handoffPlanCountdownStore, chatID: chat.id)
-                // Amber exclamation: the chat waits for the user or for the app restart. Unread dot: an unread response.
-                if row.restartWaiting {
-                    Image(systemName: "arrow.clockwise.circle.fill").font(.ui(.caption)).foregroundStyle(DeskPalette.attention)
-                        .help(L10n.text("Ждёт перезапуска приложения", "Waiting for the app restart"))
-                        .accessibilityLabel(L10n.text("Ждёт перезапуска приложения", "Waiting for the app restart"))
+                if !favorite && list.selection.contains(chat.id) {
+                    // Takes the place of the status, so selecting a row does not shift its title.
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(DeskPalette.accent)
+                } else {
+                    SidebarChatMark(row: row, activity: model.activity, differentiateWithoutColor: list.differentiateWithoutColor)
                 }
-                if let waiting = row.waiting {
-                    let summary = waiting == .reply ? chat.currentTurnCheck?.summary : nil
-                    Image(systemName: waiting.symbol).font(.ui(.caption)).foregroundStyle(waiting.tint)
-                        .help([waiting.title, summary].compactMap { $0 }.joined(separator: ": "))
-                        .accessibilityLabel(waiting.title)
-                } else if let due = chat.limitResume?.continueAt {
-                    // An armed continuation replaces the unread dot: the chat continues on its own.
-                    let text = LimitResume.armedText(due, now: Date())
-                    Image(systemName: "clock").font(.ui(.caption)).foregroundStyle(.secondary).help(text).accessibilityLabel(text)
-                } else if chat.hasUnreadResponse {
-                    DeskView.unreadStatusIndicator(differentiateWithoutColor: list.differentiateWithoutColor)
-                        .help(L10n.text("Непрочитанный ответ", "Unread response"))
-                        .accessibilityLabel(L10n.text("Непрочитанный ответ", "Unread response"))
-                }
-                SidebarChatActivityBadges(chatID: chat.id, busy: row.busy, activity: model.activity)
             }.font(.ui(.callout)).padding(.horizontal, .ui(12)).padding(.vertical, .ui(6))
                 .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
     }
@@ -905,18 +899,13 @@ private struct SidebarDisclosure<Content: View>: View {
     }
 }
 
-/// Leaf view for a project header row so `@Observable` reads (`activity`, `gitStatus`, `pullRequests`)
+/// Leaf view for a project header row so `@Observable` reads (`activity`, `gitStatus`, `pullRequests`; for the tooltip)
 /// are scoped to this header instead of invalidating `SidebarRowsList` and bypassing `.equatable()`.
 private struct SidebarProjectHeaderView: View {
     let model: DeskModel
     let entry: SidebarProjectRow
-    let isSelectedProject: Bool
     let isExpanded: Bool
-    let projectRowID: String
-    let projectMenuOpen: Bool
     let differentiateWithoutColor: Bool
-    let sidebarAnimation: Animation?
-    let rowHover: SidebarHover
     let activate: () -> Void
     let move: (UUID) -> Bool
     let targeted: (Bool) -> Void
@@ -936,81 +925,29 @@ private struct SidebarProjectHeaderView: View {
         let backgroundDetails: String? = hasBackground
             ? L10n.text("Фоновые задачи", "Background tasks") + "\n" + entry.backgroundTaskChatTitles(activity: model.activity).joined(separator: "\n")
             : nil
-        let details = [activityDetails, backgroundDetails, entry.missing ? ProjectMenu.folderMissingHelp : nil, model.projectHeaderDetails(project.path)]
+        let waiting = entry.waiting ? L10n.text("Есть чаты, которые ждут действия или перезапуска", "Chats are waiting for action or a restart") : nil
+        let unread = entry.unread ? L10n.text("Есть непрочитанные ответы", "Unread responses") : nil
+        let details = [waiting, unread, activityDetails, backgroundDetails, entry.missing ? ProjectMenu.folderMissingHelp : nil, model.projectHeaderDetails(project.path)]
             .compactMap { $0 }
         ProjectHeader(project: project, expanded: isExpanded, activate: activate, move: move, targeted: targeted,
                       actions: actions, reorder: reorder, menuShown: menuShown, hovered: hovered, pressed: pressed,
                       details: details.isEmpty ? nil : details.joined(separator: "\n")) {
-            HStack(spacing: .ui(9)) {
-                Image(systemName: "chevron.right")
-                    .font(.ui(.caption).weight(.semibold))
-                    .rotationEffect(.degrees(isExpanded ? 90 : 0))
-                    // This label lives in its own hosting view, so the outer withAnimation does not reach it.
-                    .animation(sidebarAnimation, value: isExpanded)
-                    .frame(width: .ui(10), height: .ui(16))
-                    .foregroundStyle(.secondary)
-                Image(systemName: isSelectedProject ? "folder.fill" : "folder")
-                ProjectTitleLayout {
-                    Text(project.name).fontWeight(.semibold).lineLimit(1)
-                    if let git = model.gitStatus.status(for: project.path) {
-                        SidebarHideOnHover(hover: rowHover, rowID: projectRowID, forceHidden: projectMenuOpen) {
-                            HStack(spacing: .ui(5)) {
-                                GitBranchBadge(status: git)
-                                if let pr = model.pullRequestStatus(folder: project.path) { PullRequestBadge(status: pr) }
-                            }.font(.ui(.caption))
-                        }
-                    }
-                }
+            HStack(spacing: .ui(6)) {
+                Text(entry.project.name).fontWeight(.semibold).lineLimit(1)
+                // The header view owns the tooltip (`details`); the label only draws.
                 if entry.missing {
-                    // The header view owns the tooltip (`details`); the label only draws.
                     Image(systemName: "exclamationmark.triangle.fill").font(.ui(.caption)).foregroundStyle(DeskPalette.attention)
                 }
-                if entry.waiting {
-                    Image(systemName: "exclamationmark.circle.fill").font(.ui(.caption)).foregroundStyle(DeskPalette.attention)
-                        .help(L10n.text("Есть чаты, которые ждут действия или перезапуска", "Chats are waiting for action or a restart"))
-                        .accessibilityLabel(L10n.text("Есть чаты, которые ждут действия или перезапуска", "Chats are waiting for action or a restart"))
-                } else if entry.unread {
-                    DeskView.unreadStatusIndicator(differentiateWithoutColor: differentiateWithoutColor)
-                        .help(L10n.text("Есть непрочитанные ответы", "Unread responses"))
-                        .accessibilityLabel(L10n.text("Есть непрочитанные ответы", "Unread responses"))
-                }
-                if hasBackground {
-                    Image(systemName: "terminal.fill").font(.ui(.caption)).foregroundStyle(DeskPalette.browser)
-                        .accessibilityHidden(true)
-                }
-                if hasRunning {
-                    ProgressView().uiSmallSpinner().accessibilityHidden(true)
+                // An open project's chats say it themselves.
+                if !isExpanded {
+                    Image(systemName: "chevron.right").font(.ui(.caption2).weight(.semibold)).foregroundStyle(DeskPalette.muted)
+                    Spacer(minLength: 0)
+                    if entry.waiting { SidebarWaitingDot(tint: DeskPalette.attention, differentiateWithoutColor: differentiateWithoutColor) }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, .ui(8)).padding(.vertical, .ui(4))
             .contentShape(Rectangle())
-        }
-    }
-}
-
-/// Leaf view for a chat row's title and git branch chip so `gitStatus` updates only re-render this leaf.
-private struct SidebarChatTitleView: View {
-    let chat: Chat
-    let favorite: Bool
-    let busy: Bool
-    let workingDirectory: String?
-    let active: Bool
-    let projectName: String?
-    let projectPath: String?
-    let gitStatus: GitStatusStore
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: .ui(3)) {
-            ChatRowTitle(title: chat.title, branch: favorite || busy ? nil
-                         : gitStatus.branchChange(for: chat, projectPath: workingDirectory)?.from,
-                         worktreeBranch: chat.worktree.map { gitStatus.status(for: $0.workingDirectory)?.displayName ?? WorktreeText.name($0) })
-                // Keep font weight constant across active/inactive states so selecting a chat never reflows title wrapping.
-                .foregroundStyle(active ? DeskPalette.ink : DeskPalette.inkSoft)
-            if favorite, let name = projectName {
-                Text(name).font(.ui(.caption2)).foregroundStyle(.secondary).lineLimit(1)
-                    .help(projectPath ?? "")
-            }
         }
     }
 }
@@ -1044,30 +981,34 @@ private struct SidebarChatCountdownBadge: View {
     }
 }
 
-/// Leaf view for a chat row's live activity badges (background tasks, spinner, wait hourglass)
-/// so `ChatActivityStore` updates never invalidate `SidebarRowsList`.
-private struct SidebarChatActivityBadges: View {
-    let chatID: String
-    let busy: Bool
+/// The one status of a chat row: it waits for the user, works, or will go on by itself. Only the first is in colour.
+/// A leaf view, so `ChatActivityStore` updates never invalidate `SidebarRowsList`.
+private struct SidebarChatMark: View {
+    let row: SidebarChatRow
     let activity: ChatActivityStore
+    let differentiateWithoutColor: Bool
 
     var body: some View {
-        let backgroundTaskSummary = activity.runningBackgroundTasksSummary(for: chatID)
-        let subagentSummary = busy ? nil : activity.runningSubagentsSummary(for: chatID)
-        let agentActive = busy || subagentSummary != nil
-        if let backgroundTaskSummary {
-            let tooltip = agentActive ? backgroundTaskSummary
-                : backgroundTaskSummary + " · " + L10n.text("Чат готов к новым сообщениям", "Chat is ready for new messages")
-            Image(systemName: "terminal.fill").font(.ui(.caption)).foregroundStyle(DeskPalette.browser)
-                .help(tooltip).accessibilityLabel(tooltip)
-        }
-        if busy { ProgressView().uiSmallSpinner() }
-        else if let subagentSummary {
+        if let waiting = row.waiting {
+            SidebarWaitingDot(tint: waiting.tint, differentiateWithoutColor: differentiateWithoutColor, symbol: waiting.symbol)
+        } else if row.busy || activity.hasRunningSubagents(for: row.id) {
             ProgressView().uiSmallSpinner()
-                .help(subagentSummary).accessibilityLabel(subagentSummary)
-        } else if backgroundTaskSummary == nil, let notice = activity.backgroundWaits[chatID].map(DeskModel.backgroundWaitText) {
-            Image(systemName: "hourglass").font(.ui(.caption)).foregroundStyle(.secondary)
-                .help(notice).accessibilityLabel(notice)
+        } else if row.restartWaiting || row.chat.limitResume?.continueAt != nil
+                    || activity.hasBackgroundTaskActivity(for: row.id) || activity.backgroundWaits[row.id] != nil {
+            Image(systemName: "clock").font(.ui(.caption)).foregroundStyle(DeskPalette.muted)
+        }
+    }
+}
+
+private struct SidebarWaitingDot: View {
+    let tint: Color
+    let differentiateWithoutColor: Bool
+    var symbol = "exclamationmark.circle.fill"
+    var body: some View {
+        if differentiateWithoutColor {
+            Image(systemName: symbol).font(.ui(.caption)).foregroundStyle(tint)
+        } else {
+            Circle().fill(tint).frame(width: .ui(8), height: .ui(8))
         }
     }
 }
