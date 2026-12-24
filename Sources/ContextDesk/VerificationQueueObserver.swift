@@ -748,7 +748,7 @@ enum VerificationQueuePolicy {
                     buildingFreeSince: buildingFreeSince[path],
                     resolveChat: { requester in
                         guard let chatID = RestartContinuation.chatID(requestedBy: requester, in: model.state.chats),
-                              let chat = model.state.chats.first(where: { $0.id == chatID }),
+                              let chat = model.chat(chatID),
                               chat.projectID == project.id, !chat.isArchived else { return nil }
                         return (chatID, model.isChatBusy(chatID), model.chatIsAvailable(chatID))
                     },
@@ -887,7 +887,7 @@ enum VerificationQueuePolicy {
               let project = model.state.projects.first(where: { $0.path == projectPath }),
               VerificationStatus.isValidUUID(entry.id),
               let chatID = RestartContinuation.chatID(requestedBy: entry.requester, in: model.state.chats),
-              let chat = model.state.chats.first(where: { $0.id == chatID }),
+              let chat = model.chat(chatID),
               chat.projectID == project.id, !chat.isArchived, model.chatIsAvailable(chatID) else { return false }
         if entry.kind == "non_live" { return !(snapshots[projectPath]?.executorActive ?? false) }
         guard let snap = snapshots[projectPath] else { return false }
@@ -1012,7 +1012,7 @@ enum VerificationQueuePolicy {
     }
 
     private func deliverWake(_ wake: VerificationWakeDecision.Action, in model: DeskModel) {
-        if let chat = model.state.chats.first(where: { $0.id == wake.chatID }),
+        if let chat = model.chat(wake.chatID),
            !model.chatConnected(wake.chatID),
            let connection = chat.nativeSession?.connection {
             Task { [weak model] in await model?.connectForContinuation(connection) }
@@ -1026,7 +1026,7 @@ enum VerificationQueuePolicy {
     private func activeBusyRequesters(in model: DeskModel) -> [[String: String]] {
         var result: [[String: String]] = []
         for chatID in model.busyChatIDs {
-            guard let session = model.state.chats.first(where: { $0.id == chatID })?.nativeSession else { continue }
+            guard let session = model.chat(chatID)?.nativeSession else { continue }
             for profile in AgentIntegrationFactory.profiles where profile.connection == session.connection {
                 if let req = profile.restartRequester {
                     result.append([req.key: session.nativeID])

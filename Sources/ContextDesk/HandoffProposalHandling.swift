@@ -66,13 +66,13 @@ import ContextCore
 
     /// Active chats spawned via a handoff card from `parentChatID`.
     func handoffChildChats(for parentChatID: String) -> [Chat] {
-        state.chats.filter { !$0.isArchived && !$0.isScheduledRecord && $0.handoffParentChatID == parentChatID }
+        activeChats.filter { !$0.isScheduledRecord && $0.handoffParentChatID == parentChatID }
     }
 
     /// The parent chat that spawned `chat`, when it still exists in `state.chats`.
     func handoffParentChat(for chat: Chat) -> Chat? {
         guard let parentID = chat.handoffParentChatID else { return nil }
-        return state.chats.first { $0.id == parentID }
+        return self.chat(parentID)
     }
 
     func defaultHandoffAgent() -> AgentConnectionID {
@@ -357,7 +357,7 @@ import ContextCore
         }
         let workingDirectory = worktree?.workingDirectory ?? targetProject.path
 
-        let sourceChat = state.chats.first { $0.id == proposal.sourceChatID }
+        let sourceChat = chat(proposal.sourceChatID)
         let sourceProject = sourceChat.flatMap { self.project($0.projectID) }
         let fullPrompt: String
         if let snap = planSnapshot {
@@ -437,7 +437,7 @@ import ContextCore
                     return .rejected
                 }
             }
-            guard !state.chats.contains(where: { $0.id == reservedID }),
+            guard !hasChat(reservedID),
                   ConversationIdentity.appID(for: session.nativeID, in: state, connection: session.connection) == nil else {
                 throw ConversationIdentity.invalidStorage
             }

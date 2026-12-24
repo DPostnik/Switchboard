@@ -109,7 +109,7 @@ enum WorktreeText {
     /// Renames an app-created worktree branch to the chat title's slug, once, after the title exists and while the
     /// chat is idle; a running turn defers it to the turn's end.
     func settleWorktreeBranch(_ id: String) {
-        guard let index = state.chats.firstIndex(where: { $0.id == id }), let worktree = state.chats[index].worktree,
+        guard let index = chatIndex(id), let worktree = state.chats[index].worktree,
               worktree.existing != true, worktree.branchSettled != true, !isBusy(threadID: id), !isSending(threadID: id) else { return }
         let title = state.chats[index].title
         guard !AppLanguage.allCases.contains(where: { ChatTitle.placeholder(language: $0) == title }) else { return }
@@ -119,7 +119,7 @@ enum WorktreeText {
         Task {
             let (settled, problem) = await Task.detached { await engine.settleBranch(worktree, title: title) }.value
             if let problem { worktreeLog.error("Worktree branch kept for chat \(id, privacy: .public): \(problem, privacy: .public)") }
-            guard let index = state.chats.firstIndex(where: { $0.id == id }), state.chats[index].worktree?.path == worktree.path,
+            guard let index = chatIndex(id), state.chats[index].worktree?.path == worktree.path,
                   state.chats[index].worktree?.branch != settled.branch else { return }
             state.chats[index].worktree?.branch = settled.branch
             persist()

@@ -152,9 +152,15 @@ extension SavedState {
         return projects.contains { $0.id == chat.projectID && $0.hasOverviewModule }
     }
 
-    /// Active chats per project in sidebar order (`orderedChats`), grouped in one pass over the chats, without `sidebarHides`.
-    public func activeChatsByProject() -> [UUID: [Chat]] {
-        Dictionary(grouping: chats.filter { !$0.isArchived && !sidebarHides($0) }, by: \.projectID).mapValues(Self.sidebarOrdered)
+    /// Chats outside the archive in stored order. By index: iterating the elements copies every archived chat.
+    public func activeChats() -> [Chat] {
+        let chats = chats
+        return chats.indices.filter { chats[$0].archived != true }.map { chats[$0] }
+    }
+
+    /// Active chats per project in sidebar order (`orderedChats`), without `sidebarHides`; `active` is `activeChats()`, which callers may keep.
+    public func activeChatsByProject(_ active: [Chat]? = nil) -> [UUID: [Chat]] {
+        Dictionary(grouping: (active ?? activeChats()).filter { !sidebarHides($0) }, by: \.projectID).mapValues(Self.sidebarOrdered)
     }
 
     /// The listed projects and their chats; `chatsByProject` is `activeChatsByProject()`, which callers may keep

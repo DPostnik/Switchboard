@@ -91,6 +91,6 @@ import AgentContract
         postNotice(threadID: chat.id, title: title, identifier: completionID, completionID: completionID)
         mobileRemote.postPush(thread: chat.id, id: completionID,
             subject: status == .completed ? .turnReady : status == .interrupted ? .turnStopped : .turnFailed,
-            text: state.chats.first { $0.id == chat.id }?.recap)
+            text: self.chat(chat.id)?.recap)
     }
 }

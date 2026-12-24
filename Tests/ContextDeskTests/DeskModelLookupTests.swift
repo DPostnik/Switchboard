@@ -59,3 +59,28 @@ import ContextCore
     model.runningBrowserChats = [:]
     #expect(model.browsersMenu.entries.isEmpty)
 }
+
+/// Positions are kept across state changes, so a changed list must never answer with another chat or an old place.
+@MainActor @Test func lookupAndActiveChatsFollowEveryKindOfListChange() {
+    let model = DeskModel(), project = Project(path: "/tmp/lookup")
+    func make(_ id: String) -> Chat { Chat(id: id, projectID: project.id, title: id, model: "m") }
+    func check(_ comment: Comment) {
+        for (index, chat) in model.state.chats.enumerated() {
+            #expect(model.chatIndex(chat.id) == index && model.chat(chat.id) == chat && model.hasChat(chat.id), comment)
+        }
+        for id in ["a", "b", "c", "d", "e"] where !model.state.chats.contains(where: { $0.id == id }) {
+            #expect(model.chatIndex(id) == nil && !model.hasChat(id), comment)
+        }
+        #expect(model.activeChats == model.state.chats.filter { !$0.isArchived }, comment)
+    }
+    model.state.projects = [project]
+    model.state.chats = [make("a"), make("b"), make("c")]
+    check("first list")
+    model.state.chats[1].title = "renamed"; check("edited in place")
+    model.state.chats.swapAt(0, 2); check("reordered")
+    model.state.chats[0].archived = true; check("archived")
+    model.state.chats.insert(make("d"), at: 0); check("inserted first")
+    model.state.chats.remove(at: 1); check("removed")
+    model.state.chats[0] = make("e"); check("replaced at the same place")
+    model.state.chats = []; check("emptied")
+}

@@ -364,7 +364,7 @@ struct OverviewView: View {
                             Label(L10n.text("Открыть задание", "Open task"), systemImage: "calendar")
                         }.buttonStyle(DeskButtonStyle())
                     }
-                    if let thread = item.threadID, let chat = model.state.chats.first(where: { $0.id == thread }) {
+                    if let thread = item.threadID, let chat = model.chat(thread) {
                         Button { Task { await model.openChat(chat) } } label: {
                             Label(L10n.text("Открыть отчёт", "Open report"), systemImage: "bubble.left")
                         }.buttonStyle(DeskButtonStyle())

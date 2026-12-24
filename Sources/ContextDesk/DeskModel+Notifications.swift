@@ -14,7 +14,7 @@ import AgentContract
     }
     /// The turn's answer (or error) as one short line; persisted with the chat by `recordUnreadCompletion`.
     func recordRecap(threadID: String, failed: Bool, error: String?) {
-        guard let index = state.chats.firstIndex(where: { $0.id == threadID }) else { return }
+        guard let index = chatIndex(threadID) else { return }
         let answer = latestAnswers.removeValue(forKey: threadID)
             ?? (chatID == threadID ? items.last(where: { $0.kind == "assistant" })?.text : nil)
         state.chats[index].lastTurnFailed = failed ? true : nil
@@ -36,8 +36,8 @@ import AgentContract
         }
         let hidden = Set(state.projects.filter(\.isHidden).map(\.id))
         let context = chatStateContext()
-        let computed = state.chats.compactMap { chat -> (chat: Chat, waiting: ChatState.Waiting)? in
-            guard !chat.isArchived, !hidden.contains(chat.projectID),
+        let computed = activeChats.compactMap { chat -> (chat: Chat, waiting: ChatState.Waiting)? in
+            guard !hidden.contains(chat.projectID),
                   case .waiting(let waiting) = chatState(chat, context), !waiting.hasOwnCard else { return nil }
             return (chat: chat, waiting: waiting)
         }.sorted { $0.waiting != $1.waiting ? $0.waiting < $1.waiting : $0.chat.updated > $1.chat.updated }
@@ -58,7 +58,7 @@ import AgentContract
         return chat.currentTurnCheck?.summary ?? chat.recap
     }
     func postNotice(threadID: String, title: String, identifier: String, completionID: String? = nil, actionID: String? = nil, body: String? = nil) {
-        let chat = state.chats.first { $0.id == threadID }
+        let chat = chat(threadID)
         let project = state.projects.first { $0.id == chat?.projectID }
         let detail = [project?.name, chat?.title].compactMap { $0 }.joined(separator: " · ")
         notices.insert(DeskNotice(threadID: threadID, title: title, detail: detail, completionID: completionID, actionID: actionID), at: 0)
@@ -72,7 +72,7 @@ import AgentContract
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil), withCompletionHandler: nil)
     }
     func recordUnreadCompletion(threadID: String, completionID: String) {
-        guard let index = state.chats.firstIndex(where: { $0.id == threadID }) else { return }
+        guard let index = chatIndex(threadID) else { return }
         state.chats[index].unreadCompletionID = completionID
         unreadResponseItems[threadID] = chatID == threadID ? items.last(where: { $0.kind == "assistant" })?.id : nil
         persist()
@@ -84,7 +84,7 @@ import AgentContract
             $0.turnID.map { "turn:" + threadID + ":" + $0 } == completionID
         }) { return }
         guard chatID == threadID, !showingJobs, !showingAttention, (!showingArchive || archiveViewingChat), !loadingChat,
-              let index = state.chats.firstIndex(where: { $0.id == threadID }),
+              let index = chatIndex(threadID),
               state.chats[index].unreadCompletionID == completionID else { return }
         state.chats[index].unreadCompletionID = nil
         unreadResponseItems[threadID] = nil
@@ -93,7 +93,7 @@ import AgentContract
     }
 
     func finishClearingUnreadResponse(threadID: String, completionID: String) {
-        let currentUnread = state.chats.first(where: { $0.id == threadID })?.unreadCompletionID
+        let currentUnread = chat(threadID)?.unreadCompletionID
         if currentUnread == nil {
             mobileRemote.push.withdraw(chats: [threadID])
             // Approval/input notices are acknowledged separately when their request is visible.
@@ -121,7 +121,7 @@ import AgentContract
         removeDeliveredSystemNotifications(staleIdentifiers)
         if cleanedArchived { persist() }
         let hidden = Set(state.projects.filter(\.isHidden).map(\.id))
-        for chat in state.chats where chat.hasUnreadResponse && !chat.isArchived && !hidden.contains(chat.projectID) && chat.limitResume?.isArmed != true {
+        for chat in activeChats where chat.hasUnreadResponse && !hidden.contains(chat.projectID) && chat.limitResume?.isArmed != true {
             let project = state.projects.first { $0.id == chat.projectID }
             notices.append(DeskNotice(threadID: chat.id, title: L10n.text("Непрочитанный ответ", "Unread response"),
                                       detail: [project?.name, chat.title].compactMap { $0 }.joined(separator: " · "),
@@ -141,7 +141,7 @@ import AgentContract
         for notice in visible {
             if let completionID = notice.completionID {
                 identifiers.insert(completionID)
-                if let index = state.chats.firstIndex(where: { $0.id == notice.threadID }),
+                if let index = chatIndex(notice.threadID),
                    let current = state.chats[index].unreadCompletionID {
                     identifiers.insert(current)
                     state.chats[index].unreadCompletionID = nil
@@ -166,7 +166,7 @@ import AgentContract
 
     func clearChatNotifications(_ id: String) {
         var identifiers = Set(notifiedTurns.filter { $0.hasPrefix(id + ":") }.map { "turn:" + $0 })
-        if let index = state.chats.firstIndex(where: { $0.id == id }),
+        if let index = chatIndex(id),
            let completionID = state.chats[index].unreadCompletionID {
             identifiers.insert(completionID)
             state.chats[index].unreadCompletionID = nil
@@ -210,7 +210,7 @@ import AgentContract
         }
     }
     func focusAction(threadID: String) async {
-        guard let chat = state.chats.first(where: { $0.id == threadID }) else { return }
+        guard let chat = chat(threadID) else { return }
         await openChat(chat)
     }
     /// Returns a failure shown on the card itself; the answer is never retried automatically.

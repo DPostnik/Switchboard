@@ -265,13 +265,12 @@ enum FringeLinkMapping {
             send(.snapshot(wire))
         }
         let transition = tracker.update(working: snapshot.working, waitingRequests: Set(model.pending.map(\.id)), waitingChats: snapshot.waitingChats)
-        let titles = Dictionary(model.state.chats.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
         for requestID in transition.newlyWaiting {
             guard let action = model.pending.first(where: { $0.id == requestID }) else { continue }
-            send(.announce(FringeAnnouncement(kind: .request, chatID: action.threadID, requestID: requestID, chatTitle: titles[action.threadID] ?? "")))
+            send(.announce(FringeAnnouncement(kind: .request, chatID: action.threadID, requestID: requestID, chatTitle: model.chat(action.threadID)?.title ?? "")))
         }
         for chatID in transition.finished {
-            send(.announce(FringeAnnouncement(kind: .done, chatID: chatID, chatTitle: titles[chatID] ?? "")))
+            send(.announce(FringeAnnouncement(kind: .done, chatID: chatID, chatTitle: model.chat(chatID)?.title ?? "")))
         }
     }
 

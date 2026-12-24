@@ -55,7 +55,7 @@ extension DeskModel {
     }
 
     private func openChatFromKeyboard(_ id: String) {
-        guard let chat = state.chats.first(where: { $0.id == id }) else { return }
+        guard let chat = chat(id) else { return }
         navigation.paletteShown = false
         if chatID == id && !showingPage { return }
         Task { await openChat(chat) }

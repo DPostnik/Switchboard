@@ -54,7 +54,7 @@ extension DeskModel {
                     result.chats = 1; result.bytesBefore += reduction.bytesBefore; result.bytesAfter += reduction.bytesAfter
                 }
                 // Restored from the archive while the file was being reduced: new turns may follow, so the mark waits.
-                if let index = state.chats.firstIndex(where: { $0.id == id }), state.chats[index].isArchived, state.chats[index].historyReduced != true {
+                if let index = chatIndex(id), state.chats[index].isArchived, state.chats[index].historyReduced != true {
                     state.chats[index].historyReduced = true
                     result.historiesMarked = 1
                     if persisting { persist() }

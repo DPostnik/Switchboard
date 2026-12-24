@@ -22,7 +22,7 @@ import ContextTranscript
         let viewer = TurnChangesViewer(changes: changes, chatID: chatID, engine: model.turnCheckpoints.engine, preferred: file)
         let controller = TurnChangesWindow(changes: changes, viewer: viewer)
         open.append(controller)
-        let title = chatID.flatMap { id in model.state.chats.first { $0.id == id }?.title }
+        let title = chatID.flatMap { id in model.chat(id)?.title }
         controller.present(TurnChangesView(viewer: viewer, model: model), title: title)
     }
 
@@ -325,7 +325,7 @@ struct TurnChangesView: View {
     private func goToMessage() {
         TurnChangesWindow.showMainWindow?()
         Task {
-            if let id = viewer.chatID, id != model.chatID, let chat = model.state.chats.first(where: { $0.id == id }) {
+            if let id = viewer.chatID, id != model.chatID, let chat = model.chat(id) {
                 await model.openChat(chat)
             }
             model.focusComposer()

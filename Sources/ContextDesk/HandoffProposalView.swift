@@ -51,7 +51,7 @@ struct HandoffProposalCard: View {
         if let resolvedStep, (resolvedStep.model != nil || resolvedStep.effort != nil || resolvedStep.hasManualModelOverride || resolvedStep.hasManualEffortOverride || approvedStep != nil) {
             initialModel = resolvedStep.model ?? ""
             initialEffort = resolvedStep.effort ?? ""
-        } else if let sourceChat = model.state.chats.first(where: { $0.id == proposal.sourceChatID }),
+        } else if let sourceChat = model.chat(proposal.sourceChatID),
                   sourceChat.nativeSession?.connection == initialAgent {
             let modelOpts = model.handoffModelOptions(for: initialAgent)
             let chatModel = HandoffPlanAutoAdvance.normalizedSelection(sourceChat.model)

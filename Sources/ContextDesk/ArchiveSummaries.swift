@@ -5,7 +5,7 @@ import ContextCore
 
 extension DeskModel {
     func supportsSummaries(_ id: String) -> Bool {
-        state.chats.first { $0.id == id }.map(supportsSummaries) ?? false
+        chat(id).map(supportsSummaries) ?? false
     }
 
     /// Takes the chat itself so list views avoid a linear lookup per row.
@@ -15,7 +15,7 @@ extension DeskModel {
 
     /// Generation for a chat runs on its own agent connection, never on another agent's account.
     func canGenerateSummary(_ id: String) -> Bool {
-        state.chats.first { $0.id == id }.map(canGenerateSummary) ?? false
+        chat(id).map(canGenerateSummary) ?? false
     }
 
     func canGenerateSummary(_ chat: Chat) -> Bool {

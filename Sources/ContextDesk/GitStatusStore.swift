@@ -323,7 +323,7 @@ extension DeskModel {
         guard let path = workingDirectory(forChat: threadID) else { return }
         Task {
             let branch = await gitStatus.currentStatus(path)?.branch
-            guard let index = state.chats.firstIndex(where: { $0.id == threadID }),
+            guard let index = chatIndex(threadID),
                   state.chats[index].turnBranch != branch else { return }
             state.chats[index].turnBranch = branch
             persist()

@@ -92,7 +92,7 @@ extension DeskModel {
 
     /// A `switchboard-chat:` link in an answer; an unknown or deleted chat is ignored.
     func openChatLink(_ id: String) {
-        guard let chat = state.chats.first(where: { $0.id == id }) else { return }
+        guard let chat = chat(id) else { return }
         Task { await openChat(chat) }
     }
 
@@ -123,7 +123,7 @@ extension DeskModel {
     /// project. The desktop's selected chat stays as it is.
     func startRemoteChatSearch(_ command: RemoteCommand) async throws -> String {
         let query = command.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard command.createsWebChat, !query.isEmpty, canStartChatSearch, !state.chats.contains(where: { $0.id == command.chat }),
+        guard command.createsWebChat, !query.isEmpty, canStartChatSearch, !hasChat(command.chat),
               let project = state.projects.first(where: { $0.id.uuidString == command.project }) else { throw RemoteFailure.invalidCommand }
         let outcome = try await launchChatSearch(query: query, project: project, scoped: true, web: command.chat, localID: "local-user:remote:" + command.id)
         return outcome.isAcceptedOrQueued ? "submitted" : "uncertain"
@@ -131,12 +131,12 @@ extension DeskModel {
 
     /// Brings a chat of an enabled project back to the web: un-archives it and lists it there for another `WebChats.retention`.
     func restoreWebChat(_ command: RemoteCommand) async throws -> String {
-        guard let chat = state.chats.first(where: { $0.id == command.chat }), chat.projectID.uuidString == command.project,
+        guard let chat = chat(command.chat), chat.projectID.uuidString == command.project,
               !chat.isScheduledRecord, chat.chatSearch != true else { throw RemoteFailure.invalidCommand }
         if chat.isArchived {
             guard await setChatArchived(chat.id, archived: false, revealArchive: false) else { throw RemoteFailure.invalidCommand }
         }
-        guard let index = state.chats.firstIndex(where: { $0.id == chat.id }) else { throw RemoteFailure.invalidCommand }
+        guard let index = chatIndex(chat.id) else { throw RemoteFailure.invalidCommand }
         state.chats[index].webSince = Date()
         try await store.save(state)
         return "submitted"
@@ -154,7 +154,7 @@ extension DeskModel {
         guard ConversationIdentity.appID(for: session.nativeID, in: state, connection: session.connection) == nil else { throw ConversationIdentity.invalidStorage }
         var chat = Chat(session: session, projectID: project.id, title: L10n.text("Поиск: ", "Search: ") + String(query.prefix(60)), model: model)
         if let web {
-            guard !state.chats.contains(where: { $0.id == web }) else { throw RemoteFailure.invalidCommand }
+            guard !hasChat(web) else { throw RemoteFailure.invalidCommand }
             chat.id = web; chat.webSince = Date()
         }
         chat.effort = effort; chat.route = .direct

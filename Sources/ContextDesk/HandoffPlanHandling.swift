@@ -147,7 +147,7 @@ enum HandoffModelValidationOutcome: Equatable {
         var survivingPlanRequesters: [String: String] = [:]
 
         if !normalizedRestartChatIDs.isEmpty {
-            let activeChats = state.chats.filter { !$0.isArchived && !$0.isScheduledRecord }
+            let activeChats = activeChats.filter { !$0.isScheduledRecord }
             for chat in activeChats where normalizedRestartChatIDs.contains(chat.id.lowercased()) {
                 guard let ref = chat.handoffPlanRef else { continue }
                 let planKey = ref.planID.lowercased()
@@ -478,7 +478,7 @@ enum HandoffModelValidationOutcome: Equatable {
         }
         let existingControl = handoffPlanControl(for: planKey)
         guard existingControl.cancelledAt == nil else { return false }
-        let activeChatIDs = Set(state.chats.filter { !$0.isArchived && !$0.isScheduledRecord }.map(\.id))
+        let activeChatIDs = Set(activeChats.filter { !$0.isScheduledRecord }.map(\.id))
         let status = plan.effectiveStatus(for: step, control: existingControl, activeChatIDs: activeChatIDs)
         guard status == .pending || status == .staged else { return false }
         guard let targetProject = state.projects.first(where: { $0.id == step.targetProjectID && !$0.isRemoved }) else {
@@ -633,7 +633,7 @@ enum HandoffModelValidationOutcome: Equatable {
         currentProposals: [HandoffProposal]
     ) -> HandoffPlanReconciliationActions {
         let plansByID = Dictionary(uniqueKeysWithValues: plans.map { ($0.id.lowercased(), $0) })
-        let activeChats = Dictionary(uniqueKeysWithValues: state.chats.filter { !$0.isArchived && !$0.isScheduledRecord }.map { ($0.id, $0) })
+        let activeChats = Dictionary(uniqueKeysWithValues: activeChats.filter { !$0.isScheduledRecord }.map { ($0.id, $0) })
         let launchedRefs: Set<HandoffPlanRef> = Set(state.chats.compactMap(\.handoffPlanRef))
         var activeProposalIDs: Set<String> = Set(currentProposals.map(\.id))
         var actions = HandoffPlanReconciliationActions()
@@ -793,7 +793,7 @@ enum HandoffModelValidationOutcome: Equatable {
               !state.chats.contains(where: { $0.handoffPlanRef == HandoffPlanRef(planID: planKey, stepID: stepKey) }) else {
             return false
         }
-        let activeChats = Dictionary(uniqueKeysWithValues: state.chats.filter { !$0.isArchived && !$0.isScheduledRecord }.map { ($0.id, $0) })
+        let activeChats = Dictionary(uniqueKeysWithValues: activeChats.filter { !$0.isScheduledRecord }.map { ($0.id, $0) })
         let hostChatID = (sourceChatID.flatMap { activeChats[$0] != nil ? $0 : nil })
             ?? preferredStagingChatID(for: plan, beforeIndex: index, activeChats: activeChats)
         guard let hostChatID else { return false }
@@ -878,7 +878,7 @@ enum HandoffModelValidationOutcome: Equatable {
             refreshHandoffProposals()
             return nil
         }
-        let activeChats = Dictionary(uniqueKeysWithValues: state.chats.filter { !$0.isArchived && !$0.isScheduledRecord }.map { ($0.id, $0) })
+        let activeChats = Dictionary(uniqueKeysWithValues: activeChats.filter { !$0.isScheduledRecord }.map { ($0.id, $0) })
         let hostChatID = (sourceChatID.flatMap { activeChats[$0] != nil ? $0 : nil })
             ?? (activeChats[plan.sourceChatID] != nil ? plan.sourceChatID : nil)
             ?? preferredStagingChatID(for: plan, beforeIndex: nextIndex, activeChats: activeChats)
@@ -930,7 +930,7 @@ enum HandoffModelValidationOutcome: Equatable {
         guard let plan = handoffPlan(id: planKey) ?? HandoffPlanStore.load(id: planKey, projects: state.projects, directory: handoffPlansDirectory),
               let step = plan.step(id: stepKey) else { return false }
         let control = handoffPlanControl(for: planKey)
-        let activeChatIDs = Set(state.chats.filter { !$0.isArchived && !$0.isScheduledRecord }.map(\.id))
+        let activeChatIDs = Set(activeChats.filter { !$0.isScheduledRecord }.map(\.id))
         guard control.cancelledAt == nil,
               plan.effectiveStatus(for: step, control: control, activeChatIDs: activeChatIDs) == .pending,
               let targetProject = state.projects.first(where: { $0.id == targetProjectID && !$0.isRemoved }) else {
@@ -981,7 +981,7 @@ enum HandoffModelValidationOutcome: Equatable {
               let step = plan.step(id: stepKey) else { return false }
         let control = handoffPlanControl(for: planKey)
         guard control.cancelledAt == nil else { return false }
-        let activeChatIDs = Set(state.chats.filter { !$0.isArchived && !$0.isScheduledRecord }.map(\.id))
+        let activeChatIDs = Set(activeChats.filter { !$0.isScheduledRecord }.map(\.id))
         let status = plan.effectiveStatus(for: step, control: control, activeChatIDs: activeChatIDs)
         if skipped {
             guard status == .pending else { return false }
@@ -1062,7 +1062,7 @@ enum HandoffModelValidationOutcome: Equatable {
             guard completed else { continue }
             guard prev.targetProjectID == targetProject.id else { return (nil, nil, false) }
             let prevChatID = control.stepChatIDs[prevKey] ?? prev.completedByChatID
-            let prevChat = prevChatID.flatMap { id in state.chats.first(where: { $0.id == id }) }
+            let prevChat = prevChatID.flatMap { id in chat(id) }
             let branch = prevChat?.worktree?.branch
             let ref = prev.commitSHA ?? branch
             guard let branch, !branch.isEmpty else { return (nil, prev.commitSHA, false) }
@@ -1127,7 +1127,7 @@ enum HandoffModelValidationOutcome: Equatable {
     /// Checks whether enabling auto-advance on `plan` is blocked by an `Operator` role (in the current chat or any remaining step).
     func operatorBlockerForAutoAdvance(plan: HandoffPlan, currentChatID: String?) -> Bool {
         if let currentChatID,
-           let currentChat = state.chats.first(where: { $0.id == currentChatID }) {
+           let currentChat = chat(currentChatID) {
             let role = effectiveRole(for: currentChat)
             if role.id == AgentRoleID.fullOperator || role.profile.effective.isUnrestricted {
                 return true
@@ -1362,7 +1362,7 @@ enum HandoffModelValidationOutcome: Equatable {
         await refreshHandoffProposalsAsync()
         await refreshHandoffPlansAsync()
 
-        guard let chat = state.chats.first(where: { $0.id == threadID }),
+        guard let chat = chat(threadID),
               let ref = chat.handoffPlanRef else { return }
         let planKey = ref.planID.lowercased()
         let control = handoffPlanControl(for: planKey)
@@ -1604,7 +1604,7 @@ enum HandoffModelValidationOutcome: Equatable {
         guard let plan = handoffPlans(forChat: chat).first else { return nil }
         let planKey = plan.id.lowercased()
         let control = handoffPlanControl(for: planKey)
-        let activeChatIDs = Set(state.chats.filter { !$0.isArchived && !$0.isScheduledRecord }.map(\.id))
+        let activeChatIDs = Set(activeChats.filter { !$0.isScheduledRecord }.map(\.id))
         let cancelled = control.cancelledAt != nil
         let finished = plan.isFinished(control: control)
         let operatorBlocked = operatorBlockerForAutoAdvance(plan: plan, currentChatID: chat.id)

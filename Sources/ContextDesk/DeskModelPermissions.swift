@@ -14,7 +14,7 @@ extension DeskModel {
     func commandAssessment(for action: PendingAction) -> AgentCommandPolicy.Assessment? {
         guard let command = action.interaction.command,
               let cwd = action.interaction.workingDirectory, cwd.hasPrefix("/"),
-              let chat = state.chats.first(where: { $0.id == action.threadID }),
+              let chat = chat(action.threadID),
               let project = state.projects.first(where: { $0.id == chat.projectID }),
               URL(fileURLWithPath: cwd).standardizedFileURL.path == URL(fileURLWithPath: project.path).standardizedFileURL.path,
               let support = agentState(action.interaction.session.connection).descriptor?.permissions else { return nil }
@@ -25,7 +25,7 @@ extension DeskModel {
 
     func permissionExplanation(for action: PendingAction, language: AppLanguage = L10n.language) -> String? {
         if let command = action.interaction.command,
-           let chat = state.chats.first(where: { $0.id == action.threadID }),
+           let chat = chat(action.threadID),
            let project = state.projects.first(where: { $0.id == chat.projectID }) {
             let role = chat.resolvedRole(in: project, catalog: roleCatalog)
             let profile = role.profile(for: project, addOns: chat.resolvedAddOns(in: project), sharedRoots: sharedRoots)
@@ -61,7 +61,7 @@ extension DeskModel {
 
     /// One event per newly queued interaction, shared by all adapters. No prompt text or answers are persisted.
     func recordPresentedInteraction(_ action: PendingAction) {
-        guard let chat = state.chats.first(where: { $0.id == action.threadID }),
+        guard let chat = chat(action.threadID),
               let project = state.projects.first(where: { $0.id == chat.projectID }) else { return }
         let role = chat.resolvedRole(in: project, catalog: roleCatalog)
         let run = jobLedger.runs.first { $0.threadID == chat.id && $0.status.active }?.id

@@ -103,7 +103,7 @@ import ContextCore
             guard jobLedger.runs.contains(where: { $0.id == run.id && $0.status == .waitingForQuota }) else { return true }
             await reconcileQuotaAttention()
             dropLimitResume(threadID)
-            if let session = state.chats.first(where: { $0.id == threadID })?.nativeSession,
+            if let session = chat(threadID)?.nativeSession,
                let resources = Bundle.main.resourceURL {
                 scheduledQuota.cleanup.insert(run.id)
                 let closeBrowser = scheduledQuota.closeBrowser
@@ -155,7 +155,7 @@ import ContextCore
             await finishJob(id, status: .interrupted, output: L10n.text("Аккаунт изменился. Автоматическое продолжение отменено.", "The account changed. Automatic continuation was cancelled.")); return
         }
         if let thread = run.threadID {
-            guard let chat = state.chats.first(where: { $0.id == thread }), !chat.isArchived,
+            guard let chat = chat(thread), !chat.isArchived,
                   dispatchModel(chat) == wait.model, chat.route == wait.job.route, chat.effort == wait.job.effort else {
                 await finishJob(id, status: .interrupted, output: L10n.text("Чат или его настройки изменились. Продолжение отменено.", "The chat or its settings changed. Continuation was cancelled.")); return
             }

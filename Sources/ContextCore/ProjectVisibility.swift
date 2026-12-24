@@ -13,9 +13,11 @@ extension SavedState {
     /// Projects the web client lists: all but deleted ones (user decision 2026-12-22, PERMISSIONS.md section 4).
     public var remoteProjectIDs: Set<String> { Set(projects.filter { !$0.isRemoved }.map(\.id.uuidString)) }
 
-    public var visiblePinnedChats: [Chat] {
+    public var visiblePinnedChats: [Chat] { visiblePinnedChats(activeChats()) }
+    /// `active` is `activeChats()`, which callers may keep.
+    public func visiblePinnedChats(_ active: [Chat]) -> [Chat] {
         let visibleIDs = Set(visibleProjects.map(\.id))
-        return chats.filter { $0.isPinned && !$0.isArchived && visibleIDs.contains($0.projectID) }
+        return active.filter { $0.isPinned && visibleIDs.contains($0.projectID) }
     }
 
     @discardableResult public mutating func hideProject(_ id: UUID) -> Bool {

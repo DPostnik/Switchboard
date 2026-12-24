@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- The Mac app no longer slows down as the archive grows: finding a chat and updating the sidebar, `Overview` and `Needs you` no longer go through every archived chat. When the window freezes for more than 50 ms, the app log now names the functions that ran (`app_log`, category `perf`).
+
 - The Mac window is calmer. The `Overview | Chats` switch stands next to the window buttons, away from the screen's notch. Above a chat there are only `Step 3 of 6` (the plan's steps and linked chats), `Files 41` and a `⋯` menu with the project files, terminal, agent browser, branch and chat job; the plan, handoff and history lines and the floating files tile are gone. `⇧⌘E` and `⌃⌘T` moved to the View menu.
 - A project in the Mac sidebar shows only its name, and a chat has one line with at most one mark: it waits for you (the only one in colour), works, or continues by itself. An unread chat has a bold title. Chats that are done, read and quiet for 15 minutes fold into `Done: N`; a project always shows at least three chats. The agent, branch and other details are in the tooltips.
 - The list of chat files on the Mac no longer misses the files of the latest message until the next one arrives.

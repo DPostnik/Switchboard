@@ -131,8 +131,8 @@ extension DeskModel {
             proposalsRevision: proposalsStore.attentionInputsRevision, signals: chatStateSignals), background: background)
         if let cached = overviewChatsCache, cached.key == key { return cached.value }
         let hidden = Set(state.projects.filter(\.isHidden).map(\.id)), context = chatStateContext()
-        let computed = state.chats.compactMap { chat -> OverviewChat? in
-            guard !chat.isArchived, !hidden.contains(chat.projectID) else { return nil }
+        let computed = activeChats.compactMap { chat -> OverviewChat? in
+            guard !hidden.contains(chat.projectID) else { return nil }
             let current = chatState(chat, context)
             return current == .done && state.sidebarHides(chat) ? nil : OverviewChat(chat: chat, state: current)
         }.sorted { $0.chat.updated > $1.chat.updated }
@@ -169,7 +169,7 @@ extension DeskModel {
 
     /// The user wrote in a scheduled run's or handler chat, so it returns to the sidebar (`SavedState.sidebarHides`).
     func noteUserJoined(_ id: String) {
-        guard let index = state.chats.firstIndex(where: { $0.id == id }),
+        guard let index = chatIndex(id),
               state.chats[index].scheduledJobID != nil || state.chats[index].isOverviewHandler, state.chats[index].userJoined != true else { return }
         state.chats[index].userJoined = true
         persist()

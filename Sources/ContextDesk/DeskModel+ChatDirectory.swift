@@ -5,7 +5,7 @@ import AgentContract
 
 @MainActor extension DeskModel {
     func chatDirectoryArguments(for id: String, scheduled: Bool = false, script: URL? = Bundle.main.resourceURL?.appendingPathComponent("ChatDirectoryRuntime/server.py")) -> [String]? {
-        guard let chat = state.chats.first(where: { $0.id == id }), traits(chat.nativeSession?.connection).contains(.chatDirectory),
+        guard let chat = chat(id), traits(chat.nativeSession?.connection).contains(.chatDirectory),
               let script, FileManager.default.fileExists(atPath: script.path) else { return nil }
         let root = Locations.root.path
         let project = state.projects.first { $0.id == chat.projectID }
@@ -123,16 +123,16 @@ import AgentContract
     /// Rewrites the snapshot the chat directory server reads; removes it when no active chat exists.
     func refreshChatDirectory(now: Date = Date(), file customFile: URL? = nil) async {
         let file = customFile ?? chatDirectoryFile
-        guard state.chats.contains(where: { !$0.isArchived && !$0.isScheduledRecord }) else {
+        guard activeChats.contains(where: { !$0.isScheduledRecord }) else {
             directoryHistoryCache.removeAll()
             lastChatDirectoryContent = nil
             await ChatDirectory.removeAsync(at: file); return
         }
-        let activeIDs = Set(state.chats.lazy.filter { !$0.isArchived && !$0.isScheduledRecord }.map(\.id))
+        let activeIDs = Set(activeChats.lazy.filter { !$0.isScheduledRecord }.map(\.id))
         directoryHistoryCache = directoryHistoryCache.filter { activeIDs.contains($0.key) }
         let context = chatStateContext()
         var entries: [ChatDirectory.Entry] = []
-        for chat in state.chats where !chat.isArchived && !chat.isScheduledRecord {
+        for chat in activeChats where !chat.isScheduledRecord {
             let messages: [TranscriptItem]
             if let cached = directoryHistoryCache[chat.id], cached.updated == chat.updated { messages = cached.messages }
             else {

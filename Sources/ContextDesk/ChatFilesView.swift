@@ -615,7 +615,7 @@ struct FileTypeBadge: View {
         let controller = ChatChangesWindow(files: files)
         open.append(controller)
         files.openChange = file ?? files.changed.first?.id
-        let title = files.chatID.flatMap { id in model.state.chats.first { $0.id == id }?.title }
+        let title = files.chatID.flatMap { id in model.chat(id)?.title }
         controller.present(ChatChangesView(files: files, model: model), title: title)
     }
 

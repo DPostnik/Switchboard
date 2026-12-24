@@ -192,7 +192,7 @@ struct PullRequestAlertsSection: View {
     private func card(_ alert: PullRequestAlert) -> some View {
         let problem = alert.kind == .checksFailed || alert.kind == .conflict
         let tint = problem ? DeskPalette.problem : alert.kind == .merged ? PullRequestStyle.merged : DeskPalette.accent
-        let chat = model.state.chats.first { $0.id == alert.chatID }
+        let chat = model.chat(alert.chatID)
         return HStack(alignment: .top, spacing: 12) {
             Image(systemName: symbol(alert.kind)).font(.ui(.title3)).foregroundStyle(tint)
             VStack(alignment: .leading, spacing: 6) {

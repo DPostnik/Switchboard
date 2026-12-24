@@ -67,8 +67,10 @@ struct StateLookup {
     let chats: [String: Int]
     let projects: [UUID: Int]
     init(_ state: SavedState) {
-        chats = Dictionary(state.chats.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
-        projects = Dictionary(state.projects.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        // By index: iterating the elements copies every chat, and the archive holds thousands.
+        let list = state.chats
+        chats = Dictionary(list.indices.map { (list[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
+        projects = Dictionary(state.projects.indices.map { (state.projects[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
     }
 }
 
@@ -218,7 +220,7 @@ struct ChatRunState: Equatable {
         // Any state change may add, remove or re-key a chat; the next event rebuilds the map.
         didSet {
             stateRevision &+= 1
-            nativeSessionMap = nil; lookup = nil; sidebarChats = nil
+            nativeSessionMap = nil; lookupIsCurrent = false; sidebarChats = nil; activeChatsCache = nil
             syncMenu(); syncBrowsersMenu(); syncHistoryState()
         }
     }
@@ -242,9 +244,9 @@ struct ChatRunState: Equatable {
     private func syncMenu() { menu.update(ready: !isBootstrapping, hasProject: selectedProject != nil) }
     private func syncBrowsersMenu() {
         guard !runningBrowserChats.isEmpty else { return browsersMenu.update([]) }
-        browsersMenu.update(state.chats.compactMap { chat in
-            runningBrowserChats[chat.id] == nil ? nil
-                : RunningBrowsersState.Entry(id: chat.id, label: [chat.title, project(chat.projectID)?.name].compactMap { $0 }.joined(separator: " · "))
+        browsersMenu.update(runningBrowserChats.keys.compactMap(chatIndex).sorted().map { index in
+            let chat = state.chats[index]
+            return RunningBrowsersState.Entry(id: chat.id, label: [chat.title, project(chat.projectID)?.name].compactMap { $0 }.joined(separator: " · "))
         })
     }
     /// (connection, native ID) -> chat ID for `receive`, built on demand after a state change instead of
@@ -254,30 +256,39 @@ struct ChatRunState: Equatable {
         if nativeSessionMap == nil { nativeSessionMap = NativeSessionMap(chats: state.chats) }
         return nativeSessionMap?.appID(for: session)
     }
-    /// Chat and project positions by ID, built on demand after a state change: views read chats by ID many times
-    /// per render (`selectedChat`, `canDeleteChat`, row menus), and a scan of every chat for each read added up.
-    private var lookup: StateLookup?
-    private var stateLookup: StateLookup {
-        if let lookup { return lookup }
-        let built = StateLookup(state)
-        lookup = built
-        return built
+    /// Chat and project positions by ID. Most state changes edit a chat in place, so positions outlive a change: each one
+    /// is checked against the state, and only a miss after a change rebuilds them. A scan instead costs milliseconds per
+    /// read with thousands of archived chats; use `chat`, `chatIndex` and `hasChat`.
+    private var lookup = StateLookup(SavedState())
+    private var lookupIsCurrent = false
+    private func position(_ find: (StateLookup) -> Int?) -> Int? {
+        if let index = find(lookup) { return index }
+        guard !lookupIsCurrent else { return nil }
+        lookup = StateLookup(state); lookupIsCurrent = true
+        return find(lookup)
     }
-    /// The chat with this ID (the first one, as a scan would find it).
-    func chat(_ id: String) -> Chat? {
-        guard let index = stateLookup.chats[id], state.chats.indices.contains(index), state.chats[index].id == id else { return nil }
-        return state.chats[index]
+    func chatIndex(_ id: String) -> Int? {
+        position { lookup in lookup.chats[id].flatMap { state.chats.indices.contains($0) && state.chats[$0].id == id ? $0 : nil } }
     }
+    func chat(_ id: String) -> Chat? { chatIndex(id).map { state.chats[$0] } }
     func project(_ id: UUID) -> Project? {
-        guard let index = stateLookup.projects[id], state.projects.indices.contains(index), state.projects[index].id == id else { return nil }
-        return state.projects[index]
+        position { lookup in lookup.projects[id].flatMap { state.projects.indices.contains($0) && state.projects[$0].id == id ? $0 : nil } }
+            .map { state.projects[$0] }
     }
-    func hasChat(_ id: String) -> Bool { chat(id) != nil }
+    func hasChat(_ id: String) -> Bool { chatIndex(id) != nil }
+    private var activeChatsCache: [Chat]?
+    /// Chats outside the archive in stored order, collected once per state change.
+    var activeChats: [Chat] {
+        if let activeChatsCache { return activeChatsCache }
+        let active = state.activeChats()
+        activeChatsCache = active
+        return active
+    }
     private var sidebarChats: [UUID: [Chat]]?
     /// Active chats per project in sidebar order, grouped once per state change instead of once per project row.
     var activeChatsByProject: [UUID: [Chat]] {
         if let sidebarChats { return sidebarChats }
-        let grouped = state.activeChatsByProject()
+        let grouped = state.activeChatsByProject(activeChats)
         sidebarChats = grouped
         return grouped
     }
@@ -509,7 +520,7 @@ struct ChatRunState: Equatable {
             return chat.effort ?? "medium"
         }
         set {
-            if let index = state.chats.firstIndex(where: { $0.id == chatID }) {
+            if let index = chatID.flatMap(chatIndex) {
                 state.chats[index].effort = newValue
                 persist()
             } else { pickNewChatModel { $0.effort = newValue } }
@@ -1254,7 +1265,7 @@ struct ChatRunState: Equatable {
     }
     func selectModel(_ model: String) {
         guard !isChangingChat(currentRunKey) else { return }
-        if let index = state.chats.firstIndex(where: { $0.id == chatID }) {
+        if let index = chatID.flatMap(chatIndex) {
             state.chats[index].model = model
             state.chats[index].effort = "medium"
             persist()
@@ -1364,7 +1375,7 @@ struct ChatRunState: Equatable {
         return chatDrafts[id] ?? ""
     }
     func openChat(_ chat: Chat, freshSession: Bool = false) async {
-        guard !isChangingChat(chat.id), state.chats.contains(where: { $0.id == chat.id }) else { return }
+        guard !isChangingChat(chat.id), hasChat(chat.id) else { return }
         Perf.begin("chat.open", id: chat.id); let perfLoad = Perf.span("chat.load", id: chat.id); defer { perfLoad.end() }
         openChatHistoryTask?.cancel(); openChatHistoryTask = nil
         if let previous = chatID, previous != chat.id, !loadingChat, !items.isEmpty {
@@ -1452,7 +1463,7 @@ struct ChatRunState: Equatable {
                 self.localHistoryNotice = notice
                 self.rememberOpenTranscript(chatID: chat.id, items: self.items, notice: notice, completeness: snapshot.completeness)
                 if snapshot.completeness == .complete { self.syncedHistoryRevisions[chat.id] = eventRevision }
-                if let completion = self.state.chats.first(where: { $0.id == chat.id })?.unreadCompletionID,
+                if let completion = self.chat(chat.id)?.unreadCompletionID,
                    let turn = turns.first(where: { "turn:" + chat.id + ":" + ($0.id ?? "") == completion }) {
                     self.unreadResponseItems[chat.id] = turn.items.last(where: { $0.kind == "assistant" })?.id
                 }
@@ -1476,7 +1487,7 @@ struct ChatRunState: Equatable {
             guard !Task.isCancelled else { return }
             guard !chat.isScheduledRecord, !chat.isArchived, chatConnected(chat.id) else { continue }
             guard chatIsAvailable(chat.id), !isBusy(threadID: chat.id),
-                  state.chats.contains(where: { $0.id == chat.id }), !isChangingChat(chat.id) else { continue }
+                  hasChat(chat.id), !isChangingChat(chat.id) else { continue }
             let eventRevision = historyEventRevisions[chat.id, default: 0]
             if syncedHistoryRevisions[chat.id] == eventRevision { continue }
             // Yield briefly while an interactive chat open is in progress so backfill does not contend on the agent actor.
@@ -1510,7 +1521,7 @@ struct ChatRunState: Equatable {
     /// A refresh that saved leaves nothing pending, so a finished turn costs one blob write either way.
     private func refreshHistoryAfterTurn(_ id: String) {
         let store = store
-        guard let chat = state.chats.first(where: { $0.id == id }) else {
+        guard let chat = chat(id) else {
             Task { await store.flushTranscript(conversationID: id) }
             return
         }
@@ -1528,7 +1539,7 @@ struct ChatRunState: Equatable {
         await cancelChatTitle(id)
         do {
             if !isScheduledRecord(id) { try await clientForChat(id).rename(sessionForChat(id), title: title) }
-            if let i = state.chats.firstIndex(where: { $0.id == id }) { state.chats[i].title = title; persist() }
+            if let i = chatIndex(id) { state.chats[i].title = title; persist() }
             // A name given before the generated title arrived (which it cancels) names the worktree branch instead.
             settleWorktreeBranch(id)
         } catch { self.error = error.localizedDescription }
@@ -1591,7 +1602,7 @@ struct ChatRunState: Equatable {
             self.error = (archived ? L10n.text("Не удалось подтвердить архивирование: ", "Could not confirm archiving: ") : L10n.text("Не удалось подтвердить восстановление: ", "Could not confirm restoring: ")) + error.localizedDescription
             return false
         }
-        guard state.chats.contains(where: { $0.id == id }) else { return false }
+        guard hasChat(id) else { return false }
         applyArchived([id], archived: archived, revealArchive: revealArchive)
         await saveArchived([id])
         return true
@@ -1600,7 +1611,7 @@ struct ChatRunState: Equatable {
     /// they are generated only on explicit request from the archive.
     private func applyArchived(_ ids: [String], archived: Bool, revealArchive: Bool, autoArchivedAt: Date? = nil) {
         for id in ids {
-            guard let index = state.chats.firstIndex(where: { $0.id == id }) else { continue }
+            guard let index = chatIndex(id) else { continue }
             if archived {
                 mobileRemote.withdrawPushChat(id)
                 forgetTurnCheckpoints(chatID: id)
@@ -1655,7 +1666,7 @@ struct ChatRunState: Equatable {
         }
         forgetTurnCheckpoints(chatID: id)
         mobileRemote.withdrawPushChat(id)
-        let removed = state.chats.first { $0.id == id }
+        let removed = chat(id)
         // The process sweeper labels events with the agent session ID.
         ChatReferences.remove(chat: id); ChatEventLog.remove(chat: id)
         CrossReview.removeArtifacts(chatID: id)
@@ -1753,7 +1764,7 @@ struct ChatRunState: Equatable {
         guard !busy, !sending, !isChangingChat(currentRunKey) else { return }
         var addOns = currentAddOns
         if addOns.contains(addOn) { addOns.remove(addOn) } else { addOns.insert(addOn) }
-        if let index = state.chats.firstIndex(where: { $0.id == chatID }) {
+        if let index = chatID.flatMap(chatIndex) {
             state.chats[index].roleAddOns = RoleAddOn.allCases.filter(addOns.contains).map(\.rawValue)
             revokeUserChromeIfNeeded(state.chats[index])
             persist()
@@ -1788,7 +1799,7 @@ struct ChatRunState: Equatable {
     func selectRole(_ id: String?) {
         guard !busy, !sending, !isChangingChat(currentRunKey) else { return }
         guard id == nil || roleCatalog.role(id) != nil else { return }
-        if let index = state.chats.firstIndex(where: { $0.id == chatID }) {
+        if let index = chatID.flatMap(chatIndex) {
             state.chats[index].roleID = id
             state.chats[index].inheritsProjectAccess = id == nil
             state.chats[index].accessMode = roleCatalog.role(id)?.legacyAccessMode
@@ -1934,12 +1945,12 @@ struct ChatRunState: Equatable {
         // Capture the target's policy before suspension; selection can change while sending.
         let role: AgentRole
         if scheduledRun != nil { role = scheduledRole ?? project.jobRole(roleCatalog) }
-        else if let threadID { role = state.chats.first { $0.id == threadID }?.resolvedRole(in: project, catalog: roleCatalog) ?? project.chatRole(roleCatalog) }
+        else if let threadID { role = chat(threadID)?.resolvedRole(in: project, catalog: roleCatalog) ?? project.chatRole(roleCatalog) }
         else { role = newChatRole(for: project) ?? project.chatRole(roleCatalog) }
         // A role picked for this new chat belongs to it; nil keeps the chat following the project default.
         let explicitNewChatRole = scheduledRun == nil && threadID == nil ? newChatRole(for: project) : nil
         // Add-ons belong to interactive chats; a scheduled run keeps exactly its job role.
-        let addOns: Set<RoleAddOn> = scheduledRun != nil ? [] : threadID.flatMap { id in state.chats.first { $0.id == id }?.resolvedAddOns(in: project) }
+        let addOns: Set<RoleAddOn> = scheduledRun != nil ? [] : threadID.flatMap { id in chat(id)?.resolvedAddOns(in: project) }
             ?? newChatAddOns[project.id] ?? Set((project.chatRoleAddOns ?? []).compactMap(RoleAddOn.init(rawValue:)))
         let explicitNewChatAddOns = scheduledRun == nil && threadID == nil ? newChatAddOns[project.id] : nil
         let baseAccess = role.profile(for: project, addOns: addOns, sharedRoots: sharedRoots)
@@ -2070,7 +2081,7 @@ struct ChatRunState: Equatable {
                 crossReviews[reservedChatID] = review
                 reviewChat = reservedChatID
                 pendingCrossReviewState = nextState
-                if let threadID, let i = state.chats.firstIndex(where: { $0.id == threadID }) {
+                if let threadID, let i = chatIndex(threadID) {
                     state.chats[i].crossReview = nextState
                     persist()
                 }
@@ -2190,7 +2201,7 @@ struct ChatRunState: Equatable {
                     outgoing = ScheduledBrowserImport.applying(preflight, policy: scheduledBrowserImport, to: text, tool: tool)
                 }
             }
-            let jobNote = scheduledRun == nil ? state.chats.first(where: { $0.id == id })?.job?.pendingNote : nil
+            let jobNote = scheduledRun == nil ? chat(id)?.job?.pendingNote : nil
             if let jobNote { outgoing = ChatJobNote.applying(ChatJob.noteText(jobNote), to: outgoing) }
             if mobileRemote.attachmentsEnabled, let chat = chat(id), state.remoteProjectIDs.contains(chat.projectID.uuidString) {
                 await RemoteSlideArchive.shared.begin(chat: id, path: workingDirectory)
@@ -2290,7 +2301,7 @@ struct ChatRunState: Equatable {
                     await interruptThread(id)
                 }
             }
-            if let i = state.chats.firstIndex(where: { $0.id == id }) {
+            if let i = chatIndex(id) {
                 state.chats[i].updated = Date()
                 if let jobNote { state.chats[i].job?.markAnnounced(jobNote) }
                 persist()
@@ -2388,7 +2399,7 @@ struct ChatRunState: Equatable {
         runs[threadID, default: ChatRunState()].running = false
         runs[threadID, default: ChatRunState()].turnID = nil
         runs[threadID, default: ChatRunState()].stopRequested = false
-        if let i = state.chats.firstIndex(where: { $0.id == threadID }) {
+        if let i = chatIndex(threadID) {
             state.chats[i].updated = Date()
             scheduleTurnCheck(threadID)
         }
@@ -2420,7 +2431,7 @@ struct ChatRunState: Equatable {
     @discardableResult
     func setChatJob(_ chatID: String, doneWhen: String) -> Bool {
         guard let criterion = ChatJob.criterion(doneWhen),
-              let i = state.chats.firstIndex(where: { $0.id == chatID }), !state.chats[i].isScheduledRecord else { return false }
+              let i = chatIndex(chatID), !state.chats[i].isScheduledRecord else { return false }
         if state.chats[i].job?.isActive == true { state.chats[i].job?.doneWhen = criterion }
         else { state.chats[i].job = ChatJob(doneWhen: criterion, announced: state.chats[i].job?.announced) }
         persist()
@@ -2428,14 +2439,14 @@ struct ChatRunState: Equatable {
     }
     /// Closes the open job as done or cancelled. Cancelling also stops the chat's running turn.
     func closeChatJob(_ chatID: String, done: Bool) async {
-        guard let i = state.chats.firstIndex(where: { $0.id == chatID }), state.chats[i].job?.isActive == true else { return }
+        guard let i = chatIndex(chatID), state.chats[i].job?.isActive == true else { return }
         state.chats[i].job?.close(done: done)
         persist()
         if !done, isBusy(threadID: chatID) { await interruptThread(chatID) }
     }
     func interruptThread(_ thread: String) async {
         // Stopping a scheduled-run record stops its job; no engine turn exists to interrupt.
-        if let runID = state.chats.first(where: { $0.id == thread })?.scheduledRecord {
+        if let runID = chat(thread)?.scheduledRecord {
             if let run = jobLedger.runs.first(where: { $0.id == runID && $0.status.active }) { await stopJob(run) }
             return
         }
@@ -2459,8 +2470,8 @@ struct ChatRunState: Equatable {
     }
     func generateChatTitle(_ id: String, firstMessage: String, model: String, route: RequestRoute) {
         let log = AppLog.chatTitle
-        let connection = state.chats.first { $0.id == id }?.nativeSession?.connection.agent.rawValue ?? "none"
-        let skip: String? = !state.chats.contains(where: { $0.id == id }) ? "chat not found"
+        let connection = chat(id)?.nativeSession?.connection.agent.rawValue ?? "none"
+        let skip: String? = !hasChat(id) ? "chat not found"
             : !supportsSummaries(id) ? "connection \(connection) does not support generation"
             : titleTasks[id] != nil ? "generation already running"
             : manuallyNamedChatIDs.contains(id) ? "chat was renamed manually" : nil
@@ -2482,7 +2493,7 @@ struct ChatRunState: Equatable {
                 let title = try await runner.title(source: self.sessionForChat(id), firstMessage: firstMessage, model: model, route: route,
                     environment: environment)
                 try Task.checkCancellation()
-                guard let index = self.state.chats.firstIndex(where: { $0.id == id }) else {
+                guard let index = self.chatIndex(id) else {
                     log.info("Discarded title for chat \(id, privacy: .public): chat was removed")
                     return
                 }
@@ -2497,7 +2508,7 @@ struct ChatRunState: Equatable {
                 log.error("Title failed for chat \(id, privacy: .public) after \(Date().timeIntervalSince(started), format: .fixed(precision: 1), privacy: .public)s, rejection \(rejection, privacy: .public): \(error.localizedDescription, privacy: .public)")
                 // Use the local message so a provider failure never requires another request.
                 guard !Task.isCancelled, !self.manuallyNamedChatIDs.contains(id),
-                      let index = self.state.chats.firstIndex(where: { $0.id == id }),
+                      let index = self.chatIndex(id),
                       AppLanguage.allCases.contains(where: { ChatTitle.placeholder(language: $0) == self.state.chats[index].title }),
                       let title = ChatTitle.fallback(from: firstMessage) else { return }
                 self.state.chats[index].title = title
@@ -2696,7 +2707,7 @@ struct ChatRunState: Equatable {
         case .interactionsReset:
             clearAgentInteractions(id)
         case .capability(let record):
-            guard let thread, let chat = state.chats.first(where: { $0.id == thread }),
+            guard let thread, let chat = chat(thread),
                   let project = state.projects.first(where: { $0.id == chat.projectID }) else { return }
             let role = chat.resolvedRole(in: project, catalog: roleCatalog)
             let run = jobLedger.runs.first { $0.threadID == thread && $0.status.active }?.id
@@ -2715,7 +2726,7 @@ struct ChatRunState: Equatable {
             if traits.contains(.sharedEngine) {
                 // Titles of this connection's chats (and of chats no registered connection owns) ran on the old account.
                 for (chatID, task) in titleTasks {
-                    let owner = state.chats.first(where: { $0.id == chatID })?.nativeSession?.connection
+                    let owner = chat(chatID)?.nativeSession?.connection
                     if owner == id || !isRegistered(owner) { task.cancel() }
                 }
             }
@@ -2839,10 +2850,10 @@ struct ChatRunState: Equatable {
                 }
                 recordUnreadCompletion(threadID: threadID, completionID: completionID)
                 postNotice(threadID: threadID, title: title, identifier: completionID, completionID: completionID,
-                           body: state.chats.first { $0.id == threadID }?.recap)
+                           body: chat(threadID)?.recap)
                 mobileRemote.postPush(thread: threadID, id: completionID,
                     subject: completion.hasError || (status != .completed && status != .cancelled) ? .turnFailed : status == .cancelled ? .turnStopped : .turnReady,
-                    text: state.chats.first { $0.id == threadID }?.recap)
+                    text: chat(threadID)?.recap)
             }
             let wasStopped = (completion.status == .cancelled) || (thread.flatMap { runs[$0]?.stopRequested } == true)
             finishActiveTurn(threadID: thread, turnID: turnID,
@@ -2922,7 +2933,7 @@ struct ChatRunState: Equatable {
         case .sessionTitle(let raw):
             let title = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard let thread, !title.isEmpty, !manuallyNamedChatIDs.contains(thread),
-                  let index = state.chats.firstIndex(where: { $0.id == thread }),
+                  let index = chatIndex(thread),
                   state.chats[index].title != title else { return }
             state.chats[index].title = title
             persist()

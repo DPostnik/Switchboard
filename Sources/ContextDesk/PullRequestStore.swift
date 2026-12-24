@@ -300,7 +300,7 @@ extension DeskModel {
 
     /// Wires the PR store to git status reads and loads the watches; called once at launch.
     func startPullRequests() async {
-        pullRequests.chatExists = { [weak self] id in self?.state.chats.contains { $0.id == id } ?? false }
+        pullRequests.chatExists = { [weak self] id in self?.hasChat(id) ?? false }
         pullRequests.onAlerts = { [weak self] alerts in self?.notifyPullRequestAlerts(alerts) }
         gitStatus.didRead = { [weak self] path, status in self?.pullRequests.considerLookup(folder: path, git: status, explicit: false) }
         // Folders read before this hook existed.
@@ -378,7 +378,7 @@ extension DeskModel {
         // System notifications need an app bundle; headless hosts (tests) keep the Overview item only.
         guard Bundle.main.bundleURL.pathExtension == "app" else { return }
         for alert in alerts {
-            let chat = state.chats.first { $0.id == alert.chatID }
+            let chat = chat(alert.chatID)
             let content = UNMutableNotificationContent()
             content.title = "#\(alert.number) \(alert.title)"
             if let chat { content.subtitle = chat.title }

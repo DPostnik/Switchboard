@@ -6,18 +6,12 @@ import AgentContract
 /// registered connection serves it. Agent-specific model and effort rules follow the connection's traits.
 extension DeskModel {
     func sessionForChat(_ appID: String) throws -> AgentSessionReference {
-        _ = try nativeThread(appID)
-        guard let session = state.chats.first(where: { $0.id == appID })?.nativeSession else {
-            throw ConversationIdentity.unavailable
-        }
+        guard let session = chat(appID)?.nativeSession, !session.nativeID.isEmpty,
+              isRegistered(session.connection) else { throw ConversationIdentity.unavailable }
         return session
     }
     /// Application identity ownership remains independent of the native event decoder.
-    func nativeThread(_ appID: String) throws -> String {
-        guard let session = state.chats.first(where: { $0.id == appID })?.nativeSession,
-              isRegistered(session.connection) else { throw ConversationIdentity.unavailable }
-        return try ConversationIdentity.nativeID(for: appID, in: state, connection: session.connection)
-    }
+    func nativeThread(_ appID: String) throws -> String { try sessionForChat(appID).nativeID }
     func chatIsAvailable(_ appID: String) -> Bool {
         (try? nativeThread(appID)) != nil
     }
@@ -144,7 +138,7 @@ extension DeskModel {
     func setCurrentChatUsesSubagents(_ value: Bool) {
         guard supportsSubagentChoice else { return }
         if let chatID {
-            guard let index = state.chats.firstIndex(where: { $0.id == chatID }), !state.chats[index].isScheduledRecord else { return }
+            guard let index = chatIndex(chatID), !state.chats[index].isScheduledRecord else { return }
             state.chats[index].useSubagents = value
             persist()
         } else if let projectID {
@@ -181,7 +175,7 @@ extension DeskModel {
         }
     }
     func setChatSkipsVerifyBuild(chatID: String, skip: Bool) {
-        guard let index = state.chats.firstIndex(where: { $0.id == chatID }), !state.chats[index].isScheduledRecord else { return }
+        guard let index = chatIndex(chatID), !state.chats[index].isScheduledRecord else { return }
         guard projectSupportsVerifyBuild(state.chats[index].projectID) else { return }
         let previous = state.chats[index].skipVerifyBuild
         if skip {
@@ -204,7 +198,7 @@ extension DeskModel {
     /// `saveCurrentModelAsDefault` and the project settings.
     func selectCurrentModel(_ value: String) {
         if modelCatalog(currentAgent) != nil {
-            if let index = state.chats.firstIndex(where: { $0.id == chatID }) { state.chats[index].model = value; saveAgentChoice() }
+            if let index = chatID.flatMap(chatIndex) { state.chats[index].model = value; saveAgentChoice() }
             else { pickNewChatModel { $0.model = value } }
         } else { selectModel(value) }
     }
@@ -217,7 +211,7 @@ extension DeskModel {
     }
     func selectClaudeEffort(_ value: String) {
         guard let catalog = modelCatalog(currentAgent), catalog.isDispatchableEffort(value) else { return }
-        if let index = state.chats.firstIndex(where: { $0.id == chatID }) { state.chats[index].effort = value; saveAgentChoice() }
+        if let index = chatID.flatMap(chatIndex) { state.chats[index].effort = value; saveAgentChoice() }
         else { pickNewChatModel { $0.effort = value } }
     }
 }

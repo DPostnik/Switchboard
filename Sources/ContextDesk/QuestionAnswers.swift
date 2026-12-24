@@ -41,7 +41,7 @@ extension DeskModel {
         case .rejected: setQuestionReply(nil, of: id, checkedAt: checkedAt)
         case .unknown:
             // A send without a turn ID dates the chat anew; the question stays until a turn really ends.
-            if isBusy(threadID: id), let index = state.chats.firstIndex(where: { $0.id == id }), state.chats[index].turnCheck?.reply == option {
+            if isBusy(threadID: id), let index = chatIndex(id), state.chats[index].turnCheck?.reply == option {
                 state.chats[index].turnCheck?.checkedUpdatedAt = state.chats[index].updated
                 persist()
             }
@@ -51,7 +51,7 @@ extension DeskModel {
     }
 
     private func setQuestionReply(_ reply: String?, of id: String, checkedAt: Date) {
-        guard let index = state.chats.firstIndex(where: { $0.id == id }), state.chats[index].turnCheck?.checkedUpdatedAt == checkedAt else { return }
+        guard let index = chatIndex(id), state.chats[index].turnCheck?.checkedUpdatedAt == checkedAt else { return }
         state.chats[index].turnCheck?.reply = reply
         persist(); refreshDockBadge()
     }

@@ -5,7 +5,7 @@ import AgentContract
 
 @MainActor extension DeskModel {
     private func createRemoteChat(_ command: RemoteCommand) async throws -> String {
-        guard !state.chats.contains(where: { $0.id == command.chat }),
+        guard !hasChat(command.chat),
               let project = state.projects.first(where: { $0.id.uuidString == command.project }) else { throw RemoteFailure.invalidCommand }
         let options = command.settings?.options
         // The command carries only a model ID; the Mac resolves its agent (the first registered one that offers the model).
@@ -55,7 +55,7 @@ import AgentContract
         let session = try await client.createSession(projectPath: project.path, permissions: permissions,
                                                      model: model, route: route, userChromeGrant: chromeGrant, mailGrant: mailGrant,
                                                      chatDirectory: initialChatDirectoryArguments(id: command.chat, agent: agent, projectPath: project.path, projectName: project.name, permissions: permissions, roleID: role.id))
-        guard !state.chats.contains(where: { $0.id == command.chat }),
+        guard !hasChat(command.chat),
               ConversationIdentity.appID(for: session.nativeID, in: state, connection: session.connection) == nil else { throw RemoteFailure.invalidCommand }
         var chat = Chat(session: session, projectID: project.id, title: ChatTitle.placeholder(), model: model)
         chat.id = command.chat; chat.effort = effort; chat.route = route
@@ -166,7 +166,7 @@ import AgentContract
                 state.chats[index].keepActive = value == "1" ? true : nil
                 do { try await store.save(state) }
                 catch {
-                    if let current = state.chats.firstIndex(where: { $0.id == command.chat }) { state.chats[current].keepActive = previous }
+                    if let current = chatIndex(command.chat) { state.chats[current].keepActive = previous }
                     throw error
                 }
                 return "submitted"
@@ -181,7 +181,7 @@ import AgentContract
                 state.chats[index].pinned = value == "1"
                 do { try await store.save(state) }
                 catch {
-                    if let current = state.chats.firstIndex(where: { $0.id == command.chat }) { state.chats[current].pinned = previous }
+                    if let current = chatIndex(command.chat) { state.chats[current].pinned = previous }
                     throw error
                 }
                 return "submitted"
@@ -201,7 +201,7 @@ import AgentContract
                 }
                 do { try await store.save(state) }
                 catch {
-                    if let current = state.chats.firstIndex(where: { $0.id == command.chat }) { state.chats[current].skipVerifyBuild = previous }
+                    if let current = chatIndex(command.chat) { state.chats[current].skipVerifyBuild = previous }
                     throw error
                 }
                 return "submitted"
@@ -222,7 +222,7 @@ import AgentContract
                 unreadResponseItems[command.chat] = nil
                 do { try await store.save(state) }
                 catch {
-                    if let current = state.chats.firstIndex(where: { $0.id == command.chat }),
+                    if let current = chatIndex(command.chat),
                        state.chats[current].unreadCompletionID == nil {
                         state.chats[current].unreadCompletionID = previousCompletionID
                         unreadResponseItems[command.chat] = previousItemID
@@ -559,7 +559,7 @@ import AgentContract
             let addOns = try remoteAddOns(change.options, allowed: remoteAllowedAddOns(project: project).union(currentAddOns))
             configuringRemoteChats.insert(chat.id)
             defer { configuringRemoteChats.remove(chat.id); objectWillChange.send() }
-            guard let index = state.chats.firstIndex(where: { $0.id == chat.id }) else { throw RemoteFailure.invalidCommand }
+            guard let index = chatIndex(chat.id) else { throw RemoteFailure.invalidCommand }
             state.chats[index].model = selectedModelID
             if let requestedEffort { state.chats[index].effort = requestedEffort }
             else if chat.model != selectedModelID { state.chats[index].effort = defaultEffortForModel }
@@ -570,14 +570,14 @@ import AgentContract
             if let addOns, addOns != currentAddOns { state.chats[index].roleAddOns = Self.remoteAddOnIDs(addOns) }
             do { try await store.save(state) }
             catch {
-                if let index = state.chats.firstIndex(where: { $0.id == chat.id }) {
+                if let index = chatIndex(chat.id) {
                     state.chats[index].model = chat.model; state.chats[index].effort = chat.effort
                     state.chats[index].accessMode = chat.accessMode; state.chats[index].inheritsProjectAccess = chat.inheritsProjectAccess
                     state.chats[index].roleID = chat.roleID; state.chats[index].roleAddOns = chat.roleAddOns
                 }
                 throw error
             }
-            if let updated = state.chats.first(where: { $0.id == chat.id }) { revokeUserChromeIfNeeded(updated) }
+            if let updated = self.chat(chat.id) { revokeUserChromeIfNeeded(updated) }
             return "submitted"
         case "send":
             guard !isBusy(threadID: chat.id), runs[chat.id]?.sending != true,

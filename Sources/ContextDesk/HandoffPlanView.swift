@@ -55,7 +55,7 @@ struct ChatPlanButton: View {
 }
 
 private extension DeskModel {
-    var planChatIDs: Set<String> { Set(state.chats.lazy.filter { !$0.isArchived && !$0.isScheduledRecord }.map(\.id)) }
+    var planChatIDs: Set<String> { Set(activeChats.lazy.filter { !$0.isScheduledRecord }.map(\.id)) }
 }
 
 struct ChatPlanPopover: View {
@@ -118,7 +118,7 @@ struct ChatPlanPopover: View {
         }
         ForEach(Array(plan.steps.enumerated()), id: \.element.id) { index, step in
             let status = plan.effectiveStatus(for: step, control: control, activeChatIDs: active)
-            let stepChat = stepChatID(step, control).flatMap { id in model.state.chats.first { $0.id == id } }
+            let stepChat = stepChatID(step, control).flatMap { id in model.chat(id) }
             let current = stepChat?.id == chat.id
             row(symbol: symbol(status), tint: status == .uncertain ? DeskPalette.attention : DeskPalette.muted,
                 title: "\(index + 1). \(step.title)", note: current ? L10n.text("этот чат", "this chat") : nil,
@@ -198,7 +198,7 @@ private struct HandoffPlanPopover: View {
 
     var body: some View {
         let control = model.handoffPlanControl(for: plan.id)
-        let activeChatIDs = Set(model.state.chats.filter { !$0.isArchived && !$0.isScheduledRecord }.map(\.id))
+        let activeChatIDs = Set(model.activeChats.filter { !$0.isScheduledRecord }.map(\.id))
         let cancelled = control.cancelledAt != nil
         let finished = plan.isFinished(control: control)
         let remainingSteps = model.remainingStepsForAutoAdvanceReview(plan: plan)
@@ -386,7 +386,7 @@ private struct HandoffPlanPopover: View {
                         let stepKey = step.id.lowercased()
                         let status = plan.effectiveStatus(for: step, control: control, activeChatIDs: activeChatIDs)
                         let stepChatID = control.stepChatIDs[stepKey] ?? step.completedByChatID
-                        let stepChat = stepChatID.flatMap { id in model.state.chats.first(where: { $0.id == id }) }
+                        let stepChat = stepChatID.flatMap { id in model.chat(id) }
                         let isDismissed = control.dismissedStepIDs.contains(stepKey)
                         let hasNextPending = plan.nextPendingStep(after: step.id, control: control) != nil
                         let canManualFallback = !cancelled && status != .completed && status != .skipped && status != .pending && hasNextPending

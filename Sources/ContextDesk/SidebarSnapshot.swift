@@ -162,14 +162,14 @@ extension DeskModel {
                                   changing: isChangingChat(chat.id), projectName: project?.name, projectPath: project?.path)
         }
         var snapshot = SidebarSnapshot()
-        let pinned = state.visiblePinnedChats
+        let pinned = state.visiblePinnedChats(activeChats)
         snapshot.hasFavorites = !pinned.isEmpty
         snapshot.favorites = pinned.filter { state.sidebarShowsFavorite($0, search: listing.search) }.map { row($0, favorite: true) }
         let listed = sidebarSections(listing)
         snapshot.matching = listed.matching; snapshot.hidden = listed.hidden
         let byProject = activeChatsByProject
         // A hidden routine chat still raises its project's mark when it needs the user.
-        let hiddenWaiting = Set(state.chats.lazy.filter { !$0.isArchived && self.state.sidebarHides($0) && waiting($0) != nil }.map(\.projectID))
+        let hiddenWaiting = Set(activeChats.lazy.filter { self.state.sidebarHides($0) && waiting($0) != nil }.map(\.projectID))
         snapshot.projects = listed.sections.map { section in
             let chats = byProject[section.project.id] ?? []
             let busyChats = chats.filter { isBusy(threadID: $0.id) }

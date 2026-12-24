@@ -35,7 +35,7 @@ extension DeskModel {
     /// Chats that wait by a check of an older build are checked once more.
     func resumeTurnChecks(now: Date = Date()) {
         let hidden = Set(state.projects.filter(\.isHidden).map(\.id))
-        for chat in state.chats where !chat.isArchived && !hidden.contains(chat.projectID) && !isBusy(threadID: chat.id) {
+        for chat in activeChats where !hidden.contains(chat.projectID) && !isBusy(threadID: chat.id) {
             let recent = chat.hasUnreadResponse || now.timeIntervalSince(chat.updated) < 24 * 3600
             if chat.currentTurnCheck.map(\.isOutdated) ?? recent { scheduleTurnCheck(chat.id) }
         }
@@ -68,7 +68,7 @@ extension DeskModel {
         if let check = chat.currentTurnCheck, !check.isOutdated { return check }
         let outcome = await triageTurn(chat)
         guard !Task.isCancelled, !isBusy(threadID: id),
-              let index = state.chats.firstIndex(where: { $0.id == id }), state.chats[index].updated == chat.updated,
+              let index = chatIndex(id), state.chats[index].updated == chat.updated,
               // The user settled or answered an outdated question while it was checked again.
               state.chats[index].turnCheck == chat.turnCheck else { return nil }
         let check = TurnCheck(checkedUpdatedAt: chat.updated, waits: outcome.decision == .waiting, summary: outcome.summary, question: outcome.question)

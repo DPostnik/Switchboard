@@ -337,7 +337,7 @@ import ContextCore
 
 extension DeskModel {
     func updateCrossReviewState(for chatID: String, _ mutate: (inout CrossReviewState) -> Void) {
-        guard let index = state.chats.firstIndex(where: { $0.id == chatID }),
+        guard let index = chatIndex(chatID),
               var current = state.chats[index].crossReview else { return }
         mutate(&current)
         guard state.chats[index].crossReview != current else { return }
@@ -469,7 +469,7 @@ extension DeskModel {
     func handleCrossReviewRoundFinished(chatID: String, review: CrossReview, round: Int, outcome: CrossReview.RoundOutcome) {
         guard !shuttingDown,
               crossReviews[chatID] === review,
-              let index = state.chats.firstIndex(where: { $0.id == chatID }),
+              let index = chatIndex(chatID),
               !state.chats[index].isArchived,
               var current = state.chats[index].crossReview,
               current.id == review.reviewID else { return }
@@ -512,7 +512,7 @@ extension DeskModel {
             outcomeLabel = "failed"
         }
 
-        if let chat = state.chats.first(where: { $0.id == chatID }),
+        if let chat = chat(chatID),
            !chatConnected(chatID),
            let connection = chat.nativeSession?.connection {
             Task { [weak self] in await self?.connectForContinuation(connection) }
@@ -543,7 +543,7 @@ extension DeskModel {
 
     func dismissCrossReview(chatID: String) {
         guard crossReviews[chatID] == nil else { return }
-        guard let index = state.chats.firstIndex(where: { $0.id == chatID }),
+        guard let index = chatIndex(chatID),
               let existing = state.chats[index].crossReview else { return }
         CrossReview.removeArtifacts(chatID: chatID, reviewID: existing.id)
         state.chats[index].crossReview = nil

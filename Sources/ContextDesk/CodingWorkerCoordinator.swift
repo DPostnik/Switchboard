@@ -84,7 +84,7 @@ import ContextTranscript
     }
 
     private func startCodingWorker(chatID: String, request: CodingWorkerRequest) {
-        guard let chatIndex = state.chats.firstIndex(where: { $0.id == chatID }),
+        guard let chatIndex = chatIndex(chatID),
               !state.chats[chatIndex].isArchived,
               !state.chats[chatIndex].isScheduledRecord,
               state.chats[chatIndex].chatSearch != true,
@@ -188,7 +188,7 @@ import ContextTranscript
         }
         CodingWorkerInbox.removeActiveMarker(chatID: chatID)
 
-        guard let index = state.chats.firstIndex(where: { $0.id == chatID }),
+        guard let index = chatIndex(chatID),
               var current = state.chats[index].codingWorker,
               current.id == workerID else { return }
 
@@ -243,7 +243,7 @@ import ContextTranscript
         for (chatID, run) in codingWorkers {
             run.stop()
             CodingWorkerInbox.removeActiveMarker(chatID: chatID)
-            if let index = state.chats.firstIndex(where: { $0.id == chatID }) {
+            if let index = chatIndex(chatID) {
                 if let progress = activity.codingWorkerProgress[chatID] {
                     state.chats[index].codingWorker?.updateProgress(turn: progress.turn, activity: progress.activity)
                 }
@@ -254,7 +254,7 @@ import ContextTranscript
     }
 
     func dismissCodingWorker(chatID: String) {
-        guard let index = state.chats.firstIndex(where: { $0.id == chatID }),
+        guard let index = chatIndex(chatID),
               state.chats[index].codingWorker?.isActive != true else { return }
         state.chats[index].codingWorker = nil
         persist()
@@ -279,7 +279,7 @@ struct CodingWorkerBar: View {
     let columnWidth: CGFloat
 
     private var worker: CodingWorkerState? {
-        var worker = model.state.chats.first(where: { $0.id == chatID })?.codingWorker
+        var worker = model.chat(chatID)?.codingWorker
         if let progress = model.activity.codingWorkerProgress[chatID] {
             worker?.updateProgress(turn: progress.turn, activity: progress.activity)
         }

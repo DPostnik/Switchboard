@@ -45,7 +45,7 @@ extension DeskModel {
     func changeBrowserProfile(chatID: String, action: BrowserProfileAction) async throws {
         guard !isBusy(threadID: chatID), !isChangingChat(chatID),
               !pending.contains(where: { $0.threadID == chatID }),
-              let chat = state.chats.first(where: { $0.id == chatID }),
+              let chat = chat(chatID),
               let session = chat.nativeSession, let client = client(session.connection),
               let project = state.projects.first(where: { $0.id == chat.projectID }),
               let runtime = Bundle.main.resourceURL?.appendingPathComponent("BrowserRuntime"),

@@ -239,7 +239,7 @@ import ContextCore
     /// and the agent never opened a tab: no session could close it. Quit it only if every tab is blank.
     func closeIdleRunBrowser(_ id: UUID) {
         guard !schedulerStopping, let thread = jobLedger.runs.first(where: { $0.id == id })?.threadID,
-              let session = state.chats.first(where: { $0.id == thread })?.nativeSession,
+              let session = chat(thread)?.nativeSession,
               let resources = Bundle.main.resourceURL else { return }
         let runtime = resources.appendingPathComponent("BrowserRuntime")
         Task.detached {

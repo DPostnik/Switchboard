@@ -16,7 +16,7 @@ import ContextCore
 
     /// Records (or clears) the offer when a turn completes. Any other completion makes an earlier offer obsolete.
     func noteLimitStop(threadID: String, completion: AgentTurnCompletion) {
-        guard let index = state.chats.firstIndex(where: { $0.id == threadID }), !state.chats[index].isScheduledRecord else { return }
+        guard let index = chatIndex(threadID), !state.chats[index].isScheduledRecord else { return }
         guard let stop = completion.usageLimit else {
             if state.chats[index].limitResume != nil { state.chats[index].limitResume = nil; persist() }
             return
@@ -31,7 +31,7 @@ import ContextCore
     }
 
     func armLimitResume(_ id: String, now: Date = Date()) {
-        guard let index = state.chats.firstIndex(where: { $0.id == id }), !state.chats[index].isArchived,
+        guard let index = chatIndex(id), !state.chats[index].isArchived,
               let resume = state.chats[index].limitResume, !resume.isArmed,
               let reset = limitResumeReset(state.chats[index], now: now) else { return }
         state.chats[index].limitResume = resume.armed(reset: reset, now: now)
@@ -44,20 +44,20 @@ import ContextCore
 
     /// Cancels the planned continuation and shows the offer again.
     func cancelLimitResume(_ id: String) {
-        guard let index = state.chats.firstIndex(where: { $0.id == id }), state.chats[index].limitResume?.isArmed == true else { return }
+        guard let index = chatIndex(id), state.chats[index].limitResume?.isArmed == true else { return }
         state.chats[index].limitResume?.continueAt = nil
         persist()
     }
 
     /// Forgets the offer and any planned continuation (the user wrote, dismissed it, or the chat left).
     func dropLimitResume(_ id: String) {
-        guard let index = state.chats.firstIndex(where: { $0.id == id }), state.chats[index].limitResume != nil else { return }
+        guard let index = chatIndex(id), state.chats[index].limitResume != nil else { return }
         state.chats[index].limitResume = nil
         persist()
     }
 
     func limitResumeSituation(_ id: String) -> LimitResume.Situation {
-        guard let chat = state.chats.first(where: { $0.id == id }) else { return .init(exists: false, archived: false, ready: false, busy: false) }
+        guard let chat = chat(id) else { return .init(exists: false, archived: false, ready: false, busy: false) }
         let ready = !shuttingDown && !chat.isScheduledRecord && chatConnected(id) && chatAuthenticated(id)
         let busy = isBusy(threadID: id) || isSending(threadID: id) || isChangingChat(id) || pending.contains { $0.threadID == id }
             || queuedMessages.contains { $0.threadID == id } || backgroundWaits[id] != nil

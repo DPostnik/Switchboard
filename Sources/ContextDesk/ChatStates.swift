@@ -62,7 +62,7 @@ extension DeskModel {
 
     /// The user settles a failed or asking chat without a reply; a later turn is judged anew.
     func clearChatWaiting(_ id: String) {
-        guard let index = state.chats.firstIndex(where: { $0.id == id }) else { return }
+        guard let index = chatIndex(id) else { return }
         var chat = state.chats[index]
         chat.lastTurnFailed = nil
         if var check = chat.currentTurnCheck { check.waits = false; chat.turnCheck = check }

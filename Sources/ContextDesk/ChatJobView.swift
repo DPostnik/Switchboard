@@ -11,7 +11,7 @@ struct ChatJobPanel: View {
     @State private var draft = ""
 
     var body: some View {
-        let job = model.state.chats.first { $0.id == chatID }?.job
+        let job = model.chat(chatID)?.job
         VStack(alignment: .leading, spacing: 14) {
             if let job, !editing {
                 if job.isActive { active(job) } else { closed(job) }

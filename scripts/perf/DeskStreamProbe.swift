@@ -18,6 +18,9 @@ import AgentContract
 ///                                    "modes": no stream; switches between Overview, a chat in it and Chats, and reports
 ///                                    for each step the longest main run loop turn and the main thread's CPU time
 ///
+///                                    "state": no window; milliseconds of single model operations (see `measureState`)
+///   SWITCHBOARD_DESK_STREAM_ARCHIVED archived chats added to the list (default 0)
+///
 /// Event mix per 8 s (one tool call every 1.6 s): 200 text deltas (40 ms apart), 10 tool items (start and finish),
 /// 5 status lines, 10 usage reports and 2-3 sub-agent updates.
 @main struct DeskStreamProbe {
@@ -70,6 +73,12 @@ import AgentContract
                 chats.append(chat)
             }
         }
+        for index in 0..<(Int(env["SWITCHBOARD_DESK_STREAM_ARCHIVED"] ?? "0") ?? 0) {
+            var chat = Chat(id: UUID().uuidString, projectID: projects[index % 4].id, title: "Archived probe chat \(index)", model: "fixture")
+            chat.updated = Date(timeIntervalSince1970: 1_690_000_000 - Double(index)); chat.archived = true
+            chat.recap = "A finished chat with a one-line summary."
+            chats.append(chat)
+        }
         model.state.projects = projects
         model.state.chats = chats
         // Recorded items check the chat's identity against the stored state, as in the app.
@@ -84,6 +93,12 @@ import AgentContract
             return item
         }
         let session = try require(chat.nativeSession)
+        if env["SWITCHBOARD_DESK_STREAM_MODE"] == "state" {
+            // The newest chats come last in the app's list, after the archive.
+            model.state.chats = Array(chats.dropFirst(100)) + chats.prefix(100)
+            try JSONSerialization.data(withJSONObject: measureState(model, chat: chat), options: [.prettyPrinted, .sortedKeys]).write(to: URL(fileURLWithPath: path))
+            return
+        }
         let window = NSWindow(contentRect: NSRect(x: 80, y: 80, width: 1200, height: 800), styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
         let host = NSHostingView(rootView: DeskView(model: model).frame(minWidth: 900, minHeight: 620))
@@ -172,6 +187,30 @@ import AgentContract
             "scope": "Synthetic DeskView 1200x800, 4 projects x 25 chats, one streaming chat; release build; no agents or app state",
         ]
         try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: URL(fileURLWithPath: path))
+    }
+
+    /// Medians of 30 runs, in milliseconds.
+    @MainActor static func measureState(_ model: DeskModel, chat: Chat) -> [String: Any] {
+        var recap = 0
+        func change() { recap += 1; if let index = model.state.chats.firstIndex(where: { $0.id == chat.id }) { model.state.chats[index].recap = "Recap \(recap)" } }
+        func median(_ prepare: () -> Void = {}, _ body: () -> Void) -> Double {
+            let values = (0..<30).map { _ in
+                prepare()
+                let start = CACurrentMediaTime(); body()
+                return (CACurrentMediaTime() - start) * 1000
+            }
+            return (values.sorted()[15] * 1000).rounded() / 1000
+        }
+        let index = model.state.chats.firstIndex { $0.id == chat.id } ?? 0
+        let listing = SidebarListing(expanded: Set(model.state.projects.map(\.id)))
+        return ["chats": model.state.chats.count,
+                "find_session": median { _ = try? model.sessionForChat(chat.id) },
+                "find_session_after_change": median(change) { _ = try? model.sessionForChat(chat.id) },
+                "chat_by_id_after_change": median(change) { _ = model.chat(chat.id) },
+                "change_one_field": median { recap += 1; model.state.chats[index].recap = "Recap \(recap)" },
+                "sidebar_after_change": median(change) { _ = model.sidebarSnapshot(listing) },
+                "overview_after_change": median(change) { _ = model.overviewChats },
+                "attention_after_change": median(change) { _ = model.attentionChats }]
     }
 
     /// Every step three times; the numbers are medians. The switch of the toolbar changes the mode inside an animation.

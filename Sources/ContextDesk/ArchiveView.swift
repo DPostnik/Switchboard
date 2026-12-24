@@ -217,7 +217,7 @@ struct ArchiveView: View {
         .sheet(item: $summary) { record in
             ArchiveSummaryDetail(record: record) {
                 summary = nil
-                if let chat = model.state.chats.first(where: { $0.id == record.threadID }) {
+                if let chat = model.chat(record.threadID) {
                     Task { await model.openChat(chat) }
                 }
             }

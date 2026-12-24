@@ -244,7 +244,7 @@ private struct ProjectVerificationView: View {
     private func chatDisplayName(for requester: [String: String]?) -> String? {
         guard let requester,
               let id = RestartContinuation.chatID(requestedBy: requester, in: model.state.chats),
-              let chat = model.state.chats.first(where: { $0.id == id }) else { return nil }
+              let chat = model.chat(id) else { return nil }
         return chat.title
     }
 

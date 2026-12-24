@@ -152,7 +152,7 @@ struct DeskView: View {
             Button(L10n.text("Удалить", "Delete"), role: .destructive) { Task { await model.deleteProject(project.id) }; deletingProject = nil }
             Button(L10n.text("Отмена", "Cancel"), role: .cancel) { deletingProject = nil }
         } message: { project in
-            let count = model.state.chats.filter { $0.projectID == project.id && !$0.isArchived }.count
+            let count = model.activeChats.filter { $0.projectID == project.id }.count
             Text(L10n.text("«\(project.name)» пропадёт из списка, его чаты (\(count)) уйдут в архив. Файлы в папке не трогаются. Проект вернётся, если восстановить его чат из архива или снова добавить папку.",
                            "\(project.name) leaves the list and its chats (\(count)) go to the archive. Files in the folder are not touched. The project comes back when you restore one of its chats from the archive or add the folder again."))
         }
@@ -469,7 +469,7 @@ struct DeskView: View {
     }
     /// The "…" menu and the right-click menu of a project row; one list keeps them identical.
     private func projectActions(_ project: Project) -> [SidebarMenuAction] {
-        ProjectMenu.actions(path: project.path, hasChats: model.state.chats.contains { $0.projectID == project.id && !$0.isArchived },
+        ProjectMenu.actions(path: project.path, hasChats: model.activeChats.contains { $0.projectID == project.id },
                             settings: { permissionsProject = project }, newChat: { startChat(in: project) },
                             rename: { startRenaming(project) },
                             selectAllChats: { selection.select((model.activeChatsByProject[project.id] ?? []).map(\.id)) },
@@ -752,7 +752,7 @@ struct DeskView: View {
         model.sidebarSections(sidebarListing).sections.first { $0.project.id == project }.map { ($0.chats + $0.done).map(\.id) } ?? []
     }
     private var activeChatIDs: Set<String> {
-        Set(model.state.chats.lazy.filter { !$0.isArchived }.map(\.id))
+        Set(model.activeChats.map(\.id))
     }
     private var canArchiveSelection: Bool {
         !archivingSelection && selection.ids.allSatisfy { model.canDeleteChat($0) }

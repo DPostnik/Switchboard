@@ -453,12 +453,12 @@ final class StallTracer: @unchecked Sendable {
             $0.withMemoryRebound(to: natural_t.self, capacity: Int(count)) { thread_get_state(thread, ARM_THREAD_STATE64, $0, &count) }
         }
         guard result == KERN_SUCCESS else { return [] }
-        let address: UInt = 0x7FFF_FFFF_FFFF // without pointer authentication bits
-        var addresses = [UInt(registers.__pc) & address], frame = UInt(registers.__fp), lowest = UInt(registers.__sp)
+        let address: UInt = 0x7FFF_FFFF_FFFF // without pointer authentication bits and the async frame mark of a frame pointer
+        var addresses = [UInt(registers.__pc) & address], frame = UInt(registers.__fp) & address, lowest = UInt(registers.__sp)
         while addresses.count < 512, frame >= lowest, frame % 16 == 0, frame <= stackTop - 16, let record = UnsafePointer<UInt>(bitPattern: frame) {
             addresses.append(record[1] & address)
             lowest = frame + 16
-            frame = record[0]
+            frame = record[0] & address
         }
         return addresses
     }

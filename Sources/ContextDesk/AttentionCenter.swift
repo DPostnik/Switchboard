@@ -16,7 +16,7 @@ import ContextCore
     func recordAttention(_ run: JobRun, status: JobRunStatus, output: String) async {
         var text = output
         // App chats keep the final answer in the engine's history; a print-run record already passed it as output.
-        if let thread = run.threadID, state.chats.first(where: { $0.id == thread })?.isScheduledRecord != true,
+        if let thread = run.threadID, chat(thread)?.isScheduledRecord != true,
            let answer = await finalAnswer(threadID: thread, turnID: run.turnID) {
             text = answer + "\n" + output
         }

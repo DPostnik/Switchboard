@@ -143,7 +143,7 @@ private let checkpointLog = Logger(subsystem: AppLog.subsystem, category: "check
 // MARK: - Model hooks
 
 @MainActor extension DeskModel {
-    private var runningChatIDs: Set<String> { Set(state.chats.lazy.map(\.id).filter { self.isBusy(threadID: $0) }) }
+    private var runningChatIDs: Set<String> { Set(runs.lazy.filter { $0.value.running && self.hasChat($0.key) }.map(\.key)) }
 
     /// Called right before a message goes to the engine; waits briefly for the start checkpoint.
     func noteTurnStarted(chatID: String, turnID: String) {
@@ -164,7 +164,7 @@ private let checkpointLog = Logger(subsystem: AppLog.subsystem, category: "check
         guard let measuring = turnCheckpoints.turnCompleted(chatID: chatID, turnID: turnID, running: runningChatIDs) else { return }
         Task { [weak self] in
             guard let changes = await measuring.value, let self else { return }
-            guard state.chats.contains(where: { $0.id == chatID }) else { return }
+            guard hasChat(chatID) else { return }
             do { try await store.saveTurnChanges(threadID: chatID, turnID: turnID, changes: changes) }
             catch { checkpointLog.error("Could not save turn changes: \(error.localizedDescription, privacy: .public)"); return }
             if mobileRemote.attachmentsEnabled, let record = chat(chatID), state.remoteProjectIDs.contains(record.projectID.uuidString),
@@ -186,7 +186,7 @@ private let checkpointLog = Logger(subsystem: AppLog.subsystem, category: "check
 
     /// Restoring files is unavailable while any chat working in the same folder or repository is running.
     func turnChangesBlocked(_ changes: TurnChanges, chatID: String?) -> Bool {
-        let projectID = chatID.flatMap { id in state.chats.first { $0.id == id }?.projectID }
+        let projectID = chatID.flatMap { id in chat(id)?.projectID }
         let repository = changes.repository
         return state.chats.contains { chat in
             guard isBusy(threadID: chat.id) else { return false }

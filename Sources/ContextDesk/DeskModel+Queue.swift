@@ -68,7 +68,7 @@ import AgentContract
     }
     /// A refused edit keeps the user's text: it goes into the open chat's empty composer and the notice says so.
     private func refuseQueueEdit(_ text: String, threadID: String, notice: String) {
-        guard state.chats.contains(where: { $0.id == threadID }) else { return } // The chat itself was deleted.
+        guard hasChat(threadID) else { return } // The chat itself was deleted.
         AppLog.delivery.notice("Queued message edit refused in chat \(threadID, privacy: .public): it is no longer waiting")
         if threadID == chatID, !isArchived(threadID), !composer.hasText {
             composer.text = text
@@ -178,7 +178,7 @@ import AgentContract
     @discardableResult
     func queueContinuation(_ id: String, text: String, localID: String = "local-user:" + UUID().uuidString,
                            removingLimitResume: Bool = false, model: String? = nil, effort: String? = nil) -> Bool {
-        guard let index = state.chats.firstIndex(where: { $0.id == id }), !state.chats[index].isArchived, chatIsAvailable(id) else { return false }
+        guard let index = chatIndex(id), !state.chats[index].isArchived, chatIsAvailable(id) else { return false }
         let chat = state.chats[index]
         if removingLimitResume { state.chats[index].limitResume = nil }
         state.queuedMessages = queuedMessages + [QueuedMessage(id: localID, threadID: id,
@@ -197,7 +197,7 @@ import AgentContract
     }
     /// What keeps the app from being idle, listed in the Restart menu while a restart waits.
     var restartBlockers: [String] {
-        func title(_ id: String) -> String { state.chats.first { $0.id == id }?.title ?? L10n.text("новый чат", "new chat") }
+        func title(_ id: String) -> String { chat(id)?.title ?? L10n.text("новый чат", "new chat") }
         var reasons: Set<String> = []
         if isBootstrapping || isLaunchConnecting || anyAgentConnecting { reasons.insert(L10n.text("Подключение к агентам", "Connecting to agents")) }
         for (id, run) in runs where run.running || run.sending {
