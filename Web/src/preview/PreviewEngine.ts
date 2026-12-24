@@ -4,7 +4,9 @@ import type { AttachmentUpload } from '../protocol/attachment'
 import { commands, isQueueControlText, validateCommand } from '../protocol/commands'
 import { chatKey, receiptKey } from '../protocol/receipts'
 import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteOverviewCard } from '../protocol/types'
-import { idleVoice, type EngineState } from '../sync/engine'
+import { mergeTranscript } from '../protocol/messages'
+import { isMessageCommand, retryCommand, trackOutgoing } from '../protocol/outgoing'
+import { idleVoice, settledOutgoing, type EngineState } from '../sync/engine'
 import { previewOwner, previewState } from './fixtures'
 
 export class PreviewEngine implements EngineLike {
@@ -19,6 +21,10 @@ export class PreviewEngine implements EngineLike {
   }
   getState = (): EngineState => this.state
 
+  /** `send=slow|fail|unknown|reject`: what happens to the first attempt of every message. */
+  private readonly outcome = new URLSearchParams(location.search).get('send')
+  private refused = new Set<string>()
+
   /** `mac=offline` hides the Mac's Presence; `server=offline` drops the server connection after the first sync. */
   private static initialState(): EngineState {
     const state = previewState()
@@ -30,6 +36,7 @@ export class PreviewEngine implements EngineLike {
 
   private set(patch: Partial<EngineState>): void {
     this.state = { ...this.state, ...patch }
+    this.state.outgoing = settledOutgoing(this.state)
     for (const listener of this.listeners) listener()
   }
 
@@ -81,21 +88,60 @@ export class PreviewEngine implements EngineLike {
       this.set({ chatErrors: { ...this.state.chatErrors, [key]: { ru: 'Команда не прошла проверку.', en: 'The command failed validation.' } } })
       return null
     }
-    this.set({ inFlight: new Set([...this.state.inFlight, key]) })
+    const chat = this.chat(command.chat)
+    const message = isMessageCommand(command)
+    this.set({
+      inFlight: new Set([...this.state.inFlight, key]),
+      ...(message ? { outgoing: trackOutgoing(this.state.outgoing, command, mergeTranscript(null, chat?.messages ?? [])) } : {}),
+    })
     if (upload) {
       for (const fraction of [0.25, 0.6, 1]) {
         upload.progress(fraction)
         await new Promise((resolve) => setTimeout(resolve, 180))
       }
     } else {
-      await new Promise((resolve) => setTimeout(resolve, 350))
+      await new Promise((resolve) => setTimeout(resolve, this.outcome === 'slow' ? 3000 : 350))
     }
     const inFlight = new Set(this.state.inFlight)
     inFlight.delete(key)
-    this.set({ inFlight, commands: [command, ...this.state.commands], own: new Set([...this.state.own, command.id]) })
-    setTimeout(() => this.setStatus(command.id, 'claimed'), 700)
-    setTimeout(() => this.apply(command), 1400)
+    if (message && !this.refused.has(command.text) && (this.outcome === 'fail' || this.outcome === 'unknown')) {
+      this.refused.add(command.text)
+      if (this.outcome === 'unknown') this.set({ inFlight, receipts: this.state.receipts.record(command) })
+      else this.set({ inFlight, outgoing: this.state.outgoing.map((item) => (item.command.id === command.id ? { ...item, status: 'failed' } : item)) })
+      return null
+    }
+    this.deliver(command, inFlight)
     return command
+  }
+
+  private chat(id: string): RemoteChat | undefined {
+    return this.state.devices.flatMap((device) => device.snapshot.chats).find((chat) => chat.id === id)
+  }
+
+  private deliver(command: RemoteCommand, inFlight = this.state.inFlight): void {
+    this.set({ inFlight, commands: [command, ...this.state.commands], own: new Set([...this.state.own, command.id]) })
+    // An offline Mac leaves the command in the queue.
+    if (!this.state.macs.size) return
+    const pace = this.outcome === 'slow' ? 5 : 1
+    setTimeout(() => this.setStatus(command.id, 'claimed'), 700 * pace)
+    setTimeout(() => {
+      if (this.outcome === 'reject' && isMessageCommand(command) && !this.refused.has(command.text)) {
+        this.refused.add(command.text)
+        this.setStatus(command.id, 'rejected')
+      } else this.apply(command)
+    }, 1400 * pace)
+  }
+
+  async retry(id: string): Promise<void> {
+    const item = this.state.outgoing.find((value) => value.command.id === id)
+    if (!item) return
+    const command = this.state.receipts.contains(id) ? item.command : retryCommand(item, this.chat(item.command.chat))
+    this.set({ receipts: this.state.receipts.remove(id), outgoing: this.state.outgoing.map((value) => (value === item ? { ...item, command, status: 'pending' } : value)) })
+    this.deliver(command)
+  }
+
+  forget(id: string): void {
+    this.set({ receipts: this.state.receipts.remove(id), outgoing: this.state.outgoing.filter((item) => item.command.id !== id) })
   }
 
   async downloadOriginal(): Promise<Blob> {
@@ -109,11 +155,15 @@ export class PreviewEngine implements EngineLike {
     const message = (role: string, text: string) => ({ id: 'preview-' + Math.random().toString(36).slice(2), role, text })
     switch (command.kind) {
       case 'send':
-        this.updateChat(command.chat, (chat) => ({ ...chat, running: true, runningSince: now, activity: 'Thinking', messages: [...chat.messages, message('user', command.text)] }))
+        this.updateChat(command.chat, (chat) => ({ ...chat, running: true, runningSince: now, activity: 'Thinking', messages: [...chat.messages, { ...message('user', command.text), id: 'local-user:remote:' + command.id }] }))
+        // As on the Mac, the agent's own ID replaces the temporary one.
+        setTimeout(() => this.updateChat(command.chat, (chat) => ({ ...chat, messages: chat.messages.map((value) => (value.id === 'local-user:remote:' + command.id ? { ...value, id: 'agent-' + command.id } : value)) })), 1200)
         setTimeout(() => this.updateChat(command.chat, (chat) => ({ ...chat, running: false, activity: null, messages: [...chat.messages, message('assistant', 'Sample answer from the preview. **Nothing was sent** to a Mac.')] })), 2500)
         break
       case 'queue':
         if (isQueueControlText(command.text)) break
+        // The Mac sends a queued message at once when the chat is idle.
+        if (!this.chat(command.chat)?.running) return this.apply({ ...command, kind: 'send' })
         this.updateChat(command.chat, (chat) => ({ ...chat, queue: [...(chat.queue ?? []), { id: 'q-' + command.id, text: command.text, command: command.id }], queueCount: (chat.queueCount ?? chat.queue?.length ?? 0) + 1 }))
         break
       case 'interrupt':
@@ -175,7 +225,9 @@ export class PreviewEngine implements EngineLike {
     this.setStatus(command.id, 'submitted')
   }
 
-  async checkDelivery(): Promise<void> {}
+  async checkDelivery(receipt: RemoteCommand): Promise<void> {
+    this.set({ undelivered: new Set([...this.state.undelivered, receipt.id]) })
+  }
   async resend(): Promise<void> {}
   discard(): void {}
   clearError(key: string): void {

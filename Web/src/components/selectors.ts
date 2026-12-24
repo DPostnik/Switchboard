@@ -1,5 +1,7 @@
+import { s, type StringKey } from '../i18n/strings'
 import { createsChat, handoffCommandProposalID, isChatReadControlText, isQueueControlText } from '../protocol/commands'
 import { chatKey } from '../protocol/receipts'
+import { deliveryPhase, outgoingKey, type DeliveryPhase, type Outgoing } from '../protocol/outgoing'
 import type { RemoteCommand, RemoteDevice } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
 
@@ -16,6 +18,21 @@ export function pendingCreations(state: EngineState, device: RemoteDevice): Remo
     seen.add(command.id)
     return !listed.has(command.chat) && command.status !== 'rejected' && command.status !== 'uncertain'
   })
+}
+
+/** Messages this browser sent to a chat that its transcript does not settle yet. */
+export function chatOutgoing(state: EngineState, key: string): Outgoing[] {
+  return state.outgoing.filter((item) => outgoingKey(item) === key)
+}
+
+const phaseTexts: Record<DeliveryPhase, StringKey> = {
+  sending: 'sending', unknown: 'deliveryUnknown', failed: 'messageNotSent', pending: 'statusPending', claimed: 'statusClaimed',
+  submitted: 'statusSubmitted', rejected: 'statusRejected', uncertain: 'statusUncertain',
+}
+
+export function deliveryText(state: EngineState, item: Outgoing): string {
+  const phase = deliveryPhase(item, state)
+  return s(phase === 'pending' && !state.macs.has(item.command.device.toLowerCase()) ? 'waitingOfflineMac' : phaseTexts[phase])
 }
 
 /** The latest command this tab sent in a chat, for its delivery line. */
@@ -41,6 +58,7 @@ export function unlistedQueueCommands(state: EngineState, device: string, chat: 
   const listed = new Set((chat.queue ?? []).flatMap((item) => (item.command ? [item.command.toLowerCase()] : [])))
   return state.commands.filter((command) => command.device.toLowerCase() === device.toLowerCase() && command.chat === chat.id
     && ['queue', 'interrupt'].includes(command.kind) && !isQueueControlText(command.text)
+    && !state.outgoing.some((item) => item.command.id === command.id)
     && ['pending', 'claimed'].includes(command.status) && !listed.has(command.id.toLowerCase())).reverse()
 }
 

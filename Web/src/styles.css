@@ -573,6 +573,9 @@ button:disabled { cursor: default; }
 }
 .message-note { font-size: var(--fs-caption); color: var(--muted); margin-top: 6px; }
 .message-note.error { color: var(--problem); }
+.delivery { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; max-width: min(100%, 620px); margin-top: 4px; text-align: right; }
+.delivery-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+@media (hover: none) { .delivery-actions .button { min-height: 40px; } }
 .message-tools { display: flex; margin-top: 4px; height: 24px; opacity: 0; transition: opacity 0.12s; }
 .message.user .message-tools { justify-content: flex-end; }
 .message:hover .message-tools, .message-tools:focus-within { opacity: 1; }

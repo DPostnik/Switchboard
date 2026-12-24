@@ -3,6 +3,7 @@ import { s } from '../i18n/strings'
 import { commands, limits, utf8Length } from '../protocol/commands'
 import { appendDictatedText } from '../protocol/dictation'
 import { chatKey } from '../protocol/receipts'
+import { deliveryPhase, isMessageCommand } from '../protocol/outgoing'
 import { chatModels, chatRoles, findProject } from '../protocol/snapshot'
 import type { RemoteChat, RemoteChatOptions, RemoteCommand, RemoteDevice } from '../protocol/types'
 import type { EngineState, VoiceState } from '../sync/engine'
@@ -13,12 +14,21 @@ import { commandStatusText, statusTone } from './format'
 import { Icon } from './Icon'
 import { shouldSubmitOnEnter } from './keys'
 import { ProviderIcon, providerOf } from './ProviderIcon'
-import { latestOwnCommand } from './selectors'
+import { chatOutgoing, latestOwnCommand } from './selectors'
 import { useAttachments } from './useAttachments'
 import { isCoarsePointer } from './useMediaQuery'
 
 /** Drafts survive switching chats within the tab. */
 const drafts = new Map<string, string>()
+
+const draftListeners = new Set<(key: string) => void>()
+
+/** Puts the text of an undelivered message back into the chat's message field, after what is already typed there. */
+export function returnToDraft(key: string, text: string): void {
+  const typed = drafts.get(key) ?? ''
+  drafts.set(key, typed.trim() ? typed + '\n\n' + text : text)
+  for (const listener of draftListeners) listener(key)
+}
 
 type Action = 'send' | 'queue' | 'interrupt'
 
@@ -93,6 +103,11 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
       return next
     })
   }
+  useEffect(() => {
+    const listener = (changed: string) => { if (changed === key) setDraftState(drafts.get(key) ?? '') }
+    draftListeners.add(listener)
+    return () => { draftListeners.delete(listener) }
+  }, [key])
   useEffect(() => () => engine.cancelVoice(key), [engine, key])
   const capable = findProject(device, chat.project)?.attachmentVersion === 1
   const [delivery, setDelivery] = useState<string | null>(null)
@@ -153,24 +168,31 @@ export function Composer({ engine, state, device, chat }: { engine: EngineLike; 
     if (blocked || attachments.loading || !hasContent || tooLong || voiceActiveHere) return
     const sentPhotos = attachments.photos
     const sentOriginal = attachments.original
-    const command = await engine.perform(() => {
+    // The Mac refuses a plain message while an earlier one is on its way; its queue takes both in order.
+    const waiting = chat.canQueue === true
+      && chatOutgoing(state, key).some((item) => ['pending', 'claimed', 'submitted'].includes(deliveryPhase(item, state)))
+    let id = ''
+    const sent = engine.perform(() => {
       const build = () => {
         switch (action) {
           case 'queue': return commands.queue(base, chat.id, text)
           case 'interrupt': return commands.interrupt(base, chat.id, chat.turn ?? '', text)
-          default: return commands.send(base, chat.id, text, chat.turn)
+          default: return waiting ? commands.queue(base, chat.id, text) : commands.send(base, chat.id, text, chat.turn)
         }
       }
       const value = build()
       if (sentPhotos.length) value.photos = sentPhotos
+      id = value.id
       return value
     }, attachments.upload)
-    if (command) {
+    // From here the chat shows the message with its delivery; the field gets the text back only if nothing left the browser.
+    const shown = () => engine.getState().outgoing.some((item) => item.command.id === id)
+    if (shown()) setDraft('')
+    const command = await sent
+    if (command || shown()) {
       attachments.clearSent(sentPhotos, sentOriginal)
       if (sentOriginal) refreshDelivery()
-    }
-    // The draft clears only after the queue holds the command, and only if unchanged meanwhile.
-    if (command && (drafts.get(key) ?? '') === text) setDraft('')
+    } else if (id && !(drafts.get(key) ?? '')) setDraft(text)
   }
   const stop = () => void engine.perform(() => commands.stop(base, chat.id, chat.turn))
 
@@ -386,9 +408,9 @@ function ChatChips({ engine, device, chat, disabled }: { engine: EngineLike; dev
   )
 }
 
-/** State of the latest message, stop, settings change or reply this tab sent in the chat; fades once delivered. */
+/** State of the latest stop or settings change this tab sent in the chat; fades once delivered. A message shows its own. */
 function CommandLine({ state, device, chat }: { state: EngineState; device: RemoteDevice; chat: RemoteChat }) {
-  const command: RemoteCommand | undefined = latestOwnCommand(state, device.id, chat.id, ['send', 'queue', 'interrupt', 'stop', 'configure', 'restore', 'create', 'search'])
+  const command: RemoteCommand | undefined = latestOwnCommand(state, device.id, chat.id, ['send', 'queue', 'interrupt', 'stop', 'configure', 'restore', 'search'])
   const [hidden, setHidden] = useState<string | null>(null)
   const done = command?.status === 'submitted' || command?.status === 'stop_requested'
   useEffect(() => {
@@ -396,6 +418,6 @@ function CommandLine({ state, device, chat }: { state: EngineState; device: Remo
     const timer = setTimeout(() => setHidden(command.id + command.status), 8000)
     return () => clearTimeout(timer)
   }, [command, done])
-  if (!command || hidden === command.id + command.status) return null
+  if (!command || isMessageCommand(command) || hidden === command.id + command.status) return null
   return <div className={'composer-note status-line ' + statusTone(command.status)} role="status">{commandStatusText(command)}</div>
 }

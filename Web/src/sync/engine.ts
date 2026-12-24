@@ -4,7 +4,7 @@ import type { RealtimeChannel, SupabaseClient } from '@supabase/supabase-js'
 import type { Bilingual } from '../i18n'
 import { fetchOriginal, uploadAttachment, type AttachmentUpload } from '../protocol/attachment'
 import { RemoteAPI, RemoteError } from '../protocol/api'
-import { commands, newCommandID, validateCommand } from '../protocol/commands'
+import { commands, newCommandID, queueRemovePrefix, validateCommand } from '../protocol/commands'
 import {
   MAX_VOICE_BASE64_LENGTH,
   MAX_VOICE_SEQUENCE,
@@ -13,7 +13,20 @@ import {
   parseVoicePacket,
 } from '../protocol/dictation'
 import { Receipts, chatKey, receiptKey } from '../protocol/receipts'
-import { normalizeWebMessages } from '../protocol/messages'
+import { mergeTranscript, normalizeWebMessages, type TranscriptMessage } from '../protocol/messages'
+import {
+  advanceOutgoing,
+  canRetry,
+  deliveryPhase,
+  isMessageCommand,
+  outgoingKey,
+  outgoingStorageKey,
+  parseOutgoing,
+  retryCommand,
+  serializeOutgoing,
+  trackOutgoing,
+  type Outgoing,
+} from '../protocol/outgoing'
 import { channelName, parseInvalidation, presenceRole, presentMacs } from '../protocol/realtime'
 import { changedChats, mergeFetched, pruneReadCompletions, replaceDevice } from '../protocol/snapshot'
 import type { RemoteChat, RemoteCommand, RemoteDevice, WebMessage } from '../protocol/types'
@@ -65,6 +78,8 @@ export interface EngineState {
   own: ReadonlySet<string>
   macs: ReadonlySet<string>
   receipts: Receipts
+  /** Messages sent from this browser that the published transcript does not settle yet, oldest first. */
+  outgoing: readonly Outgoing[]
   /** Receipts the cloud lookup did not find after their send had ended. */
   undelivered: ReadonlySet<string>
   /** Chat or creation keys with a submission in flight. */
@@ -220,6 +235,15 @@ function describeVoiceError(error: unknown): Bilingual {
   return describeError(error)
 }
 
+/** The state's sent messages, brought up to date with its commands, desktop queues and transcripts. */
+export function settledOutgoing(state: EngineState): readonly Outgoing[] {
+  return advanceOutgoing(state.outgoing, state.commands, (item) => {
+    const { device, chat: id } = item.command
+    const chat = state.devices.find((value) => value.id.toLowerCase() === device.toLowerCase())?.snapshot.chats.find((value) => value.id === id)
+    return chat ? { chat, messages: mergeTranscript(state.web[outgoingKey(item)]?.messages, chat.messages) } : null
+  })
+}
+
 export class Engine {
   readonly api: RemoteAPI
   readonly owner: string
@@ -269,14 +293,17 @@ export class Engine {
     this.api = new RemoteAPI(client)
     this.receiptStorage = 'switchboard.receipts.' + owner.toLowerCase()
     let stored: string | null = null
+    let sent: string | null = null
     try {
       stored = localStorage.getItem(this.receiptStorage)
+      sent = localStorage.getItem(outgoingStorageKey(owner))
     } catch {
       stored = null
     }
+    const outgoing = parseOutgoing(sent)
     this.state = {
-      connection: 'stopped', error: null, synced: false, devices: [], commands: [], own: new Set(), macs: new Set(),
-      receipts: Receipts.parse(stored), undelivered: new Set(), inFlight: new Set(), chatErrors: {}, web: {}, lastActive: {}, webTables: null,
+      connection: 'stopped', error: null, synced: false, devices: [], commands: [], own: new Set(outgoing.map((item) => item.command.id)), macs: new Set(),
+      receipts: Receipts.parse(stored), outgoing, undelivered: new Set(), inFlight: new Set(), chatErrors: {}, web: {}, lastActive: {}, webTables: null,
       readCompletions: {}, voice: idleVoice,
     }
   }
@@ -290,7 +317,11 @@ export class Engine {
   getState = (): EngineState => this.state
 
   private set(patch: Partial<EngineState>): void {
-    this.state = { ...this.state, ...patch }
+    const next = { ...this.state, ...patch }
+    if (patch.outgoing || patch.commands || patch.devices || patch.web) next.outgoing = settledOutgoing(next)
+    const save = next.outgoing !== this.state.outgoing || (next.receipts !== this.state.receipts && next.outgoing.length > 0)
+    this.state = next
+    if (save) this.saveOutgoing()
     for (const listener of this.listeners) listener()
   }
 
@@ -598,6 +629,7 @@ export class Engine {
       if (key.toLowerCase().startsWith(prefix)) this.webMeta.delete(key)
     }
     this.prefetchQueue = this.prefetchQueue.filter((item) => !item.key.toLowerCase().startsWith(prefix))
+    this.set({ outgoing: this.state.outgoing.filter((item) => !outgoingKey(item).startsWith(prefix)) })
     void purgeDeviceTranscripts(deviceID).then((res) => {
       if (!this.stopped && res.purged && res.epoch > this.cacheEpoch) {
         this.cacheEpoch = res.epoch
@@ -630,12 +662,18 @@ export class Engine {
     // An unconfirmed command may be older than the bounded recent list.
     const seenCommandIDs = new Set(updated.map((command) => command.id))
     const missingReceipts = this.state.receipts.commands.filter((receipt) => !seenCommandIDs.has(receipt.id))
-    if (missingReceipts.length > 0) {
-      const foundCommands = await Promise.all(missingReceipts.map((receipt) => this.api.command(receipt.id)))
-      for (const found of foundCommands) {
-        if (found) updated.push(found)
-      }
+    const absent = new Set<string>()
+    const missing = new Map(missingReceipts.map((receipt) => [receipt.id, this.state.inFlight.has(receiptKey(receipt))]))
+    for (const item of this.state.outgoing) {
+      const { id } = item.command
+      if (['pending', 'claimed'].includes(item.status) && !seenCommandIDs.has(id) && !missing.has(id)) missing.set(id, true)
     }
+    await Promise.all([...missing].map(async ([id, sending]) => {
+      const found = await this.api.command(id)
+      if (found) updated.push(found)
+      // Its send had ended before this lookup, so the queue never stored it.
+      else if (!sending && this.outgoing(id)) absent.add(id)
+    }))
     const lastActive: Record<string, Record<string, string>> = {}
     let webTables = this.state.webTables
     for (const entry of webChatResults) {
@@ -668,6 +706,8 @@ export class Engine {
     this.set({ devices, commands: [...updated, ...kept], lastActive, webTables, web, readCompletions, synced: true, error: null, connection: 'connected' })
     this.retryAttempt = 0
     this.resolveDelivery()
+    const undelivered = [...absent].filter((id) => this.state.receipts.contains(id))
+    if (undelivered.length) this.set({ undelivered: new Set([...this.state.undelivered, ...undelivered]) })
     if (this.cacheEnabled && !areTranscriptCacheWritesHalted()) {
       const validKeys = new Set<string>()
       for (const device of devices) {
@@ -1217,6 +1257,71 @@ export class Engine {
     this.set({ receipts })
   }
 
+  private outgoing(id: string): Outgoing | undefined {
+    return this.state.outgoing.find((item) => item.command.id === id)
+  }
+
+  private saveOutgoing(): void {
+    const key = outgoingStorageKey(this.owner)
+    const value = serializeOutgoing(this.state.outgoing, this.state.receipts)
+    try {
+      if (value) localStorage.setItem(key, value)
+      else localStorage.removeItem(key)
+    } catch {
+      // The message is still shown until the page closes; its receipt is what protects delivery.
+    }
+  }
+
+  private transcript(device: string, chat: string): TranscriptMessage[] {
+    return mergeTranscript(this.state.web[chatKey(device, chat)]?.messages, this.findRemoteChat(device, chat)?.messages ?? [])
+  }
+
+  private patchOutgoing(id: string, patch: Partial<Outgoing>): void {
+    this.set({ outgoing: this.state.outgoing.map((item) => (item.command.id === id ? { ...item, ...patch } : item)) })
+  }
+
+  /** Sends a message again when it certainly was not delivered; the user starts it, never the app. */
+  async retry(id: string): Promise<void> {
+    const item = this.outgoing(id)
+    const receipt = this.state.receipts.commands.find((command) => command.id === id)
+    if (!item || !canRetry(item, deliveryPhase(item, this.state))) return
+    if (receipt) return this.resend(receipt)
+    const key = receiptKey(item.command)
+    if (this.isBlocked(key)) return
+    const command = retryCommand(item, this.findRemoteChat(item.command.device, item.command.chat))
+    this.setInFlight(key, true)
+    this.patchOutgoing(id, { command, status: 'sending', error: null })
+    try {
+      await this.submit(command)
+    } catch (error) {
+      if (!this.state.receipts.contains(command.id)) this.patchOutgoing(command.id, { status: 'failed', error: describeError(error) })
+    } finally {
+      this.setInFlight(key, false)
+    }
+  }
+
+  /** Stops showing a message that was not delivered, or whose outcome the user has checked. */
+  forget(id: string): void {
+    const item = this.outgoing(id)
+    if (!item || !['failed', 'rejected', 'uncertain'].includes(deliveryPhase(item, this.state))) return
+    const receipt = this.state.receipts.commands.find((command) => command.id === id)
+    if (receipt) this.discard(receipt)
+    if (!this.state.receipts.contains(id)) this.set({ outgoing: this.state.outgoing.filter((value) => value.command.id !== id) })
+  }
+
+  /** A tracked message reports its failure itself; one that never left goes back to the composer. */
+  private sendFailed(id: string, key: string, error: unknown): void {
+    const item = this.outgoing(id)
+    const stored = this.state.receipts.contains(id)
+    if (item && !stored && error instanceof RemoteError && error.kind === 'notStored') {
+      this.patchOutgoing(id, { status: 'failed', error: describeError(error) })
+      return
+    }
+    if (item && stored) return
+    if (item) this.set({ outgoing: this.state.outgoing.filter((value) => value.command.id !== id) })
+    this.setChatError(key, describeError(error))
+  }
+
   /** A receipt is resolved once the queue reports its command, whatever its status. */
   private resolveDelivery(): void {
     const { receipts, removed } = this.state.receipts.resolve(this.state.commands.map((command) => command.id))
@@ -1304,18 +1409,23 @@ export class Engine {
 
   async perform(make: (owner: string) => RemoteCommand, upload?: AttachmentUpload): Promise<RemoteCommand | null> {
     let key: string | null = null
+    let id = ''
     try {
       const command = make(this.owner)
       if (this.isBlocked(receiptKey(command))) return null
       key = receiptKey(command)
+      id = command.id
       this.setInFlight(key, true)
+      if (isMessageCommand(command)) this.set({ outgoing: trackOutgoing(this.state.outgoing, command, this.transcript(command.device, command.chat)) })
       const uploaded = upload ? await uploadAttachment(this.api.client, command, upload) : undefined
       validateCommand(command)
       await this.submit(command, uploaded)
+      const removed = command.kind === 'queue' && command.text.startsWith(queueRemovePrefix) ? command.text.slice(queueRemovePrefix.length) : null
+      if (removed) this.set({ outgoing: this.state.outgoing.filter((item) => 'local-user:phone:' + item.command.id !== removed) })
       this.setChatError(key, null)
       return command
     } catch (error) {
-      if (key) this.setChatError(key, describeError(error))
+      if (key) this.sendFailed(id, key, error)
       return null
     } finally {
       if (key) this.setInFlight(key, false)
@@ -1337,6 +1447,7 @@ export class Engine {
       throw error
     }
     this.saveReceipts(this.state.receipts.remove(command.id))
+    if (command.kind === 'create') this.set({ outgoing: trackOutgoing(this.state.outgoing, command, [], command.status) })
     if (!this.state.commands.some((value) => value.id === command.id)) this.set({ commands: [command, ...this.state.commands] })
     this.dirtyCommands.add(command.id)
     this.requestUpdates()
@@ -1370,7 +1481,8 @@ export class Engine {
       await this.submit(receipt)
       this.setChatError(key, null)
     } catch (error) {
-      this.setChatError(key, describeError(error))
+      if (this.outgoing(receipt.id)) this.sendFailed(receipt.id, key, error)
+      else this.setChatError(key, describeError(error))
     } finally {
       this.setInFlight(key, false)
     }

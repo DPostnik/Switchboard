@@ -4,12 +4,13 @@ import { s } from '../i18n/strings'
 import { commands } from '../protocol/commands'
 import { chatLinkID, chatReferenceLink, chatReferencePattern } from '../protocol/links'
 import { mergeTranscript, type TranscriptMessage } from '../protocol/messages'
+import { canRetry, deliveryPhase, outgoingKey, withOutgoing, type Outgoing } from '../protocol/outgoing'
 import { chatKey, creationKey } from '../protocol/receipts'
 import { agentTitle, elapsedSeconds, expiryDate, findProject, isChatUnread } from '../protocol/snapshot'
 import type { RemoteChat, RemoteCommand, RemoteCrossReview, RemoteCrossReviewStage, RemoteDevice, RemoteTurnProgress } from '../protocol/types'
 import { dismissChatTurnNotifications } from '../pwa'
 import type { EngineState } from '../sync/engine'
-import { Composer } from './Composer'
+import { Composer, returnToDraft } from './Composer'
 import { DeliveryNotice, Dock } from './Dock'
 import type { EngineLike } from './engineLike'
 import { commandStatusText, formatDate, formatElapsed, formatRelative, statusTone } from './format'
@@ -20,7 +21,7 @@ import { computeOpenScrollTop, findMessageElement, findUnreadAnchorMessageID, is
 import { MessageImages } from './MessageImages'
 import { ProviderIcon, providerOf, type ProviderKind } from './ProviderIcon'
 import { copyText, renderMarkdown, type ChatLinkRender } from './markdown'
-import { pendingCreations } from './selectors'
+import { chatOutgoing, deliveryText, pendingCreations } from './selectors'
 import { Toolbar } from './Toolbar'
 import { useEngineSelector } from './useEngineSelector'
 import { useNow } from './useNow'
@@ -61,6 +62,7 @@ function sameChatViewState(key: string) {
       a.own === b.own &&
       a.macs === b.macs &&
       a.receipts === b.receipts &&
+      a.outgoing === b.outgoing &&
       a.undelivered === b.undelivered &&
       a.inFlight === b.inFlight &&
       a.chatErrors === b.chatErrors &&
@@ -83,6 +85,7 @@ export function ChatView({ engine, state: stateProp, device, chatID, covered = f
   if (!chat) {
     const creation = pendingCreations(state, device).find((command) => command.chat === chatID)
       ?? state.commands.find((command) => command.chat === chatID && state.own.has(command.id))
+      ?? chatOutgoing(state, key)[0]?.command
     return (
       <section className="chat">
         <Toolbar title={creation?.text.split('\n')[0].slice(0, 80) || s('newChat')} subtitle={findProject(device, creation?.project)?.name} />
@@ -127,7 +130,12 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
   const project = findProject(device, chat.project)
   const key = chatKey(device.id, chat.id)
   const web = state.web[key]
-  const messages = useMemo(() => mergeTranscript(web?.messages, chat.messages), [web?.messages, chat.messages])
+  const published = useMemo(() => mergeTranscript(web?.messages, chat.messages), [web?.messages, chat.messages])
+  const { outgoing, receipts, undelivered, inFlight } = state
+  const messages = useMemo(
+    () => withOutgoing(published, outgoing.filter((item) => outgoingKey(item) === key), chat, (item) => deliveryPhase(item, { receipts, undelivered, inFlight })),
+    [published, outgoing, receipts, undelivered, inFlight, chat, key],
+  )
   const lastActive = state.lastActive[device.id]?.[chat.id] ?? chat.updated ?? undefined
   const expiry = chat.web === true ? expiryDate(lastActive) : null
   const showExpiry = expiry && expiry.getTime() > Date.now()
@@ -231,7 +239,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
     openUnread.current = false
   }
 
-  const unreadAnchorID = openUnread.current ? findUnreadAnchorMessageID(messages, true) : null
+  const unreadAnchorID = openUnread.current ? findUnreadAnchorMessageID(published, true) : null
   const alignScroll = useCallback(() => {
     const element = scroller.current
     if (!element) return
@@ -275,6 +283,17 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
     atBottom.current = nearBottom
     updateAway(!nearBottom)
   }
+
+  // Sending a message brings the reader to it, wherever they were in the transcript.
+  const newest = messages[messages.length - 1]
+  const sendingID = newest?.outgoing && inFlight.has(key) ? newest.id : null
+  useLayoutEffect(() => {
+    if (!sendingID) return
+    openUnread.current = false
+    userScrolled.current = false
+    atBottom.current = true
+    alignScrollRef.current()
+  }, [sendingID])
 
   useLayoutEffect(() => {
     alignScroll()
@@ -359,7 +378,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
   }, [chat.id, visible, covered, away])
   const waitingForLatestMessage = Boolean(
     (loading || (!web && (chat.webMessages ?? 0) > chat.messages.length))
-    && (messages.length === 0 || messages[messages.length - 1]?.truncated === true),
+    && (published.length === 0 || published[published.length - 1]?.truncated === true),
   )
   useEffect(() => {
     if (!unreadCompletionID || acknowledgedCompletionID === unreadCompletionID) return
@@ -419,7 +438,8 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
               <Message key={message.id} message={message} links={linkRender} original={downloadOriginal}
                 onImageLoad={onImageLoad}
                 author={message.role !== 'user' && (index === 0 || messages[index - 1].role === 'user') ? author : null}
-                authorProvider={authorProvider} lang={currentLang} />
+                authorProvider={authorProvider} lang={currentLang}
+                delivery={message.outgoing && <Delivery engine={engine} state={state} item={message.outgoing} />} />
             ))}
             {chat.audioJobs && chat.audioJobs.length > 0 && (
               <div className="job-list">
@@ -477,6 +497,7 @@ function sameDockProps(
     prev.state.own === next.state.own &&
     prev.state.macs === next.state.macs &&
     prev.state.receipts === next.state.receipts &&
+    prev.state.outgoing === next.state.outgoing &&
     prev.state.undelivered === next.state.undelivered &&
     prev.state.inFlight === next.state.inFlight &&
     prev.state.chatErrors === next.state.chatErrors &&
@@ -816,7 +837,38 @@ const WorkingRow = memo(function WorkingRow({ chat }: { chat: RemoteChat }) {
   )
 })
 
+/** Delivery of a message sent from this browser, under its bubble. */
+function Delivery({ engine, state, item }: { engine: EngineLike; state: EngineState; item: Outgoing }) {
+  const phase = deliveryPhase(item, state)
+  const { id, text } = item.command
+  const blocked = engine.isBlocked(outgoingKey(item)) && !state.receipts.contains(id)
+  const receipt = state.receipts.commands.find((command) => command.id === id)
+  const undelivered = phase === 'failed' || phase === 'rejected'
+  return (
+    <div className="delivery">
+      <div className={'status-line ' + (undelivered || phase === 'unknown' || phase === 'uncertain' ? 'bad' : phase === 'submitted' ? 'ok' : 'wait')} role="status">
+        {deliveryText(state, item)}
+        {phase === 'failed' && item.error && <> · {tx(item.error)}</>}
+      </div>
+      {(undelivered || phase === 'unknown' || phase === 'uncertain') && (
+        <div className="delivery-actions">
+          {phase === 'unknown' && receipt && <button type="button" className="button" onClick={() => void engine.checkDelivery(receipt)}>{s('checkDelivery')}</button>}
+          {undelivered && (
+            <button type="button" className="button text" onClick={() => {
+              engine.forget(id)
+              if (!engine.getState().outgoing.some((value) => value.command.id === id)) returnToDraft(outgoingKey(item), text)
+            }}>{s('returnToComposer')}</button>
+          )}
+          {canRetry(item, phase) && <button type="button" className="button primary" disabled={blocked} onClick={() => void engine.retry(id)}>{s('sendAgain')}</button>}
+          {phase === 'uncertain' && <button type="button" className="button text" onClick={() => engine.forget(id)}>{s('dismiss')}</button>}
+        </div>
+      )}
+    </div>
+  )
+}
+
 interface MessageProps {
+  delivery?: ReactNode
   original?: (id: string) => Promise<Blob>
   message: TranscriptMessage
   links?: ChatLinkRender | null
@@ -828,6 +880,7 @@ interface MessageProps {
 
 function areMessagePropsEqual(prev: MessageProps, next: MessageProps): boolean {
   return (
+    prev.delivery === next.delivery &&
     prev.lang === next.lang &&
     prev.author === next.author &&
     prev.authorProvider === next.authorProvider &&
@@ -855,7 +908,7 @@ function userText(text: string, links: ChatLinkRender | null): ReactNode {
   })
 }
 
-const Message = memo(function Message({ message, links: allLinks = null, author = null, authorProvider = 'openai', onImageLoad, original, lang: langProp }: MessageProps) {
+const Message = memo(function Message({ message, links: allLinks = null, author = null, authorProvider = 'openai', onImageLoad, original, lang: langProp, delivery }: MessageProps) {
   const user = message.role === 'user'
   // Messages without chat links keep the cached block render.
   const links = allLinks && message.text.includes('switchboard-chat:') ? allLinks : null
@@ -882,6 +935,7 @@ const Message = memo(function Message({ message, links: allLinks = null, author 
       {user ? <div className="bubble">{userText(message.text, links)}</div> : <div className="markdown" dangerouslySetInnerHTML={{ __html: html }} />}
       <MessageImages original={original} images={message.images} imageError={message.imageError} onLoad={onImageLoad} />
       {message.truncated && <div className="message-note">{s('messageTruncated')}</div>}
+      {delivery}
       <div className="message-tools">
         <button type="button" className="icon-button small" onClick={copy} aria-label={copied ? s('copied') : s('copyMessage')} title={copied ? s('copied') : s('copyMessage')}>
           <Icon name={copied ? 'check' : 'copy'} size={14} />

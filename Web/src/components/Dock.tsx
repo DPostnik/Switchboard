@@ -3,6 +3,7 @@ import { t, tx } from '../i18n'
 import { s, type StringKey } from '../i18n/strings'
 import { allowChatDecision, allowTurnDecision, commands, isValidAnswers, projectSettingsDecision, validateAnswers } from '../protocol/commands'
 import { chatKey } from '../protocol/receipts'
+import { deliveryPhase, waitsInQueue } from '../protocol/outgoing'
 import type { RemoteApproval, RemoteChat, RemoteDevice, RemoteInteraction, RemoteQuestion } from '../protocol/types'
 import { describeError } from '../sync/errors'
 import type { EngineState } from '../sync/engine'
@@ -11,7 +12,7 @@ import { commandStatusText, statusTone } from './format'
 import { HandoffCard } from './HandoffCard'
 import { Icon } from './Icon'
 import { shouldSubmitOnEnter } from './keys'
-import { approvalCommand, handoffCommand, unlistedQueueCommands } from './selectors'
+import { approvalCommand, chatOutgoing, deliveryText, handoffCommand, unlistedQueueCommands } from './selectors'
 
 /** Everything under a chat's transcript, in the composer's column: delivery notice, the request waiting for an answer
  *  (approval, then question), the desktop queue, then the composer. The working row sits at the end of the transcript. */
@@ -26,7 +27,7 @@ export function Dock({ engine, state, device, chat, children }: { engine: Engine
   const handoff = handoffs.find((value) => (handoffCommand(state, device.id, chat.id, value.id)?.status ?? 'rejected') === 'rejected') ?? handoffs[0]
   return (
     <div className="dock">
-      <DeliveryNotice engine={engine} state={state} keyValue={key} />
+      <DeliveryNotice engine={engine} state={state} keyValue={key} onMessage />
       {approval ? (
         <ApprovalCard engine={engine} state={state} device={device} chat={chat} approval={approval}
           position={chat.approvals.indexOf(approval) + 1} total={chat.approvals.length} />
@@ -43,9 +44,11 @@ export function Dock({ engine, state, device, chat, children }: { engine: Engine
   )
 }
 
-/** The unresolved command of a chat (or of a new chat in a project): unknown outcome, or proven absent. */
-export function DeliveryNotice({ engine, state, keyValue }: { engine: EngineLike; state: EngineState; keyValue: string }) {
-  const receipt = state.receipts.blocking(keyValue)
+/** The unresolved command of a chat (or of a new chat in a project): unknown outcome, or proven absent.
+ *  `onMessage`: the open chat shows the delivery of a message on the message itself. */
+export function DeliveryNotice({ engine, state, keyValue, onMessage = false }: { engine: EngineLike; state: EngineState; keyValue: string; onMessage?: boolean }) {
+  const blocking = state.receipts.blocking(keyValue)
+  const receipt = onMessage && state.outgoing.some((item) => item.command.id === blocking?.id) ? undefined : blocking
   const busy = state.inFlight.has(keyValue)
   const error = state.chatErrors[keyValue]
   if (!receipt && !error) return null
@@ -232,7 +235,12 @@ function QueueList({ engine, state, device, chat }: { engine: EngineLike; state:
   const [editingID, setEditingID] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   const queued = chat.queue ?? []
-  const sending = unlistedQueueCommands(state, device.id, chat)
+  const sending = [
+    ...unlistedQueueCommands(state, device.id, chat).map((command) => ({ command, note: commandStatusText(command) })),
+    ...chatOutgoing(state, chatKey(device.id, chat.id))
+      .filter((item) => waitsInQueue(item, deliveryPhase(item, state), chat) && !queued.some((row) => row.command?.toLowerCase() === item.command.id.toLowerCase()))
+      .map((item) => ({ command: item.command, note: item.status === 'submitted' ? s('statusQueued') : deliveryText(state, item) })),
+  ]
   const total = Math.max(chat.queueCount ?? 0, queued.length) + sending.length
   if (total === 0) return null
   const key = chatKey(device.id, chat.id)
@@ -244,7 +252,7 @@ function QueueList({ engine, state, device, chat }: { engine: EngineLike; state:
     ...queued.slice(0, Math.max(1, shown - sending.length)).map((item) => ({
       id: item.id, queuedID: item.id, text: item.text, note: item.claimed ? s('queuedSending') : null, remote: Boolean(item.command), claimed: Boolean(item.claimed),
     })),
-    ...sending.map((command) => ({ id: 'command:' + command.id, queuedID: null as string | null, text: command.text, note: commandStatusText(command), remote: true, claimed: true })),
+    ...sending.map(({ command, note }) => ({ id: 'command:' + command.id, queuedID: null as string | null, text: command.text, note, remote: true, claimed: true })),
   ]
   const title = chat.queuePaused ? s('queuePaused') : t(`В очереди · ${total}`, `Queued · ${total}`)
 

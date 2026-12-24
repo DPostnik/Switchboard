@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- A message sent from Switchboard Web stays in the chat from the moment you send it. Its delivery is shown under the message itself: sending, waiting for the Mac, received by the Mac, or not sent with `Send again` and `Move to the message field`. It survives a page reload and a chat switch, two equal messages stay two, and sending again cannot deliver a message twice. A second message sent before the Mac took the first one now joins the Mac's queue instead of being refused.
+
 - `Overview` on the Mac has the coordinator at the bottom: one chat for all projects. Write what to do and it prepares a launch card for a new chat in the right project; you start it with a button and the chat appears in the project's tile. Ask what is going on and it answers across all projects. On a project's page a task goes to that project by default. The coordinator starts nothing itself and does not write to other chats.
 
 - The Mac app no longer slows down as the archive grows: finding a chat and updating the sidebar, `Overview` and `Needs you` no longer go through every archived chat. When the window freezes for more than 50 ms, the app log now names the functions that ran (`app_log`, category `perf`).

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type R
 import { t, tx, type Language } from '../i18n'
 import { s } from '../i18n/strings'
 import { useWebPush, type WebPushController } from '../protocol/webPush'
+import { outgoingStorageKey } from '../protocol/outgoing'
 import { attentionBadgeCount, syncAppBadge, usePwaUpdate } from '../pwa'
 import { Engine, type EngineState } from '../sync/engine'
 import { purgeTranscriptCache } from '../sync/transcriptCache'
@@ -46,6 +47,11 @@ export function Workspace({ client, owner, lang, theme, onToggleLanguage }: Prop
 
   const signOut = async () => {
     engine.stop()
+    try {
+      localStorage.removeItem(outgoingStorageKey(owner))
+    } catch {
+      // Nothing was stored in private mode.
+    }
     syncAppBadge(0)
     await purgeTranscriptCache('sign-out')
     await push.unsubscribeOnSignOut()

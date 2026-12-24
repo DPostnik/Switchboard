@@ -196,6 +196,10 @@ export const strings = {
   discard: ['Отменить', 'Discard'],
   dismiss: ['Скрыть', 'Dismiss'],
 
+  messageNotSent: ['Не отправлено', 'Not sent'],
+  returnToComposer: ['Вернуть в поле ввода', 'Move to the message field'],
+  waitingOfflineMac: ['Отправлено · Mac не в сети', 'Sent · the Mac is offline'],
+
   // Command status
   statusSending: ['Отправляем…', 'Sending…'],
   statusPending: ['Ожидает Mac', 'Waiting for the Mac'],
