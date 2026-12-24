@@ -59,33 +59,24 @@ public struct TurnChanges: Codable, Sendable, Equatable {
 /// Agent-facing note appended to a message sent with "Interrupt and send". Without it the agent read the new message
 /// as a replacement and silently dropped the interrupted request. Transcripts show the message without the note.
 public enum InterruptedTurnNote {
-    public static let russian = "[Switchboard: пользователь прервал предыдущий ход, чтобы отправить это сообщение. Если сообщение не отменяет и не заменяет прерванную задачу, учти его и доведи ту задачу до конца. Фоновые задачи прерванного хода могли остановиться; перезапусти те, что ещё нужны.]"
-    public static let english = "[Switchboard: the user interrupted the previous turn to send this message. Unless this message cancels or replaces the interrupted task, take it into account and finish that task. Background tasks of the interrupted turn may have stopped; restart the ones that are still needed.]"
+    // Keep the legacy Russian prefix so older transcripts still strip it.
+    static let prefixes = ["[Switchboard: пользователь прервал предыдущий ход", "[Switchboard: the user interrupted the previous turn"]
+    public static let text = "[Switchboard: the user interrupted the previous turn to send this message. Unless this message cancels or replaces the interrupted task, take it into account and finish that task. Background tasks of the interrupted turn may have stopped; restart the ones that are still needed.]"
     static let separator = "\n\n"
     public static func applying(_ note: String, to text: String) -> String { text + separator + note }
-    public static func stripped(_ text: String) -> String {
-        for note in [russian, english] where text.hasSuffix(separator + note) {
-            return String(text.dropLast(separator.count + note.count))
-        }
-        return text
-    }
+    public static func stripped(_ text: String) -> String { withoutNote(text, startingWith: prefixes.map { separator + $0 }) }
 }
 
 /// Agent-facing note about the chat's job (`ChatJob`): its "done when" criterion, or that the user closed it. It rides on
 /// the next message after the job changes; transcripts show the message without it.
 public enum ChatJobNote {
+    // Keep the legacy Russian prefix so older transcripts still strip it.
     static let prefixes = ["[Switchboard: задача чата", "[Switchboard: chat job"]
     static let separator = "\n\n"
-    public static func russianCriterion(_ doneWhen: String) -> String {
-        "[Switchboard: задача чата. Пользователь задал условие завершения: «\(doneWhen)». Работай над задачей, пока условие не выполнено. Когда оно выполнено, прямо скажи об этом и перечисли, чем это подтверждено.]"
-    }
-    public static func englishCriterion(_ doneWhen: String) -> String {
+    public static func criterion(_ doneWhen: String) -> String {
         "[Switchboard: chat job. The user set a done-when criterion: \"\(doneWhen)\". Keep working on the task until the criterion is met. When it is met, say so plainly and list what proves it.]"
     }
-    public static func russianClosed(done: Bool) -> String {
-        "[Switchboard: задача чата закрыта пользователем (\(done ? "выполнена" : "отменена")). Прежнее условие завершения больше не действует.]"
-    }
-    public static func englishClosed(done: Bool) -> String {
+    public static func closed(done: Bool) -> String {
         "[Switchboard: chat job closed by the user (\(done ? "done" : "cancelled")). The earlier done-when criterion no longer applies.]"
     }
     public static func applying(_ note: String, to text: String) -> String { text + separator + note }

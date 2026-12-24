@@ -102,8 +102,8 @@ private func commandFixture() throws -> (URL, URL) {
 
 @Test func applicationGuidancePreservesEveryUnicodeByteBelowProviderCap() {
     for language in [AppLanguage.english, .russian] {
-        let guidance = AgentAutonomy.instructions(language: language) + "\n"
-            + SettingsProposalInbox.instructions(language: language) + String(repeating: "👩🏽‍💻 конец end ", count: 900)
+        let guidance = AgentAutonomy.instructions() + "\n"
+            + SettingsProposalInbox.instructions() + String(repeating: "👩🏽‍💻 конец end ", count: 900)
         let short = CodexClient.applicationGuidance("", language: language).object.values.first!["value"].string!.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)[1]
         let values = CodexClient.applicationGuidance(guidance, language: language).object
         #expect(values.count > 10)

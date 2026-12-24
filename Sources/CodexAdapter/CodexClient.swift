@@ -33,8 +33,8 @@ public actor CodexClient {
     /// How a chat under the boundary writes a settings proposal: only there the worker's own inbox folder is writable and in
     /// the environment (`CodexConnection`, `CodexIntegration.boundaryInput`), so the app knows the author and the format has
     /// no `chat`. The native path keeps its file roots (invariant 6), so it gets no text.
-    static func settingsProposalInstructions(boundary: Bool, shellEnabled: Bool = true, language: AppLanguage = L10n.language) -> String? {
-        boundary ? SettingsProposalInbox.instructions(shellEnabled: shellEnabled, language: language) : nil
+    static func settingsProposalInstructions(boundary: Bool, shellEnabled: Bool = true) -> String? {
+        boundary ? SettingsProposalInbox.instructions(shellEnabled: shellEnabled) : nil
     }
     var registeredWorkflowDirectories: [URL] { workflowDirectories }
     private var workflowDirectories: [URL] = []

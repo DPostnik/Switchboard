@@ -11,14 +11,12 @@ package func codexTurnUserText(_ request: JSONValue) throws -> String {
     if input.count == 2 {
         let appContext = input[1]
         let model = params["model"].string ?? ""
-        let expectedContexts = AppLanguage.allCases.map { language in
-            JSONValue.object([
-                "type": .string("text"),
-                "text": .string(AgentModelContext.instructions(model: model, provider: .codex, language: language)),
-                "text_elements": .array([])
-            ])
-        }
-        try #require(expectedContexts.contains(appContext))
+        let expectedContext = JSONValue.object([
+            "type": .string("text"),
+            "text": .string(AgentModelContext.instructions(model: model, provider: .codex)),
+            "text_elements": .array([])
+        ])
+        try #require(appContext == expectedContext)
     }
 
     let userInput = input[0]

@@ -199,7 +199,7 @@ import Testing
     for project in [nil, "Shop"] {
         let note = CoordinatorNote.text(project: project)
         #expect(TranscriptItem(id: "1", kind: "user", text: CoordinatorNote.applying(note, to: "Fix [it]")).text == "Fix [it]")
-        let both = CoordinatorNote.applying(note, to: ChatJobNote.applying(ChatJobNote.englishClosed(done: true), to: "Fix it"))
+        let both = CoordinatorNote.applying(note, to: ChatJobNote.applying(ChatJobNote.closed(done: true), to: "Fix it"))
         #expect(TranscriptItem(id: "1", kind: "user", text: both).text == "Fix it")
         #expect(note.contains("Shop") == (project != nil))
         for token in ["add_backlog_item", "list_backlog", "list_projects", "list_chats", "prepare_handoff", "create_handoff_plan",

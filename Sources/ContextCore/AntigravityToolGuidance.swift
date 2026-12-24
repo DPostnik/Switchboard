@@ -253,46 +253,30 @@ public enum AntigravityToolGuidance {
         specs.map { "  - \($0.shape)" }.joined(separator: "\n")
     }
 
-    /// Antigravity cheat sheet for `switchboard_chats` (single language, `<= 2,200` chars without `appState`, `<= 3,100` chars with `.all`).
-    public static func antigravityChatDirectory(_ capabilities: ChatDirectory.Capabilities,
-                                                language: AppLanguage = L10n.language) -> String? {
+    /// Antigravity cheat sheet for `switchboard_chats` (`<= 2,200` chars without `appState`, `<= 3,100` chars with `.all`).
+    public static func antigravityChatDirectory(_ capabilities: ChatDirectory.Capabilities) -> String? {
         let specs = chatDirectorySpecs(for: capabilities)
         guard !specs.isEmpty else { return nil }
         let sheet = render(specs)
         let categoriesNote: String
         if capabilities.hostTools {
             let cats = appLogCategories.joined(separator: "|")
-            categoriesNote = L10n.text(
-                "\n- Категории `app_log`: `\(cats)`.",
-                "\n- `app_log` categories: `\(cats)`.",
-                language: language
-            )
+            categoriesNote = "\n- `app_log` categories: `\(cats)`."
         } else {
             categoriesNote = ""
         }
-        return L10n.text(
-            """
-            Шпаргалка `ServerName="switchboard_chats"` (вызывай напрямую без чтения JSON-схем; `*` — обязательные поля):
-            \(sheet)\(categoriesNote)
-            """,
-            """
+        return """
             Cheat-sheet `ServerName="switchboard_chats"` (call directly without reading JSON schemas; `*` = required):
             \(sheet)\(categoriesNote)
-            """, language: language)
+            """
     }
 
-    /// Antigravity cheat sheet for `switchboard_mail` (single language, `<= 600` chars even with `allowWrites == true`).
-    public static func antigravityMail(_ capability: MailCapability,
-                                       language: AppLanguage = L10n.language) -> String {
+    /// Antigravity cheat sheet for `switchboard_mail` (`<= 600` chars even with `allowWrites == true`).
+    public static func antigravityMail(_ capability: MailCapability) -> String {
         let sheet = render(mailSpecs(for: capability))
-        return L10n.text(
-            """
-            Почта `switchboard_mail` (без чтения JSON; `*` — обязательные):
-            \(sheet)
-            """,
-            """
+        return """
             Mail `switchboard_mail` (skip JSON reads; `*` = required):
             \(sheet)
-            """, language: language)
+            """
     }
 }

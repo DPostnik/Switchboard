@@ -720,8 +720,8 @@ public actor ClaudeIntegration: AgentIntegration {
             """, language: language)
     }
     /// How a sandboxed chat proposes project settings; only the user applies them in the app.
-    static func settingsProposalInstructions(shellEnabled: Bool = true, language: AppLanguage = L10n.language) -> String {
-        SettingsProposalInbox.instructions(shellEnabled: shellEnabled, language: language)
+    static func settingsProposalInstructions(shellEnabled: Bool = true) -> String {
+        SettingsProposalInbox.instructions(shellEnabled: shellEnabled)
     }
     /// The CLI resumes the agent after each background sub-agent, so results can be used as they arrive.
     static func delegationInstructions(language: AppLanguage = L10n.language) -> String {

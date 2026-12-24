@@ -1899,51 +1899,40 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
 }
 
 @Test func acpSystemPromptAppendUsesMetaWhenAdvertisedAndIncludesProposalsOnlyUnderBoundary() async throws {
-    // 1. Bilingual unit check & golden SHA-256 identity when no browser servers are attached.
-    for lang in [AppLanguage.russian, .english] {
-        let plainUnderBoundary = ACPIntegration.systemPromptAppend(.init(boundary: true, browserAttached: false, userChromeAttached: false), language: lang)
-        let plainOutsideBoundary = ACPIntegration.systemPromptAppend(.init(boundary: false, browserAttached: false, userChromeAttached: false), language: lang)
-        let expectedUnderBoundary = [
-            AgentAutonomy.instructions(.init(shellEnabled: true, externalBoundary: true, scheduled: false, browserAttached: false, userChromeAttached: false, chatDirectory: nil, compactToolGuidance: true), language: lang),
-            SettingsProposalInbox.instructions(shellEnabled: true, language: lang),
-        ].joined(separator: "\n\n")
-        let expectedOutsideBoundary = AgentAutonomy.instructions(.init(shellEnabled: true, externalBoundary: false, scheduled: false, browserAttached: false, userChromeAttached: false, chatDirectory: nil, compactToolGuidance: true), language: lang)
-        #expect(SummarySource.hash(Data(plainUnderBoundary.utf8)) == SummarySource.hash(Data(expectedUnderBoundary.utf8)))
-        #expect(SummarySource.hash(Data(plainOutsideBoundary.utf8)) == SummarySource.hash(Data(expectedOutsideBoundary.utf8)))
-        #expect(plainUnderBoundary == expectedUnderBoundary)
-        #expect(plainOutsideBoundary == expectedOutsideBoundary)
+    // 1. Unit check & golden SHA-256 identity when no browser servers are attached.
+    let plainUnderBoundary = ACPIntegration.systemPromptAppend(.init(boundary: true, browserAttached: false, userChromeAttached: false))
+    let plainOutsideBoundary = ACPIntegration.systemPromptAppend(.init(boundary: false, browserAttached: false, userChromeAttached: false))
+    let expectedUnderBoundary = [
+        AgentAutonomy.instructions(.init(shellEnabled: true, externalBoundary: true, scheduled: false, browserAttached: false, userChromeAttached: false, chatDirectory: nil, compactToolGuidance: true)),
+        SettingsProposalInbox.instructions(shellEnabled: true),
+    ].joined(separator: "\n\n")
+    let expectedOutsideBoundary = AgentAutonomy.instructions(.init(shellEnabled: true, externalBoundary: false, scheduled: false, browserAttached: false, userChromeAttached: false, chatDirectory: nil, compactToolGuidance: true))
+    #expect(SummarySource.hash(Data(plainUnderBoundary.utf8)) == SummarySource.hash(Data(expectedUnderBoundary.utf8)))
+    #expect(SummarySource.hash(Data(plainOutsideBoundary.utf8)) == SummarySource.hash(Data(expectedOutsideBoundary.utf8)))
+    #expect(plainUnderBoundary == expectedUnderBoundary)
+    #expect(plainOutsideBoundary == expectedOutsideBoundary)
 
-        // Length ceilings, single-language separation, and all 4 attachment combinations.
-        let uc = BrowserGuidance.userChrome(style: .antigravity, language: lang)
-        let br = BrowserGuidance.antigravityBrowser(language: lang)
-        #expect(uc.count <= 2800)
-        #expect(br.count <= 1500)
-        #expect(uc.contains("media_*.jpg") && uc.contains("controlsOffset") && uc.contains("switchboard_user_chrome_upload") && uc.contains("actionId"))
-        #expect(br.contains("browser_eval") && br.contains("browser_read") && br.contains("browser_close"))
-        if lang == .russian {
-            #expect(!uc.contains("User's Chrome (`switchboard_user_chrome`):"))
-            #expect(!br.contains("Built-in browser (`switchboard_browser`):"))
-        } else {
-            #expect(!uc.contains("Chrome пользователя (`switchboard_user_chrome`):"))
-            #expect(!br.contains("Встроенный браузер (`switchboard_browser`):"))
-        }
+    // Length ceilings and all 4 attachment combinations.
+    let uc = BrowserGuidance.userChrome(style: .antigravity)
+    let br = BrowserGuidance.antigravityBrowser()
+    #expect(uc.count <= 2800)
+    #expect(br.count <= 1500)
+    #expect(uc.contains("media_*.jpg") && uc.contains("controlsOffset") && uc.contains("switchboard_user_chrome_upload") && uc.contains("actionId"))
+    #expect(br.contains("browser_eval") && br.contains("browser_read") && br.contains("browser_close"))
 
-        let onlyBrowser = ACPIntegration.systemPromptAppend(.init(boundary: true, browserAttached: true, userChromeAttached: false), language: lang)
-        #expect(onlyBrowser.contains(br) && !onlyBrowser.contains(uc))
-        let onlyUC = ACPIntegration.systemPromptAppend(.init(boundary: true, browserAttached: false, userChromeAttached: true), language: lang)
-        #expect(onlyUC.contains(uc) && !onlyUC.contains(br))
-        let both = ACPIntegration.systemPromptAppend(.init(boundary: false, browserAttached: true, userChromeAttached: true), language: lang)
-        #expect(both.contains(uc) && both.contains(br) && !both.contains(SettingsProposalInbox.instructions(language: lang)))
+    let onlyBrowser = ACPIntegration.systemPromptAppend(.init(boundary: true, browserAttached: true, userChromeAttached: false))
+    #expect(onlyBrowser.contains(br) && !onlyBrowser.contains(uc))
+    let onlyUC = ACPIntegration.systemPromptAppend(.init(boundary: true, browserAttached: false, userChromeAttached: true))
+    #expect(onlyUC.contains(uc) && !onlyUC.contains(br))
+    let both = ACPIntegration.systemPromptAppend(.init(boundary: false, browserAttached: true, userChromeAttached: true))
+    #expect(both.contains(uc) && both.contains(br) && !both.contains(SettingsProposalInbox.instructions()))
 
-        let withChatsAndMail = ACPIntegration.systemPromptAppend(
-            .init(boundary: false, browserAttached: false, userChromeAttached: false,
-                  chatDirectory: .init(coreChats: true, diagnostics: true),
-                  mail: .init(allowWrites: false)),
-            language: lang
-        )
-        #expect(withChatsAndMail.contains("switchboard_chats") && withChatsAndMail.contains("project_diagnostics:") && !withChatsAndMail.contains("app_log:"))
-        #expect(withChatsAndMail.contains("switchboard_mail") && withChatsAndMail.contains("mail_read:") && !withChatsAndMail.contains("mail_send:"))
-    }
+    let withChatsAndMail = ACPIntegration.systemPromptAppend(
+        .init(boundary: false, browserAttached: false, userChromeAttached: false,
+              chatDirectory: .init(coreChats: true, diagnostics: true),
+              mail: .init(allowWrites: false)))
+    #expect(withChatsAndMail.contains("switchboard_chats") && withChatsAndMail.contains("project_diagnostics:") && !withChatsAndMail.contains("app_log:"))
+    #expect(withChatsAndMail.contains("switchboard_mail") && withChatsAndMail.contains("mail_read:") && !withChatsAndMail.contains("mail_send:"))
 
     // 2. Server advertising `_meta.antigravity.systemPrompt.append: true` (Antigravity 1.5.26 wire shape).
     let fixture = try ACPFixture(["capabilities": ["loadSession": true,

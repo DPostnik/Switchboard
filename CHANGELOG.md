@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Agent-facing instructions, per-message notes, and `switchboard_chats` tool descriptions no longer carry Russian duplicates and are sent in English in both app languages, which shortens every prompt; the app interface stays bilingual, and older transcripts still hide the Russian notes.
+
 - Reconfigured GitHub Actions and local nightly testing: `Web tests & build` (`ubuntu-latest`) stays automatic on every push and PR, `macOS headless tests & app build` (`xcode-27`) now runs only on `workflow_dispatch` and `pull_request` with `cancel-in-progress: true` on all branches, the local nightly run now executes the 4 offline Python suites (`BrowserRuntime`, `UserChromeRuntime`, `SandboxRuntime`, `test-verification.py`), stages `nono` with a non-tmp `SWITCHBOARD_DATA_ROOT`, and reports `.quarantine` Swift tests non-blockingly, and `scripts/test.sh` now supports `.critical` and `.quarantine` Swift Testing tags (`--critical`, `--quarantine`, `--include-quarantine`).
 
 - Updated the built-in `Overview` coordinator instruction (`CoordinatorNote`, now English-only across all UI languages and providers while still stripping legacy Russian notes from saved transcripts) so ideas, remarks, and design discussions go to the backlog while handoff cards and plans are prepared only on explicit launch/preparation requests; dependent tasks go into one plan (`create_handoff_plan`), parallel tasks use separate cards, outdated cards are avoided or named when replaced, backlog entries check existing items and keep screenshot paths, plans reference decisions and files from other chats, and the coordinator avoids silent waiting or presenting guesses as facts.

@@ -11,27 +11,23 @@ import Testing
     try job.validate()
     let restored = try JSONDecoder().decode(ManagedJob.self, from: JSONEncoder().encode(job))
     #expect(restored == job)
-    let ru = try job.browserExecutionPrompt(language: .russian)
-    let en = try job.browserExecutionPrompt(language: .english)
-    #expect(ru.hasPrefix(job.prompt) && en.hasPrefix(job.prompt) && ru != en)
+    let en = try job.browserExecutionPrompt()
+    #expect(en.hasPrefix(job.prompt))
     #expect(en.contains("browser_import_session") && en.contains("Every run may import cookies"))
     #expect(en.contains("once with your tab's session and current expectedURL"))
     #expect(en.contains("or close regular Chrome") && en.contains("External actions require separate authorization"))
     job.engine = .claude
     try job.validate()
-    let claude = ScheduledBrowserImport.instructions(try #require(job.browserSessionImport), tool: ScheduledBrowserImport.claudeImportTool, language: .english)
+    let claude = ScheduledBrowserImport.instructions(try #require(job.browserSessionImport), tool: ScheduledBrowserImport.claudeImportTool)
     #expect(claude.contains("call mcp__switchboard_browser__browser_import_session once with"))
-    #expect(ScheduledBrowserImport.instructions(try #require(job.browserSessionImport), tool: ScheduledBrowserImport.claudeImportTool, language: .russian)
-        .contains("вызови mcp__switchboard_browser__browser_import_session"))
     let any = try ChromeSessionImportPolicy(profile: "Default", site: ChromeSessionImportPolicy.anySite)
-    #expect(ScheduledBrowserImport.instructions(any, language: .english).contains("any site the task needs"))
-    #expect(ScheduledBrowserImport.instructions(any, language: .russian).contains("любого нужного сайта"))
+    #expect(ScheduledBrowserImport.instructions(any).contains("any site the task needs"))
     job.browserSessionImport = any
     try job.validate()
     // The ACP agents see the plain tool name, like Codex; an engine this build does not know is refused.
     job.engine = .antigravity
     try job.validate()
-    #expect(try job.browserExecutionPrompt(language: .english).contains("call browser_import_session once with"))
+    #expect(try job.browserExecutionPrompt().contains("call browser_import_session once with"))
     job.engine = JobEngine(rawValue: "third")
     #expect(throws: (any Error).self) { try job.validate() }
     job.engine = .gemini
@@ -184,7 +180,7 @@ import Testing
         sourceIsRunning: { true }, read: read, transfer: { _, _, _ in throw ChromeCookieError.connection }) == .blocked(.missingEnvironment))
 }
 
-@Test func scheduledPreflightReplacesImportStepInBothLanguages() throws {
+@Test func scheduledPreflightReplacesImportStep() throws {
     let policy = try ChromeSessionImportPolicy(profile: "Default", site: "linkedin.com")
     let tool = ScheduledBrowserImport.claudeImportTool
     for language in [AppLanguage.russian, .english] {
@@ -193,23 +189,20 @@ import Testing
         job.browserSessionImport = policy
         job.prompt = JobPrecondition.prompt("Use only the sources with new items.", output: "mail: 2 new items", language: language)
         let markers = AttentionMarkers.instructions(language: language)
-        let prompt = try job.browserExecutionPrompt(language: language) + "\n\n" + markers
-        let imported = ScheduledBrowserImport.applying(.imported(verified: 7), policy: policy, to: prompt, tool: tool, language: language)
+        let prompt = try job.browserExecutionPrompt() + "\n\n" + markers
+        let imported = ScheduledBrowserImport.applying(.imported(verified: 7), policy: policy, to: prompt, tool: tool)
         #expect(imported.hasPrefix(job.prompt) && imported.hasSuffix(markers))
         #expect(imported.contains("```\nmail: 2 new items\n```"))
-        #expect(!imported.contains(ScheduledBrowserImport.instructions(policy, tool: tool, language: language)))
+        #expect(!imported.contains(ScheduledBrowserImport.instructions(policy, tool: tool)))
         #expect(imported.contains("linkedin.com"))
-        let blocked = ScheduledBrowserImport.applying(.blocked(.keychain), policy: policy, to: prompt, tool: tool, language: language)
-        #expect(blocked.contains(ChromeCookieError.keychain.message(language: language)))
-        #expect(ScheduledBrowserImport.applying(.skipped, policy: policy, to: prompt, tool: tool, language: language) == prompt)
+        let blocked = ScheduledBrowserImport.applying(.blocked(.keychain), policy: policy, to: prompt, tool: tool)
+        #expect(blocked.contains(ChromeCookieError.keychain.message(language: .english)))
+        #expect(ScheduledBrowserImport.applying(.skipped, policy: policy, to: prompt, tool: tool) == prompt)
         // A prompt without the standard paragraph still receives the outcome.
-        #expect(ScheduledBrowserImport.applying(.uncertain, policy: policy, to: "Plain", tool: tool, language: language).hasPrefix("Plain\n\n"))
+        #expect(ScheduledBrowserImport.applying(.uncertain, policy: policy, to: "Plain", tool: tool).hasPrefix("Plain\n\n"))
     }
-    let en = ScheduledBrowserImport.instructions(policy, preflight: .imported(verified: 3), tool: tool, language: .english)
-    let ru = ScheduledBrowserImport.instructions(policy, preflight: .imported(verified: 3), tool: tool, language: .russian)
+    let en = ScheduledBrowserImport.instructions(policy, preflight: .imported(verified: 3), tool: tool)
     #expect(en.contains("Only if the task needs this site, open it and check protected content"))
-    #expect(ru.contains("Только если задаче нужен этот сайт, открой его и проверь защищённое содержимое"))
     #expect(en.contains("Do not call \(tool) in this run") && en.contains("sign in to linkedin.com in regular Chrome"))
-    #expect(ru.contains("Не вызывай \(tool) в этом запуске") && ru.contains("войти в linkedin.com в обычном Chrome"))
-    #expect(en.contains("External actions require separate authorization") && ru.contains("Для внешних действий требуется отдельное разрешение"))
+    #expect(en.contains("External actions require separate authorization"))
 }

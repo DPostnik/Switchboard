@@ -8,14 +8,13 @@ public enum ProjectInstructions {
     static let limit = 64 * 1024
 
     /// Instructions for the system prompt, or nil when the project has none.
-    public static func prompt(projectPath: String, language: AppLanguage = L10n.language) -> String? {
+    public static func prompt(projectPath: String) -> String? {
         let root = URL(fileURLWithPath: projectPath, isDirectory: true).standardizedFileURL.resolvingSymlinksInPath()
         for name in files {
             guard let text = read(root.appendingPathComponent(name), root: root) else { continue }
             let body = expandImports(text, root: root).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !body.isEmpty else { continue }
-            return L10n.text("Инструкции проекта из \(name) (\(root.path)):", "Project instructions from \(name) (\(root.path)):",
-                             language: language) + "\n\n" + String(body.prefix(limit))
+            return "Project instructions from \(name) (\(root.path)):\n\n" + String(body.prefix(limit))
         }
         return nil
     }

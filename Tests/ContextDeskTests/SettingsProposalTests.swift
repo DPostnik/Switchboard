@@ -252,16 +252,14 @@ private func writeRaw(_ relative: String, chat: String?, in directory: URL) thro
     #expect(SettingsProposalOutcome.applied.message(language: .english).contains("applied"))
     #expect(SettingsProposalOutcome.rejected.message(language: .english).contains("Do not look for another way"))
     // One format text for both providers. Each writes into its own folder, so the format asks for no `chat`.
-    let claude = ClaudeIntegration.settingsProposalInstructions(language: .english)
-    let codex = CodexClient.settingsProposalInstructions(boundary: true, language: .english)
+    let claude = ClaudeIntegration.settingsProposalInstructions()
+    let codex = CodexClient.settingsProposalInstructions(boundary: true)
     #expect(claude == codex && !claude.contains(#""chat""#) && !claude.contains("SWITCHBOARD_CHAT_ID") && !claude.contains("CODEX_THREAD_ID"))
     #expect(claude.contains("no `chat` field is needed"))
-    #expect(CodexClient.settingsProposalInstructions(boundary: true, language: .russian)?.contains(SettingsProposalInbox.environmentKey) == true)
-    #expect(ClaudeIntegration.settingsProposalInstructions(language: .russian).contains("поле `chat` не нужно"))
+    #expect(codex?.contains(SettingsProposalInbox.environmentKey) == true)
     // Where a process still writes to the shared root, `chat` is required, with the exact variable and the consequence.
-    let shared = SettingsProposalInbox.instructions(sharedChatVariable: "CODEX_THREAD_ID", language: .english)
+    let shared = SettingsProposalInbox.instructions(sharedChatVariable: "CODEX_THREAD_ID")
     #expect(shared.contains(#""chat": "<$CODEX_THREAD_ID>""#) && shared.contains("REQUIRED") && shared.contains("will not continue by itself"))
-    #expect(SettingsProposalInbox.instructions(sharedChatVariable: "CODEX_THREAD_ID", language: .russian).contains("ОБЯЗАТЕЛЬНО"))
     // The unknown-author sentence of the global review, in both languages.
     #expect(SettingsProposalReview.unknownAuthorNotice(language: .english).contains("will not continue by itself"))
     #expect(SettingsProposalReview.unknownAuthorNotice(language: .russian).contains("сама не продолжится"))
@@ -635,16 +633,14 @@ private func keychainReview(_ project: Project, add: [AgentPermissionProfile.Key
 }
 
 @Test func agentInstructionsExplainKeychainItemsWithoutTheSecret() {
-    for language in [AppLanguage.english, .russian] {
-        let rule = SettingsProposalInbox.keychainItemRule(language: language)
-        #expect(SettingsProposalInbox.instructions(language: language).contains(rule))
-        #expect(CodexClient.settingsProposalInstructions(boundary: true, language: language)?.contains(rule) == true)
-        #expect(rule.contains("security find-generic-password -s") && rule.contains("`addKeychainItems`") && rule.contains("/usr/bin/security"))
-        #expect(SettingsProposalInbox.boundaryCommandRule(language: language).contains("`addKeychainItems`"))
-        #expect(SettingsProposalInbox.gitBoundaryRule(language: language).contains("`git fetch`") && SettingsProposalInbox.instructions(language: language).contains("`git init`"))
-    }
-    #expect(SettingsProposalInbox.keychainItemRule(language: .english).contains("Never print the secret"))
-    #expect(SettingsProposalInbox.instructions(language: .english).contains(#""addKeychainItems": [{"service": "example-api", "account": "me"}]"#))
+    let rule = SettingsProposalInbox.keychainItemRule()
+    #expect(SettingsProposalInbox.instructions().contains(rule))
+    #expect(CodexClient.settingsProposalInstructions(boundary: true)?.contains(rule) == true)
+    #expect(rule.contains("security find-generic-password -s") && rule.contains("`addKeychainItems`") && rule.contains("/usr/bin/security"))
+    #expect(SettingsProposalInbox.boundaryCommandRule().contains("`addKeychainItems`"))
+    #expect(SettingsProposalInbox.gitBoundaryRule().contains("`git fetch`") && SettingsProposalInbox.instructions().contains("`git init`"))
+    #expect(SettingsProposalInbox.keychainItemRule().contains("Never print the secret"))
+    #expect(SettingsProposalInbox.instructions().contains(#""addKeychainItems": [{"service": "example-api", "account": "me"}]"#))
 }
 
 @Test @MainActor func noBoundaryNoWarningAndTheNormalContinuation() throws {
@@ -708,10 +704,10 @@ private func keychainReview(_ project: Project, add: [AgentPermissionProfile.Key
 
 @Test func agentInstructionsSayATrustedCommandDoesNotLeaveTheBoundary() throws {
     for language in [AppLanguage.english, .russian] {
-        let rule = SettingsProposalInbox.boundaryCommandRule(language: language)
-        #expect(SettingsProposalInbox.instructions(language: language).contains(rule))
+        let rule = SettingsProposalInbox.boundaryCommandRule()
+        #expect(SettingsProposalInbox.instructions().contains(rule))
         #expect(!ClaudeIntegration.boundaryCommandInstructions(language: language).contains(rule))
-        #expect(CodexClient.settingsProposalInstructions(boundary: true, language: language)?.contains(rule) == true)
+        #expect(CodexClient.settingsProposalInstructions(boundary: true)?.contains(rule) == true)
     }
     // Every Claude boundary session still receives the rule once via SettingsProposalInbox.instructions.
     let profile = AgentRoleCatalog.preset(AgentRoleID.developer).profile
@@ -719,8 +715,7 @@ private func keychainReview(_ project: Project, add: [AgentPermissionProfile.Key
     let index = try #require(args.firstIndex(of: "--append-system-prompt"))
     let rule = SettingsProposalInbox.boundaryCommandRule()
     #expect(args[index + 1].components(separatedBy: rule).count == 2)
-    #expect(SettingsProposalInbox.boundaryCommandRule(language: .english).contains("`addCommands` does not take a command outside"))
-    #expect(SettingsProposalInbox.boundaryCommandRule(language: .russian).contains("`addCommands` не выводит команду наружу"))
+    #expect(SettingsProposalInbox.boundaryCommandRule().contains("`addCommands` does not take a command outside"))
 }
 
 @Test func missingFolderReviewAndContinuationDistinguishSavedAccessFromEffectiveAccess() throws {
@@ -739,7 +734,7 @@ private func keychainReview(_ project: Project, add: [AgentPermissionProfile.Key
     for language in [AppLanguage.russian, .english] {
         let warning = SettingsProposalReview.missingFolderWarning(language: language)
         #expect(review.remoteDetails(language: language).contains(warning))
-        #expect(SettingsProposalInbox.instructions(language: language).contains(SettingsProposalInbox.folderBoundaryRule(language: language)))
+        #expect(SettingsProposalInbox.instructions().contains(SettingsProposalInbox.folderBoundaryRule()))
         #expect(!SettingsProposalOutcome.appliedPendingFolders.message(language: language).contains(folder.path)) // fixed app text
     }
     let continuation = SettingsProposalOutcome.appliedPendingFolders.message(language: .english)

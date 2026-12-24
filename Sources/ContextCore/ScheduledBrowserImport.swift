@@ -11,11 +11,11 @@ extension ManagedJob {
     }
 
     /// Keep the saved user prompt/frozen routine intact; derive run instructions from explicit metadata.
-    public func browserExecutionPrompt(language: AppLanguage = L10n.language) throws -> String {
+    public func browserExecutionPrompt() throws -> String {
         try validateBrowserSessionImport()
         guard let policy = browserSessionImport else { return prompt }
         let tool = engine == .claude ? ScheduledBrowserImport.claudeImportTool : "browser_import_session"
-        return prompt + "\n\n" + ScheduledBrowserImport.instructions(policy, tool: tool, language: language)
+        return prompt + "\n\n" + ScheduledBrowserImport.instructions(policy, tool: tool)
     }
 }
 
@@ -23,13 +23,9 @@ public enum ScheduledBrowserImport {
     /// Claude Code exposes MCP tools as `mcp__<server>__<tool>`; Codex and the ACP agents get the plain tool name.
     public static let claudeImportTool = "mcp__switchboard_browser__browser_import_session"
 
-    public static func instructions(_ policy: ChromeSessionImportPolicy, tool: String = "browser_import_session",
-                                    language: AppLanguage = L10n.language) -> String {
-        let ru = policy.coversAnySite ? "любого нужного сайта" : "сайта \(policy.site)"
-        let en = policy.coversAnySite ? "any site the task needs" : policy.site
-        return L10n.text(
-            "Во всех запусках разрешён импорт cookies \(ru) из выбранного профиля Chrome в браузер задания. Прочитай нужную страницу. Только если не выполнен вход, вызови \(tool) один раз с session своей вкладки и текущим expectedURL. При подтверждённом импорте отдельно обнови страницу один раз и проверь защищённое содержимое. Не импортируй из-за сетевой ошибки, CAPTCHA или блокировки сайта. Не повторяй действия с неизвестным исходом и не закрывай обычный Chrome. Если импорт недоступен или вход не восстановлен, укажи точную причину и продолжай независимую работу. Для внешних действий требуется отдельное разрешение.",
-            "Every run may import cookies for \(en) from the selected Chrome profile into the task browser. Read the required page. Only if sign-in is missing, call \(tool) once with your tab's session and current expectedURL. After a confirmed import, reload once separately and check protected content. Skip import for network errors, CAPTCHA, or site blocks. Never repeat uncertain actions or close regular Chrome. If import or sign-in fails, report the exact reason and continue independent work. External actions require separate authorization.", language: language)
+    public static func instructions(_ policy: ChromeSessionImportPolicy, tool: String = "browser_import_session") -> String {
+        let target = policy.coversAnySite ? "any site the task needs" : policy.site
+        return "Every run may import cookies for \(target) from the selected Chrome profile into the task browser. Read the required page. Only if sign-in is missing, call \(tool) once with your tab's session and current expectedURL. After a confirmed import, reload once separately and check protected content. Skip import for network errors, CAPTCHA, or site blocks. Never repeat uncertain actions or close regular Chrome. If import or sign-in fails, report the exact reason and continue independent work. External actions require separate authorization."
     }
 
     public static var unavailable: ClientFailure {
@@ -107,35 +103,26 @@ extension ScheduledBrowserImport {
     }
 
     /// Use the outcome when preflight ran, or keep the normal import instructions when it was skipped.
-    public static func instructions(_ policy: ChromeSessionImportPolicy, preflight: ScheduledBrowserPreflight, tool: String = "browser_import_session",
-                                    language: AppLanguage = L10n.language) -> String {
+    public static func instructions(_ policy: ChromeSessionImportPolicy, preflight: ScheduledBrowserPreflight, tool: String = "browser_import_session") -> String {
         let site = policy.site
-        let tail = L10n.text(
-            " Не вызывай \(tool) в этом запуске, не повторяй действия с неизвестным исходом и не закрывай обычный Chrome. Если нужный сайт недоступен, укажи точную причину и продолжай независимую работу. Для внешних действий требуется отдельное разрешение.",
-            " Do not call \(tool) in this run, repeat uncertain actions, or close regular Chrome. If a required site is unavailable, report the exact reason and continue independent work. External actions require separate authorization.", language: language)
+        let tail = " Do not call \(tool) in this run, repeat uncertain actions, or close regular Chrome. If a required site is unavailable, report the exact reason and continue independent work. External actions require separate authorization."
         switch preflight {
         case .skipped:
-            return instructions(policy, tool: tool, language: language)
+            return instructions(policy, tool: tool)
         case .imported:
-            return L10n.text(
-                "Switchboard перенёс cookies сайта \(site) в браузер задания. Только если задаче нужен этот сайт, открой его и проверь защищённое содержимое. Если сайт просит войти, попроси пользователя войти в \(site) в обычном Chrome.",
-                "Switchboard imported \(site) cookies into the task browser. Only if the task needs this site, open it and check protected content. If prompted to sign in, ask the user to sign in to \(site) in regular Chrome.", language: language) + tail
+            return "Switchboard imported \(site) cookies into the task browser. Only if the task needs this site, open it and check protected content. If prompted to sign in, ask the user to sign in to \(site) in regular Chrome." + tail
         case .uncertain:
-            return L10n.text(
-                "Результат импорта cookies сайта \(site) не подтверждён. Только если задаче нужен этот сайт, проверь вход обычным чтением страницы.",
-                "Cookie import for \(site) is unconfirmed. Only if the task needs this site, check sign-in by reading the page.", language: language) + tail
+            return "Cookie import for \(site) is unconfirmed. Only if the task needs this site, check sign-in by reading the page." + tail
         case .blocked(let error):
-            return L10n.text(
-                "Импорт cookies сайта \(site) не выполнен: \(error.message(language: language)) Если нужен вход, этот сайт недоступен в текущем запуске.",
-                "Cookie import for \(site) failed: \(error.message(language: language)) If sign-in is required, this site is unavailable for this run.", language: language) + tail
+            return "Cookie import for \(site) failed: \(error.message(language: .english)) If sign-in is required, this site is unavailable for this run." + tail
         }
     }
 
     /// Swaps the standard import paragraph that `browserExecutionPrompt` appended for the preflight outcome.
     public static func applying(_ preflight: ScheduledBrowserPreflight, policy: ChromeSessionImportPolicy, to prompt: String,
-                                tool: String, language: AppLanguage = L10n.language) -> String {
-        let standard = instructions(policy, tool: tool, language: language)
-        let replacement = instructions(policy, preflight: preflight, tool: tool, language: language)
+                                tool: String) -> String {
+        let standard = instructions(policy, tool: tool)
+        let replacement = instructions(policy, preflight: preflight, tool: tool)
         guard standard != replacement else { return prompt }
         return prompt.contains(standard) ? prompt.replacingOccurrences(of: standard, with: replacement) : prompt + "\n\n" + replacement
     }

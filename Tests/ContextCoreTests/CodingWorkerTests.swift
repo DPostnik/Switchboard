@@ -35,41 +35,36 @@ import TestSupport
 }
 
 @Test func codingWorkerContextInjectedForAntigravityAndUpdatesCacheDigest() {
-    for language in [AppLanguage.russian, .english] {
-        let on = AgentModelContext.instructions(
-            model: "gemini-4-neon",
-            provider: .antigravity,
-            codingWorkerTarget: "claude-opus-5-6 (effort: medium)",
-            language: language
-        )
-        #expect(on.contains("run_coding_worker"))
-        #expect(on.contains("claude-opus-5-6 (effort: medium)"))
+    let on = AgentModelContext.instructions(
+        model: "gemini-4-neon",
+        provider: .antigravity,
+        codingWorkerTarget: "claude-opus-5-6 (effort: medium)"
+    )
+    #expect(on.contains("run_coding_worker"))
+    #expect(on.contains("claude-opus-5-6 (effort: medium)"))
 
-        let subagentsOff = AgentModelContext.instructions(
-            model: "gemini-4-neon",
-            provider: .antigravity,
-            useSubagents: false,
-            codingWorkerTarget: "claude-opus-5-6 (effort: medium)",
-            language: language
-        )
-        #expect(!subagentsOff.contains("run_coding_worker"))
+    let subagentsOff = AgentModelContext.instructions(
+        model: "gemini-4-neon",
+        provider: .antigravity,
+        useSubagents: false,
+        codingWorkerTarget: "claude-opus-5-6 (effort: medium)"
+    )
+    #expect(!subagentsOff.contains("run_coding_worker"))
 
-        let codex = AgentModelContext.instructions(
-            model: "gpt-6.2-sol",
-            provider: .codex,
-            codingWorkerTarget: "claude-opus-5-6 (effort: medium)",
-            language: language
-        )
-        #expect(!codex.contains("run_coding_worker"))
-    }
+    let codex = AgentModelContext.instructions(
+        model: "gpt-6.2-sol",
+        provider: .codex,
+        codingWorkerTarget: "claude-opus-5-6 (effort: medium)"
+    )
+    #expect(!codex.contains("run_coding_worker"))
 
     var cache = AgentModelContextCache<String>()
-    let first = cache.prepare(session: "s1", model: "gemini-4-neon", provider: .antigravity, codingWorkerTarget: nil, language: .english)
+    let first = cache.prepare(session: "s1", model: "gemini-4-neon", provider: .antigravity, codingWorkerTarget: nil)
     #expect(first.block != nil)
     cache.complete("s1")
-    let same = cache.prepare(session: "s1", model: "gemini-4-neon", provider: .antigravity, codingWorkerTarget: nil, language: .english)
+    let same = cache.prepare(session: "s1", model: "gemini-4-neon", provider: .antigravity, codingWorkerTarget: nil)
     #expect(same.block == nil)
-    let enabled = cache.prepare(session: "s1", model: "gemini-4-neon", provider: .antigravity, codingWorkerTarget: "claude-opus-5-6 (effort: medium)", language: .english)
+    let enabled = cache.prepare(session: "s1", model: "gemini-4-neon", provider: .antigravity, codingWorkerTarget: "claude-opus-5-6 (effort: medium)")
     #expect(enabled.block != nil)
     #expect(enabled.block?.contains("run_coding_worker") == true)
 }

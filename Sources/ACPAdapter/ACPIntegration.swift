@@ -1433,7 +1433,7 @@ public actor ACPIntegration: AgentIntegration {
     /// App-owned instructions appended via `_meta.antigravity.systemPrompt.append` when the server advertises support.
     /// Includes settings-proposal instructions only under the external boundary, where `$SWITCHBOARD_SETTINGS_PROPOSALS`
     /// points to this chat's writable inbox folder, and MCP tool cheat sheets only for servers actually attached.
-    static func systemPromptAppend(_ context: SystemPromptContext, language: AppLanguage = L10n.language) -> String {
+    static func systemPromptAppend(_ context: SystemPromptContext) -> String {
         let autonomyContext = AgentAutonomy.Context(
             shellEnabled: context.shellEnabled,
             externalBoundary: context.boundary,
@@ -1443,16 +1443,16 @@ public actor ACPIntegration: AgentIntegration {
             chatDirectory: context.chatDirectory,
             compactToolGuidance: true
         )
-        var parts = [AgentAutonomy.instructions(autonomyContext, language: language)]
-        if context.boundary { parts.append(SettingsProposalInbox.instructions(shellEnabled: context.shellEnabled, language: language)) }
-        if context.userChromeAttached { parts.append(BrowserGuidance.userChrome(style: .antigravity, language: language)) }
-        if context.browserAttached { parts.append(BrowserGuidance.antigravityBrowser(language: language)) }
+        var parts = [AgentAutonomy.instructions(autonomyContext)]
+        if context.boundary { parts.append(SettingsProposalInbox.instructions(shellEnabled: context.shellEnabled)) }
+        if context.userChromeAttached { parts.append(BrowserGuidance.userChrome(style: .antigravity)) }
+        if context.browserAttached { parts.append(BrowserGuidance.antigravityBrowser()) }
         if let chatDirectory = context.chatDirectory,
-           let sheet = AntigravityToolGuidance.antigravityChatDirectory(chatDirectory, language: language) {
+           let sheet = AntigravityToolGuidance.antigravityChatDirectory(chatDirectory) {
             parts.append(sheet)
         }
         if let mail = context.mail {
-            parts.append(AntigravityToolGuidance.antigravityMail(mail, language: language))
+            parts.append(AntigravityToolGuidance.antigravityMail(mail))
         }
         return parts.joined(separator: "\n\n")
     }

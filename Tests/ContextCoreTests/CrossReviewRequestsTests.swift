@@ -89,17 +89,13 @@ import AgentContract
     #expect(CrossReviewRequestInbox.load(state: state, directory: dir).isEmpty)
 }
 
-@Test func agentAutonomyGatesStartCrossReviewGuidanceInBothLanguages() {
+@Test func agentAutonomyGatesStartCrossReviewGuidance() {
     let withStart = AgentAutonomy.Context(chatDirectory: .init(crossReviewStart: true))
     let withoutStart = AgentAutonomy.Context(chatDirectory: .init(crossReviewStart: false))
 
-    let enWith = AgentAutonomy.instructions(withStart, language: .english)
-    let ruWith = AgentAutonomy.instructions(withStart, language: .russian)
-    let enWithout = AgentAutonomy.instructions(withoutStart, language: .english)
-    let ruWithout = AgentAutonomy.instructions(withoutStart, language: .russian)
+    let with = AgentAutonomy.instructions(withStart)
+    let without = AgentAutonomy.instructions(withoutStart)
 
-    #expect(enWith.contains("start_cross_review") && enWith.contains("Never call without an explicit user request"))
-    #expect(ruWith.contains("start_cross_review") && ruWith.contains("Не вызывай без явной просьбы пользователя"))
-    #expect(!enWithout.contains("start_cross_review"))
-    #expect(!ruWithout.contains("start_cross_review"))
+    #expect(with.contains("start_cross_review") && with.contains("Never call without an explicit user request"))
+    #expect(!without.contains("start_cross_review"))
 }

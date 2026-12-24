@@ -73,12 +73,12 @@ public struct ChatJob: Codable, Hashable, Sendable {
         finished = date
     }
 
-    public static func noteText(_ note: Note, language: AppLanguage = L10n.language) -> String {
+    public static func noteText(_ note: Note) -> String {
         switch note {
         case .criterion(let text):
-            L10n.text(ChatJobNote.russianCriterion(text), ChatJobNote.englishCriterion(text), language: language)
+            ChatJobNote.criterion(text)
         case .closed(let done):
-            L10n.text(ChatJobNote.russianClosed(done: done), ChatJobNote.englishClosed(done: done), language: language)
+            ChatJobNote.closed(done: done)
         }
     }
 

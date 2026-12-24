@@ -56,9 +56,9 @@ private enum PromptBudgetMeasurement {
         let policy = ClaudeLaunchPolicy(profile, scheduled: scheduled, userChromeEnabled: userChrome, boundary: true)
         let shellEnabled = policy.profile.shell == .on
         let delegation = policy.delegation ? ClaudeIntegration.delegationInstructions(language: language) : nil
-        let proposals = policy.sandbox != nil || policy.boundary ? ClaudeIntegration.settingsProposalInstructions(shellEnabled: shellEnabled, language: language) : nil
+        let proposals = policy.sandbox != nil || policy.boundary ? ClaudeIntegration.settingsProposalInstructions(shellEnabled: shellEnabled) : nil
         let sandboxRules = policy.boundary ? ClaudeIntegration.boundaryCommandInstructions(language: language) : nil
-        let chromeText = (userChrome && !scheduled) ? BrowserGuidance.userChrome(style: .standard, language: language) : nil
+        let chromeText = (userChrome && !scheduled) ? BrowserGuidance.userChrome(style: .standard) : nil
         let skillsText = projectSkills ? ClaudeSkills.projectInstructions(language: language) : nil
         let autonomy = AgentAutonomy.instructions(.init(
             shellEnabled: shellEnabled,
@@ -68,7 +68,7 @@ private enum PromptBudgetMeasurement {
             userChromeAttached: chromeText != nil,
             chatDirectory: chatCaps,
             compactToolGuidance: false
-        ), language: language)
+        ))
         return [autonomy, delegation, chromeText, sandboxRules, proposals, skillsText]
             .compactMap { $0 }
             .joined(separator: "\n\n")
@@ -84,10 +84,10 @@ private enum PromptBudgetMeasurement {
             userChromeAttached: userChrome,
             chatDirectory: chatCaps,
             compactToolGuidance: false
-        ), language: language)
+        ))
         return autonomy
-            + (userChrome ? "\n" + BrowserGuidance.userChrome(style: .standard, language: language) : "")
-            + (CodexClient.settingsProposalInstructions(boundary: boundary, shellEnabled: shellEnabled, language: language).map { "\n" + $0 } ?? "")
+            + (userChrome ? "\n" + BrowserGuidance.userChrome(style: .standard) : "")
+            + (CodexClient.settingsProposalInstructions(boundary: boundary, shellEnabled: shellEnabled).map { "\n" + $0 } ?? "")
     }
 
     static func codexChunkedStats(_ guidance: String, language: AppLanguage) throws -> (chunks: Int, valuesBytes: Int, jsonBytes: Int) {
@@ -179,8 +179,8 @@ private enum PromptBudgetMeasurement {
         let ceiling = try #require(expectedCeilings[lang])
         let tag = lang == .english ? "EN" : "RU"
 
-        let autonomyBytes = PromptBudgetMeasurement.bytes(AgentAutonomy.instructions(language: lang))
-        let proposalsBytes = PromptBudgetMeasurement.bytes(SettingsProposalInbox.instructions(language: lang))
+        let autonomyBytes = PromptBudgetMeasurement.bytes(AgentAutonomy.instructions())
+        let proposalsBytes = PromptBudgetMeasurement.bytes(SettingsProposalInbox.instructions())
         #expect(autonomyBytes <= ceiling.autonomy, "AgentAutonomy [\(tag)] \(autonomyBytes) > \(ceiling.autonomy)")
         #expect(proposalsBytes <= ceiling.proposals, "SettingsProposalInbox [\(tag)] \(proposalsBytes) > \(ceiling.proposals)")
 
@@ -189,27 +189,27 @@ private enum PromptBudgetMeasurement {
             boundary: true, shellEnabled: true, scheduled: false, browserAttached: true, userChromeAttached: true,
             chatDirectory: PromptBudgetMeasurement.developerNormalChatCaps,
             mail: .init(allowWrites: true)
-        ), language: lang))
+        )))
         let agyDevAll = PromptBudgetMeasurement.bytes(ACPIntegration.systemPromptAppend(.init(
             boundary: true, shellEnabled: true, scheduled: false, browserAttached: true, userChromeAttached: true,
             chatDirectory: .all,
             mail: .init(allowWrites: true)
-        ), language: lang))
+        )))
         let agyReader = PromptBudgetMeasurement.bytes(ACPIntegration.systemPromptAppend(.init(
             boundary: true, shellEnabled: false, scheduled: false, browserAttached: true, userChromeAttached: false,
             chatDirectory: PromptBudgetMeasurement.readerChatCaps,
             mail: nil
-        ), language: lang))
+        )))
         let agyRoutine = PromptBudgetMeasurement.bytes(ACPIntegration.systemPromptAppend(.init(
             boundary: true, shellEnabled: true, scheduled: true, browserAttached: true, userChromeAttached: false,
             chatDirectory: PromptBudgetMeasurement.routineOperatorChatCaps,
             mail: nil
-        ), language: lang))
+        )))
         let agyEditor = PromptBudgetMeasurement.bytes(ACPIntegration.systemPromptAppend(.init(
             boundary: true, shellEnabled: false, scheduled: false, browserAttached: false, userChromeAttached: false,
             chatDirectory: PromptBudgetMeasurement.editorChatCaps,
             mail: nil
-        ), language: lang))
+        )))
 
         #expect(agyDev <= ceiling.agyDev, "Antigravity Dev [\(tag)] \(agyDev) > \(ceiling.agyDev)")
         #expect(agyDevAll <= ceiling.agyDevAll, "Antigravity Dev+planReview [\(tag)] \(agyDevAll) > \(ceiling.agyDevAll)")
@@ -301,43 +301,37 @@ private enum PromptBudgetMeasurement {
         let model: String
         let provider: AgentModelContext.Provider
         let useSubagents: Bool?
-        let en20TurnCeiling: Int
-        let ru20TurnCeiling: Int
+        let ceiling: Int
     }
     let cases: [Case] = [
-        .init(model: "gemini-4-neon", provider: .antigravity, useSubagents: nil, en20TurnCeiling: 24_080, ru20TurnCeiling: 42_600),
-        .init(model: "gemini-4-neon", provider: .antigravity, useSubagents: true, en20TurnCeiling: 29_680, ru20TurnCeiling: 53_700),
-        .init(model: "claude-fable-5-2", provider: .claude, useSubagents: nil, en20TurnCeiling: 26_680, ru20TurnCeiling: 47_940),
-        .init(model: "claude-opus-4-7", provider: .claude, useSubagents: nil, en20TurnCeiling: 22_000, ru20TurnCeiling: 38_820),
-        .init(model: "gpt-6.2-astra", provider: .codex, useSubagents: nil, en20TurnCeiling: 26_780, ru20TurnCeiling: 48_040),
-        .init(model: "gpt-6.2-sol", provider: .codex, useSubagents: nil, en20TurnCeiling: 21_920, ru20TurnCeiling: 38_740),
+        .init(model: "gemini-4-neon", provider: .antigravity, useSubagents: nil, ceiling: 24_320),
+        .init(model: "gemini-4-neon", provider: .antigravity, useSubagents: true, ceiling: 29_920),
+        .init(model: "claude-fable-5-2", provider: .claude, useSubagents: nil, ceiling: 26_680),
+        .init(model: "claude-opus-4-7", provider: .claude, useSubagents: nil, ceiling: 22_000),
+        .init(model: "gpt-6.2-astra", provider: .codex, useSubagents: nil, ceiling: 26_780),
+        .init(model: "gpt-6.2-sol", provider: .codex, useSubagents: nil, ceiling: 21_920),
     ]
     for item in cases {
-        let enOne = PromptBudgetMeasurement.bytes(AgentModelContext.instructions(
-            model: item.model, provider: item.provider, useSubagents: item.useSubagents, language: .english))
-        let ruOne = PromptBudgetMeasurement.bytes(AgentModelContext.instructions(
-            model: item.model, provider: item.provider, useSubagents: item.useSubagents, language: .russian))
-        #expect(enOne * 20 == item.en20TurnCeiling, "EN 20-turn baseline for \(item.model): \(enOne * 20)")
-        #expect(ruOne * 20 == item.ru20TurnCeiling, "RU 20-turn baseline for \(item.model): \(ruOne * 20)")
+        let one = PromptBudgetMeasurement.bytes(AgentModelContext.instructions(
+            model: item.model, provider: item.provider, useSubagents: item.useSubagents))
+        #expect(one * 20 == item.ceiling, "20-turn baseline for \(item.model): \(one * 20)")
 
         // Wave 1B deduplication: across 20 unchanged turns, only turn 1 emits the block (95% reduction >= 80%).
-        for (lang, baseline) in [(AppLanguage.english, item.en20TurnCeiling), (.russian, item.ru20TurnCeiling)] {
-            var cache = AgentModelContextCache<String>()
-            var delivered = 0
-            for _ in 1...20 {
-                let prepared = cache.prepare(session: "s", model: item.model, provider: item.provider,
-                                             useSubagents: item.useSubagents, language: lang)
-                delivered += prepared.block?.utf8.count ?? 0
-                if item.provider == .antigravity {
-                    cache.observeTranscript(session: "s", inputTokens: 10_000)
-                    cache.complete("s", requireTranscriptConfirmation: true)
-                } else {
-                    cache.complete("s")
-                }
+        var cache = AgentModelContextCache<String>()
+        var delivered = 0
+        for _ in 1...20 {
+            let prepared = cache.prepare(session: "s", model: item.model, provider: item.provider,
+                                         useSubagents: item.useSubagents)
+            delivered += prepared.block?.utf8.count ?? 0
+            if item.provider == .antigravity {
+                cache.observeTranscript(session: "s", inputTokens: 10_000)
+                cache.complete("s", requireTranscriptConfirmation: true)
+            } else {
+                cache.complete("s")
             }
-            #expect(delivered == (lang == .english ? enOne : ruOne))
-            #expect(delivered * 100 <= baseline * 20, "Expected >=80% 20-turn reduction for \(item.model) [\(lang)]")
         }
+        #expect(delivered == one)
+        #expect(delivered * 100 <= item.ceiling * 20, "Expected >=80% 20-turn reduction for \(item.model)")
     }
 }
 

@@ -225,7 +225,7 @@ class HostToolsTests(unittest.TestCase):
             self.assertTrue(self.call(name, {}, self.options(host=False))["isError"])
         for tool in (runtime.APP_LOG_TOOL, runtime.RESTART_TOOL):
             self.assertFalse(tool["inputSchema"]["additionalProperties"])
-            self.assertIn(" / ", tool["description"])  # English / Russian
+            self.assertNotRegex(tool["description"], "[А-Яа-яЁё]")  # Agent-facing text is English-only
 
     def test_app_log_runs_a_fixed_argv_and_bounds_the_output(self):
         seen = []

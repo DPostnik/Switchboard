@@ -14,13 +14,13 @@ import Testing
     try "secret".write(to: outside, atomically: true, encoding: .utf8)
     try "Commit after build.".write(to: root.appendingPathComponent("rules.md"), atomically: true, encoding: .utf8)
     try "@rules.md\n@\(outside.path)\n@../\(outside.lastPathComponent)".write(to: root.appendingPathComponent("CLAUDE.md"), atomically: true, encoding: .utf8)
-    let fallback = try #require(ProjectInstructions.prompt(projectPath: root.path, language: .english))
+    let fallback = try #require(ProjectInstructions.prompt(projectPath: root.path))
     #expect(fallback.hasPrefix("Project instructions from CLAUDE.md"))
     #expect(fallback.contains("Commit after build.") && !fallback.contains("secret"))
 
     try "Push after verification.".write(to: root.appendingPathComponent("AGENTS.md"), atomically: true, encoding: .utf8)
-    let rules = try #require(ProjectInstructions.prompt(projectPath: root.path, language: .russian))
-    #expect(rules.hasPrefix("Инструкции проекта из AGENTS.md") && rules.contains("Push after verification."))
+    let rules = try #require(ProjectInstructions.prompt(projectPath: root.path))
+    #expect(rules.hasPrefix("Project instructions from AGENTS.md") && rules.contains("Push after verification."))
 
     let args = try ClaudeIntegration.arguments(id: UUID().uuidString, resumed: false, permissions: AgentRoleCatalog.preset(AgentRoleID.editor).profile, model: "", effort: nil, projectInstructions: rules)
     #expect(args[args.firstIndex(of: "--setting-sources")! + 1] == "")

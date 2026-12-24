@@ -38,15 +38,20 @@ import ContextCore
 }
 
 @Test func chatJobNotesAreHiddenFromTranscripts() {
-    for language in [AppLanguage.russian, .english] {
-        let criterion = ChatJobNote.applying(ChatJob.noteText(.criterion("ship [it]"), language: language), to: "Go")
-        #expect(TranscriptItem(id: "u", kind: "user", text: criterion).text == "Go")
-        let closed = ChatJobNote.applying(ChatJob.noteText(.closed(done: true), language: language), to: "Next")
-        #expect(TranscriptItem(id: "u", kind: "user", text: closed).text == "Next")
-        let both = ChatJobNote.applying(ChatJob.noteText(.criterion("x"), language: language),
-                                        to: InterruptedTurnNote.applying(InterruptedTurnNote.english, to: "Instead"))
-        #expect(TranscriptItem(id: "u", kind: "user", text: both).text == "Instead")
+    let criterion = ChatJobNote.applying(ChatJob.noteText(.criterion("ship [it]")), to: "Go")
+    #expect(TranscriptItem(id: "u", kind: "user", text: criterion).text == "Go")
+    let closed = ChatJobNote.applying(ChatJob.noteText(.closed(done: true)), to: "Next")
+    #expect(TranscriptItem(id: "u", kind: "user", text: closed).text == "Next")
+    let both = ChatJobNote.applying(ChatJob.noteText(.criterion("x")),
+                                    to: InterruptedTurnNote.applying(InterruptedTurnNote.text, to: "Instead"))
+    #expect(TranscriptItem(id: "u", kind: "user", text: both).text == "Instead")
+    // Transcripts saved before the notes became English-only still hide the Russian ones.
+    let legacyInterrupt = "[Switchboard: пользователь прервал предыдущий ход, чтобы отправить это сообщение. Если сообщение не отменяет и не заменяет прерванную задачу, учти его и доведи ту задачу до конца. Фоновые задачи прерванного хода могли остановиться; перезапусти те, что ещё нужны.]"
+    for legacyJob in ["[Switchboard: задача чата. Пользователь задал условие завершения: «ship [it]». Работай над задачей, пока условие не выполнено. Когда оно выполнено, прямо скажи об этом и перечисли, чем это подтверждено.]",
+                      "[Switchboard: задача чата закрыта пользователем (выполнена). Прежнее условие завершения больше не действует.]"] {
+        #expect(TranscriptItem(id: "u", kind: "user", text: "Go\n\n" + legacyInterrupt + "\n\n" + legacyJob).text == "Go")
     }
+    #expect(InterruptedTurnNote.stripped("Go\n\n" + legacyInterrupt) == "Go")
     #expect(ChatJobNote.stripped("Text [Switchboard: chat job]") == "Text [Switchboard: chat job]")
     #expect(TranscriptItem(id: "a", kind: "assistant", text: "A\n\n[Switchboard: chat job. x]").text == "A\n\n[Switchboard: chat job. x]")
 }

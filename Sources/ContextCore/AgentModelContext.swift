@@ -23,56 +23,38 @@ public enum AgentModelContext {
 
     public static func instructions(model: String, provider: Provider, useSubagents: Bool? = nil,
                                     skipVerifyBuild: Bool? = nil,
-                                    codingWorkerTarget: String? = nil,
-                                    language: AppLanguage = L10n.language) -> String {
+                                    codingWorkerTarget: String? = nil) -> String {
         // Quote identifiers as data, including user-saved custom model names.
         let identifier = String(decoding: (try? JSONEncoder().encode(model)) ?? Data(), as: UTF8.self)
         let selected = model.isEmpty
-            ? L10n.text("Для этого хода не задана явная замена модели; действует выбор CLI, чата или сервера. Не выдумывай её идентификатор.",
-                        "No explicit model override was supplied for this turn; the CLI, thread or server selection applies. Do not invent its identifier.", language: language)
-            : L10n.text("Выбранная в приложении модель для этого хода: \(identifier). Не спрашивай пользователя, какая модель выбрана.",
-                        "The app-selected model for this turn is \(identifier). Do not ask the user which model is selected.", language: language)
+            ? "No explicit model override was supplied for this turn; the CLI, thread or server selection applies. Do not invent its identifier."
+            : "The app-selected model for this turn is \(identifier). Do not ask the user which model is selected."
         let role: String
         if useSubagents == false {
-            role = L10n.text("Пользователь отключил подагентов для этого чата в Switchboard. Эта настройка имеет приоритет над постоянными правилами делегирования по модели. Выполняй порученную реализацию самостоятельно, без подагентов.",
-                             "The user turned off subagents for this chat in Switchboard. This setting overrides standing model-based delegation rules. Perform authorized implementation directly, without subagents.", language: language)
+            role = "The user turned off subagents for this chat in Switchboard. This setting overrides standing model-based delegation rules. Perform authorized implementation directly, without subagents."
         } else if useSubagents ?? delegatesByDefault(model: model, provider: provider) {
             let source = useSubagents == true
-                ? L10n.text("Пользователь включил подагентов для этого чата в Switchboard. Эта настройка имеет приоритет над постоянными правилами делегирования по модели.",
-                            "The user turned on subagents for this chat in Switchboard. This setting overrides standing model-based delegation rules.", language: language)
-                : L10n.text("Действует постоянная инструкция пользователя о делегировании по модели.",
-                            "The user's standing model-based delegation instruction applies.", language: language)
+                ? "The user turned on subagents for this chat in Switchboard. This setting overrides standing model-based delegation rules."
+                : "The user's standing model-based delegation instruction applies."
             let delegation: String
             switch provider {
             case .codex, .claude:
                 let executor = provider == .codex ? "gpt-6.2-sol (fork_turns: \"none\")" : "Opus 5.6 (model: \"opus\")"
-                delegation = L10n.text("Порученную реализацию, включая мелкие исправления, передавай подагентам модели \(executor). Сам собирай контекст, планируй, координируй, проверяй результат и сообщай его. Обсуждение и запрос только плана не требуют запуска исполнителя. Если требуемое делегирование недоступно, сообщи о блокере.",
-                                       "Delegate authorized implementation, including small fixes, to subagents on \(executor). Gather context, plan, coordinate, review, verify and report the result. Discussion and plan-only requests do not require an executor. If required delegation is unavailable, report the blocker.", language: language)
+                delegation = "Delegate authorized implementation, including small fixes, to subagents on \(executor). Gather context, plan, coordinate, review, verify and report the result. Discussion and plan-only requests do not require an executor. If required delegation is unavailable, report the blocker."
             case .antigravity:
-                delegation = L10n.text("Порученную реализацию, включая мелкие исправления, передавай подагентам (invoke_subagent). Сам собирай контекст, планируй, координируй, проверяй результат и сообщай его. Обсуждение и запрос только плана не требуют запуска исполнителя. Если требуемое делегирование недоступно, сообщи о блокере.",
-                                       "Delegate authorized implementation, including small fixes, to subagents (invoke_subagent). Gather context, plan, coordinate, review, verify and report the result. Discussion and plan-only requests do not require an executor. If required delegation is unavailable, report the blocker.", language: language)
+                delegation = "Delegate authorized implementation, including small fixes, to subagents (invoke_subagent). Gather context, plan, coordinate, review, verify and report the result. Discussion and plan-only requests do not require an executor. If required delegation is unavailable, report the blocker."
             }
             role = source + " " + delegation
         } else {
-            role = L10n.text("Эта выбранная модель сама по себе не включает роль оркестратора. Следуй задаче и инструкциям пользователя о делегировании.",
-                             "This model selection does not itself activate the orchestrator role. Follow the task and the user's delegation instructions.", language: language)
+            role = "This model selection does not itself activate the orchestrator role. Follow the task and the user's delegation instructions."
         }
-        let precedence = L10n.text("Явные указания пользователя о делегировании в этом чате или задаче имеют приоритет над настройкой Switchboard и постоянными правилами. Если пользователь просит выполнить работу самому, выполни её без подагентов. Если он задаёт модель исполнителя или способ делегирования, следуй его запросу в пределах указанной области и доступных возможностей. Если выполнить запрос так нельзя, сообщи о блокере перед любой заменой.",
-                                   "Explicit user instructions about delegation for this chat or task take precedence over the Switchboard setting and standing defaults. If the user asks you to do the work yourself, implement it without subagents. If the user specifies an executor model or delegation setup, follow that request within its stated scope and available capabilities. If the request cannot be followed, report the blocker before making any substitution.", language: language)
+        let precedence = "Explicit user instructions about delegation for this chat or task take precedence over the Switchboard setting and standing defaults. If the user asks you to do the work yourself, implement it without subagents. If the user specifies an executor model or delegation setup, follow that request within its stated scope and available capabilities. If the request cannot be followed, report the blocker before making any substitution."
         let verifyBuildGuidance: String
         switch skipVerifyBuild {
         case true:
-            verifyBuildGuidance = "\n" + L10n.text(
-                "Пользователь отключил проверку сборки (verify build) для этого чата в Switchboard. Это явное решение пользователя имеет приоритет над AGENTS.md: перед коммитом и пушем не нужны очередь scripts/verify-project.py и live-проверка. Сборка и перезапуск остаются: если менялся код приложения, закоммить, один раз запусти `zsh scripts/build-app.sh`, при успехе запушь, один раз вызови `request_app_restart`, а после перезапуска подтверди запущенную сборку через `project_diagnostics` `app`. При ошибке сборки не пушь. Остальные правила (не коммитить секреты, docs/ и посторонние правки) продолжают действовать.",
-                "The user disabled verify build for this chat in Switchboard. This explicit user override takes precedence over AGENTS.md: the scripts/verify-project.py queue and the live check are not needed before committing and pushing. The build and restart remain: when app code changed, commit, run `zsh scripts/build-app.sh` once, push if it succeeds, call `request_app_restart` once, and after the restart confirm the running build with `project_diagnostics` `app`. Do not push after a failed build. All other rules (never commit secrets, docs/, or unrelated changes) still apply.",
-                language: language
-            )
+            verifyBuildGuidance = "\nThe user disabled verify build for this chat in Switchboard. This explicit user override takes precedence over AGENTS.md: the scripts/verify-project.py queue and the live check are not needed before committing and pushing. The build and restart remain: when app code changed, commit, run `zsh scripts/build-app.sh` once, push if it succeeds, call `request_app_restart` once, and after the restart confirm the running build with `project_diagnostics` `app`. Do not push after a failed build. All other rules (never commit secrets, docs/, or unrelated changes) still apply."
         case false:
-            verifyBuildGuidance = "\n" + L10n.text(
-                "Пользователь снова включил проверку сборки (verify build) для этого чата в Switchboard. Действуют стандартные правила AGENTS.md: сборка, scripts/verify-project.py, live-проверка перед пушем и перезапуск.",
-                "The user re-enabled verify build for this chat in Switchboard. Standard AGENTS.md rules apply: build, scripts/verify-project.py, live check before pushing, and restart.",
-                language: language
-            )
+            verifyBuildGuidance = "\nThe user re-enabled verify build for this chat in Switchboard. Standard AGENTS.md rules apply: build, scripts/verify-project.py, live check before pushing, and restart."
         case nil:
             verifyBuildGuidance = ""
         }
@@ -80,21 +62,15 @@ public enum AgentModelContext {
         if provider == .antigravity, useSubagents != false,
            let target = codingWorkerTarget?.trimmingCharacters(in: .whitespacesAndNewlines), !target.isEmpty {
             let quotedTarget = String(decoding: (try? JSONEncoder().encode(target)) ?? Data(), as: UTF8.self)
-            codingWorkerGuidance = "\n" + L10n.text(
-                "Делегирование сложного кода (кодер Claude \(quotedTarget) через `switchboard_chats:run_coding_worker`): простые задачи (1–2 файла, мелкие правки, конфиги, документация, быстрый поиск) выполняй напрямую без вызова кодера. Для нетривиального кода (3+ файла, новая фича, сложный рефакторинг) сначала изучи код, сформулируй точную спецификацию (цель, файлы, архитектурные решения, ограничения, команду проверки), вызови `run_coding_worker` и сразу заверши ход без правок файлов — Switchboard запустит кодера в той же песочнице и разбудит тебя со структурированным отчётом. После таймаута, лимита шагов или ошибки лимита/авторизации не повторяй слепо тот же вызов: проверь частичный diff и заверши сам, либо делегируй только узкий остаток.",
-                "Complex coding delegation (Claude worker \(quotedTarget) via `switchboard_chats:run_coding_worker`): execute simple tasks (1–2 files, trivial fixes, config/docs, quick lookups) directly with zero overhead. For non-trivial coding (multi-file changes, new features, complex refactors), explore the codebase first, write a tight spec (goal, exact files, architectural decisions, constraints, verification command), call `run_coding_worker`, and end your turn immediately without editing workspace files — Switchboard runs the worker under the same sandbox and wakes you with a structured report. On timeout, max_turns, rate_limit, or auth error, never blindly repeat the same call: inspect any partial diff and fall back directly or delegate only a narrower remaining slice.",
-                language: language
-            )
+            codingWorkerGuidance = "\nComplex coding delegation (Claude worker \(quotedTarget) via `switchboard_chats:run_coding_worker`): execute simple tasks (1–2 files, trivial fixes, config/docs, quick lookups) directly with zero overhead. For non-trivial coding (multi-file changes, new features, complex refactors), explore the codebase first, write a tight spec (goal, exact files, architectural decisions, constraints, verification command), call `run_coding_worker`, and end your turn immediately without editing workspace files — Switchboard runs the worker under the same sandbox and wakes you with a structured report. On timeout, max_turns, rate_limit, or auth error, never blindly repeat the same call: inspect any partial diff and fall back directly or delegate only a narrower remaining slice."
         } else {
             codingWorkerGuidance = ""
         }
         let progressGuidance = provider == .antigravity
-            ? "\n" + L10n.text("Во время долгих многошаговых задач веди чек-лист update_steps на русском языке и обновляй его при смене этапа.",
-                               "During long multi-step tasks, keep your update_steps checklist in English and update it as stages change.", language: language)
+            ? "\nDuring long multi-step tasks, keep your update_steps checklist in the user's language and update it as stages change."
             : ""
-        return openingMarker + "\n" + L10n.text("Контекст текущего хода Switchboard:", "Switchboard current-turn context:", language: language) + "\n" + selected + "\n"
-            + L10n.text("Это выбор для основного чата, а не подтверждение фактической серверной модели. В этом чате новый контекст хода заменяет прежние сведения о выбранной модели и настройке подагентов. Подагенты не наследуют эту идентичность или роль: выполняй назначенную задачу как исполнитель, если ты подагент. Разрешения и требования подтверждения не меняются.",
-                        "This selection describes the primary chat, not a verified provider backend model. In this chat, new current-turn context replaces older model-selection and subagent settings. Subagents do not inherit this identity or role: if you are a subagent, execute your assigned task directly. Permissions and approval requirements do not change.", language: language) + "\n" + role + "\n" + precedence + verifyBuildGuidance + codingWorkerGuidance + progressGuidance + "\n" + closingMarker
+        return openingMarker + "\nSwitchboard current-turn context:\n" + selected + "\n"
+            + "This selection describes the primary chat, not a verified provider backend model. In this chat, new current-turn context replaces older model-selection and subagent settings. Subagents do not inherit this identity or role: if you are a subagent, execute your assigned task directly. Permissions and approval requirements do not change." + "\n" + role + "\n" + precedence + verifyBuildGuidance + codingWorkerGuidance + progressGuidance + "\n" + closingMarker
     }
 }
 
@@ -135,10 +111,9 @@ public struct AgentModelContextCache<Session: Hashable & Sendable>: Sendable {
         provider: AgentModelContext.Provider,
         useSubagents: Bool? = nil,
         skipVerifyBuild: Bool? = nil,
-        codingWorkerTarget: String? = nil,
-        language: AppLanguage = L10n.language
+        codingWorkerTarget: String? = nil
     ) -> Prepared {
-        let block = AgentModelContext.instructions(model: model, provider: provider, useSubagents: useSubagents, skipVerifyBuild: skipVerifyBuild, codingWorkerTarget: codingWorkerTarget, language: language)
+        let block = AgentModelContext.instructions(model: model, provider: provider, useSubagents: useSubagents, skipVerifyBuild: skipVerifyBuild, codingWorkerTarget: codingWorkerTarget)
         let digest = Self.digest(block)
         var entry = entries[session] ?? Entry()
         entry.transcriptConfirmed = false

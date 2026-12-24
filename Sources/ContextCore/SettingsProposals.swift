@@ -368,61 +368,37 @@ public enum SettingsProposalInbox {
     /// How a chat writes a proposal, shared by every provider whose sessions can write to the inbox. Without
     /// `sharedChatVariable` the variable names the chat's own folder and the app knows the author, so the format has no
     /// `chat`. With it (a process that writes to the shared root) `chat` is required and holds that variable's value.
-    public static func instructions(sharedChatVariable: String? = nil, shellEnabled: Bool = true, language: AppLanguage = L10n.language) -> String {
+    public static func instructions(sharedChatVariable: String? = nil, shellEnabled: Bool = true) -> String {
         let presets = AccessPresetCatalog.all.map(\.id).joined(separator: ", ")
         let format = format(sharedChatVariable: sharedChatVariable)
-        let author = sharedChatVariable.map { variable in L10n.text(
-            "- Поле `chat` ОБЯЗАТЕЛЬНО: впиши значение `$\(variable)`. Без него приложение не знает, какой чат просит, и после решения пользователя задача сама не продолжится.",
-            "- The `chat` field is REQUIRED: put the value of `$\(variable)` there. Without it the app does not know which chat asks, and the task will not continue by itself after the user decides.",
-            language: language) } ?? L10n.text(
-            "- Эта папка принадлежит этому чату: приложение само знает, какой чат просит, поле `chat` не нужно.",
-            "- This folder belongs to this chat: the app knows which chat asks, so no `chat` field is needed.",
-            language: language)
-        let shellRulesRU = shellEnabled ? "\n" + [boundaryCommandRule(language: .russian), keychainItemRule(language: .russian), gitBoundaryRule(language: .russian)].joined(separator: "\n") : ""
-        let shellRulesEN = shellEnabled ? "\n" + [boundaryCommandRule(language: .english), keychainItemRule(language: .english), gitBoundaryRule(language: .english)].joined(separator: "\n") : ""
-        return L10n.text(
-            """
-            Настройки проектов в Switchboard (песочница команд, наборы доступа, папки вне проекта, команды вне песочницы, записи Связки ключей) меняет только пользователь. Если задаче нужен доступ, которого нет, или пользователь просит изменить эти настройки, предложи изменение:
-            - Запиши один JSON-файл в папку "$\(environmentKey)" (она доступна на запись в песочнице), например "$\(environmentKey)/<короткое-имя>.json". Формат: \(format). Пропускай ненужные поля; в одном файле может быть несколько проектов. Причина (`reason`) - до \(SettingsProposalReview.maximumText) символов, остальное обрезается.
-            \(author)
-            - Наборы: \(presets).
-            \(folderBoundaryRule(language: .russian))\(shellRulesRU)
-            - Приложение покажет пользователю список изменений в этом чате; применит их только он. Скажи пользователю, что предложение ждёт его решения. Предлагай только то, что нужно задаче; команды вне песочницы получают доступ ко всему Mac.
-            - Когда пользователь решит, этот чат получит сообщение от приложения. До тех пор продолжай независимую часть задачи.
-            """,
-            """
+        let author = sharedChatVariable.map { variable in "- The `chat` field is REQUIRED: put the value of `$\(variable)` there. Without it the app does not know which chat asks, and the task will not continue by itself after the user decides." } ?? "- This folder belongs to this chat: the app knows which chat asks, so no `chat` field is needed."
+        let shellRules = shellEnabled ? "\n" + [boundaryCommandRule(), keychainItemRule(), gitBoundaryRule()].joined(separator: "\n") : ""
+        return """
             Project settings in Switchboard (the command sandbox, access sets, folders outside the project, commands outside the sandbox, Keychain items) are changed only by the user. When the task needs access that is missing, or the user asks to change these settings, propose the change:
             - Write one JSON file into the folder "$\(environmentKey)" (writable inside the sandbox), for example "$\(environmentKey)/<short-name>.json". Format: \(format). Omit fields you do not need; one file may cover several projects. Keep `reason` within \(SettingsProposalReview.maximumText) characters; the rest is cut.
             \(author)
             - Sets: \(presets).
-            \(folderBoundaryRule(language: .english))\(shellRulesEN)
+            \(folderBoundaryRule())\(shellRules)
             - The app shows the user the list of changes in this chat; only the user applies them. Tell the user the proposal waits for their decision. Propose only what the task needs; commands outside the sandbox get access to the whole Mac.
             - When the user decides, this chat receives a message from the app. Until then continue the independent part of the task.
-            """, language: language)
+            """
     }
     /// Under the external boundary a trusted command stays inside (PERMISSIONS.md, section 1); shared with the Claude
     /// boundary instructions.
     /// How git works under the external boundary: the Keychain only for push, fetch and ls-remote.
-    public static func gitBoundaryRule(language: AppLanguage = L10n.language) -> String {
-        L10n.text("- Git под внешней границей: учётные данные получают только `git push`, `git fetch` и `git ls-remote`. Вместо `git pull` выполняй `git fetch`, затем `git merge` (или `git rebase`, `git merge --ff-only`): результат тот же. Закрытый репозиторий получай так: `git init`, `git remote add origin <https-адрес>`, `git fetch`, `git checkout <ветка>`; `git clone` работает без учётных данных, только для публичных. Только https; пароль из Связки ключей git получает только для `github.com`.",
-                  "- Git under the external boundary: only `git push`, `git fetch` and `git ls-remote` get credentials. Instead of `git pull` run `git fetch`, then `git merge` (or `git rebase`, `git merge --ff-only`): the result is the same. Get a private repository with `git init`, `git remote add origin <https url>`, `git fetch`, `git checkout <branch>`; `git clone` runs without credentials, for public repositories only. https only; git gets a Keychain password for `github.com` only.",
-                  language: language)
+    public static func gitBoundaryRule() -> String {
+        "- Git under the external boundary: only `git push`, `git fetch` and `git ls-remote` get credentials. Instead of `git pull` run `git fetch`, then `git merge` (or `git rebase`, `git merge --ff-only`): the result is the same. Get a private repository with `git init`, `git remote add origin <https url>`, `git fetch`, `git checkout <branch>`; `git clone` runs without credentials, for public repositories only. https only; git gets a Keychain password for `github.com` only."
     }
-    public static func folderBoundaryRule(language: AppLanguage = L10n.language) -> String {
-        L10n.text("- Сохранённый доступ к папке и доступ работающего процесса могут отличаться. Отсутствующий путь не входит во внешнюю границу; после его создания процесс обновится со следующего сообщения. Не отправляй тот же запрос снова, не запрашивай родительскую папку и не создавай путь обходом после отказа. Сообщи точный путь и ошибку; продолжай независимую работу. Права подагентов обновляются вместе с процессом родителя, а не внутри уже работающего процесса. Не повторяй действия с неопределённым результатом.",
-                  "- Saved folder access and a running process's access can differ. A missing path is omitted from the external boundary; after creation the process refreshes on the next message. Do not submit the same request again, request the parent folder, or create the path through a workaround after refusal. Report the exact path and error; continue independent work. Subagent access refreshes with the parent process, never inside an already running process. Never replay actions with uncertain outcomes.", language: language)
+    public static func folderBoundaryRule() -> String {
+        "- Saved folder access and a running process's access can differ. A missing path is omitted from the external boundary; after creation the process refreshes on the next message. Do not submit the same request again, request the parent folder, or create the path through a workaround after refusal. Report the exact path and error; continue independent work. Subagent access refreshes with the parent process, never inside an already running process. Never replay actions with uncertain outcomes."
     }
 
-    public static func boundaryCommandRule(language: AppLanguage = L10n.language) -> String {
-        L10n.text("- Под внешней границей (`SWITCHBOARD_EXTERNAL_SANDBOX=1`) `addCommands` не выводит команду наружу: она всё равно выполняется внутри. Для записи Связки ключей запрашивай `addKeychainItems`, для учётных данных или сетевой идентичности - набор доступа с командой-посредником (`addPresets`), но не доверенную команду. Папки с учётными данными (`~/.docker`, `~/.ssh`, `~/.aws`, `~/.kube` и подобные) граница не открывает даже после выдачи папки; для демона Docker запрашивай набор `docker`.",
-                  "- Under the external boundary (`SWITCHBOARD_EXTERNAL_SANDBOX=1`) `addCommands` does not take a command outside: it still runs inside. For a Keychain item request `addKeychainItems`; for a credential or a network identity, an access set with a mediated command (`addPresets`); never a trusted command. Folders with credentials (`~/.docker`, `~/.ssh`, `~/.aws`, `~/.kube` and similar) stay closed under the boundary even after a folder grant; for the Docker daemon request the `docker` set.",
-                  language: language)
+    public static func boundaryCommandRule() -> String {
+        "- Under the external boundary (`SWITCHBOARD_EXTERNAL_SANDBOX=1`) `addCommands` does not take a command outside: it still runs inside. For a Keychain item request `addKeychainItems`; for a credential or a network identity, an access set with a mediated command (`addPresets`); never a trusted command. Folders with credentials (`~/.docker`, `~/.ssh`, `~/.aws`, `~/.kube` and similar) stay closed under the boundary even after a folder grant; for the Docker daemon request the `docker` set."
     }
     /// How a project script reads a granted Keychain item under the external boundary, and the one request when it is missing.
-    public static func keychainItemRule(language: AppLanguage = L10n.language) -> String {
-        L10n.text("- Под внешней границей `security` читает только записи Связки ключей, перечисленные в настройках проекта, в форме `security find-generic-password -s <сервис> [-a <учётная запись>] -w`, вызванной по имени (не `/usr/bin/security`). Отказ «command policy denied security» значит, что записи нет в списке: запиши одно предложение с `addKeychainItems` (точный сервис и учётная запись, без шаблонов) и причиной. Никогда не выводи секрет в ответ, файл или журнал.",
-                  "- Under the external boundary `security` reads only the Keychain items listed in the project settings, in the form `security find-generic-password -s <service> [-a <account>] -w`, called by name (not `/usr/bin/security`). A \"command policy denied security\" refusal means the item is not listed: write one proposal with `addKeychainItems` (exact service and account, no wildcards) and the reason. Never print the secret into a reply, a file or a log.",
-                  language: language)
+    public static func keychainItemRule() -> String {
+        "- Under the external boundary `security` reads only the Keychain items listed in the project settings, in the form `security find-generic-password -s <service> [-a <account>] -w`, called by name (not `/usr/bin/security`). A \"command policy denied security\" refusal means the item is not listed: write one proposal with `addKeychainItems` (exact service and account, no wildcards) and the reason. Never print the secret into a reply, a file or a log."
     }
     private static func date(_ file: URL) -> Date? { try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
 }

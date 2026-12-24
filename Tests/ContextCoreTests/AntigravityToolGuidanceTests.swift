@@ -32,7 +32,7 @@ private func fetchLiveTools(script: URL, arguments: [String]) throws -> [[String
 }
 
 private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [AntigravityToolGuidance.ToolSpec],
-                                      renderedRU: String, renderedEN: String, allKnownTools: [String]) throws {
+                                      rendered: String, allKnownTools: [String]) throws {
     let liveNames = liveTools.compactMap { $0["name"] as? String }
     let specNames = specs.map(\.tool)
     #expect(liveNames == specNames)
@@ -57,14 +57,12 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
         }
         #expect(liveEnums == spec.enums, "Enum mismatch for \(spec.tool)")
 
-        #expect(renderedRU.contains(spec.tool), "RU sheet missing \(spec.tool)")
-        #expect(renderedEN.contains(spec.tool), "EN sheet missing \(spec.tool)")
+        #expect(rendered.contains(spec.tool), "Sheet missing \(spec.tool)")
     }
 
     let enabled = Set(specNames)
     for absent in allKnownTools where !enabled.contains(absent) {
-        #expect(!renderedRU.contains(absent), "RU sheet leaked disabled tool \(absent)")
-        #expect(!renderedEN.contains(absent), "EN sheet leaked disabled tool \(absent)")
+        #expect(!rendered.contains(absent), "Sheet leaked disabled tool \(absent)")
     }
 }
 
@@ -82,41 +80,33 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
     withoutAppState.scheduleWrite = false
     withoutAppState.codingWorker = false
     withoutAppState.chatArchive = false
-    for lang in [AppLanguage.russian, .english] {
-        #expect(AntigravityToolGuidance.antigravityChatDirectory(.init(), language: lang) == nil)
+    #expect(AntigravityToolGuidance.antigravityChatDirectory(.init()) == nil)
 
-        let baseChats = try #require(AntigravityToolGuidance.antigravityChatDirectory(withoutAppState, language: lang))
-        #expect(baseChats.count <= 2200, "switchboard_chats sheet without appState (\(lang)) length \(baseChats.count) > 2200")
-        #expect(!baseChats.contains("list_scheduled_jobs") && !baseChats.contains("query_capability_ledger"))
-        #expect(!baseChats.contains("create_scheduled_job") && !baseChats.contains("update_scheduled_job"))
-        #expect(!baseChats.contains(#""scheduled":"#))
+    let baseChats = try #require(AntigravityToolGuidance.antigravityChatDirectory(withoutAppState))
+    #expect(baseChats.count <= 2200, "switchboard_chats sheet without appState length \(baseChats.count) > 2200")
+    #expect(!baseChats.contains("list_scheduled_jobs") && !baseChats.contains("query_capability_ledger"))
+    #expect(!baseChats.contains("create_scheduled_job") && !baseChats.contains("update_scheduled_job"))
+    #expect(!baseChats.contains(#""scheduled":"#))
 
-        let chats = try #require(AntigravityToolGuidance.antigravityChatDirectory(.all, language: lang))
-        // Only the coordinator gets the archive tools; every other chat keeps the lower ceiling.
-        #expect(chats.count <= 3950, "switchboard_chats sheet .all (\(lang)) length \(chats.count) > 3950")
-        var ordinary = ChatDirectory.Capabilities.all
-        ordinary.chatArchive = false
-        let ordinaryCount = try #require(AntigravityToolGuidance.antigravityChatDirectory(ordinary, language: lang)).count
-        #expect(ordinaryCount <= 3800, "switchboard_chats sheet of an ordinary chat (\(lang)) length \(ordinaryCount) > 3800")
-        for param in requiredOptionals {
-            #expect(chats.contains(param), "switchboard_chats sheet (\(lang)) missing optional param \(param)")
-        }
-
-        let mailRO = AntigravityToolGuidance.antigravityMail(.init(allowWrites: false), language: lang)
-        let mailRW = AntigravityToolGuidance.antigravityMail(.init(allowWrites: true), language: lang)
-        #expect(mailRO.count <= 600, "switchboard_mail RO (\(lang)) length \(mailRO.count) > 600")
-        #expect(mailRW.count <= 600, "switchboard_mail RW (\(lang)) length \(mailRW.count) > 600")
-        #expect(!mailRO.contains("mail_draft") && !mailRO.contains("mail_send"))
-        #expect(mailRW.contains("mail_draft") && mailRW.contains("mail_send"))
-
-        if lang == .russian {
-            #expect(chats.contains("Шпаргалка") && !chats.contains("Cheat-sheet"))
-            #expect(mailRW.contains("Почта") && !mailRW.contains("Mail `switchboard_mail`"))
-        } else {
-            #expect(chats.contains("Cheat-sheet") && !chats.contains("Шпаргалка"))
-            #expect(mailRW.contains("Mail `switchboard_mail`") && !mailRW.contains("Почта"))
-        }
+    let chats = try #require(AntigravityToolGuidance.antigravityChatDirectory(.all))
+    // Only the coordinator gets the archive tools; every other chat keeps the lower ceiling.
+    #expect(chats.count <= 3950, "switchboard_chats sheet .all length \(chats.count) > 3950")
+    var ordinary = ChatDirectory.Capabilities.all
+    ordinary.chatArchive = false
+    let ordinaryCount = try #require(AntigravityToolGuidance.antigravityChatDirectory(ordinary)).count
+    #expect(ordinaryCount <= 3800, "switchboard_chats sheet of an ordinary chat length \(ordinaryCount) > 3800")
+    for param in requiredOptionals {
+        #expect(chats.contains(param), "switchboard_chats sheet missing optional param \(param)")
     }
+
+    let mailRO = AntigravityToolGuidance.antigravityMail(.init(allowWrites: false))
+    let mailRW = AntigravityToolGuidance.antigravityMail(.init(allowWrites: true))
+    #expect(mailRO.count <= 600, "switchboard_mail RO length \(mailRO.count) > 600")
+    #expect(mailRW.count <= 600, "switchboard_mail RW length \(mailRW.count) > 600")
+    #expect(!mailRO.contains("mail_draft") && !mailRO.contains("mail_send"))
+    #expect(mailRW.contains("mail_draft") && mailRW.contains("mail_send"))
+
+    #expect(chats.contains("Cheat-sheet") && mailRW.contains("Mail `switchboard_mail`"))
 }
 
 @Test func chatDirectoryCheatSheetMatchesLiveServerBidirectionally() throws {
@@ -215,9 +205,8 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
         let cliArgs = Array(testCase.args.dropFirst()) // drop script path
         let liveTools = try fetchLiveTools(script: script, arguments: cliArgs)
         let specs = AntigravityToolGuidance.chatDirectorySpecs(for: derived)
-        let ru = try #require(AntigravityToolGuidance.antigravityChatDirectory(derived, language: .russian))
-        let en = try #require(AntigravityToolGuidance.antigravityChatDirectory(derived, language: .english))
-        try assertBidirectionalMatch(liveTools: liveTools, specs: specs, renderedRU: ru, renderedEN: en, allKnownTools: allKnown)
+        let sheet = try #require(AntigravityToolGuidance.antigravityChatDirectory(derived))
+        try assertBidirectionalMatch(liveTools: liveTools, specs: specs, rendered: sheet, allKnownTools: allKnown)
     }
 }
 
@@ -231,9 +220,8 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
         let liveTools = try fetchLiveTools(script: script, arguments: cliArgs)
         let cap = AntigravityToolGuidance.MailCapability(allowWrites: allowWrites)
         let specs = AntigravityToolGuidance.mailSpecs(for: cap)
-        let ru = AntigravityToolGuidance.antigravityMail(cap, language: .russian)
-        let en = AntigravityToolGuidance.antigravityMail(cap, language: .english)
-        try assertBidirectionalMatch(liveTools: liveTools, specs: specs, renderedRU: ru, renderedEN: en, allKnownTools: allKnown)
+        let sheet = AntigravityToolGuidance.antigravityMail(cap)
+        try assertBidirectionalMatch(liveTools: liveTools, specs: specs, rendered: sheet, allKnownTools: allKnown)
     }
 }
 

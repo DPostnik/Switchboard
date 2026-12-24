@@ -2276,7 +2276,7 @@ struct ChatRunState: Equatable {
                 return planInvocation.prompt(skillMarkdown: markdown)
             }()
             let authorPrompt = reviewChat.flatMap { crossReviews[$0]?.prompt } ?? planPrompt ?? text
-            var outgoing = afterInterrupt ? InterruptedTurnNote.applying(L10n.text(InterruptedTurnNote.russian, InterruptedTurnNote.english), to: authorPrompt) : authorPrompt
+            var outgoing = afterInterrupt ? InterruptedTurnNote.applying(InterruptedTurnNote.text, to: authorPrompt) : authorPrompt
             // Before the launch arguments are built: a newly named chat attaches `inspect_chat` to this turn.
             if scheduledRun == nil && handoffContext == nil { noteChatReferences(chatID: id, text: text) }
             if let scheduledBrowserImport, scheduledRun != nil, state.browserEnabled == true {

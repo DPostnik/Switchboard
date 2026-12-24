@@ -140,11 +140,9 @@ import AgentContract
     #expect(decoded.progress == remoteProgress)
     #expect(RemoteCommand.isQueueControlText(RemoteCommand.progressRefreshPrefix + "turn-9"))
 
-    // Antigravity receives localized update_steps guidance; Codex and Claude do not.
-    let agRU = AgentModelContext.instructions(model: "gemini-4-neon", provider: .antigravity, language: .russian)
-    let agEN = AgentModelContext.instructions(model: "gemini-4-neon", provider: .antigravity, language: .english)
-    let codexRU = AgentModelContext.instructions(model: "gpt-6.2-sol", provider: .codex, language: .russian)
-    #expect(agRU.contains("update_steps") && agRU.contains("русском"))
-    #expect(agEN.contains("update_steps") && agEN.contains("English"))
-    #expect(!codexRU.contains("update_steps"))
+    // Antigravity receives update_steps guidance; Codex and Claude do not.
+    let antigravity = AgentModelContext.instructions(model: "gemini-4-neon", provider: .antigravity)
+    let codex = AgentModelContext.instructions(model: "gpt-6.2-sol", provider: .codex)
+    #expect(antigravity.contains("update_steps") && antigravity.contains("user's language"))
+    #expect(!codex.contains("update_steps"))
 }
