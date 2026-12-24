@@ -79,13 +79,16 @@ struct DeskView: View {
         .environment(managedChrome)
         .task(id: managedChrome.presentedChatID) { await managedChrome.watch() }
         .toolbar {
+            // The mode switch stands before the button when there is no sidebar under it, and clears it if the switch extends past a narrow sidebar.
             ToolbarItem(placement: .navigation) {
-                if model.mode == .chats { sidebarToggle } else if let back = model.overviewBack { backButton(back) }
-            }
+                HStack(spacing: 0) {
+                    if model.mode == .chats { sidebarToggle } else if let back = model.overviewBack { backButton(back) }
+                }.padding(.leading, navigationLeadingPadding)
+            }.plainItem()
         }
         .tint(DeskPalette.accent)
         .background(WindowReader { model.navigation.window = $0 })
-        .background(TitlebarModeSwitch(model: model, offset: switchOffset))
+        .background(TitlebarModeSwitch(model: model))
         // The hidden sidebar must not keep a selection: its Esc shortcut would still clear it.
         .onChange(of: model.mode) { selection.clear() }
     }
@@ -442,14 +445,18 @@ struct DeskView: View {
     private var detailTitle: String {
         model.showingArchive ? L10n.text("Архив", "Archive") : model.showingAttention ? L10n.text("Обзор", "Overview") : model.showingJobs ? L10n.text("Расписание", "Schedule") : (model.selectedChat?.title ?? L10n.text("Новый чат", "New chat"))
     }
-    private var switchHalfWidth: CGFloat { 115 * min(InterfaceZoom.shared.scale, 1.25) }
-    /// The sidebar of Chats with its button; in Overview too, so the switch stays in place when the mode changes.
-    private var sidebarLeading: CGFloat { columnVisibility == .detailOnly ? 150 : .ui(285) + 60 }
-    private var switchOffset: CGFloat { max(0, sidebarLeading + switchHalfWidth - windowWidth / 2) }
-    /// The room between what stands before the title and the switch.
+    /// Leading room in the navigation toolbar item so the sidebar or back button never collides with the mode switch.
+    private var navigationLeadingPadding: CGFloat {
+        sidebarVisibility.wrappedValue == .detailOnly ? TitlebarModeSwitch.width : max(0, 74 + TitlebarModeSwitch.width - .ui(285))
+    }
+    /// The room between what stands before the title and the buttons at the trailing edge.
     private var titleMaxWidth: CGFloat {
-        let back = model.overviewBack.map { 140 + min(Self.backTitleMaxWidth, ($0.title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13)]).width) }
-        return max(0, windowWidth / 2 + switchOffset - switchHalfWidth - (model.mode == .chats ? sidebarLeading : back ?? 150))
+        let scale = min(InterfaceZoom.shared.scale, 1.25)
+        let switchEnd = 90 + TitlebarModeSwitch.width
+        let leading = model.mode == .chats ? max(switchEnd, .ui(285)) + 60
+            : switchEnd + (model.overviewBack.map { 60 + min(Self.backTitleMaxWidth, ($0.title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13)]).width) } ?? 0)
+        let chrome = model.chatID.map { managedChrome.tabsByChat[$0]?.isEmpty == false } ?? false
+        return max(0, windowWidth - leading - 260 * scale - (chrome ? 190 * scale : 0))
     }
     private static let backTitleMaxWidth: CGFloat = 160
     private var detailBreadcrumbProject: String? {

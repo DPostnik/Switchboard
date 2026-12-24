@@ -223,9 +223,9 @@ import ContextTranscript
     }
 }
 
-/// The switch stood in the middle of the toolbar beside the sidebar, so it moved with every change of the mode; and a sidebar
+/// In the middle of the window the switch was under the screen's notch; it stands after the window buttons in both modes. A sidebar
 /// shown at launch did not come back from Overview, because its own collapse was saved as the user's choice.
-@Test @MainActor func theSwitchStaysInTheMiddleAndTheSidebarComesBack() async throws {
+@Test @MainActor func theSwitchStaysByTheWindowButtonsAndTheSidebarComesBack() async throws {
     _ = NSApplication.shared
     let fixture = ModeFixture(), model = fixture.model; defer { fixture.remove() }
     await fixture.open("a"); model.showMode(.chats)
@@ -237,20 +237,32 @@ import ContextTranscript
     window.orderBack(nil); defer { window.orderOut(nil) }
     func find<T: NSView>(_ type: T.Type, in view: NSView?) -> T? { view.flatMap { root in (root as? T) ?? root.subviews.lazy.compactMap { find(type, in: $0) }.first } }
     func sidebarShown() -> Bool? { (find(NSSplitView.self, in: window.contentView)?.delegate as? NSSplitViewController)?.splitViewItems.first.map { !$0.isCollapsed } }
-    /// From the middle of the window, which is narrower than asked for on a small screen, as in CI.
-    func offCenter() -> CGFloat? {
+    func switchFrame() -> CGRect? {
         window.contentView?.superview?.layoutSubtreeIfNeeded()
-        return find(TitlebarModeSwitch.SwitchHost.self, in: window.contentView?.superview).map { $0.convert($0.bounds, to: nil).midX - window.frame.width / 2 }
+        return find(TitlebarModeSwitch.SwitchHost.self, in: window.contentView?.superview).map { $0.convert($0.bounds, to: nil) }
     }
-    #expect(await fixture.eventually { sidebarShown() == true && offCenter().map { abs($0) <= 1 } == true })
+    func atTheStart() -> Bool {
+        guard let frame = switchFrame(), let last = window.standardWindowButton(.zoomButton) else { return false }
+        return abs(frame.minX - last.convert(last.bounds, to: nil).maxX - TitlebarModeSwitch.gap) <= 1 && frame.width > 0
+    }
+    #expect(await fixture.eventually { sidebarShown() == true && atTheStart() })
+    #expect(try #require(switchFrame()).width <= TitlebarModeSwitch.width)
     for _ in 0..<2 {
         model.showMode(.overview)
         #expect(await fixture.eventually { sidebarShown() == false })
-        #expect(abs(try #require(offCenter())) <= 1)
+        #expect(atTheStart())
         model.showMode(.chats)
         #expect(await fixture.eventually { sidebarShown() == true })
-        #expect(abs(try #require(offCenter())) <= 1)
+        #expect(atTheStart())
     }
+    window.setContentSize(NSSize(width: 900, height: 620))
+    #expect(atTheStart())
+    model.documentExpanded = true
+    #expect(await fixture.eventually { sidebarShown() == false })
+    #expect(atTheStart())
+    model.documentExpanded = false
+    #expect(await fixture.eventually { sidebarShown() == true })
+    #expect(atTheStart())
 }
 
 /// A SwiftUI animation of the thumb stood still while the choice laid out the window.
