@@ -89,6 +89,7 @@ import AgentContract
               let index = chatIndex(threadID),
               state.chats[index].unreadCompletionID == completionID else { return }
         state.chats[index].unreadCompletionID = nil
+        state.chats[index].readAt = Date()
         unreadResponseItems[threadID] = nil
         finishClearingUnreadResponse(threadID: threadID, completionID: completionID)
         persist()

@@ -255,10 +255,12 @@ actor ACPConnection {
 
     /// Stops the process; pending requests fail as `closed` (their outcome is unknown) and one `closed` event is sent.
     func stop() async {
-        let host = boundaryHost, plan = boundaryPlan
+        let host = boundaryHost, plan = boundaryPlan, child = boundaryGroup == nil ? nil : process
         boundaryHost = nil; boundaryPlan = nil
         close(reason: nil)
         await host?.stop()
+        // A successor must not start while this group still holds its rights; the bound covers the group's SIGKILL grace.
+        if let child { for _ in 0..<80 where child.isRunning { try? await Task.sleep(for: .milliseconds(50)) } }
         plan?.removeWorkerFolder()
     }
 

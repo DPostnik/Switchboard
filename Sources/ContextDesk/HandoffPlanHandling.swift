@@ -673,7 +673,7 @@ enum HandoffModelValidationOutcome: Equatable {
 
     /// Updates a `pending` (or `staged` unlaunched) step's model, reasoning effort, and/or user-chosen add-ons.
     /// Persists in `HandoffPlanControl.stepOverrides` across restarts even when `autoAdvance` is disabled;
-    /// when `autoAdvance` is enabled, re-binds `approvedSteps[stepKey]` and its `stepDigest` immediately.
+    /// when `autoAdvance` is enabled, re-binds `approvedSteps[stepKey]` and its `stepDigest`, or pauses the plan when the role changed.
     @discardableResult
     func updatePendingHandoffPlanStepConfig(
         planID: String,
@@ -776,29 +776,47 @@ enum HandoffModelValidationOutcome: Equatable {
             }
         }
 
-        let effectiveRole = targetProject.chatRole(roleCatalog)
+        // Changing a model or add-on must not also approve a role the user has not reviewed: a changed role pauses the plan
+        // and keeps the old signature.
+        let existingApproved = existingControl.approvedSteps[stepKey] ?? existingControl.approvedSteps[step.id]
+        var pauseReason: HandoffPlanPauseReason?
+        var signedRole: AgentRole?
+        if existingControl.autoAdvanceEnabled {
+            if let existingApproved {
+                let role = existingApproved.roleID.flatMap { roleCatalog.role($0) } ?? targetProject.chatRole(roleCatalog)
+                if role.id == AgentRoleID.fullOperator || role.profile.effective.isUnrestricted {
+                    pauseReason = .operatorRoleNotAutoLaunched
+                } else if existingApproved.effectiveRoleID != role.id
+                            || HandoffPlanAutoAdvance.roleProfileDrifted(existingApproved, current: HandoffPlanAutoAdvance.roleProfileDigest(for: role)) {
+                    pauseReason = .roleChanged
+                } else {
+                    signedRole = role
+                }
+            } else {
+                pauseReason = .planModified
+            }
+        }
         mutateHandoffPlanControl(for: planKey) { control in
             if override.isEmpty {
                 control.stepOverrides.removeValue(forKey: stepKey)
             } else {
                 control.stepOverrides[stepKey] = override
             }
-            if control.autoAdvanceEnabled,
-               let existingApproved = control.approvedSteps[stepKey] ?? control.approvedSteps[step.id] {
-                let approvedRoleID = existingApproved.roleID
-                let resolvedRole = approvedRoleID.flatMap { roleCatalog.role($0) } ?? effectiveRole
+            if let signedRole {
                 control.approvedSteps[stepKey] = HandoffPlanAutoAdvance.approvedStep(
                     for: step,
                     agent: effectiveAgent,
-                    roleID: approvedRoleID,
-                    effectiveRoleID: resolvedRole.id,
+                    roleID: existingApproved?.roleID,
+                    effectiveRoleID: signedRole.id,
                     model: nextModel,
                     effort: nextEffort,
                     roleAddOns: finalRoleAddOns,
-                    skipVerifyBuild: finalSkipVerifyBuild ? true : nil
+                    skipVerifyBuild: finalSkipVerifyBuild ? true : nil,
+                    roleProfileDigest: HandoffPlanAutoAdvance.roleProfileDigest(for: signedRole)
                 )
             }
         }
+        if let pauseReason { pauseHandoffPlanAutoAdvance(planID: planKey, reason: pauseReason) }
         persist()
         mobileRemote.requestPublication(immediate: true)
         return true
@@ -991,6 +1009,23 @@ enum HandoffModelValidationOutcome: Equatable {
         let status = plan.effectiveStatus(for: plan.steps[index], control: control, activeChatIDs: [])
         guard status == .completed || status == .skipped else { return true }
         return !plan.steps[(index + 1)...].contains { control.stepChatIDs[$0.id.lowercased()] != nil || control.stepChatIDs[$0.id] != nil }
+    }
+
+    /// Also covers the chat that created an unfinished plan: the plan's cards and progress return to it.
+    func isChatProtectedByActiveHandoffPlan(_ chat: Chat) -> Bool {
+        isChatInActiveHandoffPlan(chat) || handoffPlans.contains { plan in
+            plan.sourceChatID == chat.id && !plan.isFinished(control: handoffPlanControl(for: plan.id))
+        }
+    }
+
+    /// Steps whose verify-build switch still has an effect: `updatePendingHandoffPlanStepConfig` accepts only these.
+    func verifyBuildEditableSteps(in plan: HandoffPlan) -> [HandoffPlanStep] {
+        let control = handoffPlanControl(for: plan.id)
+        let activeChatIDs = Set(activeChats.filter { !$0.isScheduledRecord }.map(\.id))
+        return plan.steps.filter { step in
+            let status = plan.effectiveStatus(for: step, control: control, activeChatIDs: activeChatIDs)
+            return (status == .pending || status == .staged) && projectSupportsVerifyBuild(step.targetProjectID)
+        }
     }
 
     func dismissHandoffPlanStep(planID: String, stepID: String) {
@@ -1455,7 +1490,8 @@ enum HandoffModelValidationOutcome: Equatable {
                     model: validModel,
                     effort: validEffort,
                     roleAddOns: stepAddOns,
-                    skipVerifyBuild: stepSkipVerifyBuild ? true : nil
+                    skipVerifyBuild: stepSkipVerifyBuild ? true : nil,
+                    roleProfileDigest: HandoffPlanAutoAdvance.roleProfileDigest(for: effectiveRole)
                 )
                 if perStep != nil || stepAddOns != nil || stepSkipVerifyBuild {
                     updatedOverrides[stepKey] = HandoffPlanStepOverride(
@@ -1551,7 +1587,8 @@ enum HandoffModelValidationOutcome: Equatable {
                 pauseHandoffPlanAutoAdvance(planID: planKey, reason: .operatorRoleNotAutoLaunched)
                 return false
             }
-            if approved.effectiveRoleID != effectiveRole.id {
+            if approved.effectiveRoleID != effectiveRole.id
+                || HandoffPlanAutoAdvance.roleProfileDrifted(approved, current: HandoffPlanAutoAdvance.roleProfileDigest(for: effectiveRole)) {
                 pauseHandoffPlanAutoAdvance(planID: planKey, reason: .roleChanged)
                 return false
             }
@@ -1562,7 +1599,8 @@ enum HandoffModelValidationOutcome: Equatable {
                 effectiveRoleID: effectiveRole.id,
                 model: approved.model,
                 effort: approved.effort,
-                roleAddOns: approved.roleAddOns
+                roleAddOns: approved.roleAddOns,
+                skipVerifyBuild: approved.skipVerifyBuild
             )
             guard approved.digest == expectedDigest else {
                 pauseHandoffPlanAutoAdvance(planID: planKey, reason: .planModified)
@@ -1636,6 +1674,7 @@ enum HandoffModelValidationOutcome: Equatable {
         var targetRoleSupported = false
         var nextEffectiveRoleID: String?
         var nextRoleIsUnrestricted = false
+        var nextRoleProfileDigest: String?
         var matchingProposal: HandoffProposal?
         var hasUnmergedWorktreeCommits = false
         var unavailableDetail: String?
@@ -1652,6 +1691,7 @@ enum HandoffModelValidationOutcome: Equatable {
                 let resolvedNextRole = explicitRole ?? targetProject.chatRole(roleCatalog)
                 nextEffectiveRoleID = resolvedNextRole.id
                 nextRoleIsUnrestricted = resolvedNextRole.profile.effective.isUnrestricted
+                nextRoleProfileDigest = HandoffPlanAutoAdvance.roleProfileDigest(for: resolvedNextRole)
 
                 let targetAgent = approved?.agent ?? defaultHandoffAgent()
                 let agentStateValue = agentState(targetAgent)
@@ -1704,6 +1744,7 @@ enum HandoffModelValidationOutcome: Equatable {
             currentRoleIsUnrestricted: currentRole.profile.effective.isUnrestricted,
             nextEffectiveRoleID: nextEffectiveRoleID,
             nextRoleIsUnrestricted: nextRoleIsUnrestricted,
+            nextRoleProfileDigest: nextRoleProfileDigest,
             targetProjectExists: targetProjectExists,
             targetAgentAvailable: targetAgentAvailable,
             targetRoleSupported: targetRoleSupported,

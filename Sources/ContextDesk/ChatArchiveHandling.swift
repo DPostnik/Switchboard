@@ -46,7 +46,7 @@ import Foundation
                                                        : L10n.text("Чат не в архиве.", "The chat is not archived."))
         }
         if request.archived, let refusal = archiveRefusal(target, allowUnfinishedPlanStep: request.allowUnfinishedPlanStep) { return reply(.refused, refusal) }
-        guard canDeleteChat(target.id) else {
+        guard request.archived ? canArchiveChat(target.id) : canExplicitlyDeleteChat(target.id) else {
             return reply(.refused, L10n.text("Сейчас чат нельзя изменить: его агент не подключён или чат уже изменяется.",
                                              "The chat cannot be changed now: its agent is not connected, or the chat is already being changed."))
         }
@@ -66,7 +66,7 @@ import Foundation
             return L10n.text("Чат ждёт пользователя: разрешения, ответа, действия во вкладке или решения по карточке.",
                              "The chat waits for the user: an approval, an answer, an action in a tab or a decision on a card.")
         }
-        if isBusy(threadID: id) || isSending(threadID: id) || backgroundWorkChatIDs.contains(id) || isCrossReviewActive(chatID: id) || isCodingWorkerActive(chatID: id)
+        if isBusy(threadID: id) || isSending(threadID: id) || backgroundWorkChatIDs.contains(id) || isCrossReviewActive(chatID: id) || codingWorkerHoldsChat(id)
             || jobLedger.runs.contains(where: { $0.threadID == id && $0.status.active })
             || (chat.isOverviewHandler && overviewActions.records.contains { $0.projectID == chat.projectID && $0.usesHandler && $0.state.isActive }) {
             return L10n.text("Чат работает. Он не остановлен; архивируй его, когда он закончит.", "The chat is running. It was not stopped; archive it when it has finished.")
@@ -75,9 +75,9 @@ import Foundation
             || handoffPlanCountdown(forChatID: id) != nil {
             return L10n.text("У чата есть сообщения в очереди или назначенное продолжение.", "The chat has queued messages or a scheduled continuation.")
         }
-        if !allowUnfinishedPlanStep, !cards.isEmpty || isChatInActiveHandoffPlan(chat) {
-            return L10n.text("Чат нужен незавершённому плану: его шаг не закончен, или следующий шаг ещё не запущен. После архивирования карточка следующего шага пропадёт. Сообщи это пользователю; только после его подтверждения повтори вызов с `allow_unfinished_plan_step: true`.",
-                             "An unfinished plan needs the chat: its step is not completed, or the next step has not started. Archiving it loses the card of the next step. Tell the user; only after the user confirms, call again with `allow_unfinished_plan_step: true`.")
+        if !allowUnfinishedPlanStep, !cards.isEmpty || isChatProtectedByActiveHandoffPlan(chat) {
+            return L10n.text("Чат нужен незавершённому плану: план создан в этом чате, его шаг не закончен, или следующий шаг ещё не запущен. После архивирования карточка следующего шага может пропасть. Сообщи это пользователю; только после его подтверждения повтори вызов с `allow_unfinished_plan_step: true`.",
+                             "An unfinished plan needs the chat: the plan was created in it, its step is not completed, or the next step has not started. Archiving it can lose the card of the next step. Tell the user; only after the user confirms, call again with `allow_unfinished_plan_step: true`.")
         }
         return nil
     }

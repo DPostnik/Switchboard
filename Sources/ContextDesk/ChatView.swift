@@ -373,7 +373,7 @@ struct ChatView: View {
                     Label(L10n.text("Чат в архиве. Полный вывод инструментов сокращён до кратких строк и после восстановления не возвращается.", "This chat is archived. Full tool output was reduced to one-line summaries and does not come back when the chat is restored."), systemImage: "archivebox")
                     Spacer()
                     Button(L10n.text("Восстановить", "Restore")) { Task { await model.setChatArchived(chat.id, archived: false) } }
-                        .buttonStyle(DeskButtonStyle(kind: .text)).disabled(!model.canDeleteChat(chat.id))
+                        .buttonStyle(DeskButtonStyle(kind: .text)).disabled(!model.canExplicitlyDeleteChat(chat.id))
                 }.frame(maxWidth: columnWidth).padding(.horizontal, .ui(24)).padding(.vertical, .ui(12))
             }
             QueuePanel(model: model, columnWidth: columnWidth,

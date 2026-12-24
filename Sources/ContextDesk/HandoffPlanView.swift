@@ -287,7 +287,7 @@ struct HandoffPlanPopover: View {
                         }
                     }
 
-                    let verifyBuildSteps = remainingSteps.filter { model.projectSupportsVerifyBuild($0.targetProjectID) }
+                    let verifyBuildSteps = model.verifyBuildEditableSteps(in: plan)
                     if !verifyBuildSteps.isEmpty {
                         let allSkipVerify = verifyBuildSteps.allSatisfy {
                             model.resolvedHandoffStepConfig(for: $0, control: control).skipVerifyBuild

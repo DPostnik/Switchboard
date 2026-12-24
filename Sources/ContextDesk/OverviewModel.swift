@@ -147,9 +147,9 @@ extension DeskModel {
             let chat = entry.chat
             guard wanted.contains(chat.id), entry.state == .done,
                   !chat.isPinned, !chat.isProtectedFromAutoArchive, chat.job?.isActive != true,
-                  !(chat.id == chatID && composer.hasMessage), !isChatInActiveHandoffPlan(chat),
+                  !(chat.id == chatID && composer.hasMessage), !isChatProtectedByActiveHandoffPlan(chat),
                   !chat.hasUnreadResponse || chat.currentTurnCheck != nil || isRoutineChat(chat.id),
-                  canDeleteChat(chat.id) else { return nil }
+                  canArchiveChat(chat.id) else { return nil }
             return chat.id
         }
     }

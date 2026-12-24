@@ -3012,3 +3012,26 @@ func claudeBoundaryStartupFailsBeforeInitialize(_ mode: String) async throws {
     #expect(behaviors == ["allow", "allow", "deny", "allow", "allow", "deny"])
     await adapter.disconnect()
 }
+
+@Test func deletingAClaudeChatEndsItsBackgroundWork() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let binary = try interactiveFixture(root), home = root.appendingPathComponent("home")
+    let adapter = ClaudeIntegration(backgroundWaitLimit: .seconds(60), backgroundSettleDelay: .milliseconds(100)), events = ClaudeEvents()
+    let reader = Task { for await event in adapter.events { await events.append(event) } }
+    defer { reader.cancel() }
+    let descriptor = try await adapter.connect(.init(executable: binary, home: home)).value()
+    let session = try await adapter.prepare(interactiveRequest(context: descriptor.context, root: root)).value()
+    _ = try await adapter.submit(interactiveRequest(context: descriptor.context, root: root, session: session, prompt: "background-hang")).value()
+    try await waitFor { await events.background().last == 1 }
+    let line = try #require(try String(contentsOf: home.appendingPathComponent("submitted"), encoding: .utf8).split(separator: "\n").last)
+    let pid = pid_t(try #require(try JSONDecoder().decode(JSONValue.self, from: Data(line.utf8))["pid"].int))
+    #expect(kill(pid, 0) == 0)
+    _ = try await adapter.delete(session, context: descriptor.context).value()
+    #expect(kill(pid, 0) != 0)
+    try await waitFor { await events.background().last == 0 }
+    try await waitFor { await events.subagents().last?.isEmpty == true }
+    #expect(await events.diagnostics().isEmpty)
+    #expect(await adapter.residentSessionCount == 0)
+    await adapter.disconnect()
+}

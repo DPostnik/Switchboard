@@ -559,6 +559,7 @@ actor PlanModelTestAgent: AgentIntegration {
     private var failConnect: Bool
     private(set) var prepared: [AgentExecutionRequest] = []
     private(set) var submitted: [AgentExecutionRequest] = []
+    private var onDelete: (@Sendable () async -> AgentResult<Void>)?
 
     init(
         connection: AgentConnectionID,
@@ -575,6 +576,7 @@ actor PlanModelTestAgent: AgentIntegration {
     }
 
     func setFailConnect(_ value: Bool) { failConnect = value }
+    func setDelete(_ body: @escaping @Sendable () async -> AgentResult<Void>) { onDelete = body }
     func setModels(_ models: [AgentModelInfo]) { advertisedModels = models }
     func setPostPrepareModels(_ models: [AgentModelInfo]?) { postPrepareModels = models }
     func setSubmitReply(_ value: AgentResult<String?>?) { submitReply = value }
@@ -628,7 +630,7 @@ actor PlanModelTestAgent: AgentIntegration {
     func summarySource(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<AgentSummarySource> { .unavailable }
     func rename(_ session: AgentSessionReference, title: String, context: AgentContext) async -> AgentResult<Void> { .unavailable }
     func setArchived(_ archived: Bool, session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> { .success(()) }
-    func delete(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> { .unavailable }
+    func delete(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> { await onDelete?() ?? .unavailable }
     func generate(_ request: AgentGenerationRequest, environment: AgentGenerationEnvironment,
                   willStart: @escaping @Sendable () async throws -> Void) async -> AgentResult<AgentGenerationOutput> { .unavailable }
     func cancelGeneration(_ id: UUID) async {}
@@ -1512,4 +1514,202 @@ actor PlanModelTestAgent: AgentIntegration {
     #expect(detail.contains("gemini-4-neon"))
     #expect(model.handoffPlanCountdowns[multiPlan.id] == nil)
     #expect(model.remoteHandoffPlan(for: step1Chat)?.pausedDetail == detail)
+}
+
+/// A saved plan in a model without connected agents; its project can carry `scripts/verify-project.py`.
+@MainActor private struct PlanFixture {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("hp-fix-\(UUID().uuidString)", isDirectory: true)
+    let model: DeskModel, project: Project, creator: Chat, plan: HandoffPlan
+    static let customID = "custom-auditor"
+    var control: HandoffPlanControl { model.handoffPlanControl(for: plan.id) }
+    func approved(_ index: Int) -> HandoffPlanApprovedStep? { control.approvedSteps[plan.steps[index].id] }
+
+    init(statuses: [HandoffPlanStepStatus] = [.staged, .pending], verifyBuild: Bool = false, agents: [AgentRegistration]? = nil) throws {
+        let plans = root.appendingPathComponent("plans", isDirectory: true), inbox = root.appendingPathComponent("inbox", isDirectory: true)
+        let repo = root.appendingPathComponent("Repo", isDirectory: true)
+        for folder in [plans, inbox, repo.appendingPathComponent("scripts")] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        if verifyBuild { try Data("#\n".utf8).write(to: repo.appendingPathComponent("scripts/verify-project.py")) }
+        var project = Project(path: repo.path)
+        project.chatRoleID = Self.customID
+        let creator = Chat(session: .init(connection: .appClaude, nativeID: UUID().uuidString), projectID: project.id, title: "Planner", model: "m")
+        let steps = statuses.enumerated().map { index, status in
+            HandoffPlanStep(title: "Step \(index + 1)", targetProjectID: project.id, targetProjectName: project.name, prompt: "Do \(index + 1)", status: status)
+        }
+        let plan = HandoffPlan(sourceChatID: creator.id, title: "Plan", steps: steps)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(plan).write(to: HandoffPlanStore.planURL(id: plan.id, directory: plans))
+        let store = AppStore(file: root.appendingPathComponent("meta.sqlite")), jobs = JobStore(file: root.appendingPathComponent("jobs.json"))
+        if let agents {
+            model = DeskModel(agents: agents, store: store, capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
+                              summaryResources: nil, summaryHome: root.appendingPathComponent("claude"), jobStore: jobs)
+        } else {
+            model = DeskModel(store: store, summaryResources: nil, jobStore: jobs)
+        }
+        model.handoffPlansDirectory = plans
+        model.handoffProposalDirectory = inbox
+        model.state.roles = AgentRoleCatalog(custom: [AgentRole(id: Self.customID, titleRU: "Аудитор", titleEN: "Auditor", summaryRU: "", summaryEN: "",
+                                                                profile: .workspace(), builtin: false)])
+        model.state.projects = [project]
+        model.state.chats = [creator]
+        model.refreshHandoffPlans()
+        model.refreshHandoffProposals()
+        self.project = project; self.creator = creator; self.plan = plan
+    }
+    func enable(stepSelections: [String: HandoffPlanStepSelectionInput] = [:]) {
+        #expect(model.enableHandoffPlanAutoAdvance(planID: plan.id, agent: .appClaude, model: nil, effort: nil, stepSelections: stepSelections, openChat: false) == nil)
+    }
+    /// Gives the custom role more rights under the same ID.
+    func widenRole() { model.state.roles?.custom[0].profile.network.toggle() }
+    func setAddOns(_ addOns: [String]?, step: Int = 1) -> Bool {
+        model.updatePendingHandoffPlanStepConfig(planID: plan.id, stepID: plan.steps[step].id, roleAddOns: addOns, updateRoleAddOns: true)
+    }
+    func remove() { try? FileManager.default.removeItem(at: root) }
+}
+
+@MainActor
+@Test func changingAStepConfigNeverApprovesAChangedRole() throws {
+    let fixture = try PlanFixture(), model = fixture.model; defer { fixture.remove() }
+    fixture.enable()
+    let signed = try #require(fixture.approved(1))
+    #expect(signed.roleProfileDigest != nil)
+    // The same role: the change is signed again and the plan keeps running.
+    #expect(fixture.setAddOns(["mail"]))
+    let resigned = try #require(fixture.approved(1))
+    #expect(resigned.roleAddOns == ["mail"] && resigned.digest != signed.digest && resigned.roleProfileDigest == signed.roleProfileDigest)
+    #expect(fixture.control.pausedReason == nil)
+
+    // The same role ID with other rights: the choice is saved, the approval is not renewed, the countdown stops.
+    let proposal = try #require(model.handoffProposals.first)
+    let config = HandoffPlanAutoAdvance.LaunchConfig(planID: fixture.plan.id, currentStepID: fixture.plan.steps[0].id, nextStepID: fixture.plan.steps[1].id,
+                                                     proposalID: proposal.id, targetProjectID: fixture.project.id, agent: .appClaude, roleID: nil,
+                                                     effectiveRoleID: PlanFixture.customID, model: nil, effort: nil, openChat: false)
+    model.handoffPlanCountdownDuration = 60
+    model.startHandoffPlanCountdown(plan: fixture.plan, currentStep: fixture.plan.steps[0], nextStep: fixture.plan.steps[1], proposal: proposal, config: config)
+    fixture.widenRole()
+    #expect(fixture.setAddOns([]))
+    #expect(fixture.control.pausedReason == .roleChanged && model.handoffPlanCountdowns.isEmpty)
+    #expect(fixture.approved(1) == resigned && fixture.control.stepOverrides[fixture.plan.steps[1].id]?.roleAddOns == [])
+
+    // Another role ID, then Operator.
+    fixture.enable()
+    model.state.projects[0].chatRoleID = AgentRoleID.developer
+    let beforeDeveloper = fixture.approved(1)
+    #expect(fixture.setAddOns(["mail"]))
+    #expect(fixture.control.pausedReason == .roleChanged && fixture.approved(1) == beforeDeveloper)
+    fixture.enable()
+    model.state.projects[0].chatRoleID = AgentRoleID.fullOperator
+    let beforeOperator = fixture.approved(1)
+    #expect(fixture.setAddOns([]))
+    #expect(fixture.control.pausedReason == .operatorRoleNotAutoLaunched && fixture.approved(1) == beforeOperator)
+
+    // A step that was never approved, and a plan without auto-advance.
+    model.state.projects[0].chatRoleID = PlanFixture.customID
+    fixture.enable()
+    model.mutateHandoffPlanControl(for: fixture.plan.id) { $0.approvedSteps[fixture.plan.steps[1].id] = nil }
+    #expect(fixture.setAddOns(["mail"]))
+    #expect(fixture.control.pausedReason == .planModified && fixture.approved(1) == nil)
+    fixture.enable()
+    model.disableHandoffPlanAutoAdvance(planID: fixture.plan.id)
+    fixture.widenRole()
+    let untouched = fixture.control.approvedSteps
+    #expect(fixture.setAddOns([]))
+    #expect(fixture.control.approvedSteps == untouched && fixture.control.pausedReason == nil)
+}
+
+@MainActor
+@Test func resumeAndLaunchGateNoticeARoleThatChangedUnderTheSameID() async throws {
+    let fixture = try PlanFixture(), model = fixture.model; defer { fixture.remove() }
+    fixture.enable()
+    model.pauseHandoffPlanAutoAdvance(planID: fixture.plan.id, reason: .userPaused)
+    fixture.widenRole()
+    #expect(!model.resumeHandoffPlanAutoAdvance(planID: fixture.plan.id))
+    #expect(fixture.control.pausedReason == .roleChanged)
+
+    fixture.enable()
+    fixture.widenRole()
+    let step = fixture.plan.steps[0], card = try #require(model.handoffProposals.first)
+    let outcome = await model.launchHandoffProposalOutcome(card.id, projectID: fixture.project.id, agent: .appClaude, model: nil, effort: nil,
+                                                          title: step.title, prompt: step.prompt, useWorktree: false, openAfterLaunch: false,
+                                                          markWebVisible: false, isAutoAdvance: true)
+    guard case .rejected = outcome else { Issue.record("launched with a changed role"); return }
+    #expect(fixture.control.pausedReason == .roleChanged && fixture.control.stepLaunchStates.isEmpty)
+}
+
+@MainActor
+@Test func resumeKeepsAStepThatSkipsVerifyBuild() throws {
+    let fixture = try PlanFixture(verifyBuild: true), model = fixture.model; defer { fixture.remove() }
+    fixture.enable(stepSelections: [fixture.plan.steps[1].id: .init(agent: .appClaude, skipVerifyBuild: true)])
+    #expect(fixture.approved(1)?.skipVerifyBuild == true)
+    model.pauseHandoffPlanAutoAdvance(planID: fixture.plan.id, reason: .userPaused)
+    #expect(model.resumeHandoffPlanAutoAdvance(planID: fixture.plan.id))
+    #expect(fixture.control.pausedReason == nil)
+}
+
+@MainActor
+@Test func theBulkVerifyBuildSwitchCoversOnlyStepsThatCanStillChange() throws {
+    let fixture = try PlanFixture(statuses: [.completed, .staged, .staged, .pending], verifyBuild: true), model = fixture.model; defer { fixture.remove() }
+    var running = Chat(id: "running", projectID: fixture.project.id, title: "Step 2", model: "m")
+    running.handoffPlanRef = HandoffPlanRef(planID: fixture.plan.id, stepID: fixture.plan.steps[1].id)
+    model.state.chats.append(running)
+    model.mutateHandoffPlanControl(for: fixture.plan.id) {
+        $0.stepChatIDs[fixture.plan.steps[1].id] = "running"
+        $0.stepLaunchStates[fixture.plan.steps[1].id] = .launched
+    }
+    let editable = model.verifyBuildEditableSteps(in: fixture.plan)
+    #expect(editable.map(\.title) == ["Step 3", "Step 4"])
+    for step in editable {
+        #expect(model.updatePendingHandoffPlanStepConfig(planID: fixture.plan.id, stepID: step.id, skipVerifyBuild: true, updateSkipVerifyBuild: true))
+    }
+}
+
+@MainActor
+@Test func theChatThatCreatedAnUnfinishedPlanStaysOutOfTheArchive() throws {
+    let fixture = try PlanFixture(), model = fixture.model; defer { fixture.remove() }
+    model.claudeConnected = true
+    let later = Date().addingTimeInterval(60 * 24 * 3600), id = fixture.creator.id
+    #expect(!model.isChatInActiveHandoffPlan(fixture.creator) && model.isChatProtectedByActiveHandoffPlan(fixture.creator))
+    #expect(model.canArchiveChat(id) && !model.autoArchiveCandidates(now: later).contains(id))
+    #expect(model.archivableDoneChats([id]).isEmpty)
+    // Creator stays protected after Step 1 launches while Step 2 remains pending.
+    model.mutateHandoffPlanControl(for: fixture.plan.id) {
+        $0.stepChatIDs[fixture.plan.steps[0].id] = "step1-chat"
+        $0.stepLaunchStates[fixture.plan.steps[0].id] = .launched
+    }
+    #expect(model.isChatProtectedByActiveHandoffPlan(fixture.creator))
+    #expect(!model.autoArchiveCandidates(now: later).contains(id) && model.archivableDoneChats([id]).isEmpty)
+    model.cancelHandoffPlan(fixture.plan.id)
+    #expect(!model.isChatProtectedByActiveHandoffPlan(fixture.creator))
+    #expect(model.autoArchiveCandidates(now: later) == [id] && model.archivableDoneChats([id]) == [id])
+}
+
+@MainActor
+@Test(arguments: [false, true]) func launchNowDuringTheCountdownStartsWhatTheCardShows(opensChat: Bool) async throws {
+    var profile = AgentIntegrationFactory.antigravityProfile
+    profile.installation = nil
+    let connection = profile.connection, home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let agent = PlanModelTestAgent(connection: connection, models: [
+        AgentModelInfo(id: "gemini-4-neon", displayName: "Gemini 4 Neon", defaultEffort: "medium", efforts: ["medium"])])
+    let fixture = try PlanFixture(verifyBuild: true, agents: [
+        AgentRegistration(profile: profile, integration: agent, home: home, generationHome: home, generationExecutable: nil)])
+    defer { fixture.remove(); try? FileManager.default.removeItem(at: home) }
+    let model = fixture.model, step = fixture.plan.steps[0]
+    model.state.projects[0].chatRoleID = AgentRoleID.developer
+    await model.connect(connection)
+    #expect(model.updatePendingHandoffPlanStepConfig(planID: fixture.plan.id, stepID: step.id, roleAddOns: ["mail"], updateRoleAddOns: true,
+                                                     skipVerifyBuild: true, updateSkipVerifyBuild: true))
+    let proposal = try #require(model.handoffProposals.first)
+    let countdown = HandoffPlanAutoAdvanceCountdown(
+        planID: fixture.plan.id, currentStepID: step.id, nextStepID: step.id, nextStepPosition: 1, totalSteps: 2, nextStepTitle: step.title,
+        targetProjectName: fixture.project.name, proposalID: proposal.id, sourceChatID: fixture.creator.id, creatorChatID: fixture.creator.id,
+        summary: nil, nextStepNotes: nil,
+        config: .init(planID: fixture.plan.id, currentStepID: step.id, nextStepID: step.id, proposalID: proposal.id, targetProjectID: fixture.project.id,
+                      agent: connection, roleID: nil, effectiveRoleID: AgentRoleID.developer, model: nil, effort: nil, openChat: true),
+        startedAt: Date(), fireAt: Date().addingTimeInterval(60), remainingSeconds: 60)
+    await HandoffProposalCard(model: model, proposal: proposal, remainingCount: 2, opensChat: opensChat).launch(countdown: countdown)
+    let launched = try #require(model.state.chats.first { $0.handoffPlanRef != nil }, "\(model.error ?? "")")
+    #expect(launched.skipVerifyBuild == true && launched.roleAddOns == ["mail"])
+    #expect((model.chatID == launched.id) == opensChat)
 }

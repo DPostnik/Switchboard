@@ -18,6 +18,9 @@ public struct HandoffPlanApprovedStep: Codable, Equatable, Sendable {
     public var roleAddOns: [String]?
     /// Explicit user override to disable verify build for the launched step chat (`nil` = default ON / step suggestion).
     public var skipVerifyBuild: Bool?
+    /// Content of the approved role (`HandoffPlanAutoAdvance.roleProfileDigest`): a custom role can gain rights under the same ID.
+    /// `nil` in steps approved before this field existed; those are checked by role ID only.
+    public var roleProfileDigest: String?
     public var digest: String
 
     public init(
@@ -28,6 +31,7 @@ public struct HandoffPlanApprovedStep: Codable, Equatable, Sendable {
         effort: String?,
         roleAddOns: [String]? = nil,
         skipVerifyBuild: Bool? = nil,
+        roleProfileDigest: String? = nil,
         digest: String
     ) {
         self.agent = agent
@@ -37,11 +41,12 @@ public struct HandoffPlanApprovedStep: Codable, Equatable, Sendable {
         self.effort = HandoffPlanAutoAdvance.normalizedSelection(effort)
         self.roleAddOns = HandoffPlanAutoAdvance.normalizedRoleAddOns(roleAddOns)
         self.skipVerifyBuild = skipVerifyBuild
+        self.roleProfileDigest = roleProfileDigest
         self.digest = digest
     }
 
     private enum CodingKeys: String, CodingKey {
-        case agent, roleID, effectiveRoleID, model, effort, roleAddOns, skipVerifyBuild, digest
+        case agent, roleID, effectiveRoleID, model, effort, roleAddOns, skipVerifyBuild, roleProfileDigest, digest
     }
 
     public init(from decoder: Decoder) throws {
@@ -53,6 +58,7 @@ public struct HandoffPlanApprovedStep: Codable, Equatable, Sendable {
         effort = HandoffPlanAutoAdvance.normalizedSelection(try container.decodeIfPresent(String.self, forKey: .effort))
         roleAddOns = HandoffPlanAutoAdvance.normalizedRoleAddOns(try container.decodeIfPresent([String].self, forKey: .roleAddOns))
         skipVerifyBuild = try container.decodeIfPresent(Bool.self, forKey: .skipVerifyBuild)
+        roleProfileDigest = try container.decodeIfPresent(String.self, forKey: .roleProfileDigest)
         digest = try container.decode(String.self, forKey: .digest)
     }
 }
@@ -246,6 +252,7 @@ public enum HandoffPlanAutoAdvance {
         public var currentRoleIsUnrestricted: Bool
         public var nextEffectiveRoleID: String?
         public var nextRoleIsUnrestricted: Bool
+        public var nextRoleProfileDigest: String?
         public var targetProjectExists: Bool
         public var targetAgentAvailable: Bool
         public var targetRoleSupported: Bool
@@ -270,6 +277,7 @@ public enum HandoffPlanAutoAdvance {
             currentRoleIsUnrestricted: Bool = false,
             nextEffectiveRoleID: String? = AgentRoleID.developer,
             nextRoleIsUnrestricted: Bool = false,
+            nextRoleProfileDigest: String? = nil,
             targetProjectExists: Bool = true,
             targetAgentAvailable: Bool = true,
             targetRoleSupported: Bool = true,
@@ -293,6 +301,7 @@ public enum HandoffPlanAutoAdvance {
             self.currentRoleIsUnrestricted = currentRoleIsUnrestricted
             self.nextEffectiveRoleID = nextEffectiveRoleID
             self.nextRoleIsUnrestricted = nextRoleIsUnrestricted
+            self.nextRoleProfileDigest = nextRoleProfileDigest
             self.targetProjectExists = targetProjectExists
             self.targetAgentAvailable = targetAgentAvailable
             self.targetRoleSupported = targetRoleSupported
@@ -387,6 +396,21 @@ public enum HandoffPlanAutoAdvance {
         return sha256Hex(fields)
     }
 
+    /// SHA-256 over the rights a role grants. Titles and summaries are left out: renaming a role changes no rights.
+    public static func roleProfileDigest(for role: AgentRole) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        // A profile that cannot be encoded never matches an approved one, so the plan pauses instead of launching.
+        let profile = (try? encoder.encode(role.profile)).map { String(decoding: $0, as: UTF8.self) } ?? UUID().uuidString
+        return sha256Hex([role.id, role.acceptsExtraRoots ? "1" : "0", profile])
+    }
+
+    /// True when the approved role grants other rights now. Steps approved without a profile digest cannot tell.
+    public static func roleProfileDrifted(_ approved: HandoffPlanApprovedStep, current: String?) -> Bool {
+        guard let approvedDigest = approved.roleProfileDigest, let current else { return false }
+        return approvedDigest != current
+    }
+
     public static func approvedStep(
         for step: HandoffPlanStep,
         agent: AgentConnectionID,
@@ -395,7 +419,8 @@ public enum HandoffPlanAutoAdvance {
         model: String?,
         effort: String?,
         roleAddOns: [String]? = nil,
-        skipVerifyBuild: Bool? = nil
+        skipVerifyBuild: Bool? = nil,
+        roleProfileDigest: String? = nil
     ) -> HandoffPlanApprovedStep {
         let normalizedModel = normalizedSelection(model)
         let normalizedEffort = normalizedSelection(effort)
@@ -409,6 +434,7 @@ public enum HandoffPlanAutoAdvance {
             effort: normalizedEffort,
             roleAddOns: normalizedAddOns,
             skipVerifyBuild: normalizedSkipVerifyBuild,
+            roleProfileDigest: roleProfileDigest,
             digest: stepDigest(
                 for: step,
                 agent: agent,
@@ -538,7 +564,7 @@ public enum HandoffPlanAutoAdvance {
         guard let approved = control.approvedSteps[nextKey] ?? control.approvedSteps[nextStep.id] else {
             return .pause(.planModified)
         }
-        if approved.effectiveRoleID != nextEffectiveRoleID {
+        if approved.effectiveRoleID != nextEffectiveRoleID || roleProfileDrifted(approved, current: input.nextRoleProfileDigest) {
             return .pause(.roleChanged)
         }
         let expectedStepDigest = stepDigest(

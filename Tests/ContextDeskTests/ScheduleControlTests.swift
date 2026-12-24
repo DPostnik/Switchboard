@@ -432,3 +432,37 @@ private func importFixture(_ root: URL, rule: String = "FREQ=DAILY;BYHOUR=9;BYMI
     #expect(reply.status == "completed")
     await model.stopScheduler()
 }
+
+@Test @MainActor func scheduleControlIgnoresRemovedProjects() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString), inbox = root.appendingPathComponent("control")
+    try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")), jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
+    let live = Project(path: inbox.path), removed = Project(path: root.path)
+    model.state.projects = [live, removed]; model.schedulerReady = true
+    var job = ManagedJob(); job.name = "Test"; job.prompt = "old"; job.projectID = removed.id
+    #expect(await model.saveJob(job))
+    let saved = try #require(model.jobLedger.jobs.first)
+    let gone = model.state.removeProject(removed.id)
+    #expect(gone)
+    func reply(_ object: [String: Any]) async throws -> ScheduleControlReply {
+        let id = UUID()
+        let request = object.merging(["version": 1, "id": id.uuidString, "expires": Date().addingTimeInterval(60).timeIntervalSinceReferenceDate]) { $1 }
+        let file = inbox.appendingPathComponent(id.uuidString + ".request.json")
+        try JSONSerialization.data(withJSONObject: request).write(to: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        await model.processScheduleControl(directory: inbox, originals: root)
+        return try JSONDecoder().decode(ScheduleControlReply.self, from: Data(contentsOf: inbox.appendingPathComponent(id.uuidString + ".response.json")))
+    }
+    func create(in project: Project) -> [String: Any] {
+        ["operation": "create", "createRequest": ["name": "Digest", "prompt": "Read.", "engine": "codex", "projectID": project.id.uuidString, "model": "m", "effort": "medium",
+                                                   "schedule": ["rule": "FREQ=HOURLY;INTERVAL=2", "timeZone": "Europe/Warsaw"], "enabled": false] as [String: Any]]
+    }
+    #expect(try await reply(["operation": "catalog"]).catalog?.projects.map(\.id) == [live.id])
+    #expect(try await reply(create(in: removed)).status == "rejected")
+    let expected = try JSONSerialization.jsonObject(with: JSONEncoder().encode(saved))
+    #expect(try await reply(["operation": "update", "expected": expected, "prompt": "new"]).status == "rejected")
+    #expect(model.jobLedger.jobs == [saved])
+    #expect(try await reply(create(in: live)).status == "completed")
+    await model.stopScheduler()
+}

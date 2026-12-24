@@ -135,7 +135,11 @@ public actor CodexClient {
         if rootChanged { try await registerWorkflows(at: workflowDirectories) }
         else { _ = try await transport.request("skills/list", params: .object(["cwds": .array([.string(projectPath)]), "forceReload": .bool(true)])) }
     }
-    public func stop() async { resetInteractions(); sessionGuidance.removeAll(); modelContextCache.invalidateAll(); await transport.stop(); await stopBoundary() }
+    public func stop(waitForExit: Bool = false) async {
+        resetInteractions(); sessionGuidance.removeAll(); modelContextCache.invalidateAll()
+        if waitForExit { await transport.stopAndWait() } else { await transport.stop() }
+        await stopBoundary()
+    }
     deinit {
         for task in terminalWatches.values { task.cancel() }
         for task in subagentHistoryTasks.values { task.cancel() }
@@ -487,6 +491,9 @@ public actor CodexClient {
             // Match only this thread's exact response; transport failures and other errors still fail closed.
         }
         sessionGuidance[session] = nil; modelContextCache.invalidate(session)
+        clearBackgroundTerminals(session)
+        subagentHistoryTasks.removeValue(forKey: id)?.cancel()
+        subagentTracker.remove(parent: id)
     }
     private static func isMissingRollout(_ failure: ClientFailure, threadID: String, archived: Bool) -> Bool {
         if failure.message == "no rollout found for thread id \(threadID)" { return true }

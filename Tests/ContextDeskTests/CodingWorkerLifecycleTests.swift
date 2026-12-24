@@ -521,3 +521,48 @@ private enum RevocationSite: CaseIterable {
     #expect(scans.withLock { $0 } == [true])
     #expect(!exists(marker) && !exists(request) && fixture.chat.codingWorker?.interruptedByRestart == true)
 }
+
+@Test @MainActor func backgroundWorkBlocksArchivingButNotAConfirmedDeletion() async throws {
+    let fixture = try await WorkerFixture(), model = fixture.model, id = fixture.id
+    defer { fixture.remove() }
+    fixture.isolateInbox()
+    // The fixture never boots, so blockers are compared with those of the idle chat.
+    let idleBlockers = model.restartBlockers
+    let session = try #require(fixture.chat.nativeSession)
+    let subagent = AgentSubagent(id: "a1", title: "Check", type: nil, prompt: "", background: true, depth: 1, startedAt: Date())
+    func isHeld(ru: String, en: String) async {
+        #expect(model.archiveBlockReason(id, language: .russian)?.contains(ru) == true)
+        #expect(model.archiveBlockReason(id, language: .english)?.contains(en) == true)
+        #expect(!model.canArchiveChat(id) && !model.canDeleteChat(id) && model.canExplicitlyDeleteChat(id) && model.restartBlockers != idleBlockers)
+        let reason = model.archiveBlockReason(id) ?? "-"
+        model.error = nil
+        #expect(await model.setChatArchived(id, archived: true) == false)
+        #expect(model.error == reason)
+        await model.archiveChats([id])
+        #expect(!model.isArchived(id) && model.error?.contains(reason) == true)
+        model.error = nil
+    }
+    fixture.start(runner: SlowWorker())
+    await isHeld(ru: "кодер", en: "coding worker")
+    model.codingWorkers[id] = nil
+    model.state.chats[0].codingWorker = nil
+    await model.receive(.init(session: session, payload: .background(tasks: 1)), from: session.connection)
+    await model.receive(.init(session: session, payload: .subagents([subagent])), from: session.connection)
+    await isHeld(ru: "фоновые задачи", en: "Background tasks")
+    model.crossReviews[id] = try testCrossReview(chatID: id, root: fixture.root)
+    await isHeld(ru: "кросс-ревью", en: "cross-review")
+
+    // The engine still reports while it stops the chat.
+    await fixture.agent.setDelete {
+        await model.receive(.init(session: session, payload: .background(tasks: 7)), from: session.connection)
+        await model.receive(.init(session: session, payload: .interaction(.init(id: UUID(), session: session, turn: nil, kind: .approval(canAllow: true), reason: nil, details: ""))), from: session.connection)
+        let ignored = await MainActor.run { model.activity.backgroundWaits[id] == 1 && model.pending.isEmpty }
+        #expect(ignored)
+        return .success(())
+    }
+    await model.deleteChat(id)
+    #expect(model.chat(id) == nil && model.error == nil && model.crossReviews.isEmpty && model.revokedReviewArguments[id] == nil)
+    #expect(!model.activity.hasBackgroundActivity(for: id) && model.pending.isEmpty)
+    await model.receive(.init(session: session, payload: .background(tasks: 7)), from: session.connection)
+    #expect(!model.anyBusy && model.restartBlockers == idleBlockers, "\(model.restartBlockers) \(idleBlockers)")
+}

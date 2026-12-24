@@ -203,6 +203,25 @@ import AgentContract
 
     // Unmerged worktree commits pause when next step uses worktree: false.
     #expect(HandoffPlanAutoAdvance.evaluate(input: makeInput(hasUnmergedWorktreeCommits: true)) == .pause(.unmergedWorktreeCommits))
+
+    // The same role ID with other rights pauses; a step approved before profile digests existed is checked by ID only.
+    var changed = AgentRoleCatalog.preset(AgentRoleID.developer)
+    let developerDigest = HandoffPlanAutoAdvance.roleProfileDigest(for: changed)
+    changed.titleEN = "Renamed"
+    #expect(HandoffPlanAutoAdvance.roleProfileDigest(for: changed) == developerDigest)
+    changed.profile.network.toggle()
+    let changedDigest = HandoffPlanAutoAdvance.roleProfileDigest(for: changed)
+    #expect(changedDigest != developerDigest)
+    var profileControl = baseControl
+    profileControl.approvedSteps[step2.id]?.roleProfileDigest = developerDigest
+    var profileInput = makeInput(control: profileControl)
+    profileInput.nextRoleProfileDigest = changedDigest
+    #expect(HandoffPlanAutoAdvance.evaluate(input: profileInput) == .pause(.roleChanged))
+    profileInput.nextRoleProfileDigest = developerDigest
+    guard case .startCountdown = HandoffPlanAutoAdvance.evaluate(input: profileInput) else { Issue.record("an unchanged role was refused"); return }
+    profileInput = makeInput()
+    profileInput.nextRoleProfileDigest = changedDigest
+    guard case .startCountdown = HandoffPlanAutoAdvance.evaluate(input: profileInput) else { Issue.record("a legacy approval was refused"); return }
 }
 
 @Test func threeStepChainPerformsTwoConsecutiveAutoAdvancesWithStableDigests() {

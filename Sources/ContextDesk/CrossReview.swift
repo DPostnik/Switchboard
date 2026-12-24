@@ -390,6 +390,8 @@ extension DeskModel {
         var handledChats: Set<String> = []
         for request in requests {
             let chatID = request.sourceChatID
+            // The turn that asked may still be stopped, which discards its request; the file waits for a clean end.
+            guard !isBusy(threadID: chatID) else { continue }
             // Consume every valid/duplicate request once before queueing so an uncertain delivery never replays (Invariant 13).
             guard CrossReviewRequestInbox.remove(request.id, directory: crossReviewRequestDirectory) else { continue }
             guard handledChats.insert(chatID).inserted else { continue }

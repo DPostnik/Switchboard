@@ -2759,3 +2759,43 @@ private actor LiveProgressStubAgent: AgentIntegration {
         ]),
     ])
 }
+
+/// The worker ignores SIGTERM and outlives its closed stdin, so it is gone only after the group's SIGKILL: `delete` must not return before that.
+@Test func deletingAnACPChatWaitsUntilItsWorkerIsGone() async throws {
+    let fixture = try ACPFixture(["capabilities": ["loadSession": true, "sessionCapabilities": ["resume": [:]]], "uniqueSessions": true],
+                                 roleRequirements: AntigravityProfile.roleRequirements, enforcedRules: [.commandInspection], supportsExternalBoundary: true)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let pidFile = fixture.root.appendingPathComponent("worker.pid")
+    let fakeNono = fixture.root.appendingPathComponent("fake-nono")
+    try """
+    #!\(fixturePython)
+    import os, signal, subprocess, sys, time
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    with open(\(pidFile.path.debugDescription), 'w') as f: f.write(str(os.getpid()))
+    subprocess.run(sys.argv[sys.argv.index('--') + 1:])
+    time.sleep(60)
+    """.write(to: fakeNono, atomically: true, encoding: .utf8)
+    try installFixtureExecutable(at: fakeNono)
+    let resources = fixture.root.appendingPathComponent("Resources", isDirectory: true), relay = resources.appendingPathComponent("SandboxRuntime", isDirectory: true)
+    try FileManager.default.createDirectory(at: relay, withIntermediateDirectories: true)
+    try Data("# relay\n".utf8).write(to: relay.appendingPathComponent("mcp_relay.py"))
+    try Data("import signal, sys, time\nsignal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\nprint('ready', flush=True)\ntime.sleep(300)\n".utf8)
+        .write(to: relay.appendingPathComponent("mcp_host.py"))
+    let helper = ExternalSandboxHelper(executable: fakeNono, version: "0.83.0-test")
+    let (adapter, events, reader, descriptor) = try await fixture.start(resources: resources, boundaryHelper: { .success(helper) })
+    defer { reader.cancel() }
+    let developer = AgentPermissionIntent.profile(AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: Project(path: fixture.project.path)), root: fixture.project.path)
+    let session = try await adapter.prepare(fixture.request(descriptor, permissions: developer)).value()
+    _ = try await adapter.submit(fixture.request(descriptor, prompt: "hi", session: session, permissions: developer)).value()
+    try await waitFor { await events.completions().count == 1 }
+    #expect(await adapter.liveWorkerCount == 1)
+    let pid = try #require(pid_t(String(contentsOf: pidFile, encoding: .utf8)))
+    #expect(kill(pid, 0) == 0)
+    _ = try await adapter.delete(session, context: descriptor.context).value()
+    #expect(kill(pid, 0) != 0)
+    #expect(await adapter.liveWorkerCount == 0)
+    try await waitFor { await events.backgroundTasks().last?.isEmpty == true }
+    let cleared = await events.values.contains { if case .background(tasks: 0) = $0.payload { return true }; return false }
+    #expect(cleared)
+    await adapter.disconnect()
+}

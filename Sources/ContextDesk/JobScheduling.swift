@@ -304,13 +304,13 @@ import ContextCore
             pendingScheduleControlDrain = false
             do {
                 try await ScheduleControl.drain(directory: directory, catalog: {
-                    ScheduleCatalog(projects: self.state.projects.map { ScheduleProject(id: $0.id, path: $0.path) })
+                    ScheduleCatalog(projects: self.state.projects.filter { !$0.isRemoved }.map { ScheduleProject(id: $0.id, path: $0.path) })
                 }) { request in
                     guard self.schedulerReady, !self.schedulerStopping else { throw ScheduleControl.invalid }
                     if request.operation == "list" || request.operation == "catalog" { return try await self.jobStore.load().jobs }
                     if request.operation == "create" {
                         guard let input = request.createRequest,
-                              let project = self.state.projects.first(where: { $0.id == input.projectID }),
+                              let project = self.state.projects.first(where: { $0.id == input.projectID && !$0.isRemoved }),
                               FileManager.default.fileExists(atPath: project.path) else { throw ScheduleControl.invalid }
                         let job = try ScheduleControl.created(input, project: ScheduleProject(id: project.id, path: project.path))
                         do { self.jobLedger = try await self.jobStore.insertCreated(job) }
@@ -321,7 +321,7 @@ import ContextCore
                         return self.jobLedger.jobs
                     }
                     let job = try ScheduleControl.updated(request, originalPaused: false)
-                    guard let project = self.state.projects.first(where: { $0.id == job.projectID }),
+                    guard let project = self.state.projects.first(where: { $0.id == job.projectID && !$0.isRemoved }),
                           FileManager.default.fileExists(atPath: project.path) else { throw ScheduleControl.invalid }
                     do { self.jobLedger = try await self.jobStore.save(job, expected: request.expected) }
                     catch {

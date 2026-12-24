@@ -630,8 +630,8 @@ import AgentContract
             let searchArgs = try #require(model.chatDirectoryArguments(for: searchChat.id, scheduled: false, script: script))
             #expect(!searchArgs.contains(ChatDirectory.Flag.crossReviewInbox))
 
-            // Keep chat busy so `queueContinuation` records the queued message without attempting network delivery.
-            model.runs[chatID] = ChatRunState(running: true, turnID: "t1")
+            // A send in flight holds the queue: `queueContinuation` records the message without attempting network delivery.
+            model.runs[chatID] = ChatRunState(sending: true)
             let req1 = CrossReviewRequest(id: "r1-\(author.agent.rawValue)", sourceChatID: chatID, task: "Review architecture", rounds: 3, reviewer: "opus", reviewerEffort: "high")
             let req2 = CrossReviewRequest(id: "r2-\(author.agent.rawValue)", sourceChatID: chatID, task: "Duplicate", rounds: 2)
             try CrossReviewRequestInbox.write(req1, directory: inbox)
@@ -660,5 +660,36 @@ import AgentContract
             model.normalizeInterruptedCrossReviewsOnLaunch()
             #expect(CrossReviewRequestInbox.load(state: model.state, directory: inbox).isEmpty)
         }
+    }
+
+    @MainActor @Test func aCrossReviewRequestWaitsForACleanTurnEnd() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = DeskModel(store: AppStore(file: root.appendingPathComponent("state.sqlite")), summaryResources: nil)
+        let inbox = root.appendingPathComponent("requests", isDirectory: true)
+        model.crossReviewRequestDirectory = inbox
+        model.codingWorkerInboxRoot = root.appendingPathComponent("coding-workers", isDirectory: true)
+        let project = Project(path: root.path)
+        let chat = Chat(session: .init(connection: .appClaude, nativeID: UUID().uuidString), projectID: project.id, title: "Test", model: "m")
+        model.state.projects = [project]; model.state.chats = [chat]; model.claudeConnected = true
+        func files() -> [CrossReviewRequest] { CrossReviewRequestInbox.load(state: model.state, chatID: chat.id, directory: inbox) }
+
+        // The two-second poll during the turn leaves the file, and a turn that the user stopped discards it even when it ends as completed.
+        try CrossReviewRequestInbox.write(CrossReviewRequest(id: "r1", sourceChatID: chat.id, task: "Review", rounds: 2), directory: inbox)
+        model.runs[chat.id] = ChatRunState(running: true, turnID: "t1")
+        model.processCrossReviewRequests()
+        #expect(files().count == 1 && model.queuedMessages.isEmpty)
+        model.runs[chat.id]?.stopRequested = true
+        model.finishActiveTurn(threadID: chat.id, turnID: "t1", status: .completed, hasError: false)
+        #expect(files().isEmpty && model.queuedMessages.isEmpty)
+
+        try CrossReviewRequestInbox.write(CrossReviewRequest(id: "r2", sourceChatID: chat.id, task: "Review", rounds: 2), directory: inbox)
+        model.runs[chat.id] = ChatRunState(running: true, turnID: "t2")
+        model.processCrossReviewRequests()
+        #expect(files().count == 1)
+        model.finishActiveTurn(threadID: chat.id, turnID: "t2", status: .completed, hasError: false)
+        #expect(files().isEmpty && model.queuedMessages.count == 1)
+        model.stopTurnChecks()
     }
 }

@@ -214,7 +214,8 @@ import ContextCore
                     pauseHandoffPlanAutoAdvance(planID: planKey, reason: .operatorRoleNotAutoLaunched)
                     return .rejected
                 }
-                if approved.effectiveRoleID != gateResolvedRole.id {
+                if approved.effectiveRoleID != gateResolvedRole.id
+                    || HandoffPlanAutoAdvance.roleProfileDrifted(approved, current: HandoffPlanAutoAdvance.roleProfileDigest(for: gateResolvedRole)) {
                     pauseHandoffPlanAutoAdvance(planID: planKey, reason: .roleChanged)
                     return .rejected
                 }

@@ -100,7 +100,7 @@ import Foundation
             return L10n.text("Координатор ждёт тебя во вкладке браузера. Сначала закончи с ней.",
                              "The coordinator waits for you in a browser tab. Finish there first.")
         }
-        if model.backgroundWorkChatIDs.contains(chat.id) || model.isCrossReviewActive(chatID: chat.id) || model.isCodingWorkerActive(chatID: chat.id) {
+        if model.backgroundWorkChatIDs.contains(chat.id) || model.isCrossReviewActive(chatID: chat.id) || model.codingWorkerHoldsChat(chat.id) {
             return L10n.text("Координатор ещё ждёт фоновую работу. Разговор можно закрыть, когда она закончится.",
                              "The coordinator still waits for background work. The conversation can be closed when it ends.")
         }
@@ -108,7 +108,7 @@ import Foundation
             return L10n.text("Разговор продолжится сам после восстановления лимита или перезапуска приложения. Сейчас его нельзя закрыть.",
                              "The conversation continues by itself after the limit resets or the app restarts. It cannot be closed now.")
         }
-        guard model.canDeleteChat(chat.id) else {
+        guard model.canArchiveChat(chat.id) else {
             return L10n.text("Сейчас разговор нельзя закрыть: координатор отвечает, ждёт тебя или его агент не подключён.",
                              "The conversation cannot be closed now: the coordinator is replying, waits for you, or its agent is not connected.")
         }

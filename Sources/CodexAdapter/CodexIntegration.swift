@@ -192,7 +192,7 @@ public actor CodexIntegration: AgentIntegration {
             && !chromeRunningSubagents.contains(session)
             && !chromeRunningTasks.contains(session)
     }
-    private func stopChromeWorker(_ session: AgentSessionReference, releaseFirst: Bool) async {
+    private func stopChromeWorker(_ session: AgentSessionReference, releaseFirst: Bool, waitForExit: Bool = false) async {
         chromeIdle.removeValue(forKey: session)
         chromeActiveTurns.removeValue(forKey: session)
         chromeRunningSubagents.remove(session)
@@ -202,7 +202,7 @@ public actor CodexIntegration: AgentIntegration {
         resolveChromeInteractions(session)
         chromeObservers.removeValue(forKey: session)?.cancel()
         if releaseFirst { try? await worker.release(session) }
-        await worker.stop()
+        await worker.stop(waitForExit: waitForExit)
     }
     private func parkChromeWorkerIfIdle(_ session: AgentSessionReference) async {
         guard let worker = chromeWorkers[session], isChromeWorkerIdle(session) else { return }
@@ -660,8 +660,12 @@ public actor CodexIntegration: AgentIntegration {
     }
     public func delete(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> {
         let result = await perform(context, session: session) { try await self.worker(for: session).delete(session) }
-        if case .success = result, isChromeWorkerIdle(session) {
-            await stopChromeWorker(session, releaseFirst: false)
+        if case .success = result {
+            // Also with sub-agents or terminals still running: the user confirmed the deletion.
+            await stopChromeWorker(session, releaseFirst: false, waitForExit: true)
+            sink.yield(.init(session: session, payload: .background(tasks: 0)))
+            sink.yield(.init(session: session, payload: .subagents([])))
+            sink.yield(.init(session: session, payload: .backgroundTasks([])))
         }
         return result
     }

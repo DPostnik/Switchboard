@@ -241,7 +241,7 @@ import Foundation
             if let chat = model.chat(existing.id), !chat.isArchived { return chat }
         }
         let created = try await createHandler(project, agent)
-        if let existing, model.canDeleteChat(existing.id), model.chat(existing.id)?.isArchived == false { await model.archiveChats([existing.id]) }
+        if let existing, model.canArchiveChat(existing.id), model.chat(existing.id)?.isArchived == false { await model.archiveChats([existing.id]) }
         return created
     }
 

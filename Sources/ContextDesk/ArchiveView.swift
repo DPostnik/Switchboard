@@ -249,7 +249,7 @@ struct ArchiveView: View {
                     Label(L10n.text("Восстановить", "Restore"), systemImage: "arrow.uturn.backward")
                 }
                 .buttonStyle(DeskButtonStyle(kind: .wash, compact: true))
-                .disabled(!model.canDeleteChat(chat.id) || model.isChangingChat(chat.id))
+                .disabled(!model.canExplicitlyDeleteChat(chat.id) || model.isChangingChat(chat.id))
             } else {
                 Spacer()
             }
@@ -530,7 +530,7 @@ struct ArchiveView: View {
             brand: profile?.brandMark, systemImage: profile?.systemImage,
             projectName: project?.name, projectPath: project?.path, snippet: listing.snippets[chat.id],
             summary: archived ? model.archiveSummaries[chat.id] : nil, changing: archived && model.isChangingChat(chat.id),
-            canRestore: archived && model.canDeleteChat(chat.id),
+            canRestore: archived && model.canExplicitlyDeleteChat(chat.id),
             canGenerate: archived && !model.archiveSummaryQueueUpdating && model.canGenerateSummary(chat))
     }
 

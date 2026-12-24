@@ -164,3 +164,38 @@ import ContextTranscript
     view.layoutSubtreeIfNeeded()
     #expect(!view.isUnreadResponseVisible)
 }
+
+@Test @MainActor func anOpenOrRecentlyReadChatIsNotAutoArchived() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = AppStore(file: folder.appendingPathComponent("state.sqlite")), model = DeskModel(store: store, summaryResources: nil)
+    let project = Project(path: folder.path), old = Date().addingTimeInterval(-30 * 24 * 3600)
+    var chat = Chat(session: .init(connection: .appClaude, nativeID: UUID().uuidString), projectID: project.id, title: "Chat", model: "m")
+    chat.updated = old
+    let id = chat.id
+    model.state.projects = [project]; model.state.chats = [chat]; model.claudeConnected = true
+    #expect(model.autoArchiveCandidates() == [id])
+    // Only the chat on screen is protected, not one behind another page.
+    model.chatID = id
+    #expect(model.autoArchiveCandidates().isEmpty)
+    model.showingJobs = true
+    #expect(model.autoArchiveCandidates() == [id])
+    model.showingJobs = false
+
+    model.recordUnreadCompletion(threadID: id, completionID: "done")
+    model.markResponseRead(threadID: id, completionID: "done")
+    model.chatID = nil
+    let read = try #require(model.chat(id)?.readAt)
+    #expect(model.chat(id)?.updated == old && model.autoArchiveCandidates().isEmpty)
+    #expect(model.autoArchiveCandidates(now: read.addingTimeInterval(30 * 24 * 3600)) == [id])
+    try await store.save(model.state)
+    let stored = try #require(try await store.load().chats.first?.readAt)
+    #expect(abs(stored.timeIntervalSince(read)) < 1)
+
+    // Reading on the web counts the same.
+    model.state.chats[0].readAt = nil
+    model.recordUnreadCompletion(threadID: id, completionID: "web")
+    let command = RemoteCommand.markRead(owner: UUID().uuidString, device: UUID().uuidString, project: project.id.uuidString, chat: id, completionID: "web")
+    #expect(try await model.executeRemote(command) == "submitted")
+    #expect(model.chat(id)?.readAt != nil && model.chat(id)?.updated == old && model.autoArchiveCandidates().isEmpty)
+}

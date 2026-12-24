@@ -109,6 +109,26 @@ struct HandoffProposalCard: View {
         })
     }
 
+    /// Both Launch buttons start the chat with exactly what the card shows.
+    func launch(countdown: HandoffPlanAutoAdvanceCountdown? = nil) async {
+        _ = await model.launchHandoffProposal(
+            proposal.id,
+            projectID: projectID,
+            agent: agent,
+            roleID: roleID,
+            model: selectedModel.isEmpty ? nil : selectedModel,
+            effort: selectedEffort.isEmpty ? nil : selectedEffort,
+            roleAddOns: hasExplicitAddOns
+                ? RoleAddOn.allCases.filter(selectedAddOns.contains).map(\.rawValue)
+                : nil,
+            skipVerifyBuild: model.projectSupportsVerifyBuild(projectID) ? skipVerifyBuild : false,
+            title: title,
+            prompt: prompt,
+            useWorktree: useWorktree,
+            openAfterLaunch: opensChat && (countdown?.config.openChat == true || remainingCount <= 1)
+        )
+    }
+
     private var launching: Bool { model.launchingHandoffProposalIDs.contains(proposal.id) }
 
     private var targetProject: Project? {
@@ -208,21 +228,7 @@ struct HandoffProposalCard: View {
                         }
                         .buttonStyle(DeskButtonStyle())
                         Button(L10n.text("Запустить сейчас", "Launch now")) {
-                            let openAfter = countdown.config.openChat || remainingCount <= 1
-                            Task {
-                                _ = await model.launchHandoffProposal(
-                                    proposal.id,
-                                    projectID: projectID,
-                                    agent: agent,
-                                    roleID: roleID,
-                                    model: selectedModel.isEmpty ? nil : selectedModel,
-                                    effort: selectedEffort.isEmpty ? nil : selectedEffort,
-                                    title: title,
-                                    prompt: prompt,
-                                    useWorktree: useWorktree,
-                                    openAfterLaunch: openAfter
-                                )
-                            }
+                            Task { await launch(countdown: countdown) }
                         }
                         .buttonStyle(DeskButtonStyle(kind: .primary))
                         .disabled(!canLaunch)
@@ -408,25 +414,7 @@ struct HandoffProposalCard: View {
                 Button(remainingCount > 1
                        ? L10n.text("Запустить", "Launch")
                        : L10n.text("Запустить чат", "Launch chat")) {
-                    let openAfter = opensChat && remainingCount <= 1
-                    Task {
-                        _ = await model.launchHandoffProposal(
-                            proposal.id,
-                            projectID: projectID,
-                            agent: agent,
-                            roleID: roleID,
-                            model: selectedModel.isEmpty ? nil : selectedModel,
-                            effort: selectedEffort.isEmpty ? nil : selectedEffort,
-                            roleAddOns: hasExplicitAddOns
-                                ? RoleAddOn.allCases.filter(selectedAddOns.contains).map(\.rawValue)
-                                : nil,
-                            skipVerifyBuild: model.projectSupportsVerifyBuild(projectID) ? skipVerifyBuild : false,
-                            title: title,
-                            prompt: prompt,
-                            useWorktree: useWorktree,
-                            openAfterLaunch: openAfter
-                        )
-                    }
+                    Task { await launch() }
                 }
                 .buttonStyle(DeskButtonStyle(kind: .primary))
                 .disabled(!canLaunch)

@@ -207,6 +207,8 @@ public struct Chat: Identifiable, Codable, Hashable, Sendable {
     /// The latest completion remains unread until its transcript end is visible.
     public var unreadCompletionID: String?
     public var hasUnreadResponse: Bool { unreadCompletionID != nil }
+    /// When the user last read an unread answer here; it delays auto-archiving without reordering the chat like `updated`.
+    public var readAt: Date? = nil
     /// Short line about the latest finished turn (`TurnRecap`), for the sidebar and notifications.
     public var recap: String?
     /// The latest turn ended with an error; cleared by the next successful turn.

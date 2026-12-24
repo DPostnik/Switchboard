@@ -329,6 +329,13 @@ struct CodexReplyTooLarge: LocalizedError, Sendable {
             ProcessGroupTerminator.terminate(group: group)
         } else if child?.isRunning == true { child?.terminate() }
     }
+    /// `stop`, then wait until the process exited, bounded by the group's SIGKILL grace.
+    func stopAndWait() async {
+        let child = process
+        stop()
+        guard let child else { return }
+        for _ in 0..<80 where child.isRunning { try? await Task.sleep(for: .milliseconds(50)) }
+    }
     private func cleanUp() {
         approvalRequests.removeAll(); seenApprovalIDs.removeAll()
         outputPipe?.fileHandleForReading.readabilityHandler = nil

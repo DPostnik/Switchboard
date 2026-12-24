@@ -655,12 +655,14 @@ struct DeskView: View {
         }
         actions += [
             SidebarMenuAction(title: L10n.text("Переименовать…", "Rename…")) { renaming = chat; newTitle = chat.title },
-            SidebarMenuAction(title: chat.isArchived ? L10n.text("Восстановить из архива", "Restore from archive") : L10n.text("Архивировать", "Archive"), enabled: model.canDeleteChat(chat.id)) {
+            SidebarMenuAction(title: chat.isArchived ? L10n.text("Восстановить из архива", "Restore from archive") : L10n.text("Архивировать", "Archive"),
+                              enabled: chat.isArchived ? model.canExplicitlyDeleteChat(chat.id) : model.canArchiveChat(chat.id),
+                              help: chat.isArchived ? nil : model.archiveBlockReason(chat.id)) {
                 Task {
                     await model.setChatArchived(chat.id, archived: !chat.isArchived)
                 }
             },
-            SidebarMenuAction(title: L10n.text("Удалить чат…", "Delete chat…"), enabled: model.canDeleteChat(chat.id)) { deleting = chat },
+            SidebarMenuAction(title: L10n.text("Удалить чат…", "Delete chat…"), enabled: model.canExplicitlyDeleteChat(chat.id)) { deleting = chat },
             .separator
         ]
         if let worktree = chat.worktree {
@@ -740,7 +742,7 @@ struct DeskView: View {
         Set(model.activeChats.map(\.id))
     }
     private var canArchiveSelection: Bool {
-        !archivingSelection && selection.ids.allSatisfy { model.canDeleteChat($0) }
+        !archivingSelection && selection.ids.allSatisfy { model.canArchiveChat($0) }
     }
     private func chatBackground(_ chat: Chat, favorite: Bool, highlighted: Bool, _ snapshot: SidebarSnapshot, _ list: SidebarListState) -> Color {
         if !favorite && list.selection.contains(chat.id) { return DeskPalette.accentWash }
@@ -785,7 +787,7 @@ struct DeskView: View {
             Button { archiveSelection() } label: {
                 Label(L10n.text("В архив", "Archive"), systemImage: "archivebox")
             }.buttonStyle(DeskButtonStyle()).disabled(!canArchiveSelection)
-                .help(canArchiveSelection ? L10n.text("Архивировать выбранные чаты. Полный вывод инструментов в архиве сокращается до кратких строк и при восстановлении чата не возвращается.", "Archive the selected chats. Full tool output is reduced to one-line summaries in the archive and is not restored when a chat is restored.") : L10n.text("Дождись завершения работы в выбранных чатах", "Wait until the selected chats are idle"))
+                .help(canArchiveSelection ? L10n.text("Архивировать выбранные чаты. Полный вывод инструментов в архиве сокращается до кратких строк и при восстановлении чата не возвращается.", "Archive the selected chats. Full tool output is reduced to one-line summaries in the archive and is not restored when a chat is restored.") : selection.ids.lazy.compactMap { model.archiveBlockReason($0) }.first ?? L10n.text("Дождись завершения работы в выбранных чатах", "Wait until the selected chats are idle"))
             Button { selection.clear() } label: { Image(systemName: "xmark") }
                 .buttonStyle(PointerButtonStyle(base: .plain)).keyboardShortcut(.cancelAction).disabled(archivingSelection)
                 .help(L10n.text("Снять выделение (Esc)", "Deselect all (Esc)"))

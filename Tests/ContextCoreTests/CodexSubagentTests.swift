@@ -261,3 +261,17 @@ extension CodexSubagentTests {
 }
 
 }
+
+@Test func deletingACodexParentForgetsItsSubagents() {
+    var tracker = CodexSubagentTracker()
+    func started(_ child: String, parent: String) -> JSONValue {
+        .object(["method": .string("item/started"), "params": .object(["threadId": .string(parent), "item": .object([
+            "type": .string("subAgentActivity"), "kind": .string("started"), "agentThreadId": .string(child)])])])
+    }
+    _ = tracker.receive(started("child", parent: "deleted"))
+    _ = tracker.receive(started("other-child", parent: "kept"))
+    tracker.remove(parent: "deleted")
+    #expect(tracker.runningIDs(parent: "deleted").isEmpty && tracker.runningIDs(parent: "kept") == ["other-child"])
+    // A late event of the forgotten child belongs to no chat.
+    #expect(tracker.receive(.object(["method": .string("turn/started"), "params": .object(["threadId": .string("child"), "turnId": .string("t")])])) == nil)
+}

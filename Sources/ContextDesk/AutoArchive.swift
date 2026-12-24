@@ -23,7 +23,7 @@ extension DeskModel {
     }
 
     /// Active chats eligible for hourly auto-archiving: done (`ChatState`), inactive longer than `autoArchiveInactivityThreshold`,
-    /// not pinned, protected, unread or running an active job, and outside an unfinished handoff plan. Never the coordinator.
+    /// not pinned, protected, unread, open or running an active job, and not needed by an unfinished handoff plan. Never the coordinator.
     func autoArchiveCandidates(now: Date = Date()) -> [String] {
         guard state.isAutoArchiveEnabled, !shuttingDown else { return [] }
         let context = chatStateContext()
@@ -41,7 +41,7 @@ extension DeskModel {
         }
         let threshold = autoArchiveInactivityThreshold
         return state.chats.compactMap { chat in
-            let lastActivity = max(chat.updated, chat.webSince ?? .distantPast)
+            let lastActivity = max(chat.updated, max(chat.webSince ?? .distantPast, chat.readAt ?? .distantPast))
             let isScheduledChat = chat.isScheduledRecord || chat.scheduledJobID != nil || scheduledRunChats.contains(chat.id)
             let waitUntilRead = waitUntilReadChats.contains(chat.id)
                 || chat.scheduledRecord.map { waitUntilReadRecords.contains($0) } == true
@@ -54,9 +54,10 @@ extension DeskModel {
                   (!chat.hasUnreadResponse || canArchiveUnread),
                   chat.job?.isActive != true,
                   now.timeIntervalSince(lastActivity) > threshold,
-                  canDeleteChat(chat.id),
+                  canArchiveChat(chat.id),
                   chatState(chat, context) == .done,
-                  !isChatInActiveHandoffPlan(chat),
+                  !isChatProtectedByActiveHandoffPlan(chat),
+                  !(chat.id == chatID && !showingPage),
                   !(chat.id == chatID && composer.hasMessage) else { return nil }
             return chat.id
         }

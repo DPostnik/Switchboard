@@ -1723,11 +1723,24 @@ public actor ClaudeIntegration: AgentIntegration {
     }
     public func releaseIdleWorkers() async { await closeWarm() }
     public func delete(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> {
-        guard checked(session, context: context), sessions[session.nativeID]?.active == nil else { return .rejected(.wrongConnection) }
-        warm[session.nativeID] = nil
-        if let wire = wires.removeValue(forKey: session.nativeID) { waiting.removeValue(forKey: session.nativeID); await wire.close() }
-        modelContextCache.invalidate(session.nativeID)
-        subagents.removeValue(forKey: session.nativeID); tasks.removeValue(forKey: session.nativeID)
+        let id = session.nativeID
+        guard checked(session, context: context), sessions[id]?.active == nil, !submitting.contains(id) else { return .rejected(.wrongConnection) }
+        // Forgotten before the process ends: frames it still sends belong to no session. The wire's own cleanup stops the
+        // boundary host and removes the worker folder once.
+        let wire = wires.removeValue(forKey: id)
+        readers.removeValue(forKey: id)?.cancel()
+        waiting[id] = nil; warm[id] = nil; wireArguments[id] = nil; wirePlugins[id] = nil; wireGrants[id] = nil
+        scheduledWires.remove(id); seenRequests[id] = nil; boundaries[id] = nil; sessionEpochs[id] = nil
+        for (token, value) in interactions where value.session == id {
+            interactions[token] = nil; sink.yield(.init(session: session, payload: .resolved(token)))
+        }
+        await wire?.closeAndWait()
+        modelContextCache.invalidate(id)
+        subagents[id] = nil; tasks[id] = nil; backgroundTasks[id] = nil
+        release(id)
+        sink.yield(.init(session: session, payload: .background(tasks: 0)))
+        sink.yield(.init(session: session, payload: .subagents([])))
+        sink.yield(.init(session: session, payload: .backgroundTasks([])))
         // Native execution files stay in the isolated engine home; app deletion only hides the chat.
         return .success(())
     }

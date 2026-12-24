@@ -222,14 +222,16 @@ import AgentContract
                     return "submitted"
                 }
                 let previousCompletionID = state.chats[index].unreadCompletionID
-                let previousItemID = unreadResponseItems[command.chat]
+                let previousItemID = unreadResponseItems[command.chat], previousReadAt = state.chats[index].readAt
                 state.chats[index].unreadCompletionID = nil
+                state.chats[index].readAt = Date()
                 unreadResponseItems[command.chat] = nil
                 do { try await store.save(state) }
                 catch {
                     if let current = chatIndex(command.chat),
                        state.chats[current].unreadCompletionID == nil {
                         state.chats[current].unreadCompletionID = previousCompletionID
+                        state.chats[current].readAt = previousReadAt
                         unreadResponseItems[command.chat] = previousItemID
                     }
                     throw error

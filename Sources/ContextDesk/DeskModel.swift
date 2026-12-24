@@ -1562,9 +1562,27 @@ struct ChatRunState: Equatable {
             settleWorktreeBranch(id)
         } catch { self.error = error.localizedDescription }
     }
-    func canDeleteChat(_ id: String) -> Bool { canExplicitlyDeleteChat(id) && !codingWorkerHoldsChat(id) }
-    /// `deleteChat` stops the chat's coding worker itself, so a running one does not block it.
-    private func canExplicitlyDeleteChat(_ id: String) -> Bool {
+    func canDeleteChat(_ id: String) -> Bool { canArchiveChat(id) }
+    /// Archiving never stops work, so a chat with work that outlives its turn stays out of the archive.
+    func canArchiveChat(_ id: String) -> Bool { canExplicitlyDeleteChat(id) && archiveBlockReason(id) == nil }
+    /// The work that keeps the chat out of the archive, for the user; nil when none runs.
+    func archiveBlockReason(_ id: String, language: AppLanguage = L10n.language) -> String? {
+        if codingWorkerHoldsChat(id) {
+            return L10n.text("В чате работает кодер. Архивируй чат, когда он закончит.",
+                             "A coding worker is running in this chat. Archive the chat when it has finished.", language: language)
+        }
+        if isCrossReviewActive(chatID: id) {
+            return L10n.text("В чате идёт кросс-ревью. Архивируй чат, когда оно закончится.",
+                             "A cross-review is running in this chat. Archive the chat when it has finished.", language: language)
+        }
+        if activity.hasBackgroundActivity(for: id) {
+            return L10n.text("В чате работают фоновые задачи. Архивируй чат, когда они закончатся.",
+                             "Background tasks are running in this chat. Archive the chat when they have finished.", language: language)
+        }
+        return nil
+    }
+    /// The user confirmed the deletion, and `deleteChat` stops the chat's background work itself, so that work does not block it.
+    func canExplicitlyDeleteChat(_ id: String) -> Bool {
         (chatConnected(id) || isScheduledRecord(id)) && hasChat(id) &&
         !isChangingChat(id) && !isSummarizingArchiveChat(id) && !isBusy(threadID: id) &&
         runs[id]?.sending != true && !pending.contains(where: { $0.threadID == id })
@@ -1576,7 +1594,7 @@ struct ChatRunState: Equatable {
         var failures: [String?] = []
         var targets: [(id: String, client: AgentClient, session: AgentSessionReference, record: Bool)] = []
         for id in ids {
-            guard canDeleteChat(id), let client = try? clientForChat(id), let session = try? sessionForChat(id) else { failures.append(nil); continue }
+            guard canArchiveChat(id), let client = try? clientForChat(id), let session = try? sessionForChat(id) else { failures.append(archiveBlockReason(id)); continue }
             targets.append((id, client, session, isScheduledRecord(id)))
         }
         let targetIDs = Set(targets.map(\.id))
@@ -1612,7 +1630,8 @@ struct ChatRunState: Equatable {
     }
     @discardableResult
     func setChatArchived(_ id: String, archived: Bool, revealArchive: Bool = true) async -> Bool {
-        guard canDeleteChat(id), isArchived(id) != archived else { return false }
+        guard canExplicitlyDeleteChat(id), isArchived(id) != archived else { return false }
+        if archived, let reason = archiveBlockReason(id) { error = reason; return false }
         if !archived, let refusal = coordinatorRestoreRefusal(id) { error = refusal; return false }
         archivingChatIDs.insert(id)
         runs[id, default: ChatRunState()].queuePaused = true
@@ -1699,6 +1718,9 @@ struct ChatRunState: Equatable {
         deletingChatIDs.insert(id)
         stopCodingWorker(chatID: id, reason: .chatClosed)
         await stoppingWorkers[id]?.task.value
+        stopActiveCrossReview(chatID: id)
+        discardCrossReviewRequests(for: id)
+        cancelTurnCheck(id)
         await cancelChatTitle(id)
         let wasPaused = runs[id]?.queuePaused ?? true
         runs[id, default: ChatRunState()].queuePaused = true
@@ -1741,7 +1763,10 @@ struct ChatRunState: Equatable {
         webHistoryCache.removeValue(forKey: id)
         directoryHistoryCache.removeValue(forKey: id)
         runs.removeValue(forKey: id)
-        activity.setStatus(nil, for: id)
+        activity.clearRuns([id])
+        activity.setCodingWorkerProgress(nil, for: id)
+        subagentWatch.reported[id] = nil
+        revokedReviewArguments[id] = nil
         var notificationIDs = Set(notifiedTurns.filter { $0.hasPrefix(id + ":") }.map { "turn:" + $0 })
         if let completionID = removed?.unreadCompletionID { notificationIDs.insert(completionID) }
         for notice in notices where notice.threadID == id {
@@ -2467,6 +2492,7 @@ struct ChatRunState: Equatable {
         stopTurnProgress(for: threadID)
         runs[threadID, default: ChatRunState()].running = false
         runs[threadID, default: ChatRunState()].turnID = nil
+        let wasStopRequested = runs[threadID]?.stopRequested == true
         runs[threadID, default: ChatRunState()].stopRequested = false
         if let i = chatIndex(threadID) {
             state.chats[i].updated = Date()
@@ -2479,7 +2505,7 @@ struct ChatRunState: Equatable {
         }
         runs[threadID, default: ChatRunState()].priorityMessageID = nil
         cleanTemporaryPhotos()
-        if status == .completed && !hasError {
+        if status == .completed && !hasError && !wasStopRequested {
             processCrossReviewRequests(for: threadID)
             processCodingWorkerRequests(for: threadID)
         } else {
@@ -2751,6 +2777,11 @@ struct ChatRunState: Equatable {
     func receive(_ event: AgentEvent, from id: AgentConnectionID) async {
         let thread = event.session.flatMap { appID(for: $0) }
         if event.session != nil && thread == nil {
+            if case .interaction(let request) = event.payload { await client(id)?.rejectInteraction(request.id) }
+            return
+        }
+        // The engine still reports while it stops a chat that is being deleted; that must not bring back activity, approvals or logs.
+        if let thread, deletingChatIDs.contains(thread) {
             if case .interaction(let request) = event.payload { await client(id)?.rejectInteraction(request.id) }
             return
         }

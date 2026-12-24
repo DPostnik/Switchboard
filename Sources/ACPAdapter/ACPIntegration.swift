@@ -1837,12 +1837,16 @@ public actor ACPIntegration: AgentIntegration {
     }
     /// Hides the chat only: the app's record and the agent's own files stay.
     public func delete(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> {
-        guard checked(session, context: context), turns[session.nativeID] == nil else { return .rejected(.wrongConnection) }
-        await stopWorker(session.nativeID)
-        stopTranscriptWatcher(session: session.nativeID)
-        records[session.nativeID] = nil
-        transcriptReaders[session.nativeID] = nil
-        modelContextCache.invalidate(session.nativeID)
+        let id = session.nativeID
+        guard checked(session, context: context), turns[id] == nil, !busy.contains(id) else { return .rejected(.wrongConnection) }
+        await stopWorker(id)
+        stopTranscriptWatcher(session: id)
+        records[id] = nil
+        transcriptReaders[id] = nil
+        modelContextCache.invalidate(id)
+        sink.yield(.init(session: session, payload: .background(tasks: 0)))
+        sink.yield(.init(session: session, payload: .subagents([])))
+        sink.yield(.init(session: session, payload: .backgroundTasks([])))
         return .success(())
     }
 

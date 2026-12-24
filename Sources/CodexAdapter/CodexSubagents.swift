@@ -41,6 +41,14 @@ struct CodexSubagentTracker {
         return .init(session: .init(connection: .originalCodex, nativeID: parent), payload: .subagents(lists[parent]!))
     }
 
+    /// Forgets a deleted parent with its children.
+    mutating func remove(parent: String) {
+        lists[parent] = nil
+        for (child, owner) in childToParent where owner == parent {
+            childToParent[child] = nil; finalHistory.remove(child); seenSteps[child] = nil; seenTools[child] = nil
+        }
+    }
+
     mutating func reset() -> [AgentEvent] {
         defer { lists.removeAll(); childToParent.removeAll(); finalHistory.removeAll(); seenTools.removeAll(); seenSteps.removeAll() }
         return lists.keys.map { .init(session: .init(connection: .originalCodex, nativeID: $0), payload: .subagents([])) }

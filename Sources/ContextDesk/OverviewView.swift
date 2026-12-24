@@ -155,8 +155,8 @@ struct OverviewView: View {
             if done {
                 Button { Task { await model.archiveChats([chat.id]) } } label: { Image(systemName: "archivebox") }
                     .buttonStyle(SidebarIconButtonStyle(width: archiveWidth))
-                    .disabled(!model.canDeleteChat(chat.id))
-                    .help(L10n.text("Архивировать", "Archive")).accessibilityLabel(L10n.text("Архивировать: \(chat.title)", "Archive: \(chat.title)"))
+                    .disabled(!model.canArchiveChat(chat.id))
+                    .help(model.archiveBlockReason(chat.id) ?? L10n.text("Архивировать", "Archive")).accessibilityLabel(L10n.text("Архивировать: \(chat.title)", "Archive: \(chat.title)"))
                     .padding(.trailing, .ui(8))
             }
         }

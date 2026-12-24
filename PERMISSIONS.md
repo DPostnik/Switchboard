@@ -282,6 +282,12 @@ Do not reopen these without the user.
   per-step `My Chrome` (`userChrome`) / `Mail and connectors` (`mail`) add-ons (macOS or Web) after
   read-only review of remaining steps, binding SHA-256 `planImmutableDigest` and per-step digests
   (`v3` when explicit `roleAddOns` are set); `Operator` is blocked from opting in or auto-launching.
+  Each approved step also binds the role's content (`roleProfileDigest`: SHA-256 of role ID, `acceptsExtraRoots`
+  and the sorted-key profile), so a custom role that changes under the same ID pauses with `roleChanged` before
+  a countdown, on resume and at the launch gate; steps approved before this field are checked by role ID only.
+  Changing a step's agent, model or add-ons while `autoAdvance` is on re-signs that step only when its role is
+  unchanged; otherwise the choice is saved, the old signature stays, and the plan pauses (`roleChanged`,
+  `operatorRoleNotAutoLaunched`, or `planModified` for a step that was never approved).
   Any security-change pause (`planModified`, `proposalMismatch`, `roleChanged`) requires re-approval,
   and `boundaryCrossing` pauses for manual launch before resuming in the new `(project, role)`
   boundary. Editing or skipping a `pending` step writes atomically under `flock` and pauses
@@ -426,6 +432,13 @@ Do not reopen these without the user.
   plan needs takes `allow_unfinished_plan_step`, which the agent may set only after the user confirmed. Accepted consequence:
   that the user asked is an instruction (`CoordinatorNote`), not a check, so a prompt injection could archive an idle chat;
   nothing is deleted, `unarchive_chat` or the archive brings it back, and the chat's event log names the coordinator.
+- **Archive and delete with running work (2026-12-24):** archiving never stops work. Every archive path (user, bulk,
+  auto-archive, coordinator, card handler) refuses a chat with background tasks, sub-agents, a coding worker or a cross-review
+  (`archiveBlockReason`), and automatic ones also keep a chat that created an unfinished handoff plan. A deletion that the user
+  confirmed (`canExplicitlyDeleteChat`) does stop that work: it ends the coding worker and cross-review, then the adapter
+  terminates the chat's own worker process group and waits for its exit for at most 4 seconds (invariant 10). Events of a chat
+  that is being deleted are ignored, and its approval requests are rejected. A chat on an engine process shared with other
+  chats (no per-chat worker) only loses its session there; the shared process keeps running.
 - **Overview on the web (2026-12-23, `RemoteOverview.swift`, `runRemoteControl`):** for a visible project with the module
   on, the Mac publishes its cards with their actions, metrics, events and routines (at most 48 KB per project) to the owner's
   Supabase, next to the chats it already publishes; the web shows them as data. The owner may start a routine from the web
