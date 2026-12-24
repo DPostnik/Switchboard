@@ -56,10 +56,11 @@ struct OverviewCoordinatorView: View {
         }
         .frame(maxWidth: contentWidth)
         .padding(.horizontal, .ui(24)).padding(.top, .ui(8)).padding(.bottom, .ui(14)).frame(maxWidth: .infinity)
-        .overlay(alignment: .top) { DeskPalette.border.frame(height: 1) }
+        .overlay(alignment: .top) { DeskPalette.borderStrong.frame(height: 1) }
         .background(CoordinatorPanelEvents(panel: panelArea, toggle: toggleArea, covered: { model.navigation.paletteShown || ImageViewerState.shared.current != nil },
                                            setExpanded: { coordinator.isExpanded = $0 },
                                            escapeCollapses: { coordinator.isExpanded && !dictation.isActive && !skills.isActive }))
+        .background(DeskPalette.sidebar)
         .onChange(of: focused) { if focused { coordinator.isExpanded = true } }
         .onChange(of: expanded) {
             // Focus the user has already moved elsewhere stays there.

@@ -529,4 +529,5 @@ private extension CoordinatorFixture {
     scroll.layoutSubtreeIfNeeded()
     #expect(container.size.width == scroll.contentView.bounds.width && scroll.transcript.textContainerInset == NSSize(width: 0, height: 12))
     #expect(scroll.minimap.isHidden)
+    #expect((scroll.transcript.layoutManager as? BubbleLayoutManager)?.isOnPanel == true)
 }

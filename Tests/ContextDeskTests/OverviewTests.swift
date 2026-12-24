@@ -407,12 +407,14 @@ private let exampleFile = URL(fileURLWithPath: #filePath).deletingLastPathCompon
         TranscriptItem(id: "u2", kind: "user", text: "Start the header review"),
         TranscriptItem(id: "a2", kind: "assistant", text: "I prepared a launch card for the review. It starts when you confirm it."),
     ])
-    AppThemeStore.shared.set(.swissZinc)
-    for size in [NSSize(width: 820, height: 748), NSSize(width: 1360, height: 860)] {
-        for expanded in [false, true] {
-            coordinator.isExpanded = expanded
-            try capture(OverviewView(model: model), size: size, .swissZinc,
-                        to: folder.appendingPathComponent("coordinator-\(expanded ? "expanded" : "collapsed")-\(Int(size.width))x\(Int(size.height))-\(language).png"))
+    for theme in [AppTheme.swissZinc, .nordicMist, .midnightSlate] {
+        AppThemeStore.shared.set(theme)
+        for size in [NSSize(width: 820, height: 748), NSSize(width: 1360, height: 860)] {
+            for expanded in [false, true] {
+                coordinator.isExpanded = expanded
+                try capture(OverviewView(model: model), size: size, theme,
+                            to: folder.appendingPathComponent("coordinator-\(theme.rawValue)-\(expanded ? "expanded" : "collapsed")-\(Int(size.width))x\(Int(size.height))-\(language).png"))
+            }
         }
     }
 }

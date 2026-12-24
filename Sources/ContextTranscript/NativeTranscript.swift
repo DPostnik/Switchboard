@@ -199,7 +199,11 @@ public struct NativeTranscript: NSViewRepresentable {
     public static let readableWidth: CGFloat = 760
     /// The owner sets the width, so the text has no margins, column limit or minimap.
     public var fillsWidth = false {
-        didSet { if fillsWidth != oldValue { needsLayout = true } }
+        didSet {
+            guard fillsWidth != oldValue else { return }
+            (transcript.layoutManager as? BubbleLayoutManager)?.isOnPanel = fillsWidth
+            needsLayout = true
+        }
     }
     /// Interface zoom. Magnification keeps every font, inset and table width in proportion;
     /// TextKit lays out in unscaled document points, so the readable column scales too.
@@ -2606,6 +2610,8 @@ extension NSAttributedString.Key {
 final class BubbleLayoutManager: NSLayoutManager {
     /// A user bubble reaches this far above and below its text, outside the text's line fragments.
     static let bubbleOverhang: CGFloat = 10
+    /// The coordinator's panel is as dark as an ordinary bubble, so its bubbles are a tone darker.
+    var isOnPanel = false
     /// Hairline between tool calls in an open card, a step darker than its `subtle` fill.
     static var stepRule: NSColor { DeskPalette.ns.stepRule }
     static var diffAdded: NSColor { DeskPalette.ns.diffAddWash }
@@ -2684,7 +2690,7 @@ final class BubbleLayoutManager: NSLayoutManager {
                               width: max(1, width - inset - 4), height: bounds.maxY + Self.bubbleOverhang - top)
             guard rect.intersects(dirtyRect) else { return }
             let path = NSBezierPath(roundedRect: rect, xRadius: 16, yRadius: 16)
-            DeskPalette.ns.outgoingBubble.setFill()
+            (isOnPanel ? DeskPalette.ns.subtle : DeskPalette.ns.outgoingBubble).setFill()
             path.fill()
             if DeskPalette.ns.isDark {
                 DeskPalette.ns.bubbleBorder.setStroke()
