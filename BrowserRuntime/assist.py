@@ -15,7 +15,7 @@ MAX_PARKED = 5
 MAX_REASON = 300
 MAX_WAIT = 80  # Codex and Claude abandon a tool call after 90 s.
 KEEP_ENDED_SECONDS = 86_400
-# Record states of a session whose tab an idle routine may lose: known outcome, not parked, not already closing.
+# Record states of a session whose tab an idle chat may lose: known outcome, not parked, not already closing.
 OPEN_STATES = ('disconnected', 'opened', 'navigated', 'resumed', 'partial', 'page_complete', 'transition_pending',
                'cookies_imported_sign_in_unverified')
 
@@ -201,7 +201,7 @@ def close_parked(host, session, expired):
 
 
 def close_task_tabs(host):
-    """Close the task tabs an idle routine left open. Parked tabs, unknown outcomes and tabs of a person stay."""
+    """Close the task tabs an idle chat left open. Parked tabs, unknown outcomes and tabs of a person stay."""
     from server import save
     if recorded_chrome(host) is None:
         return {'running': False}

@@ -43,6 +43,18 @@ public enum BrowserWaitLimit {
         if let done { return done.addingTimeInterval(idle) }
         return min(max(since, lastActivity ?? since).addingTimeInterval(idle), since.addingTimeInterval(hard))
     }
+
+    /// A browser that nobody uses: counts from the last browser call while its chat works, so every call extends it, and
+    /// from the end of the work after that (user decision 2026-12-24).
+    public static let grace: TimeInterval = 180
+
+    /// A Chrome with only blank tabs after the last turn: the runtime's own 90 s only help while the agent still works.
+    public static let blank: TimeInterval = 10
+
+    /// Without a hard limit: a person may still be typing in a page that a chat left open.
+    public static func chatDeadline(since: Date, lastActivity: Date?, limit: TimeInterval) -> Date {
+        max(since.addingTimeInterval(limit), (lastActivity ?? .distantPast).addingTimeInterval(idle))
+    }
 }
 
 public struct ParkedTabStore: Sendable {

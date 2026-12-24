@@ -271,6 +271,7 @@ class Executor:
         self.stopped = threading.Event()
         self.fence = self.root / 'executor-in-flight.json'
         self.quit_record = self.root / 'idle-quit.json'
+        self.last_call = self.root / 'last-call'  # Its modification time tells the app when a tool last used this browser.
         self.worker = None
         self.listener = None
         self.path = endpoint(self.root)
@@ -426,7 +427,7 @@ class Executor:
             for client in dead:
                 browser = client.browser
                 browser.stop()
-                if browser.session:
+                if browser.live_session():
                     browser.checkpoint.update(state='disconnected', outcomeUnknown=browser.failed)
                     browser.persist()
                 self.clients.remove(client)
@@ -476,7 +477,7 @@ class Executor:
                     shared = False
                     if name == 'browser_close':
                         with self.clients_lock:
-                            shared = any(c is not client and c.browser.session for c in self.clients)
+                            shared = any(c is not client and c.browser.live_session() for c in self.clients)
                     # browser_close passes an existing fence: a live task closes its own tab, and the
                     # client whose action left the fence quits Chrome, which is what retires it.
                     fenced = name == 'browser_close' and self.fence.exists()
@@ -512,6 +513,7 @@ class Executor:
                                              **({'dueAt': int(time.time() + IDLE_QUIT_SECONDS)} if self.idle_quit else {}))
                         response['result'] = result
                     finally:
+                        self.last_call.touch(mode=0o600)
                         if not browser.failed and (not fenced or was_failed or retired):
                             self.fence.unlink(missing_ok=True)
             except Exception as error:
@@ -542,7 +544,7 @@ class Executor:
             return
         browser = pending[1]
         with self.clients_lock:
-            live = any(c.browser.session for c in self.clients)
+            live = any(c.browser.live_session() for c in self.clients)
         if live:
             self.record_quit('kept', 'other_task')
             return

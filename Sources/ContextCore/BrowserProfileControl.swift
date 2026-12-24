@@ -24,10 +24,11 @@ public enum BrowserProfileControl {
         try requireSent(environment: profiles.environment(environment), runtime: runtime, arguments: [request.rawValue, session],
                         grant: profiles.grant(environment: environment, allowHuman: request == .show))
     }
-    /// Closes the task tabs an idle routine left open; tabs of the user and parked tabs stay.
-    public static func closeTaskTabs(session: AgentSessionReference, profiles: BrowserProfileStore, runtime: URL) throws -> Result {
-        let grant = try profiles.ownedGrant(session: session)
-        return try requireSent(environment: profiles.environment(grant.environment), runtime: runtime, arguments: ["--close-task-tabs"], grant: grant)
+    /// Closes the task tabs an idle chat left open, then Chrome; tabs of the user and parked tabs stay.
+    /// With `blankOnly` no tab is closed: Chrome quits only when nothing but blank tabs is left.
+    public static func closeIdle(owner key: String, blankOnly: Bool, profiles: BrowserProfileStore, runtime: URL) throws -> Result {
+        let grant = try profiles.ownedGrant(key: key)
+        return try requireSent(environment: profiles.environment(grant.environment), runtime: runtime, arguments: [blankOnly ? "--close-if-idle" : "--close-task-tabs"], grant: grant)
     }
     private static func requireSent(environment: URL, runtime: URL, arguments: [String], grant: BrowserProfileGrant?) throws -> Result {
         let result = try launch(environment: environment, runtime: runtime, arguments: arguments + lease(grant))

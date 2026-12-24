@@ -356,7 +356,9 @@ Do not reopen these without the user.
   every role and to unattended runs. It grants nothing: it only hands the chat's own tab to the user and back.
   "Done" is app state that only the app writes, not an approval and not a chat message; an idle ordinary chat
   also gets one fixed continuation. The app may close a tab that agents left: a parked tab after 10 minutes
-  without user activity (30 at most), and recorded task tabs of a routine chat with no running turn. It does so
+  without user activity (30 at most), and recorded task tabs that nobody uses (2026-12-24): 3 minutes after the
+  last browser call while the chat works, 3 minutes after the end of its work otherwise. A pending request for the user
+  holds the browser, and so does the user's input in that Chrome during the last 10 minutes. It does so
   under `operation.lock` with the profile's current lease, never during a tool call, never repeats a close, and
   never closes a tab of a person, a profile under user control, or a browser with an unknown outcome.
 - **Project Overview module (channel 3, 2026-12-23, `ProjectOverview.swift`, `ProjectOverviewCenter.swift`):** off by

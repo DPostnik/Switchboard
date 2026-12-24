@@ -167,6 +167,15 @@ public struct BrowserProfileStore: Sendable {
         }
         return result
     }
+    /// When a tool last used the browsers of these session keys; the runtime touches the file after every call.
+    public func lastCalls(of keys: some Sequence<String>) -> [String: Date] {
+        guard let catalog = try? read() else { return [:] }
+        return Dictionary(uniqueKeysWithValues: keys.compactMap { key in
+            guard let binding = catalog.bindings[key] else { return nil }
+            let file = environment(binding.environment).appendingPathComponent("last-call").path
+            return (try? FileManager.default.attributesOfItem(atPath: file)[.modificationDate] as? Date).map { (key, $0) }
+        })
+    }
     public static func executablePath(_ pid: Int32) -> String? {
         var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
         let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
@@ -245,7 +254,11 @@ public struct BrowserProfileStore: Sendable {
         return profile.grant
     }
     public func ownedGrant(session: AgentSessionReference, allowHuman: Bool = false) throws -> BrowserProfileGrant {
-        let c = try read(), key = Self.key(session)
+        try ownedGrant(key: Self.key(session), allowHuman: allowHuman)
+    }
+    /// `key` is a session key from `runningBrowsers`; its chat may no longer exist.
+    public func ownedGrant(key: String, allowHuman: Bool = false) throws -> BrowserProfileGrant {
+        let c = try read()
         guard let b = c.bindings[key], let p = c.profiles[b.environment.uuidString.lowercased()],
               p.owner == key, p.grant == b else { throw BrowserProfileError.released }
         guard p.state == .active || (allowHuman && p.state == .human) else { throw BrowserProfileError.released }

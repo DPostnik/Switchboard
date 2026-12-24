@@ -215,6 +215,7 @@ class MultiClientTests(unittest.TestCase):
         self.start_executor(idle_quit='60')
         a = self.client()
         session = self.opened(a)['session']
+        self.assertAlmostEqual((self.root / 'last-call').stat().st_mtime, time.time(), delta=2)  # Extends the app's limit.
         self.assertEqual(self.result(a, 'browser_close', session=session)['browserQuit'], 'scheduled')
         time.sleep(3.2)  # Past the accept loop's 3 s timeout: it now waits without one, as in a real chat.
         self.executor.terminate()

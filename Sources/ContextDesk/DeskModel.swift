@@ -2382,6 +2382,7 @@ struct ChatRunState: Equatable {
         completedTurns[threadID + ":" + turnID] = (status, hasError)
         refreshGitStatus(afterTurnIn: threadID)
         verificationObserver.turnEnded(in: threadID, stopped: status != .completed || hasError)
+        browserAssist.checkDue = true
         if let run = jobLedger.runs.first(where: { $0.threadID == threadID && $0.status.active && $0.quotaWait?.suspendedTurnID != turnID && ($0.turnID == nil || $0.turnID == turnID) }) {
             let outcome: JobRunStatus = status == .uncertain ? .uncertain : status == .completed && !hasError ? .completed : status == .cancelled ? .interrupted : .failed
             Task { await finishJob(run.id, status: outcome) }

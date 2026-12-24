@@ -422,8 +422,21 @@ the last outcome without URLs or titles: `scheduled` (with `dueAt`), `quitting`,
 `kept`, `quit_unconfirmed`, `failed` or `interrupted`, with a `reason` where known.
 `browser_status` with the token of an ended session of the chat returns it as `browserQuit`.
 A hard kill (SIGKILL, crash, power loss) can still lose the quit: the next executor marks it
-`interrupted`, and `browser_close` with the same token schedules it again. Nothing quits that
-Chrome until the chat uses its browser tools again.
+`interrupted`, and `browser_close` with the same token schedules it again. The app's idle limit
+below quits that Chrome.
+
+Forgotten browsers (2026-12-24). An agent may end its turn without `browser_close`. The app looks at
+every running agent Chrome every 10 s, after each turn even while it is in the background, and calls
+`--close-task-tabs` after 3 minutes without use, for every chat, routine or deleted chat. While the chat
+works (turn, sub-agent, background task, cross-review or coding worker) they count from the last tool
+call: the executor touches `last-call` after every call, so each call extends them. After that they count
+from the end of the work. A request that waits for the user's
+answer holds the browser. A Chrome that has only blank tabs left (after `browser_close`)
+does not wait for that or for the 90 s: 10 s after the last work the app calls `--close-if-idle`, once. Keyboard or mouse input in that Chrome moves the deadline to
+10 minutes after the input, without an upper limit. The clock lives in
+the app, so a killed executor does not matter; after an app restart it starts anew, and while the app is
+not running nothing closes. An agent that is still connected finds its tab closed (not an unknown
+outcome) and opens the page again with `browser_open`.
 
 Parked tabs (2026-12-23). `browser_assist action=park` leaves the task tab open for the user
 (a CAPTCHA, a sign-in) and ends the agent's ownership, so `browser_open` works again in the same
@@ -438,8 +451,8 @@ It calls `chrome_host.py --assist-check|--assist-close SESSION`, which take `ope
 waiting, so nothing closes during a tool call (`code: busy`, nothing sent). A close is recorded as
 `close_uncertain` before its single request and is never repeated; only the tab inventory confirms
 it. When only blank tabs remain, Chrome quits and frees its slot, unless an unknown outcome is
-fenced. `--close-task-tabs` applies the same limit to tabs a routine left open with no turn running:
-it closes recorded task tabs with a known outcome and keeps parked tabs and tabs of a person.
+fenced. `--close-task-tabs`, the app's limit for unused browsers (above), closes recorded task tabs
+with a known outcome and keeps parked tabs and tabs of a person.
 `browser_close` after an unknown outcome still quits the chat's Chrome, parked tabs included.
 
 Aborted `browser_open` (2026-10-29). When the agent's client aborts a silent

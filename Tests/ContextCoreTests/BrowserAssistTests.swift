@@ -46,3 +46,12 @@ import Testing
     let raw = try JSONSerialization.jsonObject(with: Data(contentsOf: store.directory.appendingPathComponent(tab.session + ".app.json"))) as? [String: Any]
     #expect(raw?["doneAt"] as? Double == 1200 && raw?["deadlineAt"] as? Double == 1800)
 }
+
+@Test func chatBrowserDeadlineNeverClosesAPageUnderAPersonWhoIsTyping() {
+    let ended = Date(timeIntervalSince1970: 1_000_000)
+    func minutes(_ value: Double) -> Date { ended.addingTimeInterval(value * 60) }
+    func deadline(_ activity: Date?) -> Date { BrowserWaitLimit.chatDeadline(since: ended, lastActivity: activity, limit: BrowserWaitLimit.grace) }
+    #expect(deadline(nil) == minutes(3))
+    #expect(deadline(minutes(1)) == minutes(11))
+    #expect(deadline(minutes(55)) == minutes(65))
+}

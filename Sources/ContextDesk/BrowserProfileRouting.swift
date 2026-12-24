@@ -12,19 +12,19 @@ extension DeskModel {
                 guard let self else { return }
                 if state.browserEnabled != true {
                     if !runningBrowserChats.isEmpty { runningBrowserChats = [:] }
-                } else if NSApplication.shared.isActive || !runningBrowserChats.isEmpty || browserAssist.routineCheckDue {
-                    browserAssist.routineCheckDue = false
-                    let running = await Task.detached(priority: .utility) { BrowserProfileStore().runningBrowsers() }.value
-                    let chats: [String: Int32]
-                    if running.isEmpty {
-                        chats = [:]
-                    } else {
-                        let keys = Dictionary(state.chats.compactMap { chat in chat.nativeSession.map { (BrowserProfileStore.key($0), chat.id) } },
-                                              uniquingKeysWith: { first, _ in first })
-                        chats = Dictionary(running.compactMap { key, pid in keys[key].map { ($0, pid) } }, uniquingKeysWith: { first, _ in first })
-                    }
+                } else if NSApplication.shared.isActive || !runningBrowserChats.isEmpty || browserAssist.checkDue {
+                    browserAssist.checkDue = false
+                    let (running, lastCalls) = await Task.detached(priority: .utility) {
+                        let store = BrowserProfileStore(), running = store.runningBrowsers()
+                        return (running, running.isEmpty ? [:] : store.lastCalls(of: running.keys))
+                    }.value
+                    let keys = running.isEmpty ? [:] : Dictionary(state.chats.compactMap { chat in chat.nativeSession.map { (BrowserProfileStore.key($0), chat.id) } },
+                                                                  uniquingKeysWith: { first, _ in first })
+                    let chats = Dictionary(running.compactMap { key, pid in keys[key].map { ($0, pid) } }, uniquingKeysWith: { first, _ in first })
                     if chats != runningBrowserChats { runningBrowserChats = chats }
-                    browserAssist.limitRoutines(chats)
+                    browserAssist.limitIdle(running, chats: keys, lastCalls: lastCalls)
+                    // A browser whose chat was deleted is in no list, so it keeps the monitor awake itself.
+                    if running.count > chats.count { browserAssist.checkDue = true }
                 }
                 do { try await Task.sleep(for: .seconds(10)) } catch { return }
             }

@@ -4,7 +4,7 @@ import Observation
 import UserNotifications
 import ContextCore
 
-/// Parked tabs on the Overview page, and the 10-minute limit of unattended browser tabs.
+/// Parked tabs on the Overview page, and the limits of browser tabs that no turn uses any more.
 /// The app owns the clock; `chrome_host.py` closes a tab under the runtime's operation lock, so never during a tool call.
 @MainActor @Observable final class BrowserAssistCenter {
     struct Item: Identifiable, Equatable {
@@ -32,10 +32,17 @@ import ContextCore
     @ObservationIgnored private var ticks = 0
     private static let interval: TimeInterval = 5
 
-    /// Routine chats whose turn ended while their Chrome still runs.
-    @ObservationIgnored private var idleRoutines: [String: (since: Date, lastActivity: Date?, asked: Bool)] = [:]
-    /// Makes the browser monitor look once although the app is in the background: at launch and after a run that left tabs open.
-    @ObservationIgnored var routineCheckDue = true
+    private struct IdleBrowser {
+        var works: Bool
+        /// The start of the chat's work or its latest browser call; otherwise the end of its work.
+        var since: Date
+        var lastActivity: Date?
+        var askedBlank = false, asked = false
+    }
+    /// By session key.
+    @ObservationIgnored private var idleBrowsers: [String: IdleBrowser] = [:]
+    /// Makes the browser monitor look once although the app is in the background: at launch and after every turn.
+    @ObservationIgnored var checkDue = true
 
     init(root: URL = BrowserEnvironmentStore.directory, runtime: URL? = Bundle.main.resourceURL?.appendingPathComponent("BrowserRuntime")) {
         store = ParkedTabStore(root: root); profiles = BrowserProfileStore(root: root); self.runtime = runtime
@@ -191,37 +198,49 @@ import ContextCore
                   "The user finished with the parked tab. Take it back with `browser_assist` (action=resume, session=\(tab.session)) and continue where you stopped.")
     }
 
-    // MARK: Routine chats without a running turn
+    // MARK: Browsers nobody uses
 
-    /// Called by the browser monitor with every chat whose Chrome runs.
-    func limitRoutines(_ running: [String: Int32], now: Date = Date()) {
+    /// Called by the browser monitor with the session key and Chrome of every running agent browser, the chats by key and
+    /// the last browser call by key. It also covers a Chrome whose executor died before the quit it had scheduled.
+    func limitIdle(_ running: [String: Int32], chats: [String: String], lastCalls: [String: Date], now: Date = Date()) {
         guard let model else { return }
-        idleRoutines = idleRoutines.filter { running[$0.key] != nil }
-        for (chatID, pid) in running {
-            guard model.isRoutineChat(chatID), !model.isRoutineRunning(chatID) else { idleRoutines[chatID] = nil; continue }
-            var idle = idleRoutines[chatID] ?? (since: now, lastActivity: nil, asked: false)
+        idleBrowsers = idleBrowsers.filter { running[$0.key] != nil }
+        for (key, pid) in running {
+            let chatID = chats[key], works = chatID.map(model.canStillUseBrowser) == true
+            // The page may be the subject of a request that waits for the user's answer.
+            guard !model.pending.contains(where: { $0.threadID == chatID }) else { idleBrowsers[key] = nil; continue }
+            var idle = idleBrowsers[key] ?? IdleBrowser(works: works, since: now)
+            if idle.works != works { idle = IdleBrowser(works: works, since: now, lastActivity: idle.lastActivity) }
+            if works, let call = lastCalls[key], call > idle.since { idle = IdleBrowser(works: true, since: call, lastActivity: idle.lastActivity) }
             if let age = Self.activityAge(of: pid) { idle.lastActivity = now.addingTimeInterval(-age) }
-            if !idle.asked, now >= BrowserWaitLimit.deadline(since: idle.since, lastActivity: idle.lastActivity) {
+            func deadline(_ limit: TimeInterval) -> Date { BrowserWaitLimit.chatDeadline(since: idle.since, lastActivity: idle.lastActivity, limit: limit) }
+            if !idle.asked, now >= deadline(BrowserWaitLimit.grace) {
                 idle.asked = true
-                closeTaskTabs(of: chatID)
+                closeIdle(owner: key, chatID: chatID, blankOnly: false)
+            } else if !idle.asked, !idle.askedBlank, !works, chatID != nil, now >= deadline(BrowserWaitLimit.blank) {
+                idle.askedBlank = true
+                closeIdle(owner: key, chatID: chatID, blankOnly: true)
             }
-            idleRoutines[chatID] = idle
+            idleBrowsers[key] = idle
         }
     }
 
-    private func closeTaskTabs(of chatID: String) {
-        guard let runtime, let session = model?.chat(chatID)?.nativeSession else { return }
+    private func closeIdle(owner key: String, chatID: String?, blankOnly: Bool) {
+        guard let runtime else { return }
         let profiles = profiles
         Task { [weak self] in
             let outcome = await Task.detached(priority: .utility) {
-                Result { try BrowserProfileControl.closeTaskTabs(session: session, profiles: profiles, runtime: runtime) }
+                Result { try BrowserProfileControl.closeIdle(owner: key, blankOnly: blankOnly, profiles: profiles, runtime: runtime) }
             }.value
+            let chat = chatID ?? "none"
             switch outcome {
             case .success(let result):
-                if result.code == "busy" { self?.idleRoutines[chatID]?.asked = false }  // Nothing was sent.
-                AppLog.browser.notice("Idle routine browser: \(result.code ?? (result.running == true ? "kept" : "closed"), privacy: .public)")
+                if result.code == "busy" {  // Nothing was sent.
+                    if blankOnly { self?.idleBrowsers[key]?.askedBlank = false } else { self?.idleBrowsers[key]?.asked = false }
+                }
+                AppLog.browser.notice("Idle browser of chat \(chat, privacy: .public): \(result.code ?? (result.running == true ? "kept" : "closed"), privacy: .public)")
             case .failure(let error):
-                AppLog.browser.error("Idle routine browser was not closed: \(error.localizedDescription, privacy: .public)")
+                AppLog.browser.error("Idle browser of chat \(chat, privacy: .public) was not closed: \(error.localizedDescription, privacy: .public)")
             }
         }
     }
@@ -260,6 +279,11 @@ import ContextCore
     }
     func isRoutineRunning(_ id: String) -> Bool {
         isBusy(threadID: id) || jobLedger.runs.contains { $0.threadID == id && $0.status.active }
+    }
+    /// A turn, sub-agent, background task or helper run of this chat can still call the browser or wake the agent.
+    func canStillUseBrowser(_ id: String) -> Bool {
+        isRoutineRunning(id) || isSending(threadID: id) || backgroundWorkChatIDs.contains(id) || isCrossReviewActive(chatID: id)
+            || isCodingWorkerActive(chatID: id)
     }
     /// An idle chat that can receive the continuation; a running turn sees Done by itself.
     func canContinueParkedTab(in id: String) -> Bool {

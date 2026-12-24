@@ -237,7 +237,7 @@ class AssistTests(unittest.TestCase):
         session = self.parked(self.browser())
         self.assertEqual(assist.close_parked(self.host(gone=True), session, expired=False), {'state': 'browser_exited'})
 
-    def test_idle_routine_loses_its_task_tabs_but_not_parked_or_personal_ones(self):
+    def test_idle_chat_loses_its_task_tabs_but_not_parked_or_personal_ones(self):
         browser = self.browser()
         parked = self.parked(browser)
         left_open = browser.open('https://left-open.test/')
@@ -251,7 +251,28 @@ class AssistTests(unittest.TestCase):
         record = json.loads((self.root / 'records' / (left_open['session'] + '.json')).read_text())
         self.assertEqual(record['state'], 'orphan_closed')
 
-    def test_idle_routine_keeps_tabs_with_an_unknown_outcome(self):
+    def test_forgotten_tab_is_closed_with_chrome_and_the_connected_agent_can_open_again(self):
+        browser = self.browser()
+        forgotten = browser.open(FORM)['session']
+        host = self.host()
+        self.assertEqual(assist.close_task_tabs(host), {'running': False})
+        host.control_owned.assert_called_once_with(True)
+        # The chat continues on the same connection: it owns no tab, and no call is taken for an unknown outcome.
+        with self.assertRaisesRegex(Rejected, 'Open the page again with browser_open'):
+            dispatch(browser, 'browser_read', {'session': forgotten})
+        self.assertFalse(browser.failed)
+        self.assertTrue(dispatch(browser, 'browser_close', {'session': forgotten})['alreadyClosed'])
+        self.assertTrue(dispatch(browser, 'browser_open', {'url': FORM})['session'])
+
+    def test_blank_chrome_of_a_killed_executor_quits(self):
+        browser = self.browser()
+        browser.close_session(browser.open(FORM)['session'])  # The executor dies here, before its scheduled quit.
+        host = self.host()
+        self.assertEqual(assist.close_task_tabs(host), {'running': False})
+        host.control_owned.assert_called_once_with(True)
+        self.assertEqual(self.chrome.closed, [])
+
+    def test_idle_chat_keeps_tabs_with_an_unknown_outcome(self):
         browser = self.browser()
         browser.open(FORM)
         browser.checkpoint['outcomeUnknown'] = True
