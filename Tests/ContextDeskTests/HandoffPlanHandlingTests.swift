@@ -559,6 +559,8 @@ actor PlanModelTestAgent: AgentIntegration {
     private var failConnect: Bool
     private(set) var prepared: [AgentExecutionRequest] = []
     private(set) var submitted: [AgentExecutionRequest] = []
+    private(set) var cancelled: [String?] = []
+    private var cancelReply: AgentResult<AgentCancellation> = .unavailable
     private var onDelete: (@Sendable () async -> AgentResult<Void>)?
 
     init(
@@ -579,6 +581,7 @@ actor PlanModelTestAgent: AgentIntegration {
     func setDelete(_ body: @escaping @Sendable () async -> AgentResult<Void>) { onDelete = body }
     func setModels(_ models: [AgentModelInfo]) { advertisedModels = models }
     func setPostPrepareModels(_ models: [AgentModelInfo]?) { postPrepareModels = models }
+    func setCancelReply(_ value: AgentResult<AgentCancellation>) { cancelReply = value }
     func setSubmitReply(_ value: AgentResult<String?>?) { submitReply = value }
 
     private var descriptorValue: AgentDescriptor {
@@ -623,7 +626,7 @@ actor PlanModelTestAgent: AgentIntegration {
         }
         return .success(.init(context: context, requestID: request.id, session: request.session, turnID: turn))
     }
-    func cancel(_ execution: AgentExecutionHandle) async -> AgentResult<AgentCancellation> { .unavailable }
+    func cancel(_ execution: AgentExecutionHandle) async -> AgentResult<AgentCancellation> { cancelled.append(execution.turnID); return cancelReply }
     func answer(_ id: UUID, session: AgentSessionReference, context: AgentContext, response: AgentInteractionResponse) async -> AgentResult<Void> { .unavailable }
     func rejectInteraction(_ id: UUID) async {}
     func history(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<[AgentHistoryTurn]> { .success([]) }

@@ -130,6 +130,49 @@ struct TurnProgressBar: View {
     }
 }
 
+/// Says since when and on what the running turn is stuck, with Stop and Retry; before that, how large the tool
+/// arguments the model is writing have grown, with Stop.
+struct TurnStallBanner: View {
+    @ObservedObject var model: DeskModel
+    let chatID: String
+    let columnWidth: CGFloat
+    @State private var themeStore = AppThemeStore.shared
+
+    var body: some View {
+        let _ = themeStore.theme
+        let stall = model.activity.turnStalls[chatID], argument = model.activity.toolArgumentProgress[chatID]
+        if model.isBusy(threadID: chatID), stall != nil || argument != nil {
+            HStack(spacing: .ui(8)) {
+                if stall != nil {
+                    Image(systemName: "exclamationmark.circle").foregroundStyle(DeskPalette.attention)
+                } else {
+                    ProgressView().controlSize(.mini).frame(width: 12, height: 12)
+                }
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    Text(stall?.headline(now: context.date) ?? argument?.formattedLabel(now: context.date) ?? "")
+                        .foregroundStyle(stall != nil ? DeskPalette.attentionInk : DeskPalette.inkSoft)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Button(L10n.text("Остановить", "Stop")) { Task { await model.interruptThread(chatID) } }
+                    .help(L10n.text("Остановить ход. Запрос не будет отправлен снова.", "Stop the turn. The request is not sent again."))
+                if stall != nil {
+                    Button(L10n.text("Повторить", "Retry")) { Task { await model.retryStuckTurn(chatID) } }
+                        .disabled(model.priorityMessageID != nil)
+                        .help(L10n.text("Остановить ход и отправить тот же запрос ещё раз.", "Stop the turn and send the same request again."))
+                }
+            }
+            .controlSize(.small)
+            .font(.ui(.callout))
+            .padding(.horizontal, .ui(10)).padding(.vertical, .ui(6))
+            .background(stall != nil ? DeskPalette.attentionWash : DeskPalette.surface, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(stall != nil ? DeskPalette.attentionBorder : DeskPalette.border, lineWidth: 1))
+            .frame(maxWidth: columnWidth, alignment: .leading)
+            .padding(.horizontal, .ui(24)).padding(.vertical, .ui(4))
+        }
+    }
+}
+
 /// Popover showing the structured live progress digest: current step, completed milestones, checklist, and minute-by-minute history.
 struct TurnProgressPanel: View {
     static let width: CGFloat = 560

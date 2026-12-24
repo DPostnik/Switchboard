@@ -261,7 +261,7 @@ struct RestartContinuation: Codable, Equatable {
 
 extension DeskModel {
     var readyForRestart: Bool {
-        !isBootstrapping && !isLaunchConnecting && !anyBusy && !anyAgentConnecting && pending.isEmpty && !hasDeliverableQueue && backgroundWorkChatIDs.isEmpty
+        !isBootstrapping && !isLaunchConnecting && !hasBusyWorkBlockingRestart && !anyAgentConnecting && pending.isEmpty && !hasDeliverableQueue && backgroundWorkChatIDs.isEmpty
             && !hasInFlightCrossReview
             && !hasActiveCodingWorker
             && handoffPlanCountdowns.isEmpty

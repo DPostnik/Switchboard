@@ -28,6 +28,10 @@ import ContextCore
     private(set) var turnProgress: [String: TurnProgressState] = [:]
     /// Thread ID -> latest step of its running coding worker. `Chat.codingWorker` gets it when the run ends.
     private(set) var codingWorkerProgress: [String: CodingWorkerProgress] = [:]
+    /// Thread ID -> why its running turn looks stuck; set by `TurnStallMonitoring`.
+    private(set) var turnStalls: [String: TurnStallState] = [:]
+    /// Thread ID -> tool arguments the model is writing now, from `TurnStallWatch.toolArgumentVisibleBytes`.
+    private(set) var toolArgumentProgress: [String: ToolArgumentProgress] = [:]
     /// Fires after every change.
     @ObservationIgnored let changes = PassthroughSubject<Void, Never>()
 
@@ -58,6 +62,17 @@ import ContextCore
         guard codingWorkerProgress[chatID] != progress else { return }
         codingWorkerProgress[chatID] = progress
         changed("codingWorkerProgress")
+    }
+
+    func setTurnStall(_ stall: TurnStallState?, for chatID: String) {
+        guard turnStalls[chatID] != stall else { return }
+        turnStalls[chatID] = stall
+        changed("turnStalls")
+    }
+    func setToolArgumentProgress(_ progress: ToolArgumentProgress?, for chatID: String) {
+        guard toolArgumentProgress[chatID] != progress else { return }
+        toolArgumentProgress[chatID] = progress
+        changed("toolArgumentProgress")
     }
 
     /// Number of active background items (running sub-agents, running background tasks, or explicit background waits)
@@ -146,6 +161,8 @@ import ContextCore
             if backgroundTasks[id] != nil { backgroundTasks[id] = nil; changed("backgroundTasks") }
             if stalledSubagents[id] != nil { stalledSubagents[id] = nil; changed("stalledSubagents") }
             if turnProgress[id] != nil { turnProgress[id] = nil; changed("turnProgress") }
+            setTurnStall(nil, for: id)
+            setToolArgumentProgress(nil, for: id)
         }
     }
 

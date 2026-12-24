@@ -59,6 +59,8 @@ public struct AgentToolCall: Codable, Sendable, Equatable {
     public var inputSummary: String?
     /// A short label shown as a chip beside the title: the sub-agent's type or model. Absent in items stored before it.
     public var badge: String?
+    /// UTF-8 size of the input while the model still writes it; live state only, never stored.
+    public var inputBytes: Int? = nil
 
     public init(id: String, kind: Kind, status: Status, title: String, locations: [Location] = [], content: [Content] = [],
                 inputSummary: String? = nil, badge: String? = nil) {

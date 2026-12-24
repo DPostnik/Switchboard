@@ -345,6 +345,7 @@ struct ChatView: View {
             }
             if let chat = model.selectedChat { CrossReviewBar(model: model, chatID: chat.id, columnWidth: columnWidth) }
             if let chat = model.selectedChat { CodingWorkerBar(model: model, chatID: chat.id, columnWidth: columnWidth) }
+            if let chat = model.selectedChat { TurnStallBanner(model: model, chatID: chat.id, columnWidth: columnWidth) }
             if let chat = model.selectedChat { TurnProgressBar(model: model, chatID: chat.id, columnWidth: columnWidth) }
             if let chat = model.selectedChat { SubagentsBar(model: model, chatID: chat.id, columnWidth: columnWidth) }
             if let chat = model.selectedChat {

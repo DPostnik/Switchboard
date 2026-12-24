@@ -94,6 +94,8 @@ struct ChatRunState: Equatable {
     let scheduledQuota = ScheduledQuotaState()
     /// Checks for sub-agents that stopped reporting (`SubagentWatching`).
     let subagentWatch = SubagentWatchClock()
+    /// Checks for turns that stopped making progress (`TurnStallMonitoring`).
+    let turnStallClock = TurnStallClock()
     var configuringRemoteChats: Set<String> = [] {
         didSet { sidebarInputsRevision &+= 1 }
     }
@@ -661,7 +663,7 @@ struct ChatRunState: Equatable {
     func isChangingChat(_ id: String) -> Bool { deletingChatIDs.contains(id) || archivingChatIDs.contains(id) || configuringRemoteChats.contains(id) || configuringBrowserChats.contains(id) || archiveSummaryCancellationIDs.contains(id) }
     func isArchived(_ id: String) -> Bool { chat(id)?.isArchived == true }
     var selectedChatIsArchived: Bool { selectedChat?.isArchived == true }
-    private var completedTurns: [String: (status: AgentExecutionOutcome, hasError: Bool)] = [:]
+    private(set) var completedTurns: [String: (status: AgentExecutionOutcome, hasError: Bool)] = [:]
     private var currentRunKey: String { chatID ?? "new:" + selectionGeneration.uuidString }
     var sending: Bool { runs[currentRunKey]?.sending == true }
     /// Any chat with a running turn or a send in flight; background passes yield to them.
@@ -672,7 +674,13 @@ struct ChatRunState: Equatable {
     var queuePaused: Bool { runs[currentRunKey]?.queuePaused ?? true }
     var priorityMessageID: String? { runs[currentRunKey]?.priorityMessageID }
     var anyBusy: Bool { hasWorkOutsideArchiveSummaries || summaryTask != nil || archiveSummaryQueueUpdating }
-    var hasWorkOutsideArchiveSummaries: Bool { jobLedger.runs.contains { $0.status.active } || !deletingChatIDs.isEmpty || !archivingChatIDs.isEmpty || hasActiveCodingWorker || !crossReviews.isEmpty || runs.values.contains { $0.running || $0.sending } }
+    var hasWorkOutsideArchiveSummaries: Bool { hasWorkOutsideTurns || anyChatRunsOrSends }
+    private var hasWorkOutsideTurns: Bool { jobLedger.runs.contains { $0.status.active } || !deletingChatIDs.isEmpty || !archivingChatIDs.isEmpty || hasActiveCodingWorker || !crossReviews.isEmpty }
+    /// `anyBusy` without stuck turns: they would hold a requested restart forever.
+    var hasBusyWorkBlockingRestart: Bool {
+        hasWorkOutsideTurns || summaryTask != nil || archiveSummaryQueueUpdating
+            || runs.contains { id, run in run.sending || (run.running && !isTurnStalled(chatID: id, turnID: run.turnID)) }
+    }
     func isBusy(threadID: String) -> Bool { runs[threadID]?.running == true }
     func isSending(threadID: String) -> Bool { runs[threadID]?.sending == true }
     /// Chats with a running or sending turn, without scanning every chat.
@@ -1769,6 +1777,7 @@ struct ChatRunState: Equatable {
         webHistoryCache.removeValue(forKey: id)
         directoryHistoryCache.removeValue(forKey: id)
         runs.removeValue(forKey: id)
+        endTurnStallWatch(chatID: id)
         activity.clearRuns([id])
         activity.setCodingWorkerProgress(nil, for: id)
         subagentWatch.reported[id] = nil
@@ -2380,6 +2389,7 @@ struct ChatRunState: Equatable {
             setDelivery(localID, phase: L10n.text("Отправлено", "Sent"))
             if let turn = submittedTurn, runs[id]?.running == true {
                 runs[id, default: ChatRunState()].turnID = turn
+                noteTurnPrompt(text, chatID: id, turnID: turn)
                 if let completion = completedTurns[id + ":" + turn] {
                     let wasStopped = (completion.status == .cancelled) || (runs[id]?.stopRequested == true)
                     finishActiveTurn(threadID: id, turnID: turn, status: completion.status, hasError: completion.hasError)
@@ -2496,6 +2506,7 @@ struct ChatRunState: Equatable {
             stopCrossReview(threadID)
         }
         stopTurnProgress(for: threadID)
+        endTurnStallWatch(chatID: threadID)
         runs[threadID, default: ChatRunState()].running = false
         runs[threadID, default: ChatRunState()].turnID = nil
         let wasStopRequested = runs[threadID]?.stopRequested == true
@@ -2547,11 +2558,13 @@ struct ChatRunState: Equatable {
         persist()
         if !done, isBusy(threadID: chatID) { await interruptThread(chatID) }
     }
-    func interruptThread(_ thread: String) async {
+    /// Returns whether the engine accepted the interruption of a running turn.
+    @discardableResult
+    func interruptThread(_ thread: String) async -> Bool {
         // Stopping a scheduled-run record stops its job; no engine turn exists to interrupt.
         if let runID = chat(thread)?.scheduledRecord {
             if let run = jobLedger.runs.first(where: { $0.id == runID && $0.status.active }) { await stopJob(run) }
-            return
+            return false
         }
         if crossReviews[thread] != nil {
             updateCrossReviewState(for: thread) {
@@ -2567,9 +2580,9 @@ struct ChatRunState: Equatable {
         runs[thread, default: ChatRunState()].interruptedFor = nil
         runs[thread, default: ChatRunState()].queuePaused = true
         runs[thread, default: ChatRunState()].stopRequested = true
-        guard let turn = runs[thread]?.turnID else { return }
-        do { try await clientForChat(thread).interrupt(sessionForChat(thread), turn: turn) }
-        catch { self.error = error.localizedDescription }
+        guard let turn = runs[thread]?.turnID else { return false }
+        do { try await clientForChat(thread).interrupt(sessionForChat(thread), turn: turn); return true }
+        catch { self.error = error.localizedDescription; return false }
     }
     func generateChatTitle(_ id: String, firstMessage: String, model: String, route: RequestRoute) {
         let log = AppLog.chatTitle
@@ -2662,6 +2675,7 @@ struct ChatRunState: Equatable {
         crossReviews.removeAll()
         stopAllCodingWorkersForShutdown()
         stopAllTurnProgress()
+        stopAllTurnStallWatches()
         let titleIDs = Array(titleTasks.keys)
         let runners = agentIDs.compactMap { slots[$0]?.generationRunner }
         let shutdownChrome = Bundle.main.bundleURL.pathExtension == "app"
@@ -2726,6 +2740,7 @@ struct ChatRunState: Equatable {
             crossReviews.removeValue(forKey: id)?.stop()
             revokedReviewArguments[id] = nil
             stopTurnProgress(for: id)
+            endTurnStallWatch(chatID: id)
             runs[id] = nil
             loadedThreads.remove(id)
             invalidateCachedTranscript(id)
@@ -2883,6 +2898,7 @@ struct ChatRunState: Equatable {
             refreshDockBadge()
         case .usage(let turn, let total, let snapshot):
             if let id = thread {
+                observeTurnActivityUsage(turnID: turn, total: total, snapshot: snapshot, chatID: id)
                 if let turn, let total {
                     let key = id + ":" + turn
                     // No baseline is assumed when attaching to a running turn.
@@ -2934,6 +2950,7 @@ struct ChatRunState: Equatable {
                 cancelTurnCheck(thread)
                 refreshDockBadge()
                 noteTurnStarted(chatID: thread, turnID: turn)
+                beginTurnStallWatch(chatID: thread, turnID: turn)
                 beginTurnProgress(chatID: thread, turnID: turn, connection: id, startedAt: turnStarts[thread + ":" + turn] ?? Date())
             }
         case .completed(let completion):
@@ -3000,6 +3017,7 @@ struct ChatRunState: Equatable {
                 historyEventRevisions[thread, default: 0] += 1
                 invalidateCachedTranscript(thread)
                 observeTurnProgressItem(item, chatID: thread)
+                observeTurnActivityItem(item, chatID: thread)
             }
             if let thread, item.kind == "assistant", !item.text.isEmpty { latestAnswers[thread] = item.text }
             if let thread, let source = event.session {
@@ -3015,6 +3033,7 @@ struct ChatRunState: Equatable {
                 historyEventRevisions[thread, default: 0] += 1
                 invalidateCachedTranscript(thread)
                 observeTurnProgressDelta(text, turnID: turn, chatID: thread)
+                observeTurnActivityDelta(turnID: turn, chatID: thread)
             }
             if let thread { coordinator.transcript(of: thread)?.enqueue(id: id, text: text, turn: turn) { $0.agentName = name } }
             guard thread == chatID else { return }
@@ -3023,6 +3042,7 @@ struct ChatRunState: Equatable {
             guard let thread, let run = runs[thread], run.running, turn == nil || run.turnID == turn else { return }
             // Claude repeats the status on every content block; identical text must not publish.
             activity.setStatus(text, for: thread)
+            observeTurnActivityStatus(turnID: turn, chatID: thread)
         case .background(let tasks):
             guard let thread else { return }
             let count = tasks > 0 ? tasks : nil

@@ -54,6 +54,24 @@ struct ACPTurn {
         var started: Date
         /// The app's own state of the call while the agent reports none: waiting for approval, refused, or ended with the turn.
         var appStatus: AgentToolCall.Status?
+        /// Input text collected from deltas until the call carries its whole `rawInput`.
+        var inputText = ""
+        var rawInputBytes = 0
+        /// How many times the input grew.
+        var rawInputUpdateCount = 0
+        var rawInputStartedAt: Date?
+        var inputPublishedAt = Date.distantPast
+
+        mutating func inputGrew(to bytes: Int, at now: Date) {
+            // An empty input (`{}`) announces the call; it is not a first piece.
+            guard bytes > max(2, rawInputBytes) else { return }
+            rawInputBytes = bytes; rawInputUpdateCount += 1
+            rawInputStartedAt = rawInputStartedAt ?? now
+        }
+        /// The model still writes a large or multi-chunk input.
+        var isGeneratingInput: Bool {
+            ACPTurn.status(self) == .pending && (rawInputUpdateCount > 1 || rawInputBytes >= TurnStallWatch.toolArgumentVisibleBytes)
+        }
     }
 
     init(id: String, cwd: String, prompt: TranscriptItem, attended: Bool, startedAt: Date = Date()) {
@@ -189,9 +207,24 @@ struct ACPTurn {
             state.status = status
         }
         if let locations = call.locations { state.locations = locations }
-        if let input = call.rawInput { state.rawInput = input }
+        if let input = call.rawInput {
+            state.rawInput = input
+            state.inputGrew(to: Self.inputText(input).utf8.count, at: now)
+        } else if let delta = call.inputDelta {
+            state.inputText += delta
+            state.inputGrew(to: state.inputText.utf8.count, at: now)
+        } else if !state.inputText.isEmpty, let input = try? JSONDecoder().decode(JSONValue.self, from: Data(state.inputText.utf8)) {
+            // Permission checks and the transcript read the command and paths from the whole input.
+            state.rawInput = input; state.inputText = ""
+        }
         if let content = call.content { state.content = content }
         if let output = call.rawOutput { state.rawOutput = output }
+        // Every chunk would otherwise re-encode and store the whole growing input.
+        let onlyInput = call.title == nil && call.kind == nil && call.content == nil && call.locations == nil && call.rawOutput == nil
+        if state.isGeneratingInput, state.rawInputUpdateCount > 1, onlyInput, call.rawInput != nil || call.inputDelta != nil {
+            guard now.timeIntervalSince(state.inputPublishedAt) >= Self.thinkingInterval else { tools[call.toolCallId] = state; return [] }
+        }
+        if state.isGeneratingInput { state.inputPublishedAt = now }
         tools[call.toolCallId] = state
         if let plan = Self.updateStepsPlan(state) {
             store(plan.transcriptItem(turn: id))
@@ -205,7 +238,11 @@ struct ACPTurn {
         store(callItem)
         var payloads: [AgentEvent.Payload] = [.item(callItem)]
         if !wasFinished, state.status == "pending" || state.status == "in_progress" || state.status == nil {
-            payloads.append(.status(turn: id, text: ActivityDetail.oneLine(Self.displayTitle(state))))
+            let title = Self.displayTitle(state)
+            payloads.append(.status(turn: id, text: state.isGeneratingInput
+                ? ToolArgumentProgress(callID: callItem.id, toolName: title, bytes: state.rawInputBytes,
+                                       startedAt: state.rawInputStartedAt ?? now).formattedLabel(now: now)
+                : ActivityDetail.oneLine(title)))
         }
         if let status = state.status, ["completed", "failed"].contains(status) {
             let text = Self.resultText(state)
@@ -354,13 +391,19 @@ struct ACPTurn {
         }
         var summary: String?
         if let input = state.rawInput, input != .null, input != .object([:]) {
-            let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-            let text = input.string ?? String(decoding: (try? encoder.encode(input)) ?? Data(), as: UTF8.self)
-            let line = ActivityDetail.oneLine(text, limit: 200)
+            let line = ActivityDetail.oneLine(inputText(input), limit: 200)
             if !line.isEmpty { summary = line }
         }
-        return AgentToolCall(id: id, kind: kind(state.kind), status: status(state), title: Self.displayTitle(state),
-                             locations: state.locations.map { .init(path: $0.path, line: $0.line) }, content: content, inputSummary: summary)
+        var call = AgentToolCall(id: id, kind: kind(state.kind), status: status(state), title: Self.displayTitle(state),
+                                 locations: state.locations.map { .init(path: $0.path, line: $0.line) }, content: content, inputSummary: summary)
+        if state.isGeneratingInput { call.inputBytes = state.rawInputBytes }
+        return call
+    }
+
+    private static func inputText(_ input: JSONValue) -> String {
+        if let text = input.string { return text }
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return String(decoding: (try? encoder.encode(input)) ?? Data(), as: UTF8.self)
     }
 
     static func plan(_ update: JSONValue) -> AgentPlan {

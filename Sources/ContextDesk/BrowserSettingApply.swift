@@ -3,7 +3,8 @@ import Foundation
 /// Settings → Browser applies a changed browser setting by reconnecting Codex, as the former
 /// "Apply browser setting" button did. A reconnect ends the agent server and clears its pending
 /// approvals and background work, so it waits until the app is idle by the same check the
-/// idle restart uses. Nothing is retried: a turn that starts first simply postpones the reconnect.
+/// idle restart uses. It also waits for a stuck turn, which only a requested restart may end.
+/// Nothing is retried: a turn that starts first simply postpones the reconnect.
 /// Changes made within a moment of each other are applied by one reconnect.
 @MainActor final class BrowserSettingApply: ObservableObject {
     static let shared = BrowserSettingApply()
@@ -16,7 +17,7 @@ import Foundation
     private let apply: @MainActor (DeskModel) async -> Void
     static let settle: TimeInterval = 1.5
 
-    init(isIdle: @escaping @MainActor (DeskModel) -> Bool = { $0.readyForRestart },
+    init(isIdle: @escaping @MainActor (DeskModel) -> Bool = { $0.readyForRestart && !$0.anyBusy },
          apply: @escaping @MainActor (DeskModel) async -> Void = { await $0.reconnectSharedEngines() }) {
         self.isIdle = isIdle; self.apply = apply
     }

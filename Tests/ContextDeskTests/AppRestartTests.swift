@@ -289,3 +289,47 @@ import ContextCore
     #expect(replaced.count == 1)
     #expect(try String(contentsOf: replaced[0].appendingPathComponent("marker.txt"), encoding: .utf8) == "old")
 }
+
+@Test(.tags(.critical)) @MainActor func appRestartIsNotBlockedByAStuckTurnButByEveryOtherOne() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = AppStore(file: root.appendingPathComponent("state.sqlite")), project = Project(path: root.path)
+    var state = SavedState()
+    state.projects = [project]
+    state.chats = [Chat(id: "stuck", projectID: project.id, title: "Stuck", model: "m"), Chat(id: "live", projectID: project.id, title: "Live", model: "m")]
+    try await store.save(state)
+    let model = DeskModel(agents: [], store: store, capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
+                          summaryResources: nil, summaryHome: root, jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
+    await model.boot()
+    await model.awaitBootReadiness()
+    await model.launchConnectTask?.value
+    #expect(model.readyForRestart)
+    let idle = model.restartBlockers
+    let session = try #require(model.chat("stuck")?.nativeSession)
+    await model.receive(.init(session: session, payload: .started(turn: "t")))
+    #expect(!model.readyForRestart && model.restartBlockers.contains { $0.hasSuffix("Stuck") })
+
+    let later = Date().addingTimeInterval(200)
+    model.turnStallClock.lastCheck = later.addingTimeInterval(-15)
+    model.checkStalledTurns(now: later)
+    #expect(model.isTurnStalled(chatID: "stuck", turnID: "t") && !model.isTurnStalled(chatID: "stuck", turnID: "other"))
+    #expect(model.readyForRestart && model.anyBusy && model.restartBlockers == idle)
+
+    // A send in flight, background work or a live turn elsewhere still holds the restart.
+    model.runs["stuck"]?.sending = true
+    #expect(!model.readyForRestart)
+    model.runs["stuck"]?.sending = false
+    await model.receive(.init(session: session, payload: .backgroundTasks([AgentBackgroundTask(id: "b", kind: .shell, title: "build", startedAt: Date())])))
+    #expect(!model.readyForRestart && !model.isTurnStalled(chatID: "stuck", turnID: "t"))
+    await model.receive(.init(session: session, payload: .backgroundTasks([])))
+    #expect(model.readyForRestart)
+    await model.receive(.init(session: model.chat("live")?.nativeSession, payload: .started(turn: "l")))
+    #expect(!model.readyForRestart)
+    model.finishActiveTurn(threadID: "live", turnID: "l", status: .completed, hasError: false)
+    #expect(model.readyForRestart)
+
+    // New activity makes the turn live again at once.
+    await model.receive(.init(session: session, payload: .delta(turn: "t", item: "a", text: "hi")))
+    #expect(!model.readyForRestart)
+    await model.shutdown()
+}

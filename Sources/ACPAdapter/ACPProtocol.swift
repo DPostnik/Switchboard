@@ -488,7 +488,11 @@ struct ACPToolCall: Decodable, Equatable, Sendable, ACPJSONDecodable {
     var locations: [ACPToolCallLocation]?
     var rawInput: JSONValue?
     var rawOutput: JSONValue?
-    enum CodingKeys: String, CodingKey { case toolCallId, title, kind, status, content, locations, rawInput, rawOutput }
+    /// The next piece of the input's JSON text. ACP has no such field; agents that stream arguments name it differently.
+    var inputDelta: String?
+    enum CodingKeys: String, CodingKey {
+        case toolCallId, title, kind, status, content, locations, rawInput, rawOutput, rawInputDelta, inputDelta, argumentsDelta
+    }
     init?(json: JSONValue) {
         guard case .object(let o) = json, let toolCallId = o["toolCallId"]?.string else { return nil }
         self.toolCallId = toolCallId
@@ -499,6 +503,7 @@ struct ACPToolCall: Decodable, Equatable, Sendable, ACPJSONDecodable {
         if case .array(let items) = o["locations"] { locations = items.compactMap(ACPToolCallLocation.init(json:)) }
         rawInput = o["rawInput"].flatMap { $0 == .null ? nil : $0 }
         rawOutput = o["rawOutput"].flatMap { $0 == .null ? nil : $0 }
+        inputDelta = o["rawInputDelta"]?.string ?? o["inputDelta"]?.string ?? o["argumentsDelta"]?.string
     }
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -507,6 +512,7 @@ struct ACPToolCall: Decodable, Equatable, Sendable, ACPJSONDecodable {
         content = c.lenient([JSONValue].self, .content).map { $0.compactMap(ACPToolCallContent.init(json:)) }
         locations = c.lenient([JSONValue].self, .locations).map { $0.compactMap(ACPToolCallLocation.init(json:)) }
         rawInput = c.lenient(JSONValue.self, .rawInput); rawOutput = c.lenient(JSONValue.self, .rawOutput)
+        inputDelta = c.lenient(String.self, .rawInputDelta) ?? c.lenient(String.self, .inputDelta) ?? c.lenient(String.self, .argumentsDelta)
     }
 }
 

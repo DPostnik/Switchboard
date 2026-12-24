@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Turns without visible progress now show a bilingual banner naming since when and on what they are stuck, with Stop and Retry buttons (Retry never replays automatically or on uncertain outcomes); large or streaming tool arguments show their live size and duration, clearly runaway output (65,536 single-step output tokens or 128 KiB of streaming tool arguments) stops automatically without replaying, long legitimate tool calls and active coding workers/background tasks are never marked stuck, and stuck turns no longer block a pending app restart forever.
+
 - Opening a chat with very long messages of yours no longer freezes the window while their bubble width is measured: messages over 2,000 characters take the full bubble width.
 
 - Agent-facing instructions (including Claude and Codex adapter guidance), per-message notes, and `switchboard_chats` tool descriptions, errors, and result messages no longer carry Russian duplicates and are sent in English in both app languages, which shortens every prompt; the app interface stays bilingual, and older transcripts still hide the Russian notes.

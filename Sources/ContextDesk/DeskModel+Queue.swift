@@ -201,7 +201,7 @@ import AgentContract
         func title(_ id: String) -> String { chat(id)?.title ?? L10n.text("новый чат", "new chat") }
         var reasons: Set<String> = []
         if isBootstrapping || isLaunchConnecting || anyAgentConnecting { reasons.insert(L10n.text("Подключение к агентам", "Connecting to agents")) }
-        for (id, run) in runs where run.running || run.sending {
+        for (id, run) in runs where run.sending || (run.running && !isTurnStalled(chatID: id, turnID: run.turnID)) {
             reasons.insert(id.hasPrefix("job:") ? L10n.text("Запуск задания", "Scheduled run starting") : L10n.text("Выполняется: ", "Running: ") + title(id))
         }
         for id in Set(codingWorkers.keys).union(stoppingWorkers.keys) { reasons.insert(L10n.text("Работает кодер: ", "Coding worker running: ") + title(id)) }
