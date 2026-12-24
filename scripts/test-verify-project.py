@@ -310,6 +310,40 @@ class InstallLeaseTests(unittest.TestCase):
         self.assertEqual((view['active'], view['holds'], view['expired']), (False, False, False))
         self.assertIsNone(module.claim_install_lease(self.queue, 'other', 20.0))
 
+    def test_directives_are_fresh_only_from_a_live_recent_app(self):
+        now = 1000.0
+        limit = module.HOST_DIRECTIVES_FRESH_SECONDS
+        for directives in ({'_restart_pending': True}, {'_app_alive': True}, {'observerAliveAt': now - limit},
+                           {'_app_alive': True, 'observerAliveAt': now + limit}):
+            self.assertTrue(module.is_fresh_directives(directives, now), directives)
+        for directives in (None, [], {'_app_alive': False}, {'_app_alive': False, 'observerAliveAt': now},
+                           {'observerAliveAt': now - limit - 1}, {'observerAliveAt': now + limit + 1},
+                           {'observerAliveAt': 'now'}, {'observerAliveAt': None}, {'observerAliveAt': float('nan')}):
+            self.assertFalse(module.is_fresh_directives(directives, now), directives)
+
+    def test_pending_restart_refuses_install_even_without_a_lease(self):
+        repo = Path(self.temp.name) / 'repo'
+        repo.mkdir()
+        self.queue.submit(dict(id='one', base='base', snapshot_id='one', checks=[dict(kind='build')]))
+        batch_id = self.queue.execute_next(lambda *args: 0)['id']
+
+        def install(directives, **options):
+            module.install_batch(self.queue, repo, self.queue.root, batch_id, now=lambda: 1000.0, directives=directives, **options)
+
+        fresh = {'_app_alive': True, '_restart_pending': True, 'observerAliveAt': 990.0}
+        with self.assertRaises(module.InstallRefused) as caught:
+            install(fresh)
+        details = caught.exception.details
+        self.assertEqual((details['state'], details['batch_id'], details['holder']), ('refused', batch_id, None))
+        self.assertEqual(details['reason'], str(caught.exception))
+        self.assertNotIn('\n', details['reason'])
+        self.assertTrue(details['options'])
+        # Past the guard, the fixture batch stops at its missing build.
+        for directives, options in ((fresh, {'take_over': True}), (dict(fresh, observerAliveAt=800.0), {}),
+                                    (dict(fresh, _restart_pending=False), {}), (None, {})):
+            with self.assertRaisesRegex(ValueError, 'no archived native build'):
+                install(directives, **options)
+
     def test_take_over_flag_is_opt_in(self):
         parser_help = subprocess.run([sys.executable, '-B', str(Path(module.__file__)), 'install', '--help'],
                                      capture_output=True, text=True).stdout

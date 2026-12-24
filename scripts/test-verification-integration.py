@@ -238,19 +238,19 @@ class VerificationIntegrationTests(unittest.TestCase):
         self.assertIn(batch['status'], ('verified', 'awaiting_live'))
         return batch
 
-    def install(self, batch, take_over=False, at=0):
+    def install(self, batch, take_over=False, at=0, directives=None):
         home = Path(self.temp.name) / 'home'
         with patch.object(project.Path, 'home', return_value=home), \
              patch.object(project, 'request_restart', side_effect=lambda repo, path: self.restarts.append(batch['id']) or {'restart': 'requested'}), \
              contextlib.redirect_stderr(io.StringIO()) as stderr:
             result = project.install_batch(self.queue, self.repo, self.state, batch['id'], take_over=take_over,
-                                           now=lambda: self.clock + at)
+                                           now=lambda: self.clock + at, directives=directives)
         return result, stderr.getvalue()
 
-    def refused(self, batch, at=0):
+    def refused(self, batch, at=0, directives=None):
         before = self.installed_build_info()
         with self.assertRaises(project.InstallRefused) as caught:
-            self.install(batch, at=at)
+            self.install(batch, at=at, directives=directives)
         # Nothing staged, replaced, recorded or requested.
         self.assertEqual(self.installed_build_info(), before)
         self.assertFalse((self.state / 'batches' / batch['id'] / 'install-attempt.json').exists())
@@ -395,6 +395,61 @@ class VerificationIntegrationTests(unittest.TestCase):
             self.install(first, at=120)
         self.assertEqual(self.installed_build_info(), self.archived_build_info(second))
         self.assertEqual(self.restarts, [first['id'], second['id']])
+
+    def confirmed_first(self):
+        """The first batch is installed and confirmed, so its lease no longer holds."""
+        first, second = self.lease_fixture()
+        self.queue.transition('first', 'verified', 'fixture live evidence')
+        self.assertFalse(project.lease_view(self.queue, self.clock)['holds'])
+        return first, second
+
+    def directives(self, at=0, restart_pending=True):
+        return {'_app_alive': True, '_restart_pending': restart_pending, 'observerAliveAt': self.clock + at}
+
+    def assert_refusal(self, error, batch, holder):
+        self.assertEqual((error.details['state'], error.details['batch_id'], error.details['holder']['batch_id']),
+                         ('refused', batch['id'], holder['id']))
+        self.assertEqual(error.details['reason'], str(error))
+        self.assertEqual(len(str(error).splitlines()), 1)
+        self.assertTrue(error.details['options'])
+
+    def test_pending_restart_refuses_another_install_until_take_over(self):
+        first, second = self.confirmed_first()
+        self.assert_refusal(self.refused(second, at=60, directives=self.directives(at=50)), second, first)
+        result, note = self.install(second, take_over=True, at=60, directives=self.directives(at=50))
+        self.assertEqual(result['displaced'], {'batch_id': first['id'], 'installed_at': self.clock, 'age_seconds': 60.0,
+                                               'task_ids': ['first'], 'reason': 'take_over', 'at': self.clock + 60})
+        self.assertIn('explicit --take-over', note)
+        self.assertEqual(self.queue.install_lease(self.clock)['displaced'], result['displaced'])
+
+    def test_stale_or_absent_restart_request_does_not_block_install(self):
+        _, second = self.confirmed_first()
+        result, _ = self.install(second, at=600, directives=self.directives(at=0))
+        self.assertNotIn('displaced', result)
+        self.assertEqual(self.installed_build_info(), self.archived_build_info(second))
+
+    def test_expired_lease_does_not_replace_a_build_that_waits_for_restart(self):
+        first, second = self.lease_fixture()
+        later = project.INSTALL_LEASE_LIMIT_SECONDS + 60
+        self.assert_refusal(self.refused(second, at=later, directives=self.directives(at=later)), second, first)
+        (self.repo / 'build/.pending/Switchboard.app').mkdir(parents=True)
+        self.assert_refusal(self.refused(second, at=later), second, first)
+
+    def test_staged_bundle_of_another_batch_refuses_install_until_take_over(self):
+        first, second = self.confirmed_first()
+        pending = self.repo / 'build/.pending/Switchboard.app'
+        pending.parent.mkdir()
+        for stage in (pending.mkdir, lambda: pending.symlink_to('missing')):
+            stage()
+            # The staged bundle counts even when the app's directives are old or absent.
+            for directives in (None, self.directives(at=-600)):
+                self.assert_refusal(self.refused(second, at=60, directives=directives), second, first)
+            if not pending.is_symlink():
+                pending.rmdir()
+        with patch.object(project, 'bundle_running_and_supports_staged_swap', return_value=True):
+            result, _ = self.install(second, take_over=True, at=60)
+        self.assertEqual((result['displaced']['batch_id'], result['displaced']['reason']), (first['id'], 'take_over'))
+        self.assertEqual((pending / 'Contents/Resources/build-info.json').read_text(), self.archived_build_info(second))
 
     def test_reinstalling_the_holder_keeps_the_attempt_guard(self):
         first, second = self.lease_fixture()

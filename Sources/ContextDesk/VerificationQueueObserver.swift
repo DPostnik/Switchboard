@@ -811,7 +811,7 @@ enum VerificationQueuePolicy {
 
     /// A finished turn may have moved `main` past the running build.
     func turnEnded(in chatID: String, stopped: Bool) {
-        guard let model, let project = runningBuild.hostProject(in: model), model.chat(chatID)?.projectID == project.id else { return }
+        guard let model, runningBuild.hostProject(in: model) != nil, runningBuild.isHostAppChat(chatID, in: model) else { return }
         runningBuild.turnEnded(in: chatID, stopped: stopped)
         reconcileAll()
     }

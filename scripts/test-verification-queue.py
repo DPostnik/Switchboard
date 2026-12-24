@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Lightweight queue tests; all checks use fake runners."""
+import fcntl
 import importlib.util
 import json
 import os
@@ -9,6 +10,7 @@ import time
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location('verification_queue', Path(__file__).with_name('verification_queue.py'))
 module = importlib.util.module_from_spec(spec)
@@ -532,6 +534,91 @@ class ReleaseSlotAndWaitlistTests(unittest.TestCase):
         row_new = self.queue.db.execute('SELECT 1 FROM results WHERE batch_id=?', (b_pub_new,)).fetchone()
         self.assertIsNone(row_lru)
         self.assertIsNotNone(row_new)
+
+    def published_batch(self, task_id, finished_at):
+        self.task(task_id)
+        batch_id = self.queue.execute_next(lambda *args: 0)['id']
+        (self.queue.root / 'batches' / batch_id).mkdir(parents=True)
+        with self.queue.transaction():
+            self.queue.db.execute("UPDATE batches SET status='published' WHERE id=?", (batch_id,))
+            self.queue.db.execute("UPDATE tasks SET status='published' WHERE id=?", (task_id,))
+            self.queue.db.execute('UPDATE state_times SET updated=?, finished=? WHERE entity=?',
+                                  (finished_at, finished_at, 'batch:' + batch_id))
+        return batch_id
+
+    def test_prune_batches_skips_while_the_executor_works(self):
+        now = time.time()
+        batch_id = self.published_batch('t-old', now - 30 * 86400)
+        directory = self.queue.root / 'batches' / batch_id
+        with open(self.queue.root / 'executor.lock', 'a') as holder:
+            for mode in (fcntl.LOCK_EX, fcntl.LOCK_SH):
+                fcntl.flock(holder, mode)
+                for dry_run in (True, False):
+                    self.assertEqual(self.queue.prune_batches(keep_recent=0, now=now, dry_run=dry_run),
+                                     {'pruned_batches': [], 'pruned_orphans': [], 'removed_logs': 0, 'kept_batches': 0,
+                                      'dry_run': dry_run, 'skipped': 'executor_busy'})
+            self.assertTrue(directory.is_dir())
+        result = self.queue.prune_batches(keep_recent=0, now=now)
+        self.assertEqual(result['pruned_batches'], [batch_id])
+        self.assertNotIn('skipped', result)
+        self.assertFalse(directory.exists())
+
+    def test_prune_batches_holds_the_executor_lock_without_a_lease(self):
+        self.published_batch('t-old', time.time() - 30 * 86400)
+        observed = []
+
+        def remove(path, **kwargs):
+            with open(self.queue.root / 'executor.lock', 'a') as probe:
+                try:
+                    fcntl.flock(probe, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    observed.append('free')
+                except BlockingIOError:
+                    observed.append('held')
+            observed.append(self.queue.db.execute('SELECT COUNT(*) FROM lease').fetchone()[0])
+
+        with patch.object(module.shutil, 'rmtree', side_effect=remove):
+            self.queue.prune_batches(keep_recent=0)
+        self.assertEqual(observed, ['held', 0])
+        with self.queue.executor():
+            pass
+
+    def test_prune_batches_protects_only_the_latest_published_batch_for_15_minutes(self):
+        now = time.time()
+        limit = 15 * 60
+        first = self.published_batch('t-first', now)
+
+        def pruned(at):
+            return self.queue.prune_batches(keep_recent=0, max_age_days=0, now=at, dry_run=True)['pruned_batches']
+
+        self.assertEqual(pruned(now), [])
+        self.assertEqual(pruned(now + limit), [])
+        self.assertEqual(pruned(now + limit + 1), [first])
+        # A newer publication ends the protection at once.
+        second = self.published_batch('t-second', now + 10)
+        self.assertEqual(pruned(now + 20), [first])
+        self.assertEqual(set(pruned(now + 10 + limit + 1)), {first, second})
+        # Equal times: the batch ID decides, so exactly one batch stays.
+        third = self.published_batch('t-third', now + 10)
+        self.assertEqual(set(pruned(now + 20)), {first, min(second, third)})
+
+    def test_sqlite_schema_is_unchanged(self):
+        tables = [row['name'] for row in self.queue.db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+        schema = {table: ' '.join(row['name'] for row in self.queue.db.execute(f'PRAGMA table_info({table})')) for table in tables}
+        self.assertEqual(schema, {
+            'batches': 'id spec status created detail',
+            'install_lease': 'singleton batch_id installed_at displaced',
+            'lease': 'singleton owner pid started',
+            'publications': 'task_id commit_id',
+            'queue_meta': 'singleton slot_generation',
+            'release_slot': 'singleton slot_id generation holder_requester holder_title batch_id reserved_entry_id stage '
+                            'acquired_at stage_updated_at expires_at displaced',
+            'results': 'identity batch_id',
+            'state_times': 'entity updated started finished',
+            'task_requesters': 'task_id requester',
+            'tasks': 'id fingerprint spec status batch_id created detail',
+            'waitlist': 'id kind requester requester_key title queued_at attempts status',
+        })
 
 
 if __name__ == '__main__':

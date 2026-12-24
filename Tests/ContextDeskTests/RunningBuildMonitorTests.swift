@@ -8,8 +8,12 @@ import ContextCore
     /// A project whose `build/Switchboard.app` is the running app, with one chat.
     @MainActor private final class Fixture {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("running-build-\(UUID().uuidString)").resolvingSymlinksInPath()
+        /// A linked worktree outside the main checkout.
+        let worktree = FileManager.default.temporaryDirectory.appendingPathComponent("running-build-worktree-\(UUID().uuidString)").resolvingSymlinksInPath()
         let model: DeskModel
         let chat: Chat
+        /// The time that the monitor sees.
+        var now = Date()
         var observer: VerificationQueueObserver!
         var bundle: URL { root.appendingPathComponent("build/Switchboard.app") }
 
@@ -44,13 +48,34 @@ import ContextCore
             start()
             #expect(model.chatIsAvailable(chat.id)) // Otherwise the tests for silence prove nothing.
         }
-        deinit { try? FileManager.default.removeItem(at: root) }
+        deinit {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: worktree)
+        }
+        /// Adds the worktree as a project of its own, with one chat.
+        func addWorktreeChat() async throws -> Chat {
+            try await git("worktree", "add", "-q", "-b", "feature", worktree.path)
+            let project = Project(path: worktree.path)
+            var chat = Chat(session: .init(connection: .appClaude, nativeID: "s2"), projectID: project.id, title: "Worktree", model: "")
+            chat.roleID = AgentRoleID.developer
+            model.state.projects.append(project)
+            model.state.chats.append(chat)
+            #expect(model.chatIsAvailable(chat.id))
+            return chat
+        }
+        /// Commits to `main` and leaves only `packed-refs`, without a loose ref file.
+        func commitAndPack(_ file: String, _ text: String) async throws -> String {
+            let commit = try await commit(file, text)
+            try await git("pack-refs", "--all")
+            #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent(".git/refs/heads/main").path))
+            return commit
+        }
 
         /// Starts the check as the app does at launch, with the bundle on disk as the running build.
         func start() {
             observer?.stop()
             observer = VerificationQueueObserver(hostStateURL: root.appendingPathComponent("build/host-state.json"),
-                                                 runningBuild: RunningBuildMonitor(running: AppVersion(appBundle: bundle)!))
+                                                 runningBuild: RunningBuildMonitor(running: AppVersion(appBundle: bundle)!, now: { [unowned self] in self.now }))
             observer.start(model: model)
         }
         @discardableResult func git(_ arguments: String...) async throws -> String {
@@ -65,11 +90,12 @@ import ContextCore
             try await git("commit", "-q", "-m", file)
             return try await git("rev-parse", "HEAD")
         }
-        func install(commit: String, dirty: Bool = false) throws {
+        func install(commit: String, dirty: Bool = false, builtAt: Date? = nil) throws {
             let info = try PropertyListSerialization.data(fromPropertyList: ["CFBundleShortVersionString": "1.0.0", "CFBundleVersion": "1"],
                                                           format: .xml, options: 0)
             try info.write(to: bundle.appendingPathComponent("Contents/Info.plist"))
-            try Data(#"{"commit": "\#(commit)", "dirty": \#(dirty)}"#.utf8)
+            let built = builtAt.map { #", "builtAt": "\#(ISO8601DateFormatter().string(from: $0))""# } ?? ""
+            try Data(#"{"commit": "\#(commit)", "dirty": \#(dirty)\#(built)}"#.utf8)
                 .write(to: bundle.appendingPathComponent("Contents/Resources/build-info.json"))
         }
         /// A turn of the chat that commits to `main` directly.
@@ -148,6 +174,100 @@ import ContextCore
         #expect(installed.observer.runningBuild.comparison == .behind([built]))
         #expect(installed.messages.isEmpty)
         installed.observer.stop()
+    }
+
+    @Test func aChatInALinkedWorktreeIsWokenAfterADirectCommitToPackedRefs() async throws {
+        let app = try await Fixture()
+        let chat = try await app.addWorktreeChat()
+        try await app.git("pack-refs", "--all")
+        await app.observer.reconcileAllAsync()
+        #expect(app.observer.runningBuild.comparison == .current)
+
+        let commit = try await app.commitAndPack("Sources/a.swift", "2")
+        app.observer.turnEnded(in: chat.id, stopped: false) // The only trace of the turn.
+        await app.observer.reconcileAllAsync()
+        #expect(app.observer.runningBuild.comparison == .behind([commit]))
+        #expect(app.messages.map(\.threadID) == [chat.id])
+        #expect(app.messages.first?.text == RunningBuildWake.message(commit: commit))
+        app.observer.stop()
+    }
+
+    @Test func aChatInALinkedWorktreeIsWokenForItsQueueTask() async throws {
+        let app = try await Fixture()
+        let chat = try await app.addWorktreeChat()
+        try await app.git("pack-refs", "--all")
+        await app.observer.reconcileAllAsync()
+
+        let commit = try await app.commitAndPack("Sources/a.swift", "2")
+        let queue = app.root.appendingPathComponent(".build/verification")
+        try FileManager.default.createDirectory(at: queue, withIntermediateDirectories: true)
+        try Data(#"{"schemaVersion":1,"tasks":[{"id":"t","status":"published","requester":{"claudeSession":"s2"},"commit":"\#(commit)"}]}"#.utf8)
+            .write(to: queue.appendingPathComponent("status.json"))
+        // Another chat worked at that time; the record decides.
+        app.observer.turnEnded(in: app.chat.id, stopped: false)
+        await app.observer.reconcileAllAsync()
+        #expect(app.observer.runningBuild.comparison == .behind([commit]))
+        #expect(app.messages.map(\.threadID) == [chat.id])
+        app.observer.stop()
+    }
+
+    @Test func installingASnapshotThenPublishingItIsCurrentAfterTheRestart() async throws {
+        let app = try await Fixture()
+        try await app.git("pack-refs", "--all")
+        await app.observer.reconcileAllAsync()
+        try await app.git("switch", "-q", "-c", "snapshot")
+        let snapshot = try await app.commit("Sources/a.swift", "2")
+        try await app.git("switch", "-q", "main")
+        try app.install(commit: snapshot)
+
+        let published = try await app.commitAndPack("Sources/a.swift", "2")
+        app.observer.turnEnded(in: app.chat.id, stopped: false)
+        await app.observer.reconcileAllAsync()
+        #expect(app.observer.runningBuild.comparison == .behind([published]))
+        #expect(app.messages.isEmpty)
+
+        app.start()
+        await app.observer.reconcileAllAsync()
+        #expect(app.observer.runningBuild.comparison == .current)
+        #expect(app.messages.isEmpty)
+        app.observer.stop()
+    }
+
+    /// The commit is dated 2001, so its own date would make every bundle look newer.
+    @Test(arguments: [(-60.0, true), (60.0, false), (nil, true)] as [(Double?, Bool)])
+    func aDirtyBundleCountsOnlyWhenBuiltAfterTheCommitWasSeen(offset: Double?, wakes: Bool) async throws {
+        let app = try await Fixture()
+        await app.observer.reconcileAllAsync()
+        let base = try await app.git("rev-parse", "HEAD")
+        _ = try await app.commit("Sources/a.swift", "2")
+        try await app.git("commit", "-q", "--amend", "--no-edit", "--date=2001-01-01T00:00:00Z")
+        try await app.git("rebase", "-q", "--force-rebase", "--committer-date-is-author-date", base)
+        let commit = try await app.git("rev-parse", "main")
+        #expect(try await app.git("show", "-s", "--format=%ct", commit) == "978307200")
+        try app.install(commit: base, dirty: true, builtAt: offset.map { app.now.addingTimeInterval($0) })
+
+        app.observer.turnEnded(in: app.chat.id, stopped: false)
+        await app.observer.reconcileAllAsync()
+        #expect(app.observer.runningBuild.comparison == .behind([commit]))
+        #expect(app.messages.map(\.threadID) == (wakes ? [app.chat.id] : []))
+        app.observer.stop()
+    }
+
+    @Test func theFirstLookAtMainWakesNobody() async throws {
+        let app = try await Fixture()
+        await app.observer.reconcileAllAsync()
+        app.observer.stop()
+        try FileManager.default.removeItem(at: app.root.appendingPathComponent("build/host-state.json"))
+        let base = try await app.git("rev-parse", "HEAD")
+        let commit = try await app.commit("Sources/a.swift", "2")
+        app.start()
+        try app.install(commit: base, dirty: true, builtAt: app.now.addingTimeInterval(-60))
+        app.observer.turnEnded(in: app.chat.id, stopped: false)
+        await app.observer.reconcileAllAsync()
+        await app.observer.reconcileAllAsync()
+        #expect(app.observer.runningBuild.comparison == .behind([commit]))
+        #expect(app.messages.isEmpty)
+        app.observer.stop()
     }
 
     @Test func queueWorkOfTheChatIsRecognized() throws {

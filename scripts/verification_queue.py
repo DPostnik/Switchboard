@@ -32,6 +32,8 @@ INSTALL_LEASE_LIMIT_SECONDS = 15 * 60
 DEFAULT_PRUNE_KEEP_RECENT = 20
 DEFAULT_PRUNE_MAX_AGE_DAYS = 7.0
 ORPHAN_BATCH_GRACE_SECONDS = 3600.0
+# Time to install the batch that was just published; only the newest one can still be installed.
+RECENT_PUBLISHED_PROTECT_SECONDS = 15 * 60
 STAGE_TTL_SECONDS = {
     'reserved': 3 * 60,
     'preparing': 10 * 60,
@@ -1027,21 +1029,23 @@ class VerificationQueue:
         with self.transaction():
             return self._plan(caller_requester=caller_requester, allow_live=allow_live)
 
+    @staticmethod
+    def _try_executor_lock(lock):
+        # Brief 50 ms retry avoids microsecond collisions with the host observer's non-blocking LOCK_SH probe.
+        for attempt in range(5):
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return True
+            except BlockingIOError:
+                if attempt < 4:
+                    time.sleep(0.01)
+        return False
+
     @contextlib.contextmanager
     def executor(self):
         # flock survives lease timestamp staleness: a slow live runner is never stolen.
-        # Brief 50 ms retry avoids microsecond collisions with the host observer's non-blocking LOCK_SH probe.
         with open(self.root / 'executor.lock', 'a') as lock:
-            acquired = False
-            for attempt in range(5):
-                try:
-                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    acquired = True
-                    break
-                except BlockingIOError:
-                    if attempt < 4:
-                        time.sleep(0.01)
-            if not acquired:
+            if not self._try_executor_lock(lock):
                 raise RuntimeError('Verification executor is already active')
             try:
                 with self.transaction():
@@ -1134,8 +1138,17 @@ class VerificationQueue:
         """Prune old terminal batch directories, their logs, and stale result cache rows.
 
         Protects active (non-terminal) batches, install_lease/release_slot holders, batches with
-        non-terminal tasks, and recent un-published verified batches. Never touches worktree or DB history.
+        non-terminal tasks, recent un-published verified batches, and for 15 minutes the latest published batch.
+        Never touches worktree or DB history. Skips the whole run while a check, install or publication holds the
+        executor lock, and holds that lock itself, so no archive disappears while another command reads it.
         """
+        with open(self.root / 'executor.lock', 'a') as lock:
+            if not self._try_executor_lock(lock):
+                return {'pruned_batches': [], 'pruned_orphans': [], 'removed_logs': 0, 'kept_batches': 0,
+                        'dry_run': bool(dry_run), 'skipped': 'executor_busy'}
+            return self._prune_batches_locked(keep_recent, max_age_days, now, dry_run)
+
+    def _prune_batches_locked(self, keep_recent, max_age_days, now, dry_run):
         now = time.time() if now is None else float(now)
         keep_recent = max(0, int(keep_recent))
         max_age_seconds = max(0.0, float(max_age_days) * 86400.0)
@@ -1153,13 +1166,19 @@ class VerificationQueue:
                 ','.join('?' for _ in TERMINAL)), tuple(TERMINAL)):
             protected.add(row['batch_id'])
 
-        known_ids = set()
-        candidates = []
-        for row in self.db.execute(
+        rows = self.db.execute(
             '''SELECT b.id, b.status, b.created, st.updated, st.finished
                FROM batches b
                LEFT JOIN state_times st ON st.entity = 'batch:' || b.id'''
-        ):
+        ).fetchall()
+        latest_published = max(((float(row['finished'] or row['updated'] or row['created'] or 0.0), row['id'])
+                                for row in rows if row['status'] == 'published'), default=None)
+        if latest_published and max(0.0, now - latest_published[0]) <= RECENT_PUBLISHED_PROTECT_SECONDS:
+            protected.add(latest_published[1])
+
+        known_ids = set()
+        candidates = []
+        for row in rows:
             batch_id = row['id']
             known_ids.add(batch_id)
             if row['status'] not in TERMINAL or batch_id in protected:

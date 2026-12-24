@@ -1203,7 +1203,7 @@ def durable_attempt(path, value):
         os.close(descriptor)
 
 
-from verification_queue import INSTALL_LEASE_LIMIT_SECONDS, SlotDisplaced
+from verification_queue import HOST_DIRECTIVES_FRESH_SECONDS, INSTALL_LEASE_LIMIT_SECONDS, SlotDisplaced
 
 
 class InstallRefused(ValueError):
@@ -1249,6 +1249,44 @@ def claim_install_lease(queue, batch_id, now, take_over=False, limit=INSTALL_LEA
     raise InstallRefused(dict(state='refused', batch_id=batch_id, reason=reason, holder=lease,
                               options=['wait', 'holder runs confirm-live or fail-live',
                                        f'install {batch_id} --take-over (explicit, with the user)']))
+
+
+def is_fresh_directives(directives, now):
+    """Whether host directives still describe the running app; an old file says nothing about a restart."""
+    if not isinstance(directives, dict):
+        return False
+    if '_app_alive' in directives and not directives['_app_alive']:
+        return False
+    if 'observerAliveAt' in directives:
+        alive_at = directives['observerAliveAt']
+        if not isinstance(alive_at, (int, float)) or not abs(float(now) - float(alive_at)) <= HOST_DIRECTIVES_FRESH_SECONDS:
+            return False
+    return True
+
+
+def claim_pending_restart(queue, repo, batch_id, now, take_over=False, directives=None):
+    """Refuse an install that would replace a build which another chat still waits to start.
+
+    The live-confirmation lease does not cover this: a restart can wait after its holder was confirmed. Returns the
+    holder that an explicit take-over displaces, or None. Must run under the executor lock."""
+    lease = lease_view(queue, now)
+    other = lease is not None and lease['batch_id'] != batch_id
+    pending = repo / 'build/.pending/Switchboard.app'
+    pending_exists = pending.exists() or pending.is_symlink()
+    restart_pending = is_fresh_directives(directives, now) and directives.get('_restart_pending') is True
+    if take_over:
+        if other and (restart_pending or pending_exists):
+            return dict(batch_id=lease['batch_id'], installed_at=lease['installed_at'], age_seconds=lease['age_seconds'],
+                        task_ids=[t['id'] for t in lease['tasks']], reason='take_over', at=now)
+        return None
+    if not restart_pending and not (pending_exists and other):
+        return None
+    cause = 'an app restart is pending' if restart_pending else 'a staged build waits for the app restart'
+    holder = f" (last installed batch: {lease['batch_id']})" if lease else ''
+    reason = (f"install refused: {cause}{holder}. Wait until the app restarts, or with the user's approval run "
+              f"install {batch_id} --take-over")
+    raise InstallRefused(dict(state='refused', batch_id=batch_id, reason=reason, holder=lease,
+                              options=['wait for the app restart', f'install {batch_id} --take-over (explicit, with the user)']))
 
 
 def running_executables():
@@ -1354,6 +1392,9 @@ def install_batch(queue, repo, state_dir, batch_id, take_over=False, now=time.ti
         if batch['status'] not in ('verified', 'awaiting_live', 'published'):
             raise ValueError(f"batch {batch_id} is {batch['status']}; installation requires completed machine checks (verified, awaiting_live or published)")
         displaced = claim_install_lease(queue, batch_id, ts, take_over)
+        # Always checked: an expired lease does not permit replacing a build that waits for the restart.
+        pending_holder = claim_pending_restart(queue, repo, batch_id, ts, take_over, directives)
+        displaced = displaced or pending_holder
         directory = state_dir / 'batches' / batch_id
         artifact = directory / 'artifact/Switchboard.app'
         executable = artifact / 'Contents/MacOS/Switchboard'

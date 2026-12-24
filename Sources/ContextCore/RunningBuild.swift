@@ -31,6 +31,12 @@ public enum RunningBuild {
         try await line(["rev-parse", "--verify", "--quiet", "refs/heads/main^{commit}"], repository, runner)
     }
 
+    /// The directory that holds the refs, shared by all worktrees of the repository. Absolute; nil outside a repository.
+    public static func gitCommonDirectory(repository: String, runner: GitRunner = GitRunner()) async throws(GitRunner.Failure) -> String? {
+        try await line(["rev-parse", "--path-format=absolute", "--git-common-dir"], repository, runner)
+            .map { URL(fileURLWithPath: $0).standardizedFileURL.path }
+    }
+
     /// Commits reachable from `new` but not from `old`; empty when git cannot tell.
     public static func commits(from old: String, to new: String, repository: String,
                                runner: GitRunner = GitRunner()) async throws(GitRunner.Failure) -> Set<String> {
@@ -88,10 +94,17 @@ public struct RunningBuildMemory: Codable, Equatable, Sendable {
         let commit: String
         /// Chats that were working when the commit appeared and could have made it.
         let activeChats: [String]
+        /// When the app saw the commit on `main`; nil in memory saved by an older app.
+        var observedAt: Date?
     }
     public struct Owner: Codable, Equatable, Sendable {
         public let commit: String
         public let chatID: String
+        /// When the app saw the commit on `main`. The commit's own date can be much older, for example after a rebase.
+        public let observedAt: Date?
+        public init(commit: String, chatID: String, observedAt: Date? = nil) {
+            self.commit = commit; self.chatID = chatID; self.observedAt = observedAt
+        }
     }
     /// The queue's record of who published a commit.
     public enum Record: Equatable, Sendable { case none, unknownChat, chat(String) }
@@ -120,12 +133,12 @@ public struct RunningBuildMemory: Codable, Equatable, Sendable {
     public func previousTip(before tip: String) -> String? { mainTip == tip ? nil : mainTip }
 
     /// Records a new tip. `moved`: the commits it added; `behind`: the commits the running build lacks, newest first.
-    public mutating func note(tip: String, moved: Set<String>, behind: [String], activeChats: [String]) {
+    public mutating func note(tip: String, moved: Set<String>, behind: [String], activeChats: [String], observedAt: Date? = nil) {
         mainTip = tip
         moves.removeAll { !behind.contains($0.commit) }
         owners.removeAll { !behind.contains($0.commit) }
         for commit in behind.reversed() where moved.contains(commit) && !moves.contains(where: { $0.commit == commit }) {
-            moves.append(Move(commit: commit, activeChats: activeChats.sorted()))
+            moves.append(Move(commit: commit, activeChats: activeChats.sorted(), observedAt: observedAt))
         }
     }
 
@@ -144,7 +157,7 @@ public struct RunningBuildMemory: Codable, Equatable, Sendable {
             }
             guard let chat else { uncertain.append(move.commit); continue }
             owners.removeAll { $0.chatID == chat }
-            owners.append(Owner(commit: move.commit, chatID: chat))
+            owners.append(Owner(commit: move.commit, chatID: chat, observedAt: move.observedAt))
         }
         moves = waiting
         return uncertain

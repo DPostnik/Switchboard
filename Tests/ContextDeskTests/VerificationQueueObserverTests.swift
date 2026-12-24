@@ -436,3 +436,35 @@ private func decodeStatus(_ json: String) throws -> VerificationStatus {
     #expect(counts["VerificationQueueIO.probeExecutorLocked"] == nil)
     #expect(counts["VerificationQueueIO.writeHostDirectives"] == nil)
 }
+
+@Test @MainActor func verificationObserverAcceptsTurnsOfLinkedWorktreesAndRejectsUnrelatedProjects() throws {
+    let files = FileManager.default
+    let root = files.temporaryDirectory.appendingPathComponent("verif-worktree-\(UUID().uuidString)").resolvingSymlinksInPath()
+    defer { try? files.removeItem(at: root) }
+    let main = root.appendingPathComponent("main"), worktree = root.appendingPathComponent("worktree"), other = root.appendingPathComponent("other")
+    let gitDirectory = main.appendingPathComponent(".git/worktrees/worktree"), bundle = main.appendingPathComponent("build/Switchboard.app")
+    for folder in [gitDirectory, bundle, worktree, other] { try files.createDirectory(at: folder, withIntermediateDirectories: true) }
+    let link = worktree.appendingPathComponent(".git")
+    try Data("gitdir: \(gitDirectory.path)\n".utf8).write(to: link)
+    try Data("\(link.path)\n".utf8).write(to: gitDirectory.appendingPathComponent("gitdir"))
+    try Data("../..\n".utf8).write(to: gitDirectory.appendingPathComponent("commondir"))
+
+    let model = DeskModel(
+        agents: [],
+        store: AppStore(file: root.appendingPathComponent("metadata.sqlite")),
+        capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
+        summaryResources: nil,
+        summaryHome: root.appendingPathComponent("claude"),
+        jobStore: JobStore(file: root.appendingPathComponent("jobs.json"))
+    )
+    model.hostBundle = (bundle, bundle.appendingPathComponent("Contents/MacOS/Switchboard"))
+    let projects = [main, worktree, other].map { Project(path: $0.path) }
+    model.state.projects = projects
+    model.state.chats = zip(["main", "worktree", "other"], projects).map { Chat(id: $0, projectID: $1.id, title: $0, model: "m") }
+
+    let observer = VerificationQueueObserver(hostStateURL: root.appendingPathComponent("host-state.json"))
+    observer.start(model: model)
+    defer { observer.stop() }
+    for id in ["main", "worktree", "other", "missing"] { observer.turnEnded(in: id, stopped: false) }
+    #expect(observer.runningBuild.activeChats == ["main", "worktree"])
+}

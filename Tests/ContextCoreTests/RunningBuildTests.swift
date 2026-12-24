@@ -78,6 +78,23 @@ import Testing
         #expect(try await compare("--output=x", tests) == .unknown)
     }
 
+    @Test func commonDirectoryIsSharedByLinkedWorktrees() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+        let repo = root.appendingPathComponent("repo"), worktree = root.appendingPathComponent("worktree")
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for arguments in [["init", "-q", "-b", "main"], ["commit", "-q", "--allow-empty", "-m", "base"],
+                          ["worktree", "add", "-q", "-b", "feature", worktree.path]] {
+            let result = try await GitRunner().run(["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
+                                                    "-c", "core.hooksPath=/dev/null"] + arguments, in: repo.path)
+            #expect(result.succeeded, "\(arguments): \(result.errors)")
+        }
+        let common = repo.appendingPathComponent(".git").standardizedFileURL.path
+        #expect(try await RunningBuild.gitCommonDirectory(repository: repo.path) == common)
+        #expect(try await RunningBuild.gitCommonDirectory(repository: worktree.path) == common)
+        #expect(try await RunningBuild.gitCommonDirectory(repository: root.path) == nil)
+    }
+
     @Test func missingCommitsStopAtTheBuildsOwnTree() {
         let log = "\u{1}c3 t3\n\nSources/b.swift\n\u{1}c2 t2\n\nSources/a.swift\n\u{1}c1 t1\n\nSources/a.swift\n"
         #expect(RunningBuild.missingCommits(log: log, buildTree: "t0", differing: ["Sources/a.swift", "Sources/b.swift"]) == ["c3", "c2", "c1"])
@@ -116,6 +133,27 @@ import Testing
         memory.note(tip: "t2", moved: ["t2"], behind: ["t2", "t1"], activeChats: ["a", "b"])
         _ = memory.attribute(queueSettled: true) { _ in .chat("b") }
         #expect(memory.takeWakes(tip: "t2", canWake: true, facts: facts()) == [.init(commit: "t2", chatID: "b")])
+    }
+
+    @Test func anOwnerKeepsTheTimeItsCommitWasFirstSeen() throws {
+        let first = Date(timeIntervalSince1970: 1_000.25), later = Date(timeIntervalSince1970: 2_000)
+        var memory = RunningBuildMemory()
+        memory.note(tip: "t0", moved: [], behind: [], activeChats: [], observedAt: first)
+        memory.note(tip: "t1", moved: ["t1"], behind: ["t1"], activeChats: ["a"], observedAt: first)
+        memory.note(tip: "t2", moved: ["t2"], behind: ["t2", "t1"], activeChats: ["b"], observedAt: later)
+        #expect(memory.moves.map(\.observedAt) == [first, later])
+        memory = try JSONDecoder().decode(RunningBuildMemory.self, from: JSONEncoder().encode(memory))
+        _ = memory.attribute(queueSettled: true) { _ in .none }
+        #expect(memory.owners == [.init(commit: "t1", chatID: "a", observedAt: first), .init(commit: "t2", chatID: "b", observedAt: later)])
+        #expect(try JSONDecoder().decode(RunningBuildMemory.self, from: JSONEncoder().encode(memory)) == memory)
+    }
+
+    @Test func memoryOfAnOlderAppStillLoads() throws {
+        let saved = #"{"mainTip":"t2","moves":[{"commit":"t2","activeChats":["b"]}],"owners":[{"commit":"t1","chatID":"a"}],"woken":["a:t0"]}"#
+        var memory = try JSONDecoder().decode(RunningBuildMemory.self, from: Data(saved.utf8))
+        #expect(memory.owners == [.init(commit: "t1", chatID: "a")])
+        #expect(memory.attribute(queueSettled: true) { _ in .none } == [])
+        #expect(memory.owners.map(\.observedAt) == [nil, nil])
     }
 
     @Test func uncertainCommitsWakeNobody() {
