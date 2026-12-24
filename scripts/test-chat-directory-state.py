@@ -973,11 +973,13 @@ class Phase3AppStateToolsTests(unittest.TestCase):
         os.symlink(str(outside), str(sub_dir / "agent-evil.jsonl"))
 
         today = datetime.fromtimestamp(self.now_ts, timezone.utc).astimezone().strftime("%Y-%m-%d")
+        # Just after midnight the oldest fixture (now - 120 s) belongs to the previous day.
+        first_day = datetime.fromtimestamp(self.now_ts - 120, timezone.utc).astimezone().strftime("%Y-%m-%d")
         args = ["--root", str(self.root), "--chat", "own", "--app-state"]
         reqs = [
-            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "usage_summary", "arguments": {"since": today, "until": today, "group_by": "chat", "include_claude_subagents": True}}},
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "usage_summary", "arguments": {"since": first_day, "until": today, "group_by": "chat", "include_claude_subagents": True}}},
             {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "usage_summary", "arguments": {"since": "2026-01-01", "until": "2026-01-20", "include_claude_subagents": True}}},
-            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "usage_summary", "arguments": {"since": today, "until": today, "group_by": "project"}}},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "usage_summary", "arguments": {"since": first_day, "until": today, "group_by": "project"}}},
         ]
         replies, _ = run_mcp(RUNTIME_DIR / "server.py", args, reqs)
         u = json.loads(replies[1]["result"]["content"][0]["text"])

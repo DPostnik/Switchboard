@@ -97,10 +97,19 @@ class MultiClientTests(unittest.TestCase):
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             env={**os.environ, 'SWITCHBOARD_BROWSER_IDLE_QUIT_SECONDS': idle_quit})
         deadline = time.monotonic() + 3
-        while not broker.endpoint(self.root).exists():
+        # A killed executor leaves its socket file behind, so only an accepted connection proves readiness.
+        while not self.accepts_connections():
             self.assertIsNone(self.executor.poll())
             self.assertLess(time.monotonic(), deadline)
             time.sleep(0.02)
+
+    def accepts_connections(self):
+        with socket.socket(socket.AF_UNIX) as probe:
+            try:
+                probe.connect(str(broker.endpoint(self.root)))
+            except (FileNotFoundError, ConnectionRefusedError):
+                return False
+            return True
 
     def client(self, language='en', workspace=None, limit=2, lease=None):
         # Full role rights: these tests cover multi-client routing; the role gate has its own tests.

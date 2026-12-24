@@ -21,6 +21,7 @@ from unittest.mock import patch
 
 class ProfileTests(unittest.TestCase):
     start_executor = multi.MultiClientTests.start_executor
+    accepts_connections = multi.MultiClientTests.accepts_connections
     client = multi.MultiClientTests.client
     call = multi.MultiClientTests.call
     opened = multi.MultiClientTests.opened
