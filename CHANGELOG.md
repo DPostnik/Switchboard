@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- On a phone, the sidebar of Switchboard Web opens and closes only when you act. It no longer opens by itself at launch or each time you return to the home screen with `Cancel`, Back or the back swipe; `Open chats` and the sidebar button open it.
+
 - The activity indicators of Switchboard Web keep moving on a phone with Reduce Motion: they fade instead of freezing. The sidebar now also shows one for a chat whose sub-agents or background tasks still work after its turn ended, as `Overview` does.
 
 - A message sent from Switchboard Web stays in the chat from the moment you send it. Its delivery is shown under the message itself: sending, waiting for the Mac, received by the Mac, or not sent with `Send again` and `Move to the message field`. It survives a page reload and a chat switch, two equal messages stay two, and sending again cannot deliver a message twice. A second message sent before the Mac took the first one now joins the Mac's queue instead of being refused.

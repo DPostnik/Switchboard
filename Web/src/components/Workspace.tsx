@@ -114,9 +114,6 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
       window.removeEventListener('hashchange', changed)
     }
   }, [])
-  useEffect(() => {
-    if (narrow && view.kind === 'none' && state.synced && state.devices.length > 0) setDrawerOpen(true)
-  }, [narrow, view.kind, state.synced, state.devices.length])
   const setView = useCallback((next: View) => {
     navigateToView(next, history, location)
     setViewState(next)
