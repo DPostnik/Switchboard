@@ -202,7 +202,7 @@ public enum AntigravityToolGuidance {
             specs.append(ToolSpec(
                 tool: "run_coding_worker",
                 required: ["goal"],
-                shape: #"run_coding_worker: {"goal*":"...","files":["..."],"decisions":["..."],"constraints":["..."],"verification_command":"...","max_turns":25,"timeout_seconds":600}"#
+                shape: #"run_coding_worker: {"goal*":"...","files":["..."],"decisions":["..."],"constraints":["..."],"verification_command":"...","max_turns":25,"timeout_seconds":1200}"#
             ))
         }
         if capabilities.chatArchive {

@@ -303,7 +303,7 @@ Do not reopen these without the user.
   `ChatDirectory.codingWorkerAllowed(roleID:)`) receive `run_coding_worker` through channel 3
   (`--coding-worker`, owner-only per-chat `coding-workers/<chatID>/` outside every agent sandbox)
   when enabled in App/Project Settings (default on, Claude Opus 5.6, effort `medium`, `--max-turns 25`,
-  10-minute wall-clock timeout) and `useSubagents != false`. `server.py` validates bounded typed
+  20-minute wall-clock timeout) and `useSubagents != false`. `server.py` validates bounded typed
   fields (`additionalProperties: False`), rejects concurrent runs per chat (`active.json`), drops
   `<id>.request.json` (`0600`), and returns immediately (`wakeup: true`) so Gemini ends its turn
   without parallel workspace edits. Switchboard consumes each file once (invariant 13) and launches
@@ -315,6 +315,8 @@ Do not reopen these without the user.
   the chat or changing project roles/settings immediately terminates active workers (invariant 10).
   Completion, plan-mismatch escalation, timeout, cancellation, or rate-limit/auth failure queues
   one persisted idempotent wakeup wrapped in `<coding-worker-report-<12hex> untrusted-data="true">`.
+  A worker that an app exit interrupted wakes its chat the same way once after the next launch;
+  a worker the user stopped does not.
   Scheduled jobs, chat-search, `Reader`, `Editor`, `Routine operator`, and non-Antigravity chats stay
   excluded.
 - **App-owned project backlog tools (2026-12-19):** regular interactive chats with `.chatDirectory`

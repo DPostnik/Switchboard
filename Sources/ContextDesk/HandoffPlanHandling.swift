@@ -1317,9 +1317,10 @@ enum HandoffModelValidationOutcome: Equatable {
         handoffPlanCountdownNoticePrefix + planID.lowercased() + ":" + stepID.lowercased()
     }
 
-    /// Strict idle check for auto-advance: covers active turns, in-flight delivery, background tasks/sub-agents, and queued messages.
+    /// Strict idle check for auto-advance: covers active turns, coding workers, in-flight delivery, background tasks/sub-agents, and queued messages.
     func isChatIdleForAutoAdvance(_ threadID: String) -> Bool {
         !isBusy(threadID: threadID)
+            && !isCodingWorkerActive(chatID: threadID)
             && runs[threadID]?.sending != true
             && !backgroundWorkChatIDs.contains(threadID)
             && !queuedMessages.contains(where: { $0.threadID == threadID })

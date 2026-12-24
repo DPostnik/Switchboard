@@ -203,6 +203,7 @@ import AgentContract
         for (id, run) in runs where run.running || run.sending {
             reasons.insert(id.hasPrefix("job:") ? L10n.text("Запуск задания", "Scheduled run starting") : L10n.text("Выполняется: ", "Running: ") + title(id))
         }
+        for id in codingWorkers.keys { reasons.insert(L10n.text("Работает кодер: ", "Coding worker running: ") + title(id)) }
         for action in pending { reasons.insert(L10n.text("Ждёт твоего действия: ", "Waiting for your action: ") + title(action.threadID)) }
         for id in backgroundWorkChatIDs { reasons.insert(L10n.text("Ждёт фоновые задачи: ", "Waiting for background tasks: ") + title(id)) }
         for message in queuedMessages where runs[message.threadID].map({ !$0.queuePaused }) ?? false {

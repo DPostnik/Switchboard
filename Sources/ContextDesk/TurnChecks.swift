@@ -67,7 +67,7 @@ extension DeskModel {
         guard !Task.isCancelled, !shuttingDown, let chat = chat(id) else { return nil }
         if let check = chat.currentTurnCheck, !check.isOutdated { return check }
         let outcome = await triageTurn(chat)
-        guard !Task.isCancelled, !isBusy(threadID: id),
+        guard !Task.isCancelled, !isBusy(threadID: id), !isCodingWorkerActive(chatID: id),
               let index = chatIndex(id), state.chats[index].updated == chat.updated,
               // The user settled or answered an outdated question while it was checked again.
               state.chats[index].turnCheck == chat.turnCheck else { return nil }

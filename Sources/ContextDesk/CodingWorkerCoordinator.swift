@@ -34,6 +34,28 @@ import ContextTranscript
         codingWorkers[chatID] != nil
     }
 
+    /// A running turn or a running coding worker: the chat works, whichever agent does it.
+    func isChatWorking(_ id: String) -> Bool {
+        isBusy(threadID: id) || isCodingWorkerActive(chatID: id)
+    }
+
+    /// The worker ended and its wakeup is about to start the chat's next turn.
+    func isCodingWorkerWakeInFlight(chatID: String) -> Bool {
+        guard let worker = chat(chatID)?.codingWorker, worker.wakeDelivered, chatConnected(chatID) else { return false }
+        return isSending(threadID: chatID)
+            || (runs[chatID]?.queuePaused == false && queuedMessages.contains { $0.id == worker.wakeLocalID })
+    }
+
+    /// Live line of a chat whose coding worker runs, for the lists and Fringe.
+    func codingWorkerActivityStatus(chatID: String) -> String? {
+        guard isCodingWorkerActive(chatID: chatID), var worker = chat(chatID)?.codingWorker else { return nil }
+        if let progress = activity.codingWorkerProgress[chatID] {
+            worker.updateProgress(turn: progress.turn, activity: progress.activity)
+        }
+        let title = L10n.text("Кодер Claude", "Claude coding worker")
+        return [title, worker.activity].compactMap { $0 }.joined(separator: " · ")
+    }
+
     /// Scans per-chat coding-worker inboxes off `@MainActor` and launches valid requests.
     func processCodingWorkerRequestsAsync() async {
         guard !shuttingDown else { return }
@@ -57,15 +79,27 @@ import ContextTranscript
     }
 
     func normalizeInterruptedCodingWorkers() {
+        CodingWorkerInbox.removeStaleActiveMarkers()
         var changed = false
         for index in state.chats.indices {
-            if state.chats[index].codingWorker?.isActive == true {
-                state.chats[index].codingWorker?.markInterruptedForRestart()
-                CodingWorkerInbox.removeActiveMarker(chatID: state.chats[index].id)
-                changed = true
-            }
+            guard var worker = state.chats[index].codingWorker else { continue }
+            worker.markInterruptedForRestart()
+            // Older builds counted every content block as a turn.
+            worker.currentTurn = min(worker.currentTurn, worker.maxTurns)
+            guard worker != state.chats[index].codingWorker else { continue }
+            state.chats[index].codingWorker = worker
+            changed = true
         }
         if changed { persist() }
+    }
+
+    /// Wakes every chat whose worker the previous exit interrupted, once.
+    func continueInterruptedCodingWorkersAfterRestart() {
+        guard !shuttingDown else { return }
+        for chat in state.chats where !chat.isArchived {
+            guard let worker = chat.codingWorker, worker.interruptedByRestart == true, !worker.wakeDelivered else { continue }
+            wakeAfterCodingWorker(chatID: chat.id, text: CodingWorkerWake.interruptedByRestartMessage(for: worker))
+        }
     }
 
     private func applyCodingWorkerRequests(_ items: [(url: URL, request: CodingWorkerRequest)]) {
@@ -130,6 +164,7 @@ import ContextTranscript
         let run = CodingWorkerRun(id: request.id, projectID: project.id)
         codingWorkers[chatID] = run
         activity.setCodingWorkerProgress(nil, for: chatID)
+        refreshDockBadge()
         let projectID = project.id
         let roleID = role.id
         let ledger = capabilityLedger
@@ -184,53 +219,90 @@ import ContextTranscript
     }
 
     func finishCodingWorker(chatID: String, workerID: String, result: CodingWorkerResult) {
-        if codingWorkers[chatID]?.id == workerID {
-            codingWorkers.removeValue(forKey: chatID)
-        }
+        // A stop or the app's shutdown already settled a run that is no longer registered.
+        guard codingWorkers[chatID]?.id == workerID else { return }
+        codingWorkers.removeValue(forKey: chatID)
         CodingWorkerInbox.removeActiveMarker(chatID: chatID)
-
-        guard let index = chatIndex(chatID),
-              var current = state.chats[index].codingWorker,
-              current.id == workerID else { return }
-
         activity.setCodingWorkerProgress(nil, for: chatID)
-        current.finish(result: result)
-        guard !shuttingDown, !state.chats[index].isArchived else {
-            state.chats[index].codingWorker = current
-            persist()
-            return
-        }
-
-        // Persist-before-send idempotency (Invariant 13): each worker run wakes the chat at most once.
-        guard current.markWakeDelivered() else {
-            state.chats[index].codingWorker = current
-            persist()
-            return
-        }
-        let localID = current.wakeLocalID
-        state.chats[index].codingWorker = current
-        persist()
-
-        guard !queuedMessages.contains(where: { $0.id == localID }) else { return }
         AppLog.lifecycle.notice("Coding worker \(workerID, privacy: .public) finished for chat \(chatID, privacy: .public) with status \(result.status.rawValue, privacy: .public) (turns: \(result.turnsUsed)/\(result.maxTurns), elapsed: \(result.elapsedSeconds)s)")
         ChatEventLog.append(chat: chatID, kind: "coding-worker", text: "Finished \(result.status.rawValue) (\(result.turnsUsed)/\(result.maxTurns) turns, \(result.elapsedSeconds)s)")
 
-        if !chatConnected(chatID), let connection = state.chats[index].nativeSession?.connection {
-            Task { [weak self] in await self?.connectForContinuation(connection) }
+        guard let index = chatIndex(chatID), state.chats[index].codingWorker?.id == workerID else { return }
+        state.chats[index].codingWorker?.finish(result: result)
+        guard !state.chats[index].isArchived else { persist(); return }
+        wakeAfterCodingWorker(chatID: chatID, text: CodingWorkerWake.message(for: result))
+    }
+
+    /// Queues the chat's continuation after its worker ended. The delivery mark is saved before the send
+    /// (Invariant 13), so each run wakes the chat at most once.
+    private func wakeAfterCodingWorker(chatID: String, text: String) {
+        guard let index = chatIndex(chatID), var worker = state.chats[index].codingWorker,
+              worker.markWakeDelivered() else { return }
+        state.chats[index].codingWorker = worker
+        persist()
+        defer { refreshDockBadge() }
+        let localID = worker.wakeLocalID, chat = state.chats[index]
+        guard !queuedMessages.contains(where: { $0.id == localID }) else { return }
+        if shuttingDown {
+            holdForRestart(QueuedMessage(id: localID, threadID: chatID, projectID: chat.projectID, text: text,
+                                         model: dispatchModel(chat), effort: dispatchEffort(chat)), first: false)
+            return
         }
-        _ = queueContinuation(
-            chatID,
-            text: CodingWorkerWake.message(for: result),
-            localID: localID
-        )
+        guard queueContinuation(chatID, text: text, localID: localID) else {
+            noteCodingWorkerWakeFailed(chatID: chatID, worker: worker)
+            return
+        }
+        guard let connection = chat.nativeSession?.connection, !chatConnected(chatID) || !chatAuthenticated(chatID) else { return }
+        Task { [weak self] in await self?.connectForCodingWorkerWake(chatID: chatID, connection: connection, worker: worker) }
+    }
+
+    /// Nothing drains the queue when an agent connects, so the wakeup is sent from here. Without an agent it stays
+    /// in the paused queue, and the chat asks for attention.
+    private func connectForCodingWorkerWake(chatID: String, connection: AgentConnectionID, worker: CodingWorkerState) async {
+        if !chatConnected(chatID) { await connectForContinuation(connection) }
+        while agentState(connection).connecting {
+            do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+        }
+        guard !shuttingDown, queuedMessages.contains(where: { $0.id == worker.wakeLocalID }) else { return }
+        if chatConnected(chatID), chatAuthenticated(chatID) {
+            scheduleQueue(threadID: chatID)
+        } else {
+            runs[chatID, default: ChatRunState()].queuePaused = true
+            noteCodingWorkerWakeFailed(chatID: chatID, worker: worker)
+            refreshDockBadge()
+        }
+    }
+
+    /// The chat cannot continue by itself, so it asks for the user's attention like a failed turn.
+    private func noteCodingWorkerWakeFailed(chatID: String, worker: CodingWorkerState) {
+        guard let index = chatIndex(chatID) else { return }
+        AppLog.lifecycle.error("Coding worker \(worker.id, privacy: .public): chat \(chatID, privacy: .public) could not be continued")
+        let recap = L10n.text("Кодер закончил работу, но чат не удалось продолжить автоматически. Проверь подключение агента и напиши в чат.",
+                              "The coding worker ended, but the chat could not continue on its own. Check the agent connection and send a message.")
+        state.chats[index].lastTurnFailed = true
+        state.chats[index].recap = recap
+        recordUnreadCompletion(threadID: chatID, completionID: worker.wakeLocalID)
+        postNotice(threadID: chatID, title: L10n.text("Чат не продолжен", "Chat not continued"),
+                   identifier: worker.wakeLocalID, completionID: worker.wakeLocalID, body: recap)
     }
 
     func stopCodingWorker(chatID: String) {
-        if let active = codingWorkers.removeValue(forKey: chatID) {
-            active.stop()
-        }
+        let active = codingWorkers.removeValue(forKey: chatID)
+        active?.stop()
         CodingWorkerInbox.removeActiveMarker(chatID: chatID)
         discardCodingWorkerRequests(for: chatID)
+        if let index = chatIndex(chatID), state.chats[index].codingWorker?.isActive == true {
+            if let progress = activity.codingWorkerProgress[chatID] {
+                state.chats[index].codingWorker?.updateProgress(turn: progress.turn, activity: progress.activity)
+            }
+            state.chats[index].codingWorker?.markStoppedByUser()
+            persist()
+        }
+        activity.setCodingWorkerProgress(nil, for: chatID)
+        if let active {
+            ChatEventLog.append(chat: chatID, kind: "coding-worker", text: "Stopped \(active.id)")
+            refreshDockBadge()
+        }
     }
 
     func stopCodingWorkers(forProject projectID: UUID) {
@@ -250,6 +322,7 @@ import ContextTranscript
                 }
                 state.chats[index].codingWorker?.markInterruptedForRestart()
             }
+            activity.setCodingWorkerProgress(nil, for: chatID)
         }
         codingWorkers.removeAll()
     }

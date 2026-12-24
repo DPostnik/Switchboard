@@ -156,7 +156,7 @@ extension DeskModel {
         func row(_ chat: Chat, favorite: Bool) -> SidebarChatRow {
             Self.sidebarRowBuildCount += 1
             let project = favorite ? project(chat.projectID) : nil
-            return SidebarChatRow(chat: chat, busy: isBusy(threadID: chat.id), waiting: waiting(chat),
+            return SidebarChatRow(chat: chat, busy: isChatWorking(chat.id), waiting: waiting(chat),
                                   restartWaiting: restartWaiting.contains(chat.id), browserOpen: runningBrowserChats[chat.id] != nil,
                                   changing: isChangingChat(chat.id), workingDirectory: favorite ? nil : workingDirectory(forChat: chat.id),
                                   projectName: project?.name, projectPath: project?.path)
@@ -172,7 +172,7 @@ extension DeskModel {
         let hiddenWaiting = Set(activeChats.lazy.filter { !$0.isCoordinator && self.state.sidebarHides($0) && waiting($0) != nil }.map(\.projectID))
         snapshot.projects = listed.sections.map { section in
             let chats = byProject[section.project.id] ?? []
-            let busyChats = chats.filter { isBusy(threadID: $0.id) }
+            let busyChats = chats.filter { isChatWorking($0.id) }
             return SidebarProjectRow(project: section.project, expanded: section.expanded, limit: section.limit, total: section.chats.count,
                                      rows: section.chats.prefix(section.limit).map { row($0, favorite: false) }, hasChats: !chats.isEmpty,
                                      runningChatTitles: busyChats.map(\.title),

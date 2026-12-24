@@ -141,7 +141,7 @@ import AgentContract
                 messages = (try? await store.recentMessages(conversationID: chat.id, limit: ChatDirectory.messageCount)) ?? []
                 directoryHistoryCache[chat.id] = (chat.updated, messages)
             }
-            let running = isBusy(threadID: chat.id)
+            let running = isChatWorking(chat.id)
             entries.append(.init(id: chat.id, title: chat.title, project: state.projects.first { $0.id == chat.projectID }?.name ?? "",
                                  agent: agentName(chat.nativeSession?.connection),
                                  state: ChatDirectory.state(chatState(chat, context), unread: chat.hasUnreadResponse), detail: attentionDetail(chat),

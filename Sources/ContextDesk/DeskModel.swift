@@ -158,7 +158,14 @@ struct ChatRunState: Equatable {
     var turnProgressTimers: [String: Task<Void, Never>] = [:]
     var turnProgressTasks: [String: Task<Void, Never>] = [:]
     var turnProgressRunners: [String: AgentGenerationRunner] = [:]
-    var codingWorkers: [String: CodingWorkerRun] = [:]
+    /// Only a start or an end publishes; live progress stays in `activity.codingWorkerProgress`.
+    var codingWorkers: [String: CodingWorkerRun] = [:] {
+        didSet {
+            guard oldValue.keys != codingWorkers.keys else { return }
+            runsRevision &+= 1
+            objectWillChange.send()
+        }
+    }
     var turnProgressRevealDelay: Duration = .seconds(20)
     var turnProgressInitialDelay: Duration = .seconds(45)
     var turnProgressInterval: Duration = .seconds(60)
@@ -655,14 +662,17 @@ struct ChatRunState: Equatable {
     var queuePaused: Bool { runs[currentRunKey]?.queuePaused ?? true }
     var priorityMessageID: String? { runs[currentRunKey]?.priorityMessageID }
     var anyBusy: Bool { hasWorkOutsideArchiveSummaries || summaryTask != nil || archiveSummaryQueueUpdating }
-    var hasWorkOutsideArchiveSummaries: Bool { jobLedger.runs.contains { $0.status.active } || !deletingChatIDs.isEmpty || !archivingChatIDs.isEmpty || runs.values.contains { $0.running || $0.sending } }
+    var hasWorkOutsideArchiveSummaries: Bool { jobLedger.runs.contains { $0.status.active } || !deletingChatIDs.isEmpty || !archivingChatIDs.isEmpty || hasActiveCodingWorker || runs.values.contains { $0.running || $0.sending } }
     func isBusy(threadID: String) -> Bool { runs[threadID]?.running == true }
     func isSending(threadID: String) -> Bool { runs[threadID]?.sending == true }
     /// Chats with a running or sending turn, without scanning every chat.
     var activeRunChatIDs: [String] { runs.compactMap { $0.value.running || $0.value.sending ? $0.key : nil } }
-    /// Live activity label and start of a chat's running turn, for the notch island.
+    /// Live activity label and start of a chat's running turn, or of its coding worker while the chat itself is idle.
     func runActivity(threadID: String) -> (status: String?, since: Date?) {
-        guard let run = runs[threadID], run.running else { return (nil, nil) }
+        guard let run = runs[threadID], run.running else {
+            guard isCodingWorkerActive(chatID: threadID) else { return (nil, nil) }
+            return (codingWorkerActivityStatus(chatID: threadID), chat(threadID)?.codingWorker?.startedAt)
+        }
         return (activity.statuses[threadID], run.turnID.flatMap { turnStarts[threadID + ":" + $0] })
     }
     /// An idle chat whose agent will continue on its own once its background tasks finish.
@@ -991,6 +1001,7 @@ struct ChatRunState: Equatable {
             let toConnect = self.launchAgentIDs(jobEngines: jobEngines, continuations: continuations)
             if toConnect.isEmpty {
                 self.continueAfterRestart(continuations)
+                self.continueInterruptedCodingWorkersAfterRestart()
                 self.releaseQueueHeldForRestart()
                 self.launchConnectTask = nil
             } else {
@@ -1018,6 +1029,7 @@ struct ChatRunState: Equatable {
             }
             guard !Task.isCancelled else { return }
             continueAfterRestart(continuations)
+            continueInterruptedCodingWorkersAfterRestart()
             releaseQueueHeldForRestart()
             return
         }
@@ -1038,6 +1050,7 @@ struct ChatRunState: Equatable {
         }
         guard !Task.isCancelled else { return }
         continueAfterRestart(continuations)
+        continueInterruptedCodingWorkersAfterRestart()
         releaseQueueHeldForRestart()
     }
     func connectForContinuation(_ id: AgentConnectionID) async {
@@ -1540,7 +1553,7 @@ struct ChatRunState: Equatable {
     }
     func canDeleteChat(_ id: String) -> Bool {
         (chatConnected(id) || isScheduledRecord(id)) && hasChat(id) &&
-        !isChangingChat(id) && !isSummarizingArchiveChat(id) && !isBusy(threadID: id) &&
+        !isChangingChat(id) && !isSummarizingArchiveChat(id) && !isBusy(threadID: id) && !isCodingWorkerActive(chatID: id) &&
         runs[id]?.sending != true && !pending.contains(where: { $0.threadID == id })
     }
     /// Confirms all chats with their agents concurrently, then commits the confirmed ones in one save.
@@ -2407,7 +2420,6 @@ struct ChatRunState: Equatable {
         runs[threadID, default: ChatRunState()].stopRequested = false
         if let i = chatIndex(threadID) {
             state.chats[i].updated = Date()
-            scheduleTurnCheck(threadID)
         }
         if let priority = runs[threadID]?.priorityMessageID, (status == .cancelled || status == .completed) && !hasError {
             runs[threadID, default: ChatRunState()].queuePaused = false
@@ -2424,6 +2436,8 @@ struct ChatRunState: Equatable {
             discardCrossReviewRequests(for: threadID)
             discardCodingWorkerRequests(for: threadID)
         }
+        // A chat that handed its work to a coding worker is judged after the turn the worker wakes.
+        if hasChat(threadID), !isCodingWorkerActive(chatID: threadID) { scheduleTurnCheck(threadID) }
         scheduleQueue(threadID: threadID)
     }
     private func setDelivery(_ id: String, phase: String) {
@@ -2838,6 +2852,7 @@ struct ChatRunState: Equatable {
         case .completed(let completion):
             flushDeltas()
             let turnID = completion.id
+            var announce: (() -> Void)?
             if let threadID = thread,
                notifiedTurns.insert(threadID + ":" + turnID).inserted {
                 let observed = ResponseTiming(startedAt: turnStarts.removeValue(forKey: threadID + ":" + turnID), completedAt: Date(),
@@ -2855,16 +2870,24 @@ struct ChatRunState: Equatable {
                 if !(await suspendScheduledQuota(threadID: threadID, completion: completion)) {
                     noteLimitStop(threadID: threadID, completion: completion)
                 }
-                recordUnreadCompletion(threadID: threadID, completionID: completionID)
-                postNotice(threadID: threadID, title: title, identifier: completionID, completionID: completionID,
-                           body: chat(threadID)?.recap)
-                mobileRemote.postPush(thread: threadID, id: completionID,
-                    subject: completion.hasError || (status != .completed && status != .cancelled) ? .turnFailed : status == .cancelled ? .turnStopped : .turnReady,
-                    text: chat(threadID)?.recap)
+                announce = { [self] in
+                    recordUnreadCompletion(threadID: threadID, completionID: completionID)
+                    postNotice(threadID: threadID, title: title, identifier: completionID, completionID: completionID,
+                               body: chat(threadID)?.recap)
+                    mobileRemote.postPush(thread: threadID, id: completionID,
+                        subject: completion.hasError || (status != .completed && status != .cancelled) ? .turnFailed : status == .cancelled ? .turnStopped : .turnReady,
+                        text: chat(threadID)?.recap)
+                }
+                // The turn handed its work to a coding worker: the chat is not finished yet.
+                let delegated = status == .completed && !completion.hasError
+                    && (isCodingWorkerActive(chatID: threadID) || CodingWorkerInbox.hasPendingRequest(chatID: threadID))
+                if !delegated { announce?(); announce = nil }
             }
             let wasStopped = (completion.status == .cancelled) || (thread.flatMap { runs[$0]?.stopRequested } == true)
             finishActiveTurn(threadID: thread, turnID: turnID,
                              status: completion.status, hasError: completion.hasError)
+            // A refused request started no worker, so the turn did finish the chat's work.
+            if let thread, !isCodingWorkerActive(chatID: thread) { announce?() }
             if let thread {
                 refreshHistoryAfterTurn(thread)
                 Task { [weak self] in

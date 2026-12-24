@@ -47,7 +47,7 @@ extension DeskModel {
         facts.approval = context.approvals.contains(id)
         facts.question = context.questions.contains(id)
         facts.browser = context.signals.browser.contains(id)
-        facts.running = isBusy(threadID: id)
+        facts.running = isChatWorking(id)
         facts.limit = chat.limitResume?.isArmed == true || context.signals.quota.contains(id)
         facts.restart = context.signals.restart.contains(id)
         // The important message of a failed routine run outlives reading its chat; the chat itself then waits for nobody.

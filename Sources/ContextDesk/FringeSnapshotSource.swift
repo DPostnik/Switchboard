@@ -33,7 +33,8 @@ import ContextCore
         let waitingChats = Set(model.pending.map(\.threadID)).union(model.settingsProposalsByChat.keys).union(model.handoffProposalsByChat.keys)
         var chats: [NotchChat] = [], working: Set<String> = []
         for chat in model.state.chats where !chat.isArchived && !chat.isScheduledRecord {
-            let busy = model.isBusy(threadID: chat.id)
+            // The gap between a worker's end and the turn it wakes is not a finished chat.
+            let busy = model.isChatWorking(chat.id) || model.isCodingWorkerWakeInFlight(chatID: chat.id)
             let hasRunningSubagents = !busy && model.activity.hasRunningSubagents(for: chat.id)
             let agentWorking = busy || hasRunningSubagents
             let backgroundTaskCount = model.activity.runningBackgroundTasks(for: chat.id).count

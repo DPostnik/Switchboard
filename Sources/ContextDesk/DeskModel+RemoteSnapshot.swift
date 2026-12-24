@@ -68,7 +68,7 @@ struct RemoteChatCacheKey: Equatable {
             let lhsWaits = waitingIDs.contains($0.id), rhsWaits = waitingIDs.contains($1.id)
             if lhsWaits != rhsWaits { return lhsWaits }
             if $0.isPinned != $1.isPinned { return $0.isPinned }
-            let lhsBusy = isBusy(threadID: $0.id), rhsBusy = isBusy(threadID: $1.id)
+            let lhsBusy = isChatWorking($0.id), rhsBusy = isChatWorking($1.id)
             if lhsBusy != rhsBusy { return lhsBusy }
             return $0.updated == $1.updated ? $0.id < $1.id : $0.updated > $1.updated
         }).prefix(WebChats.snapshotLimit)
@@ -99,23 +99,18 @@ struct RemoteChatCacheKey: Equatable {
             let shown = phoneIDs.contains(chat.id) ? 20 : WebChats.snapshotMessages
             let visibleMessages = messages.filter { ["user", "assistant"].contains($0.kind) }.suffix(shown)
             let messageInputs = visibleMessages.map { RemoteChatCacheKey.MessageInput(id: $0.id, kind: $0.kind, text: $0.text) }
-            let running = isBusy(threadID: chat.id)
+            let running = isChatWorking(chat.id)
             let run = runs[chat.id]
             let isWebVisible = chat.isWebVisible
-            let activityStatus: String?
-            let runningSince: Date?
+            let (activityStatus, runningSince) = runActivity(threadID: chat.id)
             let turnProgress: TurnProgressState?
-            if running, let run {
-                activityStatus = activity.statuses[chat.id]
-                runningSince = run.turnID.flatMap { turnStarts[chat.id + ":" + $0] }
+            if let run, run.running {
                 if let progress = activity.turnProgress[chat.id], progress.turnID == run.turnID, progress.hasVisibleContent {
                     turnProgress = progress
                 } else {
                     turnProgress = nil
                 }
             } else {
-                activityStatus = nil
-                runningSince = nil
                 turnProgress = nil
             }
             let crossReviewTitles = Self.crossReviewTitles(for: chat.crossReview, resolve: crossReviewModelTitle)
@@ -211,7 +206,7 @@ struct RemoteChatCacheKey: Equatable {
                 remote.unread = true
                 remote.unreadCompletionID = unreadCompletionID
             }
-            if running, run != nil {
+            if running {
                 // The host replaces this with the current tool call when it saw one.
                 remote.activity = activityStatus.map { String($0.prefix(RemoteChat.activityLimit)) }
                 remote.runningSince = runningSince.map { Self.remoteTimestampFormatter.string(from: $0) }
@@ -422,7 +417,8 @@ struct RemoteChatCacheKey: Equatable {
         }
         let open = !chat.isScheduledRecord && !chat.isArchived && chatIsAvailable(chat.id) && !isChangingChat(chat.id)
             && chatConnected(chat.id) && chatAuthenticated(chat.id)
-        let canInterrupt = open && run.running && run.turnID != nil && !run.sending && run.priorityMessageID == nil
+        let canInterrupt = open && !run.sending && run.priorityMessageID == nil
+            && (run.running ? run.turnID != nil : isCodingWorkerActive(chatID: chat.id))
         return RemoteWorkState(
             interactions: interactions.isEmpty ? nil : Array(interactions.prefix(RemoteInteraction.chatLimit)),
             queue: queue,

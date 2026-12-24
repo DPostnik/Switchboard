@@ -389,7 +389,7 @@ private struct CodingWorkerSettingsCard: View {
     }
 
     private var timeoutOptions: [DeskSelectOption<Int>] {
-        [300, 600, 900, 1200].map { sec in
+        [300, 600, 900, 1200, 1800].map { sec in
             DeskSelectOption(value: sec, title: L10n.text("\(sec / 60) мин", "\(sec / 60) min"))
         }
     }

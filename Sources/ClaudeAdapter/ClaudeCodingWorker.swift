@@ -126,7 +126,6 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
         onCapability: @escaping @Sendable (AgentCapabilityRecord) -> Void = { _ in }
     ) async -> CodingWorkerResult {
         let startedAt = Date()
-        cancelled = false
         timedOut = false
         seenRequests.removeAll()
         boundaryTemporary = nil
@@ -247,6 +246,11 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
         }
         environment.merge(ProcessLabels.environment(chat: "cw:\(input.chatID):\(workerID)")) { _, new in new }
 
+        // A stop during the preparation above found no process to end.
+        if cancelled || Task.isCancelled {
+            return await makeFailure(status: .cancelled, error: L10n.text("Остановлено пользователем.", "Stopped by user."))
+        }
+
         // 3. Launch ClaudeWire (under `nono` or fail-closed CLI Seatbelt fallback).
         let activeWire = ClaudeWire()
         wire = activeWire
@@ -307,6 +311,11 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
             )
         }
 
+        if cancelled || Task.isCancelled {
+            await activeWire.closeAndWait()
+            return await makeFailure(status: .cancelled, error: L10n.text("Остановлено пользователем.", "Stopped by user."))
+        }
+
         // 4. Arm wall-clock timeout watchdog (Corner Case 2).
         let watchdog = Task { [weak self] in
             try? await Task.sleep(for: .seconds(timeoutSeconds))
@@ -339,7 +348,7 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
             ]))
         } catch {
             await activeWire.closeAndWait()
-            if cancelled {
+            if cancelled || Task.isCancelled {
                 return await makeFailure(status: .cancelled, error: L10n.text("Остановлено пользователем.", "Stopped by user."))
             }
             if timedOut {
@@ -350,6 +359,9 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
 
         // 6. Stream frames until result, timeout, cancel, or transport close.
         var turnsUsed = 0
+        // The CLI sends one frame per content block; the blocks of one turn share the message ID.
+        var seenAssistantMessageIDs: Set<String> = []
+        var exceededMaxTurns = false
         var lastActivity: String?
         var latestAssistantText = ""
         var resultText = ""
@@ -359,7 +371,7 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
         var limitStop = ClaudeLimitStop()
         var sawResult = false
 
-        for await frame in activeWire.frames {
+        frames: for await frame in activeWire.frames {
             let type = frame["type"].string ?? ""
             switch type {
             case "control_request":
@@ -383,7 +395,15 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
             case "assistant":
                 limitStop.observe(frame)
                 if frame["parent_tool_use_id"].string == nil {
-                    turnsUsed += 1
+                    let messageID = frame["message"]["id"].string ?? frame["uuid"].string ?? UUID().uuidString
+                    // The CLI's own notices (limits, API errors) are not model turns.
+                    if frame["message"]["model"].string != "<synthetic>", seenAssistantMessageIDs.insert(messageID).inserted {
+                        guard turnsUsed < maxTurns else {
+                            exceededMaxTurns = true
+                            break frames
+                        }
+                        turnsUsed += 1
+                    }
                     let content = frame["message"]["content"].array
                     let textParts = content.compactMap { block -> String? in
                         guard block["type"].string == "text" else { return nil }
@@ -403,8 +423,8 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
                 sawResult = true
                 resultSubtype = frame["subtype"].string
                 resultIsError = frame["is_error"].bool == true
-                if case .number(let n) = frame["num_turns"] {
-                    turnsUsed = max(turnsUsed, Int(n))
+                if case .number(let n) = frame["num_turns"], n > 0 {
+                    turnsUsed = Swift.min(Int(n), maxTurns)
                 }
                 if let text = frame["result"].string, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     resultText = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -425,7 +445,7 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
         let finalText = resultText.isEmpty ? latestAssistantText : resultText
         let errorText = resultErrors.joined(separator: "; ")
 
-        if cancelled {
+        if cancelled || Task.isCancelled {
             return await makeFailure(
                 status: .cancelled,
                 error: L10n.text("Остановлено пользователем.", "Stopped by user."),
@@ -440,6 +460,18 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
                 status: .timedOut,
                 error: L10n.text("Превышен лимит времени воркера (\(timeoutSeconds) с).",
                                  "Coding worker exceeded wall-clock timeout (\(timeoutSeconds)s)."),
+                turns: turnsUsed,
+                summary: finalText,
+                lastActivity: lastActivity,
+                captureGit: true
+            )
+        }
+
+        if exceededMaxTurns || resultSubtype == "error_max_turns" {
+            return await makeFailure(
+                status: .maxTurns,
+                error: L10n.text("Воркер достиг лимита шагов (\(maxTurns)).",
+                                 "Coding worker reached the max turns limit (\(maxTurns))."),
                 turns: turnsUsed,
                 summary: finalText,
                 lastActivity: lastActivity,
@@ -468,17 +500,6 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
                     ? L10n.text("Ошибка авторизации Claude CLI. Проверь вход в Настройках → Аккаунты.",
                                 "Claude CLI authentication error. Check sign-in in Settings → Accounts.")
                     : errorText,
-                turns: turnsUsed,
-                summary: finalText,
-                lastActivity: lastActivity,
-                captureGit: true
-            )
-        }
-        if resultSubtype == "error_max_turns" {
-            return await makeFailure(
-                status: .maxTurns,
-                error: L10n.text("Воркер достиг лимита шагов (\(maxTurns)).",
-                                 "Coding worker reached the max turns limit (\(maxTurns))."),
                 turns: turnsUsed,
                 summary: finalText,
                 lastActivity: lastActivity,

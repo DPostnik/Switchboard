@@ -908,7 +908,7 @@ CODING_WORKER_TOOL = {
         "constraints": {"type": "array", "items": {"type": "string"}, "description": "Constraints, invariants, or out-of-scope boundaries"},
         "verification_command": {"type": "string", "description": "Optional build/test command for the worker to run inside the sandbox"},
         "max_turns": {"type": "integer", "minimum": 5, "maximum": 50},
-        "timeout_seconds": {"type": "integer", "minimum": 60, "maximum": 1200}},
+        "timeout_seconds": {"type": "integer", "minimum": 60, "maximum": 1800}},
         "required": ["goal"], "additionalProperties": False},
     "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False},
 }
@@ -998,8 +998,8 @@ def run_coding_worker(options, arguments):
             raise ValueError("max_turns must be an integer between 5 and 50")
     timeout_seconds = arguments.get("timeout_seconds")
     if timeout_seconds is not None:
-        if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, int) or timeout_seconds < 60 or timeout_seconds > 1200:
-            raise ValueError("timeout_seconds must be an integer between 60 and 1200")
+        if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, int) or timeout_seconds < 60 or timeout_seconds > 1800:
+            raise ValueError("timeout_seconds must be an integer between 60 and 1800")
 
     worker_dir = Path(options.coding_worker)
     worker_dir.mkdir(parents=True, exist_ok=True)

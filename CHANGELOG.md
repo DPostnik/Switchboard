@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Antigravity chats now stay marked as working everywhere (sidebar, Overview, Web/phone, Fringe, and `list_chats`) while their Claude coding worker runs, suppress premature turn-finished notifications/checks, block quit/restart/archiving/auto-advance until the worker ends, automatically continue the chat if Switchboard closes mid-run, surface failed wake-ups as needing attention, count coding-worker steps by unique assistant turns with a hard `--max-turns` ceiling, and raise the default worker timeout from 10 to 20 minutes (up to 30 minutes).
+
 - Running-build detection now stays accurate after `git pack-refs` packs `main` into `packed-refs`, attributes commits from linked git worktrees properly, and stops letting older local dirty builds suppress update wakes; the verification queue also locks batch pruning against active executor work, protects the latest published batch for 15 minutes, and refuses to overwrite a pending restart build without `--take-over`.
 
 - The `Overview` coordinator message field now uses the full inner width for typed text (moving the model picker, microphone, and send button to a row underneath, as in normal chats), and the handoff plan popover wraps its per-step pickers, add-on checkboxes, metadata, and action buttons so content fits cleanly inside the popover without clipping on the left.
