@@ -166,8 +166,7 @@ import Foundation
 
     /// Taken once: the message goes out with it.
     func note(for message: String) -> String {
-        let project = pages.removeValue(forKey: message)
-        return L10n.text(CoordinatorNote.russian(project: project), CoordinatorNote.english(project: project))
+        CoordinatorNote.text(project: pages.removeValue(forKey: message))
     }
 
     // MARK: Actions

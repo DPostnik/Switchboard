@@ -196,32 +196,24 @@ import Testing
 }
 
 @Test func theCoordinatorNoteIsNotShown() {
-    let variants: [(note: String, project: String?, russian: Bool)] = [
-        (CoordinatorNote.russian(project: nil), nil, true),
-        (CoordinatorNote.russian(project: "Shop"), "Shop", true),
-        (CoordinatorNote.english(project: nil), nil, false),
-        (CoordinatorNote.english(project: "Shop"), "Shop", false),
-    ]
-    for variant in variants {
-        let note = variant.note
+    for project in [nil, "Shop"] {
+        let note = CoordinatorNote.text(project: project)
         #expect(TranscriptItem(id: "1", kind: "user", text: CoordinatorNote.applying(note, to: "Fix [it]")).text == "Fix [it]")
         let both = CoordinatorNote.applying(note, to: ChatJobNote.applying(ChatJobNote.englishClosed(done: true), to: "Fix it"))
         #expect(TranscriptItem(id: "1", kind: "user", text: both).text == "Fix it")
-        #expect(note.contains("Shop") == (variant.project != nil))
+        #expect(note.contains("Shop") == (project != nil))
         for token in ["add_backlog_item", "list_backlog", "list_projects", "list_chats", "prepare_handoff", "create_handoff_plan",
                       "inspect_chat", "model", "effort", "neon", "selection_issue", "sleep",
                       "archive_chat", "allow_unfinished_plan_step", "unarchive_chat", "search_chats", "switchboard-chat:"] {
-            #expect(note.contains(token), "missing \(token) in \(variant.russian ? "ru" : "en")")
+            #expect(note.contains(token), "missing \(token)")
         }
-        if variant.russian {
-            #expect(note.contains("«да» в обсуждении") && note.contains("один план") && note.contains("устаревшие версии"))
-            #expect(note.contains("скриншоту") && note.contains("не проверено") && note.contains("-> бэклог"))
-        } else {
-            #expect(note.contains("\"yes\" during a discussion") && note.contains("into one plan") && note.contains("outdated versions"))
-            #expect(note.contains("screenshot") && note.contains("not verified") && note.contains("-> backlog"))
-        }
+        #expect(note.contains("\"yes\" during a discussion") && note.contains("into one plan") && note.contains("outdated versions"))
+        #expect(note.contains("screenshot") && note.contains("not verified") && note.contains("-> backlog"))
     }
-    #expect(TranscriptItem(id: "1", kind: "assistant", text: CoordinatorNote.applying(CoordinatorNote.english(project: nil), to: "Quote")).text != "Quote")
+    // Legacy Russian notes in saved transcripts still strip cleanly.
+    let legacyRussian = "[Switchboard: ты координатор. Старая заметка.]"
+    #expect(TranscriptItem(id: "1", kind: "user", text: CoordinatorNote.applying(legacyRussian, to: "Fix [it]")).text == "Fix [it]")
+    #expect(TranscriptItem(id: "1", kind: "assistant", text: CoordinatorNote.applying(CoordinatorNote.text(project: nil), to: "Quote")).text != "Quote")
 }
 
 @Test @MainActor func everySupportedProviderReceivesTheCoordinatorNote() async throws {
