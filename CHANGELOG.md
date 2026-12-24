@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Switchboard Web shows a reply while it is written about three times per second instead of once, and the chat is no longer written to the cloud again every second: the text and the agent's current action go straight to the open chat, and the cloud stores each message once, when it is finished. After a lost connection the text continues from the start of the message. Older web clients, and a browser whose live channel does not work, get the text from the cloud as before. Needs no Supabase migration.
+
 - Switchboard Web shows when the Mac app is about to restart: a line at the top of every page says that the restart waits for the chats to finish, then that the app is restarting. It goes away once the Mac is back, when the restart is cancelled or when the connection is lost.
 
 - On a phone, the sidebar of Switchboard Web opens and closes only when you act. It no longer opens by itself at launch or each time you return to the home screen with `Cancel`, Back or the back swipe; `Open chats` and the sidebar button open it.

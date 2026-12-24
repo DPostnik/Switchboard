@@ -89,7 +89,7 @@ function makeState(
     lastActive: {},
     webTables: true,
     readCompletions: {},
-    voice: idleVoice,
+    voice: idleVoice, live: {},
   }
 }
 

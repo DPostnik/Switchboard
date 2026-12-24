@@ -88,6 +88,8 @@ public enum RemoteRestart: String, Sendable {
 public struct RemotePresence: Equatable, Sendable {
     public var macs: Set<String> = []
     public var phones: Set<String> = []
+    /// The phones that take streamed text from live packets (`RemoteLiveReply`); the others read it from the cloud.
+    public var livePhones: Set<String> = []
 }
 
 @MainActor public protocol RemoteSocket: AnyObject {
@@ -210,7 +212,11 @@ public struct RemotePresence: Equatable, Sendable {
     public var onChange: (RemoteInvalidation) -> Void = { _ in }
     public var onError: (Error) -> Void = { _ in }
     public var onVoice: (([String: String]) -> Void)?
+    /// Live packets of the owner's other devices: a phone names the chat it shows.
+    public var onLive: (([String: String]) -> Void)?
+    /// The owner's private channel for packets that are not stored: dictation and live text.
     private var voiceChannel: (topic: String, join: String)?
+    public var canSendPackets: Bool { state == .connected && voiceChannel != nil }
     /// Part of this client's Presence; a reconnect announces the current value again.
     public var restart: RemoteRestart? {
         didSet {
@@ -228,10 +234,12 @@ public struct RemotePresence: Equatable, Sendable {
             "type": "presence", "event": "track", "payload": meta
         ], join: join)
     }
-    public func sendVoice(_ packet: [String: String]) async throws {
+    public func sendVoice(_ packet: [String: String]) async throws { try await broadcast("voice", packet) }
+    public func sendLive(_ packet: [String: String]) async throws { try await broadcast("live", packet) }
+    private func broadcast(_ event: String, _ packet: [String: String]) async throws {
         guard state == .connected, let socket, let voiceChannel else { throw RemoteFailure.realtimeSetup }
         _ = try await send(socket, topic: voiceChannel.topic, event: "broadcast", payload: [
-            "type": "broadcast", "event": "voice", "payload": packet
+            "type": "broadcast", "event": event, "payload": packet
         ], join: voiceChannel.join)
     }
     private let credentials: @MainActor () async throws -> RemoteRealtimeCredentials
@@ -386,7 +394,7 @@ public struct RemotePresence: Equatable, Sendable {
         let voiceTopic = "realtime:dictation:" + auth.owner.lowercased()
         let voiceJoin = UUID().uuidString
         defer { if voiceChannel?.join == voiceJoin { voiceChannel = nil } }
-        if onVoice != nil {
+        if onVoice != nil || onLive != nil {
             _ = try await send(connection, topic: voiceTopic, event: "phx_join", payload: [
                 "config": ["private": true, "broadcast": ["ack": false, "self": false]],
                 "access_token": auth.token
@@ -409,9 +417,13 @@ public struct RemotePresence: Equatable, Sendable {
             if messageTopic == voiceTopic {
                 if event == "phx_reply", reference == voiceJoin, payload["status"] as? String == "ok" {
                     voiceChannel = (voiceTopic, voiceJoin)
-                } else if event == "broadcast", voiceChannel?.join == voiceJoin, payload["event"] as? String == "voice",
+                } else if event == "broadcast", voiceChannel?.join == voiceJoin,
                           let packet = payload["payload"] as? [String: String] {
-                    onVoice?(packet)
+                    switch payload["event"] as? String {
+                    case "voice": onVoice?(packet)
+                    case "live": onLive?(packet)
+                    default: break
+                    }
                 } else if event == "phx_error" || event == "phx_close" { voiceChannel = nil }
                 continue
             }
@@ -487,12 +499,17 @@ public struct RemotePresence: Equatable, Sendable {
         }
     }
     private func updatePresence() {
-        var value = RemotePresence()
+        var value = RemotePresence(), stored: Set<String> = []
         for meta in peers.values.flatMap({ $0 }) {
             guard let id = meta["device"] else { continue }
             if meta["role"] == "mac" { value.macs.insert(id.lowercased()) }
-            if meta["role"] == "phone" { value.phones.insert(id) }
+            if meta["role"] == "phone" {
+                value.phones.insert(id)
+                if meta["live"] != "1" { stored.insert(id) }
+            }
         }
+        // A dropped connection can linger next to the current one; both must take live packets.
+        value.livePhones = value.phones.subtracting(stored)
         if value != presence { presence = value; onPresence(value) }
     }
 }

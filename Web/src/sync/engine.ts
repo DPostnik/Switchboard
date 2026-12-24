@@ -12,6 +12,7 @@ import {
   dictationChannelName,
   parseVoicePacket,
 } from '../protocol/dictation'
+import { applyLiveText, emptyLive, hasLiveGap, parseLivePacket, settleLive, type LiveChat } from '../protocol/live'
 import { Receipts, chatKey, receiptKey } from '../protocol/receipts'
 import { mergeTranscript, normalizeWebMessages, type TranscriptMessage } from '../protocol/messages'
 import {
@@ -96,6 +97,8 @@ export interface EngineState {
   readCompletions: Readonly<Record<string, string>>
   /** Active remote dictation session for this tab. */
   voice: VoiceState
+  /** Text and action the Mac streams for the chat on screen, by chat key. */
+  live: Readonly<Record<string, LiveChat>>
 }
 
 /** Runs one operation at a time; requests made meanwhile merge into one more run. */
@@ -145,6 +148,11 @@ const activeChatWindowMs = 120_000
 const probeBackoffMs = [30_000, 60_000, 120_000] as const
 const maxSelectiveFetchIDs = 200
 const maxPrefetchQueue = 8
+/** Time for a reordered packet to arrive before the text is requested again. */
+const liveGapMs = 400
+/** The Mac answers a request at once; after `liveAttempts` without an answer the text comes from the database again. */
+const liveAnswerMs = 3000
+const liveAttempts = 3
 
 interface WebSyncMeta {
   cursor: string | null
@@ -284,6 +292,12 @@ export class Engine {
   private sentReads = new Map<string, string>()
   private watched: { device: string; chat: string } | null = null
   private tracked = false
+  /** This tab's Presence says that it takes live packets. */
+  private trackedLive = false
+  private liveUnanswered = 0
+  private liveFailed = false
+  private liveTimer: ReturnType<typeof setTimeout> | null = null
+  private liveGapTimer: ReturnType<typeof setTimeout> | null = null
   private hiddenTimer: ReturnType<typeof setTimeout> | null = null
   private stopped = true
   private cleanup: (() => void)[] = []
@@ -305,7 +319,7 @@ export class Engine {
     this.state = {
       connection: 'stopped', error: null, synced: false, devices: [], commands: [], own: new Set(outgoing.map((item) => item.command.id)), macs: new Map(),
       receipts: Receipts.parse(stored), outgoing, undelivered: new Set(), inFlight: new Set(), chatErrors: {}, web: {}, lastActive: {}, webTables: null,
-      readCompletions: {}, voice: idleVoice,
+      readCompletions: {}, voice: idleVoice, live: {},
     }
   }
 
@@ -391,6 +405,7 @@ export class Engine {
     }
     if (this.retryTimer) clearTimeout(this.retryTimer)
     if (this.hiddenTimer) clearTimeout(this.hiddenTimer)
+    this.clearLiveTimers()
     this.clearProbeTimer()
     this.resolveReplicationReady?.()
     this.resolveReplicationReady = null
@@ -433,6 +448,8 @@ export class Engine {
       const macs = presentMacs(channel.presenceState() as Record<string, unknown[]>)
       const previous = this.state.macs
       if (macs.size !== previous.size || [...macs].some(([id, restart]) => previous.get(id) !== restart)) this.set({ macs })
+      // A Mac that just started knows neither this tab's chat nor an earlier failure.
+      if (this.watched && macs.has(this.watched.device) && !previous.has(this.watched.device)) this.restartLive()
       if (this.voiceSession && !macs.has(this.voiceSession.device)) {
         this.cancelVoice(this.voiceSession.key, { ru: 'Mac вышел из сети.', en: 'The Mac went offline.' }, false)
       }
@@ -469,9 +486,11 @@ export class Engine {
     this.voiceChannel = voiceChannel
     this.voiceSubscribed = false
     voiceChannel.on('broadcast', { event: 'voice' }, (message: { payload?: unknown }) => this.receiveVoice(message.payload))
+    voiceChannel.on('broadcast', { event: 'live' }, (message: { payload?: unknown }) => this.receiveLive(message.payload))
     voiceChannel.subscribe((status) => {
       if (ticket !== this.generation || this.stopped) return
       this.voiceSubscribed = status === 'SUBSCRIBED'
+      this.restartLive()
       if ((status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') && this.voiceSession) {
         this.cancelVoice(undefined, { ru: 'Канал диктовки отключён.', en: 'Dictation channel disconnected.' }, false)
       }
@@ -522,10 +541,12 @@ export class Engine {
 
   private async track(on: boolean): Promise<void> {
     const channel = this.channel
-    if (!channel || on === this.tracked) return
+    const live = on && this.voiceSubscribed && !this.liveFailed
+    if (!channel || (on === this.tracked && live === this.trackedLive)) return
     this.tracked = on
+    this.trackedLive = live
     try {
-      if (on) await channel.track({ role: presenceRole, device: this.tab })
+      if (on) await channel.track({ role: presenceRole, device: this.tab, ...(live ? { live: '1' } : {}) })
       else await channel.untrack()
     } catch {
       this.tracked = !on
@@ -541,6 +562,7 @@ export class Engine {
       this.hiddenTimer = setTimeout(() => void this.track(false), presenceIdle)
     } else {
       void this.track(true)
+      this.requestLive()
       this.requestFullSync()
     }
   }
@@ -800,6 +822,8 @@ export class Engine {
     const changed = this.watched?.device !== next?.device || this.watched?.chat !== next?.chat
     this.watched = next
     if (changed) {
+      this.set({ live: {} })
+      this.requestLive()
       this.clearProbeTimer()
       this.probeStep = 0
     }
@@ -861,6 +885,66 @@ export class Engine {
     }
     if (this.isWatched(device, chat) && !this.webLoading.has(key)) {
       this.loadWeb(device, chat)
+    }
+  }
+
+  // MARK: Live text
+
+  /** Not on every chat change: a client may send only 5 Presence updates per 30 seconds. */
+  private restartLive(): void {
+    this.liveFailed = false
+    if (this.tracked) void this.track(true)
+    this.requestLive()
+  }
+
+  /** Tells the Mac which chat is on screen. It sends the text of the message being written from the start, then what follows. */
+  private requestLive(): void {
+    this.liveUnanswered = 0
+    this.sendWatch()
+  }
+
+  private sendWatch(): void {
+    this.clearLiveTimers()
+    const channel = this.voiceChannel
+    if (!channel || !this.voiceSubscribed || document.visibilityState === 'hidden') return
+    const { device, chat } = this.watched ?? { device: '', chat: '' }
+    void channel.send({ type: 'broadcast', event: 'live', payload: { kind: 'watch', phone: this.tab, device, chat } }).catch(() => {})
+    if (this.liveFailed || !this.watched || !this.state.macs.has(device)) return
+    this.liveTimer = setTimeout(() => {
+      this.liveUnanswered += 1
+      if (this.liveUnanswered < liveAttempts) return this.sendWatch()
+      // The Mac then writes the growing text to the database, as for an older client.
+      this.liveFailed = true
+      const live = this.state.live[chatKey(device, chat)]
+      if (live) this.set({ live: { [chatKey(device, chat)]: { ...live, activity: null } } })
+      if (this.tracked) void this.track(true)
+    }, liveAnswerMs)
+  }
+
+  private clearLiveTimers(): void {
+    if (this.liveTimer) clearTimeout(this.liveTimer)
+    if (this.liveGapTimer) clearTimeout(this.liveGapTimer)
+    this.liveTimer = null
+    this.liveGapTimer = null
+  }
+
+  private receiveLive(payload: unknown): void {
+    const packet = parseLivePacket(payload)
+    if (!packet || !this.isWatched(packet.device, packet.chat)) return
+    if (this.liveTimer) clearTimeout(this.liveTimer)
+    this.liveTimer = null
+    this.liveUnanswered = 0
+    const key = chatKey(packet.device, packet.chat)
+    const live = this.state.live[key] ?? emptyLive
+    const next = packet.kind === 'text'
+      ? applyLiveText(live, packet)
+      : { ...live, activity: { turn: packet.turn, text: packet.text, tool: packet.tool } }
+    this.set({ live: { [key]: next } })
+    if (hasLiveGap(next) && !this.liveGapTimer) {
+      this.liveGapTimer = setTimeout(() => {
+        this.liveGapTimer = null
+        if (hasLiveGap(this.state.live[key])) this.sendWatch()
+      }, liveGapMs)
     }
   }
 
@@ -1158,7 +1242,11 @@ export class Engine {
       (result) => {
         if (ticket !== this.generation || this.stopped) return
         const current = this.state.web[key]
-        this.set({ web: { ...this.state.web, [key]: { messages: result.messages, loading: false, stale: current?.stale ?? false, error: null } } })
+        const live = this.state.live[key]
+        this.set({
+          web: { ...this.state.web, [key]: { messages: result.messages, loading: false, stale: current?.stale ?? false, error: null } },
+          ...(live ? { live: { [key]: settleLive(live, result.messages, chatValue?.running !== false) } } : {}),
+        })
         void this.persistWebTranscript(device, chat, key, result, ticket)
         if (this.isWatched(device, chat)) {
           this.clearProbeTimer()

@@ -1,48 +1,7 @@
 import Foundation
 import Testing
+import TestSupport
 @testable import ContextCore
-
-@MainActor private final class ScriptedRemoteSocket: RemoteSocket {
-    var sent: [[String: Any]] = []
-    var incoming: [String] = []
-    var receiver: CheckedContinuation<String, Error>?
-    var closed = false
-    var acknowledgeJoin = true
-    var acknowledgeHeartbeat = true
-    var topic = ""
-    var join = ""
-    func send(_ text: String) async throws {
-        let value = try JSONSerialization.jsonObject(with: Data(text.utf8)) as! [String: Any]
-        sent.append(value)
-        if value["event"] as? String == "phx_join" {
-            topic = value["topic"] as! String; join = value["ref"] as! String
-            if acknowledgeJoin {
-                try push(event: "phx_reply", payload: ["status": "ok"], reference: join)
-                try push(event: "system", payload: ["status":"ok","extension":"system"])
-            }
-        }
-        if value["event"] as? String == "heartbeat", acknowledgeHeartbeat {
-            try push(event: "phx_reply", payload: ["status": "ok"], reference: value["ref"] as? String, topic: "phoenix")
-        }
-    }
-    func receive() async throws -> String {
-        if closed { throw URLError(.networkConnectionLost) }
-        if !incoming.isEmpty { return incoming.removeFirst() }
-        return try await withCheckedThrowingContinuation { receiver = $0 }
-    }
-    func close() {
-        closed = true
-        let waiting = receiver; receiver = nil
-        waiting?.resume(throwing: URLError(.networkConnectionLost))
-    }
-    func push(event: String, payload: [String: Any], reference: String? = nil, topic: String? = nil) throws {
-        var value: [String: Any] = ["topic": topic ?? self.topic, "event": event, "payload": payload]
-        if let reference { value["ref"] = reference }
-        let text = String(decoding: try JSONSerialization.data(withJSONObject: value), as: UTF8.self)
-        if let receiver { self.receiver = nil; receiver.resume(returning: text) }
-        else { incoming.append(text) }
-    }
-}
 
 /// Waits for a state by time, not by a number of polls: a throttled run (the nightly job, a loaded Mac) wakes late.
 @MainActor private func eventually(within limit: Duration = .seconds(5), _ predicate: () -> Bool) async throws {
@@ -102,6 +61,19 @@ private let remoteTestDevice = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
     socket.close()
     try await eventually { client.state == .retrying }
     #expect(client.presence.macs.isEmpty)
+}
+
+@Test @MainActor func aPhoneTakesLivePacketsOnlyWhenEachOfItsConnectionsSaysSo() async throws {
+    let socket = ScriptedRemoteSocket()
+    let client = RemoteRealtime(role: "mac", device: remoteTestDevice, credentials: { credentials() }, ready: {}, factory: { _ in socket }, monitorNetwork: false)
+    client.start(); defer { client.stop() }
+    try await eventually { client.state == .connected }
+    let live = ["role": "phone", "device": "new", "live": "1", "phx_ref": "a"], stored = ["role": "phone", "device": "new", "phx_ref": "b"]
+    try socket.push(event: "presence_state", payload: ["phone:new": ["metas": [live, stored]], "phone:old": ["metas": [["role": "phone", "device": "old", "phx_ref": "c"]]]])
+    try await eventually { client.presence.phones == ["new", "old"] }
+    #expect(client.presence.livePhones.isEmpty)
+    try socket.push(event: "presence_diff", payload: ["joins": [String: Any](), "leaves": ["phone:new": ["metas": [stored]]]])
+    try await eventually { client.presence.livePhones == ["new"] }
 }
 
 @Test @MainActor func realtimeAnnouncesAPendingRestartAndRepeatsItAfterAReconnect() async throws {
@@ -325,13 +297,24 @@ private let remoteTestDevice = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
                                 ready: {}, factory: { _ in socket }, monitorNetwork: false)
     var received: [String] = []
     client.onVoice = { received.append($0["kind"] ?? "") }
+    client.onLive = { received.append("live " + ($0["kind"] ?? "")) }
+    #expect(!client.canSendPackets)
     client.start(); defer { client.stop() }
     let voice = "realtime:dictation:" + remoteTestOwner
     try await eventually { client.state == .connected && socket.sent.count >= 3 }
     try socket.push(event: "broadcast", payload: ["event": "voice", "payload": ["kind": "ready"]], topic: voice)
     try await eventually { received == ["ready"] }
+    try socket.push(event: "broadcast", payload: ["event": "live", "payload": ["kind": "watch"]], topic: voice)
+    try socket.push(event: "broadcast", payload: ["event": "other", "payload": ["kind": "ignored"]], topic: voice)
+    try await eventually { received == ["ready", "live watch"] }
     try await client.sendVoice(["kind": "finish"])
     #expect(socket.sent.last?["topic"] as? String == voice)
+    try await client.sendLive(["kind": "text"])
+    #expect(socket.sent.last?["topic"] as? String == voice)
+    #expect((socket.sent.last?["payload"] as? [String: Any])?["event"] as? String == "live")
+    try socket.push(event: "phx_error", payload: [:], topic: voice)
+    try await eventually { !client.canSendPackets }
+    #expect(client.state == .connected)
     let request = try #require(socket.sent.first { $0["topic"] as? String == voice })
     let payload = request["payload"] as? [String: Any]
     #expect((payload?["config"] as? [String: Any])?["private"] as? Bool == true)

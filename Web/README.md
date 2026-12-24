@@ -48,6 +48,9 @@ Mac's and the iPhone's sessions, because all clients share the owner account.
 
 - `src/protocol/` – wire types, command construction and validation (mirror of `RemoteCommand.validate()`),
   snapshot delta merge, web transcripts, `switchboard-chat:` links, REST calls, receipts. No React.
+  `live.ts` puts streamed text together: the Mac sends it as `live` packets on the private `dictation:<owner>` topic
+  (`RemoteLiveReply.swift`), and the database gets a message once, when it is finished. The tab says `live: 1` in its Presence and
+  sends `watch` with the chat on screen; without an answer it drops `live`, and the Mac writes the growing text to the database again.
 - `src/sync/engine.ts` – Realtime channel (`remote:<owner>`, Presence role `phone`), synchronization and command delivery.
 - `src/components/` – the React UI, drawn after the Mac app (`DeskPalette`, sidebar, transcript, composer).
   `src/styles.css` holds the palette (light from `DeskPalette.swift`, dark from `prefers-color-scheme`). `src/i18n/` – Russian and English strings.

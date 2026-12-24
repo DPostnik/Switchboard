@@ -80,7 +80,7 @@ function makeState(device: RemoteDevice, messages: WebMessage[]): EngineState {
     lastActive: {},
     webTables: true,
     readCompletions: {},
-    voice: idleVoice,
+    voice: idleVoice, live: {},
   }
 }
 

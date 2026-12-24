@@ -243,6 +243,12 @@ Do not reopen these without the user.
   only, not an agent tool. Ephemeral remote dictation packets over owner-scoped Supabase Broadcast
   are accepted for shared writable chats while remote access is enabled; the Claude token stays on
   the Mac.
+- **Live reply text on the same Broadcast topic (2026-12-24):** the Mac sends the text and current
+  action of the published chat a present phone shows as `live` packets on the private
+  `dictation:<owner>` topic. Its row-level security already limits reading and writing to the owner;
+  no policy was added or widened. A phone's only `live` packet names the chat on its screen (`watch`);
+  the Mac accepts it only for a non-archived chat of a published project, and it starts, changes and
+  approves nothing. Commands still go only through `remote_commands`.
 - **PsyWiki remote attachments (owner decision, 2026-12-06):** authenticated web clients may stage
   readable recordings over HTTPS in private owner-scoped Supabase Storage for up to 24 hours. The
   Mac host validates owner/device/project/chat/command binding, size, signature, and SHA-256 before

@@ -170,6 +170,23 @@ describe('delivery of a message in the open chat', () => {
     expect(bubbles()).toEqual(['hello'])
   })
 
+  it('shows streamed text and the current action that the database does not have', async () => {
+    cloud.chat = { ...cloud.chat, running: true, turn: 'turn-1', activity: 'Old action' }
+    await open()
+    Object.assign(engine, { watched: { device: deviceID, chat: 'chat-delivery' } })
+    const receive = (packet: Record<string, string>) => act(async () => {
+      (engine as unknown as { receiveLive(payload: unknown): void }).receiveLive({ device: deviceID, chat: 'chat-delivery', ...packet })
+    })
+    await receive({ kind: 'activity', turn: 'turn-1', text: 'npm test', tool: '' })
+    await receive({ kind: 'text', message: 'a2', run: '1', at: '0', text: 'Streamed ' })
+    await receive({ kind: 'text', message: 'a2', run: '1', at: '9', text: 'reply', done: '1' })
+    expect(container.textContent).toContain('Streamed reply')
+    expect(container.querySelector('.working-text')?.textContent).toBe('npm test')
+    cloud.publish([...cloud.chat.messages, { id: 'a2', role: 'assistant', text: 'Streamed reply' }], 'submitted')
+    await refresh()
+    expect(container.textContent!.split('Streamed reply')).toHaveLength(2)
+  })
+
   it('leaves the errors of other commands where they were', async () => {
     await open()
     cloud.submit = async () => { throw new RemoteError('notStored', 403) }

@@ -61,7 +61,7 @@ describe('Sidebar indicators on a phone', () => {
     state = {
       connection: 'connected', error: null, synced: true, devices: [device], commands: [], own: new Set(), macs: new Map([[deviceID, null]]),
       receipts: new Receipts(), outgoing: [], undelivered: new Set(), inFlight: new Set(), chatErrors: {}, web: {}, lastActive: {},
-      webTables: true, readCompletions: {}, voice: idleVoice,
+      webTables: true, readCompletions: {}, voice: idleVoice, live: {},
     }
     render()
   }

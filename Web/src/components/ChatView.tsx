@@ -3,6 +3,7 @@ import { language, t, tx } from '../i18n'
 import { s } from '../i18n/strings'
 import { commands } from '../protocol/commands'
 import { chatLinkID, chatReferenceLink, chatReferencePattern } from '../protocol/links'
+import { mergeLive, withLiveActivity } from '../protocol/live'
 import { mergeTranscript, type TranscriptMessage } from '../protocol/messages'
 import { canRetry, deliveryPhase, outgoingKey, withOutgoing, type Outgoing } from '../protocol/outgoing'
 import { chatKey, creationKey } from '../protocol/receipts'
@@ -54,6 +55,7 @@ function sameChatViewState(key: string) {
   return (a: EngineState, b: EngineState): boolean =>
     a === b || (
       a.web[key] === b.web[key] &&
+      a.live[key] === b.live[key] &&
       a.connection === b.connection &&
       a.error === b.error &&
       a.synced === b.synced &&
@@ -76,7 +78,9 @@ export function ChatView({ engine, state: stateProp, device, chatID, covered = f
   const key = chatKey(device.id, chatID)
   const selectedState = useEngineSelector(engine, (s) => s, sameChatViewState(key))
   const state = stateProp ?? selectedState
-  const chat = device.snapshot.chats.find((value) => value.id === chatID)
+  const published = device.snapshot.chats.find((value) => value.id === chatID)
+  const activity = state.live[key]?.activity
+  const chat = useMemo(() => published && withLiveActivity(published, activity), [published, activity])
   useEffect(() => {
     engine.watch(device.id, chatID)
     return () => engine.watch(null, null)
@@ -130,7 +134,9 @@ function OpenChat({ engine, state, device, chat, covered, onOpen }: { engine: En
   const project = findProject(device, chat.project)
   const key = chatKey(device.id, chat.id)
   const web = state.web[key]
-  const published = useMemo(() => mergeTranscript(web?.messages, chat.messages), [web?.messages, chat.messages])
+  const texts = state.live[key]
+  const stored = useMemo(() => mergeTranscript(web?.messages, chat.messages), [web?.messages, chat.messages])
+  const published = useMemo(() => mergeLive(stored, texts, chat.running), [stored, texts, chat.running])
   const { outgoing, receipts, undelivered, inFlight } = state
   const messages = useMemo(
     () => withOutgoing(published, outgoing.filter((item) => outgoingKey(item) === key), chat, (item) => deliveryPhase(item, { receipts, undelivered, inFlight })),

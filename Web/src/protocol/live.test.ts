@@ -1,0 +1,85 @@
+import { readFileSync } from 'node:fs'
+import { describe, expect, it } from 'vitest'
+import { applyLiveText, emptyLive, hasLiveGap, mergeLive, parseLivePacket, settleLive, withLiveActivity, type LiveChat, type LiveTextPacket } from './live'
+import type { TranscriptMessage } from './messages'
+import type { RemoteChat, WebMessage } from './types'
+
+const device = '22222222-2222-4222-8222-222222222222'
+// The Mac's packets for one message with emoji, combining marks and a split CRLF; RemoteLiveReplyTests.swift checks the same file.
+const fixture = JSON.parse(readFileSync(new URL('../../../Tests/Fixtures/live-text.json', import.meta.url), 'utf8')) as {
+  text: string
+  packets: Record<string, string>[]
+}
+const parse = (packet: Record<string, string>) => parseLivePacket({ device, chat: 'c', ...packet }) as LiveTextPacket
+const packets = fixture.packets.map(parse)
+const apply = (values: LiveTextPacket[], live: LiveChat = emptyLive) => values.reduce(applyLiveText, live)
+const part = (run: number, at: number, text: string, done = false, message = 'm1'): LiveTextPacket =>
+  ({ kind: 'text', device, chat: 'c', message, run, at, text, done })
+const row = (id: string, text: string, seq = 1): WebMessage => ({ id, seq, role: 'assistant', text })
+const shown = (id: string, text: string, full = true): TranscriptMessage => ({ id, role: 'assistant', text, truncated: false, full })
+
+describe('live text', () => {
+  it('puts the text of the Mac together exactly', () => {
+    const live = apply(packets)
+    expect(live.texts).toEqual([{ message: 'm1', run: 7, text: fixture.text, done: true, early: [] }])
+  })
+
+  it('gives the same text for every order of the packets, with repeats', () => {
+    const orders = [[...packets].reverse(), [...packets.slice(3), ...packets.slice(0, 3)], packets.flatMap((value) => [value, value])]
+    for (let shift = 1; shift < packets.length; shift += 1) orders.push(packets.map((_, index) => packets[(index * 3 + shift) % packets.length]!))
+    for (const order of orders) {
+      const complete = apply([...order, ...packets])
+      expect(complete.texts[0]).toMatchObject({ text: fixture.text, done: true })
+      expect(hasLiveGap(complete)).toBe(false)
+    }
+  })
+
+  it('stops before a lost packet and recovers with a repeat from the start', () => {
+    const lost = apply(packets.filter((_, index) => index !== 2))
+    expect(lost.texts[0]!.text).toBe(packets[0]!.text + packets[1]!.text)
+    expect(lost.texts[0]!.done).toBe(false)
+    expect(hasLiveGap(lost)).toBe(true)
+    const repeated = apply([part(8, 0, fixture.text, true), packets[3]!], lost)
+    expect(repeated.texts).toEqual([{ message: 'm1', run: 8, text: fixture.text, done: true, early: [] }])
+  })
+
+  it('shows a message the database lacks and hands over to its row', () => {
+    const live = apply([part(1, 0, 'Hello '), part(1, 6, 'world')])
+    const stored = [shown('old', 'Before')]
+    expect(mergeLive(stored, live, true).map((message) => message.text)).toEqual(['Before', 'Hello world'])
+    // An unfinished text continues an older row, but never replaces a longer or different one.
+    expect(mergeLive([shown('m1', 'Hello')], live, true)[0]!.text).toBe('Hello world')
+    expect(mergeLive([shown('m1', 'Hello world!')], live, true)[0]!.text).toBe('Hello world!')
+    expect(mergeLive([shown('m1', 'Other')], live, true)[0]!.text).toBe('Other')
+    expect(mergeLive([shown('m1', 'Hello')], live, false)[0]!.text).toBe('Hello')
+    // The end of the message makes the live text final, also when it is shorter than the row.
+    const done = applyLiveText(live, part(2, 0, 'Hi', true))
+    expect(mergeLive([shown('m1', 'Hello')], done, true)[0]!.text).toBe('Hi')
+    expect(settleLive(done, [row('m1', 'Hello')], true)).toBe(done)
+    expect(settleLive(done, [row('m1', 'Hi')], true).texts).toEqual([])
+  })
+
+  it('trusts the database once the next message started or the turn ended', () => {
+    // The last packet of m1 was lost, and its final text is shorter.
+    const live = apply([part(1, 0, 'First  '), part(2, 0, 'Second', false, 'm2')])
+    expect(mergeLive([shown('m1', 'First')], live, true).map((message) => message.text)).toEqual(['First', 'Second'])
+    expect(settleLive(live, [row('m1', 'First')], true).texts.map((value) => value.message)).toEqual(['m2'])
+    expect(settleLive(live, [row('m1', 'First'), row('m2', 'Second one')], false).texts).toEqual([])
+    expect(settleLive(live, [], false)).toBe(live)
+  })
+
+  it('rejects malformed packets', () => {
+    const good = { device, chat: 'c', ...fixture.packets[0] }
+    expect(parseLivePacket(good)).not.toBeNull()
+    for (const bad of [null, 'text', { ...good, device: 'x' }, { ...good, chat: '' }, { ...good, at: '-1' }, { ...good, at: '' }, { ...good, at: '1.5' },
+      { ...good, run: 'x' }, { ...good, text: 5 }, { ...good, message: '' }, { ...good, kind: 'command' }]) expect(parseLivePacket(bad)).toBeNull()
+  })
+
+  it('shows the current action only for the turn it belongs to', () => {
+    const chat = { id: 'c', running: true, turn: 't', activity: 'Old', progress: { turnID: 't', done: [], activeTool: 'Old' } } as unknown as RemoteChat
+    const next = withLiveActivity(chat, { turn: 't', text: 'npm test', tool: 'Bash' })
+    expect([next.activity, next.progress?.activeTool]).toEqual(['npm test', 'Bash'])
+    expect(withLiveActivity(chat, { turn: 'earlier', text: 'x', tool: '' })).toBe(chat)
+    expect(withLiveActivity({ ...chat, running: false }, { turn: 't', text: 'x', tool: '' }).activity).toBe('Old')
+  })
+})

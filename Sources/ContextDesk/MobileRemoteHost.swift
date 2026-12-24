@@ -155,6 +155,17 @@ import UniformTypeIdentifiers
     private var liveMessages: [String: [RemoteMessage]] = [:]
     /// Thread ID -> readable current tool call of its running turn.
     private var liveActivity: [String: String] = [:]
+    /// Thread ID -> the message its agent is writing now. While `keepsLiveTextLocal`, the cloud gets it once, when it ends.
+    private var replies: [String: RemoteLiveReply] = [:]
+    /// Thread ID -> last packets of messages that ended since the last sending.
+    private var endedReplies: [String: [[String: String]]] = [:]
+    /// Thread ID -> the activity packet the phones have.
+    private var sentActivity: [String: [String: String]] = [:]
+    /// Phone -> the chat it shows; counts only while that phone is present.
+    private var phoneChats: [String: String] = [:]
+    /// Grows across app launches too, so a phone never takes a new launch's text for an old run.
+    private var liveRun = Int(Date().timeIntervalSince1970 * 1000)
+    private let liveWork = RemoteEventWork()
     private var workspaceObservers: [NSObjectProtocol] = []
     private var powerSource: CFRunLoopSource?
     private var sleeping = false
@@ -298,7 +309,7 @@ import UniformTypeIdentifiers
                 try await self.publishCurrent()
             }
             channel.restart = restart
-            realtime = channel
+            attach(channel)
             channel.onVoice = { [weak self] in self?.receiveVoice($0) }
             channel.onState = { [weak self] value in
                 guard let self else { return }
@@ -307,7 +318,11 @@ import UniformTypeIdentifiers
                 if value == .failed || value == .authenticationRequired { statusFailed = true }
                 AppLog.remote.notice("Remote connection: \(String(describing: value), privacy: .public)")
                 if value == .connecting { publication.cancel() }
-                if value == .connected { requestPublication(immediate: true); requestCommands() }
+                if value == .connected {
+                    requestPublication(immediate: true); requestCommands()
+                    // Phones may name their chats while this connection still synchronizes.
+                    for chat in Set(phoneChats.values) { restartLive(chat) }
+                }
             }
             channel.onError = { [weak self] error in
                 AppLog.remote.error("Remote channel error: \(error.localizedDescription, privacy: .public)")
@@ -318,17 +333,25 @@ import UniformTypeIdentifiers
                 // Finishing/rejecting an earlier command can unblock a queued send.
                 requestCommands()
             }
-            channel.onPresence = { [weak self] peers in
-                guard let self else { return }
-                notePhonePresence(!peers.phones.isEmpty)
-                if phonePresent { requestPublication(immediate: true) }
-            }
             modelChanges = model.changes.merge(with: model.transcript.objectWillChange.map { _ in () }, model.overviewChanges).sink { [weak self] _ in self?.requestPublication() }
             observePowerAndSleep()
             updateSleepAssertion()
             channel.start()
             configurePush()
         } catch { password = ""; fail(error.localizedDescription) }
+    }
+    private func attach(_ channel: RemoteRealtime) {
+        realtime = channel
+        var live = channel.presence.livePhones
+        channel.onLive = { [weak self] in self?.receiveLive($0) }
+        channel.onPresence = { [weak self] peers in
+            guard let self else { return }
+            notePhonePresence(!peers.phones.isEmpty)
+            // A phone may name its chat before its Presence arrives.
+            for phone in peers.livePhones.subtracting(live) { if let chat = phoneChats[phone] { restartLive(chat) } }
+            live = peers.livePhones
+            if phonePresent { requestPublication(immediate: true) }
+        }
     }
     private func pushConfigChanged() {
         saveConfig()
@@ -381,7 +404,8 @@ import UniformTypeIdentifiers
 
     func attachForTesting(model: DeskModel, api: RemoteAPI, device: String? = nil, webReady: Bool = true,
                           attachmentsReady: Bool = false, interactionsReady: Bool = true, webImagesReady: Bool = true,
-                          overviewReady: Bool = false) {
+                          overviewReady: Bool = false, realtime: RemoteRealtime? = nil) {
+        if let realtime { attach(realtime) }
         if let device, device != self.device {
             self.device = device
             invalidatePublishState()
@@ -410,6 +434,10 @@ import UniformTypeIdentifiers
         let generation = publishGeneration
         let targetDevice = device
         var snapshot = await model.remoteSnapshot(projects: projects)
+        let previousPublished = lastPublishedDevice == targetDevice ? lastPublished : nil
+        let keepsLocal = keepsLiveTextLocal
+        // Chat -> the message that stays out of this publication because its agent still writes it.
+        let unfinished = keepsLocal ? replies.filter { reply in snapshot.chats.contains { $0.id == reply.key && $0.running } }.mapValues(\.message) : [:]
         try Task.checkCancellation()
         guard generation == publishGeneration, enabled, !sleeping else { return }
         for index in snapshot.chats.indices {
@@ -429,6 +457,11 @@ import UniformTypeIdentifiers
                     else { messages.append(item) }
                 }
                 snapshot.chats[index].messages = Array(messages.suffix(20))
+            }
+            if let message = unfinished[chat], let i = snapshot.chats[index].messages.firstIndex(where: { $0.id == message }) {
+                if let old = previousPublished?.chats.first(where: { $0.id == chat })?.messages.first(where: { $0.id == message }) {
+                    snapshot.chats[index].messages[i] = old
+                } else { snapshot.chats[index].messages.remove(at: i) }
             }
         }
         // Snapshots remain bounded even when several chats contain generated images.
@@ -473,9 +506,17 @@ import UniformTypeIdentifiers
         liveMessages = liveMessages.filter { key, _ in snapshot.chats.contains { $0.id == key } }
         liveActivity = liveActivity.filter { key, _ in snapshot.chats.contains { $0.id == key && $0.running } }
         // Before the snapshot check: a long message keeps growing after its clipped snapshot copy stopped changing.
-        try await publishWeb(&snapshot, model: model, api: api, generation: generation, targetDevice: targetDevice)
+        try await publishWeb(&snapshot, model: model, api: api, generation: generation, targetDevice: targetDevice, unfinished: unfinished)
         guard generation == publishGeneration, enabled, !sleeping else { return }
-        let previousPublished = lastPublishedDevice == targetDevice ? lastPublished : nil
+        // A chat where only the agent's current action changed is not written again: phones get the action live.
+        if keepsLocal, let previousPublished {
+            for index in snapshot.chats.indices {
+                guard let old = previousPublished.chats.first(where: { $0.id == snapshot.chats[index].id }) else { continue }
+                var chat = snapshot.chats[index]
+                chat.activity = old.activity; chat.progress?.activeTool = old.progress?.activeTool
+                if chat == old { snapshot.chats[index] = old }
+            }
+        }
         guard snapshot != previousPublished else { return }
         let owner = try await api.owner()
         try Task.checkCancellation()
@@ -523,7 +564,7 @@ import UniformTypeIdentifiers
     /// the phone's other chats: `phoneMessageLimit`): only changed messages, in bounded chunks, with the complete ID
     /// list when messages left the chat's window. Chats that left the snapshot leave the cloud.
     private func publishWeb(_ snapshot: inout RemoteSnapshot, model: DeskModel, api: RemoteAPI,
-                            generation: UInt64, targetDevice: String) async throws {
+                            generation: UInt64, targetDevice: String, unfinished: [String: String]) async throws {
         guard webReady else { return }
         let slideRevision = await RemoteSlideArchive.shared.revision
         guard generation == publishGeneration, enabled, !sleeping else { return }
@@ -542,8 +583,11 @@ import UniformTypeIdentifiers
             guard !webRejected.contains(id) else { continue }
             let previous = webPublished[id]
             let previousSeqs = previous?.messages.mapValues(\.seq) ?? [:]
-            let storedInputs = stored.map { WebMessageInput(id: $0.id, role: $0.kind, text: $0.text, turnID: $0.turnID) }
-            let liveInputs: [WebMessageInput] = (id != model.chatID ? webLive[id] : nil)?.map {
+            // An unfinished message the cloud already has keeps its row as it is; a new one gets its row when it ends.
+            let writing = unfinished[id], keptRow = writing.flatMap { previous?.messages[$0] }
+            let omitted = keptRow == nil ? writing : nil
+            let storedInputs = stored.filter { $0.id != omitted }.map { WebMessageInput(id: $0.id, role: $0.kind, text: $0.text, turnID: $0.turnID) }
+            let liveInputs: [WebMessageInput] = (id != model.chatID ? webLive[id] : nil)?.filter { $0.id != omitted }.map {
                 WebMessageInput(id: $0.id, role: $0.role, text: $0.text, turnID: nil)
             } ?? []
             let cacheKey = WebChatCacheKey(
@@ -559,7 +603,7 @@ import UniformTypeIdentifiers
                 slideRevision: slideRevision
             )
             let messages: [RemoteWebMessage]
-            let current: [String: WebMessageDigest]
+            var current: [String: WebMessageDigest]
             if let cached = webPublishCache[id], cached.key == cacheKey {
                 messages = cached.messages
                 current = cached.current
@@ -598,6 +642,7 @@ import UniformTypeIdentifiers
                 current = digests
                 webPublishCache[id] = WebChatCacheEntry(key: cacheKey, messages: built, current: digests)
             }
+            if let writing, let keptRow, current[writing] != nil { current[writing] = keptRow }
             snapshot.chats[index].webMessages = messages.count
             let changed = messages.filter { previous?.messages[$0.id]?.hash != current[$0.id]?.hash }
             // The first upload of a subscription, or messages that left the window: the cloud keeps only `current`.
@@ -618,6 +663,7 @@ import UniformTypeIdentifiers
                 continue
             }
             guard generation == publishGeneration else { return }
+            AppLog.remote.info("Full text sent: chat \(id, privacy: .public), \(changed.count, privacy: .public) messages, \(changed.reduce(0) { $0 + $1.text.utf8.count }, privacy: .public) bytes")
             webPublished[id] = (current, active)
             if var entry = webPublishCache[id] {
                 entry.key.previousSeqs = current.mapValues(\.seq)
@@ -680,6 +726,7 @@ import UniformTypeIdentifiers
     func observe(_ event: AgentEvent, thread: String?) {
         guard enabled, let thread, let model,
               let chat = model.chat(thread), projects.contains(chat.projectID.uuidString) else { return }
+        let continuesReply = observeReply(event, thread: thread)
         if webReady { observeWeb(event, thread: thread) }
         switch event.payload {
         case .item(let item) where item.kind == "activity":
@@ -706,7 +753,98 @@ import UniformTypeIdentifiers
             liveMessages[thread] = Array(entries.suffix(20))
         default: break
         }
+        requestLive(thread)
+        // The rest of this message changes nothing in the cloud until it ends.
+        if continuesReply, keepsLiveTextLocal { return }
         requestPublication()
+    }
+    // MARK: Live text
+    /// Coalescing of streamed text for the phones; a long message is drawn again as a whole, so it comes less often.
+    static let liveInterval: Duration = .milliseconds(300), longLiveInterval: Duration = .seconds(1)
+    static let longLiveText = 20_000
+    /// Every phone takes live packets, or none is present: unfinished messages and the current action stay out of the cloud.
+    /// Otherwise the cloud gets them with every publication, as an older web client expects.
+    var keepsLiveTextLocal: Bool {
+        guard webReady else { return false }
+        guard let presence = realtime?.presence, !presence.phones.isEmpty else { return true }
+        return realtime?.canSendPackets == true && presence.livePhones == presence.phones
+    }
+    private func isWatched(_ chat: String) -> Bool {
+        guard let live = realtime?.presence.livePhones else { return false }
+        return phoneChats.contains { $0.value == chat && live.contains($0.key) }
+    }
+    private func nextRun() -> Int { liveRun += 1; return liveRun }
+    /// Follows the message the agent writes; true when `event` only adds text to it. Runs before `observeWeb`, whose
+    /// entry still has the streamed text when the final one arrives.
+    private func observeReply(_ event: AgentEvent, thread: String) -> Bool {
+        guard webReady else { return false }
+        func streamed(_ id: String) -> String { webLive[thread]?.last { $0.id == id }?.text ?? "" }
+        switch event.payload {
+        case .delta(_, let id, let text):
+            if replies[thread]?.message == id { replies[thread]!.append(text); return true }
+            endReply(thread, text: nil)
+            replies[thread] = RemoteLiveReply(message: id, run: nextRun(), text: streamed(id) + text)
+        case .item(let item):
+            guard let reply = replies[thread] else { return false }
+            // Compared as bytes: equal strings can differ in Unicode normalization.
+            endReply(thread, text: item.id == reply.message && !item.text.utf8.elementsEqual(streamed(item.id).utf8) ? item.text : nil)
+        case .started, .completed: endReply(thread, text: nil)
+        default: break
+        }
+        return false
+    }
+    /// `text` is the message's final text when it differs from the streamed one.
+    private func endReply(_ thread: String, text: String?) {
+        guard var reply = replies.removeValue(forKey: thread), isWatched(thread) else { return }
+        if let text { reply.restart(run: nextRun(), text: text) }
+        endedReplies[thread, default: []] += reply.packets(finished: true)
+        AppLog.remote.info("Live message ended: chat \(thread, privacy: .public)")
+    }
+    /// A phone shows another chat, or missed a packet of this one.
+    private func receiveLive(_ packet: [String: String]) {
+        guard enabled, !sleeping, packet["kind"] == "watch", let phone = packet["phone"], UUID(uuidString: phone) != nil else { return }
+        guard packet["device"]?.lowercased() == device.lowercased(), let chat = packet["chat"],
+              let record = model?.chat(chat), !record.isArchived, projects.contains(record.projectID.uuidString) else { phoneChats[phone] = nil; return }
+        if phoneChats.count >= 50, let present = realtime?.presence.phones { phoneChats = phoneChats.filter { present.contains($0.key) } }
+        phoneChats[phone] = chat
+        AppLog.remote.info("Phone shows chat \(chat, privacy: .public), live text \(self.keepsLiveTextLocal ? "only" : "and cloud", privacy: .public)")
+        restartLive(chat)
+    }
+    private func restartLive(_ chat: String) {
+        // The packets also answer the phone's request, so it knows that the channel works.
+        sentActivity[chat] = nil
+        if let reply = replies[chat], let text = webLive[chat]?.last(where: { $0.id == reply.message })?.text {
+            replies[chat]?.restart(run: nextRun(), text: text)
+        }
+        requestLive(chat, delay: .zero)
+    }
+    private func requestLive(_ chat: String, delay: Duration? = nil) {
+        guard enabled, !sleeping, realtime?.canSendPackets == true, isWatched(chat) else { return }
+        let long = (webLive[chat]?.last?.text.utf8.count ?? 0) > Self.longLiveText
+        liveWork.enqueue(delay: delay ?? (long ? Self.longLiveInterval : Self.liveInterval), operation: { [weak self] in
+            try await self?.sendLive()
+        }, failure: { error in
+            // Nothing is lost for good: the phone sees the gap and asks again, and the cloud gets every finished message.
+            AppLog.remote.error("Live text not sent: \(error.localizedDescription, privacy: .public)")
+        })
+    }
+    func sendLive() async throws {
+        guard let realtime, let model else { return }
+        var packets: [[String: String]] = []
+        for chat in Set(phoneChats.values) where isWatched(chat) {
+            var own = endedReplies[chat] ?? []
+            own += replies[chat]?.packets() ?? []
+            var activity = ["kind": "activity", "turn": "", "text": "", "tool": ""]
+            if let run = model.runs[chat], run.running, let turn = run.turnID {
+                activity["turn"] = turn
+                activity["text"] = String((liveActivity[chat] ?? model.activity.statuses[chat] ?? "").prefix(RemoteChat.activityLimit))
+                activity["tool"] = model.activity.turnProgress[chat].flatMap { $0.turnID == turn ? $0.activeToolTitle : nil }.map { String($0.prefix(140)) }
+            }
+            if sentActivity[chat] != activity { sentActivity[chat] = activity; own.append(activity) }
+            packets += own.map { $0.merging(["device": device, "chat": chat]) { own, _ in own } }
+        }
+        endedReplies = [:]
+        for packet in packets { try await realtime.sendLive(packet) }
     }
     /// Full streamed text of a published chat's messages; the stored transcript replaces it once the chat saves.
     private func observeWeb(_ event: AgentEvent, thread: String) {
@@ -797,12 +935,13 @@ import UniformTypeIdentifiers
         pushSetup?.cancel(); pushSetup = nil; push.reset()
         enabled = false; sleeping = false
         realtime?.stop(); realtime = nil
-        publication.cancel(); commandWork.cancel(); modelChanges = nil
+        publication.cancel(); commandWork.cancel(); liveWork.cancel(); modelChanges = nil
         workspaceObservers.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
         workspaceObservers = []
         if let powerSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), powerSource, .commonModes) }
         powerSource = nil; liveMessages = [:]; liveActivity = [:]
         webLive = [:]; webCloud = []
+        replies = [:]; endedReplies = [:]; sentActivity = [:]; phoneChats = [:]
         invalidatePublishState()
         phonePresent = false; phoneActiveUntil = nil
         releaseSleepAssertion()
@@ -888,7 +1027,7 @@ struct MobileRemoteSettings: View {
                     Text(L10n.text("Если Связка ключей на Mac запрашивает доступ для Switchboard, выбери «Разрешать всегда». После обновления приложения macOS может запросить его снова.", "If Keychain asks to allow Switchboard access, choose Always Allow. macOS may ask again after an app update."))
                     Text(L10n.text("Передаются все проекты, включая скрытые: названия, последние сообщения и запросы подтверждения. Фото с телефона удаляются из облака примерно через час после обработки, а с Mac — через час после завершения чата. Учётные данные агентов и прочие вложения Mac не передаются.", "All projects are sent, hidden ones included: names, recent messages, and approval requests. Phone photos are removed from the cloud about an hour after handling, and from Mac an hour after the chat goes idle. Agent credentials and other Mac attachments are never shared."))
                     Text(L10n.text("Чаты списка телефона передают последние \(WebChats.phoneMessageLimit) сообщений (до 100 000 символов). Веб-чаты передают до 500 сообщений и удаляются из облака через 15 дней без активности, оставаясь на Mac.", "Phone-list chats share the latest \(WebChats.phoneMessageLimit) messages (up to 100,000 chars). Web chats share up to 500 messages and leave the cloud after 15 idle days while staying on Mac."))
-                    Text(L10n.text("Пока телефон активен (и час после), обновления уходят каждую секунду; иначе — раз в выбранный интервал. На питании от сети Mac не засыпает, пока доступ включён.", "While the phone is active (and for an hour after), updates sync every second; otherwise once per chosen interval. On external power, Mac stays awake while access is enabled."))
+                    Text(L10n.text("Пока телефон активен (и час после), обновления уходят каждую секунду; иначе — раз в выбранный интервал. Текст ответа приходит в открытый чат сразу, а в базу записывается готовым сообщением. На питании от сети Mac не засыпает, пока доступ включён.", "While the phone is active (and for an hour after), updates sync every second; otherwise once per chosen interval. Reply text reaches the open chat at once and is stored in the cloud when the message is finished. On external power, Mac stays awake while access is enabled."))
                 }
                 .font(.ui(.caption)).foregroundStyle(.secondary)
                 .padding(.top, .ui(6))

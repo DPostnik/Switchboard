@@ -3,6 +3,8 @@
 import 'fake-indexeddb/auto'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mergeLive } from '../protocol/live'
+import { mergeTranscript } from '../protocol/messages'
 import { chatKey } from '../protocol/receipts'
 import type { RemoteChat, RemoteDevice, WebMessage } from '../protocol/types'
 import { Engine } from './engine'
@@ -104,6 +106,11 @@ interface MockHarness {
   broadcastDeviceChanged(deviceID?: string): void
   /** The channel's Presence state changed. */
   presence(state: Record<string, unknown[]>): void
+  /** A `live` packet from the Mac. */
+  live(packet: Record<string, string>): void
+  /** What this tab announced in Presence and sent to the Mac. */
+  tracked: Record<string, unknown>[]
+  sent: Record<string, unknown>[]
   getWebBytes(): number
   getWebCalls(): number
   getReconcileCalls(): number
@@ -128,6 +135,9 @@ function createMockSupabase(
   let broadcastHandler: ((msg: { payload?: unknown }) => void) | null = null
   let presenceHandler: (() => void) | null = null
   let presenceState: Record<string, unknown[]> = {}
+  let liveHandler: ((msg: { payload?: unknown }) => void) | null = null
+  const tracked: Record<string, unknown>[] = []
+  const sent: Record<string, unknown>[] = []
   let systemHandler: ((payload: Record<string, unknown>) => void) | null = null
 
   const currentDevices = () =>
@@ -136,7 +146,8 @@ function createMockSupabase(
   const makeChannel = (name: string) => {
     const isMain = name.startsWith('remote:')
     const stub = {
-      on(type: string, _filter: unknown, cb: (arg: unknown) => void) {
+      on(type: string, filter: unknown, cb: (arg: unknown) => void) {
+        if (!isMain && (filter as { event?: string }).event === 'live') liveHandler = cb as (msg: { payload?: unknown }) => void
         if (isMain && type === 'presence') presenceHandler = cb as () => void
         if (isMain && type === 'broadcast') broadcastHandler = cb as (msg: { payload?: unknown }) => void
         if (isMain && type === 'system') systemHandler = cb as (payload: Record<string, unknown>) => void
@@ -149,7 +160,8 @@ function createMockSupabase(
         })
         return stub
       },
-      track: async () => 'ok',
+      track: async (meta: Record<string, unknown>) => { tracked.push(meta); return 'ok' },
+      send: async (message: { payload: Record<string, unknown> }) => { sent.push(message.payload); return 'ok' },
       untrack: async () => 'ok',
       presenceState: () => presenceState,
     }
@@ -329,6 +341,9 @@ function createMockSupabase(
       presenceState = state
       presenceHandler?.()
     },
+    live(packet) { liveHandler?.({ payload: { device: DEVICE, chat: CHAT, ...packet } }) },
+    tracked,
+    sent,
     getWebBytes: () => webBytes,
     getWebCalls: () => webCalls,
     getReconcileCalls: () => reconcileCalls,
@@ -518,6 +533,103 @@ describe('Engine Wave 4A-1 incremental web sync & IndexedDB purge', () => {
     expect(seen).toEqual([[[id, null]], [[id, 'pending']], [[id, 'restarting']], [], [[id, null]]])
     engine.stop()
     expect(engine.getState().macs.size).toBe(0)
+  })
+
+  async function openRunningChat() {
+    const mock = createMockSupabase(makeMessages(3))
+    const engine = new Engine(mock.client, OWNER)
+    engine.start()
+    await vi.advanceTimersByTimeAsync(100)
+    await flushIDB()
+    mock.presence({ mac: [{ role: 'mac', device: DEVICE }] })
+    engine.watch(DEVICE, CHAT)
+    await flushIDB()
+    await vi.advanceTimersByTimeAsync(50)
+    await flushIDB()
+    mock.live({ kind: 'activity', turn: 't', text: 'Bash', tool: '' })
+    const key = chatKey(DEVICE, CHAT)
+    const text = (at: number, value: string, run = 1, done = false) =>
+      mock.live({ kind: 'text', message: 'reply', run: String(run), at: String(at), text: value, ...(done ? { done: '1' } : {}) })
+    const shown = () => {
+      const { web, live } = engine.getState()
+      return mergeLive(mergeTranscript(web[key]!.messages, []), live[key], true).find((message) => message.id === 'reply')?.text
+    }
+    return { mock, engine, key, text, shown }
+  }
+  const watches = (mock: MockHarness) => mock.sent.filter((packet) => packet.kind === 'watch' && packet.chat === CHAT).length
+
+  it('shows streamed text without reading the database until the message ends', async () => {
+    const { mock, engine, key, text, shown } = await openRunningChat()
+    expect(mock.tracked.at(-1)).toMatchObject({ role: 'phone', live: '1' })
+    expect(mock.sent.at(-1)).toMatchObject({ kind: 'watch', device: DEVICE, chat: CHAT, phone: mock.tracked.at(-1)!.device })
+    expect(engine.getState().live[key]?.activity?.text).toBe('Bash')
+    mock.resetCounters()
+    text(0, 'One ')
+    expect(shown()).toBe('One ')
+    text(4, 'two')
+    text(7, ' three', 1, true)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(shown()).toBe('One two three')
+    expect(mock.getWebCalls()).toBe(0)
+
+    mock.setMessages([...makeMessages(3), { id: 'reply', seq: 4, role: 'assistant', text: 'One two three', updated: isoAt(1000) }])
+    mock.broadcastWebChanged()
+    await vi.advanceTimersByTimeAsync(400)
+    await flushIDB()
+    expect(shown()).toBe('One two three')
+    expect(engine.getState().live[key]?.texts).toEqual([])
+    // Packets of a chat that is no longer on screen are ignored.
+    engine.watch(null, null)
+    text(0, 'late', 2)
+    expect(engine.getState().live).toEqual({})
+    engine.stop()
+  })
+
+  it('asks again for a lost part and after a reconnect, not for a reordered one', async () => {
+    const { mock, engine, text, shown } = await openRunningChat()
+    const before = watches(mock)
+    text(4, 'two')
+    await vi.advanceTimersByTimeAsync(100)
+    text(0, 'One ')
+    expect(shown()).toBe('One two')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(watches(mock)).toBe(before)
+
+    text(20, 'far')
+    await vi.advanceTimersByTimeAsync(500)
+    expect(watches(mock)).toBe(before + 1)
+    expect(shown()).toBe('One two')
+    text(0, 'One two, then far', 2)
+    expect(shown()).toBe('One two, then far')
+
+    // The Mac's connection was replaced in the middle of the message.
+    mock.presence({})
+    mock.presence({ mac: [{ role: 'mac', device: DEVICE }] })
+    expect(watches(mock)).toBe(before + 2)
+    text(0, 'One two, then far and on', 3, true)
+    expect(shown()).toBe('One two, then far and on')
+    engine.stop()
+  })
+
+  it('returns to the database when the Mac does not answer, within the Presence limit', async () => {
+    const { mock, engine } = await openRunningChat()
+    engine.watch(null, null)
+    const asked = watches(mock)
+    engine.watch(DEVICE, CHAT)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(watches(mock)).toBe(asked + 3)
+    expect(mock.tracked.at(-1)!.live).toBeUndefined()
+    const calls = mock.tracked.length
+    for (let round = 0; round < 5; round += 1) {
+      engine.watch(null, null)
+      engine.watch(DEVICE, CHAT)
+      await vi.advanceTimersByTimeAsync(10_000)
+    }
+    expect(mock.tracked).toHaveLength(calls)
+    mock.presence({})
+    mock.presence({ mac: [{ role: 'mac', device: DEVICE }] })
+    expect(mock.tracked.at(-1)!.live).toBe('1')
+    engine.stop()
   })
 
   it('achieves >=10x byte savings on 100-message growing streaming deltas', async () => {
@@ -1341,6 +1453,7 @@ describe('Engine Wave 4A-2 IndexedDB transcript cache & bounded prefetch', () =>
             return stub
           },
           track: async () => 'ok',
+      send: async () => 'ok',
           untrack: async () => 'ok',
           presenceState: () => ({}),
         }
