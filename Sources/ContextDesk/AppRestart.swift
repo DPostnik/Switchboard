@@ -105,6 +105,8 @@ struct RestartContinuation: Codable, Equatable {
     }
     /// Why the app is not idle yet; refreshed by the restart timer.
     @Published private(set) var blockers: [String] = []
+    /// This request was already announced to phones as `restarting`.
+    private var announced = false
     /// Titles captured at request time, shown in the restart menu.
     private(set) var continuationTitles: [String: String] = [:]
 
@@ -185,7 +187,7 @@ struct RestartContinuation: Codable, Equatable {
 
     func cancel() {
         guard !terminating else { return }
-        requested = false; timer?.invalidate(); timer = nil
+        requested = false; announced = false; timer?.invalidate(); timer = nil
         continuationChatIDs = []; continuationTitles = [:]; blockers = []
         delegate?.model?.restartRequested = false
         delegate?.model?.startSummaryQueue()
@@ -202,11 +204,29 @@ struct RestartContinuation: Codable, Equatable {
         guard requested, !terminating, let model = delegate?.model else { return }
         let reasons = model.restartBlockers
         if reasons != blockers { blockers = reasons }
-        guard model.readyForRestart else { return }
+        switch Self.nextStep(ready: model.readyForRestart, phonePresent: model.mobileRemote.phonePresent, announced: announced) {
+        case .wait:
+            model.mobileRemote.restart = .pending
+            return
+        case .announce:
+            announced = true
+            model.mobileRemote.restart = .restarting
+            return
+        case .restart: break
+        }
         // applicationShouldTerminate runs synchronously inside terminate().
         restartingNow = true
         defer { restartingNow = false }
         NSApplication.shared.terminate(nil)
+    }
+
+    enum Step { case wait, announce, restart }
+    /// With a phone in the channel, the restart starts one timer tick after its announcement: the Presence servers
+    /// exchange changes about every 1.5 s, and an announcement right before the disconnect can be lost.
+    /// Announced once per request, because Presence updates are rate-limited.
+    nonisolated static func nextStep(ready: Bool, phonePresent: Bool, announced: Bool) -> Step {
+        guard ready else { return .wait }
+        return phonePresent && !announced ? .announce : .restart
     }
 
     func launchHelper(reopen: Bool = true) throws {

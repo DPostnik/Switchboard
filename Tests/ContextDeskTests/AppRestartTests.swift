@@ -18,6 +18,22 @@ import ContextCore
     #expect(!restart.requested)
 }
 
+@Test func restartIsAnnouncedToAPhoneOnceBeforeItStarts() {
+    #expect(AppRestartController.nextStep(ready: false, phonePresent: true, announced: false) == .wait)
+    #expect(AppRestartController.nextStep(ready: true, phonePresent: true, announced: false) == .announce)
+    #expect(AppRestartController.nextStep(ready: true, phonePresent: true, announced: true) == .restart)
+    #expect(AppRestartController.nextStep(ready: false, phonePresent: true, announced: true) == .wait)
+    #expect(AppRestartController.nextStep(ready: true, phonePresent: false, announced: false) == .restart)
+}
+
+@Test @MainActor func phonesSeeARequestedRestartUntilItIsCancelled() {
+    let model = DeskModel()
+    model.restartRequested = true
+    #expect(model.mobileRemote.restart == .pending)
+    model.restartRequested = false
+    #expect(model.mobileRemote.restart == nil)
+}
+
 @Test func restartHelperWaitsForOwnerAndPreservesLiteralPaths() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

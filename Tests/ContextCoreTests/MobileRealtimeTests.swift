@@ -104,6 +104,30 @@ private let remoteTestDevice = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
     #expect(client.presence.macs.isEmpty)
 }
 
+@Test @MainActor func realtimeAnnouncesAPendingRestartAndRepeatsItAfterAReconnect() async throws {
+    var sockets: [ScriptedRemoteSocket] = []
+    let client = RemoteRealtime(role: "mac", device: remoteTestDevice, credentials: { credentials() }, ready: {},
+        factory: { _ in let socket = ScriptedRemoteSocket(); sockets.append(socket); return socket }, monitorNetwork: false)
+    func tracked(_ index: Int) -> [String?] {
+        sockets[index].sent.filter { $0["event"] as? String == "presence" }
+            .map { (($0["payload"] as? [String: Any])?["payload"] as? [String: String])?["restart"] }
+    }
+    client.start(); defer { client.stop() }
+    try await eventually { client.state == .connected }
+    #expect(tracked(0) == [nil])
+    client.restart = .pending
+    try await eventually { tracked(0).count == 2 }
+    client.restart = .pending
+    client.restart = nil
+    try await eventually { tracked(0).count == 3 }
+    client.restart = .restarting
+    try await eventually { tracked(0).count == 4 }
+    #expect(tracked(0) == [nil, "pending", nil, "restarting"])
+    sockets[0].close()
+    try await eventually { sockets.count == 2 && client.state == .connected }
+    #expect(tracked(1) == ["restarting"])
+}
+
 @Test @MainActor func realtimeSilentSocketAndMissingSubscriptionCannotLookConnected() async throws {
     for join in [true, false] {
         let socket = ScriptedRemoteSocket(); socket.acknowledgeJoin = join; socket.acknowledgeHeartbeat = false

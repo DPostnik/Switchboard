@@ -76,6 +76,14 @@ public struct RemoteInvalidation: Sendable, Equatable {
     public var chat: String? = nil
 }
 
+/// An app restart the Mac announces in its Presence, so a phone can tell it from a lost connection.
+public enum RemoteRestart: String, Sendable {
+    /// Requested; the app waits until every chat is idle.
+    case pending
+    /// The app closes next and comes back by itself.
+    case restarting
+}
+
 /// Only identifiers and role are retained; Presence is advisory, never command authorization.
 public struct RemotePresence: Equatable, Sendable {
     public var macs: Set<String> = []
@@ -203,6 +211,23 @@ public struct RemotePresence: Equatable, Sendable {
     public var onError: (Error) -> Void = { _ in }
     public var onVoice: (([String: String]) -> Void)?
     private var voiceChannel: (topic: String, join: String)?
+    /// Part of this client's Presence; a reconnect announces the current value again.
+    public var restart: RemoteRestart? {
+        didSet {
+            guard restart != oldValue, let socket, let presenceChannel else { return }
+            // A failed send also ends the receive loop, and the next connection tracks the current value.
+            Task { try? await track(socket, topic: presenceChannel.topic, join: presenceChannel.join) }
+        }
+    }
+    /// Set once this connection tracks its Presence.
+    private var presenceChannel: (topic: String, join: String)?
+    private func track(_ connection: any RemoteSocket, topic: String, join: String) async throws {
+        var meta = ["role": role, "device": device]
+        if let restart { meta["restart"] = restart.rawValue }
+        _ = try await send(connection, topic: topic, event: "presence", payload: [
+            "type": "presence", "event": "track", "payload": meta
+        ], join: join)
+    }
     public func sendVoice(_ packet: [String: String]) async throws {
         guard state == .connected, let socket, let voiceChannel else { throw RemoteFailure.realtimeSetup }
         _ = try await send(socket, topic: voiceChannel.topic, event: "broadcast", payload: [
@@ -357,6 +382,7 @@ public struct RemotePresence: Equatable, Sendable {
                        "presence": ["enabled": true, "key": role + ":" + device]],
             "access_token": auth.token
         ], join: join, reference: join)
+        defer { if presenceChannel?.join == join { presenceChannel = nil } }
         let voiceTopic = "realtime:dictation:" + auth.owner.lowercased()
         let voiceJoin = UUID().uuidString
         defer { if voiceChannel?.join == voiceJoin { voiceChannel = nil } }
@@ -424,9 +450,8 @@ public struct RemotePresence: Equatable, Sendable {
                         injectedError = error; connection.close()
                     }
                 }
-                _ = try await send(connection, topic: topic, event: "presence", payload: [
-                    "type": "presence", "event": "track", "payload": ["role": role, "device": device]
-                ], join: join)
+                presenceChannel = (topic, join)
+                try await track(connection, topic: topic, join: join)
             case "phx_error", "phx_close": throw URLError(.networkConnectionLost)
             case "system":
                 if ["error", "timeout"].contains(payload["status"] as? String ?? "") { throw URLError(.networkConnectionLost) }

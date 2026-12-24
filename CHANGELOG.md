@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Switchboard Web shows when the Mac app is about to restart: a line at the top of every page says that the restart waits for the chats to finish, then that the app is restarting. It goes away once the Mac is back, when the restart is cancelled or when the connection is lost.
+
 - On a phone, the sidebar of Switchboard Web opens and closes only when you act. It no longer opens by itself at launch or each time you return to the home screen with `Cancel`, Back or the back swipe; `Open chats` and the sidebar button open it.
 
 - The activity indicators of Switchboard Web keep moving on a phone with Reduce Motion: they fade instead of freezing. The sidebar now also shows one for a chat whose sub-agents or background tasks still work after its turn ended, as `Overview` does.

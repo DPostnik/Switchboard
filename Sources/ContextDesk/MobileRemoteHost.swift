@@ -165,6 +165,14 @@ import UniformTypeIdentifiers
     private var webImagesReady = false
     /// The schema takes `control` commands and a project list only when it changed (`remote_overview_version`).
     private var overviewReady = false
+    /// The app restart shown to phones; `DeskModel.restartRequested` and `AppRestartController` set it.
+    var restart: RemoteRestart? {
+        didSet {
+            guard restart != oldValue else { return }
+            realtime?.restart = restart
+            AppLog.remote.notice("Restart shown to phones: \(self.restart?.rawValue ?? "none", privacy: .public), phone present: \(self.phonePresent, privacy: .public)")
+        }
+    }
     /// Set by the app delegate: queues the idle-time restart (`AppRestartController.enqueueRestart`).
     var requestRestart: (() -> Void)?
     private let imagePreviews = RemoteGeneratedImagePreviews()
@@ -289,6 +297,7 @@ import UniformTypeIdentifiers
                 self.webCloud = self.webReady ? Set(try await client.webChats(device: self.device)) : []
                 try await self.publishCurrent()
             }
+            channel.restart = restart
             realtime = channel
             channel.onVoice = { [weak self] in self?.receiveVoice($0) }
             channel.onState = { [weak self] value in

@@ -364,6 +364,7 @@ struct ChatRunState: Equatable {
     var restartRequested = false {
         didSet {
             if oldValue != restartRequested {
+                mobileRemote.restart = restartRequested ? .pending : nil
                 verificationObserver.reconcileAll(forceWritePaths: Set(state.projects.map(\.path)))
                 if restartRequested {
                     pauseActiveHandoffPlanCountdowns(reason: .restartPending)
