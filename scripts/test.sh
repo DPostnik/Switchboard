@@ -9,4 +9,9 @@ for check in scripts/test-changelog.py scripts/test-schedule-control.py scripts/
     exit 1
   fi
 done
+# Swift Testing starts up to two tests per core. Tests that block a thread (processes, git, main-actor UI) then starve
+# the rest, and tests with real deadlines fail at random. Half the cores leaves free threads: on 8 cores the default
+# failed 7 tests of 1,409, widths 4 and 6 failed none in 5 runs (2026-12-24).
+cores=$(sysctl -n hw.ncpu)
+export SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=$(( cores > 4 ? cores / 2 : 2 ))
 python3 scripts/swift-task.py test "$@"
