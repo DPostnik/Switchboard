@@ -25,12 +25,15 @@ export class PreviewEngine implements EngineLike {
   private readonly outcome = new URLSearchParams(location.search).get('send')
   private refused = new Set<string>()
 
-  /** `mac=offline` hides the Mac's Presence; `server=offline` drops the server connection after the first sync. */
+  /** `mac=offline` hides the Mac's Presence; `restart=pending|restarting` announces an app restart;
+   *  `server=offline` drops the server connection after the first sync. */
   private static initialState(): EngineState {
     const state = previewState()
     const params = new URLSearchParams(location.search)
-    if (params.get('mac') === 'offline') state.macs = new Set()
-    if (params.get('server') === 'offline') return { ...state, connection: 'offline', macs: new Set() }
+    if (params.get('mac') === 'offline') state.macs = new Map()
+    const restart = params.get('restart')
+    if (restart === 'pending' || restart === 'restarting') state.macs = new Map([...state.macs.keys()].map((id) => [id, restart]))
+    if (params.get('server') === 'offline') return { ...state, connection: 'offline', macs: new Map() }
     return state
   }
 

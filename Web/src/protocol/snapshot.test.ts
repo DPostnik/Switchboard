@@ -310,7 +310,7 @@ describe('realtime payloads', () => {
 
   it('reads Mac presence', () => {
     const macs = presentMacs({ 'mac:X': [{ role: 'mac', device: 'ABC' }], 'phone:y': [{ role: 'phone', device: 'y' }] })
-    expect([...macs]).toEqual(['abc'])
+    expect([...macs.keys()]).toEqual(['abc'])
   })
 })
 

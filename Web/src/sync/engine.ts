@@ -27,7 +27,7 @@ import {
   trackOutgoing,
   type Outgoing,
 } from '../protocol/outgoing'
-import { channelName, parseInvalidation, presenceRole, presentMacs } from '../protocol/realtime'
+import { channelName, parseInvalidation, presenceRole, presentMacs, type MacRestart } from '../protocol/realtime'
 import { changedChats, mergeFetched, pruneReadCompletions, replaceDevice } from '../protocol/snapshot'
 import type { RemoteChat, RemoteCommand, RemoteDevice, WebMessage } from '../protocol/types'
 import { dismissChatTurnNotifications } from '../pwa'
@@ -76,7 +76,8 @@ export interface EngineState {
   commands: RemoteCommand[]
   /** IDs of commands sent from this tab. */
   own: ReadonlySet<string>
-  macs: ReadonlySet<string>
+  /** Macs on the channel, by lowercased device ID, with the app restart each one announces. */
+  macs: ReadonlyMap<string, MacRestart | null>
   receipts: Receipts
   /** Messages sent from this browser that the published transcript does not settle yet, oldest first. */
   outgoing: readonly Outgoing[]
@@ -302,7 +303,7 @@ export class Engine {
     }
     const outgoing = parseOutgoing(sent)
     this.state = {
-      connection: 'stopped', error: null, synced: false, devices: [], commands: [], own: new Set(outgoing.map((item) => item.command.id)), macs: new Set(),
+      connection: 'stopped', error: null, synced: false, devices: [], commands: [], own: new Set(outgoing.map((item) => item.command.id)), macs: new Map(),
       receipts: Receipts.parse(stored), outgoing, undelivered: new Set(), inFlight: new Set(), chatErrors: {}, web: {}, lastActive: {}, webTables: null,
       readCompletions: {}, voice: idleVoice,
     }
@@ -401,7 +402,7 @@ export class Engine {
     this.voiceChannel = null
     this.voiceSubscribed = false
     if (voiceChannel) void this.client.removeChannel(voiceChannel)
-    this.set({ connection: 'stopped', macs: new Set() })
+    this.set({ connection: 'stopped', macs: new Map() })
   }
 
   private async connect(): Promise<void> {
@@ -431,7 +432,7 @@ export class Engine {
     channel.on('presence', { event: 'sync' }, () => {
       const macs = presentMacs(channel.presenceState() as Record<string, unknown[]>)
       const previous = this.state.macs
-      if (macs.size !== previous.size || [...macs].some((id) => !previous.has(id))) this.set({ macs })
+      if (macs.size !== previous.size || [...macs].some(([id, restart]) => previous.get(id) !== restart)) this.set({ macs })
       if (this.voiceSession && !macs.has(this.voiceSession.device)) {
         this.cancelVoice(this.voiceSession.key, { ru: 'Mac вышел из сети.', en: 'The Mac went offline.' }, false)
       }
@@ -451,10 +452,10 @@ export class Engine {
         this.tracked = false
         const message = (error as Error | undefined)?.message ?? ''
         const unauthorized = /unauthori[sz]ed|permission|denied|jwt/i.test(message)
-        this.set({ connection: navigator.onLine === false ? 'offline' : unauthorized ? 'failed' : 'retrying', macs: new Set() })
+        this.set({ connection: navigator.onLine === false ? 'offline' : unauthorized ? 'failed' : 'retrying', macs: new Map() })
       } else if (status === 'CLOSED') {
         this.tracked = false
-        this.set({ connection: 'retrying', macs: new Set() })
+        this.set({ connection: 'retrying', macs: new Map() })
         this.scheduleReconnect()
       }
     })

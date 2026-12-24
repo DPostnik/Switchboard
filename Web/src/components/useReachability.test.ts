@@ -4,7 +4,7 @@ import type { Connection } from '../sync/engine'
 import { reachability } from './useReachability'
 
 const device = { id: 'AAAAAAAA-0000-4000-8000-000000000001' } as RemoteDevice
-const state = (connection: Connection, macs: string[], synced = true) => ({ connection, macs: new Set(macs), synced })
+const state = (connection: Connection, macs: string[], synced = true) => ({ connection, macs: new Map(macs.map((id) => [id, null])), synced })
 
 describe('reachability', () => {
   it('is fine while the Mac is present', () => {

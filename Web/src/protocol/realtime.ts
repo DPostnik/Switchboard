@@ -29,13 +29,20 @@ export function parseInvalidation(payload: unknown): RemoteInvalidation | null {
   return result
 }
 
-/** Mac device IDs (lowercased) present on the channel. Presence is advisory, never authorization. */
-export function presentMacs(state: Record<string, unknown[]>): Set<string> {
-  const macs = new Set<string>()
+/** An app restart the Mac announces: waiting for its chats to finish, or about to happen. Mirrors RemoteRestart. */
+export type MacRestart = 'pending' | 'restarting'
+
+/** Macs present on the channel: lowercased device ID -> announced restart. Presence is advisory, never authorization. */
+export function presentMacs(state: Record<string, unknown[]>): Map<string, MacRestart | null> {
+  const macs = new Map<string, MacRestart | null>()
   for (const metas of Object.values(state ?? {})) {
     for (const meta of Array.isArray(metas) ? metas : []) {
       const value = meta as Record<string, unknown>
-      if (value?.role === 'mac' && typeof value.device === 'string') macs.add(value.device.toLowerCase())
+      if (value?.role !== 'mac' || typeof value.device !== 'string') continue
+      const device = value.device.toLowerCase()
+      const restart = value.restart === 'pending' || value.restart === 'restarting' ? value.restart : null
+      // A dropped connection can linger next to the current one; a restart counts only when both announce it.
+      macs.set(device, macs.has(device) && macs.get(device) !== restart ? null : restart)
     }
   }
   return macs

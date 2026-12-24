@@ -102,6 +102,8 @@ interface MockHarness {
   setNextWebStatus(status: number | null): void
   broadcastWebChanged(): void
   broadcastDeviceChanged(deviceID?: string): void
+  /** The channel's Presence state changed. */
+  presence(state: Record<string, unknown[]>): void
   getWebBytes(): number
   getWebCalls(): number
   getReconcileCalls(): number
@@ -124,6 +126,8 @@ function createMockSupabase(
   let reconcileCalls = 0
   let probeCalls = 0
   let broadcastHandler: ((msg: { payload?: unknown }) => void) | null = null
+  let presenceHandler: (() => void) | null = null
+  let presenceState: Record<string, unknown[]> = {}
   let systemHandler: ((payload: Record<string, unknown>) => void) | null = null
 
   const currentDevices = () =>
@@ -133,6 +137,7 @@ function createMockSupabase(
     const isMain = name.startsWith('remote:')
     const stub = {
       on(type: string, _filter: unknown, cb: (arg: unknown) => void) {
+        if (isMain && type === 'presence') presenceHandler = cb as () => void
         if (isMain && type === 'broadcast') broadcastHandler = cb as (msg: { payload?: unknown }) => void
         if (isMain && type === 'system') systemHandler = cb as (payload: Record<string, unknown>) => void
         return stub
@@ -146,7 +151,7 @@ function createMockSupabase(
       },
       track: async () => 'ok',
       untrack: async () => 'ok',
-      presenceState: () => ({}),
+      presenceState: () => presenceState,
     }
     return stub
   }
@@ -320,6 +325,10 @@ function createMockSupabase(
     broadcastDeviceChanged(deviceID = DEVICE) {
       broadcastHandler?.({ payload: { entity: 'device', device: deviceID } })
     },
+    presence(state) {
+      presenceState = state
+      presenceHandler?.()
+    },
     getWebBytes: () => webBytes,
     getWebCalls: () => webCalls,
     getReconcileCalls: () => reconcileCalls,
@@ -488,6 +497,27 @@ describe('Engine Wave 4A-1 incremental web sync & IndexedDB purge', () => {
       req.onerror = () => resolve()
       req.onblocked = () => resolve()
     })
+  })
+
+  it('follows the restart a present Mac announces', async () => {
+    const mock = createMockSupabase(makeMessages(1))
+    const engine = new Engine(mock.client, OWNER)
+    engine.start()
+    await vi.advanceTimersByTimeAsync(0)
+    const seen: unknown[] = []
+    const sync = (...metas: unknown[]) => {
+      mock.presence(metas.length ? { mac: metas } : {})
+      seen.push([...engine.getState().macs])
+    }
+    const id = DEVICE.toLowerCase()
+    sync({ role: 'mac', device: DEVICE })
+    sync({ role: 'mac', device: DEVICE, restart: 'pending' })
+    sync({ role: 'mac', device: DEVICE, restart: 'restarting' })
+    sync()
+    sync({ role: 'mac', device: DEVICE })
+    expect(seen).toEqual([[[id, null]], [[id, 'pending']], [[id, 'restarting']], [], [[id, null]]])
+    engine.stop()
+    expect(engine.getState().macs.size).toBe(0)
   })
 
   it('achieves >=10x byte savings on 100-message growing streaming deltas', async () => {

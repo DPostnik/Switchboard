@@ -76,6 +76,8 @@ export const strings = {
     'Switchboard на Mac не отвечает: Mac спит или выключен, приложение закрыто, мобильный доступ выключен или у Mac нет сети. Новые команды подождут в облаке, и Mac обработает их, когда вернётся.',
     'Switchboard on the Mac is not responding: the Mac is asleep or off, the app is closed, mobile access is off, or the Mac has no network. New commands wait in the cloud, and the Mac handles them when it is back.',
   ],
+  appRestartPending: ['Скоро перезапуск: ждём завершения чатов', 'Restart soon: waiting for chats to finish'],
+  appRestarting: ['Switchboard перезапускается…', 'Switchboard is restarting…'],
   serverUnreachableTitle: ['Нет связи с сервером Switchboard', 'Cannot reach the Switchboard server'],
   serverUnreachableText: [
     'Сайт не может связаться с облаком, через которое работает Mac. Показаны последние полученные данные; отправка может не пройти.',

@@ -24,7 +24,7 @@ import { formatRelative } from './format'
 import { useEngineSelector, shallowEqual } from './useEngineSelector'
 import { useMediaQuery, useVisualViewportHeight } from './useMediaQuery'
 import { useNow } from './useNow'
-import { useReachability } from './useReachability'
+import { useReachability, useRestart } from './useReachability'
 
 export type { View }
 
@@ -189,6 +189,7 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
   const openChat = useCallback((id: string) => setView({ kind: 'chat', id }), [setView])
   const closeDrawer = useCallback(() => setDrawerOpen(false), [])
   const reach = useReachability(state, device)
+  const restart = useRestart(state, device)
   const now = useNow(30_000, reach === 'mac')
   const seen = reach === 'mac' ? formatRelative(device?.seen, now) : null
 
@@ -257,7 +258,13 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
               <span>{tx(state.error)}</span>
             </div>
           )}
-          {reach === 'mac' && device && (
+          {restart && (
+            <div className="banner neutral" role="status">
+              {restart === 'restarting' ? <span className="spinner small" aria-hidden="true" /> : <Icon name="refresh" />}
+              <span>{s(restart === 'restarting' ? 'appRestarting' : 'appRestartPending')}</span>
+            </div>
+          )}
+          {reach === 'mac' && !restart && device && (
             <div className="banner attention" role="alert">
               <Icon name="warning" />
               <div className="banner-body">

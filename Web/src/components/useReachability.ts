@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import type { MacRestart } from '../protocol/realtime'
 import type { RemoteDevice } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
 
@@ -30,4 +31,29 @@ export function useReachability(state: Pick<EngineState, 'connection' | 'macs' |
   // Once a problem is on screen, a change of its kind shows at once.
   if (current === 'ok' || shown === 'ok') return 'ok'
   return current
+}
+
+/** A restart takes seconds; a Mac away for longer is reported as unreachable. */
+export const restartLimit = 60_000
+
+/** The app restart of this Mac: as announced while it is present, and `restarting` while it is away for that restart. */
+export function useRestart(state: Pick<EngineState, 'connection' | 'macs'>, device: RemoteDevice | undefined, limit = restartLimit): MacRestart | null {
+  const id = device?.id.toLowerCase() ?? ''
+  const connected = state.connection === 'connected'
+  const online = state.macs.has(id)
+  const announced = state.macs.get(id) ?? null
+  /** The Mac whose last word was `restarting`. */
+  const [leaving, setLeaving] = useState<string | null>(null)
+  useEffect(() => {
+    // Without the server the Mac's Presence is unknown, so an earlier announcement says nothing any more.
+    if (online || !connected) setLeaving(connected && announced === 'restarting' ? id : null)
+  }, [id, connected, online, announced])
+  useEffect(() => {
+    if (online || leaving === null) return
+    const timer = setTimeout(() => setLeaving(null), limit)
+    return () => clearTimeout(timer)
+  }, [online, leaving, limit])
+  if (!connected) return null
+  if (online) return announced
+  return leaving === id ? 'restarting' : null
 }
